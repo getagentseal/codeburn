@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'crypto'
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { readSessionLines } from '../fs-utils.js'
-import { collectToolResultMeta, parseApiCall, parseAdvisorCalls, parseJsonlLine, type ToolResultMeta } from '../parser.js'
+import { collectToolResultMeta, isEmptyUsageCopy, parseApiCall, parseAdvisorCalls, parseJsonlLine, type ToolResultMeta } from '../parser.js'
 import { BASH_TOOLS, EDIT_TOOLS } from '../classifier.js'
 import type { JournalEntry } from '../types.js'
 import { allowPath, sessionCachePath, sessionsDir } from './store.js'
@@ -342,7 +342,7 @@ export async function computeSessionUsage(
     largeLineAsBuffer: true,
   })) {
     const entry = parseJsonlLine(line)
-    if (!entry) continue
+    if (!entry || isEmptyUsageCopy(entry)) continue
     foldToolResults(cache, entry)
     const call = parseApiCall(entry)
     if (!call) continue
@@ -351,17 +351,12 @@ export async function computeSessionUsage(
     // outside the top-level usage, so add their cost to the message total.
     const advisorCost = parseAdvisorCalls(entry).reduce((sum, a) => sum + a.costUSD, 0)
     const lineCost = call.costUSD + advisorCost
-    // Keep the higher-cost copy per message id, matching
-    // dedupeStreamingMessageIds so a zero-usage auto-compact copy does not
-    // erase the original record's cost.
+    // Last-wins per message id, matching the shipped dedupeStreamingMessageIds.
     // Lines without an id (rare, and never streamed in copies) just add.
     const msgId = (entry.message as { id?: string } | undefined)?.id
     if (msgId) {
-      const prev = cache.perMessage[msgId]
-      if (prev === undefined || lineCost >= prev) {
-        cache.costUSD += lineCost - (prev ?? 0)
-        cache.perMessage[msgId] = lineCost
-      }
+      cache.costUSD += lineCost - (cache.perMessage[msgId] ?? 0)
+      cache.perMessage[msgId] = lineCost
     } else {
       cache.costUSD += lineCost
     }

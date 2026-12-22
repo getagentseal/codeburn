@@ -1,10 +1,11 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'fs/promises'
 import { existsSync, mkdtempSync } from 'fs'
 import { join } from 'path'
 import { homedir, tmpdir } from 'os'
 
 import {
+  cliRows,
   CURSOR_CSV_HEADER,
   cursorImportPath,
   importCursorCsv,
@@ -19,6 +20,9 @@ import { aggregateProjectsIntoDays } from '../src/day-aggregator.js'
 import { calculateCost, loadPricing } from '../src/models.js'
 import { clearSessionCache, parseAllSessions } from '../src/parser.js'
 import type { DateRange, ProjectSummary } from '../src/types.js'
+
+// The exported Grok provider resolves GROK_HOME once, when it first loads.
+const GROK_HOME = vi.hoisted(() => (process.env['GROK_HOME'] = `${process.env['TMPDIR'] || '/tmp'}/cursor-import-grok-${process.pid}-${Date.now()}`))
 
 const DAY = 86_400_000
 // Relative to now so every fixture day sits inside the daily cache's backfill
@@ -98,6 +102,8 @@ beforeEach(async () => {
   process.env['HOME'] = HOME
   process.env['USERPROFILE'] = HOME
   await rm(HOME, { recursive: true, force: true })
+  process.env['GROK_HOME'] = GROK_HOME
+  await rm(GROK_HOME, { recursive: true, force: true })
   await loadPricing()
   csvPath = await writeCsv(ROWS)
 })
@@ -287,6 +293,35 @@ describe('Cursor import through the report pipeline', () => {
     expect(after['cursor']!.calls).toBe(4)
   })
 
+  it('serves a Grok CLI turn on the Cursor bill once, from the CLI\'s own record', async () => {
+    const dir = join(GROK_HOME, 'agent-host', 'sessions', '019f0000-0000-7000-8000-00000000000a')
+    await mkdir(dir, { recursive: true })
+    const started = Date.parse(iso(1, 8))
+    await writeFile(join(dir, 'meta.json'), JSON.stringify({ createdAtMs: started, workspacePaths: ['/Users/test/app'] }))
+    const turn = (hour: number, cached: number) => ({
+      turnId: `t${hour}`, endedAt: iso(1, hour), primaryModelId: 'grok-4.6', modelCalls: 2, inputTokens: 300 + cached, cachedReadTokens: cached, outputTokens: 20,
+    })
+    // The first is the bill's cursor-grok-4.6-high row; the second ran on another account.
+    await writeFile(join(dir, 'usage.json'), JSON.stringify({ turns: [turn(9, 1000), turn(11, 90_000)] }))
+
+    const before = await parse(whole)
+    expect(before['grok']).toMatchObject({ calls: 4, tokens: 1320 + 90_320 })
+    await importCursorCsv(csvPath)
+    const after = await parse(whole)
+    expect(after['grok']).toEqual(before['grok'])
+    expect(after['cursor']).toMatchObject({ calls: 3, tokens: 5160 + 8290 })
+
+    // Its saved days outlive the session, so its row stays off the bill.
+    await rm(dir, { recursive: true })
+    const deleted = await parse(whole)
+    expect(deleted['grok']).toBeUndefined()
+    expect(deleted['cursor']).toEqual(after['cursor'])
+    // Removing the import forgets that too.
+    await removeCursorImport()
+    await importCursorCsv(csvPath)
+    expect((await parse(whole))['cursor']!.calls).toBe(4)
+  })
+
   it('marks plan rows estimated only where the export names no real model', async () => {
     await importCursorCsv(csvPath)
     clearSessionCache()
@@ -297,7 +332,8 @@ describe('Cursor import through the report pipeline', () => {
       'claude-opus-5-thinking-high': false,
       'grok-4.6-high': false,
       'grok-bot-automation': true,
-      'composer-2.5-fast': false,
+      // No published Fast rate: priced at composer-2.5's rate and marked.
+      'composer-2.5-fast': true,
     })
   })
 
@@ -396,5 +432,41 @@ describe('invalidateProviderDays', () => {
     await invalidateProviderDays(['cursor'], dayOf(1), dayOf(3))
     const c = await loadDailyCache()
     expect(c.days.map(d => [d.date, Object.keys(d.providers)])).toEqual([[dayOf(2), ['claude']]])
+  })
+})
+
+describe('cliRows', () => {
+  const at = Date.UTC(2026, 11, 15, 10)
+  const MINUTE = 60_000
+  const row = (minute: number, input: number, model = 'grok-4.7-high'): Row => ({ date: new Date(at + minute * MINUTE).toISOString(), model, input, out: 10 })
+  const used = (tokens: number, { turn = 't1', from = 0, to = 30 } = {}) => ({ turn, model: 'grok-4.7', tokens, from: at + from * MINUTE, to: at + to * MINUTE })
+  const claimed = (rows: Row[], ...turns: Array<ReturnType<typeof used>>) => {
+    const events = parseCursorUsageCsv(csv(rows))
+    const claims = cliRows(events, turns)
+    return events.flatMap((e, i) => (claims.has(`cursor-import:${e.hash}`) ? [i] : []))
+  }
+
+  it('matches a turn to its one row, the closest when several are near', () => {
+    expect(claimed([row(1, 990)], used(1000))).toEqual([0])
+    expect(claimed([row(1, 960), row(2, 991), row(3, 1020)], used(1000))).toEqual([1])
+  })
+
+  it('leaves usage of another size, model or time on the bill', () => {
+    expect(claimed([row(1, 5000)], used(1000))).toEqual([])
+    expect(claimed([row(1, 990, 'composer-2.5')], used(1000))).toEqual([])
+    expect(claimed([row(90, 990)], used(1000))).toEqual([])
+    // A turn on another account, beside editor rows that only add up to it.
+    expect(claimed([row(1, 240), row(5, 240), row(9, 240), row(12, 240)], used(1000))).toEqual([])
+  })
+
+  it('lets one row stand for one turn only', () => {
+    expect(claimed([row(1, 990), row(2, 9000)], used(1000), used(1000, { turn: 't2' }))).toEqual([0])
+    expect(claimed([row(1, 990), row(2, 1010)], used(1000), used(1020, { turn: 't2' }))).toEqual([0, 1])
+  })
+
+  it('keeps a row with the turn it was matched to, though that turn is gone', () => {
+    const events = parseCursorUsageCsv(csv([row(1, 990), row(2, 960)]))
+    const [gone, own] = events.map(e => `cursor-import:${e.hash}`)
+    expect(cliRows(events, [used(1000, { turn: 't2' })], { [gone!]: 't1' })).toEqual(new Map([[gone, 't1'], [own, 't2']]))
   })
 })

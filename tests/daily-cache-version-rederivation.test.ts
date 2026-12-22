@@ -531,3 +531,158 @@ describe('goose re-derives after per-row ledger calls (v93)', () => {
     expect(hydrated.pendingRederive).toBeUndefined()
   })
 })
+
+describe('speed id prices re-derive from a v93 cache (v94)', () => {
+  it('re-derives a settled day a v93 build priced, instead of adopting it', async () => {
+    const date = toDateString(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000))
+    const yesterday = toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000))
+    await writeFile(join(cacheRoot, 'daily-cache.v93.json'), JSON.stringify({
+      version: 93,
+      savingsConfigHash: 'cfg',
+      tzKey: currentTzKey(),
+      lastComputedDate: yesterday,
+      days: [day(date, 99)],
+      complete: true,
+      watermarkTrusted: true,
+    }))
+    const hydrated = await ensureCacheHydrated(async () => [], () => [day(date, 2)], 'cfg', () => true)
+    expect(hydrated.days.find(entry => entry.date === date)?.cost).toBe(2)
+  })
+})
+
+describe('Windows Claude Desktop folders re-derive from a v94 cache (v95)', () => {
+  it('re-derives a settled day a v94 build saved without them, instead of adopting it', async () => {
+    const date = toDateString(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000))
+    const yesterday = toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000))
+    await writeFile(join(cacheRoot, 'daily-cache.v94.json'), JSON.stringify({
+      version: 94,
+      savingsConfigHash: 'cfg',
+      tzKey: currentTzKey(),
+      lastComputedDate: yesterday,
+      days: [day(date, 1)],
+      complete: true,
+      watermarkTrusted: true,
+    }))
+    const hydrated = await ensureCacheHydrated(async () => [], () => [day(date, 2)], 'cfg', () => true)
+    expect(hydrated.days.find(entry => entry.date === date)?.cost).toBe(2)
+  })
+})
+
+describe('tagged model ids re-derive from a v95 cache (v96)', () => {
+  it('re-derives a settled day a v95 build priced, instead of adopting it', async () => {
+    const date = toDateString(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000))
+    const yesterday = toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000))
+    await writeFile(join(cacheRoot, 'daily-cache.v95.json'), JSON.stringify({
+      version: 95,
+      savingsConfigHash: 'cfg',
+      tzKey: currentTzKey(),
+      lastComputedDate: yesterday,
+      days: [day(date, 3)],
+      complete: true,
+      watermarkTrusted: true,
+    }))
+    const hydrated = await ensureCacheHydrated(async () => [], () => [day(date, 1)], 'cfg', () => true)
+    expect(hydrated.days.find(entry => entry.date === date)?.cost).toBe(1)
+  })
+})
+
+describe('Claude ledger rows count once across Desktop roots (v97)', () => {
+  const claudeDay = (date: string, calls: number): DailyEntry => {
+    const base = day(date, calls)
+    return { ...base, calls, providers: { claude: { ...base.providers.grok!, calls } }, models: {} }
+  }
+  const writeV96 = async (days: DailyEntry[]) => writeFile(join(cacheRoot, 'daily-cache.v96.json'), JSON.stringify({
+    version: 96,
+    savingsConfigHash: 'cfg',
+    tzKey: currentTzKey(),
+    lastComputedDate: toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000)),
+    days,
+    complete: true,
+    watermarkTrusted: true,
+  }))
+
+  it('re-derives a recent day a v96 build saved with a doubled ledger row', async () => {
+    const recent = toDateString(new Date(Date.now() - 2 * 24 * 60 * 60 * 1000))
+    await writeV96([claudeDay(recent, 2)])
+    const hydrated = await ensureCacheHydrated(async () => [], () => [claudeDay(recent, 1)], 'cfg', () => true)
+    expect(hydrated.days.find(entry => entry.date === recent)?.providers.claude?.calls).toBe(1)
+  }, 30_000)
+
+  it('keeps every call of a settled day whose transcripts are gone', async () => {
+    const settled = toDateString(new Date(Date.now() - 20 * 24 * 60 * 60 * 1000))
+    await writeV96([claudeDay(settled, 5)])
+    const hydrated = await ensureCacheHydrated(async () => [], () => [claudeDay(settled, 3)], 'cfg', () => true)
+    expect(hydrated.days.find(entry => entry.date === settled)?.providers.claude?.calls).toBe(5)
+    expect(hydrated.pendingRederive).toBeUndefined()
+  }, 30_000)
+})
+
+describe('speed-id settings and estimated marks re-derive from a v101 cache (v102)', () => {
+  it('re-derives a settled day a v101 build priced, instead of adopting it', async () => {
+    const date = toDateString(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000))
+    const yesterday = toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000))
+    await writeFile(join(cacheRoot, 'daily-cache.v101.json'), JSON.stringify({
+      version: 101,
+      savingsConfigHash: 'cfg',
+      tzKey: currentTzKey(),
+      lastComputedDate: yesterday,
+      days: [day(date, 3)],
+      complete: true,
+      watermarkTrusted: true,
+    }))
+    const hydrated = await ensureCacheHydrated(async () => [], () => [day(date, 1)], 'cfg', () => true)
+    expect(hydrated.days.find(entry => entry.date === date)?.cost).toBe(1)
+  })
+})
+
+describe('Grok Build\'s new stores re-derive from a v104 cache (v105)', () => {
+  const writeV104 = (days: DailyEntry[]) => writeFile(join(cacheRoot, 'daily-cache.v104.json'), JSON.stringify({
+    version: 104,
+    savingsConfigHash: 'cfg',
+    tzKey: currentTzKey(),
+    lastComputedDate: toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000)),
+    days,
+    complete: true,
+    watermarkTrusted: true,
+  }))
+
+  it('re-derives a settled day a v104 build saved without them, instead of adopting it', async () => {
+    const date = toDateString(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000))
+    await writeV104([day(date, 0)])
+    const hydrated = await ensureCacheHydrated(async () => [], () => [day(date, 2)], 'cfg', () => true)
+    expect(hydrated.days.find(entry => entry.date === date)?.cost).toBe(2)
+  })
+
+  it('keeps the saved cost of a settled day whose sessions are gone', async () => {
+    const date = toDateString(new Date(Date.now() - 20 * 24 * 60 * 60 * 1000))
+    await writeV104([day(date, 3)])
+    const hydrated = await ensureCacheHydrated(async () => [], () => [], 'cfg', () => true)
+    expect(hydrated.days.find(entry => entry.date === date)?.cost).toBe(3)
+  })
+})
+
+describe('a refreshed price list re-derives from a v102 cache (v103)', () => {
+  const writeV102 = async (days: DailyEntry[]) => writeFile(join(cacheRoot, 'daily-cache.v102.json'), JSON.stringify({
+    version: 102,
+    savingsConfigHash: 'cfg',
+    tzKey: currentTzKey(),
+    lastComputedDate: toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000)),
+    days,
+    complete: true,
+    watermarkTrusted: true,
+  }))
+
+  it('re-derives a settled day a v102 build priced, instead of adopting it', async () => {
+    const date = toDateString(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000))
+    await writeV102([day(date, 3)])
+    const hydrated = await ensureCacheHydrated(async () => [], () => [day(date, 1)], 'cfg', () => true)
+    expect(hydrated.days.find(entry => entry.date === date)?.cost).toBe(1)
+  })
+
+  it('keeps the saved cost of a settled day whose transcripts are gone', async () => {
+    const date = toDateString(new Date(Date.now() - 20 * 24 * 60 * 60 * 1000))
+    await writeV102([day(date, 3)])
+    const hydrated = await ensureCacheHydrated(async () => [], () => [], 'cfg', () => true)
+    expect(hydrated.days.find(entry => entry.date === date)?.cost).toBe(3)
+  })
+})

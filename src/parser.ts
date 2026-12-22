@@ -3,9 +3,9 @@ import { existsSync } from 'fs'
 import { lstat, readFile, readdir, stat } from 'fs/promises'
 import { createHash } from 'crypto'
 import { performance } from 'node:perf_hooks'
-import { basename, dirname, join, resolve, sep } from 'path'
+import { basename, dirname, join, relative, resolve, sep } from 'path'
 import { FS_SCAN_CONCURRENCY, mapWithConcurrency, readSessionLines } from './fs-utils.js'
-import { billableOutputTokens, ownValue, calculateCost, calculateLocalModelSavings, getShortModelName, modelRowKey, pricingModelAt, isProxiedPath, getProxyPathsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getLocalModelSavingsConfigHash, recordedCostFallback, getModelRoute, isStandInPricedAt, findUnpricedModels, hasPriceDiscounts } from './models.js'
+import { billableOutputTokens, ownValue, calculateCost, calculateLocalModelSavings, getShortModelName, modelRowKey, pricingModelAt, isProxiedPath, getProxyPathsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getLocalModelSavingsConfigHash, recordedCostFallback, getModelRoute, isStandInPricedAt, speedPriceIsEstimated, promptTokensOf, findUnpricedModels, hasPriceDiscounts } from './models.js'
 import { resolveSubagentAttribution, sessionIdentity } from './sessions-report.js'
 import { applyCodexSessionNames } from './codex-session-index.js'
 import { applyClaudeIdentities, identityLogPath, observeClaudeIdentities } from './claude-identity.js'
@@ -14,9 +14,12 @@ import { estimateTokensFromChars } from './token-estimate.js'
 import { discoverAllSessions, discoverAllSessionsWithFailures, getProvider, safeDiscoverSessions } from './providers/index.js'
 import { CLI_TOOL_NAMES, copilotChatStorageKey } from './providers/copilot.js'
 import { evictCachedCodexResults, flushCodexCache, readCachedCodexResults, withCodexCacheDirectory, writeCachedCodexResults } from './codex-cache.js'
+import { HOST_SESSION_DB, hostSessionLineage } from './providers/agent-host-session.js'
+import { grokSessionLineage } from './providers/grok-session-dir.js'
 import { antigravityCascadeIdFromPath, antigravityLineageForSource, flushAntigravityCache, normalizePricingModel as antigravityPricingModel, STATUSLINE_KEY_PREFIX, preloadAntigravityCache, resetAntigravitySideData, shouldReparseAntigravitySource } from './providers/antigravity.js'
 import { keepCachedWarpShares } from './providers/warp.js'
-import { getClaudeConfigDirs, getDesktopSessionsDirs } from './providers/claude.js'
+import { markSeenUsage } from './providers/session-message.js'
+import { claudeDesktopSourceId, getClaudeConfigDirs, getDesktopSessionsDirs } from './providers/claude.js'
 import { kimicodeLineageForSource } from './providers/kimicode.js'
 import { isSqliteBusyError } from './sqlite.js'
 import { clearProviderIssue, recordProviderIssue } from './provider-issues.js'
@@ -70,10 +73,12 @@ import type { CodexFullParse } from './providers/codex.js'
 import { dateKey } from './day-aggregator.js'
 import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, projectOriginKey, saveGitOrigins, TEMPORARY_PROJECTS } from './git-origin.js'
 import { behavioralCallWeight, isBehavioralTurn } from './behavioral-weight.js'
+import { backgroundCalls, holdsOtherSession, isBackgroundKey, readSavedTotal, splitBackgroundTurn } from './claude-background.js'
 import { creditsToUsd, isFiniteNanoAiu, nanoAiuToCredits } from './copilot-aiu.js'
 import { gatewayIncludedInTotals } from './config.js'
-import { coverageFor, cursorImportPath, dropImportCoveredCalls, loadCursorImport, replacedProviders } from './cursor-import.js'
+import { cursorImportPath, dropImportCoveredCalls, loadImportCoverage, replacedProviders } from './cursor-import.js'
 import { RetryableSourceError, type ParsedProviderCall, type Provider, type SessionSource } from './providers/types.js'
+import { readersOf } from './tools.js'
 import type {
   ApiUsageIteration,
   AssistantMessageContent,
@@ -288,16 +293,18 @@ async function resolveCanonicalProjectPathUncached(cwd: string): Promise<{ path:
 
 const LARGE_JSONL_LINE_BYTES = 32 * 1024
 
-export function parseJsonlLine(line: string | Buffer): JournalEntry | null {
+// `toolResults`, when given, receives a large user line as collectToolResultMeta
+// needs it: its tool_result blocks and the few result fields it reads.
+export function parseJsonlLine(line: string | Buffer, toolResults?: { entry?: JournalEntry }): JournalEntry | null {
   if (Buffer.isBuffer(line)) {
-    if (line.length > LARGE_JSONL_LINE_BYTES) return parseLargeJsonl(line)
+    if (line.length > LARGE_JSONL_LINE_BYTES) return parseLargeJsonl(line, toolResults)
     try {
       return JSON.parse(line.toString('utf-8')) as JournalEntry
     } catch {
       return null
     }
   }
-  if (line.length > LARGE_JSONL_LINE_BYTES) return parseLargeJsonl(line)
+  if (line.length > LARGE_JSONL_LINE_BYTES) return parseLargeJsonl(line, toolResults)
   try {
     return JSON.parse(line) as JournalEntry
   } catch {
@@ -626,21 +633,6 @@ function extractLargeToolUseResult(source: JsonSource, bounds: JsonValueBounds |
   return result
 }
 
-// A large user line as collectToolResultMeta needs it: its tool_result blocks
-// and the few result fields it reads, decoded from the raw line.
-export function largeToolResultEntry(line: string | Buffer, entry: JournalEntry): JournalEntry {
-  if (entry.type !== 'user' || line.length <= LARGE_JSONL_LINE_BYTES) return entry
-  const source = createJsonSource(line)
-  const rootStart = skipJsonWhitespace(source, 0)
-  const rootEnd = findJsonContainerEnd(source, rootStart, 0x7b, 0x7d)
-  if (rootEnd === -1) return entry
-  const root = extractObjectFields(source, rootStart, rootEnd + 1, ['message', 'toolUseResult'])
-  const message = root['message']
-  const results = message?.kind === 'object' ? extractLargeToolResults(source, findObjectFieldValue(source, message.start, message.end, 'content')) : []
-  if (results.length === 0) return entry
-  return { ...entry, message: { role: 'user', content: results }, toolUseResult: extractLargeToolUseResult(source, root['toolUseResult']) } as JournalEntry
-}
-
 function extractLargeAddedNames(source: JsonSource, attachmentBounds: JsonValueBounds | null): string[] {
   if (!attachmentBounds || attachmentBounds.kind !== 'object') return []
   const attachmentType = readJsonString(source, findObjectFieldValue(source, attachmentBounds.start, attachmentBounds.end, 'type'))
@@ -744,6 +736,7 @@ function extractObjectFields(
 }
 
 const LARGE_ROOT_FIELDS = ['type', 'timestamp', 'sessionId', 'cwd', 'gitBranch', 'attachment', 'message', 'isSidechain', 'promptSource', 'version', 'effort', 'perTurnEffort'] as const
+const LARGE_ROOT_FIELDS_WITH_RESULT = [...LARGE_ROOT_FIELDS, 'toolUseResult'] as const
 const LARGE_ASSISTANT_MESSAGE_FIELDS = ['model', 'usage', 'id', 'content', 'stop_reason'] as const
 
 // Claude Code before 2.1.307 never wrote the final usage of a subagent message:
@@ -790,13 +783,14 @@ function largeContentOutputChars(source: JsonSource, contentBounds: JsonValueBou
   return chars
 }
 
-function parseLargeJsonl(line: string | Buffer): JournalEntry | null {
+function parseLargeJsonl(line: string | Buffer, toolResults: { entry?: JournalEntry } | undefined): JournalEntry | null {
   const source = createJsonSource(line)
   const rootStart = skipJsonWhitespace(source, 0)
   const rootEnd = findJsonContainerEnd(source, rootStart, 0x7b, 0x7d)
   if (rootEnd === -1) return null
   const rootLimit = rootEnd + 1
-  const root = extractObjectFields(source, rootStart, rootLimit, LARGE_ROOT_FIELDS)
+  // An extra field only moves where the walk may stop, never what it captures.
+  const root: Record<string, JsonValueBounds | null> = extractObjectFields(source, rootStart, rootLimit, toolResults ? LARGE_ROOT_FIELDS_WITH_RESULT : LARGE_ROOT_FIELDS)
   const type = readJsonString(source, root['type'])
   if (!type) return null
 
@@ -838,6 +832,10 @@ function parseLargeJsonl(line: string | Buffer): JournalEntry | null {
       const content = findObjectFieldValue(source, message.start, message.end, 'content')
       const text = extractLargeUserText(source, content)
       if (text !== undefined) entry.message = { role: 'user', content: text }
+      const results = toolResults ? extractLargeToolResults(source, content) : []
+      if (toolResults && results.length > 0) {
+        toolResults.entry = { ...entry, message: { role: 'user', content: results }, toolUseResult: extractLargeToolUseResult(source, root['toolUseResult']) } as JournalEntry
+      }
     }
     return entry
   }
@@ -1228,6 +1226,11 @@ export function compactEntry(raw: JournalEntry): JournalEntry {
     const prUrl = (raw as Record<string, unknown>)['prUrl']
     if (typeof prUrl === 'string' && prUrl) (entry as Record<string, unknown>)['prUrl'] = prUrl
   }
+  const savedTotal = readSavedTotal(raw)
+  if (savedTotal) entry.savedTotal = savedTotal
+  if (raw.type === 'derived-from' && Array.isArray(raw['sessions'])) {
+    entry.derivedFrom = raw['sessions'].flatMap((s: { id?: unknown } | null) => typeof s?.id === 'string' ? [s.id] : [])
+  }
 
   const att = (raw as Record<string, unknown>)['attachment']
   if (att && typeof att === 'object') {
@@ -1553,7 +1556,7 @@ export function countStructuredPatchLoc(patch: unknown): { added: number; remove
 // compactEntry drops toolUseResult / is_error). Large tool-result lines parsed
 // as buffers lose toolUseResult (the byte scanner does not extract it) — an
 // accepted gap for oversized outputs.
-export function collectToolResultMeta(entry: JournalEntry, map: Map<string, ToolResultMeta>): void {
+export function collectToolResultMeta(entry: JournalEntry, map: Map<string, ToolResultMeta>, wantsPrinted: (toolUseId: unknown) => boolean = () => true): void {
   if (entry.type !== 'user') return
   const msg = entry.message
   const content = msg && typeof msg === 'object' ? (msg as { content?: unknown }).content : undefined
@@ -1564,9 +1567,10 @@ export function collectToolResultMeta(entry: JournalEntry, map: Map<string, Tool
   const interrupted = turObj?.['interrupted'] === true
   const userModified = turObj?.['userModified'] === true
   // Commit ids belong to one call: never spread over several results in one entry.
-  const single = content.filter(b => (b as { type?: unknown } | null)?.type === 'tool_result').length === 1
+  const results = content.filter(b => (b as { type?: unknown } | null)?.type === 'tool_result') as { tool_use_id?: unknown }[]
+  const single = results.length === 1
   const commits = single ? resultCommitIds(turObj) : []
-  const printed = single ? printedIds(turObj) : []
+  const printed = single && wantsPrinted(results[0]!.tool_use_id) ? printedIds(turObj) : []
   for (const b of content) {
     if (!b || typeof b !== 'object' || (b as { type?: unknown }).type !== 'tool_result') continue
     const id = (b as { tool_use_id?: unknown }).tool_use_id
@@ -1833,114 +1837,53 @@ export function parseAdvisorCalls(entry: JournalEntry): ParsedApiCall[] {
   return calls
 }
 
-type UsageRank = { hasCore: boolean; total: number }
-
-export type ClaudeMsgDedup = {
-  bestById: Map<string, { filePath: string; rank: UsageRank }>
-  filePath: string
-  superseded?: Array<{ filePath: string; msgId: string }>
+/// True for the copy of a message Claude Code can write at auto-compact: the four
+/// top-level counts are 0 and only the cache-write split is filled in. A real
+/// response repeats the split's sum in its top-level count.
+export function isEmptyUsageCopy(entry: JournalEntry): boolean {
+  if (entry.type !== 'assistant') return false
+  const usage = (entry.message as AssistantMessageContent | undefined)?.usage
+  if (!usage) return false
+  const counts = [usage.input_tokens, usage.output_tokens, usage.cache_creation_input_tokens, usage.cache_read_input_tokens]
+  return counts.every(count => safeNumber(count) === 0) && extractClaudeCacheCreation(usage).totalTokens > 0
 }
 
-function usageRankFromParts(
-  input: number,
-  output: number,
-  cacheCreationTotal: number,
-  cacheCreationOneHour: number,
-  cacheRead: number,
-): UsageRank {
-  const total = input + output + cacheCreationTotal + cacheRead
-  // Non-zero core tokens (input, output, cache_read, or non-1h cache_creation)
-  // outrank records where all four top-level counters are zero and only
-  // nested cache_creation.ephemeral_1h_input_tokens is set (auto-compact copies).
-  const core = input + output + cacheRead + Math.max(0, cacheCreationTotal - cacheCreationOneHour)
-  return { hasCore: core > 0, total }
-}
-
-function entryUsageRank(entry: JournalEntry): UsageRank {
-  if (entry.type !== 'assistant') return { hasCore: false, total: 0 }
-  const msg = entry.message as AssistantMessageContent | undefined
-  const usage = msg?.usage
-  if (!usage) return { hasCore: false, total: 0 }
-  const cc = extractClaudeCacheCreation(usage)
-  // Compare recorded output_tokens (never estimatedOutputChars) so a
-  // pre-2.1.307 placeholder row never outranks its final row for the same id.
-  return usageRankFromParts(
-    safeNumber(usage.input_tokens),
-    safeNumber(usage.output_tokens),
-    cc.totalTokens,
-    cc.oneHourTokens,
-    safeNumber(usage.cache_read_input_tokens),
-  )
-}
-
-function cachedUsageRank(usage: CachedUsage): UsageRank {
-  return usageRankFromParts(
-    usage.inputTokens,
-    usage.outputTokens,
-    usage.cacheCreationInputTokens,
-    usage.cacheCreationOneHourTokens,
-    usage.cacheReadInputTokens,
-  )
-}
-
-function compareUsageRank(a: UsageRank, b: UsageRank): number {
-  if (a.hasCore !== b.hasCore) return a.hasCore ? 1 : -1
-  return a.total - b.total
-}
-
-function isTopLevelClaudeCallKey(key: string): boolean {
-  return !key.startsWith('claude:') && !key.includes(':advisor:')
-}
-
-function isDroppedClaudeKey(key: string, dropMsgIds: ReadonlySet<string>): boolean {
-  if (dropMsgIds.has(key)) return true
-  const advisorAt = key.indexOf(':advisor:')
-  return advisorAt > 0 && dropMsgIds.has(key.slice(0, advisorAt))
-}
-
-export function dedupeStreamingMessageIds(entries: JournalEntry[]): JournalEntry[] {
+/// One entry per message id. An empty copy is dropped wherever it is, so it can
+/// not replace the message, here or in another file, whichever is read first.
+export function dedupeStreamingMessageIds(rows: JournalEntry[]): JournalEntry[] {
+  const entries = rows.filter(entry => !isEmptyUsageCopy(entry))
   const firstIdxById = new Map<string, number>()
-  const keepIdxById = new Map<string, number>()
-  const keepRankById = new Map<string, UsageRank>()
+  const lastIdxById = new Map<string, number>()
   const idxsById = new Map<string, number[]>()
   for (let i = 0; i < entries.length; i++) {
     const id = getMessageId(entries[i]!)
     if (!id) continue
     if (!firstIdxById.has(id)) firstIdxById.set(id, i)
-    const rank = entryUsageRank(entries[i]!)
-    const prevRank = keepRankById.get(id)
-    // Keep whichever copy carries larger usage, breaking ties in favor of the
-    // later row so streaming updates stay last-wins.
-    if (!prevRank || compareUsageRank(rank, prevRank) >= 0) {
-      keepRankById.set(id, rank)
-      keepIdxById.set(id, i)
-    }
+    lastIdxById.set(id, i)
     const idxs = idxsById.get(id)
     if (idxs) idxs.push(i)
     else idxsById.set(id, [i])
   }
-  if (keepIdxById.size === 0) return entries
+  if (lastIdxById.size === 0) return entries
   const result: JournalEntry[] = []
   for (let i = 0; i < entries.length; i++) {
     const id = getMessageId(entries[i]!)
-    if (id && keepIdxById.get(id) !== i) continue
-    if (id) {
+    if (id && lastIdxById.get(id) !== i) continue
+    if (id && firstIdxById.get(id) !== i) {
+      const firstIdx = firstIdxById.get(id)!
+      const firstTs = entries[firstIdx]!.timestamp
       const idxs = idxsById.get(id)!
-      if (idxs.length > 1) {
-        const firstIdx = firstIdxById.get(id)!
-        const firstTs = entries[firstIdx]!.timestamp
-        let message = withOtherToolUses(entries, idxs, i)
-        // A placeholder message is spread one content block per row, so its
-        // output estimate is the sum over every row of the id.
-        const kept = entries[i]!.message as AssistantMessageContent
-        if (kept.estimatedOutputChars !== undefined) {
-          let chars = 0
-          for (const j of idxs) chars += (entries[j]!.message as AssistantMessageContent).estimatedOutputChars ?? 0
-          message = { ...(message ?? kept), estimatedOutputChars: chars }
-        }
-        result.push({ ...entries[i]!, timestamp: firstTs ?? entries[i]!.timestamp, ...(message ? { message } : {}) })
-        continue
+      let message = withEarlierToolUses(entries, idxs)
+      // A placeholder message is spread one content block per row, so its
+      // output estimate is the sum over every row of the id.
+      const last = entries[i]!.message as AssistantMessageContent
+      if (last.estimatedOutputChars !== undefined) {
+        let chars = 0
+        for (const j of idxs) chars += (entries[j]!.message as AssistantMessageContent).estimatedOutputChars ?? 0
+        message = { ...(message ?? last), estimatedOutputChars: chars }
       }
+      result.push({ ...entries[i]!, timestamp: firstTs ?? entries[i]!.timestamp, ...(message ? { message } : {}) })
+      continue
     }
     result.push(entries[i]!)
   }
@@ -1949,20 +1892,20 @@ export function dedupeStreamingMessageIds(entries: JournalEntry[]): JournalEntry
 
 // Claude Code writes one line per content block, so the parallel tool calls of
 // one message sit on separate lines and the last line holds only the last of
-// them. Keeping one line alone drops tool_use blocks on the other rows of that
-// message. This merges any missing tool_use blocks from the sibling rows into
-// the kept row, matched by block id so restated blocks (#110) are not counted
-// twice. Null when nothing was missing.
-function withOtherToolUses(entries: JournalEntry[], idxs: number[], keepIdx: number): AssistantMessageContent | null {
-  const kept = entries[keepIdx]!.message as AssistantMessageContent
-  const keptContent = Array.isArray(kept.content) ? kept.content : []
+// them. Keeping the last line alone keeps the authoritative usage but drops the
+// earlier tool_use blocks, and with them their tool, MCP and Bash counts. This
+// returns the last line's message with those earlier blocks put back in order,
+// matched by block id so a stream that restates every block in its final write
+// (#110) is not counted twice. Null when nothing was missing.
+function withEarlierToolUses(entries: JournalEntry[], idxs: number[]): AssistantMessageContent | null {
+  const last = entries[idxs[idxs.length - 1]!]!.message as AssistantMessageContent
+  const lastContent = Array.isArray(last.content) ? last.content : []
   const present = new Set<string>()
-  for (const block of keptContent) {
+  for (const block of lastContent) {
     if (block.type === 'tool_use' && typeof block.id === 'string') present.add(block.id)
   }
   const missing: ContentBlock[] = []
-  for (const j of idxs) {
-    if (j === keepIdx) continue
+  for (const j of idxs.slice(0, -1)) {
     const content = (entries[j]!.message as AssistantMessageContent).content
     if (!Array.isArray(content)) continue
     for (const block of content) {
@@ -1972,14 +1915,50 @@ function withOtherToolUses(entries: JournalEntry[], idxs: number[], keepIdx: num
     }
   }
   if (missing.length === 0) return null
-  return { ...kept, content: [...missing, ...keptContent] }
+  return { ...last, content: [...missing, ...lastContent] }
+}
+
+function claudeCallsOf(entry: JournalEntry, toolResultMeta?: Map<string, ToolResultMeta>): ParsedApiCall[] {
+  const call = parseApiCall(entry, toolResultMeta)
+  const calls = [...(call ? [call] : []), ...parseAdvisorCalls(entry)]
+  const cwd = typeof entry.cwd === 'string' && entry.cwd.trim() ? entry.cwd.trim() : undefined
+  if (cwd) for (const c of calls) c.cwd = cwd
+  return calls
+}
+
+/// The calls a session's `cost-state` rows show it made beyond its transcripts.
+/// Every subagent transcript is read here because the totals include them.
+export async function claudeBackgroundCalls(
+  filePath: string,
+  entries: JournalEntry[],
+  meta: Pick<SessionMeta, 'agentSpawnLinks' | 'ambiguousSpawnAgentIds'>,
+): Promise<Map<JournalEntry, ParsedApiCall[]>> {
+  const none = new Map<JournalEntry, ParsedApiCall[]>()
+  const sessionId = basename(filePath, '.jsonl')
+  if (!entries.some(entry => entry.savedTotal) || holdsOtherSession(entries, sessionId)) return none
+  // The Desktop usage ledger records calls of its own, which may be these.
+  if (getDesktopSessionsDirs().some(root => filePath.startsWith(root + sep))) return none
+
+  const files = new Set<string>()
+  await collectJsonlInto(join(dirname(filePath), sessionId, 'subagents'), files)
+  const found = new Set([...files].map(file => basename(file, '.jsonl').replace(/^agent-/, '')))
+  if ([...Object.keys(meta.agentSpawnLinks), ...meta.ambiguousSpawnAgentIds].some(id => !found.has(id))) return none
+
+  const subagentCalls: ParsedApiCall[] = []
+  for (const file of files) {
+    const subagentEntries = await parseClaudeEntries(file, { lastCompleteLineOffset: 0 }).catch(() => null)
+    if (!subagentEntries) return none
+    for (const entry of dedupeStreamingMessageIds(subagentEntries)) subagentCalls.push(...claudeCallsOf(entry))
+  }
+  const hidden = backgroundCalls(sessionId, entries, entries.map(entry => claudeCallsOf(entry)), subagentCalls)
+  return new Map([...hidden].map(([entry, calls]) => [entry, calls.map(applyLocalModelSavings)]))
 }
 
 export function groupIntoTurns(
   entries: JournalEntry[],
   seenMsgIds: Set<string>,
   toolResultMeta?: Map<string, ToolResultMeta>,
-  dedup?: ClaudeMsgDedup,
+  background?: Map<JournalEntry, ParsedApiCall[]>,
 ): ParsedTurn[] {
   const turns: ParsedTurn[] = []
   let currentUserMessage = ''
@@ -2042,33 +2021,20 @@ export function groupIntoTurns(
     } else if (entry.type === 'assistant') {
       if (entryBranch && !currentBranch) currentBranch = entryBranch
       const msgId = getMessageId(entry)
-      const rank = msgId ? entryUsageRank(entry) : undefined
-      const msg = entry.message as AssistantMessageContent | undefined
-      if (msgId && seenMsgIds.has(msgId)) {
-        const prev = dedup?.bestById.get(msgId)
-        if (!prev || !msg?.model || !rank || compareUsageRank(rank, prev.rank) <= 0) continue
-        if (prev.filePath !== dedup!.filePath && dedup!.superseded) {
-          dedup!.superseded.push({ filePath: prev.filePath, msgId })
-        }
-      }
-      if (msgId) {
-        seenMsgIds.add(msgId)
-        if (dedup && rank) dedup.bestById.set(msgId, { filePath: dedup.filePath, rank })
-      }
-      const cwd = typeof entry.cwd === 'string' && entry.cwd.trim() ? entry.cwd.trim() : undefined
-      const call = parseApiCall(entry, toolResultMeta)
-      if (call) {
-        if (cwd) call.cwd = cwd
+      if (msgId && seenMsgIds.has(msgId)) continue
+      if (msgId) seenMsgIds.add(msgId)
+      for (const call of claudeCallsOf(entry, toolResultMeta)) {
         currentCalls.push(call)
-        if (call.spawnToolUseIds) for (const id of call.spawnToolUseIds) if (!currentSpawnIds.includes(id)) currentSpawnIds.push(id)
-      }
-      for (const advisorCall of parseAdvisorCalls(entry)) {
-        if (cwd) advisorCall.cwd = cwd
-        currentCalls.push(advisorCall)
+        for (const id of call.spawnToolUseIds ?? []) if (!currentSpawnIds.includes(id)) currentSpawnIds.push(id)
       }
     } else if (entry.type === 'pr-link') {
       const url = (entry as Record<string, unknown>)['prUrl']
       if (typeof url === 'string' && url && !currentPrRefs.includes(url)) currentPrRefs.push(url)
+    }
+    for (const call of background?.get(entry) ?? []) {
+      if (seenMsgIds.has(call.deduplicationKey)) continue
+      seenMsgIds.add(call.deduplicationKey)
+      currentCalls.push(call)
     }
   }
 
@@ -2432,112 +2398,6 @@ export async function readAgentType(filePath: string): Promise<string | undefine
   return /[\\/]subagents[\\/]workflows[\\/]/.test(filePath) ? 'workflow-subagent' : undefined
 }
 
-function registerCachedFileBestIds(
-  filePath: string,
-  turns: readonly CachedTurn[],
-  bestById: Map<string, { filePath: string; rank: UsageRank }>,
-): void {
-  for (const turn of turns) {
-    for (const call of turn.calls) {
-      if (!isTopLevelClaudeCallKey(call.deduplicationKey)) continue
-      const rank = cachedUsageRank(call.usage)
-      const prev = bestById.get(call.deduplicationKey)
-      if (!prev || compareUsageRank(rank, prev.rank) > 0) {
-        bestById.set(call.deduplicationKey, { filePath, rank })
-      }
-    }
-  }
-}
-
-function stripSupersededCalls(cached: CachedFile, dropMsgIds: ReadonlySet<string>): void {
-  let changed = false
-  let carriedBranch: string | undefined
-  let lastEmittedBranch: string | undefined
-  let carriedCwd = cached.workingDirectory
-  let lastEmittedCwd = cached.workingDirectory
-  const nextTurns: CachedTurn[] = []
-
-  for (const turn of cached.turns) {
-    if (turn.gitBranch) carriedBranch = turn.gitBranch
-    const nextCalls: CachedCall[] = []
-    for (const call of turn.calls) {
-      if (call.cwd) carriedCwd = call.cwd
-      if (isDroppedClaudeKey(call.deduplicationKey, dropMsgIds)) {
-        changed = true
-        continue
-      }
-      if (carriedCwd !== lastEmittedCwd) {
-        lastEmittedCwd = carriedCwd
-        nextCalls.push(carriedCwd !== undefined ? { ...call, cwd: carriedCwd } : call)
-      } else if (call.cwd !== undefined) {
-        const { cwd: _drop, ...rest } = call
-        nextCalls.push(rest)
-      } else {
-        nextCalls.push(call)
-      }
-    }
-    if (nextCalls.length === 0) continue
-    const branchToEmit = carriedBranch && carriedBranch !== lastEmittedBranch ? carriedBranch : undefined
-    if (carriedBranch && carriedBranch !== lastEmittedBranch) lastEmittedBranch = carriedBranch
-    const { gitBranch: _oldBranch, ...turnRest } = turn
-    nextTurns.push({
-      ...turnRest,
-      calls: nextCalls,
-      ...(branchToEmit ? { gitBranch: branchToEmit } : {}),
-    })
-  }
-
-  if (changed) cached.turns = nextTurns
-}
-
-function applySupersededCalls(
-  superseded: ReadonlyArray<{ filePath: string; msgId: string }>,
-  section: ProviderSection,
-  diskCache: SessionCache,
-  readOnly: boolean,
-): void {
-  if (superseded.length === 0) return
-  const dropsByFile = new Map<string, Set<string>>()
-  for (const { filePath, msgId } of superseded) {
-    let set = dropsByFile.get(filePath)
-    if (!set) {
-      set = new Set<string>()
-      dropsByFile.set(filePath, set)
-    }
-    set.add(msgId)
-  }
-  for (const [filePath, dropIds] of dropsByFile) {
-    const prevCached = section.files[filePath]
-    if (!prevCached) continue
-    stripSupersededCalls(prevCached, dropIds)
-    if (!readOnly) markCacheDirty(diskCache, 'claude', filePath)
-  }
-}
-
-async function resolveCollidingStubRanks(
-  entries: readonly JournalEntry[],
-  diskCache: SessionCache,
-  section: ProviderSection,
-  stubPathByMsgId: Map<string, string>,
-  bestByMsgId: Map<string, { filePath: string; rank: UsageRank }>,
-  readOnly: boolean,
-): Promise<void> {
-  if (readOnly || stubPathByMsgId.size === 0) return
-  const paths = new Set<string>()
-  for (const entry of entries) {
-    const id = getMessageId(entry)
-    if (!id || bestByMsgId.has(id)) continue
-    const stubPath = stubPathByMsgId.get(id)
-    if (stubPath) paths.add(stubPath)
-  }
-  if (paths.size === 0) return
-  await loadCacheStubs(diskCache, 'claude', paths)
-  for (const stubPath of paths) {
-    const loaded = section.files[stubPath]
-    if (loaded) registerCachedFileBestIds(stubPath, loaded.turns, bestByMsgId)
-  }
-}
-
 async function scanProjectDirs(
   dirs: Array<{ path: string; name: string; source?: SessionSourceMetadata }>,
   seenMsgIds: Set<string>,
@@ -2589,13 +2449,20 @@ async function scanProjectDirs(
   // A stub stands in for its entry. One whose file changed loads its member
   // first, so the append or re-parse below runs exactly as on a full load.
   const stubs = cacheStubs(diskCache, 'claude')
+  // A subagent file seen for the first time (a synced folder can deliver it
+  // after its parent) holds calls the parent's background calls still include.
+  const lateSubagentParents = new Set(discovered.flatMap(({ filePath }, i) => {
+    const at = filePath.lastIndexOf(`${sep}subagents${sep}`)
+    const known = section.files[filePath] ?? stubs?.get(filePath) ?? cacheHiddenFingerprint(diskCache, 'claude', filePath)
+    return at < 0 || !fingerprints[i] || known ? [] : [`${filePath.slice(0, at)}.jsonl`]
+  }))
   if (stubs?.size && !readOnly) {
     await loadCacheStubs(diskCache, 'claude', discovered.flatMap(({ filePath }, i) => {
       const stub = stubs.get(filePath)
-      return stub && fingerprints[i] && reconcileFile(fingerprints[i]!, stub).action !== 'unchanged' ? [filePath] : []
+      return stub && fingerprints[i] && (lateSubagentParents.has(filePath) || reconcileFile(fingerprints[i]!, stub).action !== 'unchanged') ? [filePath] : []
     }))
   }
-  const servedStubs: Array<{ filePath: string; keys: string[][] }> = []
+  const servedStubs: string[][][] = []
   const hiddenUnchanged: string[] = []
 
   for (const [i, { filePath, dirName, source }] of discovered.entries()) {
@@ -2605,18 +2472,20 @@ async function scanProjectDirs(
 
     const cached = section.files[filePath]
     const stub = cached ? undefined : stubs?.get(filePath)
-    const action = reconcileFile(fp, cached ?? stub)
+    const recount = lateSubagentParents.has(filePath)
+      && (!cached || cached.turns.some(turn => turn.calls.some(call => isBackgroundKey(call.deduplicationKey))))
+    const action = recount ? { action: 'modified' as const } : reconcileFile(fp, cached ?? stub)
     // Cached, but in no month this range reports on, and unchanged: nothing to
     // parse or serve. A changed one re-parses as if uncached, as it always did.
     const hidden = cached || stub || readOnly ? undefined : cacheHiddenFingerprint(diskCache, 'claude', filePath)
-    if (hidden && reconcileFile(fp, { fingerprint: hidden }).action === 'unchanged') {
+    if (hidden && !recount && reconcileFile(fp, { fingerprint: hidden }).action === 'unchanged') {
       hiddenUnchanged.push(filePath)
       continue
     } else if (!readOnly && deferToBackgroundFill(filePath, fp, cached ?? stub)) {
       continue
     } else if (stub && (readOnly || action.action === 'unchanged')) {
       if (readOnly && action.action !== 'unchanged') readOnlyServedStale = true
-      servedStubs.push({ filePath, keys: stub.keys })
+      servedStubs.push(stub.keys)
     } else if (cached && (readOnly || action.action === 'unchanged')) {
       if (readOnly && action.action !== 'unchanged') readOnlyServedStale = true
       unchangedFiles.push({ filePath, dirName, source, cached: section.files[filePath]! })
@@ -2650,7 +2519,7 @@ async function scanProjectDirs(
     if (allDiscoveredFiles.has(filePath)) continue
     if (isCacheStub(cached)) {
       // Never a WSL path (those always load in full).
-      if (readOnly || cached.hasPr) servedStubs.push({ filePath, keys: cached.keys })
+      if (readOnly || cached.hasPr) servedStubs.push(cached.keys)
       continue
     }
     const wslStatus = classifyWslCachePath(filePath, wslHomesForOrphans)
@@ -2670,33 +2539,15 @@ async function scanProjectDirs(
     unchangedFiles.push({ filePath, dirName, cached })
   }
 
-  // Pre-seed dedup set and usage winners from cached (unchanged) files.
-  // Never strip between already-cached entries on pre-seed (e.g. adopted
-  // legacy orphans sharing synthetic keys); only a newly parsed file whose
-  // message beats an earlier owner supersedes it below.
-  const bestByMsgId = new Map<string, { filePath: string; rank: UsageRank }>()
-  const stubPathByMsgId = new Map<string, string>()
-  for (const { filePath, cached } of unchangedFiles) {
+  // Pre-seed dedup set from cached (unchanged) files
+  for (const { cached } of unchangedFiles) {
     for (const turn of cached.turns) {
       for (const call of turn.calls) {
         seenMsgIds.add(call.deduplicationKey)
-        if (!isTopLevelClaudeCallKey(call.deduplicationKey)) continue
-        const rank = cachedUsageRank(call.usage)
-        const prev = bestByMsgId.get(call.deduplicationKey)
-        if (!prev || compareUsageRank(rank, prev.rank) > 0) {
-          bestByMsgId.set(call.deduplicationKey, { filePath, rank })
-        }
       }
     }
   }
-  for (const { filePath: stubPath, keys } of servedStubs) {
-    for (const turn of keys) {
-      for (const key of turn) {
-        seenMsgIds.add(key)
-        if (isTopLevelClaudeCallKey(key) && !stubPathByMsgId.has(key)) stubPathByMsgId.set(key, stubPath)
-      }
-    }
-  }
+  for (const keys of servedStubs) for (const turn of keys) for (const key of turn) seenMsgIds.add(key)
   // Only a whole-file parse can replay an older transcript's message ids (a
   // fork or resume); an append's new region never does, so it reads no keys.
   if (hiddenUnchanged.length > 0 && changedFiles.some(f => !f.append)) {
@@ -2794,11 +2645,7 @@ async function scanProjectDirs(
             workerDiscards++
             parsed = undefined
           } else {
-            for (const id of result.parsed.msgIds) {
-              seenMsgIds.add(id)
-              if (!bestByMsgId.has(id)) bestByMsgId.set(id, { filePath, rank: { hasCore: false, total: 0 } })
-            }
-            registerCachedFileBestIds(filePath, result.parsed.turns, bestByMsgId)
+            for (const id of result.parsed.msgIds) seenMsgIds.add(id)
             parsed = result.parsed
           }
         } else if (result?.ok) {
@@ -2833,29 +2680,21 @@ async function scanProjectDirs(
           // re-parse: stated ids, errors and interrupts always, printed ids only
           // while the last cached message (its advisor calls included) has a
           // `git commit` still without them.
-          const lastCalls = cached.turns.at(-1)?.calls ?? []
+          const lastCalls = (cached.turns.at(-1)?.calls ?? []).filter(c => !isBackgroundKey(c.deduplicationKey))
           const lastMessage = lastCalls.at(-1)?.deduplicationKey.replace(/:advisor:\d+$/, '')
           const tailAwaitsPrinted = lastCalls.filter(c => c.deduplicationKey.replace(/:advisor:\d+$/, '') === lastMessage).flatMap(c => c.toolSequence ?? []).flat()
             .some(tool => tool.command !== undefined && runsGitCommit(tool.command) && !tool.printed)
           const appendedCalls = new Set(newEntries?.flatMap(e => e.type === 'assistant'
             ? normalizeContentBlocks((e.message as AssistantMessageContent | undefined)?.content).flatMap(b => b.type === 'tool_use' ? [(b as ToolUseBlock).id] : [])
             : []))
+          // A saved running total is compared with the whole transcript, never a tail.
           const straddles = newEntries !== null && (newEntries.some(e => {
             const id = getMessageId(e)
-            return id !== null && cachedIds.has(id)
+            return e.savedTotal !== undefined || (id !== null && cachedIds.has(id))
           }) || [...toolResultMeta].some(([id, m]) => (m.commits || m.isError || m.interrupted || (m.printed && tailAwaitsPrinted)) && !appendedCalls.has(id)))
           if (!straddles) {
-            const superseded: Array<{ filePath: string; msgId: string }> = []
-            if (newEntries) {
-              await resolveCollidingStubRanks(newEntries, diskCache, section, stubPathByMsgId, bestByMsgId, readOnly)
-            }
             const newTurns = newEntries
-              ? parsedTurnsToCachedTurns(groupIntoTurns(
-                  dedupeStreamingMessageIds(newEntries),
-                  seenMsgIds,
-                  toolResultMeta,
-                  { bestById: bestByMsgId, filePath, superseded },
-                ))
+              ? parsedTurnsToCachedTurns(groupIntoTurns(dedupeStreamingMessageIds(newEntries), seenMsgIds, toolResultMeta))
               : []
 
             const mergedTurns: CachedTurn[] = cached.turns.map(t => ({ ...t, calls: [...t.calls] }))
@@ -2883,20 +2722,7 @@ async function scanProjectDirs(
             // The cached region's dedup keys were not added to seenMsgIds (only
             // unchanged files pre-seed it), so add them now — a full re-parse would
             // have, and later files dedup cross-file against them.
-            for (const t of cached.turns) {
-              for (const c of t.calls) {
-                seenMsgIds.add(c.deduplicationKey)
-                if (!isTopLevelClaudeCallKey(c.deduplicationKey)) continue
-                const rank = cachedUsageRank(c.usage)
-                const prev = bestByMsgId.get(c.deduplicationKey)
-                if (!prev) {
-                  bestByMsgId.set(c.deduplicationKey, { filePath, rank })
-                } else if (compareUsageRank(rank, prev.rank) > 0 && prev.filePath !== filePath) {
-                  superseded.push({ filePath: prev.filePath, msgId: c.deduplicationKey })
-                  bestByMsgId.set(c.deduplicationKey, { filePath, rank })
-                }
-              }
-            }
+            for (const t of cached.turns) for (const c of t.calls) seenMsgIds.add(c.deduplicationKey)
 
             // First-cwd wins, and the first cwd lives in the cached region whenever
             // one was resolved there; only re-derive if the cached region had none.
@@ -2953,7 +2779,6 @@ async function scanProjectDirs(
               ...(mergedLineage ? { lineage: mergedLineage } : {}),
             }
             markCacheDirty(diskCache, 'claude', filePath)
-            applySupersededCalls(superseded, section, diskCache, readOnly)
             filesDone++
             await parseProgress.tick(filesDone)
             if (filesDone % 50 === 0 || filesDone === progressTotal) {
@@ -2965,19 +2790,10 @@ async function scanProjectDirs(
           // Straddled: fall through to the full re-parse below.
         }
 
-        const superseded: Array<{ filePath: string; msgId: string }> = []
-        if (parsed === undefined) {
-          parsed = await parseClaudeFileFull(
-            filePath,
-            seenMsgIds,
-            { bestById: bestByMsgId, filePath, superseded },
-            entries => resolveCollidingStubRanks(entries, diskCache, section, stubPathByMsgId, bestByMsgId, readOnly),
-          )
-        }
+        if (parsed === undefined) parsed = await parseClaudeFileFull(filePath, seenMsgIds)
         if (!parsed) { filesDone++; await parseProgress.tick(filesDone); continue }
 
         await installClaudeFile(filePath, info, parsed)
-        applySupersededCalls(superseded, section, diskCache, readOnly)
       } catch (err) {
         // A single malformed Claude session file must not abort the whole run — that
         // would empty the daily-cache backfill and wipe the trend/history (issue #441,
@@ -3086,7 +2902,7 @@ async function scanProjectDirs(
       // lose every call that lands in the requested day (issue #852). Only
       // `assistantCalls`/`timestamp` are touched — see classifiedTurnSlicedToRange.
       const sliced = dateRange ? classifiedTurnSlicedToRange(classified, dateRange) : classified
-      if (sliced) classifiedTurns.push(sliced)
+      if (sliced) classifiedTurns.push(...splitBackgroundTurn(sliced))
     }
     // Captured from the FULL turn list, which the date slice above can strip of
     // the turn a branch was first seen on. Lets the by-branch report keep this
@@ -3499,16 +3315,20 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
   const modelForCost = isAntigravity ? antigravityPricingModel(call.model) : call.model
   // Older Antigravity session shards stored a token-derived price alongside the usage.
   const storedCostUSD = isAntigravity ? undefined : call.costUSD
+  // A statusline or background call is a usage delta that can span several requests, so no per-request tier.
+  const isBackground = isBackgroundKey(call.deduplicationKey)
+  const tierPromptTokens = isBackground || call.deduplicationKey.startsWith(STATUSLINE_KEY_PREFIX)
+    ? 0
+    : promptTokensOf(u.inputTokens, u.cacheCreationInputTokens, u.cacheReadInputTokens, u.cacheCreationOneHourTokens)
   const priceAt = (applyDiscount: boolean, output = outputForCost) => calculateCost(
     pricingModelAt(modelForCost, call.timestamp), u.inputTokens, output,
     u.cacheCreationInputTokens, u.cacheReadInputTokens,
-    u.webSearchRequests, call.speed, u.cacheCreationOneHourTokens, call.provider, applyDiscount,
-    // A statusline call is a usage delta that can span several requests, so no per-request tier.
-    call.deduplicationKey.startsWith(STATUSLINE_KEY_PREFIX) ? 0 : undefined,
+    u.webSearchRequests, call.speed, u.cacheCreationOneHourTokens, call.provider, applyDiscount, tierPromptTokens,
   )
   const listCostUSD = priceAt(false)
   const fallbackCostUSD = storedCostUSD === undefined ? recordedCostFallback(call.model, listCostUSD, call.fallbackCostUSD) : undefined
   const tokenPriced = storedCostUSD === undefined && fallbackCostUSD === undefined
+  const speedEstimated = tokenPriced && speedPriceIsEstimated(pricingModelAt(modelForCost, call.timestamp), call.speed, tierPromptTokens, call.provider)
   const discounted = tokenPriced && hasPriceDiscounts()
   const costUSD = discounted ? priceAt(true) : listCostUSD
   const apiCall = applyLocalModelSavings({
@@ -3524,7 +3344,7 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
       webSearchRequests: u.webSearchRequests,
     },
     costUSD: storedCostUSD ?? fallbackCostUSD ?? costUSD,
-    isEstimated: call.isEstimated || (storedCostUSD === undefined && isStandInPricedAt(call.model, call.timestamp)) || undefined,
+    isEstimated: call.isEstimated || speedEstimated || (storedCostUSD === undefined && isStandInPricedAt(call.model, call.timestamp)) || undefined,
     tools: call.tools,
     mcpTools: extractMcpTools(call.tools),
     skills: call.skills,
@@ -3556,7 +3376,7 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
     ...(call.route ? { route: call.route } : {}),
     ...(call.billing ? { billing: call.billing } : {}),
     ...(call.effort ? { effort: call.effort } : {}),
-    ...(call.supplementaryAccounting || isHermesObservationKey(call.deduplicationKey)
+    ...(call.supplementaryAccounting || isBackground || isHermesObservationKey(call.deduplicationKey)
       ? { supplementaryAccounting: true }
       : {}),
   })
@@ -3568,7 +3388,7 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
     : 'calculated'
   // A cached Claude call is flagged only for its estimated placeholder output;
   // its input and cache tokens are recorded, so only the output share is estimated.
-  if (apiCall.costBasis === 'estimated' && call.provider === 'claude' && call.isEstimated && tokenPriced && !isStandInPricedAt(call.model, call.timestamp)) {
+  if (apiCall.costBasis === 'estimated' && call.provider === 'claude' && call.isEstimated && tokenPriced && !speedEstimated && !isStandInPricedAt(call.model, call.timestamp)) {
     apiCall.estimatedCostUSD = Math.min(apiCall.costUSD, Math.max(0, costUSD - priceAt(discounted, 0)))
   }
   if (costUSD < listCostUSD && !apiCall.isLocalSavings) apiCall.listCostUSD = listCostUSD
@@ -3852,29 +3672,25 @@ function joinCopilotCompactionRows(turns: ClassifiedTurn[], rows: ClassifiedTurn
 function mergeBoundaryCalls(cachedCalls: CachedCall[], newCalls: CachedCall[]): CachedCall[] {
   const combined = [...cachedCalls, ...newCalls]
   const firstIdx = new Map<string, number>()
-  const keepIdx = new Map<string, number>()
-  const keepRank = new Map<string, UsageRank>()
+  const lastIdx = new Map<string, number>()
   for (let i = 0; i < combined.length; i++) {
-    const call = combined[i]!
-    const key = call.deduplicationKey
+    const key = combined[i]!.deduplicationKey
     if (key.startsWith('claude:')) continue
     if (!firstIdx.has(key)) firstIdx.set(key, i)
-    const rank = cachedUsageRank(call.usage)
-    const prev = keepRank.get(key)
-    if (!prev || compareUsageRank(rank, prev) >= 0) {
-      keepRank.set(key, rank)
-      keepIdx.set(key, i)
-    }
+    lastIdx.set(key, i)
   }
-  if (keepIdx.size === 0) return combined
+  if (lastIdx.size === 0) return combined
   const result: CachedCall[] = []
   for (let i = 0; i < combined.length; i++) {
     const call = combined[i]!
     const key = call.deduplicationKey
     if (key.startsWith('claude:')) { result.push(call); continue }
-    if (keepIdx.get(key) !== i) continue
-    const firstTs = combined[firstIdx.get(key)!]!.timestamp
-    result.push(firstTs !== call.timestamp ? { ...call, timestamp: firstTs } : call)
+    if (lastIdx.get(key) !== i) continue
+    if (firstIdx.get(key) !== i) {
+      result.push({ ...call, timestamp: combined[firstIdx.get(key)!]!.timestamp })
+      continue
+    }
+    result.push(call)
   }
   return result
 }
@@ -3886,8 +3702,22 @@ async function parseClaudeEntries(
   // Rich-capture collectors, populated from the RAW entry before compaction
   // strips toolUseResult / ai-title / pr-link / isSidechain.
   collectors?: { toolResultMeta?: Map<string, ToolResultMeta>; sessionMeta?: SessionMeta },
+  narrowPrinted = true,
 ): Promise<JournalEntry[] | null> {
   const entries: JournalEntry[] = []
+  const startOffset = tracker.lastCompleteLineOffset
+  // Printed ids reach a call only when it runs `git commit`, or through the
+  // append straddle check when the call is not in the appended entries. So a
+  // result whose call already appeared, never as a `git commit`, is not searched;
+  // should that id later appear as one, the file is read again in full.
+  const callRunsCommit = new Map<string, boolean>()
+  const unsearched = new Set<string>()
+  let searchAgain = false
+  const wantsPrinted = (id: unknown): boolean => {
+    if (!narrowPrinted || callRunsCommit.get(id as string) !== false) return true
+    unsearched.add(id as string)
+    return false
+  }
   let hasLines = false
   for await (const line of readSessionLines(filePath, undefined, {
     largeLineAsBuffer: true,
@@ -3895,11 +3725,32 @@ async function parseClaudeEntries(
     ...(startByteOffset !== undefined ? { startByteOffset } : {}),
   })) {
     hasLines = true
-    const entry = parseJsonlLine(line)
+    const large: { entry?: JournalEntry } = {}
+    const entry = parseJsonlLine(line, large)
     if (!entry) continue
-    if (collectors?.toolResultMeta) collectToolResultMeta(largeToolResultEntry(line, entry), collectors.toolResultMeta)
+    if (collectors?.toolResultMeta) collectToolResultMeta(large.entry ?? entry, collectors.toolResultMeta, wantsPrinted)
     if (collectors?.sessionMeta) collectSessionMeta(entry, collectors.sessionMeta)
-    entries.push(compactEntry(entry))
+    const compact = compactEntry(entry)
+    if (narrowPrinted && compact.type === 'assistant') {
+      for (const b of normalizeContentBlocks((compact.message as AssistantMessageContent | undefined)?.content)) {
+        if (b.type !== 'tool_use') continue
+        const { id, input } = b as ToolUseBlock
+        const command = (input as Record<string, unknown> | undefined)?.['command']
+        const runs = typeof command === 'string' && runsGitCommit(command)
+        if (runs && unsearched.has(id)) searchAgain = true
+        if (!callRunsCommit.get(id)) callRunsCommit.set(id, runs)
+      }
+    }
+    entries.push(compact)
+  }
+  if (searchAgain && collectors) {
+    tracker.lastCompleteLineOffset = startOffset
+    collectors.toolResultMeta?.clear()
+    if (collectors.sessionMeta) {
+      for (const key of Object.keys(collectors.sessionMeta)) delete (collectors.sessionMeta as Record<string, unknown>)[key]
+      Object.assign(collectors.sessionMeta, emptySessionMeta())
+    }
+    return parseClaudeEntries(filePath, tracker, startByteOffset, collectors, false)
   }
   if (!hasLines || entries.length === 0) return null
   return entries
@@ -3948,8 +3799,6 @@ function claudeLineageForParse(
 export async function parseClaudeFileFull(
   filePath: string,
   seenMsgIds: Set<string>,
-  dedup?: ClaudeMsgDedup,
-  onBeforeGroup?: (entries: JournalEntry[]) => Promise<void>,
 ): Promise<ClaudeFileParse | null> {
   const tracker = { lastCompleteLineOffset: 0 }
   const toolResultMeta = new Map<string, ToolResultMeta>()
@@ -3957,9 +3806,9 @@ export async function parseClaudeFileFull(
   const entries = await parseClaudeEntries(filePath, tracker, undefined, { toolResultMeta, sessionMeta })
   if (!entries) return null
 
-  const dedupedEntries = dedupeStreamingMessageIds(entries)
-  if (onBeforeGroup) await onBeforeGroup(dedupedEntries)
-  const turns = groupIntoTurns(dedupedEntries, seenMsgIds, toolResultMeta, dedup)
+  const deduped = dedupeStreamingMessageIds(entries)
+  const background = await claudeBackgroundCalls(filePath, deduped, sessionMeta)
+  const turns = groupIntoTurns(deduped, seenMsgIds, toolResultMeta, background)
   const cwd = extractCanonicalCwd(entries)
   return {
     lastCompleteLineOffset: tracker.lastCompleteLineOffset,
@@ -4048,8 +3897,8 @@ function cachedFileNeedsProviderReparse(providerName: string, sourcePath: string
   // reparses. A sessions.db source's fingerprint folds in the WAL already.
   if (providerName === 'devin') return sourcePath.endsWith('.json')
 
-  // A Grok session dir parses to nothing while logs/unified.jsonl holds its
-  // session, which its fingerprint does not track. Once the log rotates or is
+  // A Grok session dir whose turns cannot be told apart parses to nothing while
+  // logs/unified.jsonl holds its session, which its fingerprint does not track. Once the log rotates or is
   // truncated past it, the dir has to count again.
   if (providerName === 'grok') return cached.turns.length === 0
 
@@ -4069,9 +3918,9 @@ function sessionTitleOf(provider: Provider, sourcePath: string): string | undefi
   }
 }
 
-/// Per-source lineage resolver. Kimi Code and Antigravity record parent/child
-/// evidence on disk outside Claude's own transcript; the rest of the
-/// providers return `undefined` so the install path is a no-op for them
+/// Per-source lineage resolver. Kimi Code, Antigravity and Grok Build
+/// record parent/child evidence on disk outside Claude's own transcript;
+/// the rest of the providers return `undefined` so the install path is a no-op for them
 /// (no `state.json` re-reads, no extra I/O on codex/copilot/etc.). The
 /// Claude install path is handled inline by `installClaudeFile`, which
 /// already owns the parent's `agentSpawnLinks` and the child's
@@ -4081,6 +3930,8 @@ async function resolveProviderLineage(
   source: SessionSource,
 ): Promise<SessionLineage | undefined> {
   if (providerName === 'antigravity') return antigravityLineageForSource(source.path)
+  if (basename(source.path) === HOST_SESSION_DB || (providerName === 'grok' && basename(source.path) === 'usage.json')) return hostSessionLineage(dirname(source.path))
+  if (providerName === 'grok' && basename(source.path) === 'updates.jsonl') return grokSessionLineage(dirname(source.path))
   if (providerName !== 'kimicode') return undefined
   const agentId = source.sourceId || basename(dirname(source.path))
   return kimicodeLineageForSource(source.path, agentId)
@@ -4512,10 +4363,16 @@ export async function parseProviderSources(
   // Parser dedup: cross-provider keys + cached file keys.
   // Separate from seenKeys so parsing doesn't suppress query-time output.
   const parserDedup = new Set(seenKeys)
+  const marksUsage = providerName === 'opencode' || providerName === 'kilo-code'
   for (const { cached } of unchangedSources) {
     for (const turn of cached.turns) {
       for (const call of turn.calls) {
         parserDedup.add(call.deduplicationKey)
+        if (marksUsage) {
+          const u = call.usage
+          markSeenUsage(parserDedup, call.deduplicationKey, Boolean(call.costUSD || call.fallbackCostUSD || u.inputTokens || u.outputTokens
+            || u.reasoningTokens || u.cacheReadInputTokens || u.cacheCreationInputTokens))
+        }
       }
     }
   }
@@ -4647,8 +4504,8 @@ export async function parseProviderSources(
         const canonicalCalls = await Promise.all(providerCalls.map(canonicalizeProviderCallProject))
         const turns = providerCallsToCachedTurns(canonicalCalls)
         const prLinks = [...new Set(canonicalCalls.flatMap(call => call.prLinks ?? []))]
-        // Provider-recorded parent/child lineage (CB-1, slice 1). Kimi Code and
-        // Antigravity are the non-Claude providers that record evidence on disk;
+        // Provider-recorded parent/child lineage (CB-1, slice 1). Kimi Code,
+        // Antigravity and the Grok Build agent host record evidence on disk;
         // every other provider returns `undefined` here, so the install path
         // stays a no-op for them.
         const sourceLineage = await resolveProviderLineage(providerName, source)
@@ -5325,9 +5182,7 @@ export async function parseProviderSources(
   // An imported Cursor usage export replaces this provider's local estimates
   // for the time it covers. Decided here, at serve time, so the cached local
   // calls stay intact and removing the import restores them.
-  const importCoverage = replacedProviders().includes(providerName)
-    ? await loadCursorImport().then(store => store && coverageFor(store), () => null)
-    : null
+  const importCoverage = replacedProviders().includes(providerName) ? await loadImportCoverage(providerName) : null
   // A metered Quick Desktop call supersedes its session's sessions.db estimate
   // here, whatever was parsed when: metrics can land without sessions.db
   // changing, and the metered call outlives its metrics file in the cache.
@@ -5638,7 +5493,7 @@ export async function parseProviderSources(
           // per leg after the equal-timestamp coalescing above.
           deduplicationKey: `copilot:${sessionId}:shutdown-residual:${model}:${leg.ts}`,
           supplementaryAccounting: true,
-          costBasis: 'calculated',
+          ...(speedPriceIsEstimated(model, 'standard', promptTokensOf(input, cacheWrite, cacheRead), 'copilot') ? { isEstimated: true, costBasis: 'estimated' as const } : { costBasis: 'calculated' as const }),
         })
         residualsBySession.set(sessionId, calls)
       }
@@ -6154,11 +6009,13 @@ function carryLinkageFields(rebuilt: SessionSummary, original: SessionSummary): 
   if (original.ambiguousSpawnAgentIds?.length) rebuilt.ambiguousSpawnAgentIds = original.ambiguousSpawnAgentIds
   if (original.title) rebuilt.title = original.title
   if (original.agentType) rebuilt.agentType = original.agentType
+  if (original.agentMetaPath) rebuilt.agentMetaPath = original.agentMetaPath
   if (original.agentName) rebuilt.agentName = original.agentName
   if (original.agentStartedAt) rebuilt.agentStartedAt = original.agentStartedAt
   if (original.lineage) rebuilt.lineage = original.lineage
   if (original.retained) rebuilt.retained = original.retained
   if (original.projectSplit) rebuilt.projectSplit = original.projectSplit
+  if (original.identity) rebuilt.identity = original.identity
 }
 
 /// Session-level views (session rows, PR attribution, subagent folds) need one
@@ -6767,6 +6624,90 @@ function claudeLedgerUsageKey(call: ParsedApiCall): string {
   return `${claudeLedgerModelIdentity(call.model).base}|${u.inputTokens}|${u.outputTokens}|${u.cacheCreationInputTokens}|${u.cacheReadInputTokens}|${u.webSearchRequests}`
 }
 
+const CLAUDE_LEDGER_KEY_PREFIX = 'claude-cowork-ledger:'
+
+/// One usage ledger can sit under more than one Claude Desktop root, as a copy
+/// left behind when Desktop moves its data. Its keys carry the file's path, so
+/// each copy of a row would count again. A row counts once per path below its
+/// root, from the earliest root in discovery order that holds it. Rows that
+/// differ in any token count are never merged; the recorded cost is not
+/// compared, as one file already keeps one row per session, time and model.
+function oneCopyPerClaudeLedgerRow(projects: ProjectSummary[], sources: SessionSource[]): ProjectSummary[] {
+  const files = new Map(sources.flatMap((source, rank) =>
+    source.sourcePath ? [[source.path, { rank, rel: relative(source.sourcePath, source.path) }] as const] : []))
+  const rowOf = (call: ParsedApiCall): { rank: number; id: string } | undefined => {
+    const key = call.deduplicationKey
+    if (!key.startsWith(CLAUDE_LEDGER_KEY_PREFIX)) return undefined
+    let end = -1
+    let file: { rank: number; rel: string } | undefined
+    for (let at = key.indexOf('.ndjson:', CLAUDE_LEDGER_KEY_PREFIX.length); at >= 0 && !file; at = key.indexOf('.ndjson:', at + 1)) {
+      end = at + '.ndjson'.length
+      file = files.get(key.slice(CLAUDE_LEDGER_KEY_PREFIX.length, end))
+    }
+    if (!file) return undefined
+    const u = call.usage
+    return {
+      rank: file.rank,
+      id: [file.rel, key.slice(end), u.inputTokens, u.outputTokens, u.cacheCreationInputTokens, u.cacheReadInputTokens, u.webSearchRequests].join('\0'),
+    }
+  }
+  const earliest = new Map<string, number>()
+  let copies = 0
+  for (const project of projects) {
+    for (const session of project.sessions) {
+      for (const turn of session.turns) {
+        for (const call of turn.assistantCalls) {
+          const row = rowOf(call)
+          if (!row) continue
+          const rank = earliest.get(row.id)
+          if (rank !== undefined) copies++
+          if (rank === undefined || row.rank < rank) earliest.set(row.id, row.rank)
+        }
+      }
+    }
+  }
+  if (copies === 0) return projects
+  const kept = new Set<string>()
+  return filterProjectsByCall(projects, call => {
+    const row = rowOf(call)
+    if (!row) return true
+    if (earliest.get(row.id) !== row.rank || kept.has(row.id)) return false
+    kept.add(row.id)
+    return true
+  })
+}
+
+/// A read-only parse serves cached ledger files that discovery did not return
+/// (a snapshot discovers nothing). Without this they would be served as
+/// transcript orphans, skipping the per-root and transcript-twin passes the
+/// full answer applies.
+function cachedClaudeLedgerSources(diskCache: SessionCache): SessionSource[] {
+  const roots = getDesktopSessionsDirs()
+  return cacheEntriesInLoadOrder(diskCache, 'claude').flatMap(([path, entry]) => {
+    const firstKey = isCacheStub(entry) ? entry.keys[0]?.[0] : entry.turns[0]?.calls[0]?.deduplicationKey
+    if (!firstKey?.startsWith(`${CLAUDE_LEDGER_KEY_PREFIX}${path}:`)) return []
+    const root = roots.find(candidate => path.startsWith(candidate + sep))
+    return [{
+      path,
+      project: 'Claude Cowork',
+      provider: 'claude',
+      sourceKind: 'claude-desktop-ledger' as const,
+      ...(root ? { sourceId: claudeDesktopSourceId(root), sourceLabel: 'Claude Desktop', sourcePath: root } : {}),
+    }]
+  })
+}
+
+/// Cached ledger files come in cache order; the full parse ranks roots in
+/// discovery order, so a read-only parse must too.
+function inDesktopRootOrder(sources: SessionSource[]): SessionSource[] {
+  const roots = getDesktopSessionsDirs()
+  const rank = (source: SessionSource) => {
+    const index = roots.indexOf(source.sourcePath ?? '')
+    return index < 0 ? roots.length : index
+  }
+  return [...sources].sort((a, b) => rank(a) - rank(b))
+}
+
 /// Claude Desktop 3p writes a usage-ledger record alongside a Claude
 /// transcript. The two records have different keys, so the normal parser
 /// deduplication cannot see that they are the same request. Keep the
@@ -7340,7 +7281,7 @@ function parseAllSessionsUnfiltered(dateRange?: DateRange, providerFilter?: stri
 function canServeCompleteSnapshot(cache: SessionCache, providerFilter?: string, sinceMs?: number): boolean {
   if (!isCacheComplete(cache, providerFilter, sinceMs)) return false
   const sections = providerFilter && providerFilter !== 'all'
-    ? ([[providerFilter, cache.providers[providerFilter]]] as const).filter((entry): entry is readonly [string, ProviderSection] => entry[1] != null)
+    ? readersOf(providerFilter).map(name => [name, cache.providers[name]] as const).filter((entry): entry is readonly [string, ProviderSection] => entry[1] != null)
     : Object.entries(cache.providers)
   return sections.some(([name]) => hasCachedEntries(cache, name))
     && sections.every(([name, section]) => section.envFingerprint === computeEnvFingerprint(name))
@@ -7541,7 +7482,11 @@ async function runParseInner(
   traceTiming('discovery', ` sources=${allSources.length}`)
 
   const claudeSources = allSources.filter(s => s.provider === 'claude')
-  const claudeLedgerSources = claudeSources.filter(s => s.sourceKind === 'claude-desktop-ledger')
+  const discoveredLedgerSources = claudeSources.filter(s => s.sourceKind === 'claude-desktop-ledger')
+  const discoveredLedgerPaths = new Set(discoveredLedgerSources.map(s => s.path))
+  const claudeLedgerSources = readOnly
+    ? inDesktopRootOrder([...discoveredLedgerSources, ...cachedClaudeLedgerSources(diskCache).filter(s => !discoveredLedgerPaths.has(s.path))])
+    : discoveredLedgerSources
   const claudeProjectSources = claudeSources.filter(s => s.sourceKind !== 'claude-desktop-ledger')
   const nonClaudeSources = allSources.filter(s => s.provider !== 'claude')
 
@@ -7616,7 +7561,7 @@ async function runParseInner(
           saveProgress,
           readOnly,
         )
-        claudeProjects.push(...deduplicateClaudeDesktopLedger(ledgerProjects, claudeProjects))
+        claudeProjects.push(...deduplicateClaudeDesktopLedger(oneCopyPerClaudeLedgerRow(ledgerProjects, claudeLedgerSources), claudeProjects))
       }
       if (claudeSources.length > 0) emitScanProgress({ kind: 'provider', provider: 'claude', state: 'done', files: claudeSources.length })
       clearProviderIssue('claude', 'parse', 'eacces')
@@ -7665,7 +7610,7 @@ async function runParseInner(
     // time to `otherProjects`.
     if (providerName === 'claude') continue
     // Skip if filtered to a different provider
-    if (providerFilter && providerFilter !== 'all' && providerFilter !== providerName) continue
+    if (providerFilter && providerFilter !== 'all' && !readersOf(providerFilter).includes(providerName)) continue
     const section = diskCache.providers[providerName]
     if (!section || !hasCachedEntries(diskCache, providerName)) continue
     const hasWslCachedSources = Object.keys(section.files).some(isWslUncPath)
@@ -7708,7 +7653,7 @@ async function runParseInner(
   const discoveryFailed = new Set([...discovery.failedProviders, ...permissionSkippedProviders])
   let completenessChanged = false
   if (!readOnly && !deferredForFirstPaint) {
-    const walked = scopedRun ? [providerFilter!] : Object.keys(diskCache.providers)
+    const walked = scopedRun ? readersOf(providerFilter!) : Object.keys(diskCache.providers)
     for (const provider of walked) {
       if (discoveryFailed.has(provider)) continue
       const floor = dateFloorSkippedProviders.has(provider) ? rangeStartMs : undefined

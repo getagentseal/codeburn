@@ -1,6 +1,7 @@
 import { behavioralCallWeight } from './behavioral-weight.js'
-import { billableOutputTokens, cacheWriteCostPerToken, fallbackRawModelDisplayName, getModelCosts, getShortModelName, pricingModelAt, sanitizeModelForDisplay, tieredCostsFor, type ModelCosts } from './models.js'
+import { billableOutputTokens, billedCostsFor, cacheWriteCostPerToken, fallbackRawModelDisplayName, getModelCosts, getShortModelName, pricingModelAt, sanitizeModelForDisplay, type ModelCosts } from './models.js'
 import { getProvider } from './providers/index.js'
+import { toolOf } from './tools.js'
 import { formatCost, formatTokens } from './format.js'
 import { renderTable, type TableColumn } from './text-table.js'
 import type { ProjectSummary } from './types.js'
@@ -72,7 +73,7 @@ export async function aggregateAudit(projects: ProjectSummary[]): Promise<AuditR
         for (const call of turn.assistantCalls) {
           const provider = call.provider || 'unknown'
           const model = call.model || 'unknown'
-          const key = `${provider} ${model}`
+          const key = `${toolOf(provider)} ${model}`
           let bucket = buckets.get(key)
           if (!bucket) {
             bucket = {
@@ -120,7 +121,7 @@ export async function aggregateAudit(projects: ProjectSummary[]): Promise<AuditR
           const rates = pricingModel === bucket.model ? bucket.rates : getModelCosts(pricingModel)
           if (rates) {
             const promptTokens = u.inputTokens + cacheReadForCall + u.cacheCreationInputTokens
-            const tiered = tieredCostsFor(pricingModel, rates, promptTokens, bucket.provider)
+            const tiered = billedCostsFor(pricingModel, promptTokens, provider) ?? rates
             const outputForCall = billableOutputTokens(bucket.provider, u.outputTokens, u.reasoningTokens)
             bucket.recomputed.input += u.inputTokens * tiered.inputCostPerToken
             bucket.recomputed.output += outputForCall * tiered.outputCostPerToken
@@ -174,7 +175,7 @@ export async function aggregateAudit(projects: ProjectSummary[]): Promise<AuditR
     }
     const rates = bucket.rates
     rows.push({
-      provider: bucket.provider,
+      provider: toolOf(bucket.provider),
       providerDisplayName: meta.displayName,
       model: bucket.model,
       modelDisplayName: meta.formatModel(bucket.model),

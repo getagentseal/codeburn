@@ -59,9 +59,9 @@ Sync sends token counts, costs, models, and projects, never prompts or code. Thi
 | `codeburn gateway-totals` | Show whether Vercel AI Gateway spend counts toward totals (`include`, `exclude`) |
 | `codeburn doctor` | Per-provider detection status: paths probed, sessions found, parse health (`--json`, `--provider`) |
 | `codeburn audit` | Per provider-model token source table: where every number comes from |
-| `codeburn context` | What fills a session's context window: interactive browser (Claude Code and Codex) |
+| `codeburn context` | What fills a session's context window: interactive browser (Claude Code, Codex and Grok Build) |
 | `codeburn context <id> --json` | The same context tree, scriptable |
-| `codeburn sessions --id <id> --why` | Why one session cost what it did: findings, spend by prompt, and each prompt's model calls and tools (`--format json` for the desktop view). Claude Code sessions are read from their transcript; Antigravity and Copilot sessions from CodeBurn's stored data, or from their files when not stored yet, without writing to the cache |
+| `codeburn sessions --id <id> --why` | Why one session cost what it did: findings, spend by prompt, and each prompt's model calls and tools (`--format json` for the desktop view). Claude Code sessions are read from their transcript; Antigravity, Copilot and Grok Build sessions from CodeBurn's stored data, or from their files when not stored yet, without writing to the cache. Grok Build chats also show what their files still hold: each step's input and output, helpers' tasks, goals and what fills the context |
 | `codeburn optimize` | Scan for waste and print copy-paste fixes (last 30 days) |
 | `codeburn optimize -p week` | Scope the waste scan to the last 7 days |
 | `codeburn compare` | Side-by-side model comparison |

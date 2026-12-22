@@ -309,7 +309,7 @@ struct MenubarSecondRowTests {
         // exhausted and Claude's 5-hour window is the busier of its two, while the
         // headline rule answers Monthly 9.5% and Weekly 5% and so reports a
         // machine that is nowhere near a limit.
-        let cursor = summary(.cursor, details: [
+        let cursor = summary(.grok, details: [
             QuotaSummary.Window(label: "API", percent: 1.0, resetsAt: nil),
             QuotaSummary.Window(label: "Monthly", percent: 0.095, resetsAt: nil),
         ])
@@ -599,7 +599,22 @@ struct MenubarSecondRowTests {
         }
     }
 
+    @Test("the brand flame glyph keeps the SF flame's box at both title sizes")
+    @MainActor
+    func brandGlyphKeepsTheSymbolBox() throws {
+        let mark = try #require(MenubarMarkImage.load())
+        for pointSize in [CGFloat(13), MenubarRowTypography.twoRowAttachmentPointSize] {
+            let configuration = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .medium)
+            let symbol = try #require(
+                NSImage(systemSymbolName: "flame.fill", accessibilityDescription: nil)?
+                    .withSymbolConfiguration(configuration)
+            )
+            #expect(MenubarMarkImage.glyph(mark, in: symbol.size).size == symbol.size)
+        }
+    }
+
     @Test("the two rows AppKit lays out fit the menu bar for every row combination")
+    @MainActor
     func twoRowsFitTheMenuBarForEveryRowCombination() {
         // Same composition the status item renders: an inline flame attachment at
         // the two-row point size, the badge text, then the second row under a
@@ -615,6 +630,7 @@ struct MenubarSecondRowTests {
             )
             let flame = NSImage(systemSymbolName: "flame.fill", accessibilityDescription: "CodeBurn")?
                 .withSymbolConfiguration(configuration)
+                .flatMap { symbol in MenubarMarkImage.load().map { MenubarMarkImage.glyph($0, in: symbol.size) } }
             let attachment = NSTextAttachment()
             attachment.image = flame
             if let size = flame?.size {

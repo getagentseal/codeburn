@@ -79,13 +79,6 @@ const AUTO_COMPACT_ZERO_USAGE = {
   },
 }
 
-const ALL_ZERO_USAGE = {
-  input_tokens: 0,
-  output_tokens: 0,
-  cache_creation_input_tokens: 0,
-  cache_read_input_tokens: 0,
-}
-
 async function withTempClaudeEnv(fn: (ctx: { projectDir: string; cacheDir: string }) => Promise<void>): Promise<void> {
   const prevEnv = new Map<string, string | undefined>()
   for (const k of CLEANUP_ENV_KEYS) prevEnv.set(k, process.env[k])
@@ -123,15 +116,18 @@ describe('Claude auto-compact zero-usage dedup (#1992)', () => {
       content: [{ type: 'tool_use', id: 'tu-1', name: 'Read', input: { file_path: '/a.ts' } }],
     }))!
     const compact1h = parseJsonlLine(assistantLine('msg-1', '2026-07-10T10:01:00.000Z', AUTO_COMPACT_ZERO_USAGE, {
-      content: [{ type: 'tool_use', id: 'tu-2', name: 'Bash', input: { command: 'npm test' } }],
+      content: [{ type: 'tool_use', id: 'tu-1', name: 'Read', input: { file_path: '/a.ts' } }],
     }))!
-    const compactAllZero = parseJsonlLine(assistantLine('msg-1', '2026-07-10T10:01:00.000Z', ALL_ZERO_USAGE))!
+    const compact5m = parseJsonlLine(assistantLine('msg-1', '2026-07-10T10:01:00.000Z', {
+      ...AUTO_COMPACT_ZERO_USAGE,
+      cache_creation: { ephemeral_5m_input_tokens: 2_000 },
+    }))!
 
     for (const pair of [
       [orig, compact1h],
       [compact1h, orig],
-      [orig, compactAllZero],
-      [compactAllZero, orig],
+      [orig, compact5m],
+      [compact5m, orig],
     ] as JournalEntry[][]) {
       const deduped = dedupeStreamingMessageIds(pair)
       expect(deduped).toHaveLength(1)
@@ -142,10 +138,6 @@ describe('Claude auto-compact zero-usage dedup (#1992)', () => {
       expect(call!.usage.cacheCreationInputTokens).toBe(2_000)
       expect(call!.usage.cacheReadInputTokens).toBe(294_000)
     }
-
-    // Sibling tool_use blocks remain intact when the first entry wins.
-    const merged = parseApiCall(dedupeStreamingMessageIds([orig, compact1h])[0]!)!
-    expect(merged.tools).toEqual(expect.arrayContaining(['Read', 'Bash']))
   })
 
   it('prefers non-zero top-level usage even when a zeroed copy carries larger ephemeral_1h', () => {
@@ -192,7 +184,7 @@ describe('Claude auto-compact zero-usage dedup (#1992)', () => {
     }
   })
 
-  it('keeps the larger-usage record across two files regardless of file discovery order and with workers', async () => {
+  it('keeps the record with usage across two files regardless of file discovery order and with workers', async () => {
     for (const compactFirst of [false, true]) {
       for (const workers of [undefined, '2']) {
         await withTempClaudeEnv(async ({ projectDir }) => {
@@ -250,7 +242,7 @@ describe('Claude auto-compact zero-usage dedup (#1992)', () => {
     }
   })
 
-  it('promotes the original record across warm cache refreshes when it arrives after the zero-usage file', async () => {
+  it('counts the original when it arrives after the file with the copy was cached', async () => {
     await withTempClaudeEnv(async ({ projectDir }) => {
       const compactPath = join(projectDir, '01-compact.jsonl')
       await writeFile(compactPath, [
@@ -258,8 +250,8 @@ describe('Claude auto-compact zero-usage dedup (#1992)', () => {
         assistantLine('msg-late', '2026-07-10T10:01:01.000Z', AUTO_COMPACT_ZERO_USAGE),
       ].join('\n') + '\n')
 
-      const firstPass = await parseAllSessions(RANGE, 'claude')
-      expect(firstPass[0]!.sessions[0]!.totalCacheReadTokens).toBe(0)
+      // Alone, the copy says nothing about what the message used.
+      expect(await parseAllSessions(RANGE, 'claude')).toEqual([])
 
       // Later, the file containing the full original usage appears.
       const origPath = join(projectDir, '02-orig.jsonl')
@@ -274,12 +266,19 @@ describe('Claude auto-compact zero-usage dedup (#1992)', () => {
       expect(secondPass[0]!.totalApiCalls).toBe(1)
       expect(secondPass[0]!.sessions[0]!.totalCacheReadTokens).toBe(294_000)
 
-      // Third warm pass confirms the superseded file stayed stripped in cache.
       clearSessionCache()
       const thirdPass = await parseAllSessions(RANGE, 'claude')
       expect(thirdPass[0]!.totalApiCalls).toBe(1)
       expect(thirdPass[0]!.sessions[0]!.totalCacheReadTokens).toBe(294_000)
     })
+  })
+
+  it('still counts a call that records no tokens at all', () => {
+    const row = parseJsonlLine(assistantLine('msg-none', '2026-07-10T10:00:01.000Z', {
+      input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0,
+      cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 0 },
+    }))!
+    expect(dedupeStreamingMessageIds([row])).toEqual([row])
   })
 
   it('preserves guard session cost when an auto-compact zero-usage copy follows the original', async () => {
@@ -288,7 +287,7 @@ describe('Claude auto-compact zero-usage dedup (#1992)', () => {
       const origOnly = join(dir, 'orig.jsonl')
       const withCompact = join(dir, 'with-compact.jsonl')
       const aOrig = assistantLine('msg-g', '2026-07-10T10:00:01.000Z', ORIGINAL_USAGE)
-      const aCompact = assistantLine('msg-g', '2026-07-10T10:01:00.000Z', ALL_ZERO_USAGE)
+      const aCompact = assistantLine('msg-g', '2026-07-10T10:01:00.000Z', AUTO_COMPACT_ZERO_USAGE)
       await writeFile(origOnly, aOrig + '\n', 'utf-8')
       await writeFile(withCompact, aOrig + '\n' + aCompact + '\n', 'utf-8')
 

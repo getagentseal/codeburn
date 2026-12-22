@@ -1,5 +1,6 @@
 import stripAnsi from 'strip-ansi'
 
+import { toolOf } from './tools.js'
 import type { DateRange, ProjectSummary } from './types.js'
 
 const FIFTEEN_MINUTES = 15
@@ -308,6 +309,29 @@ function projectSeries(
   return { series, values }
 }
 
+function timelineEnd(range: DateRange, now: Date): Date {
+  return range.end.getTime() < now.getTime() ? range.end : now
+}
+
+/**
+ * Brings a timeline built earlier up to `now` for the same calls: the buckets
+ * that have elapsed since are empty, exactly as a fresh build would emit them.
+ */
+export function extendGranularHistory(history: GranularHistory, range: DateRange, now = new Date()): GranularHistory {
+  const last = history.points.at(-1)
+  if (!last) return history
+  const end = timelineEnd(range, now).getTime()
+  const points = [...history.points]
+  for (
+    let cursor = nextBucket(new Date(last.timestamp), history.bucketMinutes);
+    cursor.getTime() <= end;
+    cursor = nextBucket(cursor, history.bucketMinutes)
+  ) {
+    points.push({ timestamp: cursor.toISOString(), cost: 0, tokens: 0, models: [], sessions: [] })
+  }
+  return { ...history, points }
+}
+
 /**
  * Build a selected-period timeline from real call timestamps. The result is
  * bounded to the top six cost series plus the top six token series for each
@@ -319,7 +343,7 @@ export function buildGranularHistory(
   now = new Date(),
 ): GranularHistory {
   const bucketMinutes = granularBucketMinutes(range)
-  const effectiveEnd = range.end.getTime() < now.getTime() ? range.end : now
+  const effectiveEnd = timelineEnd(range, now)
   if (range.start.getTime() > effectiveEnd.getTime()) {
     return { bucketMinutes, modelSeries: [], sessionSeries: [], points: [] }
   }
@@ -360,7 +384,8 @@ export function buildGranularHistory(
           // Session ids are usually globally unique, but a few providers scope
           // them to a workspace. Include the project path so two workspaces do
           // not collapse into one line when they reuse the same local id.
-          const sessionKey = `${call.provider}\0${project.projectPath}\0${session.sessionId}`
+          const provider = toolOf(call.provider)
+          const sessionKey = `${provider}\0${project.projectPath}\0${session.sessionId}`
           const projectName = session.project || project.project || 'Unknown project'
 
           bucket.cost += cost
@@ -374,7 +399,7 @@ export function buildGranularHistory(
           // session-key candidate after all calls are aggregated, so a late
           // cache title can win without putting sanitisation on the call path.
           const labelInfo = sessionLabelInputs.get(sessionKey) ?? {
-            provider: call.provider,
+            provider,
             projectPath: project.projectPath,
             projectNames: new Set<string>(),
             sessionId: session.sessionId,

@@ -380,6 +380,39 @@ describe('SessionView', () => {
     expect(hasSessionView({ ...copilot, provider: 'copilot-chat' })).toBe(false)
   })
 
+  it('opens a session its provider can lay out, whatever the provider', () => {
+    const grok = { ...row, provider: 'cursor', hasView: true }
+    expect(hasSessionView(grok)).toBe(true)
+    expect(hasSessionView({ ...grok, hasView: undefined })).toBe(false)
+    expect(hasSessionView({ ...grok, isSidechain: true })).toBe(false)
+  })
+
+  it('shows what fills the context, the goal, and how a prompt was run, only where the session says so', async () => {
+    getSessionWhy.mockResolvedValue({
+      ...payload,
+      turns: [{ ...payload.turns[0]!, mode: 'plan', attempts: 2 }, ...payload.turns.slice(1)],
+      goal: { objective: 'Ship the login fix', status: 'complete', activeMs: 90_000, continuations: 1 },
+      context: { used: 60_000, window: 200_000, parts: [{ id: 'conversation', label: 'conversation', tokens: 57_000 }, { id: 'later_kind', label: 'Something new', tokens: 3_000 }] },
+    })
+    const { container, unmount } = render(<SessionView row={row} filters={EMPTY_FILTERS} onBack={() => {}} />)
+    await screen.findByText('What fills the context')
+    const panel = container.querySelector('.sv-ctx')!
+    expect(panel).toHaveTextContent('60K of 200K tokens (30%)')
+    expect([...panel.querySelectorAll('.sv-ctx-row')].map(r => r.textContent)).toEqual(['Conversation57K95%', 'Something new3K5%'])
+    expect(container).toHaveTextContent('Ship the login fix')
+    expect(container).toHaveTextContent('1m 30s')
+    expect(screen.getByText('plan mode')).toBeInTheDocument()
+    expect(container).not.toHaveTextContent('sessions.why.')
+    unmount()
+
+    getSessionWhy.mockResolvedValue({ ...payload, context: { used: 60_000, window: null, parts: [] } })
+    const plain = render(<SessionView row={row} filters={EMPTY_FILTERS} onBack={() => {}} />).container
+    await screen.findByText('What fills the context')
+    const bare = plain.querySelector('.sv-ctx')!
+    expect(bare).not.toHaveTextContent('%')
+    expect(plain).not.toHaveTextContent('Ship the login fix')
+  })
+
   it('leads with the verdict, ranks findings by cost and shows the repriced option', async () => {
     getSessionWhy.mockResolvedValue(payload)
     const { container } = render(<SessionView row={row} filters={EMPTY_FILTERS} onBack={() => {}} />)

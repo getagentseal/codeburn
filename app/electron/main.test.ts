@@ -55,6 +55,7 @@ const CHANNELS = [
   'codeburn:getCompareCohortModels',
   'codeburn:getCompareCohort',
   'codeburn:getYield',
+  'codeburn:stopYield',
   'codeburn:getSpendFlow',
   'codeburn:getBranchSpend',
   'codeburn:getOptimizeReport',
@@ -295,6 +296,13 @@ describe('createBridgeHandlers (IPC wiring)', () => {
     const handlers = createBridgeHandlers(withQuota({ spawnCli, spawnCliAction: vi.fn(), resolveCodeburnPath: () => '/bin/codeburn' }))
     const res = await handlers['codeburn:getYield']!('today', 'all')
     expect(res).toEqual({ ok: false, error: { kind: 'nonzero', message: 'boom' } })
+  })
+
+  it('stopYield ends the running yield through the host', async () => {
+    const stopYield = vi.fn()
+    const handlers = createBridgeHandlers(withQuota({ spawnCli: vi.fn(), spawnCliAction: vi.fn(), stopYield, resolveCodeburnPath: () => null }))
+    expect(await handlers['codeburn:stopYield']!()).toEqual({ ok: true, value: null })
+    expect(stopYield).toHaveBeenCalledTimes(1)
   })
 
   it('cliStatus reports the resolved binary path', async () => {

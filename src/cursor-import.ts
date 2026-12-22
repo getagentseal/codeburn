@@ -5,6 +5,7 @@ import { dirname, join } from 'path'
 
 import { getCodeburnCacheDir } from './cache-dir.js'
 import { calculateCost } from './models.js'
+import { cliUsage, type CliUsage } from './providers/grok.js'
 import type { ParsedProviderCall, SessionParser, SessionSource } from './providers/types.js'
 
 // Cursor's dashboard export (cursor.com/dashboard/usage, Export CSV): one row
@@ -219,11 +220,12 @@ export async function loadCursorImport(): Promise<CursorImportStore | null> {
   return parsed
 }
 
-async function saveCursorImport(store: CursorImportStore): Promise<void> {
-  const path = cursorImportPath()
+const saveCursorImport = (store: CursorImportStore) => writeJson(cursorImportPath(), store)
+
+async function writeJson(path: string, value: unknown): Promise<void> {
   await mkdir(dirname(path), { recursive: true })
   const tmp = `${path}.${randomBytes(8).toString('hex')}.tmp`
-  await writeFile(tmp, JSON.stringify(store) + '\n', 'utf-8')
+  await writeFile(tmp, JSON.stringify(value) + '\n', 'utf-8')
   await rename(tmp, path)
 }
 
@@ -336,10 +338,18 @@ export async function removeCursorImport(): Promise<CoverageRange[] | null> {
     throw err
   }
   memo = null
+  await unlink(cliRowsPath()).catch(() => {})
   return store?.ranges ?? []
 }
 
-export type ImportCoverage = { ranges: Array<[number, number]>; providers: ReadonlySet<string> }
+const cliRowsPath = () => join(dirname(cursorImportPath()), 'cursor-cli-rows.v1.json')
+
+export type ImportCoverage = {
+  ranges: Array<[number, number]>
+  providers: ReadonlySet<string>
+  /// Keys of the imported calls the Grok CLI recorded itself.
+  cliCalls?: ReadonlySet<string>
+}
 
 export function coverageFor(store: CursorImportStore): ImportCoverage {
   const providers = new Set(REPLACED_PROVIDERS)
@@ -349,6 +359,68 @@ export function coverageFor(store: CursorImportStore): ImportCoverage {
 
 export function replacedProviders(): string[] {
   return [...REPLACED_PROVIDERS, GROK_BOT_PROVIDER]
+}
+
+const BILL_CLOCK_SLACK_MS = 5 * 60_000
+const BILL_TOKEN_TOLERANCE = 0.05
+type BillRow = { at: number; model: string; tokens: number; key: string }
+
+/// The Grok CLI signed in with a Cursor plan lands on the same bill, and keeps
+/// its own exact record of each turn. That record is served, with the tools and
+/// prompts the bill lacks, so its rows on the bill are not. The bill has one row
+/// per turn and model. Usage on a separate Grok account or an API key has none
+/// here, so a turn is only matched by its time, model and tokens, closest first.
+/// Returns each such row with its turn; those in `known` stay as they are.
+export function cliRows(events: readonly CursorUsageEvent[], used: readonly CliUsage[], known: Readonly<Record<string, string>> = {}): Map<string, string> {
+  const rows = events.map((e): BillRow => ({
+    at: Date.parse(e.date), model: catalogModel(e.model), key: `${CURSOR_IMPORT_KEY_PREFIX}${e.hash}`,
+    tokens: e.inputCacheWrite + e.input + e.cacheRead + e.output,
+  })).filter(row => row.tokens > 0).sort((a, b) => a.at - b.at)
+  const claimed = new Map(rows.flatMap(row => (Object.hasOwn(known, row.key) ? [[row.key, known[row.key]!] as const] : [])))
+  const matched = new Set(claimed.values())
+  const pairs = used.filter(({ turn }) => !matched.has(turn)).flatMap(({ turn, model, tokens, from, to }) => {
+    let low = 0
+    for (let high = rows.length; low < high;) {
+      const middle = (low + high) >> 1
+      if (rows[middle]!.at < from - BILL_CLOCK_SLACK_MS) low = middle + 1
+      else high = middle
+    }
+    const near: Array<{ turn: string; row: string; off: number }> = []
+    for (let i = low; i < rows.length && rows[i]!.at <= to + BILL_CLOCK_SLACK_MS; i++) {
+      const row = rows[i]!
+      const off = Math.abs(row.tokens - tokens) / tokens
+      if (off <= BILL_TOKEN_TOLERANCE && (row.model === model || row.model.startsWith(`${model}-`))) near.push({ turn, row: row.key, off })
+    }
+    return near
+  })
+  for (const { turn, row } of pairs.sort((a, b) => a.off - b.off)) {
+    if (claimed.has(row) || matched.has(turn)) continue
+    claimed.set(row, turn)
+    matched.add(turn)
+  }
+  return claimed
+}
+
+// A session's saved days outlive its files, so its rows stay off the bill after
+// it is deleted: they would count its turns a second time. Rows of today are not
+// kept yet, since no saved day holds their turns.
+async function cliRowsOnBill(events: readonly CursorUsageEvent[]): Promise<ReadonlySet<string>> {
+  const kept: Record<string, string> = await readFile(cliRowsPath(), 'utf-8').then(JSON.parse).catch(() => ({}))
+  const rows = cliRows(events, await cliUsage(), kept)
+  const today = new Date().setHours(0, 0, 0, 0)
+  const settled = events.map(e => `${CURSOR_IMPORT_KEY_PREFIX}${e.hash}`)
+    .flatMap((row, i) => (rows.has(row) && Date.parse(events[i]!.date) < today ? [[row, rows.get(row)!] as const] : []))
+  if (settled.length !== Object.keys(kept).length || settled.some(([row, turn]) => kept[row] !== turn)) {
+    await writeJson(cliRowsPath(), Object.fromEntries(settled)).catch(() => {})
+  }
+  return new Set(rows.keys())
+}
+
+/// Coverage for serving `provider`'s calls.
+export async function loadImportCoverage(provider: string): Promise<ImportCoverage | null> {
+  const store = await loadCursorImport().catch(() => null)
+  if (!store) return null
+  return { ...coverageFor(store), ...(provider === 'cursor' ? { cliCalls: await cliRowsOnBill(store.events) } : {}) }
 }
 
 /// Serve-time replacement: a local call of a replaced provider whose timestamp
@@ -363,7 +435,7 @@ export function dropImportCoveredCalls<T extends { timestamp: string; calls: Arr
     const ms = Date.parse(ts)
     return !Number.isNaN(ms) && coverage.ranges.some(([s, e]) => ms >= s && ms <= e)
   }
-  const kept = turn.calls.filter(c => c.deduplicationKey.startsWith(CURSOR_IMPORT_KEY_PREFIX) || !covered(c.timestamp))
+  const kept = turn.calls.filter(c => (c.deduplicationKey.startsWith(CURSOR_IMPORT_KEY_PREFIX) ? !coverage.cliCalls?.has(c.deduplicationKey) : !covered(c.timestamp)))
   if (kept.length === turn.calls.length) return turn
   if (kept.length === 0) return null
   return { ...turn, calls: kept, timestamp: kept[0]!.timestamp }

@@ -1855,9 +1855,14 @@ describe('observed provider model aliases', () => {
     ])
   })
 
-  it('does not map dated Qwen3 Max to a reseller price without provider context', () => {
-    expect(getModelCosts('qwen3-max-2026-01-23')).toBeNull()
-    expect(calculateCost('qwen3-max-2026-01-23', 1_000_000, 1_000_000, 0, 0, 0)).toBe(0)
+  it('does not map a dated Qwen id to a reseller price without provider context', () => {
+    expect(getModelCosts('qwen3-235b-a22b-instruct-2507')).toBeNull()
+    expect(calculateCost('qwen3-235b-a22b-instruct-2507', 1_000_000, 1_000_000, 0, 0, 0)).toBe(0)
+  })
+
+  it('prices dated Qwen3 Max from the maker\'s own row, not a reseller\'s', () => {
+    expect(getModelCosts('qwen3-max-2026-01-23')).toEqual(getModelCosts('dashscope/qwen3-max-2026-01-23'))
+    expect(getModelCosts('qwen3-max-2026-01-23')).not.toEqual(getModelCosts('qwen/qwen3-max'))
   })
 })
 

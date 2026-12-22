@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.4
+
+- Bundles CodeBurn CLI 0.9.29.
+- New CodeBurn logo on the extension icon and the activity bar and tab icons.
+- Bundled model prices are refreshed, so newer models no longer cost $0 offline.
+
 ## 1.0.3
 
 - Bundles CodeBurn CLI 0.9.28.

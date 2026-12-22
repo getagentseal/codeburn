@@ -30,9 +30,15 @@ enum CursorCLISession {
     // The token one granted read returned, so background refreshes do not
     // shell out to /usr/bin/security on every tick.
     private nonisolated(unsafe) static var granted: String?
+    // Bumped by forget(): a read that began under an older generation stores
+    // and returns nothing, so a disconnect cannot be undone by a late read.
+    private nonisolated(unsafe) static var generation: UInt64 = 0
+
+    static var currentGeneration: UInt64 { lock.withLock { generation } }
 
     /// `read` is the keychain seam; live code shells out to the Apple-signed
     /// /usr/bin/security binary, the same path CursorSafeStorage takes.
+    /// `since` is the generation the caller's refresh started under.
     ///
     /// Returns nil — the caller reports "not connected" — whenever no read is
     /// allowed or the item is absent. Without consent a background refresh
@@ -40,27 +46,37 @@ enum CursorCLISession {
     /// cursor-agent at all, and must not find out by probing the keychain.
     static func loadToken(
         allowPrompt: Bool,
+        since: UInt64? = nil,
         defaults: UserDefaults = .standard,
         now: Date = Date(),
         read: () -> String? = readTokenFromKeychain
     ) -> String? {
+        let since = since ?? currentGeneration
+        guard currentGeneration == since else { return nil }
         if !allowPrompt, let cached = lock.withLock({ granted }), hasLifetime(cached, now: now) {
             return cached
         }
         guard allowPrompt || defaults.bool(forKey: consentKey) else { return nil }
-        guard let token = read() else {
-            defaults.removeObject(forKey: consentKey)
-            lock.withLock { granted = nil }
-            return nil
+        let token = read()
+        return lock.withLock {
+            guard generation == since else { return nil }
+            guard let token else {
+                defaults.removeObject(forKey: consentKey)
+                granted = nil
+                return nil
+            }
+            defaults.set(true, forKey: consentKey)
+            granted = token
+            return token
         }
-        defaults.set(true, forKey: consentKey)
-        lock.withLock { granted = token }
-        return token
     }
 
     static func forget(defaults: UserDefaults) {
-        defaults.removeObject(forKey: consentKey)
-        lock.withLock { granted = nil }
+        lock.withLock {
+            generation &+= 1
+            defaults.removeObject(forKey: consentKey)
+            granted = nil
+        }
     }
 
     /// Whether the cached token can still carry a quota request.

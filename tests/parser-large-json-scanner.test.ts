@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { collectToolResultMeta, compactEntry, largeToolResultEntry, parseApiCall, parseJsonlLine, type ToolResultMeta } from '../src/parser.js'
+import { collectToolResultMeta, compactEntry, parseApiCall, parseJsonlLine, type ToolResultMeta } from '../src/parser.js'
+import type { JournalEntry } from '../src/types.js'
 
 function largeUserLine(): string {
   return JSON.stringify({
@@ -146,7 +147,9 @@ describe('large JSONL compact scanner', () => {
     })
     const meta = (raw: string | Buffer) => {
       const map = new Map<string, ToolResultMeta>()
-      collectToolResultMeta(largeToolResultEntry(raw, parseJsonlLine(raw)!), map)
+      const large: { entry?: JournalEntry } = {}
+      const entry = parseJsonlLine(raw, large)!
+      collectToolResultMeta(large.entry ?? entry, map)
       return map.get('b1')
     }
     const normal = meta(line('short'))

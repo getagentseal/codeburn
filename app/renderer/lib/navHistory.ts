@@ -1,5 +1,6 @@
 import type { Section } from '../components/Sidebar'
 import { filtersEqual, filtersToKey, type InvestigationFilters } from './investigation'
+import { toolOf } from './providers'
 import type { DateRange, Period } from './types'
 
 /**
@@ -93,7 +94,17 @@ export function readPersistedNavState(): NavState | null {
     if (!raw) return null
     const parsed = JSON.parse(raw) as NavState | null
     if (!parsed || typeof parsed !== 'object' || typeof parsed.section !== 'string') return null
-    return { ...parsed, filters: { ...parsed.filters } }
+    const { providers, sessions } = parsed.filters ?? {}
+    return {
+      ...parsed,
+      provider: toolOf(parsed.provider),
+      sessionId: parsed.sessionId?.replace(/^cursor(-agent)?(?=\u0000)/, 'grok') ?? null,
+      filters: {
+        ...parsed.filters,
+        ...(providers && { providers: [...new Set(providers.map(toolOf))] }),
+        ...(sessions && { sessions: sessions.map(session => ({ ...session, provider: toolOf(session.provider) })) }),
+      },
+    }
   } catch { return null }
 }
 

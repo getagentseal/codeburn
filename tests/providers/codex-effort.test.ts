@@ -217,6 +217,32 @@ describe('codex recorded effort', () => {
     expect(calls[0]!.effort).toBe('medium')
   })
 
+  it('reads the payload-level effort past the compact head and past nested effort keys', async () => {
+    const big = (payload: Record<string, unknown>) => JSON.stringify({
+      type: 'turn_context',
+      timestamp: '2026-04-14T10:00:01Z',
+      payload: { turn_id: 'turn-big', model: 'gpt-5.3-codex', ...payload },
+    })
+    const cases: Array<[string, Record<string, unknown>, string | undefined]> = [
+      ['late', { bulk: 'x'.repeat(100_000), effort: 'high' }, 'high'],
+      ['nested', { nested: { effort: 'low' }, bulk: 'x'.repeat(40_000), effort: 'high' }, 'high'],
+      ['both', { nested: { effort: 'low' }, bulk: 'x'.repeat(100_000), effort: 'high' }, 'high'],
+      ['nested-only', { nested: { effort: 'low' }, bulk: 'x'.repeat(40_000) }, undefined],
+      ['none', { bulk: 'x'.repeat(100_000) }, undefined],
+      ['null-then-nested', { bulk: 'x'.repeat(100_000), effort: null, nested: { effort: 'high' } }, undefined],
+    ]
+    for (const [name, payload, expected] of cases) {
+      const filePath = await writeSession(`rollout-effort-${name}.jsonl`, [
+        sessionMeta(),
+        big(payload),
+        tokenUsageRecord({ turnId: 'turn-big' }),
+      ])
+      const calls = await parseFile(filePath)
+      expect(calls, name).toHaveLength(1)
+      expect(calls[0]!.effort, name).toBe(expected)
+    }
+  }, 30_000)
+
   it('keeps effort identical across an append resume', async () => {
     const cacheDir = join(tmpDir, 'cache')
     await mkdir(cacheDir, { recursive: true })

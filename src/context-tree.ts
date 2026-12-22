@@ -53,6 +53,9 @@ export type ContextTreeResult = {
   model: string
   compactions: number
   reported: { context: number; window: number | null } | null
+  /// Set when `reported.context` is the tool's own count: what it is made of,
+  /// or empty when the tool kept only the total.
+  parts?: Array<{ label: string; tokens: number; items?: Array<{ label: string; tokens: number }> }>
   effective: ContextSnapshot
   full: ContextSnapshot
 }
@@ -580,7 +583,31 @@ export async function readSessionTitle(ref: SessionRef): Promise<string> {
   }
 }
 
-async function resolveSession(arg: string | undefined, provider: 'claude' | 'codex'): Promise<SessionRef | null> {
+export const CONTEXT_PROVIDERS = ['claude', 'codex', 'grok'] as const
+export type ContextProvider = typeof CONTEXT_PROVIDERS[number]
+export const CONTEXT_PROVIDER_LABELS: Record<ContextProvider, string> = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok Build' }
+export const isContextProvider = (value: unknown): value is ContextProvider => CONTEXT_PROVIDERS.includes(value as ContextProvider)
+
+export type ContextSource = {
+  list: (limit: number) => Promise<TitledSessionRef[]>
+  newest: (limit: number) => Promise<SessionRef[]>
+  find: (idPrefix: string) => Promise<SessionRef | null>
+  build: (session: SessionRef) => Promise<ContextTreeResult>
+}
+
+export async function contextSource(provider: ContextProvider): Promise<ContextSource> {
+  if (provider === 'codex') {
+    const codex = await import('./context-tree-codex.js')
+    return { list: codex.listRecentCodexSessions, newest: codex.listRecentCodexSessions, find: codex.findCodexSession, build: codex.buildCodexContextTree }
+  }
+  if (provider === 'grok') {
+    const grok = await import('./context-tree-grok.js')
+    return { list: grok.listRecentGrokSessions, newest: grok.listRecentGrokSessions, find: grok.findGrokSession, build: grok.buildGrokContextTree }
+  }
+  return { list: listRecentTitledSessions, newest: listRecentSessions, find: findClaudeSession, build: buildContextTree }
+}
+
+async function resolveSession(arg: string | undefined, source: ContextSource): Promise<SessionRef | null> {
   if (arg && (arg.endsWith('.jsonl') || arg.includes('/'))) {
     if (!existsSync(arg)) return null
     const info = await stat(arg)
@@ -593,13 +620,7 @@ async function resolveSession(arg: string | undefined, provider: 'claude' | 'cod
       sizeBytes: info.size,
     }
   }
-  if (provider === 'codex') {
-    const codex = await import('./context-tree-codex.js')
-    if (!arg) return (await codex.listRecentCodexSessions(1))[0] ?? null
-    return codex.findCodexSession(arg)
-  }
-  if (!arg) return (await listRecentSessions(1))[0] ?? null
-  return findClaudeSession(arg)
+  return arg ? source.find(arg) : (await source.newest(1))[0] ?? null
 }
 
 function num(n: number): string {
@@ -613,7 +634,7 @@ export function relativeAge(mtimeMs: number): string {
   return `${Math.round(mins / (60 * 24))}d ago`
 }
 
-export type ContextRow = { depth: number; label: string; count: number; tokens: number; bold?: boolean }
+export type ContextRow = { depth: number; label: string; count: number | null; tokens: number; bold?: boolean }
 
 export function snapshotRows(view: ContextSnapshot): ContextRow[] {
   const rows: ContextRow[] = []
@@ -633,17 +654,25 @@ export function snapshotRows(view: ContextSnapshot): ContextRow[] {
   return rows
 }
 
+/// The rows of `parts`, whose count the app does not give.
+export function partRows(parts: NonNullable<ContextTreeResult['parts']>): ContextRow[] {
+  return parts.flatMap(part => [
+    { depth: 0, label: part.label, count: null, tokens: part.tokens, bold: true },
+    ...(part.items ?? []).map(item => ({ depth: 1, label: item.label, count: null, tokens: item.tokens })),
+  ])
+}
+
 function renderRows(rows: ContextRow[]): string[] {
   const leftLen = (r: ContextRow): number => r.depth * 2 + (r.depth > 0 ? 2 : 0) + r.label.length
   const labelWidth = Math.max(...rows.map(leftLen)) + 2
-  const countWidth = Math.max(...rows.map((r) => num(r.count).length)) + 1
+  const countWidth = Math.max(...rows.map((r) => num(r.count ?? 0).length)) + 1
   const tokenWidth = Math.max(...rows.map((r) => num(r.tokens).length))
   return rows.map((r) => {
     const indent = '  '.repeat(r.depth)
     const bullet = r.depth > 0 ? chalk.dim('◦ ') : ''
     const label = r.depth === 0 ? chalk.bold(r.label) : r.label
     const pad = ' '.repeat(labelWidth - leftLen(r))
-    const count = chalk.dim(`${num(r.count)}x`.padStart(countWidth + 1))
+    const count = chalk.dim((r.count === null ? '' : `${num(r.count)}x`).padStart(countWidth + 1))
     const tokens = (r.bold ? chalk.cyan.bold : chalk.cyan)(num(r.tokens).padStart(tokenWidth + 2))
     return `  ${indent}${bullet}${label}${pad}${count}${tokens} ${chalk.dim('tokens')}`
   })
@@ -664,9 +693,9 @@ export function renderContextTree(result: ContextTreeResult, opts: { full?: bool
   const masked = Math.max(0, result.full.tokens - result.effective.tokens)
   lines.push(`  messages: ${chalk.bold(num(view.messages))}`)
   lines.push(`  tokens: ${chalk.bold(formatTokens(result.full.tokens))} ${chalk.dim('estimated across the session')}`)
-  if (result.compactions > 0) {
+  if (result.compactions > 0 || masked > 0) {
     const pct = result.full.tokens > 0 ? Math.round((result.effective.tokens / result.full.tokens) * 100) : 0
-    lines.push(`    ${chalk.dim('◦')} ${formatTokens(masked)} ${chalk.dim(`compacted away (${num(result.compactions)} compaction${result.compactions === 1 ? '' : 's'})`)}`)
+    lines.push(`    ${chalk.dim('◦')} ${formatTokens(masked)} ${chalk.dim(result.compactions > 0 ? `compacted away (${num(result.compactions)} compaction${result.compactions === 1 ? '' : 's'})` : 'no longer in the context, since an earlier message was edited')}`)
     lines.push(`    ${chalk.dim('◦')} ${formatTokens(result.effective.tokens)} ${chalk.dim(`effective (${pct}%)`)}`)
   }
   if (result.reported) {
@@ -674,17 +703,23 @@ export function renderContextTree(result: ContextTreeResult, opts: { full?: bool
     const windowPart = window ? ` ${chalk.dim(`of ${formatTokens(window)} window (${Math.round((context / window) * 100)}%)`)}` : ''
     lines.push(`  context (exact, last turn): ${chalk.bold(formatTokens(context))}${windowPart}`)
     const overhead = result.reported.context - result.effective.tokens
-    if (overhead >= 0) {
+    if (overhead >= 0 && !result.parts) {
       lines.push(`    ${chalk.dim('◦')} ${formatTokens(overhead)} ${chalk.dim('system prompt, tools & memory (derived)')}`)
     }
   }
   lines.push('')
 
+  if (result.parts?.length) {
+    lines.push(`  ${chalk.bold('What fills it')} ${chalk.dim('(as the app counts it)')}`)
+    lines.push(...renderRows(partRows(result.parts)))
+    lines.push('')
+    lines.push(`  ${chalk.bold('The messages in it')} ${chalk.dim('(estimated)')}`)
+  }
   lines.push(...renderRows(snapshotRows(view)))
 
   lines.push('')
   lines.push(chalk.dim('  block tokens are estimated (chars/4, images by pixel count, reasoning from per-message usage);'))
-  lines.push(chalk.dim('  "context (exact)" comes from API usage.'))
+  lines.push(chalk.dim(result.parts ? '  "context (exact)" is the app\'s own count, which also covers reasoning kept out of the chat.' : '  "context (exact)" comes from API usage.'))
   if (!opts.full && result.compactions > 0) lines.push(chalk.dim('  showing the live window since the last compaction; use --full for the whole session.'))
   lines.push('')
   return lines.join('\n')
@@ -692,9 +727,9 @@ export function renderContextTree(result: ContextTreeResult, opts: { full?: bool
 
 export type TitledSessionRef = SessionRef & { title: string }
 
-function renderSessionList(refs: TitledSessionRef[], provider: 'claude' | 'codex'): string {
-  const heading = provider === 'codex' ? 'Recent Codex sessions' : 'Recent Claude Code sessions'
-  const hint = provider === 'codex' ? 'codeburn context <id> --provider codex to inspect one' : 'codeburn context <id> to inspect one'
+function renderSessionList(refs: TitledSessionRef[], provider: ContextProvider): string {
+  const heading = `Recent ${CONTEXT_PROVIDER_LABELS[provider]} sessions`
+  const hint = `codeburn context <id>${provider === 'claude' ? '' : ` --provider ${provider}`} to inspect one`
   const lines = ['', `  ${chalk.bold(heading)}`, '']
   const projectWidth = Math.max(...refs.map((r) => r.project.length))
   for (const ref of refs) {
@@ -718,12 +753,12 @@ export async function runContextCommand(
   sessionArg: string | undefined,
   opts: { list?: boolean; full?: boolean; json?: boolean; provider?: string },
 ): Promise<void> {
-  const provider: 'claude' | 'codex' = opts.provider === 'codex' ? 'codex' : 'claude'
+  const provider = isContextProvider(opts.provider) ? opts.provider : 'claude'
+  const source = await contextSource(provider)
   if (opts.list) {
-    const refs =
-      provider === 'codex' ? await (await import('./context-tree-codex.js')).listRecentCodexSessions(15) : await listRecentTitledSessions(15)
+    const refs = await source.list(15)
     if (refs.length === 0) {
-      console.log(provider === 'codex' ? 'No Codex sessions found.' : 'No Claude Code sessions found.')
+      console.log(`No ${CONTEXT_PROVIDER_LABELS[provider]} sessions found.`)
       return
     }
     if (opts.json) {
@@ -733,14 +768,20 @@ export async function runContextCommand(
     console.log(renderSessionList(refs, provider))
     return
   }
-  const session = await resolveSession(sessionArg, provider)
+  const session = await resolveSession(sessionArg, source)
   if (!session) {
     console.error(sessionArg ? `No ${provider} session matching "${sessionArg}".` : `No ${provider} sessions found.`)
     process.exitCode = 1
     return
   }
-  const result =
-    provider === 'codex' ? await (await import('./context-tree-codex.js')).buildCodexContextTree(session) : await buildContextTree(session)
+  let result: ContextTreeResult
+  try {
+    result = await source.build(session)
+  } catch (err) {
+    console.error(`codeburn: could not read ${CONTEXT_PROVIDER_LABELS[provider]} session ${session.sessionId.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`)
+    process.exitCode = 1
+    return
+  }
   if (opts.json) {
     console.log(JSON.stringify(result, null, 2))
     return

@@ -83,7 +83,9 @@ import { isWslUncPath } from './wsl.js'
 // replaces a ping estimate of the same turn.
 // v26: the effort recorded on each turn_context rides on its calls as display
 // metadata; v25 entries hold no effort, so they must reparse to gain it.
-export const CODEX_CACHE_VERSION = 26
+// v27: a turn_context larger than the compact head reads its payload-level
+// effort; v26 entries can hold none, or the value of a nested object's key.
+export const CODEX_CACHE_VERSION = 27
 export const CODEX_LEGACY_CACHE_FILE = 'codex-results.json'
 export function codexCacheFileName(version = CODEX_CACHE_VERSION): string {
   return `codex-results.v${version}.json`

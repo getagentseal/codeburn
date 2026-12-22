@@ -8,7 +8,7 @@ import { billableOutputTokens, calculateCost, getModelCosts, ownValue, pricingMo
 import { readCachedCodexResults, writeCachedCodexResults, getCachedCodexProject, fingerprintFile, type CodexFileFingerprint } from '../codex-cache.js'
 import { mergeToolIntervals } from '../codex-throughput.js'
 import { codexReplayNativeToolIdentity, codexReplayResponseIdentity, codexReplayUsageIdentity, isCodexForkReplay, isCodexForkReplayState, loadCodexParentReplayIndex, startCodexForkReplay, type CodexForkReplayState } from '../codex-fork-replay.js'
-import { findRawObjectField, getRawObjectFieldWindow } from '../codex-jsonl-fields.js'
+import { findRawObjectField, getRawJsonStringFieldAtObject, getRawObjectFieldWindow } from '../codex-jsonl-fields.js'
 import { normalizeContentBlocks } from '../content-utils.js'
 import { estimateTokensFromChars } from '../token-estimate.js'
 import { wslHomes } from '../wsl.js'
@@ -570,6 +570,7 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
     ? { model: compactModel, model_name: compactModelName, last_token_usage: compactLastUsage, total_token_usage: compactTotalUsage }
     : undefined
   const invocation = getRawInvocation(pHead) ?? getRawInvocation(timingTail)
+  const payloadStart = getRawPayloadObjectStart(line)
 
   const entry: CodexEntry = {
     type,
@@ -607,8 +608,8 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
         : undefined,
       // turn_context effort sits at payload depth 1; the type guard keeps a
       // same-name key inside another event's bulk from reading as a level.
-      effort: type === 'turn_context'
-        ? getRawJsonStringField(pHead, 'effort')
+      effort: type === 'turn_context' && payloadStart !== undefined
+        ? getRawJsonStringFieldAtObject(line, payloadStart, 'effort')
         : undefined,
       // On mcp_tool_call_end a coincidental `duration_ms` inside the large
       // invocation.arguments object can shadow the payload-level duration, so the

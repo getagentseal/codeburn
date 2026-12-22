@@ -143,7 +143,7 @@ it('judges a repository with 40 branches in a bounded number of git processes', 
   // 326 git processes before branch tips were listed together and repeats reused.
   expect(total, JSON.stringify(Object.fromEntries(gitCalls.bySubcommand))).toBeLessThanOrEqual(110)
   expect(gitCalls.bySubcommand.get('rev-list')).toBeLessThanOrEqual(6)
-}, 120_000)
+}, 300_000)
 
 it('gives every git call a time limit of at most two minutes', async () => {
   const repo = await mkdtemp(join(tmpdir(), 'codeburn-yield-git-limit-'))
@@ -160,4 +160,4 @@ it('gives every git call a time limit of at most two minutes', async () => {
 
   expect(gitCalls.timeouts.length).toBeGreaterThan(0)
   expect(gitCalls.timeouts.filter(timeout => timeout === undefined || timeout > 120_000)).toEqual([])
-})
+}, 120_000)

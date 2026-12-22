@@ -1,6 +1,6 @@
 import { randomBytes } from 'crypto'
 import { existsSync } from 'fs'
-import { mkdir, open, readdir, readFile, rename, stat, unlink } from 'fs/promises'
+import { link, mkdir, open, readdir, readFile, rename, stat, unlink } from 'fs/promises'
 import { join } from 'path'
 
 import { getCodeburnCacheDir, RETIRED_PROVIDER_NAMES } from './cache-dir.js'
@@ -440,7 +440,79 @@ import type { DateRange, ProjectSummary } from './types.js'
 // row's own timestamp instead of one lump on the session's last day, with
 // cache tokens counted (#1988). Calls leave the lump's day, so goose moves
 // to 93.
-export const DAILY_CACHE_VERSION = 93
+// v94: a model id with a speed word (`-fast`, `-priority`, `-ultrafast`) and no
+// price row of its own bills its base row at that speed's published
+// multiplier, finds its own row in any letter case or under its maker's
+// prefix, and is marked estimated where the source publishes no rate for it; a
+// fast call on a row without a fast multiplier is marked estimated too. Only
+// cost and the estimated share move; call counts are unchanged, so no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+// v95: Claude Desktop sessions under the Windows `Claude-Data` and `Claude-3p`
+// folders are found (#1936), so days saved before can gain calls. Discovery only
+// adds calls, so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+// v96: a model id ending in `:thinking` costs what its untagged id costs, with
+// the same estimated mark; before, a prefix match could price it from an older
+// family's row. Only cost and the estimated share move; call
+// counts are unchanged, so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+// v97: a Claude Desktop usage-ledger row found under more than one Desktop root
+// counts once instead of once per root. Recent days are re-derived with one
+// count per row; older saved days are left as they are. Calls fall, but claude
+// gets no PENDING_REDERIVE_PROVIDER_VERSIONS entry: one would let a single-root
+// user's settled days whose transcripts are gone shrink to what survives. The
+// new Windows roots (v95) never reached a release before this, so no released
+// build saved a doubled day from them; an identical ledger under both macOS
+// roots keeps its older saved days as they were.
+// v98: an OpenCode or Kilo Code session whose turns hold parts but no usage
+// keeps its own token totals, and a session whose turns another source (the
+// file store or a second database file) already counted no longer gets its
+// totals added again. Recent days are re-derived; older saved days are left as
+// they are. Calls rise for sessions that had lost their totals and fall for the
+// repeated ones, but neither tool gets a PENDING_REDERIVE_PROVIDER_VERSIONS
+// entry: one would let settled days whose sources are gone shrink to what
+// survives.
+// v99: a turn held both in the OpenCode file store (or another database file)
+// and in an OpenCode or Kilo Code database blocks the session's totals only
+// when the copy counted first recorded usage. A session whose counted copy had
+// none gets its totals back; one whose database copy had none no longer gets
+// them added on top. Recent days are re-derived; older saved days are left as
+// they are, so neither tool gets a PENDING_REDERIVE_PROVIDER_VERSIONS entry,
+// for the same reason as v98.
+// v101 (v100 is held by a pending price change): the call that carries an
+// OpenCode or Kilo Code session's own totals no longer counts as a call when
+// the session's turns are already calls. Calls fall for sessions whose totals
+// were recovered beside existing calls; tokens and cost are unchanged. Recent
+// days are re-derived; older saved days are left as they are, and neither tool
+// gets a PENDING_REDERIVE_PROVIDER_VERSIONS entry, for the same reason as v98.
+// v102: a speed id whose base, or whose lower-case spelling, a user price override
+// prices takes that override in every letter case and maker prefix; a user
+// override or alias written for a `:thinking` id wins in any letter case, also
+// over the grok-4.6 long-prompt rates and the dated Kimi Code swap; and a fast
+// or ultrafast call is marked estimated from the tier and long-context rates it
+// is billed at. Rates and estimated marks move; call counts are unchanged, so no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+// v103: the bundled price list was refreshed (the held v100 slot). Days saved
+// under the old list are re-derived, so a model that had no price (GPT-6.3
+// Astra) and a model whose rate moved are costed at the new list. Only cost
+// moves; call counts are unchanged, so no PENDING_REDERIVE_PROVIDER_VERSIONS
+// entry is needed.
+// v104: Claude calls the transcript leaves out (claude-background.ts) add cost
+// and tokens under their own category. Cost only rises; call counts are
+// unchanged, so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+// v105: a Grok Build session is read turn by turn, on the day each turn ran and
+// at the cost Grok recorded, from its session dir or from the background
+// service's record (agent-host/sessions/<uuid>/usage.json). A build before this
+// put a session's usage on its last day, and saw none for one with that record. grok keeps its entry at 65: its log rotates while its session dirs stay,
+// so a day re-derived regardless could fall to the few sessions still on disk.
+// Also v105: chats made in the desktop app since its rename are read from its
+// agent host's store, where a build before this saw none. cursor gets no entry:
+// its calls fall only by the Grok CLI's rows on a synced bill, and a day a bill
+// covers whole is re-derived anyway; one it covers in part keeps those rows.
+// v106: the copy of a Claude message written at auto-compact without its usage no
+// longer replaces the message, so a day's tokens and cost can rise. A copy whose
+// message is in no transcript was a call and is not one now. claude gets no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry: Claude Code deletes old transcripts, so
+// a day re-derived regardless could fall to the few still on disk.
+export const DAILY_CACHE_VERSION = 106
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
@@ -903,7 +975,7 @@ function migratedFrom(parsed: { version: number; lastComputedDate: string | null
   }
 }
 
-export async function loadDailyCache(): Promise<DailyCache> {
+export async function loadDailyCache(retried = false): Promise<DailyCache> {
   const path = getCachePath()
   if (existsSync(path)) {
     try {
@@ -917,9 +989,9 @@ export async function loadDailyCache(): Promise<DailyCache> {
       // fall through to adoption — a corrupt current file must not cost history
       // that older cache files still hold.
     }
-    return adoptOlderDailyCaches()
+    return adoptOlderDailyCaches(false)
   }
-  return adoptOlderDailyCaches()
+  return adoptOlderDailyCaches(!retried)
 }
 
 type AdoptableCache = { version: number; lastComputedDate?: string | null; savingsConfigHash?: string; tzKey?: string; days: Record<string, unknown>[]; complete?: boolean }
@@ -939,7 +1011,7 @@ function isAdoptableCache(parsed: unknown): parsed is AdoptableCache {
 /// slices it alone still has, marked `carried`. This is what makes a schema
 /// bump lossless: the new version starts from the union of everything every
 /// previous version ever recorded, then re-derives what sources still support.
-async function adoptOlderDailyCaches(): Promise<DailyCache> {
+async function adoptOlderDailyCaches(saveIfAbsent: boolean): Promise<DailyCache> {
   const dir = getCodeburnCacheDir()
   let names: string[] = []
   try {
@@ -1032,7 +1104,14 @@ async function adoptOlderDailyCaches(): Promise<DailyCache> {
     complete: rest.length === candidates.length ? false : base.complete,
     watermarkTrusted: rest.length === candidates.length ? false : base.watermarkTrusted,
   }
-  await saveDailyCache(adopted).catch(() => {})
+  // Another process may have adopted, or already re-derived and saved, since
+  // this one looked; writing this adoption over it would bring back the old
+  // days and the providers still owed a re-derive. So it is saved only where
+  // no file exists and a hard link can claim the name. Otherwise (an
+  // unreadable file in the way, or a folder without hard links) it is served
+  // from memory, and the next full report's save replaces the file.
+  if (!saveIfAbsent) return adopted
+  if (!(await saveDailyCache(adopted, true).catch(() => true))) return loadDailyCache(true)
   return adopted
 }
 
@@ -1052,7 +1131,7 @@ function stampOrigins(days: DailyEntry[]): DailyEntry[] {
   return days
 }
 
-export async function saveDailyCache(cache: DailyCache): Promise<void> {
+export async function saveDailyCache(cache: DailyCache, createOnly = false): Promise<boolean> {
   const dir = getCodeburnCacheDir()
   if (!existsSync(dir)) await mkdir(dir, { recursive: true })
   const finalPath = getCachePath()
@@ -1066,13 +1145,17 @@ export async function saveDailyCache(cache: DailyCache): Promise<void> {
     await handle.close()
   }
   try {
-    await rename(tempPath, finalPath)
+    if (createOnly) await link(tempPath, finalPath)
+    else await rename(tempPath, finalPath)
   } catch (err) {
     try { await unlink(tempPath) } catch { /* ignore */ }
+    if (createOnly && (err as NodeJS.ErrnoException).code === 'EEXIST') return false
     throw err
   }
+  if (createOnly) await unlink(tempPath).catch(() => {})
   // Off the hot path and at most once a day: the save is already done.
   await sweepSupersededCacheFiles()
+  return true
 }
 
 export function addNewDays(cache: DailyCache, incoming: DailyEntry[], newestDate: string): DailyCache {
@@ -1229,7 +1312,7 @@ function addSliceIntoDay(day: DailyEntry, provider: string, slice: ProviderDaySl
   }
 }
 
-function addSliceInto(target: ProviderDaySlice, add: ProviderDaySlice): ProviderDaySlice {
+export function addSliceInto(target: ProviderDaySlice, add: ProviderDaySlice): ProviderDaySlice {
   for (const key of ['calls', 'cost', 'savingsUSD', 'sessions', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'editTurns', 'oneShotTurns'] as const) {
     target[key] = (target[key] ?? 0) + (add[key] ?? 0)
   }

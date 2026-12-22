@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdir, readFile, rm, stat, writeFile } from 'fs/promises'
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 
@@ -17,6 +17,34 @@ vi.mock('../src/parser.js', async (importOriginal) => {
     parseAllSessions,
     isSessionHydrationComplete: vi.fn(() => true),
     sessionHydrationSnapshot: vi.fn(() => ({ complete: true, deferredForFirstPaint: false, indexedFiles: 0, pendingFiles: 0 })),
+  }
+})
+
+const cursorImportGate = vi.hoisted(() => ({ hold: null as Promise<void> | null }))
+
+vi.mock('../src/cursor-import.js', async (importOriginal) => {
+  const mod = await importOriginal<typeof import('../src/cursor-import.js')>()
+  return {
+    ...mod,
+    loadCursorImport: vi.fn(async () => {
+      const hold = cursorImportGate.hold
+      cursorImportGate.hold = null
+      if (hold) await hold
+      return mod.loadCursorImport()
+    }),
+  }
+})
+
+const linkFailure = vi.hoisted(() => ({ code: undefined as string | undefined }))
+
+vi.mock('fs/promises', async (importOriginal) => {
+  const mod = await importOriginal<typeof import('fs/promises')>()
+  return {
+    ...mod,
+    link: vi.fn(async (from: string, to: string) => {
+      if (linkFailure.code) throw Object.assign(new Error(`${linkFailure.code}: link`), { code: linkFailure.code })
+      return mod.link(from, to)
+    }),
   }
 })
 
@@ -119,6 +147,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  linkFailure.code = undefined
   await rm(ROOT, { recursive: true, force: true })
 })
 
@@ -199,6 +228,52 @@ describe('provider-filtered reads of a provider pending re-derive', () => {
     expect(cache.pendingRederive).toBeUndefined()
     expect(await copilotLifetime()).toEqual({ calls: 8, cost: 7 })
   })
+
+  for (const code of [undefined, 'EPERM', 'ENOTSUP']) {
+    it(`a filtered read that started adopting before a full report finished does not put the old days back${code ? `, with hard links failing ${code}` : ''}`, { timeout: 30_000 }, async () => {
+      await seedOldCache()
+      linkFailure.code = code
+      let release!: () => void
+      cursorImportGate.hold = new Promise(r => { release = r })
+      const filtered = copilotLifetime()
+      await vi.waitFor(() => expect(cursorImportGate.hold).toBeNull(), { timeout: 10_000 })
+      await buildDurablePeriod(lifetime(), { provider: 'all' })
+      const finished = await readFile(dailyCachePath(), 'utf-8')
+      expect(JSON.parse(finished).pendingRederive).toBeUndefined()
+      release()
+      expect(await filtered).toEqual({ calls: 8, cost: 7 })
+      expect(await readFile(dailyCachePath(), 'utf-8')).toBe(finished)
+    })
+  }
+
+  it('a filtered read that started adopting over an unreadable file does not replace the full report\'s repair', { timeout: 30_000 }, async () => {
+    await seedOldCache()
+    await writeFile(dailyCachePath(), '{"version":')
+    let release!: () => void
+    cursorImportGate.hold = new Promise(r => { release = r })
+    const filtered = copilotLifetime()
+    await vi.waitFor(() => expect(cursorImportGate.hold).toBeNull(), { timeout: 10_000 })
+    await buildDurablePeriod(lifetime(), { provider: 'all' })
+    const repaired = await readFile(dailyCachePath(), 'utf-8')
+    expect(JSON.parse(repaired).pendingRederive).toBeUndefined()
+    release()
+    expect(await filtered).toEqual({ calls: 8, cost: 7 })
+    expect(await readFile(dailyCachePath(), 'utf-8')).toBe(repaired)
+  })
+
+  for (const code of ['EPERM', 'ENOTSUP']) {
+    it(`with hard links failing ${code}, filtered reads serve the adoption unsaved and the next full report saves`, { timeout: 30_000 }, async () => {
+      await seedOldCache()
+      linkFailure.code = code
+      for (let i = 0; i < 3; i++) expect(await copilotLifetime()).toEqual({ calls: 8, cost: 7 })
+      await expect(stat(dailyCachePath())).rejects.toMatchObject({ code: 'ENOENT' })
+      await buildDurablePeriod(lifetime(), { provider: 'all' })
+      const saved = JSON.parse(await readFile(dailyCachePath(), 'utf-8'))
+      expect([saved.version, saved.pendingRederive, saved.complete]).toEqual([DAILY_CACHE_VERSION, undefined, true])
+      expect(await copilotLifetime()).toEqual({ calls: 8, cost: 7 })
+      expect((await readdir(ROOT)).filter(name => name.endsWith('.tmp'))).toEqual([])
+    })
+  }
 
   it('parses only the pending provider, never every provider', async () => {
     await seedOldCache()

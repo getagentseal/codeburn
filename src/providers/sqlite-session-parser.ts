@@ -12,7 +12,7 @@ import {
   warnSqliteReadonlyOnce,
   type SqliteDatabase,
 } from '../sqlite.js'
-import { buildAssistantCall, parseTimestamp, sanitize, type MessageData, type PartData } from './session-message.js'
+import { buildAssistantCall, markSeenUsage, parseTimestamp, recordsUsage, sanitize, seenUsage, type MessageData, type PartData } from './session-message.js'
 import type {
   SessionSource,
   SessionParser,
@@ -411,6 +411,8 @@ export function createSqliteSessionParser(
 
         const currentUserMessageBySession = new Map<string, string>()
         let yieldCount = 0
+        let seenCount = 0
+        let usageCount = 0
         let parseFailCount = 0
         let roleSkipCount = 0
 
@@ -440,7 +442,13 @@ export function createSqliteSessionParser(
           }
 
           const dedupKey = `${config.providerName}:${msg.session_id}:${msg.id}`
-          if (seenKeys.has(dedupKey)) continue
+          // A turn another source already counted blocks the session totals
+          // when the copy counted there recorded usage.
+          if (seenKeys.has(dedupKey)) {
+            seenCount++
+            if (seenUsage(seenKeys, dedupKey) ?? recordsUsage(data)) usageCount++
+            continue
+          }
 
           const call = buildAssistantCall({
             providerName: config.providerName,
@@ -454,11 +462,15 @@ export function createSqliteSessionParser(
           if (!call) continue
 
           seenKeys.add(dedupKey)
+          markSeenUsage(seenKeys, dedupKey, recordsUsage(data))
           yieldCount++
+          // A call made only of parts records no usage, so it must not stand in
+          // for the session's own totals.
+          if (recordsUsage(data)) usageCount++
           yield call
         }
 
-        if (yieldCount === 0 && messages.length > 0) {
+        if (usageCount === 0 && messages.length > 0) {
           const sessionTokens = tryQuerySessionTokens(db, sessionId, gen)
           if (sessionTokens && (sessionTokens.cost > 0 || sessionTokens.input > 0 || sessionTokens.output > 0)) {
             const dedupKey = `${config.providerName}:${sessionId}:session-level`
@@ -488,6 +500,9 @@ export function createSqliteSessionParser(
                 webSearchRequests: 0,
                 costUSD,
                 ...(fallbackCostUSD ? { fallbackCostUSD } : {}),
+                // The session's turns are already calls; the totals only add
+                // their tokens and cost.
+                ...(yieldCount + seenCount > 0 ? { supplementaryAccounting: true } : {}),
                 tools: [],
                 bashCommands: [],
                 timestamp: parseTimestamp(messages[0]!.time_created),

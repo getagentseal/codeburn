@@ -17,7 +17,7 @@
 // so TLS verification is relaxed ONLY for the 127.0.0.1 loopback probes.
 //
 // When no local server gives windows, `agy usage --json` on the PATH is the second source.
-import { execFile, spawn, spawnSync } from 'node:child_process'
+import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { accessSync, constants, readdirSync, readFileSync, statSync } from 'node:fs'
 import http from 'node:http'
@@ -173,19 +173,19 @@ export function runAgyUsage(file: string, env: NodeJS.ProcessEnv, limits = AGY_L
     const posix = process.platform !== 'win32'
     const cwd = agyHome()
     if (!cwd) throw new Error(NO_HOME)
-    const child = spawn(file, ['usage', '--json'], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: posix })
-    if (child.pid) started?.(child.pid)
     let treeEnded = false
+    let child: ChildProcess | undefined
     const signal = (sig: NodeJS.Signals) => {
+      if (!child?.pid) return
       if (!posix) {
         // Windows has no group to signal and no gentle stop: taskkill ends agy and everything it started, once.
         // Once agy has exited its id can be another program's, so anything it left running is out of reach here.
-        if (treeEnded || !child.pid || child.exitCode !== null || child.signalCode !== null) return
+        if (treeEnded || child.exitCode !== null || child.signalCode !== null) return
         treeEnded = true
         if (spawnSync(system32('taskkill.exe'), ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true, timeout: 5_000 }).status !== 0) child.kill(sig)
         return
       }
-      try { process.kill(-child.pid!, sig) } catch { /* the group is gone */ }
+      try { process.kill(-child.pid, sig) } catch { /* the group is gone */ }
     }
     const stopThenKill = () => {
       signal('SIGTERM')
@@ -200,24 +200,41 @@ export function runAgyUsage(file: string, env: NodeJS.ProcessEnv, limits = AGY_L
     const raise = (sig: NodeJS.Signals) => {
       if (raised) return
       raised = true
+      release()
       signal('SIGKILL')
       process.kill(process.pid, sig)
     }
     function onStop(sig: NodeJS.Signals) {
-      release()
+      if (stoppedBy) { raise(sig); return }
       stoppedBy = sig
       signal('SIGTERM')
       setTimeout(() => raise(sig), limits.killAfterMs)
     }
     for (const sig of PARENT_STOP_SIGNALS) process.on(sig, onStop)
     process.on('exit', killOnExit)
+    try {
+      child = spawn(file, ['usage', '--json'], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: posix })
+    } catch (error) {
+      release()
+      throw error
+    }
+    if (child.pid) {
+      try {
+        started?.(child.pid)
+      } catch (error) {
+        release()
+        signal('SIGKILL')
+        child.stdout?.destroy(); child.stderr?.destroy()
+        throw error
+      }
+    }
     const stop = setTimeout(() => { timedOut = true; stopThenKill() }, limits.stopAfterMs)
     const giveUp = setTimeout(() => finish(-1), limits.stopAfterMs + limits.killAfterMs + 1_000)
     const finish = (code: number) => {
       if (done) return
       done = true
       clearTimeout(stop); clearTimeout(giveUp)
-      child.stdout?.destroy(); child.stderr?.destroy()
+      child?.stdout?.destroy(); child?.stderr?.destroy()
       resolve({ stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8'), code: overflow ? -1 : code, timedOut })
     }
     const take = (into: Buffer[]) => (chunk: Buffer) => {
