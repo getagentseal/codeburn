@@ -6,6 +6,8 @@ mod autostart;
 mod cli;
 mod config;
 mod dock;
+#[cfg(target_os = "windows")]
+mod taskbar;
 mod fx;
 mod glance;
 mod i18n;
@@ -210,7 +212,10 @@ pub fn run() {
             if let Some(window) = app.get_webview_window(POPOVER_LABEL) {
                 let _ = window.hide();
                 #[cfg(target_os = "windows")]
-                strip_window_frame(&window);
+                {
+                    taskbar::install(&window);
+                    strip_window_frame(&window);
+                }
             }
 
             if dock::is_enabled() {
@@ -241,7 +246,15 @@ pub fn run() {
             // the hide-on-blur and the hide-on-close that keep the popover alive. The
             // settings window is an ordinary window: it stays put when it loses focus, and
             // closing it destroys it rather than parking a webview nobody can see.
-            if window.label() == dock::DOCK_LABEL || window.label() == settings::SETTINGS_LABEL {
+            if window.label() == dock::DOCK_LABEL {
+                // Hide Dock uses destroy(), and explicit Quit exits the app directly.
+                #[cfg(target_os = "windows")]
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                }
+                return;
+            }
+            if window.label() == settings::SETTINGS_LABEL {
                 return;
             }
             match event {
