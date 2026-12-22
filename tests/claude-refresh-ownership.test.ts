@@ -16,7 +16,7 @@ vi.mock('../src/fs-utils.js', async (importOriginal) => {
   }
 })
 
-import { findLowWorthCandidates } from '../src/optimize.js'
+import { detectSessionOutliers, findContextBloatCandidates, findLowWorthCandidates } from '../src/optimize.js'
 import { clearSessionCache, parseAllSessions } from '../src/parser.js'
 import { clearLoadCacheMemo, clearShardMemo } from '../src/session-cache.js'
 import type { DateRange, ProjectSummary } from '../src/types.js'
@@ -172,14 +172,19 @@ describe.each(VARIANTS)('a message two files hold counts once ($older older, $ne
     expect(calls(await load())).toEqual([expect.stringMatching(/^claude-background:.*=9$/), 'f1=10', 'm1=10'])
   })
 
-  it('and a session left with only background usage is not judged for having no edits', async () => {
+  it('and optimize does not judge a session left with only background usage', async () => {
     const as = (sessionId: string, rows: string[]) => rows.map(r => JSON.stringify({ ...JSON.parse(r), sessionId }) + '\n')
-    await write(older, ...as(older, START), savedTotal(older, { [SONNET]: [100, 10], [HAIKU]: [9_000_000, 9] }))
+    await write(older, ...as(older, START), savedTotal(older, { [SONNET]: [100, 10], [HAIKU]: [4_000_000, 9] }))
     await write(newer, ...as(newer, START))
+    for (const n of [1, 2, 3, 4, 5, 6]) await write(`peer-${n}`, ...as(`peer-${n}`, [prompt(`2026-05-01T12:0${n}:00Z`, 'hi'), reply(`p${n}`, `2026-05-01T12:0${n}:01Z`)]))
     const projects = await load()
     const costly = projects.flatMap(p => p.sessions).filter(s => s.totalCostUSD > 3)
-    expect(costly).toHaveLength(1)
-    expect(findLowWorthCandidates(projects)).toHaveLength(costly[0]!.apiCalls)
+    // The first file read owns the message, so the older one keeps it only when read first.
+    const judged = older === '1-first' ? 1 : 0
+    expect(costly.map(s => s.apiCalls)).toEqual([judged])
+    expect(findLowWorthCandidates(projects)).toHaveLength(judged)
+    expect(findContextBloatCandidates(projects)).toHaveLength(judged)
+    expect(detectSessionOutliers(projects) === null).toBe(judged === 0)
   })
 
   it('when the older one is outside the range and only its saved entry is left', async () => {

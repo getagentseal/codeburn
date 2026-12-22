@@ -7,6 +7,7 @@ import { basename, join } from 'path'
 import { homedir } from 'os'
 
 import { isReadShapedBashCommand } from './bash-utils.js'
+import { isBackgroundKey } from './claude-background.js'
 import { fileFacts, type FactsPass } from './scan-facts.js'
 import { EDIT_TOOLS } from './classifier.js'
 import { foldParsedLine, readSessionLines, readSessionFileSync } from './fs-utils.js'
@@ -3707,8 +3708,11 @@ function sessionTokenTotal(session: ProjectSummary['sessions'][number]): number 
 // should never enter optimize heuristics whose unit is a human work session.
 // Keep that distinction local to optimize instead of deleting sidechains from
 // ProjectSummary, which would under-report the work delegated to subagents.
+// The same goes for a session left with only Claude Code's background usage,
+// because a fork holds its messages.
 function isOptimizeSession(session: ProjectSummary['sessions'][number]): boolean {
   return isUserStartedSession(session)
+    && !(session.apiCalls === 0 && session.turns.some(t => t.assistantCalls.some(c => isBackgroundKey(c.deduplicationKey))))
 }
 
 function optimizeSessionCount(projects: ProjectSummary[]): number {
@@ -3851,8 +3855,7 @@ export function findLowWorthCandidates(projects: ProjectSummary[]): LowWorthCand
       const retries = sessionRetryCount(session)
       const reasons: string[] = []
 
-      // A session with only background or rollup usage says nothing about edits.
-      if (editTurns === 0 && session.apiCalls > 0 && session.totalCostUSD >= WORTH_IT_NO_EDIT_MIN_COST_USD) {
+      if (editTurns === 0 && session.totalCostUSD >= WORTH_IT_NO_EDIT_MIN_COST_USD) {
         reasons.push('no edit turns')
       }
       if (retries >= WORTH_IT_MIN_RETRIES) {
