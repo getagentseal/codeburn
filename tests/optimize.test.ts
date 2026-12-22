@@ -727,6 +727,15 @@ function projectWithLowWorthSessions(sessions: TestSession[], project = 'app'): 
 }
 
 describe('detectLowWorthSessions', () => {
+  it('skips a session without requests only when it holds Claude background usage', () => {
+    const only = (deduplicationKey: string) => projectWithLowWorthSessions([lowWorthSession(8, 0, {
+      apiCalls: 0,
+      turns: [lowWorthTurn({ assistantCalls: [{ ...reliabilityCall({}), supplementaryAccounting: true, deduplicationKey }] })],
+    })])
+    expect(detectLowWorthSessions([only('claude-background:s1')])).toBeNull()
+    expect(detectLowWorthSessions([only('copilot-rollup:s1')])).not.toBeNull()
+  })
+
   it('returns null for cheap sessions', () => {
     const project = projectWithLowWorthSessions([
       lowWorthSession(1.99, 0, { turns: [lowWorthTurn({ hasEdits: false })] }),

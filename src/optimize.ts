@@ -3708,8 +3708,8 @@ function sessionTokenTotal(session: ProjectSummary['sessions'][number]): number 
 // should never enter optimize heuristics whose unit is a human work session.
 // Keep that distinction local to optimize instead of deleting sidechains from
 // ProjectSummary, which would under-report the work delegated to subagents.
-// The same goes for a session left with only Claude Code's background usage,
-// because a fork holds its messages.
+// A session left with only Claude Code's background usage, because its messages
+// count in a fork, stays out of them too.
 function isOptimizeSession(session: ProjectSummary['sessions'][number]): boolean {
   return isUserStartedSession(session)
     && !(session.apiCalls === 0 && session.turns.some(t => t.assistantCalls.some(c => isBackgroundKey(c.deduplicationKey))))
@@ -3717,7 +3717,7 @@ function isOptimizeSession(session: ProjectSummary['sessions'][number]): boolean
 
 function optimizeSessionCount(projects: ProjectSummary[]): number {
   return projects.reduce(
-    (total, project) => total + project.sessions.filter(isOptimizeSession).length,
+    (total, project) => total + project.sessions.filter(isUserStartedSession).length,
     0,
   )
 }

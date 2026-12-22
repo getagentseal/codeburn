@@ -16,7 +16,7 @@ vi.mock('../src/fs-utils.js', async (importOriginal) => {
   }
 })
 
-import { detectSessionOutliers, findContextBloatCandidates, findLowWorthCandidates } from '../src/optimize.js'
+import { buildOptimizeJsonReport, detectSessionOutliers, findContextBloatCandidates, findLowWorthCandidates } from '../src/optimize.js'
 import { clearSessionCache, parseAllSessions } from '../src/parser.js'
 import { clearLoadCacheMemo, clearShardMemo } from '../src/session-cache.js'
 import type { DateRange, ProjectSummary } from '../src/types.js'
@@ -185,6 +185,8 @@ describe.each(VARIANTS)('a message two files hold counts once ($older older, $ne
     expect(findLowWorthCandidates(projects)).toHaveLength(judged)
     expect(findContextBloatCandidates(projects)).toHaveLength(judged)
     expect(detectSessionOutliers(projects) === null).toBe(judged === 0)
+    const report = buildOptimizeJsonReport(projects, '', { findings: [], costRate: 0, healthScore: 100, healthGrade: 'A', modelRecommendations: [] })
+    expect(report.summary.sessions).toBe(projects.flatMap(p => p.sessions).length)
   })
 
   it('when the older one is outside the range and only its saved entry is left', async () => {
