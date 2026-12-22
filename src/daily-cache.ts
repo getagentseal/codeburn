@@ -590,7 +590,9 @@ const PENDING_REDERIVE_PROVIDER_VERSIONS: Readonly<Record<string, number>> = {
   goose: 93,
   // 79: a sessions.db estimate stops counting once the session's metrics land.
   quickdesk: 79,
-  // 83: a fork's copied history is counted once, in its parent.
+  // 83: a fork's copied history is counted once, in its parent. Not raised for
+  // #2016: few saved days hold copies it still missed, and any day whose session
+  // files were partly deleted would fall to the ones left.
   pi: 83,
   omp: 83,
 }

@@ -707,13 +707,16 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // its parent, so cached forks hold calls that must leave.
   // usage-entry-v1 (#1987): counts Pi's cache warming (`usage` entries), so
   // cached sessions must re-parse to gain it.
-  pi: 'cwd-project-path-v1-project-group-by-abs-v1-reported-cost-v1-multiline-bash-v1-fork-dedup-v1-usage-entry-v1',
+  // fork-copies-v1 (#2016): a fork keeps the calls it copied, and the serve step
+  // drops them, so forks cached without their copies must re-parse to gain them.
+  pi: 'cwd-project-path-v1-project-group-by-abs-v1-reported-cost-v1-multiline-bash-v1-fork-dedup-v1-usage-entry-v1-fork-copies-v1',
   // project-group-by-abs-v1: shared Pi/OMP serve grouping uses abs identity.
   // model-usage-v1: counts OMP side calls (`model_usage` entries: find, judge,
   // cache warming), so cached sessions must re-parse to gain them.
   // fork-dedup-v1 (#1986): as for pi, also for forks and clones that name the
   // parent by session id.
-  omp: 'nested-agent-v1-reported-cost-v2-cwd-project-path-v1-project-group-by-abs-v1-model-usage-v1-multiline-bash-v1-fork-dedup-v1',
+  // fork-copies-v1 (#2016): as for pi.
+  omp: 'nested-agent-v1-reported-cost-v2-cwd-project-path-v1-project-group-by-abs-v1-model-usage-v1-multiline-bash-v1-fork-dedup-v1-fork-copies-v1',
   // archived-subtree-v1 (#1362): the subtree walk no longer filters
   // `time_archived IS NULL`. An archived ROOT self-heals — it was evicted as an
   // undiscovered non-durable source and comes back new — but a root whose CHILD
