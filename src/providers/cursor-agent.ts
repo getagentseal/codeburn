@@ -9,6 +9,7 @@ import { blobToText, isSqliteAvailable, isSqliteBusyError, openDatabase, type Sq
 import { normalizeContentBlocks } from '../content-utils.js'
 import { estimateTokensFromChars } from '../token-estimate.js'
 import { getCursorDbPath } from './cursor.js'
+import { cursorTool, cursorToolDetails, type CursorTool } from './cursor-tools.js'
 import type {
   Provider,
   SessionSource,
@@ -27,7 +28,8 @@ type ConversationSummary = {
 type AssistantTurn = {
   body: string
   reasoning: string
-  tools: string[]
+  tools: CursorTool[]
+  toolErrors?: number
 }
 
 type ParsedTurn = {
@@ -301,13 +303,13 @@ function parseJsonlTranscript(raw: string): { turns: ParsedTurn[]; recognized: b
     if (entry.role === 'assistant' && seenUser) {
       const content = normalizeContentBlocks(entry.message?.content)
       const bodyParts: string[] = []
-      const tools: string[] = []
+      const tools: CursorTool[] = []
 
       for (const block of content) {
         if (block.type === 'text' && block.text) {
           bodyParts.push(block.text)
         } else if (block.type === 'tool_use' && block.name) {
-          tools.push(`cursor:${block.name.toLowerCase()}`)
+          tools.push(cursorTool(block.name, block.input))
           if (block.input !== undefined) {
             try {
               bodyParts.push(JSON.stringify(block.input))
@@ -387,7 +389,7 @@ function parseTranscript(raw: string): { turns: ParsedTurn[]; recognized: boolea
     const userMessage = carried ? lastUserMessage : pendingUsers.shift()!
     if (userMessage !== null) {
       lastUserMessage = userMessage
-      const tools = Array.from(toolsByTurn.keys())
+      const tools = Array.from(toolsByTurn.keys(), name => ({ name, bash: [] }))
       turns.push({
         userMessage: userMessage.slice(0, MAX_USER_TEXT_LENGTH),
         userTextFull: userMessage,
@@ -498,6 +500,7 @@ function readProtoFields(buf: Uint8Array): ProtoField[] | null {
 type StoreMessage = {
   role?: string
   content?: unknown
+  providerOptions?: { cursor?: { highLevelToolCallResult?: { isError?: unknown } } }
 }
 
 type StoreContentBlock = {
@@ -600,17 +603,21 @@ function readStoreSession(dbPath: string, fallbackTimestamp: string): StoreSessi
         continue
       }
 
+      const last = turns[turns.length - 1]
+      if (message.role === 'tool' && last && message.providerOptions?.cursor?.highLevelToolCallResult?.isError === true) {
+        last.assistant.toolErrors = (last.assistant.toolErrors ?? 0) + 1
+      }
       if (message.role !== 'assistant') continue
       const bodyParts: string[] = []
       const reasoningParts: string[] = []
-      const tools: string[] = []
+      const tools: CursorTool[] = []
       for (const block of blocks) {
         if (block.type === 'text' && block.text) {
           bodyParts.push(block.text)
         } else if (block.type === 'reasoning') {
           if (block.text) reasoningParts.push(block.text)
         } else if (block.type === 'tool-call' && block.toolName) {
-          tools.push(`cursor:${block.toolName.toLowerCase()}`)
+          tools.push(cursorTool(block.toolName, block.args))
           if (block.args !== undefined) {
             try {
               bodyParts.push(JSON.stringify(block.args))
@@ -699,8 +706,8 @@ function createStoreParser(source: SessionSource, seenKeys: Set<string>): Sessio
           webSearchRequests: 0,
           costUSD: calculateCost(costModel(model), inputTokens, outputTokens + reasoningTokens, 0, 0, 0),
           costIsEstimated: true,
-          tools: turn.assistant.tools,
-          bashCommands: [],
+          ...cursorToolDetails(turn.assistant.tools),
+          ...(turn.assistant.toolErrors ? { toolErrors: turn.assistant.toolErrors } : {}),
           timestamp: turn.timestamp,
           speed: 'standard',
           deduplicationKey,
@@ -851,8 +858,7 @@ function createParser(
             webSearchRequests: 0,
             costUSD,
             costIsEstimated: true,
-            tools: turn.assistant.tools,
-            bashCommands: [],
+            ...cursorToolDetails(turn.assistant.tools),
             // Not the session's last write: that lands work Cursor already
             // billed after a synced export's newest event, counting it twice.
             timestamp: turn.promptAt ?? timestamp,
@@ -878,7 +884,7 @@ export function createCursorAgentProvider(baseDirOverride?: string, ideDbPathOve
 
   return {
     name: 'cursor-agent',
-    displayName: 'Cursor Agent',
+    displayName: 'Grok Build',
 
     modelDisplayName(model: string): string {
       if (model === 'cursor-agent-auto') return 'Cursor (auto)'

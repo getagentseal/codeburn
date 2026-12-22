@@ -1,14 +1,16 @@
 import { readFile, stat, open, rename, unlink, readdir, mkdir, rm, type FileHandle } from 'fs/promises'
 import { existsSync, readFileSync, unlinkSync } from 'fs'
 import { createHash, randomBytes } from 'crypto'
-import { basename, dirname, join } from 'path'
+import { basename, dirname, join, relative } from 'path'
 import { StringDecoder } from 'string_decoder'
 
 import { getCodeburnCacheDir, RETIRED_PROVIDER_NAMES } from './cache-dir.js'
 import { acquireCacheRefreshLock, releaseOwnedRefreshLocksForExit } from './cache-refresh-lock.js'
 import { continues, rescueEntries, rescueFiles, type ConversationView, type EvictedEntry } from './history-rescue.js'
 import { parseBillingMode, type BillingMode } from './models.js'
+import { readersOf } from './tools.js'
 import { isGrokbotMirrorPath } from './providers/grokbot.js'
+import { grokHelperUpdates } from './providers/grok-session-dir.js'
 import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, SPEEDS, type Speed, TOOL_STEP_CAUSES, CALL_FAILURES, type CallFailure, type ToolCall, type ToolStep } from './types.js'
 import { isWslUncPath } from './wsl.js'
 
@@ -389,8 +391,9 @@ export const DURABLE_PROVIDER_NAMES: ReadonlySet<string> = new Set(['copilot'])
 // durable, and antigravity, devin and gemini decide a re-parse from the cached
 // entry itself (cachedFileNeedsProviderReparse in parser.ts). opencode and
 // kilo-code decide whether a repeated turn hides the session totals from the
-// usage of the copy already cached, which a stub's bare keys do not carry.
-const FULL_LOAD_PROVIDER_NAMES: ReadonlySet<string> = new Set(['hermes', 'quickdesk', 'antigravity', 'devin', 'gemini', 'opencode', 'kilo-code'])
+// usage of the copy already cached, which a stub's bare keys do not carry. grok
+// drops a log's copy of a turn by the time its usage record began.
+const FULL_LOAD_PROVIDER_NAMES: ReadonlySet<string> = new Set(['hermes', 'quickdesk', 'antigravity', 'devin', 'gemini', 'opencode', 'kilo-code', 'grok'])
 
 // Estimated-cost surfacing (#639): providers that set `costIsEstimated` carry a
 // `-est-cost` suffix (or a new entry) so their already-cached sessions reparse
@@ -435,7 +438,10 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // recorded-effort-v1: the reasoning effort recorded on each assistant entry
   // (perTurnEffort override, else effort) rides on the call as display
   // metadata. Cached calls hold no effort, so they must re-parse to gain it.
-  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1-recorded-commits-v1-printed-commits-v1-long-commands-v1-git-own-options-v1-result-flags-edit-paths-v1-recorded-effort-v1',
+  // background-calls-v1: usage in Claude Code's saved running total that no
+  // transcript row records becomes calls of its own.
+  // empty-copy-v1: a copy of a message written without its usage is dropped.
+  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1-recorded-commits-v1-printed-commits-v1-long-commands-v1-git-own-options-v1-result-flags-edit-paths-v1-recorded-effort-v1-background-calls-v1-empty-copy-v1',
   // reported-cost-v1: a request's recorded `cost` is kept through the cache
   // instead of being re-priced from tokens on every read.
   cline: 'worktree-project-grouping-v1-reported-cost-v1',
@@ -521,7 +527,9 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // the whole agent stream.
   // cap-resume-v1: agent-stream ids past the lookup cap were never billed on
   // an unchanged DB.
-  cursor: 'composer-anchored-crediting-v1-est-cost-import-guess-est-v1-full-lookback-v1-bubble-id-dedupe-v1-agentkv-first-seen-v1-own-bubble-prompt-v1-agentkv-json-valid-v1-cap-resume-v1-multiline-bash-v1',
+  // agent-host-v1: chats made in the renamed desktop app, from its agent host's store.
+  // tool-details-v1: files, commands, helper types and failed tools of older chats.
+  cursor: 'composer-anchored-crediting-v1-est-cost-import-guess-est-v1-full-lookback-v1-bubble-id-dedupe-v1-agentkv-first-seen-v1-own-bubble-prompt-v1-agentkv-json-valid-v1-cap-resume-v1-multiline-bash-v1-agent-host-v1-tool-details-v1',
   // full-turn-accounting: every assistant message counts as a turn
   // (previously only the first after each user message survived), tool_use
   // inputs join the output text, and input tokens use the full user text
@@ -534,7 +542,8 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // the session's last write.
   // ide-composer-skip-v1: transcripts of Cursor IDE chats are not read; the
   // cursor provider counts those chats.
-  'cursor-agent': 'workspaceless-transcript-v1-full-turn-accounting-v2-store-db-v1-est-cost-prompt-time-v1-ide-composer-skip-v1',
+  // tool-details-v1: shared tool names, shell commands, files, helper types and failed tools.
+  'cursor-agent': 'workspaceless-transcript-v1-full-turn-accounting-v2-store-db-v1-est-cost-prompt-time-v1-ide-composer-skip-v1-tool-details-v1',
   // source-provenance-v1 (#944): CLI sessions were misread as VS Code
   // transcripts (both carry producer 'copilot-agent'), skipping the shutdown
   // input/cache rollup; this bump re-parses them so the missing tokens land.
@@ -605,7 +614,11 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // reasoning per record, and label mixed sessions estimated.
   // unified-log-v1: per-request usage from logs/unified.jsonl replaces the
   // session-dir rollup for every session the log holds.
-  grok: 'authoritative-usage-v4-unified-log-v1-multiline-bash-v1',
+  // agent-host-usage-v1: per-turn usage from agent-host/sessions/<uuid>/usage.json
+  // replaces both for every session that has one, one call per model call.
+  // session-dir-v1: a session dir gives each turn its prompt, tools and recorded
+  // cost, its own requests from the log, and no copy of a fork's or helper's usage.
+  grok: 'authoritative-usage-v4-unified-log-v1-agent-host-usage-v1-multiline-bash-v1-session-dir-v1',
   // Estimated from message text: Grok Bot's local mirror records no tokens.
   // import-guess-est-v1: synced Grok Bot rows with no dollar amount are estimated.
   grokbot: 'estimated-usage-v1-import-guess-est-v1',
@@ -1280,7 +1293,7 @@ export function isCacheComplete(cache: SessionCache, providerFilter?: string, si
     const from = section?.completeFrom
     return from === undefined || (sinceMs !== undefined && sinceMs >= from)
   }
-  if (providerFilter && providerFilter !== 'all') return sectionComplete(providerFilter)
+  if (providerFilter && providerFilter !== 'all') return readersOf(providerFilter).every(sectionComplete)
   return cache.complete === true && Object.keys(cache.providers).every(sectionComplete)
 }
 
@@ -2043,7 +2056,7 @@ export async function loadShardMemoized(dir: string, name: string): Promise<Reco
 /// `only` loads that one provider's section, for a read that never saves; such
 /// a partial view is not memoized, and a cache not in the current layout reads
 /// as empty instead of being migrated.
-export async function loadCache(scope?: CacheLoadScope, dropStale = false, only?: string): Promise<SessionCache> {
+export async function loadCache(scope?: CacheLoadScope, dropStale = false, only?: string, retries = 2): Promise<SessionCache> {
   if (process.env['CODEBURN_CACHE_SCOPE'] === 'all') scope = undefined
   const dir = sessionCacheDir()
   let envelope = await readEnvelope(dir)
@@ -2057,7 +2070,11 @@ export async function loadCache(scope?: CacheLoadScope, dropStale = false, only?
   const scopeKey = scope ? `${scope.fromMonth}..${scope.toMonth}` : 'all'
   if (!only && cacheMemo && cacheMemo.dir === dir && cacheMemo.nonce === envelope.nonce
     && (cacheMemo.scope === 'all' || cacheMemo.scope === scopeKey)) {
+    const state = stateOf(cacheMemo.cache)
+    // Unsaved changes live only in this object, so it is not swapped for a fresh read.
+    const unsaved = state.dirtyPaths.size > 0
     if (scope) await coverRange(cacheMemo.cache, scope.startMs ?? -Infinity, scope.endMs ?? Infinity)
+    if (retries > 0 && !unsaved && await supersededMidLoad(state)) return loadCache(scope, dropStale, only, retries - 1)
     return cacheMemo.cache
   }
   // Released before the new view is read, so the two are never held at once.
@@ -2106,9 +2123,19 @@ export async function loadCache(scope?: CacheLoadScope, dropStale = false, only?
     reads.push(loadProvider(state, provider, section, meta.index, full ? null : scope!, stubbed ? ranged : null, dropStale && stale && !durable))
   }
   await Promise.all(reads)
+  // Returned, not awaited: this partial view is freed before the next is read.
+  if (retries > 0 && await supersededMidLoad(state)) return loadCache(scope, dropStale, only, retries - 1)
   state.scope = scopeKey
   if (!only) cacheMemo = { dir, nonce: envelope.nonce, scope: scopeKey, cache }
   return cache
+}
+
+// A publish that lands mid-load unlinks files the envelope read first still
+// names, so what they held reads as absent. The new envelope has it.
+async function supersededMidLoad(state: CacheState): Promise<boolean> {
+  if (state.dirtyPaths.size === 0) return false
+  const live = await readEnvelope(state.dir)
+  return live !== null && live.nonce !== state.nonce
 }
 
 // The months of `rows` a query over `scope` reports on: a v9 shard's span was
@@ -2914,6 +2941,20 @@ async function fingerprintSqliteFile(dbPath: string): Promise<FileFingerprint | 
   }
 }
 
+// The identity of a file read together with others in its folder, any of which
+// can change alone. A missing one hashes as undefined.
+async function withSiblings(filePath: string, own: { dev: number; ino: number; mtimeMs: number; size: number }, names: string[]): Promise<FileFingerprint> {
+  const siblings = await Promise.all(names.map(name => stat(join(dirname(filePath), name)).catch(() => null)))
+  const hash = createHash('sha256').update(`${own.ino}:${own.mtimeMs}:${own.size}`)
+  for (const sibling of siblings) hash.update(`\0${sibling?.ino}:${sibling?.mtimeMs}:${sibling?.size}`)
+  return {
+    dev: own.dev,
+    ino: parseInt(hash.digest('hex').slice(0, 12), 16),
+    mtimeMs: Math.max(own.mtimeMs, ...siblings.map(sibling => sibling?.mtimeMs ?? 0)),
+    sizeBytes: own.size + siblings.reduce((sum, sibling) => sum + (sibling?.size ?? 0), 0),
+  }
+}
+
 let fingerprintCalls = 0
 export function fingerprintFileCount(): number {
   return fingerprintCalls
@@ -2948,16 +2989,17 @@ export async function fingerprintFile(filePath: string): Promise<FileFingerprint
     // Cline-family tasks key on ui_messages.json, but the model and workspace
     // come from api_conversation_history.json, which can appear or change
     // without ui_messages.json moving. A missing sibling hashes as undefined.
-    if (basename(filePath) === 'ui_messages.json') {
-      const sibling = await stat(join(dirname(filePath), 'api_conversation_history.json')).catch(() => null)
-      const hash = createHash('sha256').update(`${s.ino}:${s.mtimeMs}:${s.size}\0${sibling?.ino}:${sibling?.mtimeMs}:${sibling?.size}`)
-      return {
-        dev: s.dev,
-        ino: parseInt(hash.digest('hex').slice(0, 12), 16),
-        mtimeMs: Math.max(s.mtimeMs, sibling?.mtimeMs ?? 0),
-        sizeBytes: s.size + (sibling?.size ?? 0),
-      }
+    if (basename(filePath) === 'ui_messages.json') return withSiblings(filePath, s, ['api_conversation_history.json'])
+    // An agent-host chat: its title and current state are named in meta.json, and
+    // the CLI's usage record takes its tools and prompts from the database.
+    if (basename(filePath) === 'session.sqlite') return withSiblings(filePath, s, ['session.sqlite-wal', 'meta.json'])
+    // A Grok CLI session: its usage record can get a turn the updates never did, its
+    // title comes later than its first turn, and its helpers' usage is taken off its own.
+    if (basename(filePath) === 'updates.jsonl') {
+      const dir = dirname(filePath)
+      return withSiblings(filePath, s, ['usage.json', 'summary.json', ...grokHelperUpdates(dir).map(path => relative(dir, path))])
     }
+    if (basename(filePath) === 'usage.json') return withSiblings(filePath, s, ['session.sqlite', 'session.sqlite-wal', 'meta.json'])
     // A source path that IS a SQLite database (copilot OTel's agent-traces.db)
     // needs the same WAL fold as the virtual-suffix forms below.
     if (SQLITE_DB_PATH.test(filePath)) return fingerprintSqliteFile(filePath)

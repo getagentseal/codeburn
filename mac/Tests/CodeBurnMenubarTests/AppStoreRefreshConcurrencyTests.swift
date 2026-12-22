@@ -13,7 +13,7 @@ private final class ScriptedFetch {
     var payloadForProvider: (ProviderFilter) -> MenubarPayload = { _ in scriptedPayload(cost: 1) }
 
     func install() {
-        DataClient.fetchHookForTesting = { [weak self] provider, _ in
+        DataClient.fetchHookForTesting = { [weak self] provider, _, _ in
             guard let self else { return scriptedPayload(cost: 0) }
             let index = await self.begin(provider)
             await self.park(index)
@@ -266,5 +266,27 @@ struct AppStoreRefreshConcurrencyTests {
         #expect(store.cachedPayloadForTesting(period: .today, provider: .hermes) != nil)
         #expect(store.selectedPayloadMayBeIncomplete)
         #expect(store.lastError == nil)
+    }
+
+    @Test("with an older CLI the first load already shows the Grok Build part that holds the spend")
+    func firstLoadAsksForTheLargestGrokBuildPart() async {
+        let costs = ["cursor": 40.0, "grok": 2.0]
+        DataClient.fetchHookForTesting = { provider, providerArg, _ in
+            provider == .all
+                ? scriptedPayload(cost: 42, providers: ["cursor": 40, "grok build": 2], providerDetails: costs.map {
+                    ProviderDetail(id: $0.key, label: $0.key, cost: $0.value, calls: 1, hasUsage: true)
+                })
+                : scriptedPayload(cost: costs[providerArg] ?? 0)
+        }
+        defer { DataClient.fetchHookForTesting = nil }
+
+        let store = AppStore()
+        store.setCacheDateToTodayForTesting()
+        store.suppressRefreshesForTesting()
+        store.switchTo(provider: .grok)
+        _ = await store.refresh(includeOptimize: false, force: true)
+
+        #expect(store.cachedPayloadForTesting(period: .today, provider: .grok)?.current.cost == 40)
+        #expect(!store.selectedPayloadMayBeIncomplete)
     }
 }

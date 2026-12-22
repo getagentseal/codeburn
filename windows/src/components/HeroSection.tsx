@@ -26,7 +26,7 @@ type Props = {
   metric: DisplayMetric
   /// True when the reader asked for every paired device, not just this one.
   combinedScope: boolean
-  /// Passed only on a Cursor tab.
+  /// Passed only on the Grok Build tab.
   cursorSync?: CursorSyncStatus
 }
 

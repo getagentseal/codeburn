@@ -19,6 +19,13 @@ describe('ProviderLogo', () => {
     expect(container.querySelector('img.provider-logo.pl-dark')).toBeInTheDocument()
   })
 
+  it('draws Grok Build with the logo it had as Cursor, and Grok Bot with its own', () => {
+    const marks = (provider: string) => [...render(<ProviderLogo provider={provider} />).container.querySelectorAll('img')].map(img => img.getAttribute('src'))
+    expect(marks('grok')).toEqual(marks('cursor'))
+    expect(marks('cursor-agent')).toEqual(marks('cursor'))
+    expect(marks('grokbot')).not.toEqual(marks('grok'))
+  })
+
   it('renders a monogram badge (never null) for an unknown provider id', () => {
     const { container } = render(<ProviderLogo provider="codebuff" />)
     const mono = container.querySelector('span.provider-mono')

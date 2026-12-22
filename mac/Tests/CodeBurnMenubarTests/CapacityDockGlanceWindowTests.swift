@@ -89,7 +89,7 @@ struct CapacityDockGlanceWindowTests {
     func singleWindowFallsBack() {
         // Cursor-shaped: one monthly window and nothing shorter.
         let monthly = window("Monthly", 0.55)
-        let summary = quota([monthly], primary: monthly, filter: .cursor)
+        let summary = quota([monthly], primary: monthly, filter: .grok)
 
         #expect(CapacityDockGlanceWindow.resolvedKind(preferred: .burst, quota: summary) == .billing)
         #expect(
@@ -149,7 +149,7 @@ struct CapacityDockGlanceWindowTests {
     @Test("the click is a no-op when the provider has a single window")
     func clickIsNoOpWithOneWindow() {
         let monthly = window("Monthly", 0.55)
-        let summary = quota([monthly], primary: monthly, filter: .cursor)
+        let summary = quota([monthly], primary: monthly, filter: .grok)
 
         #expect(CapacityDockGlanceWindow.next(after: .billing, quota: summary) == .billing)
         // A stored burst preference this provider cannot honour normalizes to

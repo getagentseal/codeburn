@@ -50,7 +50,7 @@ export function createServer(deps: { version: string; aggregate?: Aggregate }): 
       title: 'CodeBurn — usage & cost',
       description:
         'Show AI coding token spend and usage for a period. Omit `by` for a headline summary; set `by` to break ' +
-        'it down by project, model, task, or provider (Claude Code / Cursor / Codex). Fast. Local to this machine.',
+        'it down by project, model, task, or provider (Claude Code / Grok Build / Codex). Fast. Local to this machine.',
       inputSchema: {
         period: periodSchema.default('today'),
         by: z.enum(['project', 'model', 'task', 'provider']).optional(),

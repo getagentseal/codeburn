@@ -32,7 +32,7 @@ body:
     id: provider
     attributes:
       label: Provider involved
-      placeholder: e.g. Claude Code, Codex, Cursor
+      placeholder: e.g. Claude Code, Codex, Grok Build
     validations:
       required: true
   - type: textarea

@@ -6,7 +6,7 @@ import { formatCompactCurrency, formatTokens, plural } from '../lib/currency'
 import { relativeFuture } from '../lib/dates'
 import type { PlanProjection, PlanUsage } from '../lib/plan'
 import { projectQuotaWindow, projectWindow, earliestReset } from '../lib/plan'
-import { displayLabel, refreshQuota, summaryFor, type QuotaState, type QuotaSummary, type QuotaWindow } from '../lib/quota'
+import { displayLabel, refreshQuota, summaryFor, tabSummaries, type QuotaState, type QuotaSummary, type QuotaWindow } from '../lib/quota'
 import { ALL_PROVIDER, type Provider } from './AgentTabStrip'
 import { BulbIcon, ChevronRight, KeySlashIcon, PersonDashedIcon, WarningIcon, ArrowUpRight } from './Icons'
 
@@ -42,17 +42,17 @@ type Props = {
 /// on the mac, so the pill is hidden there. Claude always qualifies even before the quota
 /// store has answered: its tier and prior-cycle baseline come from the credential file, not
 /// from the CLI's quota answer.
-export function planTarget(quota: QuotaState, provider: Provider): QuotaSummary | 'claude' | null {
+export function planTarget(quota: QuotaState, provider: Provider): QuotaSummary[] | 'claude' | null {
   if (provider === ALL_PROVIDER) return null
-  const summary = summaryFor(quota, provider)
-  if (summary) return summary
+  const summaries = tabSummaries(quota, provider)
+  if (summaries.length > 0) return summaries
   return provider === 'claude' ? 'claude' : null
 }
 
 export function PlanInsight({ payload, currency, provider, quota, onOpenTerminal, onConnectClaude }: Props) {
   const target = planTarget(quota, provider)
   if (target === null) return null
-  if (target === 'claude' || target.id === 'claude') {
+  if (target === 'claude' || provider === 'claude') {
     return (
       <ClaudePlan
         payload={payload}
@@ -63,7 +63,7 @@ export function PlanInsight({ payload, currency, provider, quota, onOpenTerminal
       />
     )
   }
-  return <ProviderPlan summary={target} />
+  return <>{target.map(summary => <ProviderPlan key={summary.id} summary={summary} named={target.length > 1} />)}</>
 }
 
 /// The Claude tab keeps its own path: `plan_usage` reads the credential file directly, which
@@ -172,7 +172,7 @@ function ClaudePlan({ payload, currency, quotaWindows, onOpenTerminal, onConnect
 /// Every other provider reads the shared quota store, which is the same data the mac's
 /// per-provider plan tabs render. There is no prior-cycle baseline behind it, so a window
 /// too fresh to extrapolate simply gets no caption.
-function ProviderPlan({ summary }: { summary: QuotaSummary }) {
+function ProviderPlan({ summary, named }: { summary: QuotaSummary; named: boolean }) {
   const [now, setNow] = useState(() => new Date())
 
   useEffect(() => {
@@ -223,7 +223,7 @@ function ProviderPlan({ summary }: { summary: QuotaSummary }) {
   return (
     <div className="plan-insight">
       <div className="plan-header">
-        <span className="plan-tier">{summary.planLabel ?? summary.name}</span>
+        <span className="plan-tier">{named && summary.planLabel ? `${summary.name}: ${summary.planLabel}` : summary.planLabel ?? summary.name}</span>
         {reset && <span className="plan-reset">Resets {relativeFuture(reset, now)}</span>}
       </div>
       <div className="plan-rows">
