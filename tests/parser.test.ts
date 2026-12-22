@@ -17,7 +17,7 @@ import { isSqliteAvailable } from '../src/sqlite.js'
 import { calculateCost } from '../src/models.js'
 import { aggregateProjectsIntoDays } from '../src/day-aggregator.js'
 import { DAILY_CACHE_VERSION, currentTzKey, ensureCacheHydrated, saveDailyCache } from '../src/daily-cache.js'
-import { clearSessionCache, isSessionHydrationComplete, parseAllSessions, setParseReuseValidator } from '../src/parser.js'
+import { clearSessionCache, isSessionHydrationComplete, parseAllSessions, sessionMemoPublicationCount, setParseReuseValidator } from '../src/parser.js'
 import { CACHE_VERSION, clearLoadCacheMemo, computeEnvFingerprint, loadCache, PROVIDER_PARSE_VERSIONS, saveCache, sessionCacheDir } from '../src/session-cache.js'
 import { publishedPieces, readCacheOnDisk, writeCacheOnDisk } from './fixtures/session-cache-io.js'
 import type { SessionSource, SessionParser, ParsedProviderCall } from '../src/providers/types.js'
@@ -1101,6 +1101,38 @@ describe('(q) parse burst reuse (CODEBURN_PARSE_BURST_MS)', () => {
 })
 
 describe('(r) validated parse reuse (setParseReuseValidator)', () => {
+  it('retires dirty through-now results when a new end time is published', async () => {
+    vi.stubEnv('CODEBURN_PARSE_BURST_MS', '10000')
+    const start = new Date('2026-05-01T00:00:00Z')
+    const first = { start, end: new Date('2026-05-01T10:00:00Z') }
+    const later = { start, end: new Date(first.end.getTime() + 1000) }
+    await parseAllSessions(first, 'test-synthetic')
+    setParseReuseValidator(() => 'dirty')
+    await parseAllSessions(later, 'test-synthetic')
+
+    // A later range cannot answer an earlier one through burst reuse. The
+    // exact-key lookup would still hit if the old tree remained in memory.
+    setParseReuseValidator(null)
+    const before = sessionMemoPublicationCount()
+    await parseAllSessions(later, 'test-synthetic')
+    expect(sessionMemoPublicationCount()).toBe(before)
+    await parseAllSessions(first, 'test-synthetic')
+    expect(sessionMemoPublicationCount()).toBe(before + 1)
+  })
+
+  it.each(['clean', 'unknown'] as const)('keeps a %s original range when only the extension is dirty', async verdict => {
+    vi.stubEnv('CODEBURN_PARSE_BURST_MS', '10000')
+    const start = new Date('2026-05-01T00:00:00Z')
+    const first = { start, end: new Date('2026-05-01T23:59:59Z') }
+    await parseAllSessions(first, 'test-synthetic')
+    setParseReuseValidator((_, range) => range?.endMs === first.end.getTime() ? verdict : 'dirty')
+    const before = sessionMemoPublicationCount()
+    await parseAllSessions({ start, end: new Date(first.end.getTime() + 2000) }, 'test-synthetic')
+    expect(sessionMemoPublicationCount()).toBe(before + 1)
+    await parseAllSessions(first, 'test-synthetic')
+    expect(sessionMemoPublicationCount()).toBe(before + 1)
+  })
+
   it('falls back to the exact TTL when watcher coverage is unknown, but rejects dirty', async () => {
     vi.stubEnv('CODEBURN_PARSE_BURST_MS', '0')
     clearSessionCache()
