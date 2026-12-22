@@ -1156,7 +1156,7 @@ type PayloadSessionDetail = NonNullable<PayloadProject['sessionDetails']>[number
 /// spanning days stays one. Not fingerprint/cost/calls.
 export function canonicalSessionCountKey(session: SessionSummary, projectPath?: string): string {
   const loc = session.projectSplit?.primaryProjectPath || projectPath || session.workingDirectory || session.project
-  return `${sessionTool(session)}\0${loc}\0${session.sessionId}`
+  return `${inferSessionProvider(session)}\0${loc}\0${session.sessionId}`
 }
 
 export function uniqueCanonicalSessionCount(

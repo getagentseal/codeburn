@@ -59,6 +59,7 @@ struct DataClient {
                       day: String? = nil,
                       days: Set<String> = [],
                       provider: ProviderFilter,
+                      providerArg: String? = nil,
                       includeOptimize: Bool,
                       scope: MenubarScope = .local,
                       claudeConfigSourceId: String? = nil,
@@ -74,6 +75,7 @@ struct DataClient {
             day: day,
             days: days,
             provider: provider,
+            providerArg: providerArg,
             includeOptimize: includeOptimize,
             scope: scope,
             claudeConfigSourceId: claudeConfigSourceId
@@ -108,6 +110,7 @@ struct DataClient {
                                  day: String? = nil,
                                  days: Set<String> = [],
                                  provider: ProviderFilter,
+                                 providerArg: String? = nil,
                                  includeOptimize: Bool,
                                  scope: MenubarScope = .local,
                                  claudeConfigSourceId: String? = nil) -> [String] {
@@ -116,7 +119,7 @@ struct DataClient {
         var subcommand = [
             "status",
             "--format", "menubar-json",
-            "--provider", effectiveProvider.cliArg,
+            "--provider", effectiveScope == .combined ? effectiveProvider.cliArg : providerArg ?? effectiveProvider.cliArg,
         ]
         if effectiveScope == .combined {
             subcommand.append(contentsOf: ["--scope", effectiveScope.cliArg])

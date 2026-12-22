@@ -1082,11 +1082,21 @@ final class AppStore {
         qualityOfService: QualityOfService,
         acceptAfter: (@Sendable () async -> Void)? = nil
     ) async throws -> (payload: MenubarPayload, contradictsAll: Bool) {
+        let allKey = PayloadCacheKey(
+            scope: .local,
+            period: key.period,
+            provider: .all,
+            day: key.day,
+            days: key.days,
+            claudeConfigSourceId: key.claudeConfigSourceId
+        )
+        let providerArg = key.provider.cliArg(listedIn: cache[allKey]?.payload.current.providerDetails ?? [])
         let fresh = try await DataClient.fetch(
             period: key.period,
             day: key.day,
             days: key.days,
             provider: key.provider,
+            providerArg: providerArg,
             includeOptimize: includeOptimize,
             scope: key.scope,
             claudeConfigSourceId: key.claudeConfigSourceId,
@@ -1106,6 +1116,7 @@ final class AppStore {
             day: key.day,
             days: key.days,
             provider: key.provider,
+            providerArg: providerArg,
             includeOptimize: includeOptimize,
             scope: key.scope,
             claudeConfigSourceId: key.claudeConfigSourceId,
@@ -3253,6 +3264,13 @@ enum ProviderFilter: String, CaseIterable, Identifiable {
         case .kimiCode: ["kimicode", "kimi code"]
         default: [rawValue.lowercased()]
         }
+    }
+
+    /// A CLI from before Cursor became Grok Build lists its parts apart and
+    /// answers for one at a time, so ask for the one that holds the most spend.
+    func cliArg(listedIn details: [ProviderDetail]) -> String {
+        guard self == .grok else { return cliArg }
+        return details.filter { providerKeys.contains($0.id) }.max { $0.cost < $1.cost }?.id ?? cliArg
     }
 
     var cliArg: String {

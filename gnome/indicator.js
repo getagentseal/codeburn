@@ -52,7 +52,8 @@ const PROVIDERS = [
   { id: 'all', label: 'All' },
   { id: 'claude', label: 'Claude' },
   { id: 'codex', label: 'Codex' },
-  { id: 'grok', label: 'Grok Build' },
+  // Saved settings hold this id, and it is the one a CLI from before the rename knows.
+  { id: 'cursor', label: 'Grok Build' },
   { id: 'copilot', label: 'Copilot' },
   { id: 'devin', label: 'Devin' },
   { id: 'opencode', label: 'OpenCode' },
@@ -89,7 +90,7 @@ const CURRENCIES = [
 const PROVIDER_PATHS = {
   claude: '.claude/projects',
   codex: '.codex/sessions',
-  grok: ['.grok/sessions', '.grok/agent-host-daemon', '.config/Cursor/User/globalStorage/state.vscdb', '.cursor/projects'],
+  cursor: ['.grok/sessions', '.grok/agent-host-daemon', '.config/Cursor/User/globalStorage/state.vscdb', '.cursor/projects'],
   copilot: '.copilot/session-state',
   devin: '.local/share/devin/cli',
   kimi: '.kimi/sessions',

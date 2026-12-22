@@ -12,7 +12,7 @@ const PROVIDERS = [
   { id: 'droid', label: 'Droid' },
   { id: 'gemini', label: 'Gemini' },
   { id: 'goose', label: 'Goose' },
-  { id: 'grok', label: 'Grok Build' },
+  { id: 'cursor', label: 'Grok Build' },
   { id: 'kilo-code', label: 'Kilo Code' },
   { id: 'kiro', label: 'Kiro' },
   { id: 'kimi', label: 'Kimi' },

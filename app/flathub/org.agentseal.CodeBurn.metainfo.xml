@@ -20,7 +20,7 @@
       machine.
     </p>
     <ul>
-      <li>Works with 42 tools: Claude Code, Codex, Cursor, Copilot, Gemini, Kimi Code, Qwen, and more</li>
+      <li>Works with 40 tools: Claude Code, Codex, Grok Build, Copilot, Gemini, Kimi Code, Qwen, and more</li>
       <li>Overview with spend, streaks, activity heatmap, and an efficiency score</li>
       <li>Every session listed with its cost, models, turns, and tokens</li>
       <li>Pull request attribution: what each PR cost to build</li>

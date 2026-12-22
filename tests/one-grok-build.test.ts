@@ -12,7 +12,7 @@ import { getPlanUsages } from '../src/plan-usage.js'
 import { aggregateSessions } from '../src/sessions-report.js'
 import { clearLoadCacheMemo, clearShardMemo } from '../src/session-cache.js'
 import { isSqliteAvailable } from '../src/sqlite.js'
-import { buildMenubarPayloadForRange } from '../src/usage-aggregator.js'
+import { buildMenubarPayloadForRange, uniqueCanonicalSessionCountFromProjects } from '../src/usage-aggregator.js'
 import { writeAgentHostChat } from './helpers/agent-host-chat.js'
 
 vi.setConfig({ testTimeout: 30_000 })
@@ -144,6 +144,26 @@ describe.skipIf(!isSqliteAvailable())('Grok Build, read from its three stores', 
     expect(totals[1]).toEqual(totals[0])
     expect(totals[2]).toEqual(totals[0])
     expect(run('models', '-p', 'week')).not.toMatch(/Cursor Agent|\bCursor\b(?! \(auto\))/)
+  })
+
+  it('shows both plans on the one tab, each with the part it pays for', async () => {
+    const plan = { monthlyUsd: 30, resetDay: 1, setAt: new Date().toISOString() }
+    await savePlan({ ...plan, id: 'supergrok', provider: 'grok' })
+    await savePlan({ ...plan, id: 'cursor-pro', provider: 'cursor' })
+    const report = (provider: string) => spawnSync(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'report', '--period', 'week', '--provider', provider], { encoding: 'utf-8', env: process.env }).stdout
+    for (const provider of ['grok', 'cursor']) {
+      expect(report(provider), provider).toContain('SuperGrok CLI: $')
+      expect(report(provider), provider).toContain('Cursor Pro app: $')
+    }
+    expect(report('all')).not.toContain('Cursor Pro')
+  })
+
+  it('counts a session id two stores share as the two sessions it is', async () => {
+    writeAgentHostChat(paths.desktop, {
+      id: CLI, createdAt: yesterdayNoon(), workspace: '/Users/test/app', contextTokens: 9000,
+      turns: [{ requestId: 'r2', prompt: 'another prompt', at: yesterdayNoon(), model: 'grok-4.7', steps: [{ text: 'an answer', at: yesterdayNoon() + 1000 }] }],
+    })
+    expect(uniqueCanonicalSessionCountFromProjects(await parseAllSessions(range(), 'grok'))).toBe(4)
   })
 
   it('says in doctor which store each line is about', async () => {

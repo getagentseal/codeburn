@@ -30,7 +30,7 @@ import { BSU, patchStdoutForWindows } from './ink-win.js'
 import { startUserTimingGuard } from './user-timing-guard.js'
 import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, originRepoName, projectOriginKey, TEMPORARY_PROJECTS } from './git-origin.js'
 import { countSessions } from './session-output.js'
-import { toolOf } from './tools.js'
+import { readersOf, toolOf } from './tools.js'
 import { sessionCacheHitPercent } from './sessions-report.js'
 
 type View = 'dashboard' | 'optimize' | 'compare'
@@ -549,8 +549,13 @@ function renderPlanBar(percentUsed: number, width: number): string {
   return `${'▓'.repeat(width)}${'▶'.repeat(chevrons)}`
 }
 
+// Grok Build has a subscription for its app and one for its command line. Each
+// counts less than the cost shown for the tool, so its line says which part.
+const PLAN_PART: Record<string, string> = { cursor: 'app', grok: 'CLI' }
+
 function planLabel(planUsage: PlanUsage): string {
-  const name = planDisplayName(planUsage.plan.id)
+  const part = PLAN_PART[planUsage.plan.provider]
+  const name = planDisplayName(planUsage.plan.id) + (part && planUsage.plan.id !== 'custom' ? ` ${part}` : '')
   return planUsage.plan.id === 'custom' ? `${name} (${planUsage.plan.provider})` : name
 }
 
@@ -1515,10 +1520,10 @@ function DashboardContent({ projects, period, columns, maxContentWidth, activePr
   const projectRows = Math.min(projects.length, getProjectBreakdownRowLimit(period, dayMode))
   const days = dailyHistoryPageSize ?? getDailyActivityPageSize(columnCount, projectRows, getActivityBreakdownRowCount(projects), dayMode)
   // A provider-scoped plan (e.g. SuperGrok) only makes sense on its own
-  // provider tab, where the shown cost matches the plan's spend. Hide it on
+  // provider tab, where the shown cost covers the plan's spend. Hide it on
   // every other tab, including All, so its budget isn't compared to spend it
   // doesn't cover.
-  const visiblePlanUsages = (planUsages ?? []).filter(p => p.plan.provider === (activeProvider ?? 'all'))
+  const visiblePlanUsages = (planUsages ?? []).filter(p => readersOf(activeProvider ?? 'all').includes(p.plan.provider))
   return (
     <Box flexDirection="column" width={dashWidth}>
       <Overview projects={projects} label={activeLabel} width={dashWidth} planUsages={visiblePlanUsages} durable={durable} />
