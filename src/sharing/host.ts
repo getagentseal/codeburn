@@ -7,6 +7,7 @@ import type { UsageQuery } from './share-server.js'
 import { getSharingDir, loadRemotes, saveRemotes, type RemoteDevice } from './store.js'
 import type { CombinedUsage, DeviceSummary, MenubarPayload } from '../menubar-json.js'
 import { formatCost } from '../currency.js'
+import { startProgressKeepalive, stopProgressKeepalive } from '../parser.js'
 import { renderTable } from '../text-table.js'
 import { Chalk } from 'chalk'
 
@@ -187,6 +188,8 @@ export async function pullDevices(
   const local: DeviceUsage = { id: 'local', name: localName, local: true, payload: await localGetUsage(query) }
   // Pull every remote concurrently and isolate failures, so one slow or
   // powered-off device degrades to an error row instead of blocking the rest.
+  // The wait can outlast the apps' no-output watchdog, so it keeps beating.
+  startProgressKeepalive()
   const remoteResults = await Promise.all(
     remotes.map(async (r): Promise<DeviceUsage> => {
       try {
@@ -200,7 +203,7 @@ export async function pullDevices(
         return { id: r.fingerprint, name: r.name, local: false, error: e instanceof Error ? e.message : String(e) }
       }
     }),
-  )
+  ).finally(stopProgressKeepalive)
   return [local, ...remoteResults]
 }
 
