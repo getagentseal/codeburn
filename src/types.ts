@@ -100,6 +100,8 @@ export type JournalEntry = {
   savedTotal?: SavedTotal
   /// Claude Code `derived-from` rows: the ids of the sessions this one came from.
   derivedFrom?: string[]
+  /// Claude Code `forkedFrom`: a fork copied this line from another session.
+  forked?: true
   [key: string]: unknown
 }
 

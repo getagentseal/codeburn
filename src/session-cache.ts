@@ -205,6 +205,13 @@ export type CachedFile = {
   // The source was durable on its own (SessionSource.durable) under a
   // non-durable provider: a fingerprint change keeps it like a durable provider's.
   durable?: boolean
+  // Claude: what deciding the owner of a message several logs hold needs (see
+  // claude-copies.ts). `startedAt` is the log's first dated line, `copied` the
+  // messages it owns whose line names another session or is marked as forked,
+  // `yielded` the messages it holds but another log owns.
+  startedAt?: string
+  copied?: string[]
+  yielded?: string[]
 }
 
 export type ProviderSection = {
@@ -437,7 +444,9 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // metadata. Cached calls hold no effort, so they must re-parse to gain it.
   // background-calls-v1: usage in Claude Code's saved running total that no
   // transcript row records becomes calls of its own.
-  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1-recorded-commits-v1-printed-commits-v1-long-commands-v1-git-own-options-v1-result-flags-edit-paths-v1-recorded-effort-v1-background-calls-v1',
+  // copied-message-owner-v1: a message several logs hold goes to the log a fixed
+  // rule picks, not to the first one read. Cached logs hold the old choice.
+  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1-recorded-commits-v1-printed-commits-v1-long-commands-v1-git-own-options-v1-result-flags-edit-paths-v1-recorded-effort-v1-background-calls-v1-copied-message-owner-v1',
   // reported-cost-v1: a request's recorded `cost` is kept through the cache
   // instead of being re-priced from tokens on every read.
   cline: 'worktree-project-grouping-v1-reported-cost-v1',
@@ -853,6 +862,8 @@ type IndexRow = {
 const ROW_ALWAYS = 1
 const ROW_PR = 2
 const ROW_DURABLE = 4
+// Holds messages another log owns (CachedFile.yielded).
+const ROW_YIELDS = 8
 
 // A cached source that is durable on its own (CachedFile.durable). A file or
 // index row written before that stamp existed falls back to the provider's
@@ -940,7 +951,7 @@ function rowFor(path: string, file: CachedFile): IndexRow {
     fingerprint: file.fingerprint,
     lo,
     hi,
-    flags: (file.failed || file.turns.length === 0 || anchor ? ROW_ALWAYS : 0) | (file.prLinks?.length ? ROW_PR : 0) | (file.durable ? ROW_DURABLE : 0),
+    flags: (file.failed || file.turns.length === 0 || anchor ? ROW_ALWAYS : 0) | (file.prLinks?.length ? ROW_PR : 0) | (file.durable ? ROW_DURABLE : 0) | (file.yielded?.length ? ROW_YIELDS : 0),
     offset: 0,
     length: 0,
   }
@@ -1099,22 +1110,46 @@ export function cacheHiddenFingerprint(cache: SessionCache, provider: string, pa
 /** The dedup keys of hidden files, per turn. A transcript parsed now can replay
  *  their message ids (a fork or resume of an old session), and the cached copy
  *  must win, as it does for every loaded month. */
-export async function loadCacheHiddenKeys(cache: SessionCache, provider: string, paths: Iterable<string>): Promise<string[][][]> {
+export async function loadCacheHiddenKeys(cache: SessionCache, provider: string, paths: Iterable<string>): Promise<Map<string, string[][]>> {
   const state = stateOf(cache)
-  const hidden = hiddenOf(state, cache, provider)
-  const base = state.base.get(provider)
-  const out: string[][][] = []
-  if (!hidden || !base) return out
-  const byPiece = new Map<string, Array<[string, IndexRow]>>()
-  for (const path of paths) {
-    const row = hidden.get(path)
-    if (row) pushTo(byPiece, row.day, [path, row])
-  }
-  for (const [day, rows] of byPiece) {
-    const name = base.pieces[day]
-    if (name) for (const list of (await readKeyLists(state.dir, name, rows)).values()) out.push(list)
+  const out = new Map<string, string[][]>()
+  for (const [name, rows] of heldBackRowsByPiece(state, cache, provider, paths)) {
+    for (const [path, list] of await readKeyLists(state.dir, name, rows)) out.set(path, list)
   }
   return out
+}
+
+/** Stubbed and hidden files in full, read from their pieces and left as they are. */
+export async function readCacheMembers(cache: SessionCache, provider: string, paths: Iterable<string>): Promise<Map<string, CachedFile>> {
+  const state = stateOf(cache)
+  const out = new Map<string, CachedFile>()
+  for (const [name, rows] of heldBackRowsByPiece(state, cache, provider, paths, true)) {
+    for (const [path, file] of await readMembersAt(join(state.dir, name), rows)) out.set(path, file)
+  }
+  return out
+}
+
+function heldBackRowsByPiece(state: CacheState, cache: SessionCache, provider: string, paths: Iterable<string>, stubsToo = false): Map<string, Array<[string, IndexRow]>> {
+  const hidden = hiddenOf(state, cache, provider)
+  const stubs = stubsToo ? stubsOf(state, cache, provider) : undefined
+  const base = state.base.get(provider)
+  const byPiece = new Map<string, Array<[string, IndexRow]>>()
+  if (!base) return byPiece
+  for (const path of paths) {
+    const row = hidden?.get(path) ?? (stubs?.has(path) ? base.rows.get(path) : undefined)
+    const name = row && base.pieces[row.day]
+    if (name) pushTo(byPiece, name, [path, row])
+  }
+  return byPiece
+}
+
+/** Stubbed and hidden files that hold messages another log owns (CachedFile.yielded). */
+export function cachePathsHoldingCopies(cache: SessionCache, provider: string): string[] {
+  const state = stateOf(cache)
+  const rows = state.base.get(provider)?.rows
+  const stubs = [...stubsOf(state, cache, provider)?.keys() ?? []].filter(path => ((rows?.get(path)?.flags ?? 0) & ROW_YIELDS) !== 0)
+  const hidden = [...hiddenOf(state, cache, provider) ?? []].flatMap(([path, row]) => (row.flags & ROW_YIELDS) !== 0 ? [path] : [])
+  return [...stubs, ...hidden]
 }
 
 // A key file is written without a sync, so one lost to a crash is rebuilt
@@ -1489,6 +1524,9 @@ function validateCachedFile(f: unknown): f is CachedFile {
     && isOptionalLineage(o['lineage'])
     && isOptionalString(o['retainedSince'])
     && isOptionalBool(o['durable'])
+    && isOptionalString(o['startedAt'])
+    && (o['copied'] === undefined || isStringArray(o['copied']))
+    && (o['yielded'] === undefined || isStringArray(o['yielded']))
     && Array.isArray(o['turns'])
     && (o['turns'] as unknown[]).every(validateTurn)
 }
