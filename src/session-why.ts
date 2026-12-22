@@ -1,9 +1,11 @@
 import { readdir, readFile } from 'fs/promises'
 import { basename, join } from 'path'
 
+import { isBackgroundKey } from './claude-background.js'
 import { readSessionLines } from './fs-utils.js'
 import { calculateCost, discountFactors, getShortModelName, NO_DISCOUNT } from './models.js'
 import {
+  claudeBackgroundCalls,
   collectSessionMeta,
   collectToolResultMeta,
   compactEntry,
@@ -120,6 +122,9 @@ export type SessionWhy = {
   startedAt: string
   endedAt: string
   cost: number
+  /// The part of `cost` no prompt holds: calls Claude Code billed but left out
+  /// of the transcript. Absent when there is none to show.
+  backgroundCost?: number
   calls: number
   parts: WhyParts
   tokens: WhyTokens
@@ -289,7 +294,8 @@ const ZERO_PARTS: WhyParts = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0,
 // its whole prompt decides, so the parts priced one at a time add up to its cost.
 function priceFor(c: ParsedApiCall, input: number, output: number, cacheWrite: number, cacheRead: number, webSearch = 0, oneHour = 0, model = c.model): number {
   const safe = (n: number | undefined) => (n !== undefined && Number.isFinite(n) && n > 0 ? n : 0)
-  const prompt = safe(c.usage.inputTokens) + safe(c.usage.cacheReadInputTokens) + Math.max(safe(c.usage.cacheCreationInputTokens), safe(c.cacheCreationOneHourTokens))
+  // A background call sums many requests, so it is priced without a tier.
+  const prompt = isBackgroundKey(c.deduplicationKey) ? 0 : safe(c.usage.inputTokens) + safe(c.usage.cacheReadInputTokens) + Math.max(safe(c.usage.cacheCreationInputTokens), safe(c.cacheCreationOneHourTokens))
   return calculateCost(model, input, output, cacheWrite, cacheRead, webSearch, c.speed, oneHour, c.provider, false, prompt)
 }
 
@@ -351,6 +357,7 @@ type Msg = { firstTs: number; lastTs: number; toolUses: ToolUse[] }
 type HandBack = { ts: number; deliveredTs: number | null; status: string; chars: number }
 type Read = {
   calls: ParsedApiCall[]
+  background: ParsedApiCall[]
   turns: ReturnType<typeof groupIntoTurns>
   msgs: Map<string, Msg>
   results: Map<string, Result>
@@ -399,7 +406,7 @@ async function readTranscript(filePath: string): Promise<Read> {
   const compacted: JournalEntry[] = []
   const toolMeta = new Map<string, ToolResultMeta>()
   const sessionMeta = emptySessionMeta()
-  const r: Read = { calls: [], turns: [], msgs: new Map(), results: new Map(), inputs: [], durations: [], compactions: [], pastes: new Map(), systemTs: new Set(), title: '', cwd: '', spawnLinks: {}, spawnIds: [], handBacks: new Map() }
+  const r: Read = { calls: [], background: [], turns: [], msgs: new Map(), results: new Map(), inputs: [], durations: [], compactions: [], pastes: new Map(), systemTs: new Set(), title: '', cwd: '', spawnLinks: {}, spawnIds: [], handBacks: new Map() }
   for await (const line of readSessionLines(filePath, undefined, { largeLineAsBuffer: true })) {
     const parsed = parseJsonlLine(line)
     if (!parsed) continue
@@ -457,7 +464,9 @@ async function readTranscript(filePath: string): Promise<Read> {
   // The parser starts a turn on any user text, including helper hand-backs and
   // other injected messages; fold those into the prompt they arrived under so
   // the list is the prompts a person typed. Every call still lands in one turn.
-  for (const t of groupIntoTurns(dedupeStreamingMessageIds(compacted), new Set(), toolMeta)) {
+  const deduped = dedupeStreamingMessageIds(compacted)
+  r.background = [...(await claudeBackgroundCalls(filePath, deduped, sessionMeta)).values()].flat()
+  for (const t of groupIntoTurns(deduped, new Set(), toolMeta)) {
     const prev = r.turns.at(-1)
     if (prev && r.systemTs.has(t.timestamp)) prev.assistantCalls.push(...t.assistantCalls)
     else r.turns.push({ ...t, assistantCalls: [...t.assistantCalls] })
@@ -797,14 +806,16 @@ export async function buildSessionWhy(filePath: string): Promise<SessionWhy> {
     t.helperCost = t.helpers.reduce((s, h) => s + h.cost, 0)
   }
 
-  const total = costOf(read.calls)
+  const billed = [...read.calls, ...read.background]
+  const total = costOf(billed)
+  const backgroundCost = costOf(read.background)
   const helperCost = helpers.reduce((s, h) => s + h.cost, 0)
   const med = median(turns.map(t => t.cost))
   const findings = buildFindings({ read, turns, helpers, turnOfHelper, allCalls, stepResult, total, helperCost, median: med })
 
   const byModel = new Map<string, number>()
-  for (const c of read.calls) byModel.set(getShortModelName(c.model), (byModel.get(getShortModelName(c.model)) ?? 0) + c.costUSD)
-  const { parts, tokens } = sumParts(read.calls)
+  for (const c of billed) byModel.set(getShortModelName(c.model), (byModel.get(getShortModelName(c.model)) ?? 0) + c.costUSD)
+  const { parts, tokens } = sumParts(billed)
   return {
     sessionId: basename(filePath, '.jsonl'),
     title: redact(read.title),
@@ -812,6 +823,7 @@ export async function buildSessionWhy(filePath: string): Promise<SessionWhy> {
     startedAt: turns[0]?.ts ?? '',
     endedAt: read.calls.at(-1)?.timestamp ?? '',
     cost: total,
+    ...(backgroundCost > 0 ? { backgroundCost } : {}),
     calls: read.calls.length,
     parts,
     tokens,
@@ -1190,10 +1202,12 @@ export function renderSessionWhyText(why: SessionWhy): string {
   for (const t of why.turns) {
     out.push(`  ${String(t.i).padStart(3)}  ${clock(t.ts)}  ${usd(t.cost).padStart(8)}  ${(t.helperCost ? usd(t.helperCost) : '').padStart(8)}  ${formatWhyDuration(t.wallMs).padStart(7)}  ${t.prompt.kind === 'system' ? '[system] ' : ''}${t.prompt.text.slice(0, 80)}`)
   }
+  if (why.backgroundCost) out.push(`  ${usd(why.backgroundCost).padStart(20)}${' '.repeat(21)}Background calls (billed by Claude Code, not in the transcript)`)
   out.push('')
   out.push('How we flag (≈ marks an estimate)')
   for (const r of RULE_TEXT(why.rules)) out.push(`  - ${r}`)
   out.push('  - Totals use the same parser and pricing as `codeburn sessions`, over every call in this transcript.')
+  if (why.backgroundCost) out.push('  - Background calls: what Claude Code\'s own saved total for this session holds beyond its transcripts, such as auto mode checks, web search helpers and prompt suggestions.')
   out.push('  - Prompts are the messages sent to the agent (typed or injected); helper hand-backs, notifications and command output count under the prompt they arrived in.')
   return out.join('\n')
 }

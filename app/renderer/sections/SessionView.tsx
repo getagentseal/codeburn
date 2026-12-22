@@ -799,6 +799,7 @@ export function SessionView({ row, filters, medianCost, onBack }: {
           <span className="sv-figure"><Usd value={why.cost} tokens={{ inputTokens: why.tokens.input, outputTokens: why.tokens.output, cacheReadTokens: why.tokens.cacheRead, cacheWriteTokens: why.tokens.cacheWrite, calls: why.calls }} /></span>
           <span className="sv-figure-sub">
             {t('sessions.why.thisSession')}
+            {why.backgroundCost !== undefined && <> · <span title={t('sessions.why.backgroundTip')}>{t('sessions.why.background', { amount: formatUsd(why.backgroundCost) })}</span></>}
             {why.helperCount > 0 && <> · <b>{plural('sessions.why.plusHelpers', why.helperCount, { amount: formatUsd(why.helperCost) })}</b></>}
           </span>
         </div>

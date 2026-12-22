@@ -24,6 +24,8 @@ Prices every API call using input, output, cache read, cache write, and web sear
 | Conversation | No tools, pure text exchange |
 | General | Skill tool, uncategorized |
 
+Claude Code sessions can show one more line, **Background calls**: usage Claude Code billed but left out of its transcripts, such as auto mode checks, web search helpers and prompt suggestions. It has cost and tokens but no turns or calls, because no prompt asked for it. See [the Claude provider notes](providers/claude.md#background-calls).
+
 ## Breakdowns
 
 Daily cost chart, per-project, per-model (Opus, Sonnet, Haiku, GPT-5, GPT-4o, Gemini, Kiro, and more), per-activity with one-shot rate, core tools, shell commands, and MCP servers.

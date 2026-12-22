@@ -329,6 +329,7 @@ const CATEGORY_COLORS: Record<TaskCategory, string> = {
   conversation: '#888888',
   brainstorming: '#F55BE0',
   general: '#666666',
+  background: '#A8A29E',
 }
 
 const IMPACT_PANEL_COLORS: Record<string, string> = { high: '#F55B5B', medium: ORANGE, low: DIM }
