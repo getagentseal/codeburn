@@ -153,6 +153,10 @@ export type CachedFile = {
   canonicalProjectName?: string
   mcpInventory: string[]
   turns: CachedTurn[]
+  // Claude Code only: the prompt the transcript stops in while no call of it is in
+  // `turns` (no reply yet, or only replies another transcript owns). An append
+  // that starts with a reply continues it.
+  openTurn?: Omit<CachedTurn, 'calls' | 'spawnToolUseIds'>
   // Claude Code only: for a subagent transcript (`subagents/.../agent-*.jsonl`),
   // the `agentType` from its sibling `.meta.json` (e.g. `workflow-subagent`,
   // `Explore`, `general-purpose`). Drives the Claude-scoped agent-type breakdown.
@@ -440,7 +444,9 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // metadata. Cached calls hold no effort, so they must re-parse to gain it.
   // background-calls-v1: usage in Claude Code's saved running total that no
   // transcript row records becomes calls of its own.
-  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1-recorded-commits-v1-printed-commits-v1-long-commands-v1-git-own-options-v1-result-flags-edit-paths-v1-recorded-effort-v1-background-calls-v1',
+  // one-owner-v1: a message two transcripts hold is saved under one of them only,
+  // and a prompt read before its reply starts its own turn.
+  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1-recorded-commits-v1-printed-commits-v1-long-commands-v1-git-own-options-v1-result-flags-edit-paths-v1-recorded-effort-v1-background-calls-v1-one-owner-v1',
   // reported-cost-v1: a request's recorded `cost` is kept through the cache
   // instead of being re-priced from tokens on every read.
   cline: 'worktree-project-grouping-v1-reported-cost-v1',
@@ -1106,6 +1112,11 @@ export function cacheHiddenFingerprint(cache: SessionCache, provider: string, pa
   return hiddenOf(stateOf(cache), cache, provider)?.get(path)?.fingerprint
 }
 
+/** The hidden files that carry PR links: their entry is kept once the source is gone. */
+export function cacheHiddenPrPaths(cache: SessionCache, provider: string): string[] {
+  return [...hiddenOf(stateOf(cache), cache, provider) ?? []].flatMap(([path, row]) => (row.flags & ROW_PR) !== 0 ? [path] : [])
+}
+
 /** The dedup keys of hidden files, per turn. A transcript parsed now can replay
  *  their message ids (a fork or resume of an old session), and the cached copy
  *  must win, as it does for every loaded month. */
@@ -1462,7 +1473,7 @@ function validateCall(c: unknown): c is CachedCall {
     && validateUsage(o['usage'])
 }
 
-function validateTurn(t: unknown): t is CachedTurn {
+function validateOpenTurn(t: unknown): boolean {
   if (!t || typeof t !== 'object') return false
   const o = t as Record<string, unknown>
   return typeof o['timestamp'] === 'string'
@@ -1470,7 +1481,12 @@ function validateTurn(t: unknown): t is CachedTurn {
     && typeof o['userMessage'] === 'string'
     && isOptionalString(o['gitBranch'])
     && (o['prRefs'] === undefined || isStringArray(o['prRefs']))
-    && (o['spawnToolUseIds'] === undefined || isStringArray(o['spawnToolUseIds']))
+}
+
+function validateTurn(t: unknown): t is CachedTurn {
+  if (!validateOpenTurn(t)) return false
+  const o = t as Record<string, unknown>
+  return (o['spawnToolUseIds'] === undefined || isStringArray(o['spawnToolUseIds']))
     && Array.isArray(o['calls'])
     && (o['calls'] as unknown[]).every(validateCall)
 }
@@ -1499,6 +1515,7 @@ function validateCachedFile(f: unknown): f is CachedFile {
     && isOptionalLineage(o['lineage'])
     && isOptionalString(o['retainedSince'])
     && isOptionalBool(o['durable'])
+    && (o['openTurn'] === undefined || validateOpenTurn(o['openTurn']))
     && Array.isArray(o['turns'])
     && (o['turns'] as unknown[]).every(validateTurn)
 }
