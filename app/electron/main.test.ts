@@ -42,6 +42,7 @@ const CHANNELS = [
   'codeburn:powerStatus',
   'codeburn:getTimeline',
   'codeburn:getQuota',
+  'codeburn:watchLimits',
   'codeburn:getPlans',
   'codeburn:getActReport',
   'codeburn:getModels',

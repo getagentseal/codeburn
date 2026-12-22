@@ -15,6 +15,7 @@
 import os from 'node:os'
 import path from 'node:path'
 
+import { accountMarker, tokenSubject } from './account'
 import { fraction, quotaRequestSignal, readSecureFile, sanitizeError } from './security'
 import type { QuotaProvider, QuotaWindow } from './types'
 
@@ -153,15 +154,15 @@ function migrationFooter(body: unknown): string[] {
   return deprecated ? ['Google retired Gemini CLI OAuth for this account tier — use Antigravity.'] : []
 }
 
-export type GeminiResult = { quota: QuotaProvider; retryAfterSeconds?: number }
+export type GeminiResult = { quota: QuotaProvider; retryAfterSeconds?: number; account?: string }
 
-export async function fetchGeminiQuota(options: Partial<GeminiDeps> & { signal?: AbortSignal } = {}): Promise<GeminiResult> {
+export async function fetchGeminiQuota(options: Partial<GeminiDeps> & { signal?: AbortSignal; background?: boolean } = {}): Promise<GeminiResult> {
   const deps = { ...defaults, ...options }
   try {
     let credential = await credentialFromFile(deps)
     if (!credential) return { quota: empty('disconnected') }
 
-    if ((credential.expiry_date ?? Infinity) - deps.now() <= 5 * 60_000) {
+    if (!options.background && (credential.expiry_date ?? Infinity) - deps.now() <= 5 * 60_000) {
       const accessToken = await refresh(credential, deps, options.signal)
       if (accessToken) credential = { ...credential, access_token: accessToken }
     }
@@ -204,7 +205,7 @@ export async function fetchGeminiQuota(options: Partial<GeminiDeps> & { signal?:
     }
     const quota = decodeGeminiUsage(await quotaResponse.json())
     quota.planLabel = tierLabel(assist, credential)
-    return { quota }
+    return { quota, account: accountMarker(tokenSubject(credential.id_token)) }
   } catch (error) {
     console.warn(`Gemini quota unavailable: ${sanitizeError(error)}`)
     return { quota: empty('transientFailure') }

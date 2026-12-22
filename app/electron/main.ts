@@ -5,7 +5,9 @@ import { createBridgeHandlers as createHandlers, NO_UPDATE_STATUS, type Deps, ty
 import { killAll, reapOrphanServe, resolveCodeburnPath, serveUsage, shutdownAll, spawnCli, spawnCliAction, startServe, stopYield } from './cli'
 import { MenubarCompanion, readDockEnabled, STARTUP_APPS_SETTINGS_URL } from './menubar'
 import { MacMenubar, type InstallPhase } from './mac-menubar'
-import { getQuota } from './quota'
+import { getQuota, quotaService } from './quota'
+import { LimitHistory } from './quota/limit-history'
+import { LimitWatch } from './quota/limit-watch'
 import { Telemetry } from './telemetry'
 import { autoUpdateSupported, createAutoUpdateChecker, releaseFeedOverride, type AutoUpdateChecker } from './auto-update'
 import { createCompanionUpdater, type CompanionUpdater, type CompanionUpdateStatus } from './companion-update'
@@ -20,6 +22,7 @@ let autoUpdate: AutoUpdateChecker | null = null
 // The bundled tray app and its Capacity Dock (Windows only). Null under tests.
 let companion: MenubarCompanion | null = null
 let macMenubar: MacMenubar | null = null
+const limitWatch = new LimitWatch(disabled => getQuota({ disabled, background: true }))
 // Brings the menubar app and the global CLI up to the desktop's version. Null under tests.
 let companionUpdate: CompanionUpdater | null = null
 
@@ -149,7 +152,7 @@ function broadcastCompanionUpdate(status: CompanionUpdateStatus): void {
 
 
 
-export function createBridgeHandlers(deps: Deps = { spawnCli, spawnCliAction, stopYield, resolveCodeburnPath, getQuota, emitProgress: broadcastProgress, telemetry: telemetryInstance, getUpdateStatus: () => updateChecker ? updateChecker.getStatus() : Promise.resolve(NO_UPDATE_STATUS), downloadUpdate: () => autoUpdate ? autoUpdate.download() : Promise.resolve(NO_UPDATE_STATUS), installUpdate: () => autoUpdate?.install(), companionUpdateStatus: () => companionUpdate?.status() ?? null, updateCompanions: () => companionUpdate?.run(), companion: companion, macMenubar: macMenubar, stateDir: app.getPath('userData'), appVersion: app.getVersion(), isOnBatteryPower: () => powerMonitor.isOnBatteryPower() }): Record<string, Handler> {
+export function createBridgeHandlers(deps: Deps = { spawnCli, spawnCliAction, stopYield, resolveCodeburnPath, getQuota: options => { limitWatch.follow(options?.disabled); return getQuota(options) }, watchLimits: disabled => limitWatch.follow(disabled), emitProgress: broadcastProgress, telemetry: telemetryInstance, getUpdateStatus: () => updateChecker ? updateChecker.getStatus() : Promise.resolve(NO_UPDATE_STATUS), downloadUpdate: () => autoUpdate ? autoUpdate.download() : Promise.resolve(NO_UPDATE_STATUS), installUpdate: () => autoUpdate?.install(), companionUpdateStatus: () => companionUpdate?.status() ?? null, updateCompanions: () => companionUpdate?.run(), companion: companion, macMenubar: macMenubar, stateDir: app.getPath('userData'), appVersion: app.getVersion(), isOnBatteryPower: () => powerMonitor.isOnBatteryPower() }): Record<string, Handler> {
   return createHandlers(deps)
 }
 
@@ -403,6 +406,8 @@ function bootstrap(): void {
         for (const win of BrowserWindow.getAllWindows()) win.webContents.send(MAC_MENUBAR_PROGRESS_CHANNEL, phase)
       },
     })
+    const limitHistory = new LimitHistory(path.join(app.getPath('userData'), 'limit-history.json'))
+    quotaService.onFresh = fresh => { void limitHistory.record(fresh.filter(one => !limitWatch.isOff(one.quota.provider))) }
     registerHandlers()
     // Power source, pushed to the renderer so the live cadence halves on
     // battery and restores on AC.

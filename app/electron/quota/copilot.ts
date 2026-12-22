@@ -21,6 +21,7 @@
 import os from 'node:os'
 import path from 'node:path'
 
+import { accountMarker } from './account'
 import { fraction, quotaRequestSignal, readSecureFile, sanitizeError } from './security'
 import type { QuotaProvider, QuotaWindow } from './types'
 
@@ -36,10 +37,10 @@ const HEADERS = {
   'X-Github-Api-Version': '2025-04-01',
 } as const
 
-type HostRecord = Record<string, any> & { oauth_token?: unknown }
+type HostRecord = Record<string, any> & { oauth_token?: unknown; user?: unknown }
 
 /** A discovered token together with the GitHub host it belongs to and the map key it was read from. */
-type CopilotCredential = { token: string; host: string | null; key: string }
+type CopilotCredential = { token: string; host: string | null; key: string; user?: unknown }
 
 /**
  * Bare lowercased hostname: tolerates whitespace, a scheme, a path, userinfo
@@ -165,7 +166,7 @@ function credentialsFromMap(raw: string, hostForKey: (key: string) => string | n
   for (const key of Object.keys(map).sort()) {
     const token = map[key]?.oauth_token
     if (typeof token !== 'string' || !token) continue
-    entries.push({ token, host: hostForKey(key), key })
+    entries.push({ token, host: hostForKey(key), key, user: map[key]?.user })
   }
   const preferred = preferredCopilotHost(entries.map(entry => entry.host))
   const first = entries.find(entry => hostKey(entry) === preferred)
@@ -238,7 +239,7 @@ async function request(credential: CopilotCredential, endpoint: string, deps: Co
   })
 }
 
-export type CopilotResult = { quota: QuotaProvider; retryAfterSeconds?: number }
+export type CopilotResult = { quota: QuotaProvider; retryAfterSeconds?: number; account?: string }
 
 export async function fetchCopilotQuota(options: Partial<CopilotDeps> & { signal?: AbortSignal } = {}): Promise<CopilotResult> {
   const deps = { ...defaultDeps(), ...options }
@@ -270,6 +271,7 @@ export async function fetchCopilotQuota(options: Partial<CopilotDeps> & { signal
     const attempt = (credential: CopilotCredential): string => `${hostKey(credential)} ${credential.token}`
     // null: the last token got a 401 and the disk held no newer one.
     let response: Response | null = null
+    let answered: CopilotCredential | undefined
     for (const entry of usable) {
       let credential: CopilotCredential | undefined = entry.credential
       if (tried.has(attempt(credential))) {
@@ -279,6 +281,7 @@ export async function fetchCopilotQuota(options: Partial<CopilotDeps> & { signal
       }
       apiHost = copilotAPIHost(credential.host) ?? apiHost
       tried.add(attempt(credential))
+      answered = credential
       response = await request(credential, entry.endpoint!, deps, options.signal)
       if (!refused(response)) break
       // An active editor session rotates this token; re-read once before
@@ -289,6 +292,7 @@ export async function fetchCopilotQuota(options: Partial<CopilotDeps> & { signal
         continue
       }
       tried.add(attempt(rotated))
+      answered = rotated
       response = await request(rotated, entry.endpoint!, deps, options.signal)
       if (!refused(response)) break
     }
@@ -299,7 +303,10 @@ export async function fetchCopilotQuota(options: Partial<CopilotDeps> & { signal
       return { quota: empty('transientFailure'), retryAfterSeconds: Math.max(Number.isFinite(seconds) ? Math.ceil(seconds) : 300, 60) }
     }
     if (!response.ok) return { quota: { ...empty(response.status >= 400 && response.status < 500 ? 'terminalFailure' : 'transientFailure'), ...(response.status === 401 || response.status === 403 ? { connectable: true } : {}) } }
-    return { quota: decodeCopilotUsage(await response.json(), apiHost) }
+    return {
+      quota: decodeCopilotUsage(await response.json(), apiHost),
+      account: answered?.user ? accountMarker(apiHost, answered.user) : undefined,
+    }
   } catch (error) {
     console.warn(`Copilot quota unavailable from ${apiHost}: ${sanitizeError(error)}`)
     return { quota: empty('transientFailure') }

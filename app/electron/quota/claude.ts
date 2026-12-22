@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -181,7 +182,7 @@ async function request(token: string, deps: ClaudeDeps, parent?: AbortSignal): P
   })
 }
 
-export type ClaudeResult = { quota: QuotaProvider; retryAfterSeconds?: number; credentialKey?: string }
+export type ClaudeResult = { quota: QuotaProvider; retryAfterSeconds?: number; credentialKey?: string; account?: string }
 
 /** Identifies a login without storing any part of its token, so a 429 block can
  *  be dropped once the user logs in again instead of being waited out. */
@@ -199,6 +200,26 @@ export async function currentClaudeCredentialKey(configDir: string): Promise<str
   } catch {
     return null
   }
+}
+
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+
+/** The account Claude Code's settings file names for this folder, in the organization it is used in:
+ *  the login itself carries neither. The same marker as the CLI's identity id (src/claude-identity.ts),
+ *  so a name given to an account there fits here too. */
+export async function claudeAccount(configDir: string, home = os.homedir()): Promise<string | undefined> {
+  const files = path.resolve(configDir) === path.resolve(home, '.claude')
+    ? [path.join(home, '.claude.json'), path.join(configDir, '.claude.json')]
+    : [path.join(configDir, '.claude.json')]
+  for (const file of files) {
+    try {
+      const account = (JSON.parse(await readFile(file, 'utf8')) as { oauthAccount?: Record<string, unknown> }).oauthAccount
+      const [org, user] = [account?.organizationUuid, account?.accountUuid].map(id => typeof id === 'string' && UUID.test(id.trim())
+        ? createHash('sha256').update(id.trim().toLowerCase()).digest('hex').slice(0, 12) : undefined)
+      if (user) return org ? org.slice(0, 6) + user.slice(0, 6) : user
+    } catch { /* missing or unreadable: the next place */ }
+  }
+  return undefined
 }
 
 export async function fetchClaudeQuota(options: Partial<ClaudeDeps> & { signal?: AbortSignal; allowKeychain?: boolean; configDir?: string } = {}): Promise<ClaudeResult> {
@@ -252,7 +273,7 @@ export async function fetchClaudeQuota(options: Partial<ClaudeDeps> & { signal?:
       return { quota: empty('transientFailure'), retryAfterSeconds: Math.max(Number.isFinite(parsed) ? parsed : 300, 60), credentialKey: claudeCredentialKey(credential.accessToken) }
     }
     if (!response.ok) return { quota: { ...empty(response.status >= 400 && response.status < 500 ? 'terminalFailure' : 'transientFailure'), ...(response.status === 401 || response.status === 403 ? { connectable: true } : {}) } }
-    return { quota: decodeClaudeUsage(await response.json(), credential) }
+    return { quota: decodeClaudeUsage(await response.json(), credential), account: await claudeAccount(configDir) }
   } catch (error) {
     // Deliberately sanitize before the only diagnostic sink. Tokens are never returned.
     console.warn(`Claude quota unavailable: ${sanitizeError(error)}`)

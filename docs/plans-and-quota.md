@@ -44,6 +44,16 @@ Providers you are not signed in to are listed with `available: false` and no err
 ```
 
 
+### Limit history in the desktop app
+
+A provider only says how much of a limit is used right now, so the desktop app keeps its own history. While the app is open it reads the limits every 30 minutes, with or without a window, and saves how much was used, since when, and when the limit resets. The first read comes a minute after the start.
+
+- Readings older than 90 days are dropped. The history is one file, `limit-history.json`, in the desktop app's own data folder, readable only by you. It is never sent anywhere.
+- A tool turned off under Settings > Plans is not read. Nor is one that asked CodeBurn to wait.
+- These reads never open the macOS Keychain and never renew a login. A login that only the Keychain holds, which is usual for Claude on a Mac, is therefore recorded only when you refresh the Plans page yourself.
+- Accounts are told apart by a hash. Names, emails, account ids and tokens are not saved. Logins that do not say whose they are share one history per tool; in the Snap package that includes Claude.
+- Time the app was closed or the computer slept stays a gap. A file that is missing or damaged means no history, not zero use.
+
 ## Claude accounts
 
 If you switch between Claude identities on one machine (a personal plan and a work login, or one login moving between a personal and a team organization), codeburn can split Claude usage by the one that was signed in. An identity is one account in one organization (or the account alone when Claude reports no organization), labelled with the organization name; accounts that would share a label get the first 4 hex characters of their account hash appended.

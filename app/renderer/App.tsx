@@ -576,6 +576,8 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
       .catch(() => { /* telemetry unavailable */ })
   }, [])
 
+  useEffect(() => { void codeburn.watchLimits?.(readDisabledProviders()).catch(() => {}) }, [])
+
   // Once-per-day anonymous usage aggregate, only from the canonical view
   // (all providers, standard period, no config scope) so buckets are stable.
   // Gated to the first qualifying render per calendar day (main also dedups the

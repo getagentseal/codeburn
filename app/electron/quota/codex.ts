@@ -1,6 +1,7 @@
 import os from 'node:os'
 import path from 'node:path'
 
+import { accountMarker, tokenSubject } from './account'
 import { atomicWriteSecureFileSync, fraction, quotaRequestSignal, readKeychainPassword, readSecureFile, readSecureFileSync, sanitizeError } from './security'
 import type { KeychainOutcome } from './security'
 import type { QuotaProvider, QuotaWindow } from './types'
@@ -200,8 +201,9 @@ function spendControlWindow(data: Record<string, any>): QuotaWindow | null {
   const spent = used ?? limit * Math.max(0, rawPercent) / 100
   const round = (n: number) => Math.round(n).toLocaleString('en-US')
   const reached = data.spend_control?.reached === true
-  const label = `Monthly usage limit · ${round(spent)} / ${round(limit)} credits`
-  return { label: reached ? `${label} · limit reached` : label, percent, resetsAt }
+  const name = 'Monthly usage limit'
+  const label = `${name} · ${round(spent)} / ${round(limit)} credits`
+  return { label: reached ? `${label} · limit reached` : label, name, percent, resetsAt }
 }
 
 export function decodeCodexUsage(body: unknown): QuotaProvider {
@@ -245,21 +247,6 @@ function str(value: unknown): string | null {
   return typeof value === 'string' && value ? value : null
 }
 
-/** The `sub` claim of a JWT id_token, or null when it is absent or does not
- * decode. Defensive at every step: a malformed id_token is evidence of nothing,
- * so it must never itself read as a login mismatch. */
-function idTokenSubject(token: unknown): string | null {
-  if (typeof token !== 'string') return null
-  const payload = token.split('.')[1]
-  if (!payload) return null
-  try {
-    const claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as { sub?: unknown }
-    return typeof claims.sub === 'string' && claims.sub ? claims.sub : null
-  } catch {
-    return null
-  }
-}
-
 /** Whether two documents belong to the same Codex login. A field counts as a
  * mismatch only when it is a non-empty string on both sides and the two values
  * differ: a document that merely omits account_id, refresh_token or id_token is
@@ -273,7 +260,7 @@ function sameLogin(held: AuthDoc, latest: AuthDoc): boolean {
     typeof a === 'string' && a !== '' && typeof b === 'string' && b !== '' && a !== b
   if (differs(held.tokens?.account_id, latest.tokens?.account_id)) return false
   if (differs(held.tokens?.refresh_token, latest.tokens?.refresh_token)) return false
-  return !differs(idTokenSubject(held.tokens?.id_token), idTokenSubject(latest.tokens?.id_token))
+  return !differs(tokenSubject(held.tokens?.id_token), tokenSubject(latest.tokens?.id_token))
 }
 
 /** The document the rotated tokens are merged into: whatever the Codex CLI has
@@ -377,9 +364,9 @@ async function usage(auth: AuthDoc, deps: CodexDeps, signal?: AbortSignal): Prom
   return deps.fetch(USAGE_ENDPOINT, { method: 'GET', headers, signal: quotaRequestSignal(signal) })
 }
 
-export type CodexResult = { quota: QuotaProvider; retryAfterSeconds?: number }
+export type CodexResult = { quota: QuotaProvider; retryAfterSeconds?: number; account?: string }
 
-export async function fetchCodexQuota(options: Partial<CodexDeps> & { signal?: AbortSignal; allowKeychain?: boolean } = {}): Promise<CodexResult> {
+export async function fetchCodexQuota(options: Partial<CodexDeps> & { signal?: AbortSignal; allowKeychain?: boolean; background?: boolean } = {}): Promise<CodexResult> {
   const deps = { ...defaults, ...options }
   try {
     const discovered = await discoverSource(deps, Boolean(options.allowKeychain))
@@ -390,8 +377,11 @@ export async function fetchCodexQuota(options: Partial<CodexDeps> & { signal?: A
     if (auth.auth_mode !== 'chatgpt') return { quota: empty('terminalFailure') }
     if (!auth.tokens?.access_token) return { quota: empty('disconnected') }
 
+    // A failed rotation signs the user out of Codex, so one only happens while
+    // somebody is looking at the limits, never on a read the app starts itself.
+    const mayRotate = source.writable && !options.background
     // Proactive staleness refresh only for the source whose rotation we own.
-    if (source.writable) {
+    if (mayRotate) {
       const refreshedAt = typeof auth.last_refresh === 'string' ? Date.parse(auth.last_refresh) : NaN
       if (!Number.isFinite(refreshedAt) || deps.now() - refreshedAt > EIGHT_DAYS) {
         const next = await refresh(auth, deps)
@@ -404,13 +394,13 @@ export async function fetchCodexQuota(options: Partial<CodexDeps> & { signal?: A
       const reread = await source.reread()
       if (reread?.tokens?.access_token && reread.tokens.access_token !== auth.tokens?.access_token) {
         auth = reread
-      } else if (source.writable) {
+      } else if (mayRotate) {
         const next = await refresh(reread ?? auth, deps)
         if (!next) return { quota: empty('transientFailure') }
         auth = next
       } else {
-        // Read-only source: the owner (menubar) rotates tokens on its own
-        // cadence, so re-read once and otherwise wait for the next poll.
+        // Not ours to rotate now (the menubar owns its copy and rotates it on
+        // its own cadence), so re-read once and otherwise wait for the next poll.
         return { quota: empty('transientFailure') }
       }
       response = await usage(auth, deps, options.signal)
@@ -423,7 +413,7 @@ export async function fetchCodexQuota(options: Partial<CodexDeps> & { signal?: A
       return { quota: empty('transientFailure'), retryAfterSeconds: Math.max(Number.isFinite(seconds) ? Math.ceil(seconds) : 300, 60) }
     }
     if (!response.ok) return { quota: { ...empty(response.status >= 400 && response.status < 500 ? 'terminalFailure' : 'transientFailure'), ...(response.status === 401 || response.status === 403 ? { connectable: true } : {}) } }
-    return { quota: decodeCodexUsage(await response.json()) }
+    return { quota: decodeCodexUsage(await response.json()), account: accountMarker(auth.tokens?.account_id, tokenSubject(auth.tokens?.id_token)) }
   } catch (error) {
     console.warn(`Codex quota unavailable: ${sanitizeError(error)}`)
     return { quota: empty('transientFailure') }

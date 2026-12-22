@@ -95,6 +95,17 @@ describe('Codex quota credential rotation', () => {
     expect(await readdir(root)).toEqual(['auth.json'])
   })
 
+  it('never renews the login on a read the app starts itself, whether it is old or refused', async () => {
+    const token = vi.fn(rotatedGrant)
+    for (const [usage, connection] of [[usagePayload, 'connected'], [() => json({}, 401), 'transientFailure']] as const) {
+      await writeAuth(authDoc())
+      const result = await fetchCodexQuota({ authPath, now: () => NOW, fetch: routes({ token, usage }), background: true })
+      expect(result.quota.connection).toBe(connection)
+      expect(await readAuth()).toEqual(authDoc())
+    }
+    expect(token).not.toHaveBeenCalled()
+  })
+
   it('keeps the rotated refresh token when the quota request fails after the refresh', async () => {
     await writeAuth(authDoc())
 

@@ -14,6 +14,7 @@ import { readdir, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
+import { accountMarker, tokenSubject } from './account'
 import { fraction, quotaRequestSignal, readSecureFile, sanitizeError } from './security'
 import type { QuotaProvider, QuotaWindow } from './types'
 
@@ -168,7 +169,7 @@ export function decodeKimiUsage(body: unknown): QuotaProvider | null {
   }
 }
 
-export type KimiResult = { quota: QuotaProvider; retryAfterSeconds?: number }
+export type KimiResult = { quota: QuotaProvider; retryAfterSeconds?: number; account?: string }
 
 export async function fetchKimiQuota(options: Partial<KimiDeps> & { signal?: AbortSignal } = {}): Promise<KimiResult> {
   const deps = { ...defaults, ...options }
@@ -198,7 +199,7 @@ export async function fetchKimiQuota(options: Partial<KimiDeps> & { signal?: Abo
     if (!response.ok) return { quota: empty(response.status >= 400 && response.status < 500 ? 'terminalFailure' : 'transientFailure') }
     // Never log the body — it carries account data.
     const quota = decodeKimiUsage(await response.json())
-    return { quota: quota ?? empty('transientFailure') }
+    return { quota: quota ?? empty('transientFailure'), account: accountMarker(tokenSubject(token)) }
   } catch (error) {
     console.warn(`Kimi quota unavailable: ${sanitizeError(error)}`)
     return { quota: empty('transientFailure') }

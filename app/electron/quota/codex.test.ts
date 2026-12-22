@@ -64,6 +64,7 @@ describe('Codex quota', () => {
     const quota = decodeCodexUsage(enterpriseBody)
     expect(quota.primary).toEqual({
       label: 'Monthly usage limit · 3,029 / 10,000 credits',
+      name: 'Monthly usage limit',
       percent: 0.3,
       resetsAt: new Date(1_785_542_400 * 1000).toISOString(),
     })

@@ -1,5 +1,7 @@
 export type QuotaWindow = {
   label: string
+  /** The label without its figures, set only where the label carries some. */
+  name?: string
   percent: number
   resetsAt: string | null
 }

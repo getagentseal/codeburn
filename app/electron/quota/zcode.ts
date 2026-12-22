@@ -17,6 +17,7 @@ import { readdir, readFile, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
+import { accountMarker, tokenSubject } from './account'
 import { quotaRequestSignal, sanitizeError } from './security'
 import type { QuotaProvider, QuotaWindow } from './types'
 
@@ -252,7 +253,7 @@ export function decodeZcodeUsage(body: unknown): ZcodeDecoded {
   }
 }
 
-export type ZcodeResult = { quota: QuotaProvider; retryAfterSeconds?: number }
+export type ZcodeResult = { quota: QuotaProvider; retryAfterSeconds?: number; account?: string }
 
 export async function fetchZcodeQuota(options: Partial<ZcodeDeps> & { signal?: AbortSignal } = {}): Promise<ZcodeResult> {
   const deps = { ...defaultDeps(), ...options }
@@ -285,7 +286,7 @@ export async function fetchZcodeQuota(options: Partial<ZcodeDeps> & { signal?: A
     // Never log the body - it carries account data.
     const decoded = decodeZcodeUsage(await response.json())
     if (decoded === 'rejected') return { quota: empty('terminalFailure', EXPIRED_FOOTER) }
-    return { quota: decoded ?? empty('transientFailure', PARSE_FOOTER) }
+    return { quota: decoded ?? empty('transientFailure', PARSE_FOOTER), account: accountMarker(tokenSubject(token)) }
   } catch (error) {
     console.warn(`ZCode quota unavailable: ${sanitizeError(error)}`)
     return { quota: empty('transientFailure') }

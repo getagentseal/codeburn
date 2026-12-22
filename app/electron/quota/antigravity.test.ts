@@ -86,7 +86,7 @@ describe('Antigravity local probe', () => {
     const execFile = vi.fn(async (_file: string, args: string[]) => args[0] === '-ax'
       ? { stdout: psOutput }
       : { stdout: `python 1234 user 12u IPv4 0x1 0t0 TCP 127.0.0.1:60123 (LISTEN)\n` })
-    const quota = await fetchAntigravityQuota({ execFile, request, platform: "darwin" })
+    const { quota } = await fetchAntigravityQuota({ execFile, request, platform: "darwin" })
     expect(quota.connection).toBe('connected')
     expect(quota.primary?.percent).toBeCloseTo(0.3)
     expect(quota.primary?.label).toBe('Gemini Models · Weekly limit')
@@ -107,10 +107,23 @@ describe('Antigravity local probe', () => {
     const execFile = vi.fn(async (_file: string, args: string[]) => args[0] === '-ax'
       ? { stdout: cliLine }
       : { stdout: `agy 1237 user 5u IPv4 0x1 0t0 TCP *:60555 (LISTEN)\n` })
-    const quota = await fetchAntigravityQuota({ execFile, request, platform: "darwin" })
+    const { quota } = await fetchAntigravityQuota({ execFile, request, platform: "darwin" })
     expect(quota.connection).toBe('connected')
     expect(quota.planLabel).toBeNull()
     expect(headers[0]).toBeUndefined()
+  })
+
+  it('says when half of the answer is missing, but not for a server that never had the summary', async () => {
+    const summary = { status: 200, text: JSON.stringify({ groups: [{ displayName: 'G', buckets: [{ bucketId: 'weekly', remainingFraction: 0.1 }] }] }) }
+    const status = { status: 200, text: JSON.stringify({ userStatus: { email: 'a@example.com', cascadeModelConfigData: { clientModelConfigs: [{ label: 'M', quotaInfo: { remainingFraction: 0.4 } }] } } }) }
+    const failed = (code: number) => ({ status: code, text: '' })
+    const partial = async (summaryAnswer: typeof summary | null, statusAnswer: typeof status | null) => (await fetchAntigravityQuota({
+      platform: 'darwin',
+      request: async (_port, _tls, name) => name.includes('GetUserStatus') ? statusAnswer : summaryAnswer,
+      execFile: async (_file, args) => ({ stdout: args[0] === '-ax' ? cliLine : 'agy 1237 user 5u IPv4 0x1 0t0 TCP *:60555 (LISTEN)\n' }),
+    })).partial
+    expect([await partial(summary, status), await partial(failed(404), status), await partial(failed(501), status)]).toEqual([false, false, false])
+    expect([await partial(summary, null), await partial(summary, failed(500)), await partial(null, status), await partial(failed(503), status)]).toEqual([true, true, true, true])
   })
 
   it('falls back to GetUserStatus and lifts planName when the summary has no windows', async () => {
@@ -120,7 +133,7 @@ describe('Antigravity local probe', () => {
     const execFile = vi.fn(async (_file: string, args: string[]) => args[0] === '-ax'
       ? { stdout: cliLine }
       : { stdout: `agy 1237 user 5u IPv4 0x1 0t0 TCP *:60555 (LISTEN)\n` })
-    const quota = await fetchAntigravityQuota({ execFile, request, platform: "darwin" })
+    const { quota } = await fetchAntigravityQuota({ execFile, request, platform: "darwin" })
     expect(quota.planLabel).toBe('AI Pro')
     expect(quota.details.map(row => row.label)).toEqual(['gemini-2.5-pro'])
   })
@@ -128,7 +141,7 @@ describe('Antigravity local probe', () => {
   it('reports disconnected when nothing local is listening', async () => {
     const request = vi.fn()
     const execFile = vi.fn(async () => ({ stdout: '' }))
-    const quota = await fetchAntigravityQuota({ execFile, request, platform: "darwin" })
+    const { quota } = await fetchAntigravityQuota({ execFile, request, platform: "darwin" })
     expect(quota.connection).toBe('disconnected')
     expect(request).not.toHaveBeenCalled()
   })
@@ -138,14 +151,14 @@ describe('Antigravity local probe', () => {
     const execFile = vi.fn(async (_file: string, args: string[]) => args[0] === '-ax'
       ? { stdout: cliLine }
       : { stdout: `agy 1237 user 5u IPv4 0x1 0t0 TCP *:60555 (LISTEN)\n` })
-    const quota = await fetchAntigravityQuota({ execFile, request, platform: "darwin" })
+    const { quota } = await fetchAntigravityQuota({ execFile, request, platform: "darwin" })
     expect(quota.connection).toBe('disconnected')
   })
 
   it('degrades an unexpected ps failure to transientFailure with sanitized diagnostics', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     const execFile = vi.fn(async () => { throw new Error('ps exploded Bearer sk-secret eyJabc.def\0tail') })
-    const quota = await fetchAntigravityQuota({ execFile, platform: "darwin" })
+    const { quota } = await fetchAntigravityQuota({ execFile, platform: "darwin" })
     expect(quota.connection).toBe('transientFailure')
     const logged = warn.mock.calls.flat().join(' ')
     expect(logged).not.toMatch(/sk-secret|eyJabc|\0/)
@@ -157,7 +170,7 @@ describe('Antigravity local probe', () => {
   it('never asks Windows for ps or lsof', async () => {
     const asked: string[] = []
     const request = vi.fn(async () => { throw new Error('the test must not probe a port') })
-    const quota = await fetchAntigravityQuota({
+    const { quota } = await fetchAntigravityQuota({
       platform: 'win32',
       execFile: async (file, args) => {
         asked.push(file)
@@ -176,7 +189,7 @@ describe('Antigravity local probe', () => {
   it('finds a language server through the Windows process listing', async () => {
     const line = '4321 C:\\Users\\x\\AppData\\Local\\antigravity\\language_server_windows_x64.exe'
       + ' --app_data_dir=antigravity --csrf_token=abc --extension_server_port=51234'
-    const quota = await fetchAntigravityQuota({
+    const { quota } = await fetchAntigravityQuota({
       platform: 'win32',
       execFile: async file => /powershell\.exe$/i.test(file)
         ? { stdout: `${line}\r\n` }

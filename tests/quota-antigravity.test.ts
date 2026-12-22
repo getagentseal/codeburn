@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as cli from '../src/quota/antigravity.js'
-import * as desktop from '../app/electron/quota/antigravity.js'
+import * as electron from '../app/electron/quota/antigravity.js'
 import { collectQuota, renderQuotaTable, toCommandProvider } from '../src/quota/index.js'
 
 const fixture = (name: string) => JSON.parse(readFileSync(new URL(`./fixtures/antigravity-quota-216/${name}.json`, import.meta.url), 'utf8'))
@@ -17,6 +17,9 @@ const execFile: cli.ExecFileFn = async file => ({
 
 // Both shipped copies must understand the same live protocol. Importing the
 // Electron adapter here needs only Node built-ins, not an Electron/jsdom runtime.
+// The desktop reader also says whose limits these are.
+const desktop = { ...electron, fetchAntigravityQuota: async (deps: Parameters<typeof electron.fetchAntigravityQuota>[0]) => (await electron.fetchAntigravityQuota(deps)).quota }
+
 describe.each([['CLI', cli], ['Electron', desktop]] as const)('%s Antigravity 2.16 quota', (_name, reader) => {
   it('decodes the captured response envelope, direct fractions, and reset times', () => {
     const windows = reader.decodeAntigravitySummary(summary)

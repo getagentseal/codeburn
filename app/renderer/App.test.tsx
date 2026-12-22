@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   getCompareModels: vi.fn(),
   getCompare: vi.fn(),
   getQuota: vi.fn(),
+  watchLimits: vi.fn(async (_disabled: string[]) => undefined),
   getPlans: vi.fn(),
   getActReport: vi.fn(),
   getYield: vi.fn(),
@@ -527,6 +528,14 @@ describe('App shortcuts', () => {
     const overviewCalls = mocks.getOverview.mock.calls.length
     fireEvent.keyDown(document, { key: 'r', ...chord })
     await waitFor(() => expect(mocks.getOverview.mock.calls.length).toBeGreaterThan(overviewCalls))
+  })
+
+  it('starts the limit history once, leaving out the tools turned off', async () => {
+    localStorage.setItem('codeburn.quotaDisabled', JSON.stringify(['kimi']))
+    mocks.watchLimits.mockClear()
+    render(<App />)
+    expect(await screen.findByText('Most expensive sessions')).toBeInTheDocument()
+    expect(mocks.watchLimits.mock.calls).toEqual([[['kimi']]])
   })
 
   it('lets ⌘R on Plans force a keychain-allowed quota refresh', async () => {

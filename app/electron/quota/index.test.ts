@@ -61,7 +61,161 @@ describe('QuotaService', () => {
     expect(results.map(row => row.provider)).toEqual(['claude', 'codex', 'gemini', 'copilot', 'antigravity', 'kimi', 'zcode', 'grokbot'])
     for (const fetcher of Object.values(fetchers)) expect(fetcher).toHaveBeenCalledTimes(1)
     // Antigravity is local-only; it must not receive keychain permission.
-    expect(fetchers.antigravity).toHaveBeenCalledWith({ signal: expect.any(AbortSignal), allowKeychain: false })
+    expect(fetchers.antigravity).toHaveBeenCalledWith({ signal: expect.any(AbortSignal), allowKeychain: false, background: false })
+  })
+
+  describe('answers passed on for the history', () => {
+    const service = (extra: object) => {
+      const made = new QuotaService({
+        ...noopFetchers(), grokbotInstalled: () => false, now: () => 1000,
+        readFile: vi.fn(async () => null), writeFile: vi.fn(async () => undefined), ...extra,
+      })
+      const seen: Array<[string, string | undefined, number]> = []
+      made.onFresh = fresh => { for (const one of fresh) seen.push([one.quota.provider, one.account, one.at]) }
+      return { made, seen }
+    }
+    const only = (...on: ProviderName[]) => (['claude', 'codex', 'gemini', 'copilot', 'antigravity', 'kimi', 'zcode'] as ProviderName[]).filter(p => !on.includes(p))
+
+    it('passes on what the services answered, once, with the account and the time', async () => {
+      const { made, seen } = service({ codex: vi.fn(async () => ({ quota: quota('codex'), account: 'abc' })) })
+      await made.getQuota({ disabled: only('codex', 'kimi') })
+      await made.getQuota({ disabled: only('codex', 'kimi') })
+      expect(seen).toEqual([['codex', 'abc', 1000], ['kimi', undefined, 1000]])
+    })
+
+    it('never passes on numbers held over from an earlier read, a failure or a rate limit', async () => {
+      const answers = [
+        { quota: quota('codex') },
+        { quota: { ...quota('codex'), connection: 'transientFailure' as const } },
+        { quota: { ...quota('codex'), connection: 'disconnected' as const } },
+        { quota: quota('codex'), partial: true },
+        { quota: quota('codex'), retryAfterSeconds: 60 },
+      ]
+      const { made, seen } = service({ codex: vi.fn(async () => answers.shift()!), refreshMs: 0 })
+      for (let i = 0; i < 5; i++) {
+        const [row] = await made.getQuota({ disabled: only('codex') })
+        expect(row!.provider).toBe('codex')
+      }
+      expect(seen).toHaveLength(1)
+    })
+
+    it('drops what an overtaken read still brings', async () => {
+      const release: Array<() => void> = []
+      const codex = vi.fn(async () => { await new Promise<void>(resolve => { release.push(resolve) }); return { quota: quota('codex') } })
+      const { made, seen } = service({ codex })
+      for (const options of [{}, { background: true }]) {
+        const overtaken = made.getQuota({ ...options, disabled: only('codex') })
+        await vi.waitFor(() => expect(release).toHaveLength(1))
+        const forced = made.getQuota({ force: true, allowKeychain: true, disabled: only('codex') })
+        await vi.waitFor(() => expect(release).toHaveLength(2))
+        for (const go of release.splice(0)) go()
+        await Promise.all([overtaken, forced])
+        made.invalidate()
+      }
+      expect(seen).toHaveLength(2)
+    })
+  })
+
+  it('answers a page with its own read, not with one the app started itself', async () => {
+    const codex = vi.fn(async (options: { background: boolean }) => ({ quota: options.background ? { ...quota('codex'), connection: 'transientFailure' as const } : quota('codex') }))
+    const service = new QuotaService({
+      ...noopFetchers(), codex, grokbotInstalled: () => false, now: () => 1000,
+      readFile: vi.fn(async () => null), writeFile: vi.fn(async () => undefined),
+    })
+    const codexOf = (rows: QuotaProvider[]) => rows.find(row => row.provider === 'codex')!.connection
+    const background = service.getQuota({ background: true })
+    expect(codexOf(await service.getQuota())).toBe('connected')
+    await background
+    expect(codexOf(await service.getQuota())).toBe('connected')
+    await service.getQuota({ background: true })
+    expect(codex).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([['refused for now', 3600], ['offline', undefined]])('keeps the numbers of a page when a read of the app itself fails: %s', async (_name, retryAfterSeconds) => {
+    let now = Date.parse('2026-12-18T18:00:00Z')
+    let up = true
+    let state: string | null = null
+    const service = new QuotaService({
+      ...noopFetchers(), grokbotInstalled: () => false, now: () => now, claudeCredentialKey: async () => null,
+      codex: async () => up ? { quota: { ...quota('codex'), planLabel: 'Plus' } } : { quota: { ...quota('codex'), connection: 'transientFailure' as const }, retryAfterSeconds },
+      readFile: vi.fn(async () => state), writeFile: vi.fn(async (_path, value) => { state = value }),
+    })
+    await service.getQuota()
+    up = false
+    now += 30 * 60_000
+    await service.getQuota({ background: true })
+    now += 6 * 60_000
+    expect((await service.getQuota()).find(row => row.provider === 'codex')).toMatchObject({ connection: 'transientFailure', planLabel: 'Plus' })
+  })
+
+  it('leaves the answer a page got when a read of the app itself ends after it', async () => {
+    let release = (): void => {}
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const codex = vi.fn(async (options: { background: boolean }) => {
+      if (options.background) { await gate; return { quota: { ...quota('codex'), connection: 'transientFailure' as const } } }
+      return { quota: quota('codex') }
+    })
+    const service = new QuotaService({
+      ...noopFetchers(), codex, grokbotInstalled: () => false, now: () => 1000,
+      readFile: vi.fn(async () => null), writeFile: vi.fn(async () => undefined),
+    })
+    const background = service.getQuota({ background: true })
+    await service.getQuota()
+    release()
+    await background
+    expect((await service.getQuota()).find(row => row.provider === 'codex')!.connection).toBe('connected')
+    expect(codex).toHaveBeenCalledTimes(2)
+  })
+
+  it('passes on that a read is the app\'s own', async () => {
+    const asked = vi.spyOn(quotaService, 'getQuota').mockResolvedValue([])
+    await getQuota({ background: true, disabled: ['kimi'] })
+    expect(asked).toHaveBeenCalledWith({ background: true, disabled: ['kimi'], force: undefined, allowKeychain: false })
+    asked.mockRestore()
+  })
+
+  it('never opens the keychain on a read of the app itself, whatever else is asked', async () => {
+    const fetchers = noopFetchers()
+    const service = new QuotaService({
+      ...fetchers, grokbotInstalled: () => true, now: () => 1000,
+      readFile: vi.fn(async () => null), writeFile: vi.fn(async () => undefined),
+    })
+    await service.getQuota({ background: true, force: true, allowKeychain: true })
+    for (const fetcher of [fetchers.claude, fetchers.codex, fetchers.gemini]) {
+      expect(fetcher).toHaveBeenCalledExactlyOnceWith({ signal: expect.any(AbortSignal), allowKeychain: false, background: true })
+    }
+  })
+
+  it('reads again after the clock was set back', async () => {
+    let now = 10 * 86_400_000
+    const fetchers = noopFetchers()
+    const service = new QuotaService({
+      ...fetchers, grokbotInstalled: () => false, now: () => now,
+      readFile: vi.fn(async () => null), writeFile: vi.fn(async () => undefined),
+    })
+    await service.getQuota()
+    now -= 2 * 86_400_000
+    await service.getQuota()
+    expect(fetchers.codex).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the pause another read saved meanwhile', async () => {
+    let state: string | null = null
+    let release = (): void => {}
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const pause = (provider: ProviderName) => ({ quota: { ...quota(provider), connection: 'transientFailure' as const }, retryAfterSeconds: 3600 })
+    const service = new QuotaService({
+      ...noopFetchers(), grokbotInstalled: () => false, now: () => 1000, claudeCredentialKey: async () => null,
+      kimi: async options => options.background ? pause('kimi') : { quota: quota('kimi') },
+      codex: async options => { if (options.background) return { quota: quota('codex') }; await gate; return pause('codex') },
+      readFile: vi.fn(async () => state), writeFile: vi.fn(async (_path, value) => { state = value }),
+    })
+    const page = service.getQuota()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await service.getQuota({ background: true, disabled: ['zcode'] })
+    release()
+    await page
+    expect(Object.keys(JSON.parse(state!)).sort()).toEqual(['codex', 'kimi'])
   })
 
   it('lets a keychain-allowed refresh ask again after an earlier refusal, and a background poll not', async () => {

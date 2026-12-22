@@ -1385,6 +1385,9 @@ export interface CodeburnBridge {
   onCompanionUpdate?(cb: (status: CompanionUpdateStatus) => void): () => void
   updateCompanions?(): Promise<boolean>
   getQuota(force?: boolean, disabled?: ProviderName[]): Promise<QuotaProvider[]>
+  /** Keep a history of the plan limits while the app is open, leaving out the tools turned off.
+   *  Absent where no history is kept. */
+  watchLimits?(disabled: ProviderName[]): Promise<void>
   // `background` (prefetch only) requests background CLI-spawn priority; optional
   // so an older preload that ignores it degrades to interactive priority.
   // `scope` selects local-device usage ('local', default) or paired-device

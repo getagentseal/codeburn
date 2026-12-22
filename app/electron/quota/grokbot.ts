@@ -19,6 +19,7 @@ import { existsSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
+import { accountMarker, tokenSubject } from './account'
 import { quotaRequestSignal, readKeychainPassword, sanitizeError, type KeychainOutcome } from './security'
 import type { QuotaProvider, QuotaWindow } from './types'
 
@@ -190,7 +191,7 @@ async function openCursorSession(stored: string, deps: GrokbotDeps, allowKeychai
 
 export async function fetchGrokbotQuota(
   options: Partial<GrokbotDeps> & { signal?: AbortSignal; allowKeychain?: boolean } = {},
-): Promise<{ quota: QuotaProvider; retryAfterSeconds?: number }> {
+): Promise<{ quota: QuotaProvider; retryAfterSeconds?: number; account?: string }> {
   const deps = { ...defaults(), ...options }
   let token: string | null
   try {
@@ -244,7 +245,7 @@ export async function fetchGrokbotQuota(
     if (decoded === 'pooled') return { quota: empty('terminalFailure', POOLED_FOOTER) }
     if (decoded === 'noAllowance') return { quota: empty('terminalFailure', NO_ALLOWANCE_FOOTER) }
     if (decoded === null) return { quota: empty('transientFailure', PARSE_FOOTER) }
-    return { quota: decoded }
+    return { quota: decoded, account: accountMarker(tokenSubject(token)) }
   } catch (error) {
     console.warn(`Grok Bot quota unavailable: ${sanitizeError(error)}`)
     return { quota: empty('transientFailure') }

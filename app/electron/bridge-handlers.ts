@@ -430,6 +430,8 @@ export type Deps = {
   stopYield?: () => void
   resolveCodeburnPath: () => string | null
   getQuota: typeof getQuota
+  /** Starts the reads that keep the limit history going; absent where none is kept. */
+  watchLimits?: (disabled: unknown) => void
   /** Forward cold-start scan-progress events to the renderer splash. */
   emitProgress?: (event: unknown) => void
   /** Consent-gated anonymous telemetry; absent under tests unless injected. */
@@ -723,6 +725,10 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
     'codeburn:getQuota': async (force?: boolean, disabled?: string[]) => {
       try { return { ok: true, value: await deps.getQuota({ force: Boolean(force), disabled }) } }
       catch (error) { return { ok: false, error: { kind: 'nonzero', message: sanitizeError(error) } } }
+    },
+    'codeburn:watchLimits': async (disabled: unknown) => {
+      deps.watchLimits?.(disabled)
+      return { ok: true, value: undefined }
     },
     'codeburn:getOverview': getOverview,
     'codeburn:getOptimizeSnapshot': getOptimizeSnapshot,

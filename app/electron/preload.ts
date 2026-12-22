@@ -28,6 +28,7 @@ const bridge = {
   getCursorSync: () => invoke('codeburn:getCursorSync'),
   setCursorSync: (enabled: boolean) => invoke('codeburn:setCursorSync', enabled),
   getQuota: (force?: boolean, disabled?: string[]) => invoke('codeburn:getQuota', force, disabled),
+  watchLimits: (disabled: string[]) => invoke('codeburn:watchLimits', disabled),
   getOverview: (period: string, provider: string, range?: DateRange, configSource?: string | null, background?: boolean, scope?: string, pullRequests?: boolean) => invoke('codeburn:getOverview', period, provider, range, configSource, background, scope, pullRequests),
   getTimeline: (period: string, provider: string, range?: DateRange) => invoke('codeburn:getTimeline', period, provider, range),
   getPlans: (period: string, background?: boolean) => invoke('codeburn:getPlans', period, background),
