@@ -271,8 +271,9 @@ export function decodeAntigravityStatus(body: unknown): QuotaWindow[] {
   return windows
 }
 
-function accountFromStatus(body: unknown): string | undefined {
-  return accountMarker((body as Record<string, any> | null)?.userStatus?.email)
+function accountFromStatus(body: unknown): { account?: string; accountName?: string } {
+  const email = (body as Record<string, any> | null)?.userStatus?.email
+  return { account: accountMarker(email), accountName: typeof email === 'string' ? email : undefined }
 }
 
 function planFromStatus(body: unknown): string | null {
@@ -283,7 +284,7 @@ function planFromStatus(body: unknown): string | null {
   return plan ? plan.trim() : null
 }
 
-async function probePort(deps: AntigravityDeps, port: number, csrf?: string): Promise<{ windows: QuotaWindow[]; planLabel: string | null; account?: string; partial: boolean } | null> {
+async function probePort(deps: AntigravityDeps, port: number, csrf?: string): Promise<{ windows: QuotaWindow[]; planLabel: string | null; account?: string; accountName?: string; partial: boolean } | null> {
   const body = JSON.stringify({})
   for (const tls of [true, false]) {
     const summary = await deps.request(port, tls, SUMMARY_PATH, body, csrf)
@@ -295,7 +296,7 @@ async function probePort(deps: AntigravityDeps, port: number, csrf?: string): Pr
     // Without the status there is no account; without the summary the windows go by other names. A server
     // that has no summary at all says so (404, or 501 for an unknown method) and always answers this way.
     const partial = parsed === null || !summary || (summary.status >= 500 && summary.status !== 501)
-    if (windows.length > 0) return { windows, planLabel: planFromStatus(parsed), account: accountFromStatus(parsed), partial }
+    if (windows.length > 0) return { windows, planLabel: planFromStatus(parsed), ...accountFromStatus(parsed), partial }
   }
   return null
 }
@@ -304,7 +305,7 @@ function parseJson(text: string): unknown {
   try { return JSON.parse(text) } catch { return null }
 }
 
-export async function fetchAntigravityQuota(deps: Partial<AntigravityDeps> = {}): Promise<{ quota: QuotaProvider; account?: string; partial?: boolean }> {
+export async function fetchAntigravityQuota(deps: Partial<AntigravityDeps> = {}): Promise<{ quota: QuotaProvider; account?: string; accountName?: string; partial?: boolean }> {
   const resolved = { ...defaults, ...deps }
   try {
     const candidates = await discoverCandidates(resolved)
@@ -325,6 +326,7 @@ export async function fetchAntigravityQuota(deps: Partial<AntigravityDeps> = {})
               footerLines: [],
             },
             account: found.account,
+            accountName: found.accountName,
             partial: found.partial,
           }
         }

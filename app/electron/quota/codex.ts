@@ -1,7 +1,7 @@
 import os from 'node:os'
 import path from 'node:path'
 
-import { accountMarker, tokenSubject } from './account'
+import { accountMarker, tokenEmail, tokenSubject } from './account'
 import { atomicWriteSecureFileSync, fraction, quotaRequestSignal, readKeychainPassword, readSecureFile, readSecureFileSync, sanitizeError } from './security'
 import type { KeychainOutcome } from './security'
 import type { QuotaProvider, QuotaWindow } from './types'
@@ -364,7 +364,7 @@ async function usage(auth: AuthDoc, deps: CodexDeps, signal?: AbortSignal): Prom
   return deps.fetch(USAGE_ENDPOINT, { method: 'GET', headers, signal: quotaRequestSignal(signal) })
 }
 
-export type CodexResult = { quota: QuotaProvider; retryAfterSeconds?: number; account?: string }
+export type CodexResult = { quota: QuotaProvider; retryAfterSeconds?: number; account?: string; accountName?: string }
 
 export async function fetchCodexQuota(options: Partial<CodexDeps> & { signal?: AbortSignal; allowKeychain?: boolean; background?: boolean } = {}): Promise<CodexResult> {
   const deps = { ...defaults, ...options }
@@ -413,7 +413,7 @@ export async function fetchCodexQuota(options: Partial<CodexDeps> & { signal?: A
       return { quota: empty('transientFailure'), retryAfterSeconds: Math.max(Number.isFinite(seconds) ? Math.ceil(seconds) : 300, 60) }
     }
     if (!response.ok) return { quota: { ...empty(response.status >= 400 && response.status < 500 ? 'terminalFailure' : 'transientFailure'), ...(response.status === 401 || response.status === 403 ? { connectable: true } : {}) } }
-    return { quota: decodeCodexUsage(await response.json()), account: accountMarker(auth.tokens?.account_id, tokenSubject(auth.tokens?.id_token)) }
+    return { quota: decodeCodexUsage(await response.json()), account: accountMarker(auth.tokens?.account_id, tokenSubject(auth.tokens?.id_token)), accountName: tokenEmail(auth.tokens?.id_token) }
   } catch (error) {
     console.warn(`Codex quota unavailable: ${sanitizeError(error)}`)
     return { quota: empty('transientFailure') }

@@ -18,7 +18,7 @@ export { sanitizeError } from './security'
 
 type Blocked = Partial<Record<ProviderName, string>> & { claudeCredential?: string }
 /** `partial`: good enough to show, but not to keep, because part of the answer did not arrive. */
-type FetchResult = { quota: QuotaProvider; retryAfterSeconds?: number; credentialKey?: string; account?: string; partial?: boolean }
+type FetchResult = { quota: QuotaProvider; retryAfterSeconds?: number; credentialKey?: string; account?: string; accountName?: string; partial?: boolean }
 /** `keepLogin`: only where a history is kept, which goes on when nobody is there to open the Keychain. */
 type FetcherOptions = { signal: AbortSignal; allowKeychain: boolean; background: boolean; keepLogin: boolean }
 type QuotaDeps = {
@@ -222,7 +222,7 @@ export class QuotaService {
         await this.changeBlocked(saved => { if (saved[provider] === blocked[provider]) delete saved[provider] })
       }
       if (this.controllers[provider] === controller) this.controllers[provider] = undefined
-      if (result.quota.connection === 'connected' && !result.partial) fresh.push({ quota: result.quota, account: result.account, at: this.deps.now() })
+      if (result.quota.connection === 'connected' && !result.partial) fresh.push({ quota: result.quota, account: result.account, accountName: result.accountName, at: this.deps.now() })
       return retainOnFailure(result.quota)
     }
     // Grok Bot is an optional desktop app rather than a signed-in account: with

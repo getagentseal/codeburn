@@ -51,8 +51,9 @@ A provider only says how much of a limit is used right now, so the desktop app k
 - Readings older than 90 days are dropped, a few hours of them at a time, so that a computer clock that is wrong for a while cannot empty the history. The history is one file, `limit-history.json`, in the desktop app's own data folder, readable only by you. It is never sent anywhere.
 - A tool turned off under Settings > Plans is not read. Nor is one that asked CodeBurn to wait.
 - These reads never open the macOS Keychain and never renew a login. A login that only the Keychain holds, which is usual for Claude on a Mac, is held in memory after you refresh the Plans page, so its limits are recorded from then on. Only these reads use it, and it is never written to disk. The app drops it when it quits, when the login expires, usually after some hours, when the service refuses it, when you sign in to another account, and when you turn Claude off. After that, refresh the Plans page once more.
-- Accounts are told apart by a hash. Names, emails, account ids and tokens are not saved. Logins that do not say whose they are share one history per tool; in the Snap package that includes Claude.
-- Time the app was closed or the computer slept stays a gap. A file that is missing or damaged means no history, not zero use. A damaged file is kept beside it as `limit-history.json.damaged`.
+- Each reading says which plan it was taken on, when the tool names one, so a jump after a change of plan can be explained. Claude's plan comes from its saved login, so a change shows only once that login is renewed and, on a Mac, you have refreshed the Plans page.
+- Accounts are told apart by a hash, and named by the email or user name the tool gives, so you can see whose limit it is. For Claude that includes the organization, and for Copilot the host when it is not github.com. A tool that names nobody stays unnamed. Grok Bot's is the email the Cursor app is signed in with. Account ids and tokens are not saved. Logins that do not say whose they are share one history per tool; in the Snap package that includes Claude.
+- Time the app was closed or the computer slept stays a gap. A file that is missing or damaged means no history, not zero use. A damaged file is kept beside it as `limit-history.json.damaged` until you delete it.
 
 ## Claude accounts
 

@@ -62,6 +62,50 @@ describe('LimitHistory', () => {
     expect(points(series!)[0]).toEqual([0, 30, 0])
   })
 
+  it('says which plan a reading was taken on, and starts a new one when the plan changes', async () => {
+    const history = new LimitHistory(file)
+    const on = (at: number, planLabel: string | null, used = 0.4) => { const one = read(NOW + at * MIN, [row(used)]); return { ...one, quota: { ...one.quota, planLabel } } }
+    for (const one of [on(0, 'Pro'), on(30, 'Pro'), on(60, ' Max\n5x '), on(90, null), on(120, 'Max 5x')]) await history.record([one])
+    for (const one of [on(150, null, 0.5), on(180, 'Subscription', 0.6), on(210, ' ', 0.7), on(240, 'Pro', 0.7)]) await history.record([one])
+    const [series] = await saved()
+    expect(series!.readings.map(r => [(r.at - NOW) / MIN, (r.until - NOW) / MIN, r.plan])).toEqual([
+      [0, 30, 'Pro'], [60, 120, 'Max 5x'], [150, 150, undefined], [180, 180, undefined], [210, 210, undefined], [240, 240, 'Pro'],
+    ])
+  })
+
+  it('says whose limit it is, by the newest name of that account, and never guesses', async () => {
+    const as = (at: number, account: string | undefined, accountName: string | undefined, label = 'Weekly', provider: QuotaProvider['provider'] = 'codex') => ({ ...read(NOW + at * MIN, [row(0.4, RESET, label)], provider), account, accountName })
+    const history = new LimitHistory(file)
+    await history.record([as(0, 'aaa', undefined), as(0, 'bbb', 'other@example.com'), as(0, undefined, 'nobody@example.com'), as(0, 'aaa', undefined, 'Weekly', 'kimi')])
+    await history.record([as(30, 'aaa', 'old@example.com', '5-hour')])
+    const names = async () => (await saved()).map(s => [s.provider, s.account, s.window, s.accountName])
+    const rest = [['codex', 'bbb', 'Weekly', 'other@example.com'], ['codex', null, 'Weekly', undefined], ['kimi', 'aaa', 'Weekly', undefined]]
+    expect(await names()).toEqual([['codex', 'aaa', 'Weekly', 'old@example.com'], ...rest, ['codex', 'aaa', '5-hour', 'old@example.com']])
+    await new LimitHistory(file).record([as(60, 'aaa', ` new@example.com\n${'x'.repeat(5000)}`)])
+    await new LimitHistory(file).record([as(90, 'aaa', undefined), as(90, 'aaa', ' ')])
+    const [first, ...others] = await names()
+    expect(first![3]).toMatch(/^new@example\.com x+$/)
+    expect(first![3]).toHaveLength(320)
+    expect(others).toEqual([...rest, ['codex', 'aaa', '5-hour', first![3]]])
+  })
+
+  it('does not name an account of the Cursor app after whoever was signed in before', async () => {
+    const as = (at: number, account: string, accountName: string, provider: QuotaProvider['provider'] = 'grokbot') => ({ ...read(NOW + at * MIN, [row(0.4)], provider), account, accountName })
+    const history = new LimitHistory(file)
+    const names = async () => (await saved()).map(s => [s.provider, s.account, s.accountName])
+    await history.record([as(0, 'aaa', 'first@example.com'), as(0, 'aaa', 'first@example.com', 'codex')])
+    // One email can have two of the other tools' accounts, such as two workspaces.
+    await history.record([as(30, 'bbb', 'first@example.com'), as(30, 'bbb', 'first@example.com', 'codex')])
+    const others = [['codex', 'aaa', 'first@example.com'], ['grokbot', 'bbb', undefined], ['codex', 'bbb', 'first@example.com']]
+    expect(await names()).toEqual([['grokbot', 'aaa', 'first@example.com'], ...others])
+    await history.record([as(60, 'ccc', 'second@example.com', 'kimi'), as(60, 'bbb', 'second@example.com')])
+    await history.record([{ ...read(NOW + 90 * MIN, [row(0.1, RESET, 'Monthly')], 'grokbot'), account: 'aaa', accountName: 'first@example.com' }])
+    expect(await names()).toEqual([
+      ['grokbot', 'aaa', 'first@example.com'], others[0], ['grokbot', 'bbb', 'second@example.com'], others[2],
+      ['kimi', 'ccc', 'second@example.com'], ['grokbot', 'aaa', 'first@example.com'],
+    ])
+  })
+
   it('keeps an unknown reset time unknown', async () => {
     await new LimitHistory(file).record([read(NOW, [row(0.3, null), row(0.3, 'soon', 'Chat')], 'copilot')])
     expect((await saved()).map(s => s.readings[0]!.resetsAt)).toEqual([null, null])
@@ -131,12 +175,12 @@ describe('LimitHistory', () => {
   it('drops only the rows that make no sense', async () => {
     const good = { at: NOW - DAY, until: NOW - DAY, usedFraction: 0.2, resetsAt: null }
     const series = [
-      { provider: 'codex', account: 'aaa', window: 'Weekly', readings: [good, null, { ...good, usedFraction: 41 }, { ...good, at: 'x' }, { ...good, until: 0 }, { ...good, resetsAt: 'x' }] },
+      { provider: 'codex', account: 'aaa', window: 'Weekly', readings: [good, null, { ...good, usedFraction: 41 }, { ...good, at: 'x' }, { ...good, until: 0 }, { ...good, resetsAt: 'x' }, { ...good, at: good.at + MIN, until: good.at + MIN, plan: 5 }], accountName: 5 },
       { provider: 'kimi', account: 5, window: 'Weekly', readings: [good] }, null, { provider: 'kimi', account: null, window: 'Weekly' },
     ]
     await writeFile(file, JSON.stringify({ version: 1, series }), { mode: 0o600 })
     await new LimitHistory(file).record([read(NOW, [row(0.4)])])
-    expect((await saved()).map(s => [s.provider, s.readings.map(r => r.usedFraction)])).toEqual([['codex', [0.2, 0.4]]])
+    expect((await saved()).map(s => [s.provider, s.accountName, s.readings.map(r => [r.usedFraction, r.plan])])).toEqual([['codex', undefined, [[0.2, undefined], [0.2, undefined], [0.4, 'Plus']]]])
   })
 
   it('leaves the file of a newer app alone', async () => {
@@ -193,10 +237,10 @@ describe('LimitHistory', () => {
     expect((await stat(file)).mode & 0o777).toBe(0o600)
   })
 
-  it.skipIf(process.platform === 'win32')('is private to the user and holds no plan, credits or footer', async () => {
+  it.skipIf(process.platform === 'win32')('is private to the user and holds no credits or footer', async () => {
     await new LimitHistory(file).record([read(NOW, [row(0.1)])])
     expect((await stat(file)).mode & 0o777).toBe(0o600)
-    expect(await readFile(file, 'utf8')).not.toMatch(/Plus|Credits/)
+    expect(await readFile(file, 'utf8')).not.toMatch(/Credits/)
   })
 
   it('makes room in a file that has grown too large, and goes on', async () => {

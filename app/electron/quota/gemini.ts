@@ -15,7 +15,7 @@
 import os from 'node:os'
 import path from 'node:path'
 
-import { accountMarker, tokenSubject } from './account'
+import { accountMarker, tokenEmail, tokenSubject } from './account'
 import { fraction, quotaRequestSignal, readSecureFile, sanitizeError } from './security'
 import type { QuotaProvider, QuotaWindow } from './types'
 
@@ -154,7 +154,7 @@ function migrationFooter(body: unknown): string[] {
   return deprecated ? ['Google retired Gemini CLI OAuth for this account tier — use Antigravity.'] : []
 }
 
-export type GeminiResult = { quota: QuotaProvider; retryAfterSeconds?: number; account?: string }
+export type GeminiResult = { quota: QuotaProvider; retryAfterSeconds?: number; account?: string; accountName?: string }
 
 export async function fetchGeminiQuota(options: Partial<GeminiDeps> & { signal?: AbortSignal; background?: boolean } = {}): Promise<GeminiResult> {
   const deps = { ...defaults, ...options }
@@ -205,7 +205,7 @@ export async function fetchGeminiQuota(options: Partial<GeminiDeps> & { signal?:
     }
     const quota = decodeGeminiUsage(await quotaResponse.json())
     quota.planLabel = tierLabel(assist, credential)
-    return { quota, account: accountMarker(tokenSubject(credential.id_token)) }
+    return { quota, account: accountMarker(tokenSubject(credential.id_token)), accountName: tokenEmail(credential.id_token) }
   } catch (error) {
     console.warn(`Gemini quota unavailable: ${sanitizeError(error)}`)
     return { quota: empty('transientFailure') }

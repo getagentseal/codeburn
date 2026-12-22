@@ -239,7 +239,7 @@ async function request(credential: CopilotCredential, endpoint: string, deps: Co
   })
 }
 
-export type CopilotResult = { quota: QuotaProvider; retryAfterSeconds?: number; account?: string }
+export type CopilotResult = { quota: QuotaProvider; retryAfterSeconds?: number; account?: string; accountName?: string }
 
 export async function fetchCopilotQuota(options: Partial<CopilotDeps> & { signal?: AbortSignal } = {}): Promise<CopilotResult> {
   const deps = { ...defaultDeps(), ...options }
@@ -306,6 +306,8 @@ export async function fetchCopilotQuota(options: Partial<CopilotDeps> & { signal
     return {
       quota: decodeCopilotUsage(await response.json(), apiHost),
       account: answered?.user ? accountMarker(apiHost, answered.user) : undefined,
+      accountName: typeof answered?.user !== 'string' ? undefined
+        : apiHost === COPILOT_DEFAULT_API_HOST ? answered.user : `${answered.user} (${hostKey(answered)})`,
     }
   } catch (error) {
     console.warn(`Copilot quota unavailable from ${apiHost}: ${sanitizeError(error)}`)

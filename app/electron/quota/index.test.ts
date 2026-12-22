@@ -25,7 +25,7 @@ vi.mock('./grokbot', async importOriginal => {
     fetchGrokbotQuota: (options: Parameters<typeof actual.fetchGrokbotQuota>[0] = {}) => actual.fetchGrokbotQuota({
       ...options,
       platform: 'darwin',
-      loadAccessToken: async () => grokbotFakes.stored,
+      loadSession: async () => ({ token: grokbotFakes.stored, email: null }),
       readKeychain: grokbotFakes.readKeychain,
       fetch: grokbotFakes.fetch as unknown as typeof fetch,
     }),
@@ -70,17 +70,17 @@ describe('QuotaService', () => {
         ...noopFetchers(), grokbotInstalled: () => false, now: () => 1000,
         readFile: vi.fn(async () => null), writeFile: vi.fn(async () => undefined), ...extra,
       })
-      const seen: Array<[string, string | undefined, number]> = []
-      made.onFresh = fresh => { for (const one of fresh) seen.push([one.quota.provider, one.account, one.at]) }
+      const seen: unknown[][] = []
+      made.onFresh = fresh => { for (const one of fresh) seen.push([one.quota.provider, one.account, one.accountName, one.at]) }
       return { made, seen }
     }
     const only = (...on: ProviderName[]) => (['claude', 'codex', 'gemini', 'copilot', 'antigravity', 'kimi', 'zcode'] as ProviderName[]).filter(p => !on.includes(p))
 
-    it('passes on what the services answered, once, with the account and the time', async () => {
-      const { made, seen } = service({ codex: vi.fn(async () => ({ quota: quota('codex'), account: 'abc' })) })
+    it('passes on what the services answered, once, with the account and the time, and tells a page nobody\'s name', async () => {
+      const { made, seen } = service({ codex: vi.fn(async () => ({ quota: quota('codex'), account: 'abc', accountName: 'someone@example.com' })) })
+      expect(JSON.stringify(await made.getQuota({ disabled: only('codex', 'kimi') }))).not.toMatch(/abc|someone/)
       await made.getQuota({ disabled: only('codex', 'kimi') })
-      await made.getQuota({ disabled: only('codex', 'kimi') })
-      expect(seen).toEqual([['codex', 'abc', 1000], ['kimi', undefined, 1000]])
+      expect(seen).toEqual([['codex', 'abc', 'someone@example.com', 1000], ['kimi', undefined, undefined, 1000]])
     })
 
     it('never passes on numbers held over from an earlier read, a failure or a rate limit', async () => {

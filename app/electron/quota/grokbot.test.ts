@@ -2,10 +2,11 @@ import { createCipheriv, pbkdf2Sync } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 
 import { afterAll, describe, expect, it, vi } from 'vitest'
 
-import { cursorDatabasePath, decodeGrokbotUsage, fetchGrokbotQuota, grokbotInstalled } from './grokbot'
+import { cursorDatabasePath, cursorSessionFromDatabase, decodeGrokbotUsage, fetchGrokbotQuota, grokbotInstalled } from './grokbot'
 
 // The live response shape, captured from the account the app itself reads.
 const liveBody = {
@@ -21,7 +22,7 @@ const okJson = (value: unknown) => new Response(JSON.stringify(value), { status:
 const deps = (fetchImpl: typeof fetch, token: string | null = 'synthetic-cursor-token') => ({
   fetch: fetchImpl,
   databasePath: '/mock/state.vscdb',
-  loadAccessToken: vi.fn(async () => token),
+  loadSession: vi.fn(async () => ({ token, email: null })),
 })
 
 describe('Grok Bot usage decode', () => {
@@ -45,7 +46,38 @@ describe('Grok Bot usage decode', () => {
   })
 })
 
+describe('the login and email of the Cursor app', () => {
+  it('are read as Cursor saved them, each absent when it is', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'cursor-session-'))
+    try {
+      const file = path.join(dir, 'state.vscdb')
+      expect(await cursorSessionFromDatabase(file)).toEqual({ token: null, email: null })
+      const db = new DatabaseSync(file)
+      db.exec('CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)')
+      const save = (key: string, value: string | Uint8Array) => db.prepare('INSERT INTO ItemTable VALUES (?, ?)').run(key, value)
+      save('cursorAuth/refreshToken', 'not this one')
+      save('cursorAuth/accessToken', new TextEncoder().encode(' synthetic-login '))
+      expect(await cursorSessionFromDatabase(file)).toEqual({ token: 'synthetic-login', email: null })
+      save('cursorAuth/cachedEmail', 'someone@example.com')
+      expect(await cursorSessionFromDatabase(file)).toEqual({ token: 'synthetic-login', email: 'someone@example.com' })
+      db.exec("INSERT INTO ItemTable VALUES ('cursorAuth/cachedEmail', 9223372036854775807)")
+      expect(await cursorSessionFromDatabase(file)).toEqual({ token: 'synthetic-login', email: null })
+      save('cursorAuth/cachedEmail', 'someone@example.com')
+      save('cursorAuth/accessToken', ' ')
+      expect(await cursorSessionFromDatabase(file)).toEqual({ token: null, email: 'someone@example.com' })
+      db.close()
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+})
+
 describe('Grok Bot quota fetch', () => {
+  it('names the account only by something that is an email', async () => {
+    const named = async (email: string | null) => (await fetchGrokbotQuota({ ...deps(vi.fn(async () => okJson(liveBody)) as unknown as typeof fetch), loadSession: async () => ({ token: 'synthetic-cursor-token', email }) })).accountName
+    expect(await named('someone@example.com')).toBe('someone@example.com')
+    expect(await named('cursor-safe-storage:v1:djEw')).toBeUndefined()
+    expect(await named(null)).toBeUndefined()
+  })
+
   it('posts an empty Connect body with the Cursor bearer', async () => {
     const fetchMock = vi.fn(async () => okJson(liveBody)) as unknown as typeof fetch
     const { quota } = await fetchGrokbotQuota(deps(fetchMock))

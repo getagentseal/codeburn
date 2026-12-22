@@ -1,5 +1,6 @@
 import { chmod, lstat } from 'node:fs/promises'
 
+import { UNNAMED_PLAN } from './claude'
 import { atomicWriteSecureFile, readSecureFile, sanitizeError } from './security'
 import type { QuotaProvider } from './types'
 
@@ -13,6 +14,7 @@ const FORGET_MS = 6 * 60 * 60_000
 const WRITE_BYTES = 16 * 1024 * 1024
 const READ_BYTES = 4 * WRITE_BYTES
 const MAX_NAME = 80
+const MAX_ACCOUNT_NAME = 320
 /** Per service, so that a window named differently on every read cannot fill the file. */
 const MAX_SERIES = 100
 /** A service stamps the same reset a little differently on every read. */
@@ -22,12 +24,14 @@ const SAME_RESET_MS = 2 * 60_000
 const STILL_READING_MS = 75 * 60_000
 
 /** The limit stood at `usedFraction` (0 to 1) on every read from `at` to `until`. Nothing is known
- *  about the time between one reading's `until` and the next one's `at`. */
-export type LimitReading = { at: number; until: number; usedFraction: number; resetsAt: number | null }
-/** `account` is a hash, null when the service does not say whose limit it is. */
-export type LimitSeries = { provider: string; account: string | null; window: string; readings: LimitReading[] }
+ *  about the time between one reading's `until` and the next one's `at`. `plan` is the name
+ *  the tool gave it then, absent when it gave none. Claude's comes from the login, so it changes when that is renewed. */
+export type LimitReading = { at: number; until: number; usedFraction: number; resetsAt: number | null; plan?: string }
+/** `account` is a hash, null when the service does not say whose limit it is. `accountName` is the email or
+ *  user name it last gave for that account. */
+export type LimitSeries = { provider: string; account: string | null; accountName?: string; window: string; readings: LimitReading[] }
 /** An answer that came from the service just now, never one held over from an earlier read. */
-export type FreshQuota = { quota: QuotaProvider; account?: string; at: number }
+export type FreshQuota = { quota: QuotaProvider; account?: string; accountName?: string; at: number }
 
 type Io = { readFile: typeof readSecureFile; writeFile: typeof atomicWriteSecureFile }
 
@@ -42,7 +46,10 @@ function parseSeries(value: unknown): LimitSeries[] {
   const s = value as LimitSeries | null
   if (!s || typeof s.provider !== 'string' || typeof s.window !== 'string' || !Array.isArray(s.readings)) return []
   if (s.account !== null && typeof s.account !== 'string') return []
-  return [{ provider: s.provider, account: s.account, window: s.window, readings: s.readings.filter(isReading) }]
+  const accountName = typeof s.accountName === 'string' ? s.accountName : undefined
+  const readings = s.readings.filter(isReading)
+  for (const r of readings) if (typeof r.plan !== 'string') delete r.plan
+  return [{ provider: s.provider, account: s.account, accountName, window: s.window, readings }]
 }
 
 function resetTime(value: string | null): number | null {
@@ -54,13 +61,14 @@ function sameReset(a: number | null, b: number | null): boolean {
   return a === null || b === null ? a === b : Math.abs(a - b) <= SAME_RESET_MS
 }
 
-const windowName = (name: string): string => name.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').trim().slice(0, MAX_NAME)
+const cleanName = (name: string, max = MAX_NAME): string => name.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').trim().slice(0, max)
 
-function add(all: LimitSeries[], { quota, account, at }: FreshQuota): void {
+function add(all: LimitSeries[], { quota, account, accountName, at }: FreshQuota): void {
+  const plan = quota.planLabel && quota.planLabel !== UNNAMED_PLAN ? cleanName(quota.planLabel) || undefined : undefined
   const done = new Set<string>()
   // Two windows can share a name; the fuller one is the limit that bites.
   for (const row of [...quota.details].sort((a, b) => b.percent - a.percent)) {
-    const window = windowName(row.name ?? row.label)
+    const window = cleanName(row.name ?? row.label)
     if (done.has(window) || !Number.isFinite(row.percent)) continue
     done.add(window)
     let series = all.find(s => s.provider === quota.provider && s.account === (account ?? null) && s.window === window)
@@ -74,9 +82,15 @@ function add(all: LimitSeries[], { quota, account, at }: FreshQuota): void {
     const usedFraction = Math.min(1, Math.max(0, Math.round(row.percent * 10_000) / 10_000))
     const reset = resetTime(row.resetsAt)
     const resetsAt = last && sameReset(last.resetsAt, reset) ? last.resetsAt : reset
-    if (last && at - last.until <= STILL_READING_MS && last.usedFraction === usedFraction && last.resetsAt === resetsAt) last.until = Math.max(last.until, at)
-    else series.readings.splice(before + 1, 0, { at, until: at, usedFraction, resetsAt })
+    if (last && at - last.until <= STILL_READING_MS && last.usedFraction === usedFraction && last.resetsAt === resetsAt && (!plan || last.plan === plan)) last.until = Math.max(last.until, at)
+    else series.readings.splice(before + 1, 0, { at, until: at, usedFraction, resetsAt, plan })
   }
+  const name = accountName && cleanName(accountName, MAX_ACCOUNT_NAME)
+  if (!name) return
+  // Cursor keeps the email beside the login, so for a moment it can still be that of whoever was signed in before.
+  if (quota.provider === 'grokbot' && all.some(s => s.provider === 'grokbot' && s.account !== account && s.accountName === name)) return
+  // An answer without a marker names no series: that history may be several people's.
+  for (const s of all) if (s.provider === quota.provider && s.account === account) s.accountName = name
 }
 
 /** A copy put back from a backup can be readable by others, which `readSecureFile` refuses. */

@@ -122,6 +122,9 @@ function windowOf(label: string, value: unknown): QuotaWindow | null {
   return { label, percent, resetsAt }
 }
 
+/** Shown when the login names no plan. */
+export const UNNAMED_PLAN = 'Subscription'
+
 export function planLabel(credential: Pick<ClaudeCredential, 'subscriptionType' | 'rateLimitTier'>): string {
   const subscriptionType = credential.subscriptionType?.toLowerCase() ?? ''
   const tier = credential.rateLimitTier?.toLowerCase() ?? ''
@@ -141,7 +144,7 @@ export function planLabel(credential: Pick<ClaudeCredential, 'subscriptionType' 
     return 'Pro'
   }
   const readable = tier.replace(/^default_claude_/, '').replace(/_/g, ' ')
-  return readable ? readable[0].toUpperCase() + readable.slice(1) : 'Subscription'
+  return readable ? readable[0].toUpperCase() + readable.slice(1) : UNNAMED_PLAN
 }
 
 export function decodeClaudeUsage(body: unknown, credential: ClaudeCredential): QuotaProvider {
@@ -182,7 +185,7 @@ async function request(token: string, deps: ClaudeDeps, parent?: AbortSignal): P
   })
 }
 
-export type ClaudeResult = { quota: QuotaProvider; retryAfterSeconds?: number; credentialKey?: string; account?: string; partial?: boolean }
+export type ClaudeResult = { quota: QuotaProvider; retryAfterSeconds?: number; credentialKey?: string; account?: string; accountName?: string; partial?: boolean }
 
 /** Identifies a login without storing any part of its token, so a 429 block can
  *  be dropped once the user logs in again instead of being waited out. */
@@ -207,7 +210,7 @@ const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 /** The account Claude Code's settings file names for this folder, in the organization it is used in:
  *  the login itself carries neither. The same marker as the CLI's identity id (src/claude-identity.ts),
  *  so a name given to an account there fits here too. */
-export async function claudeAccount(configDir: string, home = os.homedir()): Promise<string | undefined> {
+async function claudeLogin(configDir: string, home = os.homedir()): Promise<{ account?: string; accountName?: string }> {
   const files = path.resolve(configDir) === path.resolve(home, '.claude')
     ? [path.join(home, '.claude.json'), path.join(configDir, '.claude.json')]
     : [path.join(configDir, '.claude.json')]
@@ -216,11 +219,17 @@ export async function claudeAccount(configDir: string, home = os.homedir()): Pro
       const account = (JSON.parse(await readFile(file, 'utf8')) as { oauthAccount?: Record<string, unknown> }).oauthAccount
       const [org, user] = [account?.organizationUuid, account?.accountUuid].map(id => typeof id === 'string' && UUID.test(id.trim())
         ? createHash('sha256').update(id.trim().toLowerCase()).digest('hex').slice(0, 12) : undefined)
-      if (user) return org ? org.slice(0, 6) + user.slice(0, 6) : user
+      if (!user) continue
+      const [email, organization] = [account?.emailAddress, account?.organizationName].map(name => typeof name === 'string' ? name.trim() : '')
+      // The organization of a personal plan is only the email again.
+      const accountName = email && organization && !organization.startsWith(email) ? `${email} (${organization})` : email || organization || undefined
+      return { account: org ? org.slice(0, 6) + user.slice(0, 6) : user, accountName }
     } catch { /* missing or unreadable: the next place */ }
   }
-  return undefined
+  return {}
 }
+
+export const claudeAccount = async (configDir: string, home?: string): Promise<string | undefined> => (await claudeLogin(configDir, home)).account
 
 /** The Keychain login of the last refresh the user asked for, held for the app's own reads, which may not open
  *  the Keychain. It is only ever in memory. `account` is who was signed in before it was read. */
@@ -245,7 +254,7 @@ export async function fetchClaudeQuota(options: Partial<ClaudeDeps> & { signal?:
   const drop = (credential: ClaudeCredential): void => { if (held?.credential === credential) held = null }
   try {
     if (held && isExpired(held.credential, deps.now())) held = null
-    const account = await claudeAccount(configDir)
+    const { account, accountName } = await claudeLogin(configDir)
     // Not when Claude was turned off while the Keychain was asking.
     const keep = (credential: ClaudeCredential): void => { if (options.keepLogin && forgotten === forgottenBefore) held = { configDir, account, credential, pausedUntil: 0 } }
     let credential = await credentialFromFile(deps)
@@ -318,7 +327,7 @@ export async function fetchClaudeQuota(options: Partial<ClaudeDeps> & { signal?:
       if (accountNow) drop(credential)
       return { quota, partial: true }
     }
-    return { quota, account }
+    return { quota, account, accountName }
   } catch (error) {
     // Deliberately sanitize before the only diagnostic sink. Tokens are never returned.
     console.warn(`Claude quota unavailable: ${sanitizeError(error)}`)
