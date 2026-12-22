@@ -1,5 +1,6 @@
 import { billableOutputTokens, calculateCost, ownValue, recordedCostFallback, routeFromProviderField } from '../models.js'
 import { extractBashCommands } from '../bash-utils.js'
+import { isBuiltInTool, isOpenCode2Path } from './opencode-tools.js'
 import type { ParsedProviderCall } from './types.js'
 
 // The message/part shape shared by OpenCode-style stores (OpenCode SQLite, the
@@ -29,7 +30,9 @@ export type PartData = {
   type: string
   text?: string
   tool?: string
-  state?: { input?: { command?: string; name?: string; subagent_type?: string } }
+  /** Read from an OpenCode 2.x store, which has more built-in tools. */
+  opencode2?: true
+  state?: { input?: { command?: string; name?: string; subagent_type?: string }; metadata?: { toolCalls?: unknown } }
 }
 
 const toolNameMap: Record<string, string> = {
@@ -45,13 +48,17 @@ const toolNameMap: Record<string, string> = {
   todo: 'TodoWrite',
   skill: 'Skill',
   patch: 'Patch',
+  apply_patch: 'Patch',
+  web_search: 'WebSearch',
+  web_fetch: 'WebFetch',
 }
 
-export function normalizeToolName(rawTool?: string): string {
+export function normalizeToolName(providerName: string, rawTool?: string, opencode2?: boolean): string {
   if (!rawTool) return ''
   if (rawTool.startsWith('mcp__')) return rawTool
   const builtIn = ownValue(toolNameMap, rawTool)
   if (builtIn) return builtIn
+  if (isBuiltInTool(providerName, rawTool, opencode2)) return rawTool
   const serverSeparator = rawTool.indexOf('_')
   if (serverSeparator > 0 && serverSeparator < rawTool.length - 1) {
     const server = rawTool.slice(0, serverSeparator)
@@ -59,6 +66,22 @@ export function normalizeToolName(rawTool?: string): string {
     return `mcp__${server}__${tool}`
   }
   return rawTool
+}
+
+// Code mode runs a script through one `execute` call and lists the calls the
+// script made in that call's metadata. An MCP call is `server.tool`, each half
+// limited to these characters, so `$codemode.search` and `a.b.c` are not one. A
+// name without a dot is a built-in or a plugin's own tool.
+const MCP_PATH = /^([\w-]+)\.([\w-]+)$/
+
+function codeModeMcpTools(part: PartData): string[] {
+  const calls = part.tool === 'execute' ? part.state?.metadata?.toolCalls : undefined
+  if (!Array.isArray(calls)) return []
+  return calls.flatMap((call: { tool?: unknown } | null) => {
+    if (typeof call?.tool !== 'string' || (part.opencode2 && isOpenCode2Path(call.tool))) return []
+    const path = MCP_PATH.exec(call.tool)
+    return path ? [`mcp__${path[1]}__${path[2]}`] : []
+  })
 }
 
 export function sanitize(dir: string): string {
@@ -113,7 +136,7 @@ export function buildAssistantCall(opts: {
     cacheWrite: data.tokens?.cache?.write ?? data.usage?.cache_creation_input_tokens ?? 0,
   }
 
-  const toolParts = parts.filter((p) => (p.type === 'tool' || p.type === 'tool-call' || p.type === 'tool_call') && normalizeToolName(p.tool))
+  const toolParts = parts.filter((p) => (p.type === 'tool' || p.type === 'tool-call' || p.type === 'tool_call') && p.tool)
   const hasTextOutput = parts.some((p) => p.type === 'text' && typeof p.text === 'string' && p.text.trim().length > 0)
   const hasToolOrTextParts = hasTextOutput || toolParts.length > 0
   const hasAnySubstantiveParts = parts.some((p) =>
@@ -131,8 +154,7 @@ export function buildAssistantCall(opts: {
   if (allZero && (data.cost ?? 0) === 0 && !hasActivity) return null
 
   const tools = toolParts
-    .map((p) => normalizeToolName(p.tool))
-    .filter(Boolean)
+    .flatMap((p) => [normalizeToolName(opts.providerName, p.tool, p.opencode2), ...codeModeMcpTools(p)])
 
   const bashCommands = toolParts
     .filter((p) => p.tool === 'bash' && typeof p.state?.input?.command === 'string')

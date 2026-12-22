@@ -529,7 +529,12 @@ import type { DateRange, ProjectSummary } from './types.js'
 // PENDING_REDERIVE_PROVIDER_VERSIONS entry: Claude Code deletes old transcripts,
 // so a day re-derived regardless could fall to the few still on disk. Recent
 // days are corrected; an older saved day with a repeated message stays as it is.
-export const DAILY_CACHE_VERSION = 109
+// v111: OpenCode and KiloCode turns take their category from the MCP calls made
+// inside code mode, and no longer from built-in tools misread as MCP calls. Only
+// the activity split moves; call counts are unchanged, so no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed. v110 is held by another
+// change.
+export const DAILY_CACHE_VERSION = 111
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
