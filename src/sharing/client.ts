@@ -11,7 +11,9 @@ import type { UsageQuery } from './share-server.js'
 // the socket connects, so the TLS handshake and the read/approval timeouts
 // (req.setTimeout) are unaffected even over a slow VPN link.
 const CONNECT_TIMEOUT_MS = 3000
-export const DEFAULT_USAGE_TIMEOUT_MS = 60_000
+// A device with a large history can need longer than the other requests' 15
+// seconds to add up its usage.
+const DEFAULT_USAGE_TIMEOUT_MS = 60_000
 
 export function usageTimeoutMs(raw: string | undefined): number {
   const parsed = Number(raw)
