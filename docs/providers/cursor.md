@@ -1,6 +1,6 @@
 # Cursor
 
-Cursor IDE chat history, and the chats of the Grok Build desktop app it became on 2026-11-30.
+Cursor IDE chat history, and the chats of the Grok Build desktop app it became on 2026-11-30. Shown as [Grok Build](grok.md).
 
 - **Source:** `src/providers/cursor.ts`
 - **Loading:** lazy (`src/providers/index.ts:44-57`). The `node:sqlite` import is the heavy dependency that justifies lazy loading.

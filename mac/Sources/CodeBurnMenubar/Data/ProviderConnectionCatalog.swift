@@ -171,6 +171,10 @@ enum ProviderConnectionGuidance {
         if provider.id == "clinepass" {
             return L("Sign in with Cline, or enter a ClinePass API key below, then click Retry.")
         }
+        // This login is the command line's own; the Grok Build app has another.
+        if provider.id == "grok" {
+            return L("Run `grok login` in your terminal, then click Retry.")
+        }
         if methods == [.apiTokenOrCloudCredentials] {
             return L("Enter an API key or token below, then press Save & Connect.")
         }

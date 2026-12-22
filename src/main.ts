@@ -1816,7 +1816,7 @@ program
           return
         }
         await invalidate(ranges)
-        console.log('\n  Removed the Cursor import. Local Cursor estimates are back for the days it covered.')
+        console.log('\n  Removed the Cursor import. Local Grok Build estimates are back for the days it covered.')
         const { cursorSyncEnabled } = await import('./cursor-sync.js')
         if (await cursorSyncEnabled()) console.log('  Automatic Cursor sync downloads it again within the hour; set "cursorSync": false in config.json or CODEBURN_CURSOR_SYNC=0 to stop it.')
         console.log()
@@ -1846,7 +1846,7 @@ program
       if (summary.coverage.inferred) console.log('            (range taken from the events; pass --from/--to from the export to set it)')
       console.log(`  Events:   ${summary.firstEvent} to ${summary.lastEvent}`)
       console.log(`  Tokens:   ${summary.tokens.toLocaleString()}, Grok Bot ${summary.grokBotTokens.toLocaleString()} in ${summary.grokBotEvents.toLocaleString()} events${pct}`)
-      console.log(`  Local Cursor, Cursor Agent${summary.grokBotEvents > 0 ? ' and Grok Bot' : ''} estimates in that window are replaced by these events.`)
+      console.log(`  Local Grok Build${summary.grokBotEvents > 0 ? ' and Grok Bot' : ''} estimates in that window are replaced by these events.`)
       console.log(`  Stored in ${cursorImportPath()}. Nothing was uploaded.\n`)
     } catch (err) {
       console.error(`\n  codeburn import cursor: ${err instanceof Error ? err.message : String(err)}\n`)

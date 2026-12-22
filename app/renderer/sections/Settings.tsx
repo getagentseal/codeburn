@@ -627,7 +627,7 @@ function ExportPane({ period, refreshToken }: { period: Period; refreshToken: nu
   const [destination, setDestination] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
   // Ids, never the `current.providers` keys: that map is keyed on the lowercased
-  // display name, so "Cursor Agent" arrives as "cursor agent" and the main
+  // display name, so "Grok Build" arrives as "grok build" and the main
   // process rejects it as an invalid provider.
   const providers = detectedProviders(overview.data?.current)
 

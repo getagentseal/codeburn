@@ -437,11 +437,11 @@ export function renderOverview(
   const gatewayNote = excludedGatewayNote(durable?.excludedGateway?.costUSD ?? 0)
   if (gatewayNote) out.push(c.dim(`  ${gatewayNote}`))
 
-  // #1545: say so when Cursor dollars in this period are local estimates
+  // #1545: say so when Grok Build's Cursor dollars in this period are local estimates
   // rather than Cursor's bill, instead of letting the figure look exact.
   if (cursorLocalEstimateUSD > 0) {
     out.push(c.dim(
-      `  includes ${formatCost(cursorLocalEstimateUSD)} of Cursor priced from local files, not Cursor's bill — ` +
+      `  includes ${formatCost(cursorLocalEstimateUSD)} of Grok Build priced from local files, not from its bill — ` +
       'codeburn import cursor <file.csv> replaces it with the dashboard\'s own totals',
     ))
   }
