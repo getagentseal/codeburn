@@ -22,7 +22,7 @@ None.
 
 Identical to Pi: `<provider>:<path>:<responseId>` with timestamp / line-index fallbacks (`pi.ts:164`).
 
-Forks count the history they copied once, as for Pi (see [`pi.md`](pi.md)). How the fork names its parent does not matter, because copies are matched by entry and not by parent. A `/tan` clone nests one level below its parent as `<agent>.jsonl` and has its copied costs zeroed; its name sorts after the parent's, so the parent's recorded costs are the ones that count.
+Forks count the history they copied once, as for Pi (see [`pi.md`](pi.md)). How the fork names its parent does not matter, because copies are matched by entry and not by parent. A `/tan` clone nests one level below its parent as `<agent>.jsonl` and has its copied costs zeroed; the parent started first, so its recorded costs are the ones that count.
 
 ## Quirks
 

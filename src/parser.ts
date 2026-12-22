@@ -4521,7 +4521,7 @@ export async function parseProviderSources(
         // every other provider returns `undefined` here, so the install path
         // stays a no-op for them.
         const sourceLineage = await resolveProviderLineage(providerName, source)
-        const copyOrigin = provider.copyOrigin?.(source.path)
+        const copyOrigin = await provider.copyOrigin?.(source.path)
         const sessionTitle = sessionTitleOf(provider, source.path)
         const sourceAgentMetadata = {
           ...(source.agentName ? { agentName: source.agentName } : {}),

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -51,8 +51,8 @@ function countCalls(projects: Awaited<ReturnType<typeof parseAllSessions>>): num
   return projects.reduce((sum, p) => sum + p.totalApiCalls, 0)
 }
 
-describe('Pi/OMP fork cache invalidation (#2016)', () => {
-  it('re-parses a cached Pi fork when its parent is deleted', async () => {
+describe('Pi and OMP forks after a parent is deleted or found (#2016)', () => {
+  it('counts the copied calls in a cached Pi fork when its parent is deleted', async () => {
     const projDir = join(tmpDir, '.pi', 'agent', 'sessions', '--tmp-proj--')
     await mkdir(projDir, { recursive: true })
     const parentPath = join(projDir, 'parent.jsonl')
@@ -82,14 +82,14 @@ describe('Pi/OMP fork cache invalidation (#2016)', () => {
     const warm = await parseAllSessions(undefined, 'pi')
     expect(countCalls(warm)).toBe(5)
 
-    // Delete parent: warm cache must invalidate the fork so it reclaims its 3 copied calls (total 5).
+    // The fork now holds the only copy of the parent's 3 calls.
     await rm(parentPath)
     clearSessionCache()
     const afterDelete = await parseAllSessions(undefined, 'pi')
     expect(countCalls(afterDelete)).toBe(5)
   })
 
-  it('re-parses a cached Pi fork when its path-form parent appears later', async () => {
+  it('counts them once when a parent named by path appears later', async () => {
     const projDir = join(tmpDir, '.pi', 'agent', 'sessions', '--tmp-proj--')
     await mkdir(projDir, { recursive: true })
     const parentPath = join(projDir, 'parent.jsonl')
@@ -113,14 +113,13 @@ describe('Pi/OMP fork cache invalidation (#2016)', () => {
     const initial = await parseAllSessions(undefined, 'pi')
     expect(countCalls(initial)).toBe(5)
 
-    // Parent appears later: fork must reparse so total stays 5, not 8.
     await writeFile(parentPath, [sessionHeader('parent'), ...copied].join('\n') + '\n')
     clearSessionCache()
     const afterAppear = await parseAllSessions(undefined, 'pi')
     expect(countCalls(afterAppear)).toBe(5)
   })
 
-  it('re-parses a cached OMP fork when its id-form parent appears later', async () => {
+  it('counts them once when an OMP parent named by id appears later', async () => {
     const projDir = join(tmpDir, '.omp', 'agent', 'sessions', '--tmp-proj--')
     await mkdir(projDir, { recursive: true })
     const parentId = 'parent-id-123'
@@ -207,7 +206,7 @@ describe.each(['pi', 'omp'] as const)('%s copied history', (provider) => {
   it('counts once when the middle of a chain of forks is deleted', async () => {
     const parent = await write(PARENT, 0, copied)
     const middle = await write(FORK, 5, [...copied, own('f1', 1)], parent)
-    await write(OTHER, 6, [...copied, own('f1', 1), own('o1', 2)], middle)
+    await write(OTHER, 6, [...copied, own('f1', 1), own('o1', 2)], middle, '--tmp-aaa--')
     expect(await callsBySession()).toEqual({ [PARENT]: 2, [FORK]: 1, [OTHER]: 1 })
 
     await rm(middle.path)
@@ -221,6 +220,23 @@ describe.each(['pi', 'omp'] as const)('%s copied history', (provider) => {
 
     await write(PARENT, 0, copied.map(line => line.replace('"id":"e', '"id":"x')))
     expect(await callsBySession()).toEqual({ [PARENT]: 2, [FORK]: 3 })
+  })
+
+  it('counts in the parent when the user named its file', async () => {
+    const parent = await write(PARENT, 0, copied)
+    const named = join(sessionsDir(), '--tmp-proj--', 'my-feature.jsonl')
+    await rename(parent.path, named)
+    await write(FORK, 5, [...copied, own('f1', 1)], { id: PARENT, path: named })
+
+    expect(await callsBySession()).toEqual({ [PARENT]: 2, [FORK]: 1 })
+  })
+
+  it('counts calls of unrelated sessions that match by chance', async () => {
+    const withoutId = assistantTurn('e1', '2026-06-01T10:01:00Z').replace('"id":"e1",', '')
+    await write(PARENT, 0, [withoutId])
+    await write(OTHER, 1, [withoutId], undefined, '--tmp-zzz--')
+
+    expect(await callsBySession()).toEqual({ [PARENT]: 1, [OTHER]: 1 })
   })
 
   it('counts separate entries that share an id or a timestamp', async () => {
@@ -257,14 +273,26 @@ describe('copied usage entries', () => {
     expect(project!.totalCostUSD).toBeCloseTo(0.75, 12)
   })
 
-  it('keeps the recorded cost when a nested OMP clone holds a copy with zeroed costs', async () => {
+  it.each(['Clone', '1Password-Fix'])('keeps the recorded cost when the nested OMP clone %s holds copies with zeroed costs', async (name) => {
+    const reply = (total: number) => assistantTurn('e1', '2026-06-01T10:01:00Z').replace('"cacheWrite":0', `"cacheWrite":0,"cost":{"total":${total}}`)
     await sessions('.omp/agent/sessions/--tmp-proj--', {
-      '2026-06-01T10_parent/Clone': [header('clone', 11, 'parent'), usage('model_usage', 'u1', 0)],
-      '2026-06-01T10_parent': [header('parent', 10), usage('model_usage', 'u1', 0.5)],
+      [`2026-06-01T10_parent/${name}`]: [header('clone', 11, 'parent'), reply(0), usage('model_usage', 'u1', 0)],
+      '2026-06-01T10_parent': [header('parent', 10), reply(0.25), usage('model_usage', 'u1', 0.5)],
     })
 
     const [project] = await parseAllSessions(undefined, 'omp')
-    expect(project!.totalApiCalls).toBe(1)
-    expect(project!.totalCostUSD).toBeCloseTo(0.5, 12)
+    expect(project!.totalApiCalls).toBe(2)
+    expect(project!.totalCostUSD).toBeCloseTo(0.75, 12)
+  })
+
+  it('counts a fork of a nested OMP clone in the clone', async () => {
+    await sessions('.omp/agent/sessions/--tmp-proj--', {
+      '2026-06-01T10_parent': [header('parent', 10), usage('model_usage', 'u1', 0.5)],
+      '2026-06-01T10_parent/Clone': [header('clone', 11, 'parent'), usage('model_usage', 'u2', 0.25)],
+      '2026-06-01T12_fork': [header('fork', 12, 'clone'), usage('model_usage', 'u2', 0.25)],
+    })
+
+    const projects = await parseAllSessions(undefined, 'omp')
+    expect(projects.flatMap(project => project.sessions).map(session => session.sessionId).sort()).toEqual(['clone', 'parent'])
   })
 })

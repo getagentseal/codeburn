@@ -58,6 +58,7 @@ type PiEntry = {
   id?: string
   timestamp?: string
   cwd?: string
+  parentSession?: string
   model?: string
   // `model_usage` entries (OMP side calls) and `usage` entries (Pi cache
   // warming) carry these at the top level.
@@ -329,25 +330,32 @@ function resolveMessageModel(messageModel: string, resolvedModel: string): strin
   return messageModel || resolvedModel || 'gpt-5'
 }
 
+// The start time of a session copied from another one, whose header names it in
+// `parentSession`. Undefined for a session that copied nothing.
+async function forkStartTime(filePath: string): Promise<string | undefined> {
+  const header = await readSessionEntry(filePath)
+  return header?.parentSession ? String(header.timestamp ?? '') : undefined
+}
+
 // Forking or branching a session (Pi) or cloning one (OMP) writes a new file
 // that starts with the parent's entries, copied with the same ids and
 // timestamps (#1986). Every file keeps all its calls in the cache, and the
 // copies are dropped here, when a report is built, so the result follows the
 // files that still exist (#2016). A call counts in the session that started
-// first: files are named `<start time>_<id>.jsonl`, and a clone kept inside its
-// parent's folder is named by a word, which sorts after a time. The timestamp
-// matters because ids are only unique within one session.
+// first: one that copied nothing, then the forks by start time. File names
+// cannot give that order, since a user can name a session or a clone. The
+// timestamp matters because ids are only unique within one session.
 function copiedCallKeys(files: ReadonlyArray<[string, CachedFile]>): Set<string> {
   const seen = new Set<string>()
   const copies = new Set<string>()
   const inStartOrder = files
-    .map(([path, file]) => ({ path, name: basename(path), file }))
-    .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+    .map(([path, file]) => ({ path, file, order: `${file.copyOrigin ?? ''}\n${path}` }))
+    .sort((a, b) => a.order < b.order ? -1 : 1)
   for (const { path, file } of inStartOrder) {
     for (const call of file.turns.flatMap(turn => turn.calls)) {
       const key = call.deduplicationKey
       const entry = `${key.slice(key.indexOf(path) + path.length)}\n${call.timestamp}`
-      if (seen.has(entry)) copies.add(key)
+      if (file.copyOrigin !== undefined && seen.has(entry)) copies.add(key)
       seen.add(entry)
     }
   }
@@ -567,6 +575,7 @@ export function createPiProvider(sessionsDir?: string): Provider {
       return createParser(source, seenKeys)
     },
 
+    copyOrigin: forkStartTime,
     copiedCallKeys,
   }
 }
@@ -600,6 +609,7 @@ export function createOmpProvider(sessionsDir?: string): Provider {
       return createParser(source, seenKeys)
     },
 
+    copyOrigin: forkStartTime,
     copiedCallKeys,
   }
 }
