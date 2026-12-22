@@ -108,6 +108,13 @@ describe('Claude background calls', () => {
     }
   })
 
+  it('adds nothing when only an empty copy shows that the total is of another session', async () => {
+    const copy = JSON.parse(reply('m1', '2026-12-01T10:00:09.000Z', OPUS, {}, { sessionId: OTHER }))
+    copy.message.usage.cache_creation.ephemeral_1h_input_tokens = 200
+    await write([...oneReply, JSON.stringify(copy), saved({ [OPUS]: { ...FIRST, out: 900 } })])
+    expect(background(await parse())).toBe(0)
+  })
+
   it('adds nothing for a message a subagent file holds and the session holds only an empty copy of', async () => {
     const real = { in: 120, out: 480, read: 294_000, write: 300, write1h: 300 }
     const copy = JSON.parse(reply('mx', '2026-12-01T09:59:05.000Z', OPUS, {}))

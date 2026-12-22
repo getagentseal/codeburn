@@ -302,6 +302,31 @@ describe('Claude auto-compact zero-usage dedup (#1992)', () => {
     })
   })
 
+  it('keeps the failure of a saved tool call when its result and the copy arrive together', async () => {
+    await withTempClaudeEnv(async ({ projectDir }) => {
+      const bash = { content: [{ type: 'tool_use', id: 'tu-1', name: 'Bash', input: { command: 'npm test' } }] }
+      const result = JSON.stringify({
+        type: 'user',
+        sessionId: 'sess-compact',
+        timestamp: '2026-07-10T10:00:30.000Z',
+        cwd: '/tmp/compact-proj',
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu-1', is_error: true, content: 'failed' }] },
+      })
+      for (const order of ['result-first', 'copy-first']) {
+        const file = join(projectDir, `${order}.jsonl`)
+        const run = assistantLine(`msg-${order}`, '2026-07-10T10:00:01.000Z', ORIGINAL_USAGE, bash)
+        const copy = assistantLine(`msg-${order}`, '2026-07-10T10:01:00.000Z', AUTO_COMPACT_ZERO_USAGE, bash)
+        await writeFile(file, [userLine('2026-07-10T10:00:00.000Z', 'run the tests'), run].join('\n') + '\n')
+        clearSessionCache()
+        await parseAllSessions(RANGE, 'claude')
+        await appendFile(file, (order === 'result-first' ? [result, copy] : [copy, result]).join('\n') + '\n')
+        clearSessionCache()
+        const session = (await parseAllSessions(RANGE, 'claude'))[0]!.sessions.find(s => s.sessionId === order)!
+        expect(session.turns.flatMap(t => t.assistantCalls).map(c => c.toolErrors)).toEqual([1])
+      }
+    })
+  })
+
   it('still counts a call that records no tokens at all', () => {
     const row = parseJsonlLine(assistantLine('msg-none', '2026-07-10T10:00:01.000Z', {
       input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0,

@@ -1952,8 +1952,8 @@ export async function claudeBackgroundCalls(
     if (!subagentEntries) return none
     for (const entry of dedupeStreamingMessageIds(subagentEntries)) subagentCalls.push(...claudeCallsOf(entry))
   }
-  // The total may include a message whose only copy here is an empty one. With the
-  // message in another session's file, the rest of the total cannot be told apart.
+  // The total may include a message whose only copy here is an empty one. Another
+  // session's file may hold and count it, so the rest of the total is left out.
   const held = new Set([...entries.map(getMessageId), ...subagentCalls.map(call => call.deduplicationKey)])
   if (rows.some(row => isEmptyUsageCopy(row) && !held.has(getMessageId(row)))) return none
   const hidden = backgroundCalls(sessionId, entries, entries.map(entry => claudeCallsOf(entry)), subagentCalls)
@@ -2669,7 +2669,8 @@ async function scanProjectDirs(
           const tracker = { lastCompleteLineOffset: append.readFromOffset }
           const toolResultMeta = new Map<string, ToolResultMeta>()
           const sessionMeta = emptySessionMeta()
-          const newEntries = await parseClaudeEntries(filePath, tracker, append.readFromOffset, { toolResultMeta, sessionMeta })
+          const newEntries = (await parseClaudeEntries(filePath, tracker, append.readFromOffset, { toolResultMeta, sessionMeta }))
+            ?.filter(entry => !isEmptyUsageCopy(entry)) ?? null
           const cached = append.cached
 
           // Straddle guard: a streamed assistant message id that first appeared in
@@ -2696,7 +2697,7 @@ async function scanProjectDirs(
           // A saved running total is compared with the whole transcript, never a tail.
           const straddles = newEntries !== null && (newEntries.some(e => {
             const id = getMessageId(e)
-            return e.savedTotal !== undefined || (id !== null && cachedIds.has(id) && !isEmptyUsageCopy(e))
+            return e.savedTotal !== undefined || (id !== null && cachedIds.has(id))
           }) || [...toolResultMeta].some(([id, m]) => (m.commits || m.isError || m.interrupted || (m.printed && tailAwaitsPrinted)) && !appendedCalls.has(id)))
           if (!straddles) {
             const newTurns = newEntries
