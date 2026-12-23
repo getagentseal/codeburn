@@ -3,6 +3,7 @@
 .cb .cb-optimize-finds > .cb-list { align-self: start; align-content: start; }
 .cb .cb-optimize-group { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
 .cb .cb-optimize-group + .cb-optimize-group { margin-top: var(--space-14); }
+.cb .cb-optimize-small { grid-column: 1 / -1; margin: var(--space-10) var(--in) 0; }
 .cb .cb-optimize-detail { display: grid; gap: var(--space-8); align-content: start; padding-left: var(--space-22); border-left: 1px solid var(--rule); }
 .cb .cb-optimize-detail > .cb-hint { max-width: 72ch; overflow-wrap: anywhere; }
 .cb .cb-optimize-amount b { font-size: 20px; font-weight: 600; }

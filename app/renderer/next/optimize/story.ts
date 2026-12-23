@@ -1,3 +1,4 @@
+import { formatMoney } from '../../lib/format'
 import type { ActReportJson, FindingClass, MenubarPayload, OptimizeJsonReport, SessionDrillRow, SessionYieldJson, YieldEvidence, YieldJsonReport } from '../../lib/types'
 import { sessionRowKey } from '../../sections/Sessions'
 import { kindOfWork } from '../names'
@@ -17,6 +18,12 @@ export function groupsOf(findings: Finding[]): Array<{ id: FindingClass; finding
   const groups = new Map<FindingClass, Finding[]>()
   for (const finding of [...findings].sort((a, b) => b.estimatedSavingsUSD - a.estimatedSavingsUSD || b.tokensSaved - a.tokensSaved)) groups.set(finding.class, [...groups.get(finding.class) ?? [], finding])
   return [...groups].map(([id, list]) => ({ id, findings: list }))
+}
+
+/** What saves next to nothing, to stay behind a button. None where one of them is chosen, or where there is nothing else. */
+export function smallOf(findings: Finding[], chosen: string | null): Finding[] {
+  const small = findings.filter(({ estimatedSavingsUSD: saves }) => saves > 0 && formatMoney(saves) === formatMoney(0))
+  return small.length > 1 && small.length < findings.length && !small.some(finding => finding.id === chosen) ? small : []
 }
 
 export const stepText = ({ fix }: Finding) => fix.type === 'file-content' ? fix.content : fix.text

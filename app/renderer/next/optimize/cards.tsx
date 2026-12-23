@@ -98,17 +98,22 @@ export function FilesCard({ files }: { files: NonNullable<OptimizeJsonReport['to
   if (!top) return null
   const shown = all ? again : firstOf(again, ROWS)
   const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1)
-  const several = new Set(again.map(file => file.project)).size > 1
-  const placeOf = ({ path, project }: typeof top) => [several && project, path.includes('/') && path.slice(0, path.lastIndexOf('/'))].filter(Boolean).join(', ')
+  const several = new Set(again.map(file => file.project)).size > 1, across = top.sessions > 1
+  /** The folder says more than the project for a file outside of it, and its end more than its start. */
+  const placeOf = ({ path, project }: typeof top) => {
+    const folders = path.split('/').slice(0, -1), outside = /^(~|[A-Za-z]:)?$/.test(folders[0] ?? 'inside')
+    const folder = folders.length > 3 ? `…/${folders.slice(-2).join('/')}` : folders.join('/')
+    return [several && !outside && project, folder].filter(Boolean).join(', ')
+  }
   return (
-    <Card title={top.sessions > 1 && top.sessions > (again[1]?.sessions ?? 0) ? t('next.optimize.files.top', { name: nameOf(top.path), sessions: formatCount(top.sessions, 'session') }) : t('next.optimize.files.title')} hint={t('next.optimize.files.hint')}>
+    <Card title={across && top.sessions > (again[1]?.sessions ?? 0) ? t('next.optimize.files.top', { name: nameOf(top.path), sessions: formatCount(top.sessions, 'session') }) : t('next.optimize.files.title')} hint={t(across ? 'next.optimize.files.hint' : 'next.optimize.files.hint.each')}>
       <table className="cb-table" aria-label={t('next.optimize.files.title')}>
-        <thead><tr><th>{t('next.optimize.files.file')}</th><th className="r">{t('next.optimize.files.sessions')}</th><th className="r">{t('next.optimize.files.edits')}</th></tr></thead>
+        <thead><tr><th>{t('next.optimize.files.file')}</th>{across && <th className="r">{t('next.optimize.files.sessions')}</th>}<th className="r">{t('next.optimize.files.edits')}</th></tr></thead>
         <tbody>
           {shown.map((file, i) => (
             <tr key={`${i} ${file.path}`}>
-              <td><b className="cb-cut">{nameOf(file.path)}</b>{placeOf(file) && <p className="cb-hint cb-cut">{placeOf(file)}</p>}</td>
-              <td className="r">{whole(file.sessions)}</td>
+              <td title={file.path}><b className="cb-cut">{nameOf(file.path)}</b>{placeOf(file) && <p className="cb-hint cb-cut">{placeOf(file)}</p>}</td>
+              {across && <td className="r">{whole(file.sessions)}</td>}
               <td className="r">{whole(file.edits)}</td>
             </tr>
           ))}

@@ -1,5 +1,5 @@
 import { localeTag, t } from '../../i18n'
-import { formatCompact, formatCount, formatMoney } from '../../lib/format'
+import { formatCompact, formatCount, formatMoney, leastMoney } from '../../lib/format'
 import { trackEvent } from '../../lib/track'
 import type { OptimizeJsonReport } from '../../lib/types'
 import { en } from '../../i18n/catalog'
@@ -10,7 +10,7 @@ import { dayKey, projectOf } from '../sessions/rows'
 import { fineMoney, single } from '../sessions/why'
 import { CopyText } from './CopyText'
 import type { SessionWays } from './Optimize'
-import { type Finding, firstOf, foundIn, groupsOf, sized, stepText } from './story'
+import { type Finding, firstOf, foundIn, groupsOf, sized, smallOf, stepText } from './story'
 
 const SHOWN = 6
 
@@ -23,8 +23,9 @@ const sizeText = (finding: Finding) => finding.estimatedSavingsUSD > 0 ? guess(f
 
 export function Findings({ report, sessions }: { report: OptimizeJsonReport; sessions: SessionWays }) {
   const { findings, summary } = report
-  const groups = groupsOf(findings)
   const [chosen, setChosen] = useKept<string | null>('finding', null)
+  const [all, setAll] = useKept('findings.all', false)
+  const small = all ? [] : smallOf(findings, chosen), groups = groupsOf(findings.filter(one => !small.includes(one)))
   const finding = findings.find(one => one.id === chosen) ?? groups[0]?.findings[0]
   if (!finding) return <Card className="cb-optimize-alone" title={t('next.optimize.finds.none')} hint={t('next.optimize.finds.none.hint', { sessions: formatCount(summary.sessions, 'session') })} />
   return (
@@ -34,14 +35,18 @@ export function Findings({ report, sessions }: { report: OptimizeJsonReport; ses
           {groups.map(group => (
             <div key={group.id} className="cb-optimize-group" role="group" aria-label={t(`next.optimize.class.${group.id}`)}>
               <p className="cb-cols"><span>{t(`next.optimize.class.${group.id}`)}</span></p>
-              {group.findings.map(one => (
-                <button key={one.id} type="button" className="cb-row" aria-pressed={one === finding} onClick={() => setChosen(one.id)}>
-                  <span><b>{findingName(one.id, one.title)}</b><small>{weightText(one, summary.periodCostUSD)}</small></span>
-                  <b className="r">{sizeText(one)}</b>
-                </button>
-              ))}
+              {group.findings.map(one => {
+                const weight = weightText(one, summary.periodCostUSD)
+                return (
+                  <button key={one.id} type="button" className="cb-row" aria-pressed={one === finding} onClick={() => setChosen(one.id)}>
+                    <span><b>{findingName(one.id, one.title)}</b>{weight && <small>{weight}</small>}</span>
+                    <b className="r">{sizeText(one)}</b>
+                  </button>
+                )
+              })}
             </div>
           ))}
+          {small.length > 0 && <p className="cb-hint cb-optimize-small"><button type="button" className="cb-link" onClick={() => setAll(true)}>{t('next.optimize.finds.small', { count: small.length.toLocaleString(localeTag()), amount: leastMoney() })}</button></p>}
         </div>
         <Detail key={finding.id} finding={finding} sessions={sessions} />
       </div>
@@ -53,8 +58,9 @@ function weightText(finding: Finding, cost: number): string {
   const better = finding.trend === 'improving' ? '.better' : ''
   if (!sized(finding)) return t(`next.optimize.unsized${better}`)
   const share = cost > 0 ? finding.estimatedSavingsUSD / cost : 0
-  if (!share) return better && t('next.optimize.better')
-  return share < 0.01 ? t(`next.optimize.little${better}`) : t(`next.optimize.weight${better}`, { share: percentText(share) })
+  // Under one percent the amount alone says enough.
+  if (share < 0.01) return better && t('next.optimize.better')
+  return t(`next.optimize.weight${better}`, { share: percentText(share) })
 }
 
 function Detail({ finding, sessions }: { finding: Finding; sessions: SessionWays }) {

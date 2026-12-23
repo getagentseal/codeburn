@@ -118,9 +118,19 @@ describe('the findings', () => {
     expect([...list.querySelectorAll('.cb-optimize-group')].map(group => group.getAttribute('aria-label'))).toEqual(['May be needed', 'Habits', 'Fix once'])
     expect(rows(list.querySelector<HTMLElement>('.cb-list')!)).toEqual([
       ['Prompts above the long context price line', '10% of the cost', '~$10.00'], ['Sessions that reused little context', '5% of the cost, improving', '~$5.00'],
-      ['Connected servers never used', '1% of the cost', '~$1.00'], ['Skills never used', 'Under 1% of the cost', 'under $0.01'],
+      ['Connected servers never used', '1% of the cost', '~$1.00'], ['Skills never used', 'under $0.01'],
     ])
     expect(document.body.textContent).not.toContain('$16.00')
+  })
+
+  it('keep what saves next to nothing behind a button', async () => {
+    const report = reportSample(), tiny = report.findings.find(one => one.estimatedSavingsUSD < 0.005)!
+    mocks.getOptimizeReport.mockResolvedValue({ ...report, findings: [...report.findings, { ...tiny, id: 'unused-commands' }] })
+    await show()
+    const names = () => rows(card('5 ways to use less').querySelector<HTMLElement>('.cb-list')!).map(([name]) => name)
+    expect(names()).toEqual(['Prompts above the long context price line', 'Sessions that reused little context', 'Connected servers never used'])
+    await press('2 more, under $0.01 each')
+    expect(names().slice(3)).toEqual(['Skills never used', 'Slash commands never used'])
   })
 
   it('show the largest first and the one that is chosen', async () => {
@@ -545,6 +555,15 @@ describe('files and models', () => {
     mocks.getOptimizeReport.mockResolvedValue(reportSample({ topReworkedFiles: [...twins, { path: 'README.md', sessions: 2, edits: 2, project: 'web' }] }))
     await show()
     expect(table(card('Files changed again and again')).slice(1).map(row => row[0])).toEqual(['service.tsapi, src/customers', 'service.tsweb, src/customers', 'README.mdweb'])
+  })
+
+  it('say so when no file was changed in more than one session, and find those outside the project', async () => {
+    mocks.getOptimizeReport.mockResolvedValue(reportSample({ topReworkedFiles: [{ path: '~/Documents/keep/site/index.html', sessions: 1, edits: 28, project: '2' }, { path: 'src/app/page.ts', sessions: 1, edits: 5, project: 'web' }] }))
+    await show()
+    const files = card('Files changed again and again')
+    expect(files.textContent).toContain('No file was changed in more than one session')
+    expect(table(files)).toEqual([['File', 'Edits'], ['index.html…/keep/site', '28'], ['page.tsweb, src/app', '5']])
+    expect(files.querySelector('td')!.title).toBe('~/Documents/keep/site/index.html')
   })
 
   it('name no single file when two share the first place', async () => {
