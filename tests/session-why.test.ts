@@ -696,6 +696,33 @@ describe('session cost diagnosis: masking before the length caps', () => {
     expect(w.turns[0]!.prompt.text).toBe('.'.repeat(269) + ' AKIA••••')
   })
 
+  it('does not read the copies of requests that are most of a long transcript', async () => {
+    const parse = vi.spyOn(JSON, 'parse')
+    try {
+      const w = await build(m => {
+        m.prompt('go')
+        m.lines.push(JSON.stringify({ type: 'api-request-blob', sessionId: SID, hash: 'h1', message: { role: 'user', content: [{ type: 'text', text: 'copy '.repeat(9_000) }] } }))
+        m.call(FABLE, { out: 10, cr: 1_000, cw: 100 })
+      })
+      expect([w.turns.length, w.calls]).toEqual([1, 1])
+      expect(parse.mock.calls.some(([text]) => String(text).includes('copy copy'))).toBe(false)
+    } finally { parse.mockRestore() }
+  })
+
+  it('takes a large line of output for no prompt, and one with words of a person for one', async () => {
+    const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(40_000) } }
+    const w = await build(m => {
+      m.prompt('look')
+      m.call(FABLE, { out: 10, cr: 1_000, cw: 100 }, [{ id: 't1', name: 'Read', input: { file_path: '/work/demo/a.png' } }])
+      m.raw({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: [{ type: 'text', text: 'done' }, image] }] } })
+      m.call(FABLE, { out: 10, cr: 1_000, cw: 100 })
+      m.raw({ type: 'user', message: { role: 'user', content: [image, { type: 'text', text: 'and this one' }] } })
+      m.call(FABLE, { out: 10, cr: 1_000, cw: 100 })
+    })
+    expect(w.turns.map(turn => [turn.prompt.text, turn.calls])).toEqual([['look', 2], ['and this one', 1]])
+    expect(w.turns[0]!.steps).toContainEqual(expect.objectContaining({ kind: 'tool', resultChars: 'done\n'.length }))
+  })
+
   it('masks a system prompt secret that crosses its cap', async () => {
     const w = await build(m => { m.prompt('<system-reminder>' + '.'.repeat(189) + ' token=hunter2hunter2 tail</system-reminder>'); m.call(FABLE, { out: 10, cr: 1_000, cw: 100 }) })
     expect(w.turns[0]!.prompt).toEqual({ kind: 'system', text: '.'.repeat(189) + ' token=••••' })
