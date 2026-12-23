@@ -130,6 +130,8 @@
 .cb-button:disabled { opacity: .45; filter: none; }
 .cb-link { color: var(--accent-text); text-decoration: none; cursor: default; }
 .cb-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.cb-link.cb-alert { color: var(--alert); }
+.cb-link:disabled { color: var(--mute); text-decoration: none; }
 .cb-square { display: inline-grid; place-items: center; width: var(--control-height); height: var(--control-height); flex: none; border-radius: var(--radius-control); }
 .cb-square:hover { background: var(--lift); }
 .cb-square:is(:disabled, [aria-disabled=true]) { opacity: .3; background: none; }
@@ -169,7 +171,7 @@
 .cb-groups.one { width: 260px; }
 .cb-groups .cb-field { width: 100%; margin-bottom: 4px; }
 .cb-groups .cb-hint { padding: 4px 8px 0; font-size: 12px; }
-.cb-groups .list { max-height: 232px; overflow-y: auto; }
+.cb-choices { max-height: 232px; overflow-y: auto; }
 .cb-option > .cb-cut { flex: 1; }
 .cb-option:is(:has(img), :has(.provider-logo)) { justify-content: flex-start; align-items: center; gap: var(--space-8); }
 

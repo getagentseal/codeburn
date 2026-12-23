@@ -10,7 +10,7 @@ const LETTER = 7.8
 export function spaced(ticks: Tick[], width: number): Tick[] {
   let end = -Infinity
   return width <= 0 ? ticks : ticks.filter(({ at, text }) => {
-    const half = (text.length * 7 + 10) / 2
+    const half = (lettersOf(text) * 7 + 10) / 2
     if (at * width - half < end) return false
     end = at * width + half
     return true
@@ -37,7 +37,7 @@ export function Duel({ label, rows, marks, top }: { label: string; rows: DuelRow
   const list = useRef<HTMLDivElement>(null), axis = useRef<HTMLDivElement>(null)
   const ticks = spaced(marks, useWidth(axis))
   useMarks(list)
-  const room = Math.max(...rows.flatMap(row => [row.text.a.length, row.text.b.length])) * LETTER + 14
+  const room = Math.max(...rows.flatMap(row => [lettersOf(row.text.a), lettersOf(row.text.b)])) * LETTER + 14
   const first = top ? 2 : 1
   const words = <div ref={axis} className="cb-compare-axis" aria-hidden="true" style={{ gridRow: top ? 1 : rows.length + 1 }}>{ticks.map(mark => <span key={mark.at} style={{ '--x': `${mark.at * 100}%` }}>{mark.text}</span>)}</div>
   return (
@@ -206,7 +206,7 @@ export function Courses({ label, courses, ticks, names, tip }: { label: string; 
   const plane = useRef<HTMLDivElement>(null)
   useMarks(plane)
   const top = ticks.at(-1)?.at || 1, days = names.length
-  const room = useWidth(plane) / days, longest = Math.max(...names.map(name => name.length)) * 7 + 12
+  const room = useWidth(plane) / days, longest = Math.max(...names.map(lettersOf)) * 7 + 12
   const step = room > 0 ? Math.max(1, Math.ceil(longest / room)) : 1
   const x = (i: number) => (i + 0.5) / days * 100, y = (value: number) => (1 - value / top) * 100
   return (

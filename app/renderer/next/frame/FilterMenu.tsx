@@ -136,7 +136,7 @@ export function Group({ label, bare, value, choices, onChange, hint, search, aut
     <div onKeyDown={onKeyDown}>
       {!bare && <h3>{label}</h3>}
       {search}
-      <div className="list" role="radiogroup" aria-label={label}>
+      <div className="cb-choices" role="radiogroup" aria-label={label}>
         {choices.map(choice => (
           <button
             key={choice.value}

@@ -50,7 +50,7 @@
 .cb .cb-compare-mirror > p b:last-child { flex-direction: row-reverse; }
 .cb .cb-compare-mirror [data-mark] { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 1px; padding: 6px var(--space-8); margin: 0 calc(-1 * var(--space-8)); border-radius: var(--radius-control); font-size: 13px; line-height: 18px; }
 .cb .cb-compare-mirror [data-mark]:hover { background: var(--hover); }
-.cb .cb-compare-mirror [data-mark] > span { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr minmax(0, auto) 1fr; gap: var(--space-8); white-space: nowrap; }
+.cb .cb-compare-mirror [data-mark] > span { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr); gap: var(--space-8); white-space: nowrap; }
 .cb .cb-compare-mirror [data-mark] b { font-weight: 500; }
 .cb .cb-compare-mirror [data-mark] b:last-child { text-align: right; }
 .cb .cb-compare-mirror [data-mark] i { height: 8px; width: max(2px, var(--v)); background: var(--c); border-radius: 0 var(--radius-bar) var(--radius-bar) 0; }
