@@ -39,6 +39,8 @@ const GH_PR_RE = new RegExp(String.raw`${AT_CMD}gh\s+pr\s+([a-z-]+)([^|;&\n]*)`,
 const PR_ARG_VERBS = new Set(['view', 'diff', 'checkout', 'checks', 'merge', 'review', 'edit', 'comment', 'close', 'reopen', 'ready'])
 const READ_VERBS = new Set(['view', 'diff', 'checkout', 'review'])
 const PR_URL_RE = /github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/
+// Searching a file for a PR's address does nothing to the PR.
+const ASKS_GITHUB_RE = new RegExp(String.raw`${AT_CMD}(?:gh|curl)\s`)
 const API_PR_RE = /\/pulls?\/(\d+)\b/g
 
 // A here-document's body is text being written (a test, a page), not a command
@@ -94,11 +96,11 @@ export function createHead(args: string): string | undefined {
   return head && !head.startsWith('-') && !head.startsWith('$') ? head : undefined
 }
 
-/// PR numbers a command names: `gh pr <verb> N`, a PR URL, or an API path.
+/// PR numbers a command names: `gh pr <verb> N`, a PR URL or an API path it asks GitHub for.
 export function prNumbersIn(cmd: string): Set<number> {
   const out = new Set<number>()
   for (const c of ghPrCommands(cmd)) if (c.number !== undefined) out.add(c.number)
-  if (!cmd.includes('/pull')) return out
+  if (!cmd.includes('/pull') || !ASKS_GITHUB_RE.test(ran(cmd))) return out
   for (const m of ran(cmd).matchAll(API_PR_RE)) out.add(Number(m[1]))
   for (const m of ran(cmd).matchAll(new RegExp(PR_URL_RE.source, 'g'))) out.add(Number(m[3]))
   return out

@@ -293,6 +293,9 @@ describe('pr-signals command reading', () => {
     expect([...prNumbersIn(`${script}\ngh pr view 12 && gh api "repos/o/r/pulls/13/comments"`)]).toEqual([12, 13])
     expect([...prNumbersIn("cat > b.md <<'E' && gh pr comment 14 -F b.md\nfollows 11\nE")]).toEqual([14])
     expect([...prNumbersIn('cat <<< x\ngh pr view 15')]).toEqual([15])
+    expect([...prNumbersIn("grep -rn 'o/r/pull/11' notes | head; git log --grep pull/11")]).toEqual([])
+    expect([...prNumbersIn('U=https://github.com/o/r/pull/16; gh pr view $U')]).toEqual([16])
+    expect([...prNumbersIn('curl -s https://api.github.com/repos/o/r/pulls/17')]).toEqual([17])
     expect(isCommit("git commit -F - <<'E'\nfix: x\nE")).toBe(true)
   })
 
