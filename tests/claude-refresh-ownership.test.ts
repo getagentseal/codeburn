@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync } from 'fs'
-import { appendFile, mkdir, mkdtemp, rm, utimes, writeFile } from 'fs/promises'
+import { appendFile, mkdir, mkdtemp, rename, rm, utimes, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { basename, join } from 'path'
 
@@ -270,7 +270,7 @@ describe.each(VARIANTS)('a message belongs to the session it was written in ($ol
     expect(bySession(await load())).toEqual({ [older]: ['m1'], [newer]: ['f1'], '4-other': ['o1'] })
     await rm(join(dir, `${older}.jsonl`))
     if (range) await load(range)
-    if (dashboard) expect((await withColdFirstPaintFloor(new Date('2100-01-01'), () => load(), true)).deferredFiles).toBe(2)
+    if (dashboard) expect((await withColdFirstPaintFloor(new Date('2100-01-01'), () => load(), true)).deferredFiles).toBe(1)
     const left = await load()
     expect(bySession(left)).toEqual({ [newer]: ['m1', 'f1'], '4-other': ['o1'] })
     const byId = (projects: ProjectSummary[]) => projects.map(p => ({ ...p, sessions: [...p.sessions].sort((a, b) => a.sessionId < b.sessionId ? -1 : 1) }))
@@ -294,7 +294,7 @@ describe.each(VARIANTS)('a message belongs to the session it was written in ($ol
   const AUGUST: DateRange = { start: new Date('2026-08-12T00:00:00Z'), end: new Date('2026-08-31T00:00:00Z') }
   const first = (range?: DateRange) => withColdFirstPaintFloor(AUGUST.start, () => load(range), true)
   it.each<[string, { own?: true; then: Array<() => Promise<unknown>> }]>([
-    ['by a first start that puts something off', { then: [async () => { await first(); expect(reads).toEqual([]) }, () => load(AUGUST)] }],
+    ['by a first start that puts something off', { then: [async () => { await first(); if (workers === '0') expect(reads.map(r => r.file)).toEqual([`${newer}.jsonl`]) }, () => load(AUGUST)] }],
     ['by a first start that finds another fork', { then: [() => fork('5-second'), () => first()] }],
     ['by a first start for a few months that finds another fork', { then: [() => fork('5-second'), () => first({ ...AUGUST, start: new Date('2026-05-20T00:00:00Z') })] }],
     ['by a refresh of a later month, in which one more was deleted', { own: true, then: [() => rm(join(dir, '6-august.jsonl')), () => load(AUGUST)] }],
@@ -327,12 +327,130 @@ describe.each(VARIANTS)('a message belongs to the session it was written in ($ol
     }
   })
 
+  it.each([
+    ['is deleted', true],
+    ['was never there', false],
+  ])('until that one %s and its first fork is deleted: then it counts for the next one', async (_what, there) => {
+    if (there) await write(older, ...as(older, ROWS))
+    await settle()
+    await write(newer, ...as(older, ROWS), ...as(newer, FORKED))
+    await settle()
+    await write('3-third', ...as(older, ROWS), ...as('3-third', LAST))
+    await load()
+    await rm(join(dir, `${older}.jsonl`), { force: true })
+    expect(bySession(await load())).toEqual({ [newer]: ['m1', 'f1'], '3-third': ['g1'] })
+    await rm(join(dir, `${newer}.jsonl`))
+    expect(bySession(await load())).toEqual({ '3-third': ['m1', 'g1'] })
+  })
+
+  it.each([['named it', undefined], ['has its own id on the copied rows', true]])('again once that one is back, when its fork %s', async (_what, own) => {
+    await write(older, ...as(older, ROWS))
+    await settle()
+    await write(newer, ...as(own ? newer : older, ROWS), ...as(newer, FORKED))
+    await load()
+    await rename(join(dir, `${older}.jsonl`), join(root, 'trash'))
+    expect(bySession(await load())).toEqual({ [newer]: ['m1', 'f1'] })
+    await rename(join(root, 'trash'), join(dir, `${older}.jsonl`))
+    for (const _ of [1, 2]) expect(bySession(await load())).toEqual({ [older]: ['m1'], [newer]: ['f1'] })
+    expect(reads).toEqual([])
+  })
+
+  it('until that one is deleted, also when the fork was first seen before its copy was complete', async () => {
+    await write(older, ...as(older, ROWS))
+    await settle()
+    await write(newer, ...as(newer, ROWS.slice(0, 1)))
+    await load()
+    await append(newer, ...as(newer, [ROWS[1]!, ...FORKED]))
+    expect(bySession(await load())).toEqual({ [older]: ['m1'], [newer]: ['f1'] })
+    await rm(join(dir, `${older}.jsonl`))
+    expect(bySession(await load())).toEqual({ [newer]: ['m1', 'f1'] })
+  })
+
+  it('until that one is rewritten without it', async () => {
+    await write(older, ...as(older, [...ROWS, reply('m2', '2026-05-01T10:00:09Z')]))
+    await settle()
+    await write(newer, ...as(older, ROWS), ...as(newer, FORKED))
+    await load()
+    await write(older, ...as(older, [ROWS[0]!, reply('m2', '2026-05-01T10:00:09Z')]))
+    expect(bySession(await load())).toEqual({ [older]: ['m2'], [newer]: ['m1', 'f1'] })
+  })
+
+  // The third left it to the second while the first was away, and the second gave it back since.
+  it.each([
+    ['rewritten without it', [prompt('2026-05-01T11:30:00Z', 'fork')]],
+    ['emptied', []],
+  ])('until that one is deleted, also when the fork the next one knows was %s', async (_what, rows) => {
+    await write(older, ...as(older, ROWS))
+    await settle()
+    await write(newer, ...as(older, ROWS))
+    await load()
+    await rename(join(dir, `${older}.jsonl`), join(root, 'trash'))
+    await load()
+    await settle()
+    await write('3-third', ...as(older, ROWS), ...as('3-third', LAST))
+    expect(bySession(await load())).toEqual({ [newer]: ['m1'], '3-third': ['g1'] })
+    await rename(join(root, 'trash'), join(dir, `${older}.jsonl`))
+    expect(bySession(await load())).toEqual({ [older]: ['m1'], '3-third': ['g1'] })
+    await write(newer, ...as(newer, rows))
+    await load()
+    await rm(join(dir, `${older}.jsonl`))
+    expect(bySession(await load())).toEqual({ '3-third': ['m1', 'g1'] })
+  })
+
   it('also when a tool in it printed the id of its fork', async () => {
     const lists = row({ type: 'user', timestamp: '2026-05-01T10:00:02Z', toolUseResult: { sessions: [{ sessionId: newer }] }, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: `{"sessionId":"${newer}"}` }] } })
     await write(older, ...as(older, [...ROWS, lists]))
     await settle()
     await write(newer, ...as(newer, [...ROWS, ...FORKED]))
     expect(bySession(await load())).toEqual({ [older]: ['m1'], [newer]: ['f1'] })
+  })
+
+  it.each([['', []], [', with a pull request', [prLink('2026-05-01T10:00:02Z', 7)]]])('and once when its folder is renamed%s', async (_what, links) => {
+    await write(older, ...as(older, [...ROWS, ...links]))
+    await write('other', ...as('other', [prompt('2026-04-01T10:00:00Z', 'other'), reply('o1', '2026-04-01T10:00:01Z')]))
+    await utimes(join(dir, 'other.jsonl'), new Date('2026-04-01T10:00:01Z'), new Date('2026-04-01T10:00:01Z'))
+    await load()
+    await mkdir(join(dir, '..', 'q'))
+    await rename(join(dir, `${older}.jsonl`), join(dir, '..', 'q', `${older}.jsonl`))
+    const paint = await withColdFirstPaintFloor(MAY.start, () => load({ start: new Date('2026-05-01T00:00:00Z'), end: MAY.end }), true)
+    expect([bySession(paint.result), paint.deferredFiles]).toEqual([{ [older]: ['m1'] }, 1])
+    await append(join('..', 'q', older), ...as(older, [reply('m2', '2026-05-01T10:00:09Z')]))
+    const all = await load()
+    expect(all.flatMap(p => p.sessions).map(s => s.sessionId).sort()).toEqual([older, 'other'])
+    expect(calls(all)).toEqual(['m1=10', 'm2=10', 'o1=10'])
+  })
+
+  it('and once when a dashboard read its fork first, and the fork is deleted but kept for its pull request', async () => {
+    await write(older, ...as(older, ROWS))
+    await utimes(join(dir, `${older}.jsonl`), new Date('2026-05-01T10:00:01Z'), new Date('2026-05-01T10:00:01Z'))
+    await write('other', ...as('other', [prompt('2026-04-01T10:00:00Z', 'other'), reply('o1', '2026-04-01T10:00:01Z')]))
+    await utimes(join(dir, 'other.jsonl'), new Date('2026-04-01T10:00:01Z'), new Date('2026-04-01T10:00:01Z'))
+    await withColdFirstPaintFloor(new Date('2026-04-20T00:00:00Z'), () => load())
+    await write(newer, ...as(newer, [...ROWS, prompt('2026-06-20T10:00:00Z', 'fork'), reply('f1', '2026-06-20T10:00:01Z'), prLink('2026-06-20T10:00:02Z', 7)]))
+    await withColdFirstPaintFloor(JUNE.start, () => load(JUNE), true, true)
+    await rm(join(dir, `${newer}.jsonl`))
+    expect(calls(await load())).toEqual(['f1=10', 'm1=10', 'o1=10'])
+  })
+
+  it('and once in what is saved when a first start puts it off and finds a fork', async () => {
+    await write(older, ...as(older, ROWS))
+    await utimes(join(dir, `${older}.jsonl`), new Date('2026-05-01T10:00:01Z'), new Date('2026-05-01T10:00:01Z'))
+    await load()
+    await fork(newer, true)
+    await first()
+    expect(calls((await withColdFirstPaintFloor(AUGUST.start, () => load(), true, true)).result)).toEqual([`${newer}-1=10`, 'm1=10'])
+  })
+
+  it('and only the forks of a deleted session are read again', async () => {
+    for (const [name, message] of [[older, 'm1'], ['4-other', 'o1']] as const) {
+      await write(name, ...as(name, [ROWS[0]!, reply(message, '2026-05-01T10:00:01Z')]))
+      await settle()
+      await write(`${name}-fork`, ...as(`${name}-fork`, [ROWS[0]!, reply(message, '2026-05-01T10:00:01Z'), reply(`${message}-next`, '2026-05-01T11:30:01Z')]))
+    }
+    await load()
+    await rm(join(dir, `${older}.jsonl`))
+    expect(bySession(await load())).toEqual({ [`${older}-fork`]: ['m1', 'm1-next'], '4-other': ['o1'], '4-other-fork': ['o1-next'] })
+    if (workers === '0') expect(reads.map(r => r.file)).toEqual([`${older}-fork.jsonl`])
   })
 
   it('and a session that never had it can go without the fork being read', async () => {

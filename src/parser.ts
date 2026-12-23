@@ -1971,11 +1971,13 @@ export async function claudeBackgroundCalls(
   return new Map([...hidden].map(([entry, calls]) => [entry, calls.map(applyLocalModelSavings)]))
 }
 
+type SeenMessages = { has(key: string): boolean; add(key: string): unknown }
+
 /// `resume.openTurn` is the turn to start in, and on return the one the entries
 /// stop in when it is a prompt none of whose calls were kept (see CachedFile.openTurn).
 export function groupIntoTurns(
   entries: JournalEntry[],
-  seenMsgIds: Set<string>,
+  seenMsgIds: SeenMessages,
   toolResultMeta?: Map<string, ToolResultMeta>,
   background?: Map<JournalEntry, ParsedApiCall[]>,
   resume?: Pick<CachedFile, 'openTurn'>,
@@ -2506,7 +2508,6 @@ async function originalsFirst<T extends { filePath: string }>(files: T[]): Promi
 
 async function scanProjectDirs(
   dirs: Array<{ path: string; name: string; source?: SessionSourceMetadata }>,
-  seenMsgIds: Set<string>,
   diskCache: SessionCache,
   dateRange?: DateRange,
   // Cold-run robustness: called after every parsed Claude file so a throttled
@@ -2515,8 +2516,23 @@ async function scanProjectDirs(
   onFileParsed?: () => Promise<void>,
   readOnly = false,
   preservedSourcePaths: string[] = [],
+  // Files that were read before the session they copied: all are read once more, in order.
+  early = new Set<string>(),
 ): Promise<ProjectSummary[]> {
   const section = getOrCreateProviderSection(diskCache, 'claude')
+  // The file that holds each message: the first one read that has it.
+  const owners = new Map<string, string>()
+  const own = (filePath: string, keys: Iterable<string>): void => { for (const key of keys) owners.set(key, filePath) }
+  const keysOf = (file: CachedFile): string[] => file.turns.flatMap(turn => turn.calls.map(call => call.deduplicationKey))
+  // The messages held so far as `filePath` sees them. `from` takes the files it leaves some to.
+  const seenBy = (filePath: string, from: Set<string>): SeenMessages => ({
+    has: key => {
+      const owner = owners.get(key)
+      if (owner !== undefined && owner !== filePath) from.add(owner)
+      return owner !== undefined
+    },
+    add: key => { owners.set(key, filePath) },
+  })
   const allDiscoveredFiles = new Set<string>()
   for (const path of preservedSourcePaths) allDiscoveredFiles.add(path)
 
@@ -2556,15 +2572,29 @@ async function scanProjectDirs(
   // A stub stands in for its entry. One whose file changed loads its member
   // first, so the append or re-parse below runs exactly as on a full load.
   const stubs = cacheStubs(diskCache, 'claude')
-  // Once the session that owns what a fork copied is deleted, the fork owns it,
-  // and only a full read finds it there. A fork can have put its own id on it.
-  // The one leaves the cache as the other is read, so not while files are put off.
-  const putsOff = !readOnly && discovered.some(({ filePath }, i) => fingerprints[i]
-    && shouldDeferToBackgroundFill(fingerprints[i]!, section.files[filePath] ?? stubs?.get(filePath), firstPaintFloorMs, firstPaintIncludesCachedFiles))
-  const deleted = new Set(readOnly || putsOff ? [] : [...Object.entries(section.files), ...stubs ?? []].flatMap(([path, entry]) =>
-    allDiscoveredFiles.has(path) || isWslUncPath(path) || (isCacheStub(entry) ? entry.hasPr : entry.prLinks?.length) ? [] : [sessionOfPath(path)]))
-  const newOwners = new Set(deleted.size === 0 ? [] : [...await loadCacheCopyOrigins(diskCache, 'claude')].flatMap(([path, origins]) =>
-    (origins as string[]).some(id => deleted.has(id) || id === sessionOfPath(path)) ? [path] : []))
+  const wslHomesForOrphans = refreshWslHomesForOrphans(Object.keys(section.files), allDiscoveredFiles)
+  // The files that left messages to one of these. Each says where it left them when it was read, so the way to a
+  // message can lead through one that no longer has it.
+  const forksOf = async (paths: Set<string>): Promise<string[]> => {
+    if (paths.size === 0) return []
+    const forks = new Map<string, string[]>()
+    for (const [path, origins] of await loadCacheCopyOrigins(diskCache, 'claude')) for (const origin of origins as string[]) {
+      if (forks.has(origin)) forks.get(origin)!.push(path)
+      else forks.set(origin, [path])
+    }
+    const found = new Set(paths)
+    for (const path of found) for (const fork of forks.get(path) ?? []) found.add(fork)
+    return [...found].filter(path => allDiscoveredFiles.has(path) && !paths.has(path))
+  }
+  // A deleted session leaves its messages to its forks, and only a full read finds them there. Not deleted is one in a
+  // WSL root that is offline. One with pull requests is kept, unless it was only moved: it can never be read again, but
+  // the by-PR report needs its spend.
+  const placeInProject = (filePath: string): string => join(sessionOfPath(filePath), basename(filePath))
+  const places = new Set([...allDiscoveredFiles].map(placeInProject))
+  const gone = new Set(readOnly ? [] : [...Object.entries(section.files), ...stubs ?? []].flatMap(([path, entry]) =>
+    allDiscoveredFiles.has(path) || ['offline', 'disabled'].includes(classifyWslCachePath(path, wslHomesForOrphans))
+      || ((isCacheStub(entry) ? entry.hasPr : entry.prLinks?.length) && !places.has(placeInProject(path))) ? [] : [path]))
+  const again = new Set([...early, ...await forksOf(gone)])
   // A subagent file seen for the first time (a synced folder can deliver it
   // after its parent) holds calls the parent's background calls still include.
   const lateSubagentParents = new Set(discovered.flatMap(({ filePath }, i) => {
@@ -2575,10 +2605,11 @@ async function scanProjectDirs(
   if (stubs?.size && !readOnly) {
     await loadCacheStubs(diskCache, 'claude', discovered.flatMap(({ filePath }, i) => {
       const stub = stubs.get(filePath)
-      return stub && fingerprints[i] && (newOwners.has(filePath) || lateSubagentParents.has(filePath) || reconcileFile(fingerprints[i]!, stub).action !== 'unchanged') ? [filePath] : []
+      return stub && fingerprints[i] && (again.has(filePath) || lateSubagentParents.has(filePath) || reconcileFile(fingerprints[i]!, stub).action !== 'unchanged') ? [filePath] : []
     }))
   }
-  const servedStubs: string[][][] = []
+  const servedStubs: Array<[filePath: string, keys: string[][]]> = []
+  const putOff: string[] = []
   const hiddenUnchanged: string[] = []
 
   for (const [i, { filePath, dirName, source }] of discovered.entries()) {
@@ -2587,7 +2618,7 @@ async function scanProjectDirs(
 
     const cached = section.files[filePath]
     const stub = cached ? undefined : stubs?.get(filePath)
-    const recount = newOwners.has(filePath) || (lateSubagentParents.has(filePath)
+    const recount = again.has(filePath) || (lateSubagentParents.has(filePath)
       && (!cached || cached.turns.some(turn => turn.calls.some(call => isBackgroundKey(call.deduplicationKey)))))
     const action = recount ? { action: 'modified' as const } : reconcileFile(fp, cached ?? stub)
     // Cached, but in no month this range reports on, and unchanged: nothing to
@@ -2596,11 +2627,12 @@ async function scanProjectDirs(
     if (hidden && !recount && reconcileFile(fp, { fingerprint: hidden }).action === 'unchanged') {
       hiddenUnchanged.push(filePath)
       continue
-    } else if (!readOnly && deferToBackgroundFill(filePath, fp, cached ?? stub)) {
+    } else if (!readOnly && !again.has(filePath) && deferToBackgroundFill(filePath, fp, cached ?? stub)) {
+      putOff.push(filePath)
       continue
     } else if (stub && (readOnly || action.action === 'unchanged')) {
       if (readOnly && action.action !== 'unchanged') readOnlyServedStale = true
-      servedStubs.push(stub.keys)
+      servedStubs.push([filePath, stub.keys])
     } else if (cached && (readOnly || action.action === 'unchanged')) {
       if (readOnly && action.action !== 'unchanged') readOnlyServedStale = true
       unchangedFiles.push({ filePath, dirName, source, cached: section.files[filePath]! })
@@ -2622,8 +2654,6 @@ async function scanProjectDirs(
   }
   discoverProgress.finish()
 
-  const wslHomesForOrphans = refreshWslHomesForOrphans(Object.keys(section.files), allDiscoveredFiles)
-
   // Orphans: cached sessions whose source file is no longer discovered. In
   // read-only mode surface them all (the snapshot is authoritative, nothing is
   // being pruned). In write mode surface only PR-bearing orphans: their transcript
@@ -2631,21 +2661,12 @@ async function scanProjectDirs(
   // report must keep (as a legacy even-split); the eviction below preserves the
   // same set so `section.files` still holds them when summaries are built.
   for (const [filePath, cached] of cacheEntriesInLoadOrder(diskCache, 'claude')) {
-    if (allDiscoveredFiles.has(filePath)) continue
+    if (allDiscoveredFiles.has(filePath) || gone.has(filePath)) continue
     if (isCacheStub(cached)) {
-      // Never a WSL path (those always load in full).
-      if (readOnly || cached.hasPr || putsOff) servedStubs.push(cached.keys)
+      servedStubs.push([filePath, cached.keys])
       continue
     }
-    if (putsOff) servedStubs.push(cached.turns.map(turn => turn.calls.map(call => call.deduplicationKey)))
-    const wslStatus = classifyWslCachePath(filePath, wslHomesForOrphans)
-    // A WSL path missing from discovery is retained only when its root is
-    // currently offline (or WSL discovery is explicitly disabled). If the
-    // refreshed probe still exposes the home, the transcript was deleted
-    // under a live root and must not keep serving stale usage. PR-bearing
-    // orphans remain the existing intentional legacy exception.
-    if (!readOnly && !cached.prLinks?.length && wslStatus !== 'offline' && wslStatus !== 'disabled') continue
-    if (!readOnly && !cached.retainedSince && !['offline', 'disabled'].includes(wslStatus)) {
+    if (!readOnly && !cached.retainedSince && !['offline', 'disabled'].includes(classifyWslCachePath(filePath, wslHomesForOrphans))) {
       cached.retainedSince = dateKey(new Date().toISOString())
       markCacheDirty(diskCache, 'claude', filePath)
     }
@@ -2655,42 +2676,30 @@ async function scanProjectDirs(
     unchangedFiles.push({ filePath, dirName, cached })
   }
 
-  // Pre-seed dedup set from cached (unchanged) files
-  for (const { cached } of unchangedFiles) {
-    for (const turn of cached.turns) {
-      for (const call of turn.calls) {
-        seenMsgIds.add(call.deduplicationKey)
-      }
+  for (const { filePath, cached } of unchangedFiles) own(filePath, keysOf(cached))
+  for (const [filePath, keys] of servedStubs) own(filePath, keys.flat())
+  // Only a file read in full needs what is saved outside of this load's sight: it can be a copy of any of it.
+  let sawHidden = false
+  const seeHidden = async (): Promise<void> => {
+    if (sawHidden) return
+    sawHidden = true
+    for (const filePath of putOff) {
+      const cached = section.files[filePath]
+      own(filePath, cached ? keysOf(cached) : stubs?.get(filePath)?.keys.flat() ?? [])
     }
-  }
-  for (const keys of servedStubs) for (const turn of keys) for (const key of turn) seenMsgIds.add(key)
-  // Only a whole-file parse can replay an older transcript's message ids (a
-  // fork or resume); an append's new region never does, so it reads no keys.
-  let hiddenKeys: Set<string> | undefined
-  const seedHiddenKeys = async (): Promise<Set<string>> => {
-    if (hiddenKeys) return hiddenKeys
-    const keySet = new Set<string>()
-    const lists = await loadCacheHiddenKeys(diskCache, 'claude', [
-      ...hiddenUnchanged,
+    const hidden = await loadCacheHiddenKeys(diskCache, 'claude', [
+      ...hiddenUnchanged, ...putOff,
       ...cacheHiddenPaths(diskCache, 'claude').filter(path => !allDiscoveredFiles.has(path)),
     ])
-    for (const keys of lists) for (const turn of keys) for (const key of turn) { keySet.add(key); seenMsgIds.add(key) }
-    return hiddenKeys = keySet
+    for (const [filePath, keys] of hidden) own(filePath, keys.flat())
   }
   if (changedFiles.some(f => !f.append)) {
-    await seedHiddenKeys()
+    await seeHidden()
     changedFiles = await originalsFirst(changedFiles)
   }
   // A growing file keeps its cached messages, so a file read before it must not
-  // claim them. `ownKeys` are the ones it was the first to seed: a full re-parse
-  // of the file has to claim those again.
-  const ownKeys = new Map<string, string[]>()
-  for (const { filePath, append } of changedFiles) {
-    if (!append) continue
-    const own = append.cached.turns.flatMap(t => t.calls.map(c => c.deduplicationKey)).filter(key => !seenMsgIds.has(key))
-    for (const key of own) seenMsgIds.add(key)
-    ownKeys.set(filePath, own)
-  }
+  // claim them. A full re-parse of the file has to claim its own again.
+  for (const { filePath, append } of changedFiles) if (append) own(filePath, keysOf(append.cached).filter(key => !owners.has(key)))
 
   const parseProgress = createScanProgress('parsing changed claude sessions', changedFiles.length)
   const progressTotal = changedFiles.length
@@ -2724,18 +2733,34 @@ async function scanProjectDirs(
   // double work.
   let workerDiscards = 0
 
+  // Notes where a file left messages, and what it did before: a file that left some to this one needs that way on.
+  // A saved owner can turn out to be the fork: its original was put off when it was read, or was deleted and is back.
+  const inOrder = new Set(changedFiles.flatMap(file => file.append ? [] : [file.filePath]))
+  const tooEarly = new Set<string>()
+  const replaced = new Map<string, CachedFile>()
+  const leaveTo = async (filePath: string, from: Set<string>): Promise<void> => {
+    const file = section.files[filePath]!
+    const saved = [...from].filter(path => !inOrder.has(path) && allDiscoveredFiles.has(path))
+    const order = (await originalsFirst([...saved, filePath].map(path => ({ filePath: path })))).map(one => one.filePath)
+    const forks = order.slice(order.indexOf(filePath) + 1)
+    if (forks.length > 0) {
+      for (const path of [filePath, ...forks]) tooEarly.add(path)
+      // No file has that size: should this run end before it is read again, the next one does it.
+      file.fingerprint = { ...file.fingerprint, sizeBytes: -1 }
+      delete file.lastCompleteLineOffset
+    }
+    const origins = new Set([...replaced.get(filePath)?.copyOrigin as string[] | undefined ?? [], ...forks.length > 0 ? [] : from])
+    if (origins.size > 0) file.copyOrigin = [...origins]
+  }
+
   const installClaudeFile = async (filePath: string, info: FileInfo, parsed: ClaudeFileParse): Promise<void> => {
     const cwd = parsed.workingDirectory
     const trustedCwd = cwd && !isCoworkSession(cwd, filePath) ? cwd : undefined
     const canonical = trustedCwd ? await resolveCanonicalProjectPath(trustedCwd) : undefined
     const lineage = claudeLineageForParse(parsed.parentSessionId, parsed.agentSpawnLinks)
-    // All that a fork can have copied from a file that is put off is from before
-    // the floor. A file with calls from then is read once more, in full, with the
-    // rest, or it would own them for good: no file matches this fingerprint.
-    const mayBeCopied = firstPaintDeferredThisRun > 0 && parsed.turns.some(turn => turn.calls.some(call => !(Date.parse(call.timestamp) >= firstPaintFloorMs!)))
     section.files[filePath] = {
-      fingerprint: mayBeCopied ? { ...info.fp, sizeBytes: -1 } : info.fp,
-      lastCompleteLineOffset: mayBeCopied ? undefined : parsed.lastCompleteLineOffset,
+      fingerprint: info.fp,
+      lastCompleteLineOffset: parsed.lastCompleteLineOffset,
       canonicalCwd: canonical?.path,
       ...(trustedCwd ? { workingDirectory: trustedCwd } : {}),
       canonicalProjectName: canonical?.isWorktree ? projectNameFromPath(canonical.path, info.dirName) : undefined,
@@ -2751,7 +2776,6 @@ async function scanProjectDirs(
       ...(Object.keys(parsed.agentSpawnLinks ?? {}).length > 0 ? { agentSpawnLinks: parsed.agentSpawnLinks } : {}),
       ...(parsed.ambiguousSpawnAgentIds?.length ? { ambiguousSpawnAgentIds: parsed.ambiguousSpawnAgentIds } : {}),
       ...(lineage ? { lineage } : {}),
-      ...(parsed.copyOrigin ? { copyOrigin: parsed.copyOrigin } : {}),
     }
     markCacheDirty(diskCache, 'claude', filePath)
   }
@@ -2759,12 +2783,15 @@ async function scanProjectDirs(
   try {
     for (const { filePath, info, append } of changedFiles) {
       filesParsedFromSource++
+      const prior = section.files[filePath]
+      if (prior) replaced.set(filePath, prior)
       // Marked here, not after the re-parse: an unreadable file `continue`s out
       // below, and the deletion would otherwise live only in memory.
-      // What a first start took early loses only copies, which their owner keeps.
-      if (!append && section.files[filePath]?.fingerprint.sizeBytes !== -1) noteCacheReplacement(diskCache, 'claude', filePath, section.files[filePath])
+      // One that is read again only leaves messages to the file they belong to.
+      if (!append && !early.has(filePath)) noteCacheReplacement(diskCache, 'claude', filePath, prior)
       delete section.files[filePath]
       markCacheDirty(diskCache, 'claude', filePath)
+      const from = new Set<string>(), seen = seenBy(filePath, from)
 
       // Off-thread results arrive in this order (parseFilesInOrder), so the Nth
       // full re-parse here is the Nth yielded result — appends never consume one,
@@ -2787,11 +2814,11 @@ async function scanProjectDirs(
           if (result.parsed.path !== filePath) {
             throw new Error(`claude parse worker result out of order: got ${result.parsed.path}, expected ${filePath}`)
           }
-          if (result.parsed.msgIds.some(id => seenMsgIds.has(id))) {
+          if (result.parsed.msgIds.some(id => owners.has(id))) {
             workerDiscards++
             parsed = undefined
           } else {
-            for (const id of result.parsed.msgIds) seenMsgIds.add(id)
+            own(filePath, result.parsed.msgIds)
             parsed = result.parsed
           }
         } else if (result?.ok) {
@@ -2816,7 +2843,7 @@ async function scanProjectDirs(
           // Straddle guard: a streamed assistant message id that first appeared in
           // the committed prefix can be restated inside the appended region
           // (image-heavy turns stream one id across several records over seconds).
-          // seenMsgIds holds this file's cached keys, so the restated id would be
+          // `owners` holds this file's cached keys, so the restated id would be
           // skipped, which freezes the stale first emission. That does not match a
           // full re-parse, so on any id overlap the shortcut is abandoned and the
           // file re-parses from byte 0 (rare: ~0.3% of real files).
@@ -2841,7 +2868,7 @@ async function scanProjectDirs(
           if (!straddles) {
             const resume = { openTurn: cached.openTurn }
             const newTurns = newEntries
-              ? parsedTurnsToCachedTurns(groupIntoTurns(dedupeStreamingMessageIds(newEntries), seenMsgIds, toolResultMeta, undefined, resume))
+              ? parsedTurnsToCachedTurns(groupIntoTurns(dedupeStreamingMessageIds(newEntries), seen, toolResultMeta, undefined, resume))
               : []
 
             const mergedTurns: CachedTurn[] = cached.turns.map(t => ({ ...t, calls: [...t.calls] }))
@@ -2922,9 +2949,9 @@ async function scanProjectDirs(
               ...(Object.keys(mergedSpawnLinks).length > 0 ? { agentSpawnLinks: mergedSpawnLinks } : {}),
               ...(mergedAmbiguousIds.length > 0 ? { ambiguousSpawnAgentIds: mergedAmbiguousIds } : {}),
               ...(mergedLineage ? { lineage: mergedLineage } : {}),
-              ...(cached.copyOrigin !== undefined ? { copyOrigin: cached.copyOrigin } : {}),
             }
             markCacheDirty(diskCache, 'claude', filePath)
+            await leaveTo(filePath, from)
             filesDone++
             await parseProgress.tick(filesDone)
             if (filesDone % 50 === 0 || filesDone === progressTotal) {
@@ -2934,14 +2961,15 @@ async function scanProjectDirs(
             continue
           }
           // Straddled: fall through to the full re-parse below.
-          const hidden = await seedHiddenKeys()
-          for (const key of ownKeys.get(filePath)!) if (!hidden.has(key)) seenMsgIds.delete(key)
+          await seeHidden()
+          for (const key of keysOf(append.cached)) if (owners.get(key) === filePath) owners.delete(key)
         }
 
-        if (parsed === undefined) parsed = await parseClaudeFileFull(filePath, seenMsgIds)
+        if (parsed === undefined) parsed = await parseClaudeFileFull(filePath, seen)
         if (!parsed) { filesDone++; await parseProgress.tick(filesDone); continue }
 
         await installClaudeFile(filePath, info, parsed)
+        await leaveTo(filePath, from)
       } catch (err) {
         // A single malformed Claude session file must not abort the whole run — that
         // would empty the daily-cache backfill and wipe the trend/history (issue #441,
@@ -2950,7 +2978,8 @@ async function scanProjectDirs(
         // re-parses only if the file changes.
         // A growing file keeps what it had: files read before it skipped those messages.
         section.files[filePath] = { ...(append?.cached ?? { mcpInventory: [], turns: [] }), fingerprint: info.fp, failed: true }
-        for (const key of ownKeys.get(filePath) ?? []) seenMsgIds.add(key)
+        await leaveTo(filePath, new Set())
+        if (append) own(filePath, keysOf(append.cached).filter(key => !owners.has(key)))
         markCacheDirty(diskCache, 'claude', filePath)
         warnProviderParseFailure('claude', filePath, err)
       }
@@ -2971,29 +3000,22 @@ async function scanProjectDirs(
   }
   parseProgress.finish()
 
-  if (!readOnly && !putsOff) {
-    for (const cachedPath of Object.keys(section.files)) {
-      if (allDiscoveredFiles.has(cachedPath)) continue
-      // Keep PR-bearing orphans: their transcript is gone and can never re-parse,
-      // but they carry attributable PR spend (surfaced above as a legacy split).
-      if (section.files[cachedPath]?.prLinks?.length) continue
-      const wslStatus = classifyWslCachePath(cachedPath, wslHomesForOrphans)
-      // An offline WSL root is not a deletion; keep its rows so a shutdown
-      // does not make totals flicker or force a 9P re-parse on restart. An
-      // active-root orphan is a real deletion and follows native eviction.
-      if (wslStatus === 'offline' || wslStatus === 'disabled') continue
+  if (!readOnly) {
+    for (const cachedPath of gone) {
       // Preserve the old no-discovery guard for ordinary paths. WSL paths
       // have an independent active/offline probe even when dirs is empty.
-      if (wslStatus === 'not-wsl' && dirs.length === 0) continue
+      if (!isWslUncPath(cachedPath) && dirs.length === 0) continue
       delete section.files[cachedPath]
-      markCacheDirty(diskCache, 'claude', cachedPath)
-      noteCacheEviction(diskCache, 'claude', cachedPath, 'source-gone')
-    }
-    for (const [cachedPath, stub] of stubs ?? []) {
-      if (allDiscoveredFiles.has(cachedPath) || stub.hasPr || dirs.length === 0) continue
       evictCacheStub(diskCache, 'claude', cachedPath)
       noteCacheEviction(diskCache, 'claude', cachedPath, 'source-gone')
     }
+  }
+  // A session can also have lost messages without being deleted: rewritten, or not readable any more.
+  const cut = [...replaced].filter(([path, prior]) => !section.files[path] || keysOf(prior).some(key => !owners.has(key) && !isBackgroundKey(key))).map(([path]) => path)
+  for (const fork of await forksOf(new Set(cut))) tooEarly.add(fork)
+  // It saves nothing in between: a run that ends there would leave a message with both.
+  if ([...tooEarly].some(path => !early.has(path))) {
+    return scanProjectDirs(dirs, diskCache, dateRange, undefined, readOnly, preservedSourcePaths, new Set([...early, ...tooEarly]))
   }
 
   const projectMap = new Map<string, { project: string; projectPath: string; sessions: SessionSummary[]; anchors: SessionSummary[]; dirNames: Set<string> }>()
@@ -3944,7 +3966,6 @@ export type ClaudeFileParse = {
   parentSessionId?: string
   agentSpawnLinks?: Record<string, string>
   ambiguousSpawnAgentIds?: string[]
-  copyOrigin?: string[]
 }
 
 /// Derives the SessionLineage for a Claude file from the same fields the
@@ -3968,7 +3989,7 @@ function claudeLineageForParse(
 
 export async function parseClaudeFileFull(
   filePath: string,
-  seenMsgIds: Set<string>,
+  seenMsgIds: SeenMessages,
 ): Promise<ClaudeFileParse | null> {
   const tracker = { lastCompleteLineOffset: 0 }
   const toolResultMeta = new Map<string, ToolResultMeta>()
@@ -3979,8 +4000,6 @@ export async function parseClaudeFileFull(
   const deduped = dedupeStreamingMessageIds(entries)
   const background = await claudeBackgroundCalls(filePath, entries, deduped, sessionMeta)
   const resume: Pick<CachedFile, 'openTurn'> = {}
-  const copyOrigin = new Set<string>()
-  for (const entry of deduped) if (entry.sessionId && seenMsgIds.has(getMessageId(entry) ?? '')) copyOrigin.add(entry.sessionId)
   const turns = groupIntoTurns(deduped, seenMsgIds, toolResultMeta, background, resume)
   const cwd = extractCanonicalCwd(entries)
   return {
@@ -3997,7 +4016,6 @@ export async function parseClaudeFileFull(
     ...(sessionMeta.parentSessionId ? { parentSessionId: sessionMeta.parentSessionId } : {}),
     ...(Object.keys(sessionMeta.agentSpawnLinks).length > 0 ? { agentSpawnLinks: sessionMeta.agentSpawnLinks } : {}),
     ...(sessionMeta.ambiguousSpawnAgentIds.length > 0 ? { ambiguousSpawnAgentIds: sessionMeta.ambiguousSpawnAgentIds } : {}),
-    ...(copyOrigin.size > 0 ? { copyOrigin: [...copyOrigin] } : {}),
   }
 }
 
@@ -7708,7 +7726,6 @@ async function runParseInner(
   // restoring access later reopens the affected days instead of them staying
   // sealed as fully scanned.
   const permissionSkippedProviders = new Set<string>()
-  const seenMsgIds = new Set<string>()
   const seenKeys = new Set<string>()
   const discovery = snapshotOnly
     ? { sources: [], failedProviders: [] }
@@ -7779,7 +7796,6 @@ async function runParseInner(
     try {
       claudeProjects = await scanProjectDirs(
         claudeDirs,
-        seenMsgIds,
         diskCache,
         dateRange,
         saveProgress,
