@@ -295,6 +295,11 @@ describe('each prompt', () => {
     expect(text('.cb-inside')).toContain('The call to Opus 5.5 failed after 12s: the limit was reached.')
     expect(text('.cb-inside .cb-paid')).toContain('Web search$0.03')
     expect(card('Cost of each prompt').querySelector('.cb-legend')!.textContent).toContain('Web search $0.03')
+    cleanup()
+    const cheap = whySample()
+    for (const turn of cheap.turns) turn.parts.input = 0.0001
+    await show(cheap)
+    expect(card('Cost of each prompt').querySelector('.cb-legend')!.textContent).toContain('New input under $0.01')
   })
   it('numbers the calls, as the lines above them do', async () => {
     await show()
