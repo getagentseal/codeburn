@@ -2709,6 +2709,7 @@ async function scanProjectDirs(
       ...(parsed.openTurn ? { openTurn: parsed.openTurn } : {}),
       agentType: parsed.agentType,
       ...(parsed.title ? { title: parsed.title } : {}),
+      ...(parsed.customTitle ? { customTitle: true } : {}),
       ...(parsed.prLinks?.length ? { prLinks: parsed.prLinks } : {}),
       ...(parsed.isSidechain ? { isSidechain: true } : {}),
       ...(parsed.parentSessionId ? { parentSessionId: parsed.parentSessionId } : {}),
@@ -3899,6 +3900,7 @@ export type ClaudeFileParse = {
   openTurn?: CachedFile['openTurn']
   agentType?: string
   title?: string
+  customTitle?: true
   prLinks?: string[]
   isSidechain?: boolean
   parentSessionId?: string

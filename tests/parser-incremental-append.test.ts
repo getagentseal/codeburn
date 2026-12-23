@@ -162,6 +162,10 @@ describe('incremental append parsing', () => {
       userLine(`2026-05-01T11:${minute}:00.000Z`, 'go on') + '\n' +
       asstLine(id, `2026-05-01T11:${minute}:02.000Z`, { input_tokens: 10, output_tokens: 5 }) + '\n'
     const titleOf = (projects: ProjectSummary[]) => projects[0]!.sessions[0]!.title
+    await writeFile(sessionPath, turn('msg-0', 5) + shown('Read with the rest'))
+    await parseWith(warmCache)
+    await appendFile(sessionPath, turn('msg-1', 6) + suggested)
+    expect(titleOf(await parseWith(warmCache))).toBe('Read with the rest')
     await writeFile(sessionPath, turn('msg-a', 10) + suggested)
     expect(titleOf(await parseWith(warmCache))).toBe('Suggested')
     for (const [tail, title] of [[turn('msg-b', 20) + shown('Billing webhooks'), 'Billing webhooks'], [turn('msg-c', 30) + suggested, 'Billing webhooks'], [turn('msg-d', 40) + shown('Retry the webhooks'), 'Retry the webhooks']] as const) {
