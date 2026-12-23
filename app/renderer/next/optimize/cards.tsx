@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useContext, useState } from 'react'
 
 import { localeTag, t } from '../../i18n'
 import { formatCompact, formatCount, formatMoney } from '../../lib/format'
@@ -6,11 +6,11 @@ import { categoryFilters, modelFilters } from '../../lib/investigation'
 import type { ActReportJson, MenubarPayload, OptimizeJsonReport } from '../../lib/types'
 import { tipOn } from '../charts/Tip'
 import { Segments } from '../frame/Segments'
+import { amountText, keepPair } from '../compare/pair'
 import { Card } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import { dayKey } from '../sessions/rows'
-import { fineMoney } from '../sessions/why'
-import { shortDay } from '../text'
+import { costText, Guess, shortDay } from '../text'
 import { CopyText } from './CopyText'
 import { changedAgain, firstOf, type Fix, reworkOf, type ReworkBy, roughIn } from './story'
 
@@ -20,7 +20,7 @@ const ROWS = 5
 const whole = (count: number) => count.toLocaleString(localeTag())
 
 export function ReworkCard({ current, ways }: { current: Current; ways: Ways }) {
-  const { retryTax } = current
+  const { retryTax } = current, guess = useContext(Guess)
   const both = !!retryTax.byWork?.length
   const [chosen, setChosen] = useState<ReworkBy>('work')
   const by = both ? chosen : 'model'
@@ -29,19 +29,19 @@ export function ReworkCard({ current, ways }: { current: Current; ways: Ways }) 
   const others = rest + rows.slice(shown.length).reduce((sum, row) => sum + row.cost, 0)
   const counted = rows.some(row => row.edits !== undefined)
   return (
-    <Card title={t('next.optimize.rework.title', { amount: formatMoney(retryTax.totalUSD) })} hint={t('next.optimize.rework.hint')}>
+    <Card title={t('next.optimize.rework.title', { amount: costText(retryTax.totalUSD, guess) })} hint={t('next.optimize.rework.hint')}>
       {both && <div className="cb-optimize-tabs"><Segments look="small" label={t('next.optimize.rework.by')} value={by} onChange={setChosen} options={(['work', 'model'] as const).map(value => ({ value, label: t(`next.over.split.${value}`) }))} /></div>}
       <table className="cb-table cb-optimize-rework">
         <thead><tr><th>{t(`next.over.split.${by}`)}</th>{counted && <th className="r">{t('next.optimize.rework.redone')}</th>}<th className="r">{t('next.over.cost')}</th></tr></thead>
         <tbody>
           {shown.map(row => (
             <tr key={row.key}>
-              <td><button type="button" className="cb-named" onClick={() => ways.sessions(by === 'work' ? categoryFilters(row.key) : modelFilters([row.name]))} {...tipOn(() => ({ name: row.name, amount: formatMoney(row.cost), note: t('next.over.itsSessions') }))}><b className="cb-cut">{row.name}</b></button></td>
+              <td><button type="button" className="cb-named" onClick={() => ways.sessions(by === 'work' ? categoryFilters(row.key) : modelFilters([row.name]))} {...tipOn(() => ({ name: row.name, amount: costText(row.cost, guess), note: t('next.over.itsSessions') }))}><b className="cb-cut">{row.name}</b></button></td>
               {counted && <td className="r cb-sub">{row.edits === undefined ? '' : t('next.optimize.rework.of', { redone: whole(row.redone ?? 0), all: whole(row.edits) })}</td>}
-              <td className="r">{fineMoney(row.cost)}</td>
+              <td className="r">{amountText(row.cost, guess)}</td>
             </tr>
           ))}
-          {others >= 0.005 && <tr><td className="cb-sub">{t('next.over.other')}</td>{counted && <td />}<td className="r">{formatMoney(others)}</td></tr>}
+          {others >= 0.005 && <tr><td className="cb-sub">{t('next.over.other')}</td>{counted && <td />}<td className="r">{costText(others, guess)}</td></tr>}
         </tbody>
       </table>
       {!!current.unpricedModels?.length && <p className="cb-hint cb-below">{t('next.optimize.rework.unpriced')}</p>}
@@ -115,18 +115,18 @@ export function FilesCard({ files }: { files: NonNullable<OptimizeJsonReport['to
 }
 
 export function CheaperCard({ routing, ways }: { routing: Current['routingWaste']; ways: Ways }) {
-  const rows = routing.byModel.filter(row => row.savingsUSD >= 0.005)
+  const rows = routing.byModel.filter(row => row.savingsUSD >= 0.005), guess = useContext(Guess)
   if (!rows.length) return null
   const most = Math.max(...rows.map(row => row.actualUSD)), model = routing.baselineModel
   return (
-    <Card title={t('next.optimize.cheaper.title', { model, amount: fineMoney(routing.baselineCostPerEdit) })} hint={t('next.optimize.cheaper.hint')} action={<button type="button" className="cb-link" onClick={() => ways.go('compare')}>{t('next.over.models.compare')}</button>}>
+    <Card title={t('next.optimize.cheaper.title', { model, amount: amountText(routing.baselineCostPerEdit, guess) })} hint={t('next.optimize.cheaper.hint')} action={<button type="button" className="cb-link" onClick={() => { keepPair({ a: rows[0]!.name, b: model }); ways.go('compare') }}>{t('next.over.models.compare')}</button>}>
       <div className="cb-list fold" style={{ '--cols': 'minmax(0, 1fr) minmax(80px, 150px) max-content max-content', '--fold': 'minmax(0, 1fr) max-content max-content' }}>
         <p className="cb-cols"><span>{t('next.over.split.model')}</span><span className="pic" /><span className="r">{t('next.optimize.cheaper.was')}</span><span className="r">{t('next.optimize.cheaper.would')}</span></p>
         {rows.map(row => (
           <div key={row.name} className="cb-row">
-            <span><b className="cb-cut">{row.name}</b><small>{t('next.optimize.cheaper.each', { prompts: formatCount(row.editTurns, 'prompt'), amount: fineMoney(row.costPerEdit) })}</small></span>
+            <span><b className="cb-cut">{row.name}</b><small>{t('next.optimize.cheaper.each', { prompts: formatCount(row.editTurns, 'prompt'), amount: amountText(row.costPerEdit, guess) })}</small></span>
             <span className="pic"><span className="cb-joint" aria-hidden="true" style={{ '--x': `${row.counterfactualUSD / most * 100}%`, '--w': `${(row.actualUSD - row.counterfactualUSD) / most * 100}%` }}><i className="way" /><i className="was" style={{ '--x': `${row.actualUSD / most * 100}%` }} /><i className="is" /></span></span>
-            <span className="r">{formatMoney(row.actualUSD)}</span>
+            <span className="r">{costText(row.actualUSD, guess)}</span>
             <b className="r">~{formatMoney(row.counterfactualUSD)}</b>
           </div>
         ))}

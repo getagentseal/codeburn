@@ -86,9 +86,9 @@ export function sessionTimeToFirstEditMs(session: ProjectSummary['sessions'][num
       // unparseable the session's time-to-first-edit is unknown. Skipping to
       // the next parseable edit would silently measure a later one.
       if (Number.isNaN(editMs)) return null
-      // Clamp: out-of-order timestamps across resumed transcripts would
-      // otherwise pull the median negative.
-      return Math.max(0, editMs - startMs)
+      // Some tools keep one time for a whole turn, and resumed transcripts can
+      // run backward. How long the edit took is unknown then, not zero.
+      return editMs > startMs ? editMs - startMs : null
     }
   }
   return null

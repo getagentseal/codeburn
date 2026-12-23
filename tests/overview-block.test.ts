@@ -300,6 +300,18 @@ describe('the Overview block', () => {
     expect(total.sessions).toBe(3)
   })
 
+  it('knows when the number of sessions is exact, because those that are still there hold every call of every day', () => {
+    const at = local('2026-12-16', '09:00'), calls = [{ at, cost: 2 }, { at, cost: 1 }]
+    const all = (days: DailyEntry[], over: Partial<OverviewPeriod> = {}) => build({ ...period('2026-12-15', '2026-12-17', days, [project('app', [session([{ calls }])])]), ...over }).total.everySession
+    const of = (date: string, count: number) => ({ ...day(date, 3), calls: count })
+    expect(all([of('2026-12-16', 2)])).toBe(true)
+    expect(all([of('2026-12-16', 3)])).toBeUndefined()
+    expect(all([of('2026-12-15', 1), of('2026-12-16', 1)])).toBeUndefined()
+    expect(all([of('2026-12-16', 2)], { sessions: 2 })).toBeUndefined()
+    const now = period('2026-12-16', '2026-12-16', [day('2026-12-16', 3)]), before = (count: number) => build(now, period('2026-12-15', '2026-12-15', [{ ...day('2026-12-15', 3), calls: count }], [project('app', [session([{ calls: [{ at: local('2026-12-15', '09:00'), cost: 3 }] }])])])).before!.everySession
+    expect([before(1), before(2)]).toEqual([true, undefined])
+  })
+
   describe('when the sessions of one day were at work', () => {
     const at = (time: string, on = '2026-12-20') => local(on, time), minute = (time: string, on = '2026-12-20') => Math.floor(Date.parse(at(time, on)) / 60_000)
     const calls = (...times: string[]): TurnSpec => ({ calls: times.map(time => ({ at: at(time), cost: 1 })) })
@@ -369,9 +381,17 @@ describe('the Overview block', () => {
   it('says how much of each name is an estimate, by call', () => {
     const at = local('2026-12-15', '10:00:00')
     const work = session([{ calls: [{ at, cost: 3, model: 'Opus 5' }, { at, cost: 1, estimated: true, model: 'Kimi K3' }] }])
-    const { splits } = build(period('2026-12-15', '2026-12-15', [day('2026-12-15', 4, { models: { 'Opus 5': { cost: 3, tokens: 1 }, 'Kimi K3': { cost: 1, tokens: 1 } }, projects: { app: 4 } })], [project('app', [work])]))
+    const { splits, estimated } = build(period('2026-12-15', '2026-12-15', [day('2026-12-15', 4, { models: { 'Opus 5': { cost: 3, tokens: 1 }, 'Kimi K3': { cost: 1, tokens: 1 } }, projects: { app: 4 } })], [project('app', [work])]))
     expect(splits.model.rows.map(row => [row.name, row.estimated])).toEqual([['Opus 5', undefined], ['Kimi K3', 1]])
     expect(splits.project.rows[0]).toMatchObject({ name: 'app', cost: 4, estimated: 1 })
+    expect(estimated).toEqual([[10, 1]])
+  })
+
+  it('says which days hold estimates, and nothing when none does', () => {
+    const guess = local('2026-12-16', '10:00:00'), sure = local('2026-12-15', '10:00:00')
+    const over = (estimated: boolean) => build(period('2026-12-15', '2026-12-17', [day('2026-12-15', 3), day('2026-12-16', 2)], [project('app', [session([{ calls: [{ at: sure, cost: 3 }, { at: guess, cost: 2, estimated }] }])])]))
+    expect(over(true)).toMatchObject({ estimated: [[1, 2]], hours: { cells: [[0, 10, 3], [1, 10, 2, 2]] } })
+    expect(over(false)).not.toHaveProperty('estimated')
   })
 
   it('names a session without a title by the first prompt somebody typed', () => {

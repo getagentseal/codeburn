@@ -40,7 +40,7 @@ export function Bar({ title, sub, children }: { title: string; sub?: string; chi
   )
 }
 
-export function ViewBar({ title, alone, sub, dated, period, onPeriod, range, onRange, daily, filters, chosen = [], onClear, search, arrange }: {
+export function ViewBar({ title, alone, sub, dated, readAt, period, onPeriod, range, onRange, daily, filters, chosen = [], onClear, search, arrange }: {
   title: string
   /** The page shows one thing, which no dates or filters change. Says what stands under the title. */
   alone?: string
@@ -48,6 +48,8 @@ export function ViewBar({ title, alone, sub, dated, period, onPeriod, range, onR
   sub?: string
   /** False on a page with dates of its own. */
   dated: boolean
+  /** When the numbers on the page were read. Until they are read again, they are about the days up to then. */
+  readAt?: number | null
   period: Period
   onPeriod: (period: Period) => void
   range: DateRange | null
@@ -77,7 +79,7 @@ export function ViewBar({ title, alone, sub, dated, period, onPeriod, range, onR
 
   return (
     <>
-      <Bar title={title} sub={alone ?? (dated ? viewText(period, range) : sub)}>
+      <Bar title={title} sub={alone ?? (dated ? viewText(period, range, new Date(readAt ?? Date.now())) : sub)}>
         {dated && alone === undefined && <Segments label={t('next.period.label')} options={PERIODS.map(value => ({ value, label: t(`next.period.${value}`) }))} value={range ? null : period} onChange={onPeriod} />}
         {alone === undefined && <div ref={menus} className="next-menus">
           {dated && (

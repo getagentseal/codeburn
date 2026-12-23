@@ -220,6 +220,8 @@ export type DeviceSummary = {
   cacheCreateTokens: number
   cacheReadTokens: number
   totalTokens: number
+  /// Portion of `cost` priced from estimated tokens. Absent when nothing is.
+  estimatedCostUSD?: number
 }
 
 export type CombinedUsage = {
@@ -258,6 +260,8 @@ export type ClaudeConfigOption = {
 export type ClaudeConfigSelector = {
   selectedId: string | null
   options: ClaudeConfigOption[]
+  /** The sessions, compare, compare-periods and optimize reports can be limited to one as well. */
+  reports?: true
 }
 
 /// How much of the corpus is behind the numbers in this payload (#1110).

@@ -594,7 +594,7 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
     try {
       const isBackground = backgroundIndex !== undefined && args[backgroundIndex] === true
       // `background` is renderer scheduling metadata, not a CLI argument.
-      argv = build(...(backgroundIndex === undefined ? args : args.slice(0, backgroundIndex)))
+      argv = build(...args.filter((_, index) => index !== backgroundIndex))
       const baseOpts = readOpts()
       return {
         ok: true,
@@ -787,11 +787,11 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
       ...(byTask ? ['--by-task'] : []),
       ...rangeArgs(vRange(range)),
     ], 4),
-    'codeburn:getSessions': run((period: string, provider: string, range?: DateRange) => [
+    'codeburn:getSessions': run((period: string, provider: string, range?: DateRange, configSource?: string | null) => [
       'sessions', '--format', 'json', '--period', vPeriod(period),
       ...providerArgs(vProvider(provider)),
       ...projectArgs(),
-      ...rangeArgs(vRange(range)),
+      ...rangeArgs(vRange(range)), ...configSourceArgs(vConfigSource(configSource)),
     ], 3),
     // Drill-through report: plain session rows plus per-turn contribution
     // segments (day/category/branch/model/PR). Same filtering semantics as
@@ -800,14 +800,14 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
     // over all time is ~28MB, past the pipe cap. So it is fetched in fixed
     // slices, one after another (in parallel they would be parallel spawns on
     // the fallback path), and put back in report order here.
-    'codeburn:getSessionsContributions': async (period: string, provider: string, range?: DateRange, background?: boolean) => {
+    'codeburn:getSessionsContributions': async (period: string, provider: string, range?: DateRange, background?: boolean, configSource?: string | null) => {
       const entries: Array<{ index: number; row: unknown }> = []
       for (let part = 0; part < CONTRIBUTION_PARTS; part++) {
         const slice = await run((p: string, pv: string, r?: DateRange) => [
           'sessions', '--format', 'json', '--contributions', '--period', vPeriod(p),
           ...providerArgs(vProvider(pv)),
           ...projectArgs(),
-          ...rangeArgs(vRange(r)),
+          ...rangeArgs(vRange(r)), ...configSourceArgs(vConfigSource(configSource)),
           '--part', `${part}/${CONTRIBUTION_PARTS}`,
         ], 3)(period, provider, range, background)
         if (!slice.ok) return slice
@@ -817,61 +817,61 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
       return { ok: true, value: entries.sort((a, b) => a.index - b.index).map(entry => entry.row) }
     },
     // The same segments of one session, for its details.
-    'codeburn:getSessionParts': run((id: string, period: string, provider: string, range?: DateRange) => [
+    'codeburn:getSessionParts': run((id: string, period: string, provider: string, range?: DateRange, configSource?: string | null) => [
       'sessions', '--format', 'json', '--contributions', '--id', vToken(id), '--period', vPeriod(period),
       ...providerArgs(vProvider(provider)),
       ...projectArgs(),
-      ...rangeArgs(vRange(range)),
+      ...rangeArgs(vRange(range)), ...configSourceArgs(vConfigSource(configSource)),
     ]),
     // One session's cost diagnosis. Reads that transcript's content on demand;
     // never routed through serve (its output memo would hold the text).
     'codeburn:getSessionWhy': run((id: string) => ['sessions', '--id', vToken(id), '--why', '--format', 'json']),
-    'codeburn:getCompareModels': run((period: string, provider: string, range?: DateRange) => [
+    'codeburn:getCompareModels': run((period: string, provider: string, range?: DateRange, configSource?: string | null) => [
       'compare', '--format', 'json', '--period', vPeriod(period),
       ...providerArgs(vProvider(provider)),
       ...projectArgs(),
-      ...rangeArgs(vRange(range)),
+      ...rangeArgs(vRange(range)), ...configSourceArgs(vConfigSource(configSource)),
     ], 3),
-    'codeburn:getCompare': run((period: string, provider: string, modelA: string, modelB: string, range?: DateRange) => [
+    'codeburn:getCompare': run((period: string, provider: string, modelA: string, modelB: string, range?: DateRange, configSource?: string | null) => [
       'compare', '--format', 'json', '--period', vPeriod(period),
       ...providerArgs(vProvider(provider)),
       ...projectArgs(),
       '--model-a', vToken(modelA), '--model-b', vToken(modelB),
-      ...rangeArgs(vRange(range)),
+      ...rangeArgs(vRange(range)), ...configSourceArgs(vConfigSource(configSource)),
     ]),
     // Compare periods (B minus A). Both ranges are REQUIRED local YYYY-MM-DD
     // key pairs; the renderer computes the 7v7 default so argv stays explicit.
-    'codeburn:getPeriodCompare': run((rangeA: DateRange, rangeB: DateRange, provider: string, background?: boolean) => [
+    'codeburn:getPeriodCompare': run((rangeA: DateRange, rangeB: DateRange, provider: string, configSource?: string | null) => [
       'compare-periods', '--format', 'json',
       '--from-a', vRequiredRange(rangeA, 'A').from, '--to-a', vRequiredRange(rangeA, 'A').to,
       '--from-b', vRequiredRange(rangeB, 'B').from, '--to-b', vRequiredRange(rangeB, 'B').to,
       ...providerArgs(vProvider(provider)),
-      ...projectArgs(),
+      ...projectArgs(), ...configSourceArgs(vConfigSource(configSource)),
     ], 3),
-    'codeburn:getPeriodCompareSessions': run((rangeA: DateRange, rangeB: DateRange, provider: string, dimension: string, key: string) => {
+    'codeburn:getPeriodCompareSessions': run((rangeA: DateRange, rangeB: DateRange, provider: string, dimension: string, key: string, configSource?: string | null) => {
       if (!['project', 'model', 'tool', 'branch', 'work'].includes(dimension)) throw new CliError('bad-args', 'invalid drill-down dimension')
       return [
         'compare-periods', '--format', 'sessions',
         '--from-a', vRequiredRange(rangeA, 'A').from, '--to-a', vRequiredRange(rangeA, 'A').to,
         '--from-b', vRequiredRange(rangeB, 'B').from, '--to-b', vRequiredRange(rangeB, 'B').to,
         ...providerArgs(vProvider(provider)),
-        ...projectArgs(),
+        ...projectArgs(), ...configSourceArgs(vConfigSource(configSource)),
         '--dimension', dimension, '--key', vContributionKey(key),
       ]
     }),
     // Cohort mode: the facet query (models/projects/categories) and the report
     // for two models over an explicit selection. Same `compare` command, new
     // cohort-json format; project identities are exact, category is one id.
-    'codeburn:getCompareCohortModels': run((period: string, provider: string, range?: DateRange) => [
+    'codeburn:getCompareCohortModels': run((period: string, provider: string, range?: DateRange, configSource?: string | null) => [
       'compare', '--format', 'cohort-json', '--period', vPeriod(period), ...providerArgs(vProvider(provider)),
-      ...projectArgs(), ...rangeArgs(vRange(range)),
+      ...projectArgs(), ...rangeArgs(vRange(range)), ...configSourceArgs(vConfigSource(configSource)),
     ], 3),
     // The saved project filter still scopes the population; --project-id then
     // narrows it further to one identity the facet report offered.
-    'codeburn:getCompareCohort': run((period: string, provider: string, modelA: string, modelB: string, range?: DateRange, projects?: string[], category?: string) => [
+    'codeburn:getCompareCohort': run((period: string, provider: string, modelA: string, modelB: string, range?: DateRange, projects?: string[], category?: string, configSource?: string | null) => [
       'compare', '--format', 'cohort-json', '--period', vPeriod(period), ...providerArgs(vProvider(provider)),
       ...projectArgs(),
-      '--model-a', vToken(modelA), '--model-b', vToken(modelB), ...rangeArgs(vRange(range)),
+      '--model-a', vToken(modelA), '--model-b', vToken(modelB), ...rangeArgs(vRange(range)), ...configSourceArgs(vConfigSource(configSource)),
       ...(vProjectIds(projects)), ...(category ? ['--category', vCategory(category)] : []),
     ], 7),
     'codeburn:getYield': async (period: string, provider: string, range?: DateRange, background?: boolean) => {
@@ -907,11 +907,11 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
       ...projectArgs(),
       ...rangeArgs(vRange(range)),
     ], 3),
-    'codeburn:getOptimizeReport': run((period: string, provider: string, range?: DateRange) => [
+    'codeburn:getOptimizeReport': run((period: string, provider: string, range?: DateRange, configSource?: string | null) => [
       'optimize', '--format', 'json', '--period', vPeriod(period),
       ...providerArgs(vProvider(provider)),
       ...projectArgs(),
-      ...rangeArgs(vRange(range)),
+      ...rangeArgs(vRange(range)), ...configSourceArgs(vConfigSource(configSource)),
     ], 3),
     'codeburn:getDevices': run((period: string) => ['devices', '--format', 'json', '--period', vPeriod(period)]),
     'codeburn:getDevicesScan': run(() => ['devices', 'scan', '--format', 'json']),

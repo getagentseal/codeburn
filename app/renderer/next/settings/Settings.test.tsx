@@ -413,6 +413,15 @@ describe('Projects', () => {
     expect(saved().at(-1)).toEqual({ project: [], exclude: ['/Users/alex/shop', 'old'] })
   })
 
+  it('marks what projects cost where all of it together holds estimates', async () => {
+    mocks.getUnfilteredProjects = vi.fn(async () => ({ projects: PROJECTS, overview: { cost: 100, estimatedCost: 20 } }))
+    await open('Projects')
+    await screen.findAllByRole('switch')
+    const amounts = [...document.querySelectorAll('.cb-settings-amount')].map(amount => amount.textContent!)
+    expect(amounts.length).toBeGreaterThan(0)
+    expect(amounts.filter(text => !text.startsWith('~') && !text.startsWith('$0.00'))).toEqual([])
+  })
+
   it('hides every checkout of a project at once, and has the other pages read again', async () => {
     const both = { name: 'app', path: '/code/app', cost: 9, sessions: 2, checkouts: [{ name: 'app', path: '/code/app' }, { name: 'app-2', path: '/code/app-2' }] }
     mocks.getUnfilteredProjects = vi.fn(async () => ({ projects: [both] }))

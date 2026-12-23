@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 
 import { CliErrorPanel } from '../../components/CliErrorPanel'
 import { usePolled, type Polled } from '../../hooks/usePolled'
@@ -13,7 +13,7 @@ import { Card, Ghost, Page } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import { thanText } from '../overview/Overview'
 import { comparedOf, trendOf, type Compared } from '../overview/story'
-import { percentText, plainDay, whenText } from '../text'
+import { costText, nothingText, percentText, whenText } from '../text'
 import './breakdown.css'
 import { NotesCard, TokensCard, WorkCard } from './Models'
 import { Names } from './Names'
@@ -31,6 +31,7 @@ export type BreakdownProps = {
   configSource: string | null
   /** The page shows one project. */
   project: boolean
+  covers: ReactNode
   ready: boolean
   refreshToken: number
   ways: Ways
@@ -38,7 +39,7 @@ export type BreakdownProps = {
 
 const FIRST = { spend: 'project', models: 'model' } as const
 
-export function BreakdownPage({ view, period, provider, range, overview, configSource, project, ready, refreshToken, ways }: BreakdownProps) {
+export function BreakdownPage({ view, period, provider, range, overview, configSource, project, covers, ready, refreshToken, ways }: BreakdownProps) {
   const [shown, setShown] = useState<{ view: typeof view; by: By }>({ view, by: FIRST[view] })
   if (shown.view !== view) setShown({ view, by: FIRST[view] })
 
@@ -66,9 +67,7 @@ export function BreakdownPage({ view, period, provider, range, overview, configS
 
   const { total, firstDay } = block
   if (total.calls === 0 && total.cost <= 0) {
-    const filtered = project || provider !== 'all' || !!configSource
-    const why = data.hydration?.complete === false ? 'loading' : !firstDay ? 'nothing.ever' : range && range.to < firstDay ? 'nothing.before' : filtered ? 'nothing.filtered' : 'nothing.period'
-    return <Page><header><p className="cb-lead">{t(`next.over.${why}`, firstDay ? { day: plainDay(firstDay) } : undefined)}</p>{status}</header>{why === 'loading' && <Ghosts />}</Page>
+    return <Page><header><p className="cb-lead">{nothingText(data, range, project || provider !== 'all' || !!configSource)}</p>{covers}{status}</header>{data.hydration?.complete === false && <Ghosts />}</Page>
   }
 
   const coming = !full && !error
@@ -79,8 +78,8 @@ export function BreakdownPage({ view, period, provider, range, overview, configS
   const down = block.breakdown
   const known = down?.models.reduce((sum, row) => sum + row.cost, 0) ?? 0, lost = known < total.cost * 0.995 ? total.cost - known : 0
   return (
-    <Page>
-      <header><Figures data={data} compared={compared} than={than} when={when} project={project} />{status}</header>
+    <Page guess={isEstimatedCost(total.cost, estimatedPortion(data.current))}>
+      <header><Figures data={data} compared={compared} than={than} when={when} project={project} />{covers}{status}</header>
       {by && (
         <div className="cb-by cb-breakdown-by">
           <span aria-hidden="true">{t('next.over.chart.by')}</span>
@@ -107,8 +106,8 @@ function Figures({ data, compared, than, when, project }: { data: MenubarPayload
   const halves = compared?.than.kind === 'halves' ? 'halves.' : ''
   const figures: Figure[] = [
     cost > 0 ? {
-      name: t('next.over.figures.cost'), value: `${guess ? '~' : ''}${formatMoney(cost)}`, ...(guess ? { more: t('next.over.figures.cost.estimated', { amount: formatMoney(estimated) }) } : {}),
-      note: trend ? t(`next.over.figures.cost.${halves}${trend.kind}`, { by: by!, than, before: formatMoney(compared.before.cost) }) : when,
+      name: t('next.over.figures.cost'), value: costText(cost, guess), ...(guess ? { more: t('next.over.figures.cost.estimated', { amount: formatMoney(estimated) }) } : {}),
+      note: trend ? t(`next.over.figures.cost.${halves}${trend.kind}`, { by: by!, than, before: costText(compared.before.cost, guess) }) : when,
     } : { name: t('next.over.tokens'), value: formatCompact(tokens), note: current.unpricedModels?.length ? t('next.over.figures.cost.unknown') : when },
     ...(['project', 'model', 'work', 'branch'] as const).flatMap((by): Figure[] => {
       const top = by === 'project' && project ? null : topOf(block, by)

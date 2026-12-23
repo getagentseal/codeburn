@@ -4,6 +4,7 @@ import { CliErrorPanel } from '../../components/CliErrorPanel'
 import { usePolled, type Polled } from '../../hooks/usePolled'
 import { useYieldOnRequest } from '../../hooks/useYieldOnRequest'
 import { t } from '../../i18n'
+import { estimatedPortion, isEstimatedCost } from '../../lib/format'
 import { codeburn } from '../../lib/ipc'
 import { localDateKey } from '../../lib/period'
 import { ACT_SLOW_MS } from '../../lib/refreshCadence'
@@ -108,7 +109,7 @@ export function TodayPage({ provider, overview, configSource, project, computers
   const waiting = whole && (pulls === null || pulls.length > 0) && <WaitingCard rows={pulls} failed={!!pullsPolled.error} onAll={onPulls} />
 
   return (
-    <Page>
+    <Page guess={isEstimatedCost(cost, estimatedPortion(current))}>
       <header>
         {unread ? <p className="cb-lead">{t('next.today.unread', { day: longDay(day) })}</p> : nothing
           ? <p className="cb-lead">{t(reading ? 'next.over.loading' : !first ? 'next.over.nothing.ever' : filtered ? 'next.over.nothing.filtered' : 'next.today.nothing')}</p>

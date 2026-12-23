@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react'
+
 import './compare.css'
 
 import { t } from '../../i18n'
@@ -13,6 +15,8 @@ export type CompareProps = {
   view: 'compare' | 'periods'
   period: Period
   provider: string
+  /** The Claude account the comparison is limited to. */
+  account: string | null
   range: DateRange | null
   refreshToken: number
   ready: boolean
@@ -22,6 +26,11 @@ export type CompareProps = {
   workName: (key: string) => string
   /** Opens the sessions of other days than the ones of the bar. */
   onInspect: (range: DateRange, filters: InvestigationFilters, sessionId?: string) => void
+  covers: ReactNode
+  /** Why there is nothing, when there is nothing. */
+  nothing: string
+  /** Something besides the days limits the page. */
+  filtered: boolean
   ways: Ways
 }
 

@@ -8,6 +8,8 @@ import { LOCALES, setCurrentLocale } from '../../i18n'
 import { setActiveCurrency } from '../../lib/format'
 import { localDateKey } from '../../lib/period'
 import type { MenubarPayload } from '../../lib/types'
+import { readChoice } from '../compare/days'
+import { keepPair, readPair } from '../compare/pair'
 import { OverviewPage, type OverviewProps } from './Overview'
 import { sampleBlock, samplePayload, totals } from './sample'
 
@@ -52,6 +54,120 @@ const figures = () => document.querySelector('.cb-figures')!.textContent
 /** Name, value and note of the figures, from the first on. */
 const first = (n = 1) => [...document.querySelectorAll('.cb-figures > div')].slice(0, n).map(figure => [...figure.children].map(part => part.textContent))
 const tip = () => document.querySelector('.cb-tip')!.textContent
+
+describe('numbers of the day before', () => {
+  it('count the day that was not read yet neither as nothing used nor towards the end of the month', async () => {
+    const seen = () => [card(/^On course for/).textContent, document.querySelectorAll('.cb-strip [data-mark], .cb-strip i').length]
+    await show(samplePayload(sampleBlock()))
+    const before = seen()
+    cleanup(); clearPolledMemo()
+    vi.setSystemTime(new Date(2026, 11, 23, 8))
+    await show(samplePayload(sampleBlock()))
+    expect(seen()).toEqual(before)
+    cleanup(); clearPolledMemo()
+    vi.setSystemTime(new Date(2027, 0, 2, 8))
+    await show(samplePayload(sampleBlock()))
+    expect(seen()).toEqual([expect.stringContaining('On course for $124 in December'), before[1]])
+  })
+})
+
+describe('work without a price', () => {
+  const daily = (over: object) => Array.from({ length: 5 }, (_, i) => ({ date: `2026-12-${18 + i}`, cost: 0, savingsUSD: 0, calls: 3, ...over })) as MenubarPayload['history']['daily']
+  const shown = async (over: object) => {
+    const data = samplePayload(sampleBlock())
+    await show({ ...data, history: { ...data.history, daily: daily(over) } })
+    return [...document.querySelectorAll('.cb-tile h2, .cb-tile h3')].map(title => title.textContent).find(title => title?.includes('December'))
+  }
+  it('is not called nothing, and free work is not called unknown', async () => {
+    expect(await shown({})).toBe('Nothing used in December has a known price')
+    cleanup(); clearPolledMemo()
+    expect(await shown({ savingsUSD: 2 })).toBe('$0 in December')
+    cleanup(); clearPolledMemo()
+    expect(await shown({ calls: 0 })).toBe('Nothing used in December yet')
+  })
+})
+
+describe('amounts that hold estimates', () => {
+  const SHARE = { providerDetails: [{ id: 'claude', label: 'Claude', cost: 100, estimatedCostUSD: 30 }] }
+  /** Sonnet 5 is estimated, 10 on Wednesday and 20 on Sunday, and so is most of site. */
+  const guessed = (over: object = {}) => {
+    const block = sampleBlock()
+    block.splits.model.rows[1]!.estimated = 30
+    block.splits.project.rows[1]!.estimated = 20
+    return { ...block, estimated: [[1, 10], [5, 20]] as Array<[number, number]>, hours: { ...block.hours, cells: [[1, 9, 30], [1, 10, 20, 10], [3, 10, 20], [5, 15, 20, 20], [7, 11, 10]] as Array<[number, number, number, number?]> }, ...over }
+  }
+  it('are marked wherever they stand, by what is known of the part and else by the whole', async () => {
+    await show(samplePayload(guessed(), SHARE))
+    const chart = card(/^Wednesday cost the most/), columns = [...chart.querySelectorAll('.cb-columns [data-mark]')].map(mark => mark.getAttribute('aria-label')!.split(', ').at(-1))
+    expect(chart.textContent).toContain('Wednesday cost the most, ~$50.00')
+    expect(columns.filter(text => text !== '$0.00')).toEqual(['~$50.00', '$20.00', '~$20.00', '$10.00'])
+    expect(chart.textContent).toContain('Average, ~$12.50 a day')
+    const hours = card(/of the cost falls between/)
+    expect([...hours.querySelectorAll('.cb-hours b')].map(sum => sum.textContent).filter(Boolean)).toEqual(['~$50.00', '$20.00', '~$20.00', '$10.00'])
+    expect(hours.querySelector('.cb-shades')!.textContent).toContain('$30.00 an hour')
+    expect(hours.querySelector('[aria-label$=", 10:00, ~$20.00"]')).not.toBeNull()
+    expect(card(/^On course for ~\$/).textContent).toContain('~$88.00 so far')
+    expect(card(/^api is up \$30.00 while site is down ~\$12.00$/)).toBeTruthy()
+    expect([...document.querySelectorAll('.cb-stop')].map(stop => stop.textContent)).toEqual(expect.arrayContaining(['Opus 5.5$60.00', 'Sonnet 5~$30.00', 'Haiku 4.5$10.00', 'api$70.00', 'site~$25.00', 'Other~$5.00']))
+  })
+  it('are all marked where an older command line tool only knows it of the whole', async () => {
+    await show(samplePayload({ ...guessed(), estimated: undefined }, SHARE))
+    expect(card(/^Wednesday cost the most, ~\$50.00$/).querySelectorAll('[aria-label$="~$20.00"]')).toHaveLength(2)
+  })
+  it('are not marked where nothing is estimated', async () => {
+    await show(samplePayload(sampleBlock()))
+    expect(document.querySelector('.cb-content')!.textContent).not.toContain('~$')
+  })
+  it('say it of the month by what its tools cost, and of each computer by its own', async () => {
+    mocks.getPlans.mockResolvedValue({ month: { cost: 88, savings: 0, calls: 9, tools: { claude: { cost: 60, calls: 8 }, cursor: { cost: 28, calls: 1, estimated: 28 } } } })
+    await show(samplePayload(sampleBlock()))
+    expect(await screen.findByText(/^On course for ~\$/)).toBeTruthy()
+    cleanup(); clearPolledMemo()
+    await show(joint({}, { error: undefined, cost: 80, sessions: 3, estimatedCostUSD: 8 }), { scope: 'combined' })
+    expect(card(/computer/i).textContent).toContain('~$80.00')
+    expect(first()[0][1]).toBe('~$180.00')
+  })
+})
+
+describe('the ways to Compare', () => {
+  const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
+  it('lead to the two periods the card is about', async () => {
+    await show(samplePayload(sampleBlock()))
+    press('Compare periods')
+    expect(ways.go).toHaveBeenCalledWith('periods')
+    expect(readChoice()).toMatchObject({ last7: false, before: { from: '2026-12-07', to: '2026-12-14' }, now: { from: '2026-12-15', to: '2026-12-22' } })
+    cleanup(); clearPolledMemo()
+    const block = sampleBlock()
+    await show(samplePayload({ ...block, recent: totals({ from: '2026-12-19', to: '2026-12-22' }), before: { ...block.before!, from: '2026-12-15', to: '2026-12-18' } }))
+    press('Compare periods')
+    expect(readChoice()).toMatchObject({ before: { from: '2026-12-15', to: '2026-12-18' }, now: { from: '2026-12-19', to: '2026-12-22' } })
+  })
+  it('lead to the two models the card names, else to those looked at last', async () => {
+    const block = sampleBlock()
+    keepPair({ a: 'x', b: 'y' })
+    await show(samplePayload(block))
+    press('Compare two')
+    expect(ways.go).toHaveBeenCalledWith('compare')
+    expect(readPair()).toEqual({ a: 'Opus 5.5', b: 'Sonnet 5' })
+    cleanup(); clearPolledMemo()
+    keepPair({ a: 'x', b: 'y' })
+    await show(samplePayload({ ...block, models: [] }))
+    press('Compare two')
+    expect(readPair()).toEqual({ a: 'x', b: 'y' })
+  })
+})
+
+describe('the input from the cache', () => {
+  it('is not recorded, not zero, where the tool says nothing about a cache', async () => {
+    const block = sampleBlock(), bare = { inputTokens: 900, cacheReadTokens: 0, cacheWriteTokens: 0 }
+    const value = () => [...document.querySelectorAll('.cb-figures > div')].map(figure => [...figure.children].map(part => part.textContent)).find(([name]) => name === 'Input from cache')!.slice(1)
+    await show(samplePayload({ ...block, total: { ...block.total, ...bare }, before: { ...block.before!, ...bare } }))
+    expect(value()).toEqual(['Not recorded', ''])
+    cleanup(); clearPolledMemo()
+    await show(samplePayload({ ...block, total: { ...block.total, ...bare, cacheWriteTokens: 100 } }))
+    expect(value()[0]).toBe('0%')
+  })
+})
 
 describe('the first lines', () => {
   it('say what was used, against what, and where the change came from', async () => {
@@ -163,8 +279,16 @@ describe('the first lines', () => {
   })
 
   it('call a count that misses old sessions at least that many', async () => {
-    await show(samplePayload(sampleBlock(), { sessionCountBasis: 'partial' }))
+    await show(samplePayload(sampleBlock({ total: totals({ everySession: undefined }) }), { sessionCountBasis: 'partial' }))
     expect(document.querySelector('.cb-figures')!.textContent).toContain('≥ 6at most $16.67 a session')
+  })
+
+  it('say the exact count when the sessions there are hold everything, whatever older days recorded', async () => {
+    await show(samplePayload(sampleBlock(), { sessionCountBasis: 'partial' }))
+    expect(figures()).toContain('Sessions6+20% from 5')
+    cleanup(); clearPolledMemo()
+    await show(samplePayload(sampleBlock({ before: totals({ sessions: 5, everySession: undefined }) }), { sessionCountBasis: 'partial' }))
+    expect(figures()).toContain('Sessions6$16.67 a session')
   })
 
   it('explain that subagents count as sessions of their own', async () => {

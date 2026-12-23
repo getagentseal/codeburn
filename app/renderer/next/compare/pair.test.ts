@@ -16,7 +16,7 @@ const prompts = (...kinds: Array<ReturnType<typeof kindOf>>) => ({ kinds, sessio
 const shared = (a: number, b: number, count = 10): Shared => ({ category: `${a}${b}`, name: '', value: { a, b }, count: { a: count, b: count }, better: cheaper(a, b) })
 
 describe('which two', () => {
-  const models = ['x', 'y', 'z'].map(id => modelOf(id))
+  const models = ['x', 'y', 'z'].map(id => modelOf(id, { model: id }))
   it('starts with the two used the most', () => {
     expect(pairOf(models, null)).toEqual({ a: 'x', b: 'y' })
     expect(pairOf(models.slice(0, 1), null)).toBeNull()
@@ -28,6 +28,11 @@ describe('which two', () => {
     expect(pairOf(models, { a: 'x', b: 'gone' })).toEqual({ a: 'x', b: 'y' })
     expect(pairOf(models, { a: 'x', b: 'x' })).toEqual({ a: 'y', b: 'x' })
   })
+  it('knows them by name too, as other pages have them', () => {
+    const named = [modelOf('Opus', { model: 'opus-1' }), modelOf('Opus', { model: 'opus-2' }), modelOf('Sonnet', { model: 'sonnet-5' })]
+    expect(pairOf(named, { a: 'Sonnet', b: 'Opus' })).toEqual({ a: 'sonnet-5', b: 'opus-1' })
+    expect(pairOf(named, { a: 'Sonnet', b: '' })).toEqual({ a: 'sonnet-5', b: 'opus-1' })
+  })
   it('remembers them, and reads nothing out of something broken', () => {
     expect(readPair()).toBeNull()
     keepPair({ a: 'x', b: 'z' })
@@ -35,7 +40,7 @@ describe('which two', () => {
     for (const broken of ['{', '{"a":1,"b":"z"}', '{"a":"x"}', '3']) { localStorage.setItem('codeburn.compareModels.v1', broken); expect(readPair()).toBeNull() }
   })
   it('calls two models with one name by their ids', () => {
-    expect([...namesOf([modelOf('opus-1', { name: 'Opus' }), modelOf('opus-2', { name: 'Opus' }), modelOf('s', { name: 'Sonnet' }), modelOf('old', { name: undefined })]).values()]).toEqual(['opus-1', 'opus-2', 'Sonnet', 'old'])
+    expect([...namesOf([modelOf('Opus', { model: 'opus-1' }), modelOf('Opus', { model: 'opus-2' }), modelOf('Sonnet'), modelOf('', { model: 'old', name: undefined })]).values()]).toEqual(['opus-1', 'opus-2', 'Sonnet', 'old'])
   })
 })
 

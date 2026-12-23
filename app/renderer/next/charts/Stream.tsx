@@ -1,16 +1,16 @@
 import { useRef, useState } from 'react'
 
-import { formatMoney } from '../../lib/format'
 import type { Band, Stop, Stream as Layout } from '../overview/story'
 import { hideTip, tipOn, useMarks, walkMarks, type TipText } from './Tip'
 
 /** Names in columns, with bands for how much goes from one to the next. Pointing at
  *  a name follows it through the whole picture. */
-export function Stream({ label, stream, titles, nameOf, tipOf, bandTip, onOpen }: {
+export function Stream({ label, stream, titles, nameOf, amountOf, tipOf, bandTip, onOpen }: {
   label: string
   stream: Layout
   titles: string[]
   nameOf: (stop: Stop) => string
+  amountOf: (stop: Stop) => string
   tipOf: (stop: Stop) => TipText
   bandTip: (band: Band) => TipText
   /** Undefined for a name that opens nothing. */
@@ -40,11 +40,11 @@ export function Stream({ label, stream, titles, nameOf, tipOf, bandTip, onOpen }
         return (
           <button
             key={stop.id} type="button" data-mark tabIndex={i ? -1 : 0} className="cb-stop" aria-disabled={open ? undefined : true} onClick={open}
-            aria-label={`${titles[stop.column]}: ${nameOf(stop)}, ${formatMoney(stop.cost)}`}
+            aria-label={`${titles[stop.column]}: ${nameOf(stop)}, ${amountOf(stop)}`}
             style={{ '--x': `calc(${x(stop.column)})`, '--w': `calc(${w(stop.column)})`, '--y': `${stop.top}px`, '--v': `${stop.height}px`, ...(stop.color ? { '--c': stop.color } : {}) }}
             onPointerEnter={event => { setFollowed(stop); tip.onPointerEnter(event) }} onFocus={event => { setFollowed(stop); tip.onFocus(event) }} onPointerLeave={leave} onBlur={leave}
           >
-            <span><b className="cb-cut">{nameOf(stop)}</b><em>{formatMoney(stop.cost)}</em></span>
+            <span><b className="cb-cut">{nameOf(stop)}</b><em>{amountOf(stop)}</em></span>
           </button>
         )
       })}

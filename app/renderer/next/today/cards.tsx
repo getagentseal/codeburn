@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { ProviderLogo } from '../../components/ProviderLogo'
 import type { YieldOnRequest } from '../../hooks/useYieldOnRequest'
 import { localeTag, t } from '../../i18n'
-import { estimatedPortion, formatCount, formatMoney, isEstimatedCost } from '../../lib/format'
+import { estimatedPortion, formatCount, isEstimatedCost } from '../../lib/format'
 import { codeburn } from '../../lib/ipc'
 import { localDateKey } from '../../lib/period'
 import type { MenubarPayload } from '../../lib/types'
@@ -15,7 +15,7 @@ import { comparedOf, shippedOf, trendOf } from '../overview/story'
 import { idsOf, timeText, titleOf, type Pull } from '../pulls/rules'
 import { stateText } from '../pulls/words'
 import { outcomeOf, resultsOf } from '../sessions/rows'
-import { clockText, longDay, pastText, percentText } from '../text'
+import { clockText, costText, longDay, pastText, percentText } from '../text'
 import { openSession, type OnSession } from './DayCard'
 import { dearOf, decidingOf, missingOf, roomsOf, waitingOf, workedOf, type liveOf, type Worked } from './rules'
 import { amountOf, counted, nameOf } from './words'
@@ -66,7 +66,7 @@ export function LiveCard({ block, sessions, minutes, then, provider, today, tool
                 </span>
                 <span className="pic">{full !== null && <><span className="cb-meter"><i style={{ '--v': `${full * 100}%` }} /></span><small>{t('next.today.live.context', { share: percentText(full) })}</small></>}</span>
                 <span className="r">{worked && <b>{amountOf(worked)}</b>}<small>{old ? worked && worked.cost > 0 && t('next.today.live.part') : t('next.today.live.since', { time: clockText(new Date(began)) })}</small></span>
-                {dear && <small className="cb-today-dear">{t('next.today.live.dear', { then: formatMoney(dear[0]), now: formatMoney(dear[1]) })}</small>}
+                {dear && <small className="cb-today-dear">{t('next.today.live.dear', { then: costText(dear[0], !!worked?.estimated), now: costText(dear[1], !!worked?.estimated) })}</small>}
               </>
             )
             return worked
@@ -129,10 +129,10 @@ export function YesterdayCard({ day, data, failed, outcome, account, toolName, o
   const cost = block?.total.cost ?? current.cost, count = block?.total.sessions ?? current.sessions, calls = block?.total.calls ?? current.calls
   if (calls === 0 && cost <= 0) return <Card title={t('next.today.yesterday.nothing')} hint={longDay(day)} />
 
-  const compared = block ? comparedOf(block, 'today', { from: day, to: day }) : null
+  const compared = block ? comparedOf(block, 'today', { from: day, to: day }) : null, guess = isEstimatedCost(cost, estimatedPortion(current))
   // Without a price there is nothing to hold against the day before.
   const trend = compared && cost > 0 && trendOf(cost, compared.before.cost)
-  const than = trend && t(`next.over.figures.cost.${trend.kind}`, { by: trend.kind === 'times' ? Math.round(trend.by) : percentText(trend.by), than: t('next.over.than.dayBefore'), before: formatMoney(compared.before.cost) })
+  const than = trend && t(`next.over.figures.cost.${trend.kind}`, { by: trend.kind === 'times' ? Math.round(trend.by) : percentText(trend.by), than: t('next.over.than.dayBefore'), before: costText(compared.before.cost, guess) })
   const worked = block ? workedOf(block) : []
   const results = resultsOf(outcome.report), shipped = outcome.report && shippedOf(outcome.report)
   const became = (session: Worked) => outcomeOf(results, { project: session.folder, sessionId: session.id })
@@ -147,14 +147,14 @@ export function YesterdayCard({ day, data, failed, outcome, account, toolName, o
     </li>
   )
   return (
-    <Card title={cost > 0 ? t('next.today.yesterday.title', { amount: `${isEstimatedCost(cost, estimatedPortion(current)) ? '~' : ''}${formatMoney(cost)}`, sessions: formatCount(count, 'session') }) : t('next.today.yesterday.plain', { sessions: formatCount(count, 'session') })} hint={than || (cost > 0 && t('next.today.yesterday.prices'))}>
+    <Card title={cost > 0 ? t('next.today.yesterday.title', { amount: costText(cost, guess), sessions: formatCount(count, 'session') }) : t('next.today.yesterday.plain', { sessions: formatCount(count, 'session') })} hint={than || (cost > 0 && t('next.today.yesterday.prices'))}>
       <ul className="cb-saving">
         {top.map((session, i) => line(session, partOf(session, i === 0)))}
         {worked.filter(session => !top.includes(session) && became(session) === 'reverted').slice(0, UNDONE).map(session => line(session, ''))}
         {shipped && !account && (
           <li>
             <b>{shipped.commits.toLocaleString(localeTag())}</b>
-            <div><p>{t('next.over.figures.commits')}</p>{shipped.perCommit !== null && <p>{t('next.over.figures.perCommit', { amount: formatMoney(shipped.perCommit) })}</p>}</div>
+            <div><p>{t('next.over.figures.commits')}</p>{shipped.perCommit !== null && <p>{t('next.over.figures.perCommit', { amount: costText(shipped.perCommit, guess) })}</p>}</div>
           </li>
         )}
       </ul>

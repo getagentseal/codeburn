@@ -73,6 +73,8 @@ describe('the chart', () => {
     const filtered = { rows: [{ name: 'Sonnet 5', cost: 30 }, { name: 'Tiny', cost: 1 }], cells: [] }
     const colors = colorsOf('model', filtered, block.splits.model)
     expect(colors.get('Sonnet 5')).toBe(colorsOf('model', block.splits.model).get('Sonnet 5'))
+    const priceless = { rows: [{ name: 'mystery-coder-9', cost: 0, tokens: 2_400_000 }, { name: 'unused', cost: 0, tokens: 0 }], cells: [] }
+    expect([...colorsOf('model', priceless).keys()]).toEqual(['mystery-coder-9'])
     expect(new Set(colors.values()).size).toBe(2)
   })
 

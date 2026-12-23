@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useDeferredValue, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { CliErrorPanel } from '../../components/CliErrorPanel'
 import { usePolled } from '../../hooks/usePolled'
@@ -10,6 +10,7 @@ import { providerLabel } from '../../lib/providers'
 import { reportMemoKey } from '../../lib/reportMemoKey'
 import type { DateRange, Period, SessionDrillRow, SessionRow } from '../../lib/types'
 import { rowForKey, sessionRowKey } from '../../sections/Sessions'
+import { Stale } from '../notices/Trouble'
 import { Ghost, Page } from '../overview/Card'
 import { SessionList } from './List'
 import { SessionPage } from './Session'
@@ -18,6 +19,8 @@ import { type Group, outcomeOf, type Outcome, readSort, resultsOf, searchRows, s
 export type SessionsProps = {
   period: Period
   provider: string
+  /** The Claude account the list is limited to. */
+  account: string | null
   range: DateRange | null
   refreshToken: number
   ready: boolean
@@ -40,11 +43,12 @@ export type SessionsProps = {
   unpriced: readonly string[]
   /** The cost of these days on the Overview, when it counts the same things. */
   total: number | null
-  /** Session files are still being read for the first time. */
-  reading: boolean
+  /** Why there is nothing, when there is nothing. */
+  nothing: string
+  covers: ReactNode
 }
 
-export function SessionsPage({ period, provider, range, refreshToken, ready, filters, onFilters, query, onQuery, open, onOpen, onGone, sort: sortedBy, onSort, visible, onVisible, tools, workName, unpriced, total, reading }: SessionsProps) {
+export function SessionsPage({ period, provider, account: limit, range, refreshToken, ready, filters, onFilters, query, onQuery, open, onOpen, onGone, sort: sortedBy, onSort, visible, onVisible, tools, workName, unpriced, total, nothing, covers }: SessionsProps) {
   const [group, setGroup] = useState<Group>('day')
   const [account, setAccount] = useState('')
   const [outcome, setOutcome] = useState<Outcome | null>(null)
@@ -52,9 +56,9 @@ export function SessionsPage({ period, provider, range, refreshToken, ready, fil
   const filterKey = filtersToKey(filters)
 
   const plain = usePolled<SessionRow[]>(
-    () => range ? codeburn.getSessions(period, provider, range) : codeburn.getSessions(period, provider),
-    [period, provider, range?.from, range?.to, refreshToken],
-    { enabled: ready && !chosen, memoKey: reportMemoKey('sessions', period, provider, range) },
+    () => codeburn.getSessions(period, provider, range ?? undefined, false, limit),
+    [period, provider, limit, range?.from, range?.to, refreshToken],
+    { enabled: ready && !chosen, memoKey: reportMemoKey('sessions', period, provider, range, limit ?? '') },
   )
   // A chosen day can lie outside the days of the bar.
   const days = useMemo<DateRange | null>(() => {
@@ -63,9 +67,9 @@ export function SessionsPage({ period, provider, range, refreshToken, ready, fil
     return { from: all[0]!, to: all.at(-1)! }
   }, [filters.days, range?.from, range?.to])
   const split = usePolled<SessionDrillRow[]>(
-    () => days ? codeburn.getSessionsContributions(period, provider, days) : codeburn.getSessionsContributions(period, provider),
-    [period, provider, days?.from, days?.to, refreshToken],
-    { enabled: ready && chosen, memoKey: reportMemoKey('sessioncontrib-v2', period, provider, days) },
+    () => codeburn.getSessionsContributions(period, provider, days ?? undefined, false, limit),
+    [period, provider, limit, days?.from, days?.to, refreshToken],
+    { enabled: ready && chosen, memoKey: reportMemoKey('sessioncontrib-v2', period, provider, days, limit ?? '') },
   )
   const { data, error } = chosen ? split : plain
   const rows = useMemo(() => (data ?? []) as SessionDrillRow[], [data])
@@ -121,14 +125,15 @@ export function SessionsPage({ period, provider, range, refreshToken, ready, fil
     if (error) return <CliErrorPanel error={error} subject={t('common.subject.sessions')} />
     return <Page><Ghost label={t('next.over.loading')} /></Page>
   }
+  if (rows.length === 0 && !chosen) return <Page ref={page}><header><p className="cb-lead">{nothing}</p>{covers}{error && <Stale error={error} />}</header></Page>
   return (
     <Page ref={page}>
       {openRow
-        ? <SessionPage key={sessionRowKey(openRow)} row={openRow} rows={rows} filters={filters} toolName={toolName} workName={workName} work={work} results={results} unpriced={unpriced} period={period} provider={provider} range={days} onBack={() => onOpen(null)} onOpen={onOpen} />
+        ? <SessionPage key={sessionRowKey(openRow)} row={openRow} rows={rows} filters={filters} toolName={toolName} workName={workName} work={work} results={results} unpriced={unpriced} period={period} provider={provider} limit={limit} range={days} onBack={() => onOpen(null)} onOpen={onOpen} />
         : (
           <SessionList
-            entries={listed} period={period} range={range} group={group} onGroup={setGroup} sort={sort} onSort={column => onSort(sortText(sort, column))}
-            visible={visible} onVisible={onVisible} toolName={toolName} unpriced={unpriced} error={error} reading={reading}
+            entries={listed} covers={covers} period={period} range={range} group={group} onGroup={setGroup} sort={sort} onSort={column => onSort(sortText(sort, column))}
+            visible={visible} onVisible={onVisible} toolName={toolName} unpriced={unpriced} error={error}
             total={chosen || words.trim() || only || account ? null : total}
             part={chosen ? { full: listed.reduce((sum, entry) => sum + entry.row.cost, 0), unsplit: picked.unattributable } : null}
             query={words.trim()} onClear={words.trim() ? () => onQuery('') : chosen ? () => onFilters(EMPTY_FILTERS) : undefined}
