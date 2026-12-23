@@ -86,6 +86,20 @@ describe('QuotaService', () => {
       expect(seen).toEqual([['codex', 'abc', 'someone@example.com', 1000], ['kimi', undefined, undefined, 1000]])
     })
 
+    it('says when a row was read, and goes on saying so while later readings fail', async () => {
+      let now = 1000, answer: object = { quota: quota('codex') }
+      const { made } = service({ codex: vi.fn(async () => answer), refreshMs: 0, now: () => now })
+      const row = async () => (await made.getQuota({ disabled: only('codex') }))[0]!
+      expect(await row()).toEqual({ ...quota('codex'), readAt: 1000 })
+      now = 5000
+      answer = { quota: { ...quota('codex'), connection: 'transientFailure' as const } }
+      expect(await row()).toMatchObject({ connection: 'transientFailure', readAt: 1000 })
+      answer = { quota: quota('codex'), partial: true }
+      expect(await row()).toMatchObject({ connection: 'connected', readAt: 5000, partial: true })
+      answer = { quota: { ...quota('codex'), connection: 'disconnected' as const, connectable: true } }
+      expect(await row()).not.toHaveProperty('readAt')
+    })
+
     it('never passes on numbers held over from an earlier read, a failure or a rate limit', async () => {
       const answers = [
         { quota: quota('codex') },

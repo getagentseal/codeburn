@@ -43,6 +43,7 @@ const CHANNELS = [
   'codeburn:getTimeline',
   'codeburn:getQuota',
   'codeburn:watchLimits',
+  'codeburn:getLimitHistory',
   'codeburn:getPlans',
   'codeburn:getActReport',
   'codeburn:getModels',
@@ -193,6 +194,7 @@ const ARGV_CASES: Array<{ channel: string; args: unknown[]; argv: string[] }> = 
   { channel: 'codeburn:removeAlias', args: ['unknown-model'], argv: ['model-alias', '--remove', 'unknown-model'] },
   { channel: 'codeburn:removeDevice', args: ['studio-mac'], argv: ['devices', 'rm', 'studio-mac'] },
   { channel: 'codeburn:setPlan', args: ['claude-max', 'claude'], argv: ['plan', 'set', 'claude-max', '--provider', 'claude'] },
+  { channel: 'codeburn:setPlan', args: ['custom', 'codex', 62.5], argv: ['plan', 'set', 'custom', '--provider', 'codex', '--monthly-usd', '62.5'] },
   { channel: 'codeburn:resetPlan', args: ['cursor'], argv: ['plan', 'reset', '--provider', 'cursor'] },
   { channel: 'codeburn:exportData', args: ['json', 'all', '/tmp/codeburn-export'], argv: ['export', '-f', 'json', '-o', '/tmp/codeburn-export', '--provider', 'all'] },
   // Plugin management

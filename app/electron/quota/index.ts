@@ -227,8 +227,11 @@ export class QuotaService {
         await this.changeBlocked(saved => { if (saved[provider] === blocked[provider]) delete saved[provider] })
       }
       if (this.controllers[provider] === controller) this.controllers[provider] = undefined
-      if (result.quota.connection === 'connected' && !result.partial) fresh.push({ quota: result.quota, account: result.account, accountName: result.accountName, at: this.deps.now() })
-      return retainOnFailure(result.quota)
+      if (result.quota.connection !== 'connected') return retainOnFailure(result.quota)
+      const at = this.deps.now()
+      if (result.partial) return { ...result.quota, readAt: at, partial: true }
+      fresh.push({ quota: result.quota, account: result.account, accountName: result.accountName, at })
+      return { ...result.quota, readAt: at }
     }
     // The other cards do not wait for a slow agy. Its row is the last one, or unknown, until the answer
     // is put in the cache for the next poll.

@@ -60,9 +60,18 @@ export type QuotaProvider = {
    *  expired token), or when a stuck "waiting" is capped to an actionable state,
    *  so the card shows the Connect affordance. */
   connectable?: boolean
+  /** When the service gave these numbers, which outlive a reading that fails. */
+  readAt?: number
+  /** A part of the answer did not arrive, so it is not in the limit history. */
+  partial?: true
 }
 
 export type ProviderName = QuotaProvider['provider']
+
+/** What the desktop app keeps of the limits (app/electron/quota/limit-history.ts): a limit stood at
+ *  `usedFraction` on every reading from `at` to `until`. */
+export type LimitReading = { at: number; until: number; usedFraction: number; resetsAt: number | null; plan?: string }
+export type LimitCourse = { provider: string; /** Tells the accounts of a tool apart. */ account: number; window: string; readings: LimitReading[] }
 
 // ————— src/menubar-json.ts —————
 
@@ -615,7 +624,9 @@ export type JsonPlanSummary = {
 export type StatusJson = {
   currency: string
   today: { cost: number; savings: number; calls: number }
-  month: { cost: number; savings: number; calls: number }
+  /** `tools`: what each tool's work cost at API prices, in the shown currency, and how much of that is an
+   *  estimate. Absent from older command line tools. */
+  month: { cost: number; savings: number; calls: number; tools?: Record<string, { cost: number; calls: number; estimated?: number }> }
   localModelSavings?: { today: number; month: number; callsToday: number; callsMonth: number }
   plan?: JsonPlanSummary
   plans?: Partial<Record<PlanProvider, JsonPlanSummary>>
@@ -1474,6 +1485,8 @@ export interface CodeburnBridge {
   /** Keep a history of the plan limits while the app is open, leaving out the tools turned off.
    *  Absent where no history is kept. */
   watchLimits?(disabled: ProviderName[]): Promise<void>
+  /** What was kept of the limits. Null, or absent on an older preload, where no history is kept. */
+  getLimitHistory?(): Promise<LimitCourse[] | null>
   // `background` (prefetch only) requests background CLI-spawn priority; optional
   // so an older preload that ignores it degrades to interactive priority.
   // `scope` selects local-device usage ('local', default) or paired-device
@@ -1545,7 +1558,8 @@ export interface CodeburnBridge {
   addAlias(from: string, to: string): Promise<ActionResult>
   removeAlias(from: string): Promise<ActionResult>
   removeDevice(name: string): Promise<ActionResult>
-  setPlan(id: string, provider: string): Promise<ActionResult>
+  /** `monthlyUsd` is the amount of a `custom` plan. */
+  setPlan(id: string, provider: string, monthlyUsd?: number): Promise<ActionResult>
   resetPlan(provider: string): Promise<ActionResult>
   exportData(format: string, provider: string, outPath: string): Promise<ExportResult>
   chooseDirectory(): Promise<string | null>

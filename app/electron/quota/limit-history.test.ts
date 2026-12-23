@@ -290,4 +290,20 @@ describe('LimitHistory', () => {
     expect((await stat(other)).mode & 0o777).toBe(0o644)
     expect(await readFile(other, 'utf8')).toBe('{}')
   })
+  it('hands the pages what it kept, the reading being saved now included, and names nobody', async () => {
+    const history = new LimitHistory(file)
+    void history.record([{ ...read(NOW, [row(0.1)]), accountName: 'someone@example.com' }, read(NOW, [row(0.2)], 'codex', 'bbb'), read(NOW, [row(0.3)], 'kimi')])
+    const courses = await history.read()
+    expect(courses.map(s => [s.provider, s.account, s.window, s.readings.map(r => r.usedFraction)])).toEqual([['codex', 0, 'Weekly', [0.1]], ['codex', 1, 'Weekly', [0.2]], ['kimi', 0, 'Weekly', [0.3]]])
+    expect(JSON.stringify(courses)).not.toMatch(/aaa|bbb|someone/)
+  })
+
+  it('hands over nothing where nothing is kept, or nothing can be read', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    expect(await new LimitHistory(file).read()).toEqual([])
+    await writeFile(file, '{"version":2,"series":[]}', { mode: 0o600 })
+    expect(await new LimitHistory(file).read()).toEqual([])
+    expect(await new LimitHistory(file, { readFile: async () => { throw new Error('no') }, writeFile: async () => undefined }).read()).toEqual([])
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
 })
