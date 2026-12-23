@@ -28,6 +28,11 @@ describe('which two', () => {
     expect(pairOf(models, { a: 'x', b: 'gone' })).toEqual({ a: 'x', b: 'y' })
     expect(pairOf(models, { a: 'x', b: 'x' })).toEqual({ a: 'y', b: 'x' })
   })
+  it('knows them by name too, as other pages have them', () => {
+    const named = [modelOf('Opus', { model: 'opus-1' }), modelOf('Opus', { model: 'opus-2' }), modelOf('Sonnet', { model: 'sonnet-5' })]
+    expect(pairOf(named, { a: 'Sonnet', b: 'Opus' })).toEqual({ a: 'sonnet-5', b: 'opus-1' })
+    expect(pairOf(named, { a: 'Sonnet', b: '' })).toEqual({ a: 'sonnet-5', b: 'opus-1' })
+  })
   it('remembers them, and reads nothing out of something broken', () => {
     expect(readPair()).toBeNull()
     keepPair({ a: 'x', b: 'z' })

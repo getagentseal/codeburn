@@ -6,6 +6,7 @@ import { categoryFilters, modelFilters } from '../../lib/investigation'
 import type { ActReportJson, MenubarPayload, OptimizeJsonReport } from '../../lib/types'
 import { tipOn } from '../charts/Tip'
 import { Segments } from '../frame/Segments'
+import { keepPair } from '../compare/pair'
 import { Card } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import { dayKey } from '../sessions/rows'
@@ -119,7 +120,7 @@ export function CheaperCard({ routing, ways }: { routing: Current['routingWaste'
   if (!rows.length) return null
   const most = Math.max(...rows.map(row => row.actualUSD)), model = routing.baselineModel
   return (
-    <Card title={t('next.optimize.cheaper.title', { model, amount: fineMoney(routing.baselineCostPerEdit) })} hint={t('next.optimize.cheaper.hint')} action={<button type="button" className="cb-link" onClick={() => ways.go('compare')}>{t('next.over.models.compare')}</button>}>
+    <Card title={t('next.optimize.cheaper.title', { model, amount: fineMoney(routing.baselineCostPerEdit) })} hint={t('next.optimize.cheaper.hint')} action={<button type="button" className="cb-link" onClick={() => { keepPair({ a: rows[0]!.name, b: model }); ways.go('compare') }}>{t('next.over.models.compare')}</button>}>
       <div className="cb-list fold" style={{ '--cols': 'minmax(0, 1fr) minmax(80px, 150px) max-content max-content', '--fold': 'minmax(0, 1fr) max-content max-content' }}>
         <p className="cb-cols"><span>{t('next.over.split.model')}</span><span className="pic" /><span className="r">{t('next.optimize.cheaper.was')}</span><span className="r">{t('next.optimize.cheaper.would')}</span></p>
         {rows.map(row => (

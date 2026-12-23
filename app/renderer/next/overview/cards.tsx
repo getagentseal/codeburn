@@ -12,6 +12,8 @@ import { Stream } from '../charts/Stream'
 import { tipOn } from '../charts/Tip'
 import { dayOf, shiftDays } from '../frame/dates'
 import { asOfText, changeText, clockText, dayTick, monthMarks, percentText, shortDay } from '../text'
+import { keepChoice, readChoice } from '../compare/days'
+import { keepPair } from '../compare/pair'
 import { Card } from './Card'
 import { nameOf } from './ChartCard'
 import { wayTo, type Ways } from './open'
@@ -27,8 +29,10 @@ export function Changes({ block, compared, than, dims, ways }: { block: Overview
   const all = lists.flatMap(({ moves }) => [...moves.rows, ...(moves.others ? [moves.others] : [])])
   const up = Math.max(0, ...all.map(move => move.by)), down = Math.max(0, ...all.map(move => -move.by))
   const zero = down / (up + down) * 100
+  const days = ({ from, to }: Compared['now']) => ({ from, to })
+  const compare = () => { keepChoice({ ...readChoice(), last7: false, before: days(compared.before), now: days(compared.now) }); ways.go('periods') }
   return (
-    <Card title={changesTitle(lists[0].moves)} hint={t('next.over.moves.against', { than })} action={<button type="button" className="cb-link" onClick={() => ways.go('periods')}>{t('next.over.moves.compare')}</button>}>
+    <Card title={changesTitle(lists[0].moves)} hint={t('next.over.moves.against', { than })} action={<button type="button" className="cb-link" onClick={compare}>{t('next.over.moves.compare')}</button>}>
       {lists.map(({ by, moves }) => (
         <div key={by} className="cb-list cb-moves" style={{ '--cols': 'minmax(0, 1.15fr) minmax(56px, 1fr) max-content' }}>
           <p className="cb-cols"><b>{t(`next.over.split.${by}`)}</b><span /><span className="cb-r">{by === lists[0].by ? t('next.over.moves.change') : ''}</span></p>
@@ -190,6 +194,7 @@ export function ModelsCard({ block, whole, unpriced, ways }: { block: OverviewBl
   if (!rows.length) return null
   const colors = colorsOf('model', block.splits.model, whole?.splits.model)
   const prices = promptPrices(block)
+  const compare = () => { if ('high' in prices) keepPair({ a: prices.high, b: prices.low }); ways.go('compare') }
   const guess = (row: { cost: number; estimated?: number } | undefined) => row && isEstimatedCost(row.cost, row.estimated) ? '~' : ''
   const title = prices.kind === 'none' ? t('next.over.models.title')
     : prices.kind === 'one' ? t('next.over.models.one', { model: prices.name, amount: guess(rows.find(row => row.name === prices.name)) + formatMoney(prices.cost) })
@@ -197,7 +202,7 @@ export function ModelsCard({ block, whole, unpriced, ways }: { block: OverviewBl
         : prices.kind === 'sameTwo' ? t('next.over.models.sameTwo', { high: prices.high, low: prices.low })
           : t('next.over.models.apart', { high: prices.high, low: prices.low, times: prices.times.toLocaleString(localeTag(), { maximumFractionDigits: 1, minimumFractionDigits: prices.times < 10 ? 1 : 0 }) })
   return (
-    <Card title={title} hint={t('next.over.models.hint')} action={rows.length > 1 && <button type="button" className="cb-link" onClick={() => ways.go('compare')}>{t('next.over.models.compare')}</button>}>
+    <Card title={title} hint={t('next.over.models.hint')} action={rows.length > 1 && <button type="button" className="cb-link" onClick={compare}>{t('next.over.models.compare')}</button>}>
       <table className="cb-table cb-models">
         <thead><tr><th>{t('next.over.split.model')}</th><th className="r">{t('next.over.cost')}</th><th className="r">{t('next.over.models.prompt')}</th><th className="r">{t('next.over.models.firstTry')}</th></tr></thead>
         <tbody>

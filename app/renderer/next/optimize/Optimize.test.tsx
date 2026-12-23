@@ -8,6 +8,7 @@ import { setActiveCurrency } from '../../lib/format'
 import type { MenubarPayload, OverviewBlock } from '../../lib/types'
 import { Optimize as OldPage } from '../../sections/Optimize'
 import { sampleBlock, samplePayload } from '../overview/sample'
+import { readPair } from '../compare/pair'
 import { OptimizePage, type OptimizeProps } from './Optimize'
 import { actSample, currentSample, findingOf, reportSample, sessionsSample, yieldSample } from './sample'
 
@@ -527,6 +528,7 @@ describe('files and models', () => {
     expect(cheaper.textContent).toContain('Only a guess: harder work may need the bigger model.')
     await press('Compare two', cheaper)
     expect(ways.go).toHaveBeenCalledWith('compare')
+    expect(readPair()).toEqual({ a: 'Opus 5.5', b: 'Sonnet 5' })
   })
 })
 

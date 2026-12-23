@@ -8,6 +8,8 @@ import { LOCALES, setCurrentLocale } from '../../i18n'
 import { setActiveCurrency } from '../../lib/format'
 import { localDateKey } from '../../lib/period'
 import type { MenubarPayload } from '../../lib/types'
+import { readChoice } from '../compare/days'
+import { keepPair, readPair } from '../compare/pair'
 import { OverviewPage, type OverviewProps } from './Overview'
 import { sampleBlock, samplePayload, totals } from './sample'
 
@@ -82,6 +84,34 @@ describe('work without a price', () => {
     expect(await shown({ savingsUSD: 2 })).toBe('$0 in December')
     cleanup(); clearPolledMemo()
     expect(await shown({ calls: 0 })).toBe('Nothing used in December yet')
+  })
+})
+
+describe('the ways to Compare', () => {
+  const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
+  it('lead to the two periods the card is about', async () => {
+    await show(samplePayload(sampleBlock()))
+    press('Compare periods')
+    expect(ways.go).toHaveBeenCalledWith('periods')
+    expect(readChoice()).toMatchObject({ last7: false, before: { from: '2026-12-07', to: '2026-12-14' }, now: { from: '2026-12-15', to: '2026-12-22' } })
+    cleanup(); clearPolledMemo()
+    const block = sampleBlock()
+    await show(samplePayload({ ...block, recent: totals({ from: '2026-12-19', to: '2026-12-22' }), before: { ...block.before!, from: '2026-12-15', to: '2026-12-18' } }))
+    press('Compare periods')
+    expect(readChoice()).toMatchObject({ before: { from: '2026-12-15', to: '2026-12-18' }, now: { from: '2026-12-19', to: '2026-12-22' } })
+  })
+  it('lead to the two models the card names, else to those looked at last', async () => {
+    const block = sampleBlock()
+    keepPair({ a: 'x', b: 'y' })
+    await show(samplePayload(block))
+    press('Compare two')
+    expect(ways.go).toHaveBeenCalledWith('compare')
+    expect(readPair()).toEqual({ a: 'Opus 5.5', b: 'Sonnet 5' })
+    cleanup(); clearPolledMemo()
+    keepPair({ a: 'x', b: 'y' })
+    await show(samplePayload({ ...block, models: [] }))
+    press('Compare two')
+    expect(readPair()).toEqual({ a: 'x', b: 'y' })
   })
 })
 
