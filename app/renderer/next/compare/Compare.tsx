@@ -27,6 +27,10 @@ export type CompareProps = {
   /** Opens the sessions of other days than the ones of the bar. */
   onInspect: (range: DateRange, filters: InvestigationFilters, sessionId?: string) => void
   covers: ReactNode
+  /** Why there is nothing, when there is nothing. */
+  nothing: string
+  /** Something besides the days limits the page. */
+  filtered: boolean
   ways: Ways
 }
 

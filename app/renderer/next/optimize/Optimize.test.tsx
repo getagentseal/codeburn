@@ -22,7 +22,7 @@ const polled = (data: MenubarPayload | null, over: Partial<Polled<MenubarPayload
 const settle = () => act(async () => { for (let i = 0; i < 8; i++) await Promise.resolve() })
 
 async function show(overview: MenubarPayload | null = payload(), over: Partial<OptimizeProps> = {}) {
-  const props: OptimizeProps = { period: 'week', provider: 'all', range: null, overview: polled(overview), refreshToken: 0, ready: true, configSource: null, account: null, covers: null, ways, ...over }
+  const props: OptimizeProps = { period: 'week', provider: 'all', range: null, overview: polled(overview), refreshToken: 0, ready: true, account: null, covers: null, nothing: 'Nothing here.', ways, ...over }
   const view = render(<OptimizePage {...props} />)
   await settle()
   return { ...view, again: async (next: Partial<OptimizeProps>) => { view.rerender(<OptimizePage {...props} {...next} />); await settle() } }
@@ -563,18 +563,10 @@ describe('the page', () => {
 
   it('has words for a period without usage', async () => {
     const none = { calls: 0, cost: 0 }, lead = () => document.querySelector('.cb-lead')!.textContent
-    const view = await show(payload(none))
-    expect(lead()).toBe('Nothing used in these days.')
+    await show(payload(none))
+    expect(lead()).toBe('Nothing here.')
     expect(screen.queryByText('4 ways to use less')).toBeNull()
     expect(screen.getByText('Your fixes saved about $1.73 so far')).toBeTruthy()
-    await view.again({ range: { from: '2026-05-01', to: '2026-05-09' } })
-    expect(lead()).toBe('No data recorded. The first day CodeBurn knows is June 1.')
-    await view.again({ provider: 'codex' })
-    const filtered = lead()
-    await view.again({ overview: polled(payload(none, null)) })
-    expect(new Set([lead(), filtered, 'Nothing used in these days.']).size).toBe(3)
-    await view.again({ overview: polled({ ...payload(none), hydration: { complete: false } } as never) })
-    expect(lead()).toBe('Reading your sessions')
   })
 
   it('shows a failure when there is nothing at all, and a quiet page while it reads', async () => {

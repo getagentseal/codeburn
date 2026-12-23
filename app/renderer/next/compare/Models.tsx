@@ -25,7 +25,7 @@ import { Stale } from '../notices/Trouble'
 
 const whole = (n: number) => n.toLocaleString(localeTag())
 
-export function ModelsView({ tabs, period, provider, account, range, refreshToken, ready, toolName, workName, covers, ways }: Omit<CompareProps, 'view'> & { tabs: ReactNode }) {
+export function ModelsView({ tabs, period, provider, account, range, refreshToken, ready, toolName, workName, covers, nothing, filtered, ways }: Omit<CompareProps, 'view'> & { tabs: ReactNode }) {
   const models = usePolled<ModelStats[]>(
     () => codeburn.getCompareModels(period, provider, range ?? undefined, false, account),
     [period, provider, account, range?.from, range?.to, refreshToken],
@@ -66,7 +66,7 @@ export function ModelsView({ tabs, period, provider, account, range, refreshToke
   )
   if (!pair || !report.data) return (
     <Page>
-      <header>{bar}<p className="cb-lead">{list.length ? t('next.compare.one', { model: label.get(list[0]!.model)! }) : t('next.compare.noModels')}</p>{covers}</header>
+      <header>{bar}<p className="cb-lead">{list.length ? t(filtered ? 'next.compare.one.filtered' : 'next.compare.one', { model: label.get(list[0]!.model)! }) : nothing}</p>{covers}</header>
     </Page>
   )
   const names = { a: label.get(pair.a)!, b: label.get(pair.b)! }

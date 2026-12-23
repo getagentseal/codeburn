@@ -10,6 +10,7 @@ import { providerLabel } from '../../lib/providers'
 import { reportMemoKey } from '../../lib/reportMemoKey'
 import type { DateRange, Period, SessionDrillRow, SessionRow } from '../../lib/types'
 import { rowForKey, sessionRowKey } from '../../sections/Sessions'
+import { Stale } from '../notices/Trouble'
 import { Ghost, Page } from '../overview/Card'
 import { SessionList } from './List'
 import { SessionPage } from './Session'
@@ -42,12 +43,12 @@ export type SessionsProps = {
   unpriced: readonly string[]
   /** The cost of these days on the Overview, when it counts the same things. */
   total: number | null
-  /** Session files are still being read for the first time. */
-  reading: boolean
+  /** Why there is nothing, when there is nothing. */
+  nothing: string
   covers: ReactNode
 }
 
-export function SessionsPage({ period, provider, account: limit, range, refreshToken, ready, filters, onFilters, query, onQuery, open, onOpen, onGone, sort: sortedBy, onSort, visible, onVisible, tools, workName, unpriced, total, reading, covers }: SessionsProps) {
+export function SessionsPage({ period, provider, account: limit, range, refreshToken, ready, filters, onFilters, query, onQuery, open, onOpen, onGone, sort: sortedBy, onSort, visible, onVisible, tools, workName, unpriced, total, nothing, covers }: SessionsProps) {
   const [group, setGroup] = useState<Group>('day')
   const [account, setAccount] = useState('')
   const [outcome, setOutcome] = useState<Outcome | null>(null)
@@ -124,6 +125,7 @@ export function SessionsPage({ period, provider, account: limit, range, refreshT
     if (error) return <CliErrorPanel error={error} subject={t('common.subject.sessions')} />
     return <Page><Ghost label={t('next.over.loading')} /></Page>
   }
+  if (rows.length === 0 && !chosen) return <Page ref={page}><header><p className="cb-lead">{nothing}</p>{covers}{error && <Stale error={error} />}</header></Page>
   return (
     <Page ref={page}>
       {openRow
@@ -131,7 +133,7 @@ export function SessionsPage({ period, provider, account: limit, range, refreshT
         : (
           <SessionList
             entries={listed} covers={covers} period={period} range={range} group={group} onGroup={setGroup} sort={sort} onSort={column => onSort(sortText(sort, column))}
-            visible={visible} onVisible={onVisible} toolName={toolName} unpriced={unpriced} error={error} reading={reading}
+            visible={visible} onVisible={onVisible} toolName={toolName} unpriced={unpriced} error={error}
             total={chosen || words.trim() || only || account ? null : total}
             part={chosen ? { full: listed.reduce((sum, entry) => sum + entry.row.cost, 0), unsplit: picked.unattributable } : null}
             query={words.trim()} onClear={words.trim() ? () => onQuery('') : chosen ? () => onFilters(EMPTY_FILTERS) : undefined}

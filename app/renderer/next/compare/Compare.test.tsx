@@ -16,7 +16,7 @@ vi.mock('../../lib/ipc', async orig => ({ ...await orig<typeof import('../../lib
 
 const TOOLS: Record<string, string> = { claude: 'Claude', codex: 'Codex' }, WORK: Record<string, string> = { coding: 'Coding', testing: 'Testing', docs: 'Docs' }
 const go = vi.fn(), sessions = vi.fn(), onInspect = vi.fn()
-const props = (over: Partial<CompareProps> = {}): CompareProps => ({ view: 'compare', period: 'month', provider: 'all', account: null, covers: null, range: null, refreshToken: 0, ready: true, daily: [], toolName: id => TOOLS[id] ?? id, workName: key => WORK[key] ?? key, onInspect, ways: { go, sessions, day: vi.fn() }, ...over })
+const props = (over: Partial<CompareProps> = {}): CompareProps => ({ view: 'compare', period: 'month', provider: 'all', account: null, covers: null, nothing: 'Nothing here.', filtered: false, range: null, refreshToken: 0, ready: true, daily: [], toolName: id => TOOLS[id] ?? id, workName: key => WORK[key] ?? key, onInspect, ways: { go, sessions, day: vi.fn() }, ...over })
 const tidy = (text: string | null | undefined) => (text ?? '').replaceAll('\u2011', '-').replaceAll('\u00a0', ' ')
 const figures = () => [...document.querySelectorAll('.cb-figures > div')].map(figure => [...figure.children].map(part => tidy(part.textContent)))
 const figure = (name: string) => figures().find(([own]) => own === name)?.slice(1)
@@ -208,8 +208,11 @@ describe('two models', () => {
     await models(null, {}, [modelOf('Opus')])
     expect(document.body.textContent).toContain('Only Opus was used in these days')
     cleanup(); clearPolledMemo()
+    await models(null, { filtered: true }, [modelOf('Opus')])
+    expect(document.body.textContent).toContain('Only Opus matches in these days, so there is nothing to compare it with. Choose more days or remove a filter.')
+    cleanup(); clearPolledMemo()
     await models(null, {}, [])
-    expect(document.body.textContent).toContain('No model was used in these days.')
+    expect(document.body.textContent).toContain('Nothing here.')
     expect(mocks.getCompare).not.toHaveBeenCalled()
   })
   it('works with an older command line tool, which sends no prompts', async () => {
@@ -392,6 +395,9 @@ describe('two periods', () => {
     const none = { cost: 0, sessions: 0, calls: 0 }
     await periods(periodSample(none, none))
     expect(document.querySelector('.cb-lead')!.textContent).toBe('Nothing used in either period.')
+    cleanup(); clearPolledMemo()
+    await periods(periodSample(none, none), { filtered: true })
+    expect(document.querySelector('.cb-lead')!.textContent).toBe('Nothing matches in either period. Remove a filter to see more.')
     cleanup(); clearPolledMemo()
     mocks.getPeriodCompare.mockRejectedValue(new Error('gone'))
     await periods(null)

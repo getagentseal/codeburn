@@ -10,7 +10,7 @@ import { estimatedPortion, formatCompact, formatCount, formatMoney, isEstimatedC
 import type { OverviewHeadlineSnapshot } from '../../lib/overviewSnapshot'
 import type { CombinedUsage, DateRange, MenubarPayload, OverviewBlock, Period, Scope } from '../../lib/types'
 import type { TipLine } from '../charts/Tip'
-import { asOfText, changeText, monthName, percentText, plainDay, whenText } from '../text'
+import { asOfText, changeText, monthName, nothingText, percentText, whenText } from '../text'
 import { ChartCard } from './ChartCard'
 import { FigureList, type Figure } from '../Figures'
 import { Card, Ghost, Page } from './Card'
@@ -110,7 +110,7 @@ export function OverviewPage({ period, provider, range, overview, whole, headlin
     <Page>
       <header>
         {nothing
-          ? <p className="cb-lead">{t(reading ? 'next.over.loading' : !known ? 'next.over.nothing.ever' : range && range.to < known ? 'next.over.nothing.before' : filtered ? 'next.over.nothing.filtered' : 'next.over.nothing.period', known ? { day: plainDay(known) } : undefined)}</p>
+          ? <p className="cb-lead">{nothingText(data, range, filtered)}</p>
           : <Figures data={data} block={block} compared={compared} cost={cost} when={whenText(period, range, known)} dims={dims} combined={combined} report={combined || configSource ? null : outcome.report} />}
       </header>
       {coming || reading

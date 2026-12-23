@@ -62,6 +62,7 @@ import { PullsPage } from './next/pulls/Pulls'
 import { chosenChips } from './next/sessions/chips'
 import { SessionsPage } from './next/sessions/Sessions'
 import { SettingsPage } from './next/settings/Settings'
+import { nothingText } from './next/text'
 import { TodayPage } from './next/today/Today'
 import { sinceText } from './next/today/rules'
 import { installReel } from './next/reel'
@@ -999,6 +1000,8 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   const reportAccount = next && knownAccounts.current?.reports ? claudeConfigSource : null
   // Whether it can is not known before its first answer.
   const reportsReady = ready && (!claudeConfigSource || overview.data !== null || overview.error !== null)
+  const filtered = provider !== 'all' || claudeConfigSource !== null || transientProject !== null
+  const nothing = nothingText(overview.data, customRange, filtered)
   const allComputers = requestedScope === 'combined' && !projectFiltered && !transientProject
   const covers = coversOf(section, { computers: allComputers, account: claudeConfigSource !== null, limited: reportAccount !== null })
   const providerOptions = [
@@ -1146,7 +1149,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
                 <SessionsPage
                   period={period} provider={provider} account={reportAccount} covers={covers} range={customRange} refreshToken={refreshToken} ready={reportsReady} filters={filters} onFilters={onFilters} query={query} onQuery={setQuery}
                   open={openSessionId} onOpen={key => commitNav({ sessionId: key })} onGone={dropSession} sort={nav.sort} onSort={sort => commitNav({ sort, visibleCount: INITIAL_VISIBLE })} visible={nav.visibleCount} onVisible={count => commitNav({ visibleCount: count })}
-                  tools={visibleProviderEntries} workName={workName} unpriced={(overview.data?.current.unpricedModels ?? []).map(model => model.model)} total={scope === 'local' && claudeConfigSource === reportAccount ? overview.data?.overview?.total.cost ?? null : null} reading={overview.data?.hydration?.complete === false}
+                  tools={visibleProviderEntries} workName={workName} unpriced={(overview.data?.current.unpricedModels ?? []).map(model => model.model)} total={scope === 'local' && claudeConfigSource === reportAccount ? overview.data?.overview?.total.cost ?? null : null} nothing={nothing}
                 />
               ) : section === 'sessions' ? (
                 // A new sort or a changed selection reorders the whole list, so
@@ -1155,7 +1158,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
                 // was when that position was committed.
                 <Sessions period={period} provider={provider} range={customRange} refreshToken={refreshToken} detectedProviders={visibleProviderEntries} onProviderChange={onProviderSelect} ready={ready} filters={filters} onFiltersChange={next => commitNav({ filters: next, visibleCount: INITIAL_VISIBLE })} openSessionId={openSessionId} onSessionOpen={key => commitNav({ sessionId: key })} onSessionClose={() => commitNav({ sessionId: null })} sort={nav.sort as SessionSort} onSortChange={value => commitNav({ sort: value, visibleCount: INITIAL_VISIBLE })} visibleCount={nav.visibleCount} onVisibleCountChange={value => commitNav({ visibleCount: value })} />
               ) : section === 'pullRequests' && next ? (
-                <PullsPage covers={covers} overview={polledOverview} period={period} provider={provider} range={customRange} account={claudeConfigSource} onAccount={onConfigSelect} ways={ways} />
+                <PullsPage covers={covers} nothing={nothing} overview={polledOverview} period={period} provider={provider} range={customRange} account={claudeConfigSource} onAccount={onConfigSelect} ways={ways} />
               ) : section === 'pullRequests' ? (
                 <PullRequestsContent overview={polledOverview} period={period} provider={provider} range={customRange} onInvestigate={investigate} />
               ) : (section === 'spend' || section === 'models') && next ? (
@@ -1163,13 +1166,13 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
               ) : section === 'spend' ? (
                 <SpendContent period={period} provider={provider} range={customRange} overview={overview} refreshToken={refreshToken} ready={ready} onInvestigate={investigate} />
               ) : section === 'optimize' && next ? (
-                <OptimizePage period={period} provider={provider} range={customRange} overview={overview} refreshToken={refreshToken} ready={reportsReady} configSource={claudeConfigSource} account={reportAccount} covers={covers} ways={ways} />
+                <OptimizePage period={period} provider={provider} range={customRange} overview={overview} refreshToken={refreshToken} ready={reportsReady} account={reportAccount} covers={covers} nothing={nothing} ways={ways} />
               ) : section === 'optimize' ? (
                 <OptimizeContent period={period} provider={provider} range={customRange} overview={overview} refreshToken={refreshToken} ready={ready} configSource={claudeConfigSource} scope={scope} />
               ) : section === 'models' ? (
                 <Models period={period} provider={provider} range={customRange} refreshToken={refreshToken} onNavigate={navigate} onInvestigate={investigate} ready={ready} />
               ) : (section === 'compare' || section === 'periods') && next ? (
-                <ComparePage view={section} period={period} provider={provider} account={reportAccount} covers={covers} range={customRange} refreshToken={refreshToken} ready={reportsReady} daily={scope === 'combined' ? [] : overview.data?.history.daily ?? []} toolName={toolName} workName={workName} onInspect={inspectSessions} ways={ways} />
+                <ComparePage view={section} period={period} provider={provider} account={reportAccount} covers={covers} nothing={nothing} filtered={filtered} range={customRange} refreshToken={refreshToken} ready={reportsReady} daily={scope === 'combined' ? [] : overview.data?.history.daily ?? []} toolName={toolName} workName={workName} onInspect={inspectSessions} ways={ways} />
               ) : section === 'compare' ? (
                 <Compare period={period} provider={provider} range={customRange} refreshToken={refreshToken} ready={ready} onInvestigate={investigate} />
               ) : section === 'periods' ? (

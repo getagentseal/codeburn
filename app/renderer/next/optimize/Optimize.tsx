@@ -16,7 +16,7 @@ import { type Figure, FigureList } from '../Figures'
 import { Card, Ghost, Page } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import { nameOf } from '../sessions/rows'
-import { percentText, plainDay } from '../text'
+import { percentText } from '../text'
 import { CheaperCard, FilesCard, FixesCard, ReworkCard } from './cards'
 import { findingName, Findings, guess } from './Findings'
 import { Shipped, useCheck } from './Shipped'
@@ -33,17 +33,18 @@ export type OptimizeProps = {
   overview: Polled<MenubarPayload>
   refreshToken: number
   ready: boolean
-  configSource: string | null
-  /** The account the report itself is limited to. An older tool can't. */
+  /** The Claude account the report is limited to. */
   account: string | null
   covers: ReactNode
+  /** Why there is nothing, when there is nothing. */
+  nothing: string
   ways: Ways
 }
 
 /** The sessions the findings and the check name by their ids. */
 export type SessionWays = { listed: Listed; nameOf: (row: SessionDrillRow) => string; open: (row: SessionDrillRow) => void; reading: boolean; unnamed: string }
 
-export function OptimizePage({ period, provider, range, overview, refreshToken, ready, configSource, account, covers, ways }: OptimizeProps) {
+export function OptimizePage({ period, provider, range, overview, refreshToken, ready, account, covers, nothing, ways }: OptimizeProps) {
   const { data } = overview
   const found = usePolled<OptimizeJsonReport>(
     () => codeburn.getOptimizeReport(period, provider, range ?? undefined, false, account),
@@ -67,7 +68,7 @@ export function OptimizePage({ period, provider, range, overview, refreshToken, 
 
   if (!data) return overview.error ? <CliErrorPanel error={overview.error} subject={t('common.subject.usage')} /> : <Page><header><div className="cb-ghost"><i /><i /></div></header><Ghosts /></Page>
 
-  const { current } = data, known = data.overview?.firstDay ?? null
+  const { current } = data
   const fixes = report?.appliedFixes && fixesOf(report.appliedFixes, act.data ?? null)
   const saved = fixes?.length ? act.data?.totals?.realizedCostUSD ?? 0 : 0
   const fixesCard = fixes && <FixesCard fixes={fixes} act={act.data ?? (act.error ? null : undefined)} />
@@ -77,7 +78,7 @@ export function OptimizePage({ period, provider, range, overview, refreshToken, 
     const reading = data.hydration?.complete === false
     return (
       <Page>
-        <header><p className="cb-lead">{t(reading ? 'next.over.loading' : !known ? 'next.over.nothing.ever' : range && range.to < known ? 'next.over.nothing.before' : provider !== 'all' || configSource ? 'next.over.nothing.filtered' : 'next.over.nothing.period', known ? { day: plainDay(known) } : undefined)}</p>{covers}</header>
+        <header><p className="cb-lead">{nothing}</p>{covers}</header>
         {!reading && !!fixes?.length && fixesCard}
       </Page>
     )

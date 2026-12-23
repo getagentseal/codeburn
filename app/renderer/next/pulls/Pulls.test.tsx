@@ -24,7 +24,7 @@ const many = (rows: Pull[]) => samplePulls({ rows, attributedCost: rows.reduce((
 
 let width = 0
 function show(data: MenubarPayload | null = payload(), over: Partial<PullsProps> = {}) {
-  const props: PullsProps = { overview: polled(data), period: 'week', provider: 'all', range: null, account: null, onAccount, covers: null, ways, ...over }
+  const props: PullsProps = { overview: polled(data), period: 'week', provider: 'all', range: null, account: null, onAccount, covers: null, nothing: 'Nothing here.', ways, ...over }
   const view = render(<PullsPage {...props} />)
   return { ...view, again: (next: Partial<PullsProps>) => view.rerender(<PullsPage {...props} {...next} />) }
 }
@@ -441,7 +441,7 @@ describe('without anything to show', () => {
     await waitFor(() => expect(text()).toContain('There are 3 over all time. Choose “All” at the top to see them.'))
     expect(mocks.getOverview.mock.calls).toEqual([['lifetime', 'all', undefined, undefined, true, undefined, true]])
     view.again({ overview: polled(payload(undefined, { pullRequests: undefined, cost: 0, calls: 0 })) })
-    expect(text()).toContain('Nothing used in these days.')
+    expect(text()).toContain('Nothing here.')
     expect(text()).not.toContain('No pull request')
     expect(text()).not.toContain('over all time')
   })

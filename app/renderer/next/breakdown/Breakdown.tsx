@@ -13,7 +13,7 @@ import { Card, Ghost, Page } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import { thanText } from '../overview/Overview'
 import { comparedOf, trendOf, type Compared } from '../overview/story'
-import { percentText, plainDay, whenText } from '../text'
+import { nothingText, percentText, whenText } from '../text'
 import './breakdown.css'
 import { NotesCard, TokensCard, WorkCard } from './Models'
 import { Names } from './Names'
@@ -67,9 +67,7 @@ export function BreakdownPage({ view, period, provider, range, overview, configS
 
   const { total, firstDay } = block
   if (total.calls === 0 && total.cost <= 0) {
-    const filtered = project || provider !== 'all' || !!configSource
-    const why = data.hydration?.complete === false ? 'loading' : !firstDay ? 'nothing.ever' : range && range.to < firstDay ? 'nothing.before' : filtered ? 'nothing.filtered' : 'nothing.period'
-    return <Page><header><p className="cb-lead">{t(`next.over.${why}`, firstDay ? { day: plainDay(firstDay) } : undefined)}</p>{covers}{status}</header>{why === 'loading' && <Ghosts />}</Page>
+    return <Page><header><p className="cb-lead">{nothingText(data, range, project || provider !== 'all' || !!configSource)}</p>{covers}{status}</header>{data.hydration?.complete === false && <Ghosts />}</Page>
   }
 
   const coming = !full && !error

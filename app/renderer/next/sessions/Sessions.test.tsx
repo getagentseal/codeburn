@@ -28,7 +28,7 @@ function Host({ start = {}, seen }: { start?: Partial<SessionsProps>; seen?: (op
   const [filters, setFilters] = useState<InvestigationFilters>(start.filters ?? EMPTY_FILTERS), [query, setQuery] = useState(start.query ?? ''), [open, setOpen] = useState<string | null>(start.open ?? null), [sort, setSort] = useState(start.sort ?? 'cost'), [visible, setVisible] = useState(start.visible ?? 60)
   const last = useRef<string | null>(null)
   if (open) last.current = open
-  const props: SessionsProps = { period: 'week', provider: 'all', account: null, covers: null, range: null, refreshToken: 0, ready: true, tools: TOOLS, workName: key => key === 'debugging' ? 'Debugging' : key, unpriced: [], total: null, reading: false, ...start, filters, onFilters: setFilters, query, onQuery: setQuery, open, onOpen: key => { seen?.(key); setOpen(key) }, onGone: () => { gone(); setOpen(null) }, sort, onSort: setSort, visible, onVisible: setVisible }
+  const props: SessionsProps = { period: 'week', provider: 'all', account: null, covers: null, range: null, refreshToken: 0, ready: true, tools: TOOLS, workName: key => key === 'debugging' ? 'Debugging' : key, unpriced: [], total: null, nothing: 'Nothing here.', ...start, filters, onFilters: setFilters, query, onQuery: setQuery, open, onOpen: key => { seen?.(key); setOpen(key) }, onGone: () => { gone(); setOpen(null) }, sort, onSort: setSort, visible, onVisible: setVisible }
   return <><input aria-label="bar" onChange={event => { setQuery(event.target.value); setOpen(null) }} /><button type="button" onClick={() => setOpen(last.current)}>forward</button><div className="body"><SessionsPage {...props} /></div></>
 }
 async function show(rows: SessionDrillRow[] | null, start: Partial<SessionsProps> = {}, seen?: (open: string | null) => void) {
@@ -172,12 +172,9 @@ describe('the list', () => {
     await waitFor(() => expect(document.body.textContent).toContain('broken pipe'))
     expect(names()).toEqual([])
   })
-  it('says that nothing was used, or that files are still being read', async () => {
+  it('says why there is nothing, in the words of the other pages', async () => {
     await show([])
-    expect([title(), document.querySelector('table')]).toEqual(['No sessions in the last 7 days', null])
-    cleanup(); clearPolledMemo()
-    await show([], { reading: true })
-    expect(title()).not.toContain('No sessions')
+    expect([document.querySelector('header .cb-lead')!.textContent, document.querySelector('.cb-tile')]).toEqual(['Nothing here.', null])
   })
 })
 

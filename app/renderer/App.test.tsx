@@ -1346,6 +1346,29 @@ describe('the new design', () => {
     expect(screen.queryByRole('radio', { name: 'This computer' })).toBeNull()
   })
 
+  it('says the same on every page without numbers, and blames the days only without a filter', async () => {
+    const block = sampleBlock()
+    const empty = { ...samplePayload({ ...block, total: { ...block.total, calls: 0, cost: 0 } }, currentSample({ calls: 0, cost: 0 })), periodTotals: undefined }
+    mocks.getOverview.mockResolvedValue(empty)
+    mocks.getBreakdown.mockResolvedValue(empty)
+    mocks.getCompareModels.mockResolvedValue([])
+    render(<App />)
+    const lead = () => document.querySelector('.cb-lead')?.textContent
+    const all = async (text: string) => {
+      for (const key of ['1', '2', '3', '4', '5', '7']) {
+        fireEvent.keyDown(document, { key, metaKey: true })
+        await waitFor(() => expect([key, lead()]).toEqual([key, text]))
+      }
+    }
+    await waitFor(() => expect(lead()).toBeTruthy())
+    await all('Nothing used in these days.')
+    filterMenu()
+    act(() => screen.getByRole('searchbox', { name: 'Search projects' }).focus())
+    fireEvent.click(await screen.findByRole('radio', { name: 'w/site' }))
+    await waitFor(() => expect(chips()).toEqual(['w/site']))
+    await all('Nothing matches in these days. Remove a filter to see more.')
+  })
+
   it('keeps the accounts on offer while the numbers of the chosen one load, and never shows an id', async () => {
     mocks.getOverview.mockResolvedValue(withConfigs(overviewPayload()))
     render(<App />)

@@ -66,7 +66,6 @@ type Props = {
   toolName: ToolName
   unpriced: readonly string[]
   error: CliError | null
-  reading: boolean
   total: number | null
   covers: ReactNode
   /** Only a part of each session is counted. */
@@ -85,7 +84,7 @@ type Props = {
 }
 
 export function SessionList(props: Props) {
-  const { entries, period, range, group, onGroup, sort, onSort, visible, onVisible, toolName, unpriced, error, reading, total, covers, part, query, onClear, accounts, account, onAccount, work, results, counts, outcome, onOutcome, onOpen } = props
+  const { entries, period, range, group, onGroup, sort, onSort, visible, onVisible, toolName, unpriced, error, total, covers, part, query, onClear, accounts, account, onAccount, work, results, counts, outcome, onOutcome, onOpen } = props
   const today = localDateKey(new Date())
   const cost = entries.reduce((sum, entry) => sum + entry.cost, 0)
   const tokens = entries.reduce((sum, { row }) => sum + allTokens(row), 0)
@@ -104,7 +103,7 @@ export function SessionList(props: Props) {
     missing > 0 && t('next.sess.hint.more', { amount: formatMoney(missing) }),
   ].filter(Boolean).join(' ')
   const when = whenText(period, range, null)
-  const nothing = query ? t('next.sess.none.search', { query }) : part ? t('next.sess.none.chosen') : reading ? t('next.over.loading') : t('next.sess.none', { when })
+  const nothing = query ? t('next.sess.none.search', { query }) : t('next.sess.none.chosen')
 
   return (
     <Card

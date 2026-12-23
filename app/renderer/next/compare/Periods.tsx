@@ -40,7 +40,7 @@ function percentChange(now: number, before: number): string {
   return by >= 9.995 ? t('next.compare.times', { count: whole(Math.round(now / before)) }) : `${sign(by)}${percentText(Math.abs(by))}`
 }
 
-export function PeriodsView({ tabs, provider, account, refreshToken, ready, daily, toolName, onInspect, covers }: Omit<CompareProps, 'view'> & { tabs: ReactNode }) {
+export function PeriodsView({ tabs, provider, account, refreshToken, ready, daily, toolName, onInspect, covers, filtered }: Omit<CompareProps, 'view'> & { tabs: ReactNode }) {
   const [choice, setChoice] = useState(readChoice)
   const { before, now } = choice
   useEffect(() => { keepChoice(choice) }, [choice])
@@ -62,7 +62,7 @@ export function PeriodsView({ tabs, provider, account, refreshToken, ready, dail
   const failed = error && <Stale error={error} />
   if (!used) return (
     <Page>
-      <header>{bar}<p className="cb-lead">{t('next.compare.neither')}</p>{covers}<Notes basis={basis} firstDay={data.firstDay} />{failed}</header>
+      <header>{bar}<p className="cb-lead">{t(filtered ? 'next.compare.neither.filtered' : 'next.compare.neither')}</p>{covers}<Notes basis={basis} firstDay={data.firstDay} />{failed}</header>
     </Page>
   )
   return (
