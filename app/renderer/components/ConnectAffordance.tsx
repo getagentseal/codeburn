@@ -10,7 +10,7 @@ import type { QuotaProvider } from '../lib/types'
 // Antigravity signs in inside its app or agy; ZCode signs in inside its own app) get a note
 // instead of a command.
 // hint/note are translation keys (resolved with t() at render time), not text.
-const LOGIN: Record<QuotaProvider['provider'], { command?: string; hintKey?: string; noteKey?: string }> = {
+export const LOGIN: Record<QuotaProvider['provider'], { command?: string; hintKey?: string; noteKey?: string }> = {
   claude: { command: 'claude', hintKey: 'shell.connect.claude.hint' },
   codex: { command: 'codex login' },
   gemini: { command: 'gemini', hintKey: 'shell.connect.signInPrompt' },

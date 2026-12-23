@@ -60,6 +60,12 @@ export function asOfText(at: number | string | null | undefined): string {
 
 export const clockText = (when: Date) => when.toLocaleTimeString(localeTag(), { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 
+/** "15:00", or with the day when it was not today: "19 Dec, 15:00". */
+export function pastText(at: number, now: number): string {
+  const when = new Date(at)
+  return when.toDateString() === new Date(now).toDateString() ? clockText(when) : when.toLocaleString(localeTag(), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+}
+
 /** "15:00", or with a day when it is not today: "Thu 15:00", "19 Dec". */
 export function momentText(at: number, now: number): string {
   const when = new Date(at)

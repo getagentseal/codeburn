@@ -9,9 +9,9 @@ import { codeburn } from '../../lib/ipc'
 import { readDisabledProviders } from '../../lib/providers'
 import { ACT_SLOW_MS } from '../../lib/refreshCadence'
 import { reportMemoKey } from '../../lib/reportMemoKey'
-import type { ActReportJson, CombinedUsage, DailyHistoryEntry, Period, QuotaProvider, StatusJson } from '../../lib/types'
+import type { ActReportJson, CombinedUsage, DailyHistoryEntry, LimitCourse, Period, QuotaProvider, StatusJson } from '../../lib/types'
 import { useStableQuota } from '../../sections/Plans'
-import { asOfText, momentText, monthName, percentText, shortDay } from '../text'
+import { asOfText, momentText, monthName, pastText, percentText, shortDay } from '../text'
 import { Card, Ghost } from './Card'
 import type { Ways } from './open'
 import { planCounts, planLooks, type Look, type PlanLook } from './plans'
@@ -19,17 +19,26 @@ import { monthCourse } from './story'
 
 // --- plans ---
 
+/** What is kept of the limits. Null where nothing is, undefined until it is read. */
+export function useLimitHistory(quota: QuotaProvider[] | null, refreshToken: number): LimitCourse[] | null | undefined {
+  const readAt = Math.max(0, ...(quota ?? []).map(plan => plan.readAt ?? 0))
+  const kept = !!codeburn.getLimitHistory
+  const { data, error } = usePolled(() => codeburn.getLimitHistory!().then(courses => ({ courses })), [refreshToken, readAt], { enabled: kept, memoKey: 'limit-history', cadence: { slowMs: ACT_SLOW_MS } })
+  return !kept || (error && !data) ? null : data?.courses
+}
+
 /** Null while the limits are read, empty for someone without a plan. */
 export function usePlanLooks(usedTools: ReadonlySet<string>, refreshToken: number): PlanLook[] | 'failed' | null {
   const disabled = readDisabledProviders()
   const key = `quota|${[...disabled].sort().join(',')}`
   const polled = usePolled<QuotaProvider[]>(() => codeburn.getQuota(false, disabled), [refreshToken, key], { memoKey: key })
   const quota = useStableQuota(polled.data)
+  const history = useLimitHistory(quota, refreshToken)
   if (!quota) return polled.error ? 'failed' : null
-  return planLooks(quota, usedTools, Date.now())
+  return history === undefined ? null : planLooks(quota, usedTools, Date.now(), history)
 }
 
-function plansTitle(plans: PlanLook[]): string {
+export function plansTitle(plans: PlanLook[]): string {
   const { all, gone, early, unknown } = planCounts(plans)
   if (all === 1) return t(gone ? 'next.over.plans.oneGone' : early ? 'next.over.plans.oneEarly' : unknown ? 'next.over.plans.oneUnknown' : 'next.over.plans.oneLasts')
   if (unknown === all) return t('next.over.plans.allUnknown')
@@ -40,14 +49,14 @@ function plansTitle(plans: PlanLook[]): string {
   return t('next.over.plans.last') + more
 }
 
-function lookText(look: Look, now: number, old?: true): string {
+export function lookText(look: Look, now: number, plan: Pick<PlanLook, 'old' | 'readAt'>): string {
   if (look.passed) return t('next.over.plans.passed')
-  if (old && look.rank) return t('next.over.plans.old')
+  if (plan.old && look.rank) return plan.readAt === undefined ? t('next.over.plans.old') : t('next.over.plans.since', { when: pastText(plan.readAt, now) })
   if (look.at === null) return look.rank === 0 ? t('next.over.plans.usedUp') : t('next.over.plans.noReset')
   return t(look.rank === 0 ? 'next.over.plans.usedUntil' : look.rank === 1 ? 'next.over.plans.runsOut' : 'next.over.plans.resets', { when: momentText(look.at, now) })
 }
 
-const REASONS = { unchecked: 'next.over.plans.unchecked', denied: 'next.over.plans.denied', failed: 'next.over.plans.failed' }
+export const REASONS = { unchecked: 'next.over.plans.unchecked', denied: 'next.over.plans.denied', failed: 'next.over.plans.failed' }
 /** So few plans have room for all their limits. */
 const ROOMY = 2
 
@@ -67,7 +76,7 @@ export function PlansCard({ plans, ways }: { plans: PlanLook[] | 'failed'; ways:
               <span className="cb-mark"><ProviderLogo provider={plan.id} /></span>
               <div>
                 <b className="cb-cut">{plan.name}</b>
-                <small className={first?.rank === 1 || first?.rank === 0 ? 'alert' : undefined}>{first ? lookText(first, now, plan.old) : t(plan.waiting ? 'next.over.plans.waiting' : REASONS[plan.reason ?? 'failed'])}</small>
+                <small className={first?.rank === 1 || first?.rank === 0 ? 'alert' : undefined}>{first ? lookText(first, now, plan) : t(plan.waiting ? 'next.over.plans.waiting' : REASONS[plan.reason ?? 'failed'])}</small>
               </div>
               {first && !first.passed && <b>{percentText(first.used)}</b>}
               {looks.map((look, i) => (

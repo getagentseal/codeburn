@@ -398,6 +398,17 @@ describe('the cards', () => {
     await waitFor(() => expect(card(/could not be read/)).toBeTruthy())
   })
 
+  it('look at the readings that are kept before they say when a plan runs out', async () => {
+    let answer: (readings: unknown[]) => void = () => {}
+    const kept = Object.assign(mocks, { getLimitHistory: vi.fn(() => new Promise<unknown[]>(resolve => { answer = resolve })) })
+    await show(samplePayload(sampleBlock()))
+    expect(document.querySelector('.cb-plan')).toBeNull()
+    await act(async () => { answer([]); await Promise.resolve() })
+    await waitFor(() => expect(document.querySelector('.cb-plan')!.textContent).toMatch(/Resets/))
+    expect(document.querySelector('.cb-plan .alert')).toBeNull()
+    delete (kept as Partial<typeof kept>).getLimitHistory
+  })
+
   it('show what a plan costs in the chosen currency, and a cap somebody set not as a price', async () => {
     setActiveCurrency({ code: 'EUR', symbol: '€', rate: 0.5 })
     mocks.getPlans.mockResolvedValue({ plans: { claude: { id: 'claude-max', provider: 'claude', budget: 100, spent: 115, periodEnd: '2027-01-10T00:00:00Z' } } })

@@ -20,7 +20,7 @@ import type { SettingsPane } from './Settings'
 
 const PROVIDER_ORDER: PlanProvider[] = ['all', 'claude', 'codex', 'cursor', 'grok', 'antigravity']
 
-const PLAN_NAMES: Record<PlanId, string> = {
+export const PLAN_NAMES: Record<PlanId, string> = {
   'claude-pro': 'Claude Pro',
   'claude-max': 'Claude Max',
   'claude-max-5x': 'Claude Max 5x',
@@ -61,7 +61,7 @@ function formatShortDate(value: string | Date): string {
   }).format(date)
 }
 
-function planSummaries(status: StatusJson): JsonPlanSummary[] {
+export function planSummaries(status: StatusJson): JsonPlanSummary[] {
   const plans = status.plans
   if (plans) {
     const ordered = PROVIDER_ORDER.flatMap(provider => {
