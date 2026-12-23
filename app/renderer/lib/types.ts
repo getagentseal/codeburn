@@ -1117,6 +1117,8 @@ export type ComparePrompts = {
   kinds: Array<{ category: string; name: string; a: PromptCosts; b: PromptCosts }>
   /** The newest 600 of `count`. */
   sessions: Record<'a' | 'b', { count: number; list: PromptSession[] }>
+  /** What helpers cost whose prompt nobody recorded, in none of the numbers above. */
+  unplaced: number
 }
 export type CompareJsonReport = {
   period: { label: string; provider: string }
