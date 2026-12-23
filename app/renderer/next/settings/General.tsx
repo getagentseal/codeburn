@@ -78,7 +78,7 @@ export function GeneralPart({ period, refreshToken, claudeConfigs, claudeConfigS
 }
 
 /** What an editor decides, and the way to its settings. */
-export function EditorRow({ name }: { name: string }) {
+function EditorRow({ name }: { name: string }) {
   return (
     <Row name={name} hint={t('ide.settings.followsEditorHint')}>
       <button type="button" className="cb-button plain" onClick={() => { void codeburn.openIdeSettings?.() }}>{t('ide.settings.open')}</button>

@@ -1,6 +1,5 @@
 import { useRef, useState } from 'react'
 
-import type { Section } from '../../components/Sidebar'
 import { usePolled } from '../../hooks/usePolled'
 import { localeTag, t } from '../../i18n'
 import { toUsd } from '../../lib/format'
@@ -13,7 +12,6 @@ import { showToast } from '../../lib/toast'
 import { trackEvent } from '../../lib/track'
 import type { ActionResult, Period, PlanProvider, ProviderName, QuotaProvider, StatusJson } from '../../lib/types'
 import { planSummaries, useStableQuota } from '../../sections/Plans'
-import type { SettingsPane } from '../../sections/Settings'
 import { FigureList, type Figure } from '../Figures'
 import { Bar } from '../frame/Bar'
 import { Card, Ghost, Page } from '../overview/Card'
@@ -33,9 +31,9 @@ const HOUR = 3_600_000
 /** Letters a figure has room for when all of them stand in one row. */
 const LONG = 10
 
-export type PlansProps = { period: Period; refreshToken?: number; userRefreshToken?: number; onNavigate?: (section: Section, pane?: SettingsPane) => void; onConfigMutated?: () => void; ready?: boolean }
+export type PlansProps = { period: Period; refreshToken?: number; userRefreshToken?: number; onConfigMutated?: () => void; ready?: boolean }
 
-export function PlansPage({ period, refreshToken = 0, userRefreshToken = 0, onNavigate, onConfigMutated, ready = true }: PlansProps) {
+export function PlansPage({ period, refreshToken = 0, userRefreshToken = 0, onConfigMutated, ready = true }: PlansProps) {
   const [disabled, setDisabled] = useState(readDisabledProviders)
   const [typed, setTyped] = useState(readPrices)
   const [chosen, setChosen] = useState<string>()
@@ -59,10 +57,11 @@ export function PlansPage({ period, refreshToken = 0, userRefreshToken = 0, onNa
     if (result.ok) { amounts.refresh(); onConfigMutated?.() }
     return result.ok
   }).catch(error => { showToast(normalizeCliError(error).message || t('settings.plans.actionFailed'), 'error'); return false })
-  const setBudget = (tool: PlanProvider, amount: number) => {
-    trackEvent('plan_set', { provider: tool, plan: 'custom' })
-    return change(codeburn.setPlan('custom', tool, Number(toUsd(amount).toFixed(4))))
+  const setPlan = (id: string, tool: PlanProvider, monthlyUsd?: number) => {
+    trackEvent('plan_set', { provider: tool, plan: id })
+    return change(codeburn.setPlan(id, tool, monthlyUsd))
   }
+  const setBudget = (tool: PlanProvider, amount: number) => setPlan('custom', tool, Number(toUsd(amount).toFixed(4)))
   const remove = (tool: PlanProvider) => { void change(codeburn.resetPlan(tool)) }
   const onSwitch = (tool: ProviderName, on: boolean) => {
     const next = on ? disabled.filter(other => other !== tool) : [...disabled, tool]
@@ -108,7 +107,7 @@ export function PlansPage({ period, refreshToken = 0, userRefreshToken = 0, onNa
           {quota && !reading && (
             <Connections
               plans={plans} rest={restOf(plans).filter(tool => !disabled.includes(tool)).flatMap(tool => quota.find(row => row.provider === tool) ?? [])} off={disabled}
-              worth={worth} currency={status?.currency ?? null} reading={polled.loading && asked > 0} now={now} onRead={read} onSwitch={onSwitch} onPrice={onPrice} onRemove={remove} onAdd={() => onNavigate?.('settings', 'plans')}
+              worth={worth} currency={status?.currency ?? null} reading={polled.loading && asked > 0} now={now} onRead={read} onSwitch={onSwitch} onPrice={onPrice} onRemove={remove} onAdd={setPlan}
             />
           )}
         </Page>

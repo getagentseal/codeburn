@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
 import { t } from '../../i18n'
-import type { Section } from '../../components/Sidebar'
 import { codeburn } from '../../lib/ipc'
 import { motionClass } from '../../lib/motion'
 import { isIdeHost } from '../../lib/platform'
@@ -16,27 +15,24 @@ import { ComputersPart } from './Computers'
 import { ExportPart } from './Export'
 import { GeneralPart } from './General'
 import { MenuBarPart } from './MenuBar'
-import { PlansPart } from './Plans'
 import { PricesPart } from './Prices'
 import { PrivacyPart } from './Privacy'
 import { ProjectsPart } from './Projects'
 import { TeamPart } from './Team'
 import { ToolsPart } from './Tools'
 
-const PARTS = ['general', 'appearance', 'tools', 'projects', 'prices', 'computers', 'export', 'team', 'privacy', 'menubar', 'about', 'plans'] as const
+const PARTS = ['general', 'appearance', 'tools', 'projects', 'prices', 'computers', 'export', 'team', 'privacy', 'menubar', 'about'] as const
 export type Part = typeof PARTS[number]
 
 /** Where each pane of the settings before is now. */
 const PART_OF: Record<SettingsPane, Part> = {
-  general: 'general', providers: 'tools', projects: 'projects', aliases: 'prices', pricing: 'prices', plans: 'plans',
+  general: 'general', providers: 'tools', projects: 'projects', aliases: 'prices', pricing: 'prices', plans: 'general',
   devices: 'computers', export: 'export', sharing: 'team', privacy: 'privacy', menubar: 'menubar',
 }
 
-export function SettingsPage({ period, refreshToken = 0, userRefreshToken = 0, onNavigate, initialPane = 'general', claudeConfigs, claudeConfigSource = null, onConfigMutated, scope = 'local', onScopeChange, projectFiltered = false }: {
+export function SettingsPage({ period, refreshToken = 0, initialPane = 'general', claudeConfigs, claudeConfigSource = null, onConfigMutated, scope = 'local', onScopeChange, projectFiltered = false }: {
   period: Period
   refreshToken?: number
-  userRefreshToken?: number
-  onNavigate?: (section: Section) => void
   initialPane?: SettingsPane
   claudeConfigs?: ClaudeConfigSelector
   claudeConfigSource?: string | null
@@ -69,7 +65,7 @@ export function SettingsPage({ period, refreshToken = 0, userRefreshToken = 0, o
           <div className="cb-settings">
             <nav className="cb-settings-menu" aria-label={t('settings.rail.ariaLabel')}>
               {listed.map(name => (
-                <button key={name} type="button" className={name === 'plans' ? 'cb-page gap' : 'cb-page'} aria-current={name === at ? 'page' : undefined} onClick={() => open(name)}>
+                <button key={name} type="button" className="cb-page" aria-current={name === at ? 'page' : undefined} onClick={() => open(name)}>
                   {t(`next.settings.at.${name}`)}
                 </button>
               ))}
@@ -86,7 +82,6 @@ export function SettingsPage({ period, refreshToken = 0, userRefreshToken = 0, o
               {at === 'privacy' && <PrivacyPart onOpen={open} />}
               {at === 'menubar' && <MenuBarPart refreshToken={refreshToken} />}
               {at === 'about' && <AboutPart />}
-              {at === 'plans' && <PlansPart {...{ period, refreshToken, userRefreshToken, onNavigate, onConfigMutated }} />}
             </div>
           </div>
         </Page>

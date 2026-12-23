@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 
 import { LOGIN } from '../../components/ConnectAffordance'
 import { ProviderLogo } from '../../components/ProviderLogo'
@@ -8,6 +8,7 @@ import { isIdeHost, isMacPlatform } from '../../lib/platform'
 import { PROVIDER_NAMES } from '../../lib/providers'
 import type { PlanProvider, ProviderName, QuotaProvider } from '../../lib/types'
 import { rateLimitedNote } from '../../sections/Plans'
+import { MANUAL_PLAN_PRESETS } from '../../sections/Settings'
 import { Card } from '../overview/Card'
 import type { PlanLook } from '../overview/plans'
 import { pastText } from '../text'
@@ -55,8 +56,9 @@ export function Connections({ plans, rest, off, worth, currency, reading, now, o
   onSwitch: (tool: ProviderName, on: boolean) => void
   onPrice: (row: Worth, amount: number | null) => void
   onRemove: (tool: PlanProvider) => void
-  onAdd: () => void
+  onAdd: (plan: string, tool: PlanProvider) => Promise<boolean>
 }) {
+  const [adding, setAdding] = useState(false)
   const ide = isIdeHost()
   const line = (key: string, row: QuotaProvider, plan?: PlanLook) => {
     const cost = worth.find(one => one.key === key)
@@ -69,8 +71,9 @@ export function Connections({ plans, rest, off, worth, currency, reading, now, o
   return (
     <Card
       title={!all ? t('next.plans.conn.none') : wrong ? all === 1 ? t('next.plans.conn.one.look') : t(wrong === 1 ? 'next.plans.conn.look.one' : 'next.plans.conn.look.other', { count: wrong, all }) : all === 1 ? t('next.plans.conn.one') : all === 2 ? t('next.plans.conn.both') : t('next.plans.conn.all', { count: all })}
-      hint={t(all ? 'next.plans.conn.hint' : 'next.plans.conn.first')} action={<button type="button" className="cb-link" onClick={onAdd}>{t('next.plans.conn.add')}</button>}
+      hint={t(all ? 'next.plans.conn.hint' : 'next.plans.conn.first')} action={!adding && <button type="button" className="cb-link" onClick={() => setAdding(true)}>{t('next.plans.conn.add')}</button>}
     >
+      {adding && <AddPlan onClose={() => setAdding(false)} onAdd={onAdd} />}
       {(all > 0 || unread.length > 0 || added.length > 0) && (
         <ul className="cb-plans-pairs">
           {keyed(plans).map(({ key, plan }) => line(key, plan.row, plan))}
@@ -114,6 +117,24 @@ function Line({ id, name, state, off, reading, price, more, onRead, onSwitch }: 
         {onSwitch && <button type="button" role="switch" className="cb-switch" aria-checked={!off} aria-label={t('next.plans.switch', { name })} onClick={() => onSwitch(!!off)}><i /></button>}
       </div>
     </li>
+  )
+}
+
+function AddPlan({ onClose, onAdd }: { onClose: () => void; onAdd: (plan: string, tool: PlanProvider) => Promise<boolean> }) {
+  const [plan, setPlan] = useState(MANUAL_PLAN_PRESETS[0]!), [saving, setSaving] = useState(false)
+  const save = async (event: FormEvent) => {
+    event.preventDefault()
+    setSaving(true)
+    if (await onAdd(plan.id, plan.provider)) onClose()
+    else setSaving(false)
+  }
+  return (
+    <form className="cb-ask cb-plans-add" onSubmit={save}>
+      <label>{t('next.plans.add.which')}<select className="cb-select" autoFocus value={plan.id} onChange={event => setPlan(MANUAL_PLAN_PRESETS.find(({ id }) => id === event.target.value)!)}>{MANUAL_PLAN_PRESETS.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}</select></label>
+      <button type="submit" className="cb-button" disabled={saving}>{t('next.plans.budget.save')}</button>
+      <button type="button" className="cb-button plain" onClick={onClose}>{t('next.plans.budget.cancel')}</button>
+      <small className="cb-sub">{sentences([t('next.plans.add.hint'), t('next.plans.add.one')])}</small>
+    </form>
   )
 }
 

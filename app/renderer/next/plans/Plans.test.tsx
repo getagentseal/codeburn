@@ -37,7 +37,7 @@ const claude = plan('claude', 'Max 5x', [hours, weekly, opus]), codex = plan('co
 const kept = [filled('claude', hours), filled('claude', weekly), filled('claude', opus), filled('codex', codexWeek)]
 
 async function show(props: Partial<PlansProps> = {}) {
-  const all: PlansProps = { period: 'week', ready: true, onNavigate: vi.fn(), onConfigMutated: vi.fn(), ...props }
+  const all: PlansProps = { period: 'week', ready: true, onConfigMutated: vi.fn(), ...props }
   const view = render(<PlansPage {...all} />)
   await settle()
   return { ...all, ...view, again: async (next: Partial<PlansProps>) => { view.rerender(<PlansPage {...all} {...next} />); await settle() } }
@@ -469,15 +469,29 @@ describe('the connections', () => {
     expect(bridge.openIdeSettings).toHaveBeenCalled()
   })
 
-  it('lead to where a plan is added, and list the ones that were', async () => {
+  it('add a plan nobody can read, and list the ones that were added', async () => {
     bridge.getPlans!.mockResolvedValue(status({ plans: { cursor: summary('cursor-pro', 'cursor', 20, 14.58) } }))
-    const { onNavigate } = await show()
+    const { onConfigMutated } = await show()
     expect(tool('Cursor Pro').textContent).toContain('Added by you. No limits are read for it')
     await click(within(tool('Cursor Pro')).getByText('Remove'))
     await click(within(tool('Cursor Pro')).getByText('Remove?'))
     expect(bridge.resetPlan).toHaveBeenCalledWith('cursor')
     await click(screen.getByText('Add a plan'))
-    expect(onNavigate).toHaveBeenCalledWith('settings', 'plans')
+    const which = screen.getByRole('combobox', { name: 'Plan' })
+    expect(within(which).getAllByRole('option').map(option => option.textContent).join()).not.toMatch(/Claude|Codex|ChatGPT/)
+    fireEvent.change(which, { target: { value: 'supergrok' } })
+    bridge.setPlan!.mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'no room' })
+    await click(screen.getByRole('button', { name: 'Save' }))
+    expect(bridge.setPlan).toHaveBeenLastCalledWith('supergrok', 'grok', undefined)
+    expect(which).toBeInTheDocument()
+    vi.mocked(onConfigMutated!).mockClear()
+    await click(screen.getByRole('button', { name: 'Save' }))
+    expect(screen.queryByRole('combobox', { name: 'Plan' })).toBeNull()
+    expect(onConfigMutated).toHaveBeenCalledOnce()
+    await click(screen.getByText('Add a plan'))
+    await click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('combobox', { name: 'Plan' })).toBeNull()
+    expect(bridge.setPlan).toHaveBeenCalledTimes(2)
   })
 })
 

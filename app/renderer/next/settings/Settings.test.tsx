@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clearPolledMemo, usePolled } from '../../hooks/usePolled'
 import { readDailyBudget } from '../../lib/budget'
 import { projectVisible } from '../../lib/projectMatch'
-import { readDisabledProviders } from '../../lib/providers'
 import type { CombinedUsage, ProjectFilter, QuotaProvider, StatusJson, TrayPrefs } from '../../lib/types'
 import { Settings as OldSettings, type SettingsPane } from '../../sections/Settings'
 import { keep, useChange } from './parts'
@@ -68,14 +67,14 @@ const SYNC = { configured: true, killed: false, currentMatches: true, accepted: 
 const TERMS = 'Destination: https://sync.example.test/v1?tenant=north\nURL: https://sync.example.test/v1/ingest?key=abc\n  cost.usd   cost'
 
 const user = userEvent.setup()
-const onNavigate = vi.fn(), onConfigMutated = vi.fn(), onScopeChange = vi.fn()
+const onConfigMutated = vi.fn(), onScopeChange = vi.fn()
 
 /** The button of a part in the menu at the side. */
 const inMenu = (name: string) => within(screen.getByRole('navigation', { name: 'Settings sections' })).getByRole('button', { name })
 const exportNow = () => within(card('Export your usage')).getByRole('button', { name: 'Export' })
 /** Opens a part of the page as a person does. */
 async function open(part: string, props: Partial<Parameters<typeof SettingsPage>[0]> = {}) {
-  const view = render(<SettingsPage period="month" onNavigate={onNavigate} onConfigMutated={onConfigMutated} onScopeChange={onScopeChange} {...props} />)
+  const view = render(<SettingsPage period="month" onConfigMutated={onConfigMutated} onScopeChange={onScopeChange} {...props} />)
   await user.click(await waitFor(() => inMenu(part)))
   return view
 }
@@ -106,13 +105,13 @@ beforeEach(() => {
   stored.clear()
   clearPolledMemo()
   document.documentElement.removeAttribute('data-theme')
-  for (const spy of [onNavigate, onConfigMutated, onScopeChange]) spy.mockReset()
+  for (const spy of [onConfigMutated, onScopeChange]) spy.mockReset()
 })
 afterEach(() => { cleanup(); delete (window as unknown as { codeburn?: unknown }).codeburn })
 
 describe('the way around', () => {
   it('opens each pane of before where its settings are now', async () => {
-    const at: Record<SettingsPane, string> = { general: 'General', providers: 'Tools', projects: 'Projects', aliases: 'Models and prices', pricing: 'Models and prices', plans: 'Plans', devices: 'Computers', export: 'Export', sharing: 'Team sync', privacy: 'Privacy', menubar: 'Menu bar' }
+    const at: Record<SettingsPane, string> = { general: 'General', providers: 'Tools', projects: 'Projects', aliases: 'Models and prices', pricing: 'Models and prices', plans: 'General', devices: 'Computers', export: 'Export', sharing: 'Team sync', privacy: 'Privacy', menubar: 'Menu bar' }
     mocks.companionStatus = vi.fn(async () => ({ supported: true, menuBar: true, sidebar: true, store: false }))
     const view = render(<SettingsPage period="month" />)
     for (const [pane, name] of Object.entries(at)) {
@@ -981,55 +980,6 @@ describe('About', () => {
     await open('About')
     expect(card('Keyboard')).toHaveTextContent('Ctrl+1 to Ctrl+9')
     expect(card('Keyboard')).toHaveTextContent('Alt+←')
-  })
-})
-
-describe('Plans', () => {
-  it('never asks a service that is off, and looks into the keychain only for a person', async () => {
-    mocks.getQuota = vi.fn(async () => [quota('claude', 'keychainUnchecked'), quota('codex', 'connected', { planLabel: 'Plus' })])
-    const view = await open('Plans')
-    expect(await screen.findByRole('button', { name: 'Check now' })).toBeInTheDocument()
-    expect(mocks.getQuota).toHaveBeenLastCalledWith(false, [])
-    await user.click(screen.getByRole('switch', { name: 'Codex live quota' }))
-    await waitFor(() => expect(mocks.getQuota).toHaveBeenLastCalledWith(false, ['codex']))
-    expect(row('Codex')).toHaveTextContent('Off. Never asked')
-    expect(readDisabledProviders()).toEqual(['codex'])
-    // Of a service the tool said nothing about, nothing is said.
-    expect(screen.queryByText('Gemini')).toBeNull()
-    await user.click(await screen.findByRole('button', { name: 'Check now' }))
-    await waitFor(() => expect(mocks.getQuota).toHaveBeenLastCalledWith(true, ['codex']))
-    view.rerender(<SettingsPage period="month" refreshToken={1} />)
-    await waitFor(() => expect(mocks.getQuota).toHaveBeenLastCalledWith(false, ['codex']))
-    view.rerender(<SettingsPage period="month" refreshToken={2} userRefreshToken={1} />)
-    await waitFor(() => expect(mocks.getQuota).toHaveBeenLastCalledWith(true, ['codex']))
-  })
-
-  it('calls a plan connected only when it was read, and shows how to connect the others', async () => {
-    mocks.getQuota = vi.fn(async () => [quota('claude', 'transientFailure'), quota('codex', 'disconnected'), quota('gemini', 'connected')])
-    await open('Plans')
-    expect(await screen.findByText('Waiting for the command line tool')).toBeInTheDocument()
-    expect(line('Gemini')).toContain('Connected')
-    expect(line('Claude')).not.toContain('Connected')
-    await user.click(screen.getByText('How to connect'))
-    expect(screen.getByText('codex login')).toBeInTheDocument()
-  })
-
-  it('adds and removes a plan set by hand, and asks before it goes', async () => {
-    await open('Plans')
-    expect(await screen.findByText('$20.00 a month, 25% used')).toBeInTheDocument()
-    expect(row('$200.00 a month, 24% used')).toHaveTextContent('Your login is used instead of this one')
-    expect(row('$20.00 a month, 25% used')).not.toHaveTextContent('Your login')
-    const options = within(screen.getByRole('combobox', { name: 'Add a plan' })).getAllByRole('option').map(el => el.textContent)
-    expect(options.join()).not.toMatch(/Claude|Codex|ChatGPT/)
-    await user.click(screen.getByRole('button', { name: 'Add' }))
-    expect(mocks.setPlan).toHaveBeenCalledWith('cursor-pro', 'cursor')
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Remove Cursor Pro' })).toBeEnabled())
-    await user.click(screen.getByRole('button', { name: 'Remove Cursor Pro' }))
-    expect(mocks.resetPlan).not.toHaveBeenCalled()
-    await user.click(screen.getByRole('button', { name: 'Remove' }))
-    expect(mocks.resetPlan).toHaveBeenCalledWith('cursor')
-    await user.click(screen.getByRole('button', { name: 'Open Plans' }))
-    expect(onNavigate).toHaveBeenCalledWith('plans')
   })
 })
 
