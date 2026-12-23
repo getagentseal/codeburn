@@ -379,10 +379,11 @@ describe.each(VARIANTS)('a message belongs to the session it was written in ($ol
   it.each([
     ['rewritten without it', [prompt('2026-05-01T11:30:00Z', 'fork')]],
     ['emptied', []],
+    ['deleted but kept for its pull request', undefined],
   ])('until that one is deleted, also when the fork the next one knows was %s', async (_what, rows) => {
     await write(older, ...as(older, ROWS))
     await settle()
-    await write(newer, ...as(older, ROWS))
+    await write(newer, ...as(older, ROWS), ...as(newer, [prLink('2026-05-01T11:30:00Z', 7)]))
     await load()
     await rename(join(dir, `${older}.jsonl`), join(root, 'trash'))
     await load()
@@ -391,7 +392,8 @@ describe.each(VARIANTS)('a message belongs to the session it was written in ($ol
     expect(bySession(await load())).toEqual({ [newer]: ['m1'], '3-third': ['g1'] })
     await rename(join(root, 'trash'), join(dir, `${older}.jsonl`))
     expect(bySession(await load())).toEqual({ [older]: ['m1'], '3-third': ['g1'] })
-    await write(newer, ...as(newer, rows))
+    if (rows) await write(newer, ...as(newer, rows))
+    else await rm(join(dir, `${newer}.jsonl`))
     await load()
     await rm(join(dir, `${older}.jsonl`))
     expect(bySession(await load())).toEqual({ '3-third': ['m1', 'g1'] })
