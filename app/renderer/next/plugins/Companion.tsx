@@ -173,7 +173,7 @@ export function Companion({ onSettings }: { onSettings?: () => void }) {
       <details className="cb-more">
         <summary>{t('next.plugins.app.more')}</summary>
         <ul className="cb-plugins-points">
-          {['menuBar.about.spend', 'menuBar.about.panel', 'menuBar.about.refresh', 'menuBar.about.settings', 'capacityDock.about.rail', 'capacityDock.about.tileFill', 'capacityDock.about.hover', 'capacityDock.about.settings'].map(key => <li key={key}>{t(`plugins.${key}`)}</li>)}
+          {['bar', 'panel', 'alone', 'dock', 'drag'].map(key => <li key={key}>{t(`next.plugins.app.more.${key}`)}</li>)}
         </ul>
         <p className="cb-hint">{t('next.plugins.app.tools', { names: MENUBAR_QUOTA_PROVIDERS.join(', ') })}</p>
       </details>
