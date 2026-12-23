@@ -19,7 +19,7 @@ import { Card, Ghost, Page } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import { costText, percentText, shortDay } from '../text'
 import { Alike } from './Alike'
-import { Duel, Lanes, Slopes, type DuelRow } from './charts'
+import { Duel, Lanes, Mirror, type DuelRow } from './charts'
 import type { CompareProps } from './Compare'
 import { amountText, answerOf, cheaper, closeText, COLORS, ENOUGH_SESSIONS, guessed, keepPair, mixOf, namesOf, pairOf, perPrompt, priceless, readPair, sharedEdits, sharedPart, sharedPrompts, sessionName, SIDES, steadier, sum, timesScale, typicalSession, unbroken, winsOf, type Pair, type Shared } from './pair'
 import { Stale } from '../notices/Trouble'
@@ -285,11 +285,11 @@ function Behind({ prompts, names, toolName, ways }: { prompts: NonNullable<Compa
     )}
     {mix && (
       <Card wide={lanes ? 'two' : undefined} title={t(mix.alike ? 'next.compare.mix.same' : 'next.compare.mix.other')} hint={t(mix.alike ? 'next.compare.mix.same.hint' : 'next.compare.mix.other.hint')}>
-        <Slopes
+        <Mirror
           label={t('next.compare.mix')} names={names}
-          slopes={mix.rows.map(({ category, name, share }, i) => {
+          rows={mix.rows.map(({ category, name, share }) => {
             const own = name === null ? t('next.over.other') : kindOfWork(name), text = { a: percentText(share.a), b: percentText(share.b) }
-            return { key: category ?? '\0', name: own, share, text, rest: category === null, color: category === null || i > 4 ? 'var(--mute)' : `var(--series-${i + 1})`, tip: () => ({ name: own, lines: SIDES.map(side => ({ name: names[side], amount: text[side], color: COLORS[side] })), note: t('next.compare.mix') }) }
+            return { key: category ?? '\0', name: own, share, text, tip: () => ({ name: own, lines: SIDES.map(side => ({ name: names[side], amount: text[side], color: COLORS[side] })), note: t('next.compare.mix') }) }
           })}
         />
       </Card>

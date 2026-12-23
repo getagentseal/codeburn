@@ -5,7 +5,7 @@ import { setCurrentLocale } from '../../i18n'
 import { setActiveCurrency } from '../../lib/format'
 import type { CohortObservation } from '../../lib/types'
 import { sessionsBehind, sizesOf } from './Alike'
-import { apart, spaced, swarm } from './charts'
+import { spaced, swarm } from './charts'
 import { halfway } from './Models'
 import { answerOf, cheaper, closeText, guessed, keepPair, middleOf, mixOf, namesOf, pairOf, priceless, readPair, sharedEdits, sharedPart, sharedPrompts, sessionName, steadier, timesScale, typicalSession, unbroken, winsOf, type Shared } from './pair'
 import { costsOf, editsOf, kindOf, modelOf, sessionOf } from './sample'
@@ -157,7 +157,7 @@ describe('axes', () => {
     expect(halfway(100, 1)).toEqual({ a: 1, b: 0 })
     expect(halfway(0, 1)).toEqual({ a: 0, b: 1 })
   })
-  it('keeps dots and names off each other', () => {
+  it('keeps dots off each other', () => {
     const tops = swarm([0.5, 0.5, 0.5, 0.9], 100)
     expect(new Set(tops.slice(0, 3)).size).toBe(3)
     expect(tops[3]).toBe(0)
@@ -165,8 +165,6 @@ describe('axes', () => {
     const many = swarm(Array.from({ length: 600 }, (_, i) => (i % 97) / 97), 500)
     expect(Math.max(...many.map(Math.abs))).toBeLessThanOrEqual(42)
     expect(new Set(many.map((top, i) => `${i % 97} ${top}`)).size).toBe(600)
-    expect(apart([10, 11, 100], 214)).toEqual([10, 27, 100])
-    expect(apart([210, 212, 214], 214)).toEqual([180, 197, 214])
   })
   it('keeps a short name on one line and lets a long one break', () => {
     expect(unbroken('GPT-5.5 Pro')).toBe('GPT\u20115.5\u00a0Pro')

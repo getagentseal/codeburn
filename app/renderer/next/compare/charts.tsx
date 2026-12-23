@@ -123,46 +123,26 @@ export function Lanes({ label, lanes, ticks: marks }: { label: string; lanes: La
   )
 }
 
-// --- what each was used for ---
+// --- the same shares on both sides ---
 
-const SLOPES = 214
-const LINE = 17
+export type Mirrored = { key: string; name: string; share: Pair<number>; text: Pair<string>; tip: () => TipText }
 
-/** Moves names apart that would stand on each other, as little as it takes. */
-export function apart(tops: number[], height: number, gap = LINE): number[] {
-  const order = tops.map((top, i) => ({ top, i })).sort((a, b) => a.top - b.top || a.i - b.i)
-  order.forEach((name, i) => { if (i) name.top = Math.max(name.top, order[i - 1]!.top + gap) })
-  for (let i = order.length - 1; i >= 0; i--) order[i]!.top = Math.min(order[i]!.top, height - gap * (order.length - 1 - i))
-  const moved: number[] = []
-  for (const { top, i } of order) moved[i] = top
-  return moved
-}
-
-export type Slope = { key: string; name: string; share: Pair<number>; text: Pair<string>; color: string; rest?: boolean; tip: () => TipText }
-
-/** The part of the work each kind has, on one model and on the other. */
-export function Slopes({ label, names, slopes }: { label: string; names: Pair<string>; slopes: Slope[] }) {
+/** The part of the work each kind has: one model to the left, the other to the right. */
+export function Mirror({ label, names, rows }: { label: string; names: Pair<string>; rows: Mirrored[] }) {
   const box = useRef<HTMLDivElement>(null)
   useMarks(box)
-  const most = Math.max(...slopes.flatMap(slope => [slope.share.a, slope.share.b]))
-  const top = (share: number) => (1 - share / most) * SLOPES
-  const tops = { a: apart(slopes.map(slope => top(slope.share.a)), SLOPES), b: apart(slopes.map(slope => top(slope.share.b)), SLOPES) }
-  const longest = Math.max(...slopes.map(slope => slope.text.b.length))
+  const most = Math.max(...rows.flatMap(row => [row.share.a, row.share.b]))
   return (
-    <div className="cb-compare-slopes" style={{ '--h': `${SLOPES}px`, '--last': `${longest * LETTER + 4}px` }}>
-      {SIDES.map(side => <b key={side}><i className="cb-dot round" style={{ '--c': COLORS[side] }} /><span className="cb-cut">{names[side]}</span></b>)}
+    <div className="cb-compare-mirror">
+      <p>{SIDES.map(side => <b key={side}><i className="cb-dot round" style={{ '--c': COLORS[side] }} /><span className="cb-cut">{names[side]}</span></b>)}</p>
       <div ref={box} role="group" aria-label={label} onKeyDown={event => walkMarks(event)}>
-        {slopes.map((slope, i) => (
-          <span key={slope.key} data-mark role="img" tabIndex={i ? -1 : 0} style={{ top: tops.a[i] }} aria-label={`${slope.name}, ${names.a} ${slope.text.a}, ${names.b} ${slope.text.b}`} {...tipOn(slope.tip)}>
-            <span className="cb-cut">{slope.name}</span> <b>{slope.text.a}</b>
-          </span>
+        {rows.map((row, i) => (
+          <div key={row.key} data-mark role="img" tabIndex={i ? -1 : 0} aria-label={`${row.name}, ${names.a} ${row.text.a}, ${names.b} ${row.text.b}`} {...tipOn(row.tip)}>
+            <span><b>{row.text.a}</b><span className="cb-cut">{row.name}</span><b>{row.text.b}</b></span>
+            {SIDES.map(side => <i key={side} style={{ '--v': `${row.share[side] / most * 100}%`, '--c': COLORS[side] }} />)}
+          </div>
         ))}
       </div>
-      <svg viewBox={`0 0 100 ${SLOPES}`} preserveAspectRatio="none" aria-hidden="true">
-        {slopes.map(slope => <path key={slope.key} className={slope.rest ? 'rest' : undefined} d={`M0,${top(slope.share.a)} L100,${top(slope.share.b)}`} style={{ '--c': slope.color }} />)}
-      </svg>
-      {SIDES.map(side => <div key={side} className={`ends ${side}`} aria-hidden="true">{slopes.map(slope => <i key={slope.key} style={{ top: top(slope.share[side]), '--c': slope.color }} />)}</div>)}
-      <div aria-hidden="true">{slopes.map((slope, i) => <span key={slope.key} style={{ top: tops.b[i] }}><b>{slope.text.b}</b></span>)}</div>
     </div>
   )
 }
