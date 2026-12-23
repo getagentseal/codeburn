@@ -508,7 +508,7 @@ describe('the rest', () => {
       ...row, contributions: { segments: [{ ...first!, day: '2026-12-21' }, { ...second!, day: '2026-12-20' }] }, identity: { hash: 'a', label: 'alex@example.com' },
       subagents: [child(3, { title: 'Read the logs' }), child(2, { opening: 'find it' }), child(1, {})] as SessionDrillRow['subagents'],
     } })
-    expect(facts()).toMatchObject({ 'Cost by day': 'Dec 20 $0.56, Dec 21 $0.84', Helpers: 'Read the logs $3.00, find it $2.00, Helper $1.00', Account: 'alex@example.com' })
+    expect(facts()).toMatchObject({ 'Cost by day': 'Dec 20 $0.56, Dec 21 $0.84', Helpers: 'Read the logs $3.00, find it $2.00, 1 more $1.00', Account: 'alex@example.com' })
   })
   it('names the helpers as their steps do, and none by its id', async () => {
     const helpers = whySample().turns.flatMap(turn => turn.helpers).slice(0, 2)

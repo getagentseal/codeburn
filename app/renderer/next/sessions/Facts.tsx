@@ -60,7 +60,8 @@ export function Facts({ row, rows, why, results, workName, onOpen, half }: { row
   const cache = cacheOf(row, why)
   const helpers = [...row.subagents ?? []].sort((a, b) => b.cost - a.cost), sent = why ? why.turns.flatMap(turn => turn.helpers) : []
   const told = new Map(sent.map(helper => [helper.id, helperName(helper)]))
-  const nameOf = (helper: SessionRow) => helper.title || helper.opening || told.get(helper.sessionId)
+  const nameOf = (helper: SessionRow) => helper.title || helper.opening || told.get(helper.sessionId) || ''
+  const named = helpers.filter(helper => helper.cost > 0 && nameOf(helper)), nameless = helpers.filter(helper => !nameOf(helper))
   const lines: Array<[key: string, text: ReactNode]> = [
     ['work', split.categories.map(entry => paid > 0 ? `${workName(entry.key)} ${t('next.sess.stood.cost', { amount: amount(entry.cost), share: percentText(entry.cost / paid) })}` : workName(entry.key)).join(', ')],
     ['input', t('next.sess.tokens', { tokens: tokensText(tokens.input) })],
@@ -71,7 +72,7 @@ export function Facts({ row, rows, why, results, workName, onOpen, half }: { row
     ['models', money(models) || (row.models.length > 1 && row.models.join(', '))],
     ['branches', money(split.branches)],
     ['days', split.days.length > 1 && money([...split.days].sort((a, b) => a.key < b.key ? -1 : 1).map(entry => ({ label: shortDay(entry.key), cost: entry.cost })))],
-    ['helpers', helpers.length > 0 ? (helpers.some(nameOf) ? money(helpers.map(helper => ({ label: nameOf(helper) ?? t('next.sess.helper'), cost: helper.cost })), HELPERS_SHOWN) : helpers[0]!.cost > 0 && many('fact.helpers.sum', helpers.length, { amount: amount(sum(helpers, helper => helper.cost)) })) || many('helpers', helpers.length) : why && sent.length > 0 && many('fact.helpers.sum', sent.length, { amount: amount(why.helperCost) })],
+    ['helpers', helpers.length > 0 ? (named.length > 0 ? money([...named, ...nameless].map(helper => ({ label: nameOf(helper), cost: helper.cost })), Math.min(HELPERS_SHOWN, named.length)) : helpers[0]!.cost > 0 && many('fact.helpers.sum', helpers.length, { amount: amount(sum(helpers, helper => helper.cost)) })) || many('helpers', helpers.length) : why && sent.length > 0 && many('fact.helpers.sum', sent.length, { amount: amount(why.helperCost) })],
     ['skills', used && listText(used.skills)],
     ['servers', used && listText(used.servers)],
     ['firstEdit', used?.firstEdit != null && t('next.sess.fact.after', { time: formatStepDuration(used.firstEdit) })],
