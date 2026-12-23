@@ -47,7 +47,7 @@ beforeEach(() => {
   mocks.getQuota.mockResolvedValue(quota)
   mocks.getOptimizeSnapshot.mockResolvedValue({ scope: 'week', computedAt: NOW.toISOString(), appVersion: 'x', optimize: { findingCount: 4, savingsUSD: 12, topFindings: [{ title: 'Small one', impact: 'low', savingsUSD: 1 }, { title: 'Large one', impact: 'high', savingsUSD: 8, explanation: `Because. ${'Long '.repeat(40)}end. Short.` }, { title: 'Free one', impact: 'low', savingsUSD: 0 }, { title: 'Middle one', impact: 'low', savingsUSD: 3 }] } })
   mocks.getActReport.mockResolvedValue({ totals: { realizedCostUSD: 2.5 } })
-  mocks.getPlans.mockResolvedValue({})
+  mocks.getPlans.mockResolvedValue({ currency: 'USD', month: { cost: 0, savings: 0, calls: 0 } })
 })
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.clearAllMocks() })
 
@@ -576,18 +576,26 @@ describe('the cards', () => {
     delete (kept as Partial<typeof kept>).getLimitHistory
   })
 
-  it('show what a plan costs in the chosen currency, and a cap somebody set not as a price', async () => {
-    setActiveCurrency({ code: 'EUR', symbol: '€', rate: 0.5 })
-    mocks.getPlans.mockResolvedValue({ plans: { claude: { id: 'claude-max', provider: 'claude', budget: 100, spent: 115, periodEnd: '2027-01-10T00:00:00Z' } } })
-    const view = await show(samplePayload(sampleBlock()))
-    await waitFor(() => expect([...document.querySelectorAll('.foot')].map(foot => foot.textContent).join()).toMatch(/€100.*€115/))
-    view.unmount()
-    clearPolledMemo()
-    mocks.getPlans.mockResolvedValue({ plans: { all: { id: 'custom', provider: 'all', budget: 50, spent: 80, periodEnd: '2027-01-10T00:00:00Z' } } })
-    await show(samplePayload(sampleBlock()))
-    await waitFor(() => expect(mocks.getPlans).toHaveBeenCalledTimes(2))
-    await act(async () => { await Promise.resolve() })
-    expect(document.body.textContent).not.toContain('€80.00')
+  it('say what the plans did in the words of the Plans page, and nothing where a price or the work is missing', async () => {
+    const month = { cost: 210, savings: 0, calls: 9, tools: { claude: { cost: 210, calls: 9 } } }
+    const foot = async (planLabel: string, answer: object) => {
+      cleanup()
+      clearPolledMemo()
+      mocks.getPlans.mockClear()
+      mocks.getQuota.mockResolvedValue([{ ...quota[0], planLabel }])
+      mocks.getPlans.mockResolvedValue(answer)
+      await show(samplePayload(sampleBlock()))
+      await waitFor(() => { expect(mocks.getPlans).toHaveBeenCalled(); expect(document.querySelector('.cb-plan')).not.toBeNull() })
+      await act(async () => { for (let i = 0; i < 8; i++) await Promise.resolve() })
+      return document.querySelector('.cb-course')!.closest('.cb-tile')!.querySelector('.cb-foot')?.textContent
+    }
+    expect(await foot('Max 5x', { currency: 'USD', month })).toBe('Claude Max 5x did 2.1 times its price in work')
+    // "Max" could be either of two plans, and a cap somebody set is no price.
+    expect(await foot('Max', { currency: 'USD', month })).toBeUndefined()
+    expect(await foot('Max', { currency: 'USD', month, plans: { claude: { id: 'custom', provider: 'claude', budget: 50, spent: 80, periodStart: '2026-12-01T00:00:00Z', periodEnd: '2027-01-10T00:00:00Z' } } })).toBeUndefined()
+    expect(await foot('Max 5x', { currency: 'USD', month: { ...month, tools: undefined } })).toBeUndefined()
+    stored.set('codeburn.planPrices', JSON.stringify({ 'claude|max': { amount: 70, currency: 'USD' } }))
+    expect(await foot('Max', { currency: 'USD', month })).toBe('Claude Max did 3.0 times its price in work')
   })
 
   it('list findings nobody can put a price on', async () => {

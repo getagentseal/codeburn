@@ -13,7 +13,8 @@ import { inRow, priceText, sentences, shownText, timesText, workText } from './w
 
 const nameOf = ({ name, also = [] }: Worth) => inRow([name, ...also])
 
-function worthTitle(rows: Worth[]): string {
+/** How many of them did their price in work, in the same words on the Overview. */
+export function worthTitle(rows: Worth[]): string {
   const { all, won } = wonOf(rows)
   if (!all.length) return t('next.plans.worth.none')
   if (all.length > 1) return won === all.length ? won === 2 ? t('next.plans.worth.both') : t('next.plans.worth.all', { count: won }) : t(won === 1 ? 'next.plans.worth.some.one' : 'next.plans.worth.some.other', { count: won, all: all.length })

@@ -556,7 +556,7 @@ button.cb-row:hover { background: var(--lift); }
 .cb-board > .three { grid-column: span 3; }
 .cb-board > header { padding: var(--space-4) var(--space-2) var(--space-8); display: grid; gap: var(--space-20); }
 .cb-tile.fill { display: flex; flex-direction: column; }
-.cb-tile.fill > .foot { margin-top: auto; padding-top: var(--space-14); }
+.cb-tile.fill > .cb-foot { margin-top: auto; padding-top: var(--space-14); }
 @container cb-page (max-width: 860px) {
   .cb-board > .four, .cb-board > .two, .cb-board > .three { grid-column: 1 / -1; }
 }

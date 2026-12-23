@@ -408,7 +408,7 @@ function Sessions({ by, row, name, basis, unpriced, provider, account, refreshTo
           })}
         </div>
       )}
-      <div className="foot cb-by">
+      <div className="cb-foot cb-by">
         {(row.costB > 0 || row.callsB > 0) && <button type="button" className="cb-link" onClick={() => open(basis.now)}>{t('next.compare.sessions.all', { days: spanText(now) })}</button>}
         {(row.costA > 0 || row.callsA > 0) && <button type="button" className="cb-link" onClick={() => open(basis.before)}>{t('next.compare.sessions.all', { days: spanText(before) })}</button>}
       </div>

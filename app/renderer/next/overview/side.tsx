@@ -4,7 +4,7 @@ import { ProviderLogo } from '../../components/ProviderLogo'
 import { useOptimizeSnapshot } from '../../hooks/useOptimizeSnapshot'
 import { usePolled } from '../../hooks/usePolled'
 import { localeTag, t } from '../../i18n'
-import { formatCount, formatMoney, isEstimatedCost, toUsd } from '../../lib/format'
+import { formatCount, formatMoney, isEstimatedCost } from '../../lib/format'
 import { codeburn } from '../../lib/ipc'
 import { readDisabledProviders } from '../../lib/providers'
 import { ACT_SLOW_MS } from '../../lib/refreshCadence'
@@ -14,7 +14,9 @@ import { useStableQuota } from '../../sections/Plans'
 import { limitName } from '../names'
 import { findingName, findingWhy, guess } from '../optimize/Findings'
 import { chooseAhead } from '../place'
-import { shownText } from '../plans/words'
+import { worthTitle } from '../plans/Money'
+import { readPrices } from '../plans/prices'
+import { wonOf, worthOf } from '../plans/rules'
 import { asOfText, costText, momentText, monthName, pastText, percentText, shortDay, useCostText } from '../text'
 import { Card, Ghost } from './Card'
 import type { Ways } from './open'
@@ -149,7 +151,7 @@ export function SavingsCard({ snapshot, localSavings, refreshToken, enabled, way
         </ul>
       )}
       {(saved >= 0.005 || localSavings >= 0.005) && (
-        <p className="cb-hint foot">{[saved >= 0.005 && t('next.over.save.applied', { amount: formatMoney(saved) }), localSavings >= 0.005 && t('next.over.save.local', { amount: formatMoney(localSavings) })].filter(Boolean).join(' ')}</p>
+        <p className="cb-hint cb-foot">{[saved >= 0.005 && t('next.over.save.applied', { amount: formatMoney(saved) }), localSavings >= 0.005 && t('next.over.save.local', { amount: formatMoney(localSavings) })].filter(Boolean).join(' ')}</p>
       )}
     </Card>
   )
@@ -160,7 +162,7 @@ export function SavingsCard({ snapshot, localSavings, refreshToken, enabled, way
 const COURSE_HEIGHT = 104
 const COURSE_TOP = 96
 
-export function MonthCard({ daily, read, firstDay, period, refreshToken, enabled, whole }: {
+export function MonthCard({ daily, read, firstDay, period, refreshToken, enabled, whole, plans }: {
   daily: DailyHistoryEntry[]
   /** When these days were read. The ones since then are not known yet, and no zero. */
   read: string
@@ -170,6 +172,8 @@ export function MonthCard({ daily, read, firstDay, period, refreshToken, enabled
   enabled: boolean
   /** Nothing is filtered, so the work can be held against what the plans cost. */
   whole: boolean
+  /** Null while they are read, when they can't be, or when nobody wants to see them here. */
+  plans: PlanLook[] | null
 }) {
   const course = useMemo(() => monthCourse(daily, firstDay, new Date(read)), [daily, firstDay, read])
   const status = usePolled<StatusJson>(() => codeburn.getPlans(period), [period, refreshToken], { enabled: enabled && whole, memoKey: reportMemoKey('plans', period), cadence: { slowMs: ACT_SLOW_MS } })
@@ -209,7 +213,7 @@ export function MonthCard({ daily, read, firstDay, period, refreshToken, enabled
           {ahead && course.soFar >= 0.005 && <li><i className="line" />{t('next.over.month.pace', { count: course.basis })}</li>}
         </ul>
       </>}
-      {whole && <PlanPrice status={status.data} now={Date.now()} />}
+      {whole && plans && status.data?.month && <PlanWork plans={plans} status={status.data} />}
     </Card>
   )
 }
@@ -219,13 +223,9 @@ const shiftName = (month: string) => {
   return new Date(year, number - 2, 1).toLocaleDateString(localeTag(), { month: 'long' })
 }
 
-/** The tool sends these amounts in the shown currency. A custom plan is a cap somebody set, not a price. */
-function PlanPrice({ status, now }: { status: StatusJson | null; now: number }) {
-  const plans = Object.values(status?.plans ?? (status?.plan ? { one: status.plan } : {})).filter(plan => plan && plan.id !== 'none' && plan.id !== 'custom' && plan.budget > 0 && Date.parse(plan.periodEnd) > now)
-  if (!plans.length) return null
-  const price = plans.reduce((sum, plan) => sum + plan.budget, 0), worth = plans.reduce((sum, plan) => sum + plan.spent, 0)
-  const guess = plans.some(plan => { const tool = status?.month?.tools?.[plan.provider]; return tool && isEstimatedCost(tool.cost, tool.estimated) })
-  return <p className="cb-hint foot">{t(plans.length === 1 ? 'next.over.month.price.one' : 'next.over.month.price.other', { price: shownText(price), count: plans.length, worth: costText(toUsd(worth), guess) })}</p>
+function PlanWork({ plans, status }: { plans: PlanLook[]; status: StatusJson }) {
+  const rows = worthOf(plans, status, readPrices(), Date.now())
+  return wonOf(rows).all.length > 0 && <p className="cb-hint cb-foot">{worthTitle(rows)}</p>
 }
 
 // --- all computers ---
