@@ -2,7 +2,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, chmodSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { delimiter, dirname, join, isAbsolute, relative, win32, posix } from 'node:path'
 
 // Passthrough spy: lets a test reach the resident child's stdout and feed it chunks.
@@ -2367,6 +2367,10 @@ describe('spawnCliAction', () => {
 })
 
 describe('nodeManagerDirs (nvm resolution)', () => {
+  it('includes ~/.local/bin, where agy installs itself and an app started from the Dock does not look', () => {
+    expect(nodeManagerDirs()).toContain(join(homedir(), '.local', 'bin'))
+  })
+
   const savedNvm = process.env.NVM_DIR
   afterEach(() => {
     if (savedNvm === undefined) delete process.env.NVM_DIR

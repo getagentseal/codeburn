@@ -36,6 +36,9 @@ export type RefreshLockOptions = {
   waitMs?: number
   pollMs?: number
   sleep?: (ms: number) => Promise<void>
+  /** False for a holder that ends its own children on a signal: the cleanup raises the signal a
+   *  second time, which such a holder reads as "stop now". A lock it leaves is taken over at once. */
+  signalCleanup?: boolean
 }
 
 export type RefreshLockHandle = {
@@ -369,7 +372,7 @@ export async function acquireCacheRefreshLock(options: RefreshLockOptions = {}):
     let released = false
     let heartbeatRunning = false
     ownedLockPaths.add(lockPath)
-    armSignalCleanup()
+    if (options.signalCleanup !== false) armSignalCleanup()
     // One tick at a time, counted from when it is queued, not when it runs:
     // an interval that fires faster than a tick completes would otherwise
     // pile ticks up in the serializer, and the fence waits behind all of them.

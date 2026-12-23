@@ -1,8 +1,7 @@
-// Live Antigravity quota from LOCAL surfaces only - the Antigravity app's own
-// language server or a signed-in `agy` CLI's embedded server. The local
+// Live Antigravity quota from the Antigravity app's own language server or a
+// signed-in `agy` CLI's embedded server, then from `codeburn quota`. The local
 // Antigravity language-server protocol is undocumented and
-// experimental). No Google OAuth fallback in v1: when no local server answers,
-// the provider reports disconnected and the UI shows its Connect affordance.
+// experimental). No Google OAuth fallback in v1.
 //
 // Endpoints (localhost only, Connect-RPC JSON):
 // - POST https://127.0.0.1:<port>/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary
@@ -10,10 +9,14 @@
 // - POST https://127.0.0.1:<port>/exa.language_server_pb.LanguageServerService/GetUserStatus
 //
 // Discovery lists processes to find candidates (app language servers need a
-// CSRF token, from `--csrf_token` or a daemon file; the `agy` CLI needs none), then lists each
+// CSRF token, from `--csrf_token` or a daemon file; `agy` 1.5 also asks for one and gives
+// CodeBurn no way to find it), then lists each
 // pid's listening TCP ports: `ps` and `lsof` on POSIX, Win32_Process and
 // `netstat` on Windows, which has neither. Local HTTPS uses a self-signed cert,
 // so TLS verification is relaxed ONLY for the 127.0.0.1 loopback probes.
+//
+// When no local server gives windows, `codeburn quota` is asked. It runs `agy usage`, and the rules for
+// how often that starts and how it ends live there alone (src/quota/antigravity.ts).
 import { execFile } from 'node:child_process'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import http from 'node:http'
@@ -22,6 +25,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
+import { CliError, isExecutableFile, searchDirs, spawnCli } from '../cli'
 import { fraction, sanitizeError } from './security'
 import type { QuotaProvider, QuotaWindow } from './types'
 
@@ -41,6 +45,10 @@ export type LocalRequestFn = (
 export type AntigravityDeps = {
   execFile: ExecFileFn
   request: LocalRequestFn
+  /// Whether `codeburn quota` would find an `agy` to run; without one it knows no more than the local server said.
+  hasAgy: () => boolean
+  /// The report of `codeburn quota` for Antigravity alone: the full one opens the Keychain for other providers.
+  askCli: () => Promise<unknown>
   /// Which process listing to ask for. Injected so both branches are testable from either OS.
   platform: string
 }
@@ -76,6 +84,8 @@ function postLocal(port: number, tls: boolean, pathName: string, body: string, c
 const defaults: AntigravityDeps = {
   execFile: execFileAsync,
   request: postLocal,
+  hasAgy: () => searchDirs().some(dir => isExecutableFile(join(dir, process.platform === 'win32' ? 'agy.exe' : 'agy'))),
+  askCli: () => spawnCli(['quota', '--format', 'json', '--provider', 'antigravity']),
   platform: process.platform,
 }
 
@@ -297,8 +307,48 @@ function parseJson(text: string): unknown {
   try { return JSON.parse(text) } catch { return null }
 }
 
+function cliWindows(rows: unknown): QuotaWindow[] {
+  return (Array.isArray(rows) ? rows : []).flatMap(row => {
+    const percent = fraction(row?.usedPct)
+    return typeof row?.label === 'string' && percent !== null ? [{ label: row.label, percent, resetsAt: resetTimeOf(row.resetsAt) }] : []
+  })
+}
+
+// The command's own reasons are worded for a terminal ("run this command again").
+const NO_LIMITS = 'Antigravity gave no limits this time. Refresh in a few minutes to try again.'
+
+/// Only a sign-in or start step reads as disconnected. Any other failure takes the place of limits read before;
+/// no answer from `codeburn quota` itself says nothing, so it is unknown.
+async function readThroughCli(deps: AntigravityDeps): Promise<QuotaProvider> {
+  let row: any
+  try {
+    const report = await deps.askCli() as { providers?: unknown } | null
+    row = Array.isArray(report?.providers) ? report.providers.find(entry => entry?.id === 'antigravity') : undefined
+  } catch (error) {
+    // The kind alone: the message can carry whatever the command printed.
+    console.warn(`Antigravity quota unavailable: codeburn quota failed (${error instanceof CliError ? error.kind : 'unknown'})`)
+    return empty('transientFailure')
+  }
+  const windows = cliWindows(row?.windows)
+  if (row?.available === true && windows.length > 0) {
+    return {
+      provider: 'antigravity', connection: 'connected', primary: windows[0]!, details: windows,
+      planLabel: typeof row.plan === 'string' ? row.plan : null,
+      footerLines: row.source === 'cli' ? ['Source: Antigravity CLI'] : [],
+    }
+  }
+  if (row?.state === 'noLogin') return { ...empty('disconnected'), connectable: true }
+  if (row?.state === 'appNotRunning') return empty('disconnected')
+  return row?.available === false ? { ...empty('terminalFailure'), footerLines: [NO_LIMITS] } : empty('transientFailure')
+}
+
 export async function fetchAntigravityQuota(deps: Partial<AntigravityDeps> = {}): Promise<QuotaProvider> {
   const resolved = { ...defaults, ...deps }
+  const local = await readLocalServer(resolved)
+  return local.connection === 'connected' || !resolved.hasAgy() ? local : readThroughCli(resolved)
+}
+
+async function readLocalServer(resolved: AntigravityDeps): Promise<QuotaProvider> {
   try {
     const candidates = await discoverCandidates(resolved)
     if (candidates.length === 0) return empty('disconnected')

@@ -541,6 +541,8 @@ function DetectedRow({ quota, enabled, onToggle, onReconnect }: { quota: QuotaPr
       ? <span className="r set-status"><span className="set-dot" />{rateLimitedNote(quota.provider)}</span>
       : quota.connection === 'terminalFailure'
       ? <span className="r set-status"><span className="set-dot" />{quota.footerLines[0] ?? t('settings.plans.quotaUnavailable')}</span>
+      : quota.connection !== 'connected' && !quota.primary
+      ? <span className="r set-status"><span className="set-dot" />{t('plans.quota.waitingOnCli')}</span>
       : <span className="r set-status"><span className="set-dot ok" />{quota.planLabel ?? t('settings.plans.connected')}</span>}
     <button type="button" role="switch" aria-checked={enabled} aria-label={t('settings.plans.liveQuotaAriaLabel', { provider: PROVIDER_NAMES[quota.provider] })} className={enabled ? 'switch on' : 'switch'} onClick={onToggle}><span className="switch-knob" /></button>
   </div>

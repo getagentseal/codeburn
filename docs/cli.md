@@ -56,6 +56,7 @@ Sync sends token counts, costs, models, and projects, never prompts or code. Thi
 |---------|--------------|
 | `codeburn quota` | Live provider capacity: quota windows for each signed-in coding tool |
 | `codeburn quota --format json` | The same capacity readings as JSON |
+| `codeburn quota --provider <name>` | One provider only, such as `claude`, `codex` or `antigravity` |
 | `codeburn gateway-totals` | Show whether Vercel AI Gateway spend counts toward totals (`include`, `exclude`) |
 | `codeburn doctor` | Per-provider detection status: paths probed, sessions found, parse health (`--json`, `--provider`) |
 | `codeburn audit` | Per provider-model token source table: where every number comes from |

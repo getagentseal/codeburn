@@ -7,7 +7,7 @@ import type { QuotaProvider } from '../lib/types'
 // The exact terminal login command per provider. No interactive login is
 // attempted from the app — we only show the command to copy and a Refresh.
 // Providers without a CLI login (Copilot signs in from an editor plugin;
-// Antigravity is local-only; ZCode signs in inside its own app) get a note
+// Antigravity signs in inside its app or agy; ZCode signs in inside its own app) get a note
 // instead of a command.
 // hint/note are translation keys (resolved with t() at render time), not text.
 const LOGIN: Record<QuotaProvider['provider'], { command?: string; hintKey?: string; noteKey?: string }> = {

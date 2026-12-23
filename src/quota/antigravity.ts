@@ -26,7 +26,7 @@ import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 
-import { loadLastReadings, saveLastReadings, type CliOutcome, type LastReading, type LastReadings } from './last-reading.js'
+import { loadLastReadings, lockLastReadings, saveLastReadings, type CliOutcome, type LastReading, type LastReadings } from './last-reading.js'
 import { cleanLabel, fraction, sanitizeError } from './security.js'
 import { stepFooter, type QuotaProvider, type QuotaWindow } from './types.js'
 
@@ -34,6 +34,8 @@ const SUMMARY_PATH = '/exa.language_server_pb.LanguageServerService/RetrieveUser
 const STATUS_PATH = '/exa.language_server_pb.LanguageServerService/GetUserStatus'
 const LOCAL_TIMEOUT_MS = 3_000
 const AGY_LIMITS = { stopAfterMs: 10_000, killAfterMs: 2_000 }
+// Told to stop, CodeBurn gives agy less than that: the desktop app kills a CodeBurn still running 750 ms after asking.
+const PARENT_STOP_GRACE_MS = 400
 // The longest a run waits for agy before answering anyway; a started attempt older than this was cut off.
 const AGY_RUN_LIMIT_MS = AGY_LIMITS.stopAfterMs + AGY_LIMITS.killAfterMs + 1_000
 // A leftover agy is the recorded run only if it started this close to the recorded time.
@@ -208,7 +210,7 @@ export function runAgyUsage(file: string, env: NodeJS.ProcessEnv, limits = AGY_L
       if (stoppedBy) { raise(sig); return }
       stoppedBy = sig
       signal('SIGTERM')
-      setTimeout(() => raise(sig), limits.killAfterMs)
+      setTimeout(() => raise(sig), Math.min(limits.killAfterMs, PARENT_STOP_GRACE_MS))
     }
     for (const sig of PARENT_STOP_SIGNALS) process.on(sig, onStop)
     process.on('exit', killOnExit)
@@ -272,6 +274,13 @@ async function attemptStore(): Promise<LastReadings> {
   if (!writable) throw new Error(STORE_NEWER)
   if (unreadable) throw new Error(STORE_UNUSABLE)
   return readings
+}
+
+/// One CodeBurn at a time reads and saves attempts, so two at once cannot both start agy or drop each other's record.
+async function holdingStore<T>(work: (held: () => Promise<boolean>) => Promise<T>): Promise<T> {
+  const lock = await lockLastReadings()
+  if (!lock) throw new Error(STORE_UNUSABLE)
+  try { return await work(lock.held) } finally { await lock.release() }
 }
 
 const storedCliAttempts: AntigravityDeps['cliAttempts'] = {
@@ -629,8 +638,33 @@ async function endLeftover(deps: AntigravityDeps, last: LastReading, agy: string
   // agy leads its own process group, so this ends what it started too.
   try { process.kill(-pid, 'SIGKILL') } catch { return last }
   const ended: LastReading = { at: last.at, windows: [], source: 'cli', outcome: 'timedOut' }
-  await deps.cliAttempts.record(ended).catch(() => {})
+  await holdingStore(async () => {
+    if ((await deps.cliAttempts.last())?.at === last.at) await deps.cliAttempts.record(ended)
+  }).catch(() => {})
   return ended
+}
+
+/// Whether the last attempt still stands for a new one: a good answer under five minutes old, or a failure not yet due again.
+function stillCounts(last: LastReading | null, now: number): boolean {
+  if (!last?.outcome) return false
+  const at = Date.parse(last.at)
+  return at <= now && now - at < retryAfterMs(last.outcome, last.signedOut)
+}
+
+/// Another CodeBurn is running agy: its answer is this one's too. Given up once that agy has ended without one, as after Ctrl+C.
+async function answerOfOther(deps: AntigravityDeps, started: LastReading, now: number): Promise<LastReading> {
+  const until = Date.now() + AGY_RUN_LIMIT_MS - (now - Date.parse(started.at))
+  let last = started
+  for (let ended = 0; last.outcome === 'started' && ended < 5 && Date.now() < until;) {
+    await new Promise(resolve => setTimeout(resolve, 100))
+    last = await deps.cliAttempts.last().catch(() => null) ?? last
+    if (last.run?.pid && !isRunning(last.run.pid)) ended++
+  }
+  return last
+}
+
+function isRunning(pid: number): boolean {
+  try { process.kill(pid, 0); return true } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM' }
 }
 
 function cliConnected(windows: QuotaWindow[], footer: string): QuotaProvider {
@@ -655,17 +689,39 @@ export async function fetchAntigravityQuota(deps: Partial<AntigravityDeps> = {})
   if (local.connection === 'connected') return local
   const agy = resolved.findAgy()
   if (!agy) return local
-  const now = resolved.now().getTime()
+  let now = resolved.now().getTime()
   let last: LastReading | null
   try { last = await resolved.cliAttempts.last() } catch (error) { return storeFailure(error) }
   if (last?.outcome === 'started' && now - Date.parse(last.at) >= AGY_RUN_LIMIT_MS) last = await endLeftover(resolved, last, agy)
-  const lastAt = last ? Date.parse(last.at) : NaN
+  let claimed: LastReading | undefined
+  if (!stillCounts(last, now)) {
+    if (!agyHome()) return notStarted(NO_HOME)
+    try {
+      claimed = await holdingStore(async held => {
+        // Another CodeBurn may have started agy while this one waited.
+        last = await resolved.cliAttempts.last()
+        now = resolved.now().getTime()
+        if (stillCounts(last, now)) return undefined
+        // Recorded before agy starts, so a CodeBurn killed mid-run still leaves an attempt that counts against the limit.
+        const attempt: LastReading = { at: new Date(now).toISOString(), windows: [], source: 'cli', outcome: 'started', run: { agy: agyHash(agy) } }
+        await resolved.cliAttempts.record(attempt)
+        // A computer that slept in here may have lost the store to another CodeBurn, which then started agy itself.
+        if (!await held()) throw new Error(STORE_UNUSABLE)
+        return attempt
+      })
+    } catch (error) { return storeFailure(error) }
+  }
+  if (!claimed && last?.outcome === 'started' && now - Date.parse(last.at) < AGY_RUN_LIMIT_MS) {
+    last = await answerOfOther(resolved, last, now)
+    now = resolved.now().getTime()
+  }
   let outcome: CliOutcome
   let askedAt = now
   let fresh = true
   let noUsageCommand = false
   let signedOut = last?.signedOut ?? 1
-  if (last?.outcome && lastAt <= now && now - lastAt < retryAfterMs(last.outcome, last.signedOut)) {
+  if (last?.outcome && !claimed) {
+    const lastAt = Date.parse(last.at)
     // A good answer under five minutes old is the reading; a failed attempt is not repeated yet.
     if (last.outcome === 'ok') {
       const windows = last.windows.map(w => ({ label: w.label, percent: w.usedPct / 100, resetsAt: w.resetsAt ?? null }))
@@ -675,21 +731,17 @@ export async function fetchAntigravityQuota(deps: Partial<AntigravityDeps> = {})
     askedAt = lastAt
     fresh = false
   } else {
-    if (!agyHome()) return notStarted(NO_HOME)
-    // Recorded before agy starts, so a CodeBurn killed mid-run still leaves an attempt that counts against the limit.
-    // ponytail: two callers at the same instant can both start agy (one extra start at most); a lock file if that matters.
-    const attempt: LastReading = { at: new Date(now).toISOString(), windows: [], source: 'cli', outcome: 'started', run: { agy: agyHash(agy) } }
-    try { await resolved.cliAttempts.record(attempt) } catch (error) { return storeFailure(error) }
+    const attempt = claimed!
     let pidRecorded: Promise<void> = Promise.resolve()
     const result = await readAgyUsage(resolved, agy, agyEnvironment(process.env, resolved.platform), pid => {
-      pidRecorded = resolved.cliAttempts.record({ ...attempt, run: { agy: agyHash(agy), pid } }).catch(() => {})
+      pidRecorded = holdingStore(() => resolved.cliAttempts.record({ ...attempt, run: { agy: agyHash(agy), pid } })).catch(() => {})
     })
     await pidRecorded
     const stored = result.windows.map(w => ({ label: w.label, usedPct: Math.round(w.percent * 1000) / 10, ...(w.resetsAt ? { resetsAt: w.resetsAt } : {}) }))
     signedOut = (last?.outcome === 'signedOut' ? last.signedOut ?? 1 : 0) + 1
-    await resolved.cliAttempts.record({
+    await holdingStore(() => resolved.cliAttempts.record({
       at: attempt.at, windows: stored, source: 'cli', outcome: result.outcome, ...(result.outcome === 'signedOut' ? { signedOut } : {}),
-    }).catch(() => {})
+    })).catch(() => {})
     if (result.outcome === 'ok') return cliConnected(result.windows, CLI_SOURCE)
     outcome = result.outcome
     noUsageCommand = result.noUsageCommand === true
