@@ -2443,12 +2443,24 @@ function sessionOfPath(filePath: string): string {
 
 const COPY_HEAD_BYTES = 64 * 1024
 
+/// The session a row says it is from, not one that a tool result in it names. The row can be cut off.
+function sessionOfRow(row: string): string | undefined {
+  let depth = 0
+  for (const [token, id] of row.matchAll(/"sessionId":"([^"]+)"|"[^"\\]*(?:\\.[^"\\]*)*"?|[{}[\]]/g)) {
+    if (id !== undefined && depth === 1) return id
+    if (token === '{' || token === '[') depth++
+    else if (token === '}' || token === ']') depth--
+  }
+  return undefined
+}
+
 /// The other sessions a transcript's first rows were written in, when they still name them.
 function copiedFrom(filePath: string): string[] {
   try {
     const own = sessionOfPath(filePath)
-    const named = readTextHeadSync(filePath, COPY_HEAD_BYTES).toString('utf8').matchAll(/"sessionId":"([^"]+)"/g)
-    return [...new Set([...named].map(m => m[1]!))].filter(id => id !== own)
+    const namesOther = (text: string): boolean => [...text.matchAll(/"sessionId":"([^"]+)"/g)].some(m => m[1] !== own)
+    const rows = readTextHeadSync(filePath, COPY_HEAD_BYTES).toString('utf8').split('\n').filter(namesOther)
+    return [...new Set(rows.map(sessionOfRow))].filter(id => id !== undefined && id !== own) as string[]
   } catch {
     return []
   }
@@ -2471,18 +2483,24 @@ async function originalsFirst<T extends { filePath: string }>(files: T[]): Promi
     if (group) group.push(one)
     else waiting.set(of, [one])
   }
-  const ordered: T[] = [], placed = new Set<T>()
-  const place = ({ file, from }: typeof byAge[number]): void => {
-    if (placed.has(file)) return
-    placed.add(file)
-    for (const original of from) {
-      const group = waiting.get(original)
-      waiting.delete(original)
-      group?.forEach(place)
-    }
-    ordered.push(file)
+  // Each file waits in `open` for its originals. Forks of forks can be thousands long, too deep for a recursion.
+  const ordered: T[] = [], placed = new Set<T>(), open: typeof byAge = []
+  const place = (one: typeof byAge[number]): void => {
+    if (placed.has(one.file)) return
+    placed.add(one.file)
+    open.push(one)
   }
-  byAge.forEach(place)
+  for (const first of byAge) {
+    place(first)
+    while (open.length > 0) {
+      const one = open.at(-1)!, original = one.from.shift()
+      if (original === undefined) ordered.push(open.pop()!.file)
+      else {
+        waiting.get(original)?.reverse().forEach(place)
+        waiting.delete(original)
+      }
+    }
+  }
   return ordered
 }
 

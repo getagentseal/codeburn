@@ -327,6 +327,14 @@ describe.each(VARIANTS)('a message belongs to the session it was written in ($ol
     }
   })
 
+  it('also when a tool in it printed the id of its fork', async () => {
+    const lists = row({ type: 'user', timestamp: '2026-05-01T10:00:02Z', toolUseResult: { sessions: [{ sessionId: newer }] }, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: `{"sessionId":"${newer}"}` }] } })
+    await write(older, ...as(older, [...ROWS, lists]))
+    await settle()
+    await write(newer, ...as(newer, [...ROWS, ...FORKED]))
+    expect(bySession(await load())).toEqual({ [older]: ['m1'], [newer]: ['f1'] })
+  })
+
   it('and a session that never had it can go without the fork being read', async () => {
     await write(older, ...as(older, ROWS))
     await write(newer, ...as(older, ROWS), ...as(newer, FORKED))
@@ -389,6 +397,16 @@ describe.each(VARIANTS)('a message belongs to the session it was written in ($ol
     expect(bySession(projects)).toEqual({ [older]: ['m1'], [newer]: ['f1'], 'agent-x1': ['h1', 'h2', 'h3'] })
   })
 })
+
+it('a chain of forks can be longer than the stack is deep', async () => {
+  process.env['CODEBURN_PARSE_WORKERS'] = '0'
+  const name = (i: number) => `f${String(i).padStart(4, '0')}`
+  const rowOf = (i: number) => JSON.stringify({ ...JSON.parse(reply(`m${i}`, '2026-05-01T10:00:01Z')), sessionId: name(i) }) + '\n'
+  // The newest first, so that the first file placed waits for all the others.
+  for (let i = 2999; i >= 0; i--) await write(name(i), ...(i > 0 ? [rowOf(i - 1)] : []), rowOf(i))
+  const sessions = (await load()).flatMap(p => p.sessions)
+  expect(sessions.filter(s => s.apiCalls === 1)).toHaveLength(3000)
+}, 60_000)
 
 describe('a refresh between a prompt and its reply', () => {
   const FIRST = [prompt('2026-05-01T10:00:00Z', 'first'), reply('m1', '2026-05-01T10:00:01Z')]
