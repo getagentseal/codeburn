@@ -322,6 +322,17 @@ describe('pr-signals command reading', () => {
     expect([pushes(long), numbers(long)]).toEqual([[['fix/x']], [12]])
   })
 
+  it.each([
+    ['a word with a backslash', `cat > t.sh <<\\EOF\ngh pr merge 13\nEOF`],
+    ['a word with a dot', `cat > t.sh <<'END.SH'\ngh pr merge 13\nEND.SH`],
+    ['a word with a space', `cat > t.sh <<"END OF"\ngh pr merge 13\nEND OF`],
+    ['a second one on its line', `diff <(cat <<A) <(cat <<B)\nx\nA\ngh pr merge 13\nB`],
+    ['its own end word further in', `cat > t.sh <<'EOF'\n  EOF\ngh pr merge 13\nEOF`],
+    ['an end that is further in', `cat > t.sh <<'EOF'\n  gh pr merge 13\n  EOF`],
+  ])('takes no command from a here-document with %s', (_what, cmd) => {
+    expect(ghPrCommands(`${cmd}\n${NEXT}`).map(c => c.number)).toEqual([12])
+  })
+
   it('still sees the commands after a shift by a constant', () => {
     expect(pushes(`echo $((1 << BITS))\n${NEXT}`)).toEqual([['fix/x']])
   })
