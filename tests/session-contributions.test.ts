@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest'
 
 import { buildSessionContributions, parseContributionPart, selectContributionPart, withContributions } from '../src/session-contributions.js'
 import type { SessionDrillRow } from '../src/session-contributions.js'
-import { aggregateSessions } from '../src/sessions-report.js'
+import { aggregateSessions, buildPrAttribution } from '../src/sessions-report.js'
 import { describeSessions } from '../src/session-name.js'
 import { projectPlaces } from '../src/usage-aggregator.js'
 import { dateKey } from '../src/day-aggregator.js'
@@ -309,6 +309,18 @@ describe('withContributions', () => {
     expect(rows[0]!.agentId).toBe('child-1')
     expect(rows[0]!.isSidechain).toBe(true)
     expect(rows[0]!.contributions!.segments[0]!.cost).toBeCloseTo(0.5, 10)
+  })
+
+  it('gives a pull request what the by-PR report gives it, helpers included', () => {
+    const url = 'https://github.com/o/r/pull/7', at = (minute: number) => `2026-09-10T10:${minute}:00.000Z`
+    const did = (minute: number, costUSD: number, extra: Partial<ClassifiedTurn> = {}) => turn({ timestamp: at(minute), assistantCalls: [call({ costUSD, timestamp: at(minute) })], ...extra })
+    const parent = sessionWith([did(10, 1), did(20, 2, { prRefs: [url] }), did(40, 4)], { sessionId: 'parent-1', prLinks: [url] })
+    const helper = (id: string, minute: number, costUSD: number) => sessionWith([did(minute, costUSD)], { sessionId: `agent-${id}`, parentSessionId: 'parent-1', agentId: id, isSidechain: true })
+    const project = { ...projectOf(parent), sessions: [parent, helper('early', 15, 8), helper('late', 30, 16)] }
+    const rows = withContributions(aggregateSessions([project]), [project])
+    const tied = rows.map(row => [row.sessionId, row.contributions!.segments.filter(segment => segment.prs.includes(url)).reduce((sum, segment) => sum + segment.cost, 0)])
+    expect(Object.fromEntries(tied)).toEqual({ 'parent-1': 6, 'agent-early': 0, 'agent-late': 16 })
+    expect(buildPrAttribution([project]).rows).toMatchObject([{ url, cost: 22 }])
   })
 
   it('degrade to un-annotated rows instead of wrong attribution on drift', () => {
