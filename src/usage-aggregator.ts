@@ -217,6 +217,7 @@ export function buildPeriodData(label: string, projects: ProjectSummary[]): Peri
       corrections: corrections.corrections,
       correctionRate: corrections.correctionRate,
       medianTimeToFirstEditMs: medianTimeToFirstEditMs(projects),
+      medianPromptToFirstEditMs: medianTimeToFirstEditMs(projects, true),
     },
     topReworkedFiles: aggregateFileChurn(projects),
     pricingCoverage: computePricingCoverage(costBearingCalls, unpricedCalls),

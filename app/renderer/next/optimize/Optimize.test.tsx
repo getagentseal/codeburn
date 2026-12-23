@@ -57,13 +57,14 @@ describe('the figures', () => {
     await show()
     expect(figures()).toEqual([
       ['Largest possible saving', '~$10.00', 'Prompts above the long context price line'], ['Spent on rework', '$12.00', '12% of the cost'], ['Prompts correcting it', '6%', 'of your prompts'],
-      ['Time to the first edit', '1m 43s', 'in a typical session'], ['Saved by your fixes', '~$1.73', 'estimated, last 30 days at most'],
+      ['Time to the first edit', '1m 43s', 'from its prompt, in a typical session'], ['Saved by your fixes', '~$1.73', 'estimated, last 30 days at most'],
     ])
   })
 
   it('leave out what is not known, and never call an unread share zero', async () => {
     mocks.getOptimizeReport.mockResolvedValue(reportSample({ findings: [], appliedFixes: undefined }))
-    await show(payload({ workflow: { corrections: 0, correctionRate: null, medianTimeToFirstEditMs: null } }))
+    // An older command line tool only knows how long after the start of the session it was.
+    await show(payload({ workflow: { corrections: 0, correctionRate: null, medianTimeToFirstEditMs: 13_000_000 } }))
     expect(figures().map(figure => figure[0])).toEqual(['Spent on rework'])
   })
 

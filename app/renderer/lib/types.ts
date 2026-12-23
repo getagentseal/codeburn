@@ -470,6 +470,8 @@ export type MenubarPayload = {
       corrections: number
       correctionRate: number | null
       medianTimeToFirstEditMs: number | null
+      /** From the prompt that led to the first edit. Absent without one, and from older CLIs. */
+      medianPromptToFirstEditMs?: number
     }
     // Files most reworked by edit-family calls, basename-only, ranked by
     // distinct sessions then edits (src/menubar-json.ts buildTopReworkedFiles).

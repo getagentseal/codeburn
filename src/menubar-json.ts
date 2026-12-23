@@ -68,7 +68,7 @@ export type PeriodData = {
   /// Workflow-intelligence rollups (issue: workflow intelligence). Optional so
   /// the day-aggregator PeriodData path (which has no per-turn data) can omit
   /// them; the fresh-parse payload path always sets them.
-  workflow?: { corrections: number; correctionRate: number | null; medianTimeToFirstEditMs: number | null }
+  workflow?: { corrections: number; correctionRate: number | null; medianTimeToFirstEditMs: number | null; medianPromptToFirstEditMs?: number | null }
   /// Files most reworked by edit-family calls, relative to project root, ranked
   /// by distinct sessions then edits. Full (top 15) list; the payload basenames
   /// and trims it.
@@ -480,6 +480,9 @@ export type MenubarPayload = {
       corrections: number
       correctionRate: number | null
       medianTimeToFirstEditMs: number | null
+      /// From the prompt that led to the first edit, not from the start of the
+      /// session. Absent when no session has one.
+      medianPromptToFirstEditMs?: number
       unansweredSessions?: number
     }
     /// Files most reworked by edit-family calls (top 8). Path is basename-only
@@ -790,6 +793,7 @@ function buildWorkflow(workflow: PeriodData['workflow']): MenubarPayload['curren
     corrections: workflow?.corrections ?? 0,
     correctionRate: workflow?.correctionRate ?? null,
     medianTimeToFirstEditMs: workflow?.medianTimeToFirstEditMs ?? null,
+    ...(workflow?.medianPromptToFirstEditMs != null ? { medianPromptToFirstEditMs: workflow.medianPromptToFirstEditMs } : {}),
   }
 }
 

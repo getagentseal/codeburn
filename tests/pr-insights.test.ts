@@ -232,6 +232,14 @@ describe('local PR signals', () => {
     expect(nameRuns(rows, [])).toEqual(rows)
   })
 
+  it('says how long the first edit took, from the start and from its own prompt', async () => {
+    const at = '2026-10-10T11:00:00.000Z'
+    await appendFile(join(configDir, 'projects', 'prins-proj', `${PARENT}.jsonl`), user(at, 'now change it') + asst('2026-10-10T11:02:00.000Z', [{ name: 'Edit', input: { file_path: `${CWD}/a.ts`, old_string: 'a', new_string: 'b' } }]))
+    clearSessionCache()
+    const info = { range: { start: new Date('2026-10-10T00:00:00Z'), end: new Date('2026-10-10T23:59:59Z') }, label: 'one day' }
+    expect((await buildMenubarPayloadForRange(info, { provider: 'all', optimize: false, timeline: false })).current.workflow).toMatchObject({ medianTimeToFirstEditMs: 4 * 3_600_000 + 120_000, medianPromptToFirstEditMs: 120_000 })
+  })
+
   it('names the sessions only in the answer for the new pages', async () => {
     const info = { range: { start: new Date('2026-10-10T00:00:00Z'), end: new Date('2026-10-10T23:59:59Z') }, label: 'one day' }
     const runs = async (overview: boolean) => (await buildMenubarPayloadForRange(info, { provider: 'all', optimize: false, timeline: false, overview })).current.pullRequests!.rows.flatMap(r => r.runList)
