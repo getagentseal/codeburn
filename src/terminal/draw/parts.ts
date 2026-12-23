@@ -83,10 +83,11 @@ export function paragraph(screen: Screen, area: Area, text: string, tone: Tone =
   return area.y + Math.min(lines.length, area.h)
 }
 
-/// Digits three cells wide, as five rows of half blocks.
-const DIGITS: Record<string, number[]> = {
-  0: [7, 5, 5, 5, 7], 1: [2, 6, 2, 2, 7], 2: [7, 1, 7, 4, 7], 3: [7, 1, 7, 1, 7], 4: [5, 5, 7, 1, 1], 5: [7, 4, 7, 1, 7], 6: [7, 4, 7, 5, 7], 7: [7, 1, 1, 1, 1], 8: [7, 5, 7, 5, 7], 9: [7, 5, 7, 1, 7],
-  K: [5, 5, 6, 5, 5], M: [5, 7, 7, 5, 5], B: [6, 5, 6, 5, 6],
+/// Three cells wide, one string per row. Drawn with lines, because many terminals leave a gap between rows of blocks,
+/// which makes an 8 look like an A. Never bold: some bold fonts have only a part of these lines.
+const DIGITS: Record<string, string[]> = {
+  0: ['┏━┓', '┃ ┃', '┗━┛'], 1: ['╺┓ ', ' ┃ ', '╺┻╸'], 2: ['╺━┓', '┏━┛', '┗━╸'], 3: ['╺━┓', ' ━┫', '╺━┛'], 4: ['╻ ╻', '┗━┫', '  ╹'],
+  5: ['┏━╸', '┗━┓', '╺━┛'], 6: ['┏━╸', '┣━┓', '┗━┛'], 7: ['╺━┓', '  ┃', '  ╹'], 8: ['┏━┓', '┣━┫', '┗━┛'], 9: ['┏━┓', '┗━┫', '╺━┛'],
 }
 export const FIGURE_HEIGHT = 3
 export const figureWidth = (text: string): number => glyphs(text).reduce((sum, glyph) => sum + (DIGITS[glyph] ? 4 : 2), -1)
@@ -94,18 +95,9 @@ export const figureWidth = (text: string): number => glyphs(text).reduce((sum, g
 export function figure(screen: Screen, x: number, y: number, text: string, tone: Tone): number {
   for (const glyph of glyphs(text)) {
     const digit = DIGITS[glyph]
-    if (!digit) {
-      screen.put(x, glyph === '.' || glyph === ',' ? y + 2 : y, glyph === '.' ? '▀' : glyph, tone, { bold: true })
-      x += 2
-      continue
-    }
-    for (let row = 0; row < FIGURE_HEIGHT; row++) {
-      for (let column = 0; column < 3; column++) {
-        const on = (line: number): boolean => Boolean((digit[line] ?? 0) >> (2 - column) & 1), top = on(row * 2), low = on(row * 2 + 1)
-        if (top || low) screen.put(x + column, y + row, top && low ? '█' : top ? '▀' : '▄', tone)
-      }
-    }
-    x += 4
+    if (digit) digit.forEach((cells, row) => screen.put(x, y + row, cells, tone))
+    else screen.put(x, glyph === '.' || glyph === ',' ? y + 2 : y, glyph === '.' ? '•' : glyph, tone, { bold: true })
+    x += digit ? 4 : 2
   }
   return x
 }

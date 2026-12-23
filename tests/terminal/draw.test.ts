@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { compact, createMoney, duration, moment, percent, shortMoment } from '../../src/terminal/draw/numbers.js'
+import { figure, figureWidth } from '../../src/terminal/draw/parts.js'
 import { FULL_CHARACTERS, Screen } from '../../src/terminal/draw/screen.js'
 import { cut, cutMiddle, textWidth, wrap } from '../../src/terminal/draw/text.js'
 import { createTheme, THEMES, type ThemeId, type Tone } from '../../src/terminal/draw/theme.js'
@@ -49,6 +50,21 @@ describe('text', () => {
   it('is wrapped at spaces, and long words inside', () => {
     expect(wrap('one two three', 7)).toEqual(['one two', 'three'])
     expect(wrap('a-very-long-word', 6).every(line => textWidth(line) <= 6)).toBe(true)
+  })
+})
+
+describe('a large figure', () => {
+  it('is drawn with lines that meet from row to row, in a weight every font has them in', () => {
+    const text = '$1,234,567,890.12K', screen = new Screen(80, 3, createTheme('ember', 'full', null), FULL_CHARACTERS)
+    expect(figure(screen, 0, 0, text, 'gold')).toBe(figureWidth(text) + 1)
+    const drawn = screen.text()
+    expect(drawn.join('')).not.toMatch(/[\u2580-\u259f]/)
+    expect(drawn).toEqual([
+      '$ ╺┓    ╺━┓ ╺━┓ ╻ ╻   ┏━╸ ┏━╸ ╺━┓   ┏━┓ ┏━┓ ┏━┓   ╺┓  ╺━┓ K',
+      '   ┃    ┏━┛  ━┫ ┗━┫   ┗━┓ ┣━┓   ┃   ┣━┫ ┗━┫ ┃ ┃    ┃  ┏━┛',
+      '  ╺┻╸ , ┗━╸ ╺━┛   ╹ , ╺━┛ ┗━┛   ╹ , ┗━┛ ╺━┛ ┗━┛ • ╺┻╸ ┗━╸',
+    ])
+    expect(screen.cells.flat().filter(cell => /[\u2500-\u257f]/.test(cell.text) && cell.bold)).toEqual([])
   })
 })
 
