@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises'
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 
@@ -7,7 +7,11 @@ vi.mock('../src/cache-refresh-lock.js', () => ({
   acquireCacheRefreshLock: async () => ({ outcome: 'timed-out' as const }),
 }))
 
+// The codex provider reads CODEX_HOME when its module loads.
+const codexHome = vi.hoisted(() => process.env['CODEX_HOME'] = `${process.env['TMPDIR'] || '/tmp'}/cb-refresh-codex-${process.pid}-${Date.now()}`)
+
 import { clearSessionCache, isSessionHydrationComplete, parseAllSessions } from '../src/parser.js'
+import { clearLoadCacheMemo } from '../src/session-cache.js'
 import { cacheDirSnapshot } from './fixtures/session-cache-io.js'
 
 let root: string
@@ -46,6 +50,7 @@ beforeEach(async () => {
 afterEach(async () => {
   clearSessionCache()
   await rm(root, { recursive: true, force: true })
+  await rm(codexHome, { recursive: true, force: true })
 })
 
 describe('parseAllSessions warm refresh timeout', () => {
@@ -100,5 +105,50 @@ describe('parseAllSessions warm refresh timeout', () => {
     clearSessionCache()
     await parseAllSessions(undefined, 'claude')
     expect(isSessionHydrationComplete()).toBe(true)
+  })
+
+  const august = { start: new Date('2026-08-10T00:00:00Z'), end: new Date('2026-08-20T00:00:00Z') }
+  // As another process would find it.
+  const complete = async (tool: string): Promise<boolean> => {
+    clearSessionCache()
+    clearLoadCacheMemo()
+    await parseAllSessions(august, tool)
+    return isSessionHydrationComplete()
+  }
+
+  it('misses nothing when the snapshot holds a session in months this range does not read', async () => {
+    // Without a prompt a turn has no day, and a session without one is read for every range.
+    const prompted = async (value: number): Promise<void> => {
+      await writeSession(value)
+      const prompt = { type: 'user', sessionId: 'sess', timestamp: '2026-05-15T09:59:00Z', cwd: '/tmp/proj', message: { role: 'user', content: 'hello' } }
+      await writeFile(sessionPath, `${JSON.stringify(prompt)}\n${await readFile(sessionPath, 'utf-8')}`)
+    }
+    await prompted(50)
+    await parseAllSessions(undefined, 'claude')
+    expect(await complete('claude')).toBe(true)
+    await prompted(5000)
+    expect(await complete('claude')).toBe(false)
+  })
+
+  it('knows the same of the other tools, and that a file last written before the range holds nothing of it', async () => {
+    const folder = join(codexHome, 'sessions', '2026', '05', '15')
+    await mkdir(folder, { recursive: true })
+    const rollout = async (id: string, tokens: number): Promise<string> => {
+      const path = join(folder, `rollout-2026-05-15T10-00-00-${id}.jsonl`), timestamp = '2026-05-15T10:00:00Z'
+      const usage = { input_tokens: 100, cached_input_tokens: 0, output_tokens: tokens, reasoning_output_tokens: 0, total_tokens: 100 + tokens }
+      await writeFile(path, [
+        { timestamp, type: 'session_meta', payload: { session_id: id, model: 'gpt-5.5', cwd: '/tmp/proj', originator: 'codex_cli_rs' } },
+        { timestamp, type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] } },
+        { timestamp, type: 'event_msg', payload: { type: 'token_count', info: { model: 'gpt-5.5', last_token_usage: usage, total_token_usage: usage } } },
+      ].map(line => JSON.stringify(line)).join('\n') + '\n')
+      return path
+    }
+    await rollout('a', 50)
+    expect(output(await parseAllSessions(undefined, 'codex'))).toBe(50)
+    expect(await complete('codex')).toBe(true)
+    const late = await rollout('b', 7)
+    expect(await complete('codex')).toBe(false)
+    await utimes(late, august.start, new Date('2026-05-15T10:00:00Z'))
+    expect(await complete('codex')).toBe(true)
   })
 })
