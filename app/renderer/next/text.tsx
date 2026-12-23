@@ -53,6 +53,9 @@ export function dayTick(key: string): string {
   return localeTag() === 'en-US' ? `${weekdayName(key, 'short')} ${dayOf(key).getDate()}` : inWords(key, { weekday: 'short', day: 'numeric' })
 }
 
+/** What a day is called under a chart. A few of them have room for the weekday. */
+export const dayName = (key: string, few = false) => key === localDateKey(new Date()) ? t('next.period.today') : few ? dayTick(key) : shortDay(key)
+
 /** "as of 15:00", with the day when it is not today. */
 export function asOfText(at: number | string | null | undefined): string {
   const when = new Date(at ?? NaN)

@@ -9,7 +9,7 @@ import { Columns, type ColumnMark } from '../charts/Columns'
 import { Strip } from '../charts/Strip'
 import { shiftDays } from '../frame/dates'
 import { Segments } from '../frame/Segments'
-import { dayTick, longDay, plainDay, shortDay, weekdayName } from '../text'
+import { dayName, longDay, plainDay, weekdayName } from '../text'
 import { Card } from './Card'
 import { tipOn } from '../charts/Tip'
 import { useKept } from '../place'
@@ -69,7 +69,7 @@ export function ChartCard({ block, whole, daily, ways }: {
     const how = bucket === 'day' && few && !columns.some(column => column !== peak.column && column.sum > 0 && weekdayName(String(column.at)) === weekdayName(String(at))) ? 'weekday' : bucket
     return upper(t(`next.over.chart.${measure}.${how}`, { ...when, ...(how === 'weekday' ? { day: weekdayName(String(at)) } : {}), amount: amount(sum) }))
   }
-  const tick = (at: string | number) => typeof at === 'number' ? `${at}:00` : at === today ? t('next.period.today') : few ? dayTick(at) : shortDay(at)
+  const tick = (at: string | number) => typeof at === 'number' ? `${at}:00` : dayName(at, few)
   const marks = columns.map((column, i): ColumnMark => {
     const at = column.at
     const name = typeof at === 'number' ? t('next.over.chart.hours', { from: `${at}:00`, to: `${at + 1}:00` }) : bucket === 'week' ? t('next.over.chart.weekOf', { day: plainDay(at) }) : longDay(at)

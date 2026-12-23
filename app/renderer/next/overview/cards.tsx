@@ -13,7 +13,7 @@ import { tipOn } from '../charts/Tip'
 import type { Check } from '../check'
 import { dayOf, shiftDays } from '../frame/dates'
 import { nameOf as sessionName } from '../today/words'
-import { asOfText, changeText, clockText, dayTick, monthMarks, percentText, shortDay } from '../text'
+import { asOfText, changeText, clockText, dayName, monthMarks, percentText } from '../text'
 import { Card } from './Card'
 import { nameOf } from './ChartCard'
 import { wayTo, type Ways } from './open'
@@ -92,7 +92,7 @@ export function SessionDots({ block, ways }: { block: OverviewBlock; ways: Ways 
   else if (days > 62) names.push(...monthMarks(first, days, 6))
   else for (let i = 0; i < days; i += days <= 8 ? Math.ceil(days / 4) : days <= 31 ? 7 : 14) {
     const day = shiftDays(first, i)
-    names.push(days <= 8 ? { at: (i + 0.5) / days, text: dayTick(day) } : { at: i / days, text: shortDay(day) })
+    names.push(days <= 8 ? { at: (i + 0.5) / days, text: dayName(day, true) } : { at: i / days, text: dayName(day) })
   }
   const dots = list.map((session, i) => {
     const [id, , , model, minutes, cost, prompts, estimated, folder, title] = session

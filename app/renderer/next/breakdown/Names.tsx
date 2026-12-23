@@ -11,7 +11,7 @@ import { Columns, type ColumnMark } from '../charts/Columns'
 import { wayTo, type Ways } from '../overview/open'
 import type { Compared } from '../overview/story'
 import { useKept } from '../place'
-import { dayTick, longDay, percentText, plainDay, shortDay } from '../text'
+import { dayName, longDay, percentText, plainDay } from '../text'
 import { Areas, TONES } from './Areas'
 import { areasOf, inOverview, isUse, leadOf, ROWS, seriesOf, sorted, toneOf, type Item, type Listing, type Sort, type SortBy, type Tone } from './rows'
 import { amountOf, nameText, shiftText, unitName, unitText, usesText, wholeText } from './words'
@@ -152,7 +152,7 @@ function One({ listing, data, block, compared, than, coming, missing, ways, item
     const note = column.unknown ? t('next.over.dayUnknown') : column.sum <= 0 ? t('next.over.dayUnused') : undefined
     return {
       key: at, values: [column.sum], sum: column.sum, amount: text, now: at === today, unknown: column.unknown, label: `${day}, ${note ?? text}`,
-      tick: typeof at === 'number' ? `${at}:00` : columns.length <= 8 ? dayTick(at) : shortDay(at),
+      tick: typeof at === 'number' ? `${at}:00` : dayName(at, columns.length <= 8),
       tip: () => ({ name: day, ...(note ? { note } : { amount: text }) }),
     }
   })

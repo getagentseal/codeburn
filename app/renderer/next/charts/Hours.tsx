@@ -3,8 +3,7 @@ import { useRef } from 'react'
 import { t } from '../../i18n'
 import { formatMoney } from '../../lib/format'
 import type { HourGrid } from '../overview/story'
-import { localDateKey } from '../../lib/period'
-import { dayTick, longDay, weekdayName } from '../text'
+import { dayName, longDay, weekdayName } from '../text'
 import { tipOn, useMarks, walkMarks } from './Tip'
 
 const clock = (hour: number) => `${hour}:00`
@@ -15,7 +14,6 @@ const MONDAY = '2026-01-05'
 export function Hours({ label, grid, onOpen }: { label: string; grid: HourGrid; onOpen: (day: string) => void }) {
   const cells = useRef<HTMLDivElement>(null)
   useMarks(cells)
-  const today = localDateKey(new Date())
   const inBest = (hour: number) => !grid.missing && hour >= grid.best.from && hour < grid.best.from + 3
   return (
     <>
@@ -24,7 +22,7 @@ export function Hours({ label, grid, onOpen }: { label: string; grid: HourGrid; 
           const day = row.day
           const name = day ?? MONDAY.slice(0, 8) + String(5 + row.weekday!).padStart(2, '0')
           return [
-            <span key={`${i}n`} aria-hidden="true">{day ? day === today ? t('next.period.today') : dayTick(day) : weekdayName(name, 'short')}</span>,
+            <span key={`${i}n`} aria-hidden="true">{day ? dayName(day, true) : weekdayName(name, 'short')}</span>,
             <div key={`${i}c`}>
               {row.cells.map((cost, j) => {
                 const open = day && row.sum > 0 ? () => onOpen(day) : undefined

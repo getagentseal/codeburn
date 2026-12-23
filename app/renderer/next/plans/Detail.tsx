@@ -5,7 +5,7 @@ import { localDateKey } from '../../lib/period'
 import { Columns, Grid, useWidth, type ColumnMark } from '../charts/Columns'
 import { tipOn, useMarks, walkMarks, type TipText } from '../charts/Tip'
 import { Card } from '../overview/Card'
-import { clockText, dayTick, longDay, momentText, pastText, percentText, plainDay, shortDay } from '../text'
+import { clockText, dayName, longDay, momentText, pastText, percentText, plainDay, shortDay } from '../text'
 import { currentCourse, earlierOf, usedUpBefore, type Course, type Earlier, type Limit, type Slot } from './rules'
 import { roomOf, sentences } from './words'
 
@@ -58,7 +58,7 @@ function columnOf(one: Earlier, by: 'reset' | 'day', now: number): ColumnMark {
   const share = one.used === null ? t('next.plans.notRead') : one.least ? t('next.plans.atLeast', { share: percentText(one.used) }) : percentText(one.used)
   const name = by === 'day' ? longDay(dayKey(one.from)) : t('next.plans.before.until', { when: pastText(one.to, now) })
   return {
-    key: one.from, values: [one.used ?? 0], sum: one.used ?? 0, amount: one.used === null ? '' : percentText(one.used), tick: shortDay(dayKey(by === 'day' ? one.from : one.to)), unknown: one.used === null,
+    key: one.from, values: [one.used ?? 0], sum: one.used ?? 0, amount: one.used === null ? '' : percentText(one.used), tick: by === 'day' ? dayName(dayKey(one.from)) : shortDay(dayKey(one.to)), unknown: one.used === null,
     now: by === 'day' && one.to > now, label: `${name}: ${share}`, tip: () => ({ name, amount: share, note: one.plan }),
   }
 }
@@ -73,7 +73,7 @@ function CourseChart({ course, alert, now }: { course: Course; alert: boolean; n
   const length = to - from, days = length > 1.5 * DAY
   const x = (time: number) => (time - from) / length
   const slotName = (slot: Slot) => days ? longDay(dayKey(slot.from)) : t('next.dates.range', { from: clockText(new Date(slot.from)), to: clockText(new Date(slot.to)) })
-  const tick = (slot: Slot) => !days ? clockText(new Date(slot.from)) : length > 9 * DAY ? shortDay(dayKey(slot.from)) : dayTick(dayKey(slot.from))
+  const tick = (slot: Slot) => !days ? clockText(new Date(slot.from)) : dayName(dayKey(slot.from), length <= 9 * DAY)
   const longest = Math.max(...slots.map(slot => roomOf(tick(slot))))
   const step = width ? Math.max(1, Math.ceil(longest / (width / slots.length))) : 1
   const middle = (slot: Slot) => days ? x((slot.from + slot.to) / 2) : x(slot.from)

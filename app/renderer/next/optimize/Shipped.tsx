@@ -13,7 +13,7 @@ import { shippedOf } from '../overview/story'
 import { useKept } from '../place'
 import { dayKey, OUTCOMES, projectOf } from '../sessions/rows'
 import { fineMoney, single } from '../sessions/why'
-import { asOfText, clockText, dayTick, longDay, percentText, plainDay, shortDay } from '../text'
+import { asOfText, clockText, dayName, longDay, percentText, plainDay, shortDay } from '../text'
 import type { SessionWays } from './Optimize'
 import { firstOf, LOST, outcomeColumns, resultsIn, sureOf, surenessOf } from './story'
 
@@ -78,7 +78,7 @@ function Outcomes({ columns, earlier, unplaced, buckets, weeks }: { columns: num
         const name = weeks ? t('next.over.chart.weekOf', { day: plainDay(bucket) }) : longDay(bucket)
         return {
           key: bucket, values: columns[i], sum: sums[i], amount: formatMoney(sums[i]), now: bucket === today, label: `${name}, ${formatMoney(sums[i])}`,
-          tick: bucket === today ? t('next.period.today') : buckets.length <= 8 ? dayTick(bucket) : shortDay(bucket),
+          tick: dayName(bucket, buckets.length <= 8),
           tip: () => ({ name, amount: formatMoney(sums[i]), lines: OUTCOMES.map((id, j) => ({ id, value: columns[i][j] })).filter(({ value }) => value > 0).map(({ id, value }) => ({ name: t(`next.over.result.${id}`), amount: formatMoney(value), color: OUTCOME_COLORS[id], hatched: id === 'unclear' })), note: i === 0 && earlier >= 0.005 ? t('next.optimize.ship.earlier', { amount: formatMoney(earlier) }) : undefined }),
         }
       })}

@@ -213,6 +213,7 @@ describe('one name', () => {
     const marks = [...one().querySelectorAll('[data-mark]')]
     expect(marks.map(mark => mark.getAttribute('aria-label'))).toHaveLength(8)
     expect(marks[1]!.getAttribute('aria-label')).toBe('Wednesday, December 16, $50.00')
+    expect([...one().querySelectorAll('.cb-column > span')].at(-1)!.textContent).toBe('Today')
     fireEvent.pointerEnter(marks[0]!)
     expect(tip()).toBe('Tuesday, December 15Nothing used')
   })
