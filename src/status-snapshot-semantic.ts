@@ -43,7 +43,8 @@ import { DAILY_CACHE_VERSION } from './daily-cache.js'
 // v14: Cursor, Cursor Agent and Grok Build are one provider row, `grok`.
 // v15: pullRequests rows carry closedAt, and their runs the session they are in.
 // v16: retryTax says how many prompts were redone, by model and by kind of work.
-export const STATUS_SNAPSHOT_RENDER_VERSION = 16
+// v17: subagents holds those started without a kind, breakdown tells sessions of one id apart, and optimize counts a session once in its total.
+export const STATUS_SNAPSHOT_RENDER_VERSION = 17
 
 /// The semantic key recorded on every status snapshot. A snapshot whose stored
 /// key differs (an older render revision, or a different daily-cache version)
