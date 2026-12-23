@@ -2,7 +2,7 @@ import type { AuditRow } from './audit-report.js'
 import { behavioralCallWeight } from './behavioral-weight.js'
 import { findUnpricedModels } from './models.js'
 import type { ModelReportRow } from './models-report.js'
-import { folderOf, idsOf, round, workLabel, type Call, type OverviewAmount, type OverviewInput, type OverviewRow, type OverviewTotals, type Row, type SplitName, type Splits, type Sum } from './overview-block.js'
+import { folderOf, idsOf, mainModel, round, workLabel, type Call, type OverviewAmount, type OverviewInput, type OverviewRow, type OverviewTotals, type Row, type SplitName, type Splits, type Sum } from './overview-block.js'
 import { sessionName } from './session-name.js'
 import { helperKinds } from './session-output.js'
 import { rowFinder } from './sessions-report.js'
@@ -199,7 +199,7 @@ export function buildBreakdown(input: OverviewInput, reports: BreakdownReports, 
     let at = packed.get(index)
     if (at !== undefined) return at
     const row = input.sessions[index]!, own = row.session
-    const model = Object.entries(own.modelBreakdown).sort(([, a], [, b]) => b.costUSD - a.costUSD)[0]?.[0] ?? row.models[0]
+    const model = mainModel(own, row.models)
     const name = sessionName(row.title, own)
     const session: BreakdownSession = [row.sessionId, row.provider, row.project, nameAt(input.period.liveProject(row.summary)?.name ?? ''), nameAt(model ?? ''), Math.floor((Date.parse(row.startedAt) || 0) / 60_000), round(row.cost)]
     const twin = copies.get(listed(row))! > 1

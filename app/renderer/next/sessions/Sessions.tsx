@@ -73,7 +73,8 @@ export function SessionsPage({ period, provider, account: limit, range, refreshT
     { enabled: ready && chosen, memoKey: reportMemoKey('sessioncontrib-v2', period, provider, days, limit ?? '') },
   )
   const { data, error } = chosen ? split : plain
-  const rows = useMemo(() => (data ?? []) as SessionDrillRow[], [data])
+  // What Claude Code writes in place of an answer is no model.
+  const rows = useMemo(() => ((data ?? []) as SessionDrillRow[]).map(row => row.models.includes('<synthetic>') ? { ...row, models: row.models.filter(model => model !== '<synthetic>') } : row), [data])
 
   const labels = tools.map(tool => `${tool.id}\0${tool.label}`).join('\n')
   const toolName = useCallback((id: string) => tools.find(tool => tool.id === id)?.label ?? providerLabel(id), [labels])

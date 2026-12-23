@@ -94,6 +94,11 @@ describe('the list', () => {
     expect(document.querySelectorAll('.cb-over')[1]!.textContent).toContain('Without a date')
     expect([...document.querySelectorAll('.cb-over .cb-sub')].map(sum => sum.textContent)).toEqual(['3 sessions, ~$1.00', '1 session, $0.00'])
   })
+  it('names no model for what Claude Code wrote in place of an answer', async () => {
+    await show([row({ models: ['Opus 5.5', '<synthetic>'] }), row({ models: ['<synthetic>'] })])
+    expect(line('Session 1').textContent).toContain('Opus 5.5')
+    expect(document.body.textContent).not.toContain('synthetic')
+  })
   it('says when the Overview counts more than the sessions add up to', async () => {
     await show([row({ cost: 90 })], { total: 100 })
     expect(document.body.textContent).toContain('$10.00')

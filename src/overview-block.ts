@@ -568,6 +568,12 @@ function callCost(session: SessionSummary): [number, number] | undefined {
   return own.length < 4 * FEW_CALLS ? undefined : [middle(own.slice(0, FEW_CALLS)), middle(own.slice(-FEW_CALLS))]
 }
 
+/// The model most of a session's cost went to. What Claude Code writes in place of an answer is none.
+export function mainModel(session: SessionSummary | undefined, models: string[]): string | undefined {
+  const real = (name: string): boolean => name !== '<synthetic>'
+  return Object.entries(session?.modelBreakdown ?? {}).filter(([name]) => real(name)).sort(([, a], [, b]) => b.costUSD - a.costUSD)[0]?.[0] ?? models.find(real)
+}
+
 function sessionsOf(input: OverviewInput, one: boolean): OverviewBlock['sessions'] {
   const rows = [...input.sessions].sort((a, b) => b.cost - a.cost || b.startedAt.localeCompare(a.startedAt))
   const cost = rows.reduce((a, row) => a + row.cost, 0)
@@ -577,7 +583,7 @@ function sessionsOf(input: OverviewInput, one: boolean): OverviewBlock['sessions
   const at = (names: string[], name: string | null | undefined): number => name == null ? -1 : names.includes(name) ? names.indexOf(name) : names.push(name) - 1
   const list = rows.slice(0, MAX_SESSIONS).map((row, i): OverviewSession => {
     const own = row.summary.sessions.find(session => session.sessionId === row.sessionId)
-    const model = Object.entries(own?.modelBreakdown ?? {}).sort(([, a], [, b]) => b.costUSD - a.costUSD)[0]?.[0] ?? row.models[0]
+    const model = mainModel(own, row.models)
     const title = i < TITLED_SESSIONS ? sessionName(row.title, own) : undefined
     const packed: OverviewSession = [
       row.sessionId, at(tools, row.provider), at(projects, input.period.liveProject(row.summary)?.name), at(models, model),

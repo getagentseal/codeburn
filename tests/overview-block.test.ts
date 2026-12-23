@@ -370,6 +370,9 @@ describe('the Overview block', () => {
     const { sessions } = build(period('2026-12-20', '2026-12-21', [day('2026-12-20', 14)], [project('app', [main, helper, session([{ calls: [{ at, cost: 7 }] }], { id: 'other' })])]))
     const row = sessions.list.find(([id]) => id === 'main')!
     expect(sessions.models[row[3]]).toBe('Haiku 5.5')
+    const unanswered = session([{ calls: [{ at: local('2026-12-10', '09:00'), cost: 0, model: '<synthetic>' }] }])
+    const list = build(period('2026-12-10', '2026-12-10', [day('2026-12-10', 1)], [project('app', [unanswered])])).sessions
+    expect([list.models, list.list[0]![3]]).toEqual([[], -1])
     expect([row[5], row[6], row[7]]).toEqual([7, 2, 1])
     expect(sessions.half).toBe(1)
   })
