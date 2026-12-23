@@ -21,14 +21,15 @@
 .next-only-icon { padding-inline: 6px; }
 .next-search { flex: 1 1 160px; max-width: 230px; }
 .win-next > .ct { container: next-main / inline-size; }
-@container next-main (max-width: 760px) {
+@container next-main (max-width: 890px) {
   .cb-bar .cb-segments button { padding-inline: 7px; }
   .next-menus > .cb-button { padding-inline: 6px; }
   .next-menus > .cb-button > span { display: none; }
-  .cb-bar > .next-title { flex-basis: 170px; }
-  .cb-bar:has([data-arrange]) .cb-segments button { padding-inline: 5px; }
-  .cb-bar:has([data-arrange]) > .next-title { flex-basis: 140px; }
-  .cb-bar:has([data-arrange]) > .next-title p { white-space: normal; }
+  .cb-bar > .next-title { flex-basis: 140px; }
+}
+@container next-main (max-width: 760px) {
+  .cb-bar .cb-segments button { padding-inline: 5px; }
+  .cb-bar > .next-title p { white-space: normal; }
 }
 
 .next-dates-head { display: flex; align-items: center; margin-bottom: 8px; }
