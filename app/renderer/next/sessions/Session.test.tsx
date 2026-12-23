@@ -125,6 +125,22 @@ describe('the head, when something is unusual', () => {
     await show({ ...whySample(), endedAt: '2026-12-21T10:01:00.000Z' })
     expect(text('.cb-figures > div:nth-child(3)')).toBe('Time1m1m of it working')
   })
+  it('says under the cost how much of it is from the days of the list', async () => {
+    const row = rowSample()
+    await show(whySample(), { row: { ...row, cost: 0.5 }, period: 'today' })
+    expect(text('.cb-figures > div')).toBe('Cost$1.40$0.50 of it today$0.28 per prompt')
+    expect(notes().join()).not.toContain('The list shows')
+    press('Copy as text')
+    await waitFor(() => expect(write.mock.calls[0]![0]).toContain('- Cost: $1.40 ($0.50 of it today, $0.28 per prompt)'))
+    cleanup()
+    await show(whySample(), { row: { ...row, cost: 0.5 }, period: 'today', range: { from: '2026-12-01', to: '2026-12-01' } })
+    expect(text('.cb-figures > div')).toBe('Cost$1.40$0.50 of it on Tuesday, December 1$0.28 per prompt')
+  })
+  it('says where the rest counts when the list has all days', async () => {
+    await show(whySample(), { row: { ...rowSample(), cost: 0.5 }, period: 'lifetime' })
+    expect(text('.cb-figures > div')).toBe('Cost$1.40$0.28 per prompt')
+    expect(notes()).toContain('The list shows $0.50 for it. The other calls in its file count for the session they were copied from.')
+  })
   it('says why the list counts more prompts', async () => {
     await show(whySample(), { row: { ...rowSample(), turns: 8 } })
     expect(notes()).toContain('The list shows 8 prompts for it, because messages from its helpers count there as well.')

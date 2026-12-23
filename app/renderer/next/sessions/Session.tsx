@@ -14,7 +14,7 @@ import { useRoom } from '../Figures'
 import { Icon } from '../icons'
 import { Card, Ghost } from '../overview/Card'
 import { useKept } from '../place'
-import { asOfText, clockText, costText, longDay, percentText } from '../text'
+import { asOfText, clockText, costText, longDay, percentText, whenText } from '../text'
 import { pullName } from './chips'
 import { Copy } from './Copy'
 import { Facts, hasRoom, Pulls, pullsOf, Room } from './Facts'
@@ -154,7 +154,7 @@ export function SessionPage(props: SessionPageProps) {
 const NAMES = 3
 const few = (names: string[]) => names.length > NAMES ? `${names.slice(0, NAMES).join(', ')} +${names.length - NAMES}` : names.join(', ')
 
-function Head({ row, filters, toolName, work, results, unpriced, onBack, why, old, reasons, onReplay }: SessionPageProps & { why: SessionWhy | null; /** The steps are from before the last calls. */ old: boolean; reasons: Reason[]; onReplay?: () => void }) {
+function Head({ row, filters, toolName, work, results, unpriced, period, range, onBack, why, old, reasons, onReplay }: SessionPageProps & { why: SessionWhy | null; /** The steps are from before the last calls. */ old: boolean; reasons: Reason[]; onReplay?: () => void }) {
   const turns = why?.turns ?? [], number = (count: number) => count.toLocaleString(localeTag())
   const total = why ? why.cost + why.helperCost : row.cost, guess = isEstimatedCost(row.cost, row.estimatedCost)
   const paid = why && total > 0 ? { text: costText(total, isEstimatedCost(total, row.estimatedCost)) } : costOf(row, row.cost, unpriced)
@@ -165,6 +165,8 @@ function Head({ row, filters, toolName, work, results, unpriced, onBack, why, ol
   const whole = why && dayKey(why.startedAt) !== null ? why : row, lasted = whole === row ? row.durationMs : Date.parse(whole.endedAt) - Date.parse(whole.startedAt)
   const start = dayKey(whole.startedAt), from = new Date(whole.startedAt), to = new Date(whole.endedAt), cache = cacheOf(row, why)
   const pulls = pullsOf(row, why)
+  const partly = !old && listDiffers(row, why) && total > row.cost && (range !== null || period !== 'lifetime') && t('next.sess.head.ofIt', { amount: costText(row.cost, guess), when: whenText(period, range, null) })
+  const each = prompts > 1 && total > 0 && t('next.sess.head.each', { amount: costText(total / prompts, paid.text.startsWith('~')) })
   const line = [
     projectOf(row), toolName(row.provider), few(row.models),
     start === null ? t('next.sess.noDay') : lasted > 0 ? t(dayKey(whole.endedAt) === start ? 'next.sess.from' : 'next.sess.from.days', { day: longDay(start), from: clockText(from), to: clockText(to), end: longDay(dayKey(whole.endedAt) ?? start) }) : t('next.sess.at', { day: longDay(start), time: clockText(from) }),
@@ -175,14 +177,14 @@ function Head({ row, filters, toolName, work, results, unpriced, onBack, why, ol
   const notes = [
     why?.goal && `${t(`sessions.why.goal.status.${why.goal.status}`)} ${why.goal.objective} (${[t('sessions.why.goal.active', { duration: formatStepDuration(why.goal.activeMs) }), why.goal.continuations > 0 ? t(`sessions.why.goal.continued.${why.goal.continuations === 1 ? 'one' : 'other'}`, { count: why.goal.continuations }) : ''].filter(Boolean).join(', ')})`,
     why?.backgroundCost !== undefined && t('next.sess.note.background', { amount: formatMoney(why.backgroundCost) }),
-    !old && (listDiffers(row, why) ? t('next.sess.note.list', { amount: costText(row.cost, guess) }) : why && ownPrompts(row) > turns.length && t('next.sess.note.prompts', { count: number(ownPrompts(row)) })),
+    !old && !partly && (listDiffers(row, why) ? t(total > row.cost ? 'next.sess.note.list.copied' : 'next.sess.note.list', { amount: costText(row.cost, guess) }) : why && ownPrompts(row) > turns.length && t('next.sess.note.prompts', { count: number(ownPrompts(row)) })),
     chosen && chosen.cost < row.cost - 0.005 && t('next.sess.note.chosen', { amount: costText(chosen.cost, guess) }),
     why?.forkedFrom && t('next.sess.note.forked', { id: why.forkedFrom.slice(0, 8) }),
     why?.copiedItems ? many('copied', why.copiedItems) : '',
     why?.detailsOmitted && t('next.sess.note.omitted'),
   ].filter(Boolean) as string[]
-  const figures: Array<[name: string, value: React.ReactNode, under: React.ReactNode]> = [
-    [t('next.sess.col.cost'), paid.text, 'hint' in paid && paid.hint ? paid.hint : prompts > 1 && total > 0 ? t('next.sess.head.each', { amount: costText(total / prompts, paid.text.startsWith('~')) }) : t('next.sess.head.prices')],
+  const figures: Array<[name: string, value: React.ReactNode, under: React.ReactNode, asText?: string | false]> = [
+    [t('next.sess.col.cost'), paid.text, 'hint' in paid && paid.hint ? paid.hint : partly ? <>{partly}{each && <p>{each}</p>}</> : each || t('next.sess.head.prices'), partly && [partly, each].filter(Boolean).join(', ')],
     [t('next.sess.col.turns'), number(prompts), many('head.calls', calls)],
     [t('next.sess.head.time'), lasted > 0 ? formatDuration(lasted) : t('next.over.unknown'), worked > 0 ? t('next.sess.head.worked', { time: formatDuration(Math.min(worked, lasted > 0 ? lasted : worked)) }) : t('next.sess.head.wall')],
     [t('next.sess.col.tokens'), tokensText(tokens), cache === null ? t('next.sess.head.noCache') : t('next.sess.head.cached', { share: percentText(cache / 100) })],
@@ -192,7 +194,7 @@ function Head({ row, filters, toolName, work, results, unpriced, onBack, why, ol
   ]
   const text = () => [
     `# ${nameOf(row, toolName)}`, '', line, '',
-    ...figures.slice(0, 4).map(([name, value, under]) => `- ${name}: ${value}${under ? ` (${under})` : ''}`), `- ${t('next.sess.col.result')}: ${outcome ? t(`next.over.result.${outcome}`) : t('next.sess.result.unchecked')}`, ...notes.length ? ['', ...notes] : [],
+    ...figures.slice(0, 4).map(([name, value, under, asText]) => `- ${name}: ${value}${under ? ` (${asText || under})` : ''}`), `- ${t('next.sess.col.result')}: ${outcome ? t(`next.over.result.${outcome}`) : t('next.sess.result.unchecked')}`, ...notes.length ? ['', ...notes] : [],
     ...reasons.length ? ['', `## ${t('next.sess.why')}`, '', ...reasons.map(reason => `- ${[amountOf(reason), reason.title].filter(Boolean).join(': ')}. ${[reason.line, reason.share].filter(Boolean).join(' ')}${reason.turn === undefined ? '' : ` (${t('next.sess.nthPrompt', { n: reason.turn })})`}`)] : [],
     ...turns.length ? ['', `## ${t('next.sess.col.turns')}`, '', `| | ${t('next.sess.prompt')} | ${t('next.sess.col.cost')} | ${t('next.sess.head.time')} | ${t('next.sess.fact.calls.other')} |`, '|---|---|---|---|---|', ...turns.map(turn => `| ${turn.i} | ${textOf(turn).replace(/[|\n]+/g, ' ')} | ${paidText(turn)} | ${formatStepDuration(turn.wallMs)} | ${callsOf(turn)} |`)] : [],
   ].join('\n')
