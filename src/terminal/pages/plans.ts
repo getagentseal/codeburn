@@ -1,0 +1,84 @@
+/// Every plan with all its limits, and what the work of this month would have cost without them.
+
+import type { SplitRow } from '../data/period.js'
+import { isShort, type PlanView } from '../data/plans.js'
+import { MONTH_NAMES, shortMoment } from '../draw/numbers.js'
+import { bar, panel } from '../draw/parts.js'
+import type { Area } from '../draw/screen.js'
+import { textWidth } from '../draw/text.js'
+import { amount, atLeast, type Context, roundAmount, WIDTH } from '../panels/context.js'
+import { invitePlans, limitBar, planVerdict, usedText, usedTone } from '../panels/plans.js'
+
+const CARDS_LIST = 'plan-cards', LOWEST_CARD = 5, LONGEST_BAR = 60
+
+export function plansPage(ctx: Context, area: Area): void {
+  const { screen, state, plans } = ctx
+  if (!plans.length) { invitePlans(ctx, panel(screen, { ...area, h: Math.min(5, area.h) }, 'orange', { title: 'Plans' })); return }
+  const across = area.w >= WIDTH.wide ? 4 : area.w >= WIDTH.roomy ? 3 : area.w >= WIDTH.paired ? 2 : 1, down = Math.ceil(plans.length / across), width = Math.floor(area.w / across)
+  const height = Math.max(LOWEST_CARD, Math.min(Math.max(...plans.map(plan => plan.limits.length)) + 3, Math.floor(area.h / down)))
+  const visible = Math.max(1, Math.floor(area.h / height)), last = Math.max(0, down - visible)
+  const picked = plans.findIndex(plan => plan.id === state.pick), top = Math.min(state.scroll[CARDS_LIST] ?? (picked < 0 ? 0 : Math.max(0, Math.floor(picked / across) - visible + 1)), last)
+  plans.slice(top * across, (top + visible) * across).forEach((plan, i) => {
+    const column = i % across, x = area.x + column * width
+    planCard(ctx, { x, y: area.y + Math.floor(i / across) * height, w: column === across - 1 ? area.x + area.w - x : width, h: height }, plan, top * across + i)
+  })
+  screen.wheels.push({ ...area, list: CARDS_LIST, top, last, page: visible, rows: plans.length, across })
+  const used = Math.min(down, visible) * height
+  if (area.h - used >= LOWEST_CARD) worthPanel(ctx, { ...area, y: area.y + used, h: area.h - used })
+}
+
+/// The month's work with a plan's tool. Null when two plans share the tool, because nobody can split it.
+function monthOf(ctx: Context, plan: PlanView): SplitRow | null {
+  if (!plan.tool || ctx.plans.filter(other => other.tool === plan.tool).length > 1) return null
+  return ctx.data.periods.month?.rows.tool.find(row => row.key === plan.tool) ?? null
+}
+
+function planCard(ctx: Context, area: Area, plan: PlanView, index: number): void {
+  const { screen, state, now } = ctx, tone = isShort(plan.limits[0]) ? 'red' : 'orange', month = monthOf(ctx, plan), says = plan.limits.length ? planVerdict(plan, now) : '', room = area.w - textWidth(says) - (says ? 10 : 6)
+  const inside = panel(screen, area, tone, { title: screen.cut(plan.name, Math.max(12, room)), note: says, noteTone: tone === 'red' ? 'red' : 'sub' })
+  if (plan.id === state.pick) screen.put(area.x, area.y, screen.chars.dot, tone, { bold: true })
+  screen.click(area, month?.name ? { do: 'go', page: 'sessions', period: 'month', filter: { tool: month.name } } : { do: 'open', overlay: { kind: 'plan', id: plan.id } },
+    month?.name ? `Sessions with ${month.name}` : plan.problem ?? `Limits of ${plan.name}`, { glow: 'frame', row: { list: CARDS_LIST, index } })
+
+  const right = inside.x + inside.w, names = 11, resets = inside.w >= 34 ? 11 : 0, bars = inside.w - names - resets - 6
+  const lines = Math.max(1, inside.h - 1)
+  plan.limits.slice(0, lines).forEach((limit, i) => {
+    const y = inside.y + i
+    screen.put(inside.x, y, screen.cut(limit.label, names - 1), 'sub')
+    if (bars >= 3) limitBar(ctx, inside.x + names, y, bars, limit)
+    screen.putRight(right - resets, y, usedText(limit), usedTone(limit), { bold: true })
+    if (resets) screen.putRight(right, y, limit.resetsAt ? screen.cut(shortReset(limit.resetsAt, now), resets - 1) : '?', 'mute')
+  })
+  if (!plan.limits.length) screen.put(inside.x, inside.y, screen.cut(plan.problem ?? 'no limits known', inside.w), 'sub')
+  if (inside.h - 1 < Math.max(1, Math.min(plan.limits.length, lines))) return
+  worthLine(ctx, { ...inside, y: inside.y + inside.h - 1, h: 1 }, plan, month)
+}
+
+const shortReset = (date: Date, now: Date): string => date <= now ? 'reset' : shortMoment(date, now)
+
+function worthLine(ctx: Context, area: Area, plan: PlanView, month: SplitRow | null): void {
+  const { screen } = ctx, pays = plan.price === null ? '' : `pay ${roundAmount(ctx, plan.price)}`
+  let x = screen.put(area.x, area.y, screen.cut(pays, area.w), 'sub')
+  if (!month) return
+  const text = month.cost === null ? 'work has no price' : `${pays ? 'work' : 'Work'} worth `
+  if (x + 2 + textWidth(text) > area.x + area.w) return
+  x = screen.put(x, area.y, `${pays ? ', ' : ''}${text}`, 'sub')
+  if (month.cost !== null) screen.put(x, area.y, screen.cut(atLeast(ctx, ctx.data.reading !== null) + amount(ctx, month, area.w), area.x + area.w - x), 'gold')
+}
+
+function worthPanel(ctx: Context, area: Area): void {
+  const { screen, plans, now } = ctx
+  const rows = plans.flatMap(plan => { const month = monthOf(ctx, plan); return month?.cost != null && plan.price !== null ? [{ plan, cost: month.cost, price: plan.price, estimated: month.estimated }] : [] })
+  if (!rows.length) return
+  const room = panel(screen, { ...area, h: Math.min(area.h, rows.length + 2) }, 'gold', {
+    title: `${MONTH_NAMES[now.getMonth()]}: the work at API prices against what you pay`, note: rows.length < plans.length && area.w >= WIDTH.roomy ? 'only plans with a price of their own' : '',
+  })
+  const names = Math.min(24, Math.max(...rows.map(row => textWidth(row.plan.name)))) + 2, bars = Math.min(LONGEST_BAR, room.w - names - 38), most = Math.max(...rows.map(row => Math.max(row.cost, row.price)), 0.01)
+  rows.slice(0, room.h).forEach((row, i) => {
+    const y = room.y + i, end = room.x + names + Math.max(0, bars) + 13
+    screen.put(room.x, y, screen.cut(row.plan.name, names - 2), 'ink')
+    if (bars >= 5) bar(screen, room.x + names, y, bars, row.cost / most)
+    screen.putRight(end, y, atLeast(ctx, ctx.data.reading !== null) + amount(ctx, row, 40), 'gold')
+    screen.put(end + 2, y, screen.cut(`you pay ${roundAmount(ctx, row.price)}`, room.x + room.w - end - 2), 'sub')
+  })
+}

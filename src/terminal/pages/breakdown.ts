@@ -1,0 +1,124 @@
+/// One split of the cost as a full table, with the chosen row in detail; or what the agents did.
+
+import type { PeriodView, SessionView, SplitRow } from '../data/period.js'
+import { countOrCompact } from '../draw/numbers.js'
+import { bar, chip, figure, FIGURE_HEIGHT, figureWidth, list, panel } from '../draw/parts.js'
+import type { Area } from '../draw/screen.js'
+import { textWidth } from '../draw/text.js'
+import { makerTone } from '../draw/theme.js'
+import { amount, type Context, fullAmount, sessionName, shownPeriod, WIDTH } from '../panels/context.js'
+import { chartPanel } from '../panels/chart.js'
+import { canFilter, changeText, type Fact, isFilterable, SPLIT_TONES, splitFacts, splitPanel, splitRowId, splitRowName } from '../panels/splits.js'
+import { ACTION_MEASURES, measurePanel, OTHER_MEASURES, workflowPanel } from '../panels/work.js'
+import { type BreakdownTab, BREAKDOWN_TABS, type SplitId } from '../state.js'
+
+const TAB_LABELS: Record<BreakdownTab, string> = { project: 'Project', model: 'Model', tool: 'Tool', work: 'Activity', branch: 'Branch', actions: 'Actions', other: 'Other' }
+const LOWEST_CHART = 7, HIGHEST_MEASURE = 9
+
+export function breakdownPage(ctx: Context, area: Area): void {
+  const { screen, state } = ctx, period = shownPeriod(ctx)
+  if (period && !period.calls) {
+    const room = panel(screen, { ...area, h: Math.min(5, area.h) }, 'green', { title: 'Nothing used in this time' })
+    chip(screen, room.x, room.y + 1, 'Show 7 days', { action: { do: 'period', period: 'week' }, tip: 'Show 7 days' }, { selected: true })
+    return
+  }
+  if (state.tab === 'actions' || state.tab === 'other') { measures(ctx, area, state.tab); return }
+  const split = state.tab, tabs = tabsOf(state.tab, area.w), rows = period?.rows[split] ?? []
+  const chosen = rows.find(row => splitRowId(split, row) === state.pick) ?? rows[0], side = area.w >= WIDTH.roomy, needed = rows.length + 3
+  const table: Area = side
+    ? { ...area, w: Math.floor(area.w * 0.6), h: area.h - needed >= LOWEST_CHART ? Math.max(5, needed) : area.h }
+    : { ...area, h: Math.max(5, Math.min(needed, Math.floor(area.h * 0.55))) }
+  splitPanel(ctx, table, split, { tabs, heads: true, trend: side && split !== 'work', barRoom: 16, chosen: chosen ? splitRowId(split, chosen) : '' })
+  if (side && table.h < area.h) chartPanel(ctx, { ...table, y: area.y + table.h, h: area.h - table.h })
+  if (period && chosen) rowDetails(ctx, side ? { ...area, x: area.x + table.w, w: area.w - table.w } : { ...area, y: area.y + table.h, h: area.h - table.h }, period, split, chosen)
+}
+
+function tabsOf(active: BreakdownTab, width: number): Array<{ label: string; active: boolean; action: { do: 'tab'; tab: BreakdownTab } }> {
+  return BREAKDOWN_TABS.map(tab => ({ label: tab === 'work' && width < 64 ? 'Work' : TAB_LABELS[tab], active: tab === active, action: { do: 'tab', tab } }))
+}
+
+function measures(ctx: Context, area: Area, tab: 'actions' | 'other'): void {
+  const { screen } = ctx, ids = tab === 'actions' ? [...ACTION_MEASURES, 'workflow' as const] : OTHER_MEASURES
+  let x = area.x + 2
+  for (const { label, active, action } of tabsOf(tab, area.w)) {
+    if (!active) screen.click({ x, y: area.y, w: textWidth(label) + 2, h: 1 }, action, `Show ${label.toLowerCase()}`)
+    x = screen.put(x, area.y, ` ${label} `, active ? 'teal' : 'sub', { bold: active, underline: active && screen.coarse })
+  }
+  const across = area.w >= WIDTH.roomy ? 3 : area.w >= WIDTH.paired ? 2 : 1, down = Math.ceil(ids.length / across), width = Math.floor(area.w / across)
+  const height = Math.max(3, Math.min(HIGHEST_MEASURE, Math.floor((area.h - 1) / down)))
+  ids.forEach((id, i) => {
+    const column = i % across, last = i === ids.length - 1 || column === across - 1
+    const part = { x: area.x + column * width, y: area.y + 1 + Math.floor(i / across) * height, w: last ? area.w - column * width : width, h: height }
+    if (part.y + part.h > area.y + area.h) return
+    if (id === 'workflow') workflowPanel(ctx, part)
+    else measurePanel(ctx, part, id)
+  })
+  const left = area.h - 1 - down * height
+  if (left >= LOWEST_CHART) chartPanel(ctx, { ...area, y: area.y + 1 + down * height, h: left })
+}
+
+function rowDetails(ctx: Context, area: Area, period: PeriodView, split: SplitId, row: SplitRow): void {
+  if (area.h < 3) return
+  const { screen, data } = ctx, filterable = canFilter(split, row), name = splitRowName(row)
+  const open = filterable ? { action: { do: 'go', page: 'sessions', filter: { [split]: row.name! } } as const, tip: `Sessions of ${name}` } : undefined
+  const room = panel(screen, area, SPLIT_TONES[split], { title: screen.cut(name, area.w - (open ? 24 : 6)), note: open ? 'all sessions' : '', noteOpen: open }), end = room.y + room.h
+  const change = changeText(ctx, row), large = room.h >= 14 && !screen.chars.plain && row.cost !== null && !row.estimated
+  let y = room.y
+  if (large) {
+    const text = data.money.fit(row.cost!, room.w - (change ? textWidth(change) + 3 : 0), figureWidth), x = figure(screen, room.x, y, text, 'gold')
+    if (change) screen.put(x + 2, y + 1, change, 'sub')
+    screen.click({ x: room.x, y, w: figureWidth(text), h: FIGURE_HEIGHT }, null, `${name}, ${data.money.full(row.cost!)}`, { glow: 'none' })
+    y += FIGURE_HEIGHT + 1
+  } else {
+    const x = screen.put(room.x, y, amount(ctx, row), row.cost === null ? 'sub' : 'gold', { bold: true })
+    if (change) screen.put(x + 2, y, change, 'sub')
+    y++
+  }
+
+  const own = isFilterable(split) ? period.sessionList.filter(session => session[split] === row.name) : null, complete = period.sessionCount === period.sessionList.length
+  const facts: Fact[] = [...splitFacts(period, split, row, countOrCompact), ...(own?.length && complete ? [[String(own.length), own.length === 1 ? 'session' : 'sessions'] as Fact] : [])]
+  const next = factLines(ctx, { ...room, y, h: end - y }, facts)
+  y = next > y && room.h >= 8 ? next + 1 : next
+  if (!own) return
+  if (room.h >= 14) y = madeOf(ctx, { ...room, y, h: end - y }, own, split === 'model' ? 'project' : 'model')
+  if (y < end - 1 && room.h >= 14) screen.put(room.x, y++, 'Most expensive', SPLIT_TONES[split], { bold: true })
+  sessionRows(ctx, { ...room, y, h: end - y }, own)
+}
+
+function factLines({ screen }: Context, area: Area, facts: Fact[]): number {
+  let { x, y } = area
+  for (const [value, words] of facts) {
+    const width = textWidth(value) + 1 + textWidth(words)
+    if (x > area.x && x + width > area.x + area.w) { x = area.x; y++ }
+    if (y >= area.y + area.h) return y
+    screen.put(screen.put(x, y, value, 'ink', { bold: true }) + 1, y, words, 'sub')
+    x += width + 3
+  }
+  return facts.length ? y + 1 : y
+}
+
+/// Which models a project used, or which projects a model worked for.
+function madeOf(ctx: Context, area: Area, sessions: SessionView[], by: 'project' | 'model'): number {
+  const { screen, data } = ctx, sums = new Map<string, number>()
+  for (const session of sessions) { const name = session[by] ?? 'Not recorded'; sums.set(name, (sums.get(name) ?? 0) + (session.cost ?? 0)) }
+  const rows = [...sums].filter(([, cost]) => cost > 0).sort((a, b) => b[1] - a[1]).slice(0, 5), most = rows[0]?.[1] ?? 1
+  rows.forEach(([name, cost], i) => {
+    const text = data.money.fit(cost, 11)
+    bar(screen, area.x, area.y + i, 10, cost / most)
+    screen.put(area.x + 12, area.y + i, screen.cut(name, area.w - 14 - textWidth(text)), by === 'model' ? makerTone(name) : 'ink')
+    screen.putRight(area.x + area.w, area.y + i, text, 'gold')
+  })
+  return area.y + rows.length + (rows.length ? 1 : 0)
+}
+
+const TOP_LIST = 'top-sessions'
+
+function sessionRows(ctx: Context, area: Area, sessions: SessionView[]): void {
+  if (area.h < 1) return
+  const rows = [...sessions].sort((a, b) => (b.cost ?? -1) - (a.cost ?? -1))
+  list(ctx.screen, area, rows, {
+    id: TOP_LIST, scroll: ctx.state.scroll[TOP_LIST] ?? 0, name: session => sessionName(session, ctx.now), nameTone: session => session.title ? 'ink' : 'sub',
+    columns: [{ text: session => amount(ctx, session, area.w), tone: session => session.cost === null ? 'sub' : 'gold' }],
+    open: session => ({ action: { do: 'open', overlay: { kind: 'session', id: session.id } }, tip: sessionName(session, ctx.now) + fullAmount(ctx, session.cost) }),
+  })
+}

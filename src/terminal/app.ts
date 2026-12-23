@@ -1,0 +1,248 @@
+/// The running program: takes input, keeps the state and the data, and draws a frame when something changed.
+
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { type CoreTimes, coreTimes, readComputer } from './data/computer.js'
+import { emptyData, FINDINGS_KEY, needs, type Scope, scopeArgs } from './data/data.js'
+import type { SessionView } from './data/period.js'
+import { newerPlans, planViews, readPlansFrom, storedPlans } from './data/plans.js'
+import { ownCommand, Server } from './data/server.js'
+import { Store } from './data/store.js'
+import { percent } from './draw/numbers.js'
+import type { Screen } from './draw/screen.js'
+import { createTheme, type Theme, type ThemeId } from './draw/theme.js'
+import { clickAt, frame, shownState } from './frame.js'
+import { characters, colorDepth, lookFromEnv, saveTheme, savedTheme } from './io/colors.js'
+import { type Input, InputParser } from './io/input.js'
+import { Painter } from './io/paint.js'
+import { TerminalSession } from './io/session.js'
+import { actionFor } from './keys.js'
+import { detailsWidth, sessionBeside } from './pages/sessions.js'
+import { isSmall, listedSessions, sessionById, WIDTH } from './panels/context.js'
+import { type Action, type Effect, initialState, type PeriodId, reduce, type State } from './state.js'
+
+const SECOND = 1000, COMPUTER_EVERY = 2 * SECOND, PLANS_EVERY = 60 * SECOND
+/// How long a lone escape character may still become a longer key.
+const ESCAPE_WAIT = 40
+/// How long the terminal gets to name its background color before the first frame.
+const BACKGROUND_WAIT = 120
+/// Moving through a list with the keys does not read every session on the way.
+const LOOK_WAIT = 300
+
+export type Start = { period: PeriodId; scope: Scope }
+
+export class App {
+  private state: State
+  private readonly server = new Server()
+  private readonly store: Store
+  private readonly parser = new InputParser()
+  private readonly terminal: TerminalSession
+  private readonly painter: Painter
+  private readonly depth = colorDepth()
+  private readonly chars = characters()
+  private background: string | null = null
+  private screen: Screen | null = null
+  private readonly timers: NodeJS.Timeout[] = []
+  private escape: NodeJS.Timeout | undefined
+  private isDrawing = false
+  private isReady = false
+  private isBlocked = false
+  private isLent = false
+  private isReadingComputer = false
+  private isReadingLimits = false
+  private cores: CoreTimes = coreTimes()
+  private mouseOn = true
+  private looked: { id: string; at: number } | null = null
+
+  constructor(private readonly start: Start, theme: ThemeId) {
+    this.state = initialState({ period: start.period, theme })
+    this.store = new Store(this.server, emptyData(start.scope.custom?.name ?? null), () => { this.refresh(); this.draw() })
+    this.terminal = new TerminalSession({
+      onInput: chunk => this.receive(chunk),
+      onResize: () => { this.state = { ...this.state, message: '', mouse: null }; this.painter.forget(); this.refresh(); this.draw() },
+      onSignal: code => { if (!this.isLent) this.quit(code) },
+    })
+    this.painter = new Painter(text => {
+      if (process.stdout.write(text)) return
+      this.isBlocked = true
+      process.stdout.once('drain', () => { this.isBlocked = false; this.draw() })
+    })
+  }
+
+  static async open(start: Start): Promise<void> {
+    const app = new App(start, await savedTheme())
+    app.run()
+    // Ends in `quit`, together with the process.
+    await new Promise(() => {})
+  }
+
+  private run(): void {
+    this.terminal.start()
+    process.on('uncaughtException', error => this.fail(error))
+    process.on('unhandledRejection', error => this.fail(error))
+    const ready = (): void => { this.isReady = true; this.draw() }
+    if (this.depth === 'none' || this.depth === '16') ready()
+    else setTimeout(ready, BACKGROUND_WAIT)
+    void this.readStoredPlans()
+    this.refresh()
+    this.timers.push(
+      setInterval(() => { this.refresh(); this.draw() }, SECOND),
+      setInterval(() => void this.watchComputer(), COMPUTER_EVERY),
+      setInterval(() => void this.readStoredPlans(), PLANS_EVERY),
+    )
+  }
+
+  private receive(chunk: Buffer): void {
+    if (this.isLent) return
+    clearTimeout(this.escape)
+    this.handle(this.parser.feed(chunk))
+    if (this.parser.isUndecided) this.escape = setTimeout(() => this.handle(this.parser.settle()), ESCAPE_WAIT)
+  }
+
+  private handle(inputs: Input[]): void {
+    for (const input of inputs) {
+      if (input.kind === 'background') { this.background = input.color; this.painter.forget(); this.draw(); continue }
+      if (input.kind === 'key' && input.key === 'suspend') { this.terminal.suspend(() => { this.painter.forget(); this.draw() }); continue }
+      if (input.kind === 'key' && input.key === 'redraw') { this.painter.forget(); this.draw(); continue }
+      if (input.kind === 'key' && input.key === 'interrupt') { this.quit(130); return }
+      // Several keys can come at once, and each acts on what the one before it changed.
+      const screen = this.frame(), action = actionFor(input, shownState(this.state, screen.width, screen.height), screen, this.store.data)
+      if (action) this.act(action)
+    }
+  }
+
+  private act(action: Action): void {
+    const { theme } = this.state
+    this.state = reduce(this.state, action)
+    if (this.state.theme !== theme) saveTheme(this.state.theme).catch(() => this.say('The color set could not be saved.'))
+    this.refresh()
+    this.draw()
+    if (action.do === 'effect') this.runEffect(action.effect)
+  }
+
+  private say(message: string): void { this.act({ do: 'say', message }) }
+
+  private runEffect(effect: Effect): void {
+    switch (effect.run) {
+      case 'quit': return this.quit(0)
+      case 'readLimits': return void this.readLimits()
+      case 'applyFix': return void this.applyFix(effect.finding)
+      case 'toggleMouse':
+        this.mouseOn = !this.mouseOn
+        this.terminal.setMouse(this.mouseOn)
+        this.state = { ...this.state, mouse: null }
+        return this.say(this.mouseOn ? 'Mouse on.' : 'Mouse off: now it selects text as usual.')
+    }
+  }
+
+  private async readLimits(): Promise<void> {
+    if (this.isReadingLimits) return
+    this.isReadingLimits = true
+    this.say('Asking your tools for the limits...')
+    try {
+      const plans = await readPlansFrom(JSON.parse(await this.server.once(['quota', '--format', 'json'])), new Date())
+      this.store.set({ plans })
+      this.say(plans.length ? 'Limits read.' : 'No tool with a plan is signed in on this computer.')
+    } catch (error) {
+      this.say(`The limits could not be read: ${error instanceof Error ? error.message : String(error)}`)
+    } finally { this.isReadingLimits = false }
+  }
+
+  /// `optimize --apply` shows the change and asks. It needs the terminal to itself for that.
+  private async applyFix(finding: string): Promise<void> {
+    if (this.isLent) return
+    this.isLent = true
+    await this.terminal.lend(async () => {
+      const { bin, args } = ownCommand()
+      const child = spawn(bin, [...args, 'optimize', '--apply', '--only', finding, '--period', '30days', ...scopeArgs(this.start.scope)], { stdio: 'inherit' })
+      await Promise.race([once(child, 'close'), once(child, 'error').then(([error]) => process.stdout.write(`\n  ${String(error)}\n`))])
+      process.stdout.write('\n  Press Enter to go back.')
+      this.terminal.listen()
+      await once(process.stdin, 'data')
+    })
+    this.isLent = false
+    this.painter.forget()
+    this.store.forget(FINDINGS_KEY)
+    this.refresh()
+    this.draw()
+  }
+
+  private async readStoredPlans(): Promise<void> {
+    const stored = await storedPlans().catch(() => [])
+    this.store.set({ plans: newerPlans(this.store.data.plans, stored) })
+  }
+
+  private async watchComputer(): Promise<void> {
+    const { width, height } = this.terminal.size
+    if (this.isReadingComputer || this.isLent || !(this.state.page === 'live' || isSmall(width, height))) return
+    this.isReadingComputer = true
+    const { view, times } = await readComputer(this.cores)
+    this.cores = times
+    this.isReadingComputer = false
+    this.store.set({ computer: view })
+  }
+
+  /// Asks for whatever the frame on screen lacks.
+  private refresh(): void {
+    if (this.isLent) return
+    const { width, height } = this.terminal.size, { data } = this.store, state = shownState(this.state, width, height), now = new Date()
+    this.store.update(needs(state, data, this.start.scope, { small: isSmall(width, height), wide: width >= WIDTH.wide, session: this.sessionLookedAt(state, width), now }))
+  }
+
+  private sessionLookedAt(state: State, width: number): SessionView | null {
+    const { data } = this.store, open = state.overlay
+    const session = open?.kind === 'session' ? sessionById({ state, data }, open.id) : state.page === 'sessions' && detailsWidth(width) ? sessionBeside(state, listedSessions({ state, data })) : null
+    if (!session) { this.looked = null; return null }
+    if (this.looked?.id !== session.id) {
+      this.looked = { id: session.id, at: Date.now() }
+      setTimeout(() => this.refresh(), LOOK_WAIT)
+    }
+    return Date.now() - this.looked.at >= LOOK_WAIT ? session : null
+  }
+
+  private draw(): void {
+    if (this.isDrawing || !this.isReady) return
+    this.isDrawing = true
+    setImmediate(() => {
+      this.isDrawing = false
+      if (this.isLent || this.isBlocked) return
+      this.painter.draw(this.frame())
+      this.terminal.setTitle(this.title())
+    })
+  }
+
+  private frame(): Screen {
+    const now = new Date(), { data } = this.store
+    return this.screen = frame(this.state, data, { ...this.terminal.size, theme: this.theme(), chars: this.chars, now, plans: planViews(data.plans, now), mouse: this.mouseOn })
+  }
+
+  /// A color set shows itself while the mouse or the keys are on its name.
+  private theme(): Theme {
+    const isChoosing = this.state.overlay?.kind === 'menu' && this.state.overlay.menu === 'theme'
+    const pointed = isChoosing && this.screen ? clickAt(this.screen, this.state)?.action : undefined
+    const id = pointed?.do === 'theme' ? pointed.theme : this.state.theme, look = lookFromEnv()
+    // Not knowing the background, the terminal's own colors are the only ones sure to be readable on it.
+    const depth = this.depth === 'none' || this.depth === '16' || this.background || look ? this.depth : '16'
+    return createTheme(id, depth, this.background ?? (look === 'light' ? '#ffffff' : null))
+  }
+
+  private title(): string {
+    const { data } = this.store, today = data.periods.today, plan = planViews(data.plans, new Date())[0], limit = plan?.limits[0]
+    const parts = [today ? `${today.atLeast ? `${this.chars.atLeast} ` : ''}${data.money.full(today.cost)} today` : '', plan && limit?.used != null ? `${plan.name} ${percent(limit.used)}` : ''].filter(Boolean)
+    return parts.length ? `CodeBurn: ${parts.join(', ')}` : 'CodeBurn'
+  }
+
+  private quit(code: number): void {
+    for (const timer of this.timers) clearInterval(timer)
+    this.terminal.stop()
+    this.server.close()
+    process.exit(code)
+  }
+
+  private fail(error: unknown): void {
+    this.terminal.stop()
+    this.server.close()
+    process.stderr.write(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`)
+    process.exit(1)
+  }
+}

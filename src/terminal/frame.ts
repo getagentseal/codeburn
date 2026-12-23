@@ -1,0 +1,178 @@
+/// One whole frame: the tab bar, the headline, a page, the bottom line, and a box on top. Drawn from the state and
+/// the data alone, so the same input always gives the same frame.
+
+import type { Data } from './data/data.js'
+import type { PlanView } from './data/plans.js'
+import { clock, percent } from './draw/numbers.js'
+import { bar, chip, panel } from './draw/parts.js'
+import { type Area, type Characters, type Click, contains, Screen } from './draw/screen.js'
+import { textWidth } from './draw/text.js'
+import type { Theme } from './draw/theme.js'
+import { findBox } from './overlays/find.js'
+import { fixedBox, goneBox, helpBox, planBox, sessionBox } from './overlays/boxes.js'
+import { menuBox } from './overlays/menu.js'
+import { breakdownPage } from './pages/breakdown.js'
+import { comparePage } from './pages/compare.js'
+import { livePage } from './pages/live.js'
+import { chosenFinding, fixAction, optimizePage } from './pages/optimize.js'
+import { overviewPage } from './pages/overview.js'
+import { plansPage } from './pages/plans.js'
+import { sessionsPage } from './pages/sessions.js'
+import { lowPage, narrowPage } from './pages/small.js'
+import { type Context, HEIGHT, isSmall, nameOfPeriod, sessionById, WIDTH } from './panels/context.js'
+import { headline } from './panels/headline.js'
+import { runningSessions } from './panels/live.js'
+import { invitePlans, READ_LIMITS } from './panels/plans.js'
+import { type Action, canGoBack, initialState, type PageId, PERIODS, type State } from './state.js'
+import { TABS } from './tabs.js'
+
+export type View = { width: number; height: number; theme: Theme; chars: Characters; now: Date; plans: PlanView[]; mouse: boolean }
+
+const PAGES: Record<PageId, (ctx: Context, area: Area) => void> = {
+  overview: overviewPage, live: livePage, sessions: sessionsPage, breakdown: breakdownPage, plans: plansPage, optimize: optimizePage, compare: comparePage,
+}
+/// The time in the top right corner says nothing on these.
+const WITHOUT_PERIOD: PageId[] = ['live', 'plans', 'optimize', 'compare']
+
+/// The state as a window of this size can show it. Small views have one page, and Live is always about today.
+export function shownState(state: State, width: number, height: number): State {
+  if (isSmall(width, height)) return { ...initialState({ theme: state.theme }), scroll: state.scroll, overlay: state.overlay, selected: state.selected, mouse: state.mouse, message: state.message }
+  return state.page === 'live' && state.period !== 'today' ? { ...state, period: 'today' } : state
+}
+
+export function frame(given: State, data: Data, view: View): Screen {
+  const { width, height } = view, state = shownState(given, width, height), screen = new Screen(width, height, view.theme, view.chars)
+  const ctx: Context = { screen, state, data, plans: view.plans, now: view.now }, small = isSmall(width, height), body = { x: 0, y: 0, w: width, h: height - 1 }
+  if (small && !(width >= WIDTH.small ? height >= HEIGHT.strip : width >= WIDTH.least && height >= HEIGHT.slim)) {
+    screen.put(1, 0, screen.cut('Make the window a bit larger:', width - 1), 'ink', { bold: true })
+    screen.put(1, 1, screen.cut(`${WIDTH.least} by ${HEIGHT.slim} is enough, now ${width} by ${height}.`, width - 1), 'sub')
+    return screen
+  }
+
+  let hidden = 0
+  if (small) hidden = data.empty ? nothingPage(ctx, body) : width < WIDTH.small ? narrowPage(ctx, body) : lowPage(ctx, body)
+  else {
+    topBar(ctx)
+    const top = height >= 30 ? 1 : 0, page = { x: 0, y: 2 + top, w: width, h: height - 3 - top }
+    headline(ctx, { ...body, y: 1 + top, h: 1 })
+    if (data.empty && state.page !== 'plans') nothingPage(ctx, page)
+    else PAGES[state.page](ctx, page)
+  }
+
+  overlay(ctx)
+  const pointed = clickAt(screen, state)
+  bottomBar(ctx, view, pointed ? tipOf(screen, pointed) : '', small, hidden)
+  const click = pointed ?? clickAt(screen, state)
+  if (click) screen.highlight(click)
+  return screen
+}
+
+/// What the mouse is over, or what the arrow keys chose.
+export function clickAt(screen: Screen, { mouse, selected }: State): Click | undefined {
+  if (mouse) return [...screen.clicks].reverse().find(click => contains(click, mouse.x, mouse.y))
+  return selected ? screen.clicks.find(click => click.row?.list === selected.list && click.row.index === selected.index) : undefined
+}
+
+function tipOf(screen: Screen, click: Click): string {
+  const { row, tip, glow } = click, count = row && glow === 'row' ? screen.wheels.find(wheel => wheel.list === row.list)?.rows ?? 0 : 0
+  return row && count > 1 && screen.width >= WIDTH.paired ? `${row.index + 1} of ${count}: ${tip}` : tip
+}
+
+const TIGHT_TAIL: PageId[] = ['optimize', 'compare']
+
+function topBar(ctx: Context): void {
+  const { screen, state, now } = ctx, { width, chars } = screen, roomy = width >= WIDTH.roomy, tight = width < WIDTH.paired, running = runningSessions(ctx).length
+  let x = roomy ? screen.put(1, 0, 'CodeBurn', 'orange', { bold: true }) + 2 : 0
+  for (const { page, name, key } of TABS) {
+    if (tight && TIGHT_TAIL.includes(page)) continue
+    const active = state.page === page, label = page === 'live' && running && !tight ? `${name} ${running}` : name, start = x, pad = tight ? '' : ' '
+    x = screen.put(x, 0, `${pad}${label}${pad}`, active ? 'orange' : 'sub', active ? { on: 'accent', bold: true } : {})
+    if (!active) {
+      const at = name.toLowerCase().indexOf(key)
+      if (key) screen.put(start + pad.length + at, 0, name[at]!, 'ink', { underline: true })
+      screen.click({ x: start, y: 0, w: x - start, h: 1 }, { do: 'go', page }, `Go to ${name}`)
+    }
+    if (tight) x++
+  }
+  if (tight) {
+    const active = TIGHT_TAIL.includes(state.page), label = `${active ? TABS.find(tab => tab.page === state.page)!.name : 'More'} ${chars.down}`, start = x
+    x = screen.put(x, 0, label, active ? 'orange' : 'sub', { bold: active })
+    screen.click({ x: start, y: 0, w: x - start, h: 1 }, { do: 'open', overlay: { kind: 'menu', menu: 'more' } }, 'More pages')
+  }
+  if (WITHOUT_PERIOD.includes(state.page)) {
+    const says = state.page === 'live' ? clock(now) : state.page === 'optimize' ? '30 days' : state.page === 'compare' ? '6 months' : ''
+    if (x + textWidth(says) + 2 < width) screen.putRight(width - 1, 0, says, 'sub')
+    return
+  }
+  if (!roomy || state.period === 'custom') {
+    const label = ` ${screen.cut(nameOfPeriod(ctx, state.period), width - x - 6)} ${chars.down} `, start = screen.putRight(width, 0, label, 'ink', { on: 'chip', bold: true })
+    screen.click({ x: start, y: 0, w: textWidth(label), h: 1 }, { do: 'open', overlay: { kind: 'menu', menu: 'period' } }, 'Choose the time')
+    return
+  }
+  let end = width - 1
+  for (const id of [...PERIODS].reverse()) {
+    const active = state.period === id, label = ` ${id === 'month' ? 'Month' : nameOfPeriod(ctx, id)} `
+    end = screen.putRight(end, 0, label, active ? 'ink' : 'sub', active ? { on: 'selected', bold: true } : {})
+    if (!active) screen.click({ x: end, y: 0, w: textWidth(label), h: 1 }, { do: 'period', period: id }, nameOfPeriod(ctx, id))
+  }
+}
+
+type Button = { key: string; label: string; action: Action; tip?: string }
+
+function buttons({ state, screen: { width }, data }: Context, small: boolean): Button[] {
+  const wide = width >= WIDTH.paired, finding = state.page === 'optimize' && data.findings ? chosenFinding({ state, data }) : null
+  return [
+    ...(canGoBack(state) ? [{ key: 'b', label: 'Back', action: { do: 'back' } as const, tip: 'One step back' }] : []),
+    ...(small ? [] : [{ key: '/', label: 'Find', action: { do: 'open', overlay: { kind: 'find', text: '', index: 0 } } as const, tip: 'Find anything' }]),
+    ...(!small && wide && (state.page === 'overview' || state.page === 'sessions') ? [{ key: 'p', label: state.filter.tool ?? 'All tools', action: { do: 'open', overlay: { kind: 'menu', menu: 'tool' } } as const, tip: 'Show one tool' }] : []),
+    ...(state.page === 'plans' ? [{ key: 'r', label: 'Read again', ...READ_LIMITS }] : []),
+    ...(finding?.class === 'fix' ? [{ key: 'f', label: 'Fix it', ...fixAction(finding) }] : []),
+    ...(width >= WIDTH.roomy && !small ? [{ key: 't', label: 'Colors', action: { do: 'open', overlay: { kind: 'menu', menu: 'theme' } } as const }] : []),
+    { key: '?', label: wide && !small ? 'Keys' : '', action: { do: 'open', overlay: { kind: 'help' } }, tip: 'Mouse and keys' },
+    { key: 'q', label: 'Quit', action: { do: 'effect', effect: { run: 'quit' } } },
+  ]
+}
+
+function bottomBar(ctx: Context, view: View, tip: string, small: boolean, hidden: number): void {
+  const { screen, state, data } = ctx, y = screen.height - 1, all = buttons(ctx, small), width = all.reduce((sum, { key, label }) => sum + textWidth(key) + (label ? textWidth(label) + 1 : 0) + 3, -1)
+  screen.fill({ x: 0, y, w: screen.width, h: 1 })
+  let x = screen.width - width
+  const room = x - 2
+  for (const { key, label, action, tip: says } of all) x = chip(screen, x, y, label, { action, tip: says ?? label }, { key })
+  if (state.message || tip) { screen.put(1, y, screen.cut(state.message || tip, room), state.message ? 'ink' : 'sub'); return }
+  if (data.reading) { readingLine(ctx, { x: 1, y, w: room, h: 1 }, data.reading); return }
+  const says = hidden ? `${hidden} more running` : small ? screen.width < WIDTH.small ? 'wider: all pages' : 'taller: all pages'
+    : state.page === 'plans' && view.plans.length ? 'thick: used, thin: by the reset at this pace'
+      : screen.width >= 100 ? view.mouse ? 'Click, scroll, or use the keys' : 'Mouse is off, m turns it on' : ''
+  if (textWidth(says) <= room) screen.put(1, y, says, 'sub')
+}
+
+function readingLine({ screen }: Context, area: Area, { done, total }: { done: number; total: number }): void {
+  const says = 'Reading older days ', share = total ? done / total : 0
+  if (area.w < textWidth(says)) return
+  const x = screen.put(area.x, area.y, says, 'sub')
+  if (area.w < textWidth(says) + 16) return
+  bar(screen, x, area.y, 10, share)
+  screen.put(x + 11, area.y, percent(Math.min(share, 0.99)), 'sub')
+}
+
+function overlay(ctx: Context): void {
+  const { state: { overlay: open }, data, plans } = ctx
+  if (!open) return
+  switch (open.kind) {
+    case 'menu': return menuBox(ctx, open.menu)
+    case 'help': return helpBox(ctx)
+    case 'fixed': return fixedBox(ctx)
+    case 'find': return findBox(ctx, open.text, open.index)
+    case 'plan': { const plan = plans.find(other => other.id === open.id); return plan ? planBox(ctx, plan) : goneBox(ctx) }
+    case 'session': { const session = sessionById(ctx, open.id); return session ? sessionBox(ctx, session) : goneBox(ctx) }
+  }
+}
+
+function nothingPage(ctx: Context, area: Area): number {
+  const { screen, plans } = ctx, room = panel(screen, { ...area, h: Math.min(8, area.h) }, 'orange', { title: 'Welcome' })
+  screen.put(room.x, room.y, screen.cut('Use a coding tool once, then come back.', room.w), 'ink')
+  if (room.h > 1) screen.put(room.x, room.y + 1, screen.cut('Looked for yours and not found? See codeburn doctor.', room.w), 'sub')
+  if (!plans.length && room.h > 4) invitePlans(ctx, { ...room, y: room.y + 3, h: room.h - 3 })
+  return 0
+}

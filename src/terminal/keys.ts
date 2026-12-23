@@ -1,0 +1,173 @@
+/// What a key or a click means on the frame that is on screen right now.
+
+import type { Data } from './data/data.js'
+import { contains, type Click, type Screen, type Wheel } from './draw/screen.js'
+import { clickAt } from './frame.js'
+import type { Input, KeyName } from './io/input.js'
+import { FIND_LIST } from './overlays/find.js'
+import { chosenFinding, fixAction } from './pages/optimize.js'
+import { isSmall, WIDTH } from './panels/context.js'
+import { READ_LIMITS } from './panels/plans.js'
+import { type Action, BREAKDOWN_TABS, canGoBack, PERIODS, type PeriodId, SORTS, type State } from './state.js'
+import { TABS } from './tabs.js'
+
+const WHEEL_LINES = 3
+const FIXED_TIME = 'This page has a time of its own.'
+
+export function actionFor(input: Input, state: State, screen: Screen, data: Data): Action | null {
+  const action = input.kind === 'mouse' ? forMouse(input, state, screen) : input.kind === 'key' ? forKey(input.key, state, screen) : input.kind === 'text' ? forText(input, state, screen, data) : null
+  return action && isSmall(screen.width, screen.height) && !fitsSmall(action) ? { do: 'say', message: `Make the window ${screen.width < WIDTH.small ? 'wider' : 'taller'} for this.` } : action
+}
+
+function fitsSmall(action: Action): boolean {
+  if (action.do === 'open') return ['help', 'session', 'plan'].includes(action.overlay.kind) || (action.overlay.kind === 'menu' && action.overlay.menu === 'theme')
+  return ['point', 'scroll', 'select', 'theme', 'close', 'back', 'say', 'effect'].includes(action.do)
+}
+
+function forMouse({ what, x, y }: Extract<Input, { kind: 'mouse' }>, state: State, screen: Screen): Action | null {
+  if (what === 'move') return state.mouse?.x === x && state.mouse.y === y ? null : { do: 'point', x, y }
+  if (what === 'press') return clickAt(screen, { ...state, mouse: { x, y } })?.action ?? null
+  const wheel = [...screen.wheels].reverse().find(area => contains(area, x, y))
+  return wheel ? scrollBy(wheel, what === 'wheelUp' ? -WHEEL_LINES : WHEEL_LINES) : null
+}
+
+function scrollBy({ list, top, last }: Wheel, lines: number): Action | null {
+  const to = Math.max(0, Math.min(last, top + lines))
+  return to === top ? null : { do: 'scroll', list, to }
+}
+
+function forKey(key: KeyName, state: State, screen: Screen): Action | null {
+  const { overlay, search } = state
+  if (key === 'interrupt') return { do: 'effect', effect: { run: 'quit' } }
+  if (key === 'escape') return canGoBack(state) ? { do: 'back' } : null
+  if (overlay?.kind === 'find') {
+    const rows = screen.clicks.filter(click => click.row?.list === FIND_LIST), at = (index: number): Action => ({ do: 'open', overlay: { ...overlay, index: Math.max(0, Math.min(rows.length - 1, index)) } })
+    if (key === 'up') return at(overlay.index - 1)
+    if (key === 'down') return at(overlay.index + 1)
+    if (key === 'enter') return rows[Math.min(overlay.index, rows.length - 1)]?.action ?? null
+    if (key === 'backspace') return { do: 'open', overlay: { kind: 'find', text: [...overlay.text].slice(0, -1).join(''), index: 0 } }
+    return key === 'clearLine' ? { do: 'open', overlay: { kind: 'find', text: '', index: 0 } } : null
+  }
+  if (state.typing && !overlay) {
+    if (key === 'enter') return { do: 'search', text: search, typing: false }
+    if (key === 'backspace') return { do: 'search', text: [...search].slice(0, -1).join(''), typing: true }
+    if (key === 'clearLine') return { do: 'search', text: '', typing: true }
+    if (key === 'left' || key === 'right') return null
+  }
+  switch (key) {
+    case 'up': return moveBy(state, screen, -1)
+    case 'down': return moveBy(state, screen, 1)
+    case 'pageUp': return moveBy(state, screen, 'pageUp')
+    case 'pageDown': return moveBy(state, screen, 'pageDown')
+    case 'home': return moveBy(state, screen, 'first')
+    case 'end': return moveBy(state, screen, 'last')
+    case 'tab': return nextList(state, screen, 1)
+    case 'backTab': return nextList(state, screen, -1)
+    case 'left': return overlay ? null : periodBy(state, -1)
+    case 'right': return overlay ? null : periodBy(state, 1)
+    case 'enter': return openRow(state, screen)
+    default: return null
+  }
+}
+
+function forText({ text, pasted }: Extract<Input, { kind: 'text' }>, state: State, screen: Screen, data: Data): Action | null {
+  const { overlay } = state, line = text.replace(/\s+/g, ' ')
+  if (overlay?.kind === 'find') return { do: 'open', overlay: { kind: 'find', text: overlay.text + line, index: 0 } }
+  if (state.typing && !overlay) return { do: 'search', text: state.search + line, typing: true }
+  // Pasted text is meant for a field, never as a row of keys.
+  if (pasted) return null
+
+  const tab = TABS.find(({ key }) => key === text)
+  if (tab) return { do: 'go', page: tab.page }
+  const number = '123456'.indexOf(text)
+  if (number >= 0) return hasPeriod(state) ? { do: 'period', period: PERIODS[number]! } : { do: 'say', message: FIXED_TIME }
+  switch (text) {
+    case 'j': return moveBy(state, screen, 1)
+    case 'k': return moveBy(state, screen, -1)
+    case ' ': return moveBy(state, screen, 'pageDown')
+    case 'g': return moveBy(state, screen, 'first')
+    case 'G': return moveBy(state, screen, 'last')
+    case 'b': return canGoBack(state) ? { do: 'back' } : null
+    case '/': return { do: 'open', overlay: { kind: 'find', text: '', index: 0 } }
+    case 't': return { do: 'open', overlay: { kind: 'menu', menu: 'theme' } }
+    case 'p': return { do: 'open', overlay: { kind: 'menu', menu: 'tool' } }
+    case 'v': return nextTab(state, data)
+    case 'x': return state.page === 'sessions' ? { do: 'sort', by: SORTS[(SORTS.indexOf(state.sort) + 1) % SORTS.length]! } : { do: 'say', message: 'x sorts the list on Sessions.' }
+    case 'r': return READ_LIMITS.action
+    case 'f': {
+      const finding = state.page === 'optimize' ? chosenFinding({ state, data }) : null
+      return finding?.class === 'fix' ? fixAction(finding).action : { do: 'say', message: finding ? 'CodeBurn can\'t change this one by itself.' : 'f fixes what is chosen on Optimize.' }
+    }
+    case 'm': return { do: 'effect', effect: { run: 'toggleMouse' } }
+    case '?': return overlay?.kind === 'help' ? { do: 'close' } : { do: 'open', overlay: { kind: 'help' } }
+    case 'q': return { do: 'effect', effect: { run: 'quit' } }
+    default: return null
+  }
+}
+
+const hasPeriod = ({ page }: State): boolean => page === 'overview' || page === 'sessions' || page === 'breakdown'
+
+function periodBy(state: State, step: number): Action {
+  if (!hasPeriod(state)) return { do: 'say', message: FIXED_TIME }
+  const at = PERIODS.indexOf(state.period as Exclude<PeriodId, 'custom'>)
+  return { do: 'period', period: at < 0 ? 'today' : PERIODS[(at + step + PERIODS.length) % PERIODS.length]! }
+}
+
+function nextTab(state: State, data: Data): Action {
+  if (state.page === 'breakdown') return { do: 'tab', tab: BREAKDOWN_TABS[(BREAKDOWN_TABS.indexOf(state.tab) + 1) % BREAKDOWN_TABS.length]! }
+  if (state.page === 'compare') return { do: 'compareTab', tab: state.compareTab === 'results' ? 'habits' : 'results' }
+  if (state.page === 'overview' && data.periods[state.period]?.change) return { do: 'chart', chart: state.chart === 'bars' ? 'total' : 'bars' }
+  return { do: 'say', message: 'No tabs here.' }
+}
+
+/// The lists on screen in the order they were drawn: those with rows, then long texts that only scroll.
+const listsOn = (screen: Screen): string[] => [...new Set([...screen.clicks.flatMap(click => click.row ? [click.row.list] : []), ...screen.wheels.flatMap(wheel => wheel.last > 0 ? [wheel.list] : [])])]
+const rowsOf = (screen: Screen, list: string): Click[] => screen.clicks.filter(click => click.row?.list === list)
+
+function currentList(state: State, screen: Screen): string | undefined {
+  const lists = listsOn(screen), pointed = state.mouse ? clickAt(screen, state)?.row?.list : undefined
+  return [state.selected?.list, pointed].find(list => list !== undefined && lists.includes(list)) ?? lists[0]
+}
+
+/// The row the keys start from: chosen by them before, under the mouse, or shown in detail.
+function currentIndex(state: State, screen: Screen, list: string): number | null {
+  if (state.selected?.list === list) return state.selected.index
+  const pointed = state.mouse ? clickAt(screen, state)?.row : undefined
+  return pointed?.list === list ? pointed.index : rowsOf(screen, list).find(click => click.row!.chosen)?.row!.index ?? null
+}
+
+type Move = number | 'pageUp' | 'pageDown' | 'first' | 'last'
+
+function moveBy(state: State, screen: Screen, move: Move): Action | null {
+  const list = currentList(state, screen)
+  if (list === undefined) return null
+  const shown = rowsOf(screen, list).map(click => click.row!.index), wheel = screen.wheels.find(area => area.list === list)
+  if (!shown.length) return wheel ? scrollBy(wheel, move === 'first' ? -wheel.top : move === 'last' ? wheel.last : move === 'pageUp' ? -wheel.page : move === 'pageDown' ? wheel.page : move) : null
+  const across = wheel?.across ?? 1, page = (wheel?.page ?? shown.length) * across, last = (wheel?.rows ?? shown.length) - 1
+  const from = currentIndex(state, screen, list), first = shown[0]!, end = shown.at(-1)!
+  const target = move === 'first' ? 0 : move === 'last' ? last : from === null ? (move === 'pageDown' || Number(move) > 0 ? first : end) : from + (move === 'pageDown' ? page : move === 'pageUp' ? -page : move)
+  return select(list, Math.max(0, Math.min(last, target)), wheel)
+}
+
+function select(list: string, index: number, wheel: Wheel | undefined): Action {
+  const line = Math.floor(index / (wheel?.across ?? 1))
+  const to = !wheel || (line >= wheel.top && line < wheel.top + wheel.page) ? undefined : Math.min(wheel.last, line < wheel.top ? line : line - wheel.page + 1)
+  return { do: 'select', list, index, ...(to === undefined ? {} : { to }) }
+}
+
+function nextList(state: State, screen: Screen, step: number): Action | null {
+  const lists = listsOn(screen), current = currentList(state, screen)
+  if (current === undefined) return null
+  // The first press shows where the keys are, the next ones move on.
+  const list = state.selected ? lists[(lists.indexOf(current) + step + lists.length) % lists.length]! : current
+  const rows = rowsOf(screen, list), start = rows.find(click => click.row!.chosen) ?? rows[0]
+  return start ? select(list, start.row!.index, screen.wheels.find(area => area.list === list)) : { do: 'select', list, index: 0 }
+}
+
+function openRow(state: State, screen: Screen): Action | null {
+  const click = clickAt(screen, state)
+  if (!click?.row) return null
+  // Its details already stand beside the list. A box brings its prompts within reach of the keys.
+  if (click.action?.do === 'pick' && state.page === 'sessions') return { do: 'open', overlay: { kind: 'session', id: click.action.id } }
+  return click.action
+}

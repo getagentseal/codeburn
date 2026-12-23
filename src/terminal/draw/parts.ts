@@ -1,0 +1,244 @@
+/// The parts every page is made of: panels, bars, lists, tiles, large figures. They know nothing about CodeBurn.
+
+import type { Action, SortKey } from '../state.js'
+import type { Money } from './numbers.js'
+import type { Area, Screen, Style } from './screen.js'
+import { glyphs, textWidth, wrap } from './text.js'
+import type { Surface, Tone } from './theme.js'
+
+type Link = { action: Action | null; tip: string }
+
+export type PanelOptions = {
+  title?: string
+  /// Makes the title a link.
+  open?: Link
+  tabs?: Array<{ label: string; active: boolean; action: Action }>
+  /// Stands at the right of the frame's top line.
+  note?: string
+  noteTone?: Tone
+  noteOpen?: Link
+  foot?: string
+  footTone?: Tone
+  footOpen?: Link
+  surface?: Surface
+}
+
+/// Draws a frame and answers with the room inside it.
+export function panel(screen: Screen, area: Area, tone: Tone, options: PanelOptions = {}): Area {
+  const { x, y, w, h } = area, { frame } = screen.chars, line: Style = { color: screen.theme.frame(tone) }, bottom = y + h - 1, end = x + w - 1
+  screen.fill(area, options.surface)
+  screen.put(x, y, frame.topLeft + frame.across.repeat(Math.max(0, w - 2)) + frame.topRight, tone, line)
+  for (let j = y + 1; j < bottom; j++) { screen.put(x, j, frame.down, tone, line); screen.put(end, j, frame.down, tone, line) }
+  screen.put(x, bottom, frame.bottomLeft + frame.across.repeat(Math.max(0, w - 2)) + frame.bottomRight, tone, line)
+
+  let at = x + 2
+  const label = (from: number, row: number, text: string, color: Tone, style: Style, open?: Link): number => {
+    const padded = ` ${text} `
+    if (open) screen.click({ x: from, y: row, w: textWidth(padded), h: 1 }, open.action, open.tip)
+    return screen.put(from, row, padded, color, style)
+  }
+  for (const tab of options.tabs ?? []) {
+    if (at + textWidth(tab.label) + 2 > end) break
+    at = label(at, y, tab.label, tab.active ? tone : 'sub', { bold: tab.active, underline: tab.active && screen.coarse }, tab.active ? undefined : { action: tab.action, tip: `Show ${tab.label.toLowerCase()}` })
+  }
+  if (options.title) at = label(at, y, screen.cut(options.title, w - 6), tone, { bold: true }, options.open)
+  if (options.note && textWidth(options.note) + 4 <= end - at) label(end - 2 - textWidth(options.note) - 1, y, options.note, options.noteTone ?? 'sub', {}, options.noteOpen)
+  if (options.foot) {
+    const text = screen.cut(options.foot, w - 6)
+    label(end - 2 - textWidth(text) - 1, bottom, text, options.footTone ?? 'sub', {}, options.footOpen)
+  }
+  return { x: x + 2, y: y + 1, w: w - 4, h: h - 2 }
+}
+
+/// `until` draws on in a thin line: where the use is heading.
+export function bar(screen: Screen, x: number, y: number, room: number, share: number, options: { until?: number; tone?: Tone } = {}): void {
+  const { chars, theme } = screen
+  const used = share > 0 ? Math.max(1, Math.round(Math.min(1, share) * room)) : 0, heading = Math.round(Math.min(1, options.until ?? 0) * room)
+  for (let i = 0; i < room; i++) {
+    const color = options.tone ? theme.tone(options.tone) : theme.heat(i / room)
+    if (i < used) screen.put(x + i, y, chars.bar, 'ink', { color })
+    else if (i < heading) screen.put(x + i, y, chars.thin, 'ink', { color: options.tone ? color : theme.heat(i / room, true) })
+    else screen.put(x + i, y, screen.coarse && !chars.plain ? '·' : chars.rest, 'track')
+  }
+}
+
+export function dot(screen: Screen, x: number, y: number, tone: Tone): number {
+  screen.put(x, y, screen.chars.dot, tone)
+  return x + 2
+}
+
+export function chip(screen: Screen, x: number, y: number, label: string, { action, tip }: Link, style: { key?: string; accent?: Tone; selected?: boolean } = {}): number {
+  const text = ` ${style.key ? `${style.key} ` : ''}${label}`.trimEnd() + ' '
+  const surface: Style = { on: style.accent ? 'accent' : style.selected ? 'selected' : 'chip', bold: Boolean(style.accent || style.selected) }
+  screen.put(x, y, text, style.accent ?? (style.key ? 'sub' : 'ink'), surface)
+  if (style.key) screen.put(x + 1, y, style.key, 'orange', { ...surface, bold: true })
+  screen.click({ x, y, w: textWidth(text), h: 1 }, action, tip)
+  return x + textWidth(text) + 1
+}
+
+/// Writes wrapped text and answers with the next free line.
+export function paragraph(screen: Screen, area: Area, text: string, tone: Tone = 'ink', style: Style = {}): number {
+  const lines = wrap(text, area.w)
+  lines.slice(0, area.h).forEach((line, i) => screen.put(area.x, area.y + i, i === area.h - 1 && lines.length > area.h ? screen.cut(`${line} ${lines[i + 1]}`, area.w) : line, tone, style))
+  return area.y + Math.min(lines.length, area.h)
+}
+
+/// Digits three cells wide, as five rows of half blocks.
+const DIGITS: Record<string, number[]> = {
+  0: [7, 5, 5, 5, 7], 1: [2, 6, 2, 2, 7], 2: [7, 1, 7, 4, 7], 3: [7, 1, 7, 1, 7], 4: [5, 5, 7, 1, 1], 5: [7, 4, 7, 1, 7], 6: [7, 4, 7, 5, 7], 7: [7, 1, 1, 1, 1], 8: [7, 5, 7, 5, 7], 9: [7, 5, 7, 1, 7],
+  K: [5, 5, 6, 5, 5], M: [5, 7, 7, 5, 5], B: [6, 5, 6, 5, 6],
+}
+export const FIGURE_HEIGHT = 3
+export const figureWidth = (text: string): number => glyphs(text).reduce((sum, glyph) => sum + (DIGITS[glyph] ? 4 : 2), -1)
+
+export function figure(screen: Screen, x: number, y: number, text: string, tone: Tone): number {
+  for (const glyph of glyphs(text)) {
+    const digit = DIGITS[glyph]
+    if (!digit) {
+      screen.put(x, glyph === '.' || glyph === ',' ? y + 2 : y, glyph === '.' ? '▀' : glyph, tone, { bold: true })
+      x += 2
+      continue
+    }
+    for (let row = 0; row < FIGURE_HEIGHT; row++) {
+      for (let column = 0; column < 3; column++) {
+        const on = (line: number): boolean => Boolean((digit[line] ?? 0) >> (2 - column) & 1), top = on(row * 2), low = on(row * 2 + 1)
+        if (top || low) screen.put(x + column, y + row, top && low ? '█' : top ? '▀' : '▄', tone)
+      }
+    }
+    x += 4
+  }
+  return x
+}
+
+export type TileOptions = {
+  label: string
+  value: string | { usd: number; money: Money; atLeast: boolean }
+  valueTone: Tone
+  note?: string
+  open: Link
+}
+export const TALL_TILE = 5
+
+export function tile(screen: Screen, area: Area, tone: Tone, { label, value, valueTone, note = '', open }: TileOptions): void {
+  const tall = area.h >= TALL_TILE, large = tall && !screen.chars.plain
+  const room = panel(screen, area, tone, { title: label, foot: tall ? note : '' })
+  screen.click(area, open.action, open.tip, { glow: 'frame' })
+  const atLeast = typeof value !== 'string' && value.atLeast || typeof value === 'string' && value.startsWith(screen.chars.atLeast)
+  const mark = atLeast ? `${screen.chars.atLeast} ` : ''
+  const text = typeof value === 'string' ? value.slice(mark.length) : value.money.fit(value.usd, room.w - mark.length, large ? figureWidth : textWidth)
+  if (large && /^\D{0,3}[\d.,]+[KMB%]?$/.test(text) && figureWidth(text) + mark.length <= room.w) {
+    const x = screen.put(room.x, room.y, mark, valueTone, { bold: true })
+    figure(screen, x, room.y, text, valueTone)
+    return
+  }
+  const row = room.y + (tall ? 1 : 0), end = screen.put(room.x, row, screen.cut(mark + text, room.w), valueTone, { bold: true })
+  if (!tall && note && end - room.x + 2 + textWidth(note) <= room.w) screen.putRight(room.x + room.w, row, note, 'sub')
+}
+
+export type Column<Row> = {
+  text: (row: Row) => string
+  tone?: Tone | ((row: Row) => Tone)
+  head?: string
+  sort?: SortKey
+  /// When it gets tight the highest number leaves first. A column without one stays.
+  leaves?: number
+}
+export type ListOptions<Row> = {
+  /// Names the list for scrolling and for the arrow keys.
+  id: string
+  scroll: number
+  columns: Array<Column<Row>>
+  name: (row: Row) => string
+  nameTone?: (row: Row) => Tone
+  nameHead?: string
+  /// Room a name should have before columns leave for it.
+  nameRoom?: number
+  heads?: boolean
+  sorted?: SortKey
+  bar?: (row: Row) => number
+  barRoom?: number
+  dot?: (row: Row) => Tone
+  chosen?: (row: Row) => boolean
+  open?: (row: Row) => { action: Action; tip: string }
+}
+
+const GAP = 2, SHORTEST_BAR = 5
+
+/// A name for each row that fits. Names that would read the same after cutting keep their ends.
+function fittingNames(screen: Screen, names: string[], room: number): (name: string) => string {
+  const seen = new Map<string, number>()
+  for (const name of new Set(names)) { const short = screen.cut(name, room); seen.set(short, (seen.get(short) ?? 0) + 1) }
+  return name => { const short = screen.cut(name, room); return seen.get(short)! > 1 && room > 11 ? screen.cutMiddle(name, room) : short }
+}
+
+/// Rows with a bar, a name and figures on the right. Answers with the bar's room, so neighbours can agree on one.
+export function list<Row>(screen: Screen, area: Area, rows: Row[], options: ListOptions<Row>): { bar: number } {
+  const heads = options.heads ? 1 : 0, shown = area.h - heads, first = area.y + heads
+  if (shown < 1) return { bar: 0 }
+  const top = Math.max(0, Math.min(options.scroll, rows.length - shown)), visible = rows.slice(top, top + shown)
+  const dots = options.dot ? 2 : 0
+  let columns = options.columns.map(column => ({ ...column, room: Math.max(options.heads ? textWidth(column.head ?? '') : 0, ...rows.map(row => textWidth(column.text(row)))) })).filter(column => column.room > 0)
+  let bars = options.bar ? Math.max(SHORTEST_BAR, Math.min(options.barRoom ?? 14, Math.floor(area.w * 0.26))) : 0
+  const nameRoom = (): number => area.w - (bars ? bars + GAP : 0) - dots - columns.reduce((sum, column) => sum + column.room + GAP, 0)
+  const longest = Math.max(0, ...rows.map(row => textWidth(options.name(row))))
+  while (nameRoom() < Math.min(options.nameRoom ?? 12, Math.max(6, longest))) {
+    const next = columns.reduce((most, column) => (column.leaves ?? 0) > (most?.leaves ?? 0) ? column : most, columns[0])
+    if (!next?.leaves) break
+    columns = columns.filter(column => column !== next)
+  }
+  if (nameRoom() < 8) bars = 0
+  if (bars) bars = Math.max(SHORTEST_BAR, bars - Math.max(0, Math.max(0, ...visible.map(row => textWidth(options.name(row)))) - nameRoom()))
+
+  const room = nameRoom(), short = fittingNames(screen, visible.map(options.name), room), end = area.x + area.w, names = area.x + (bars ? bars + GAP : 0) + dots
+  if (heads) {
+    if (options.nameHead) screen.put(names, area.y, options.nameHead, 'mute')
+    let x = end
+    for (const column of [...columns].reverse()) {
+      const sorted = column.sort !== undefined && column.sort === options.sorted
+      if (column.head) screen.putRight(x, area.y, column.head, sorted ? 'ink' : 'mute', { bold: sorted })
+      if (column.head && column.sort) screen.click({ x: x - column.room, y: area.y, w: column.room, h: 1 }, { do: 'sort', by: column.sort }, `Sort by ${column.head}`)
+      x -= column.room + GAP
+    }
+  }
+  visible.forEach((row, i) => {
+    const y = first + i
+    if (options.chosen?.(row)) {
+      screen.fill({ x: area.x - 1, y, w: area.w + 2, h: 1 }, 'selected')
+      if (screen.coarse) screen.put(area.x - 1, y, '>', 'orange', { bold: true })
+    }
+    if (bars) bar(screen, area.x, y, bars, options.bar!(row))
+    if (options.dot) screen.put(names - 2, y, screen.chars.dot, options.dot(row))
+    screen.put(names, y, short(options.name(row)), options.nameTone?.(row) ?? 'ink')
+    let x = end
+    for (const column of [...columns].reverse()) {
+      screen.putRight(x, y, column.text(row), typeof column.tone === 'function' ? column.tone(row) : column.tone ?? 'sub')
+      x -= column.room + GAP
+    }
+    // A row that opens nothing still lights up, so a name that was cut can be read in the bottom line.
+    const { action, tip } = options.open?.(row) ?? { action: null, tip: options.name(row) }
+    screen.click({ x: area.x - 1, y, w: area.w + 2, h: 1 }, action, tip, { row: { list: options.id, index: top + i, chosen: options.chosen?.(row) } })
+  })
+  scrollbar(screen, { x: area.x + area.w + 1, y: first, w: 1, h: shown }, options.id, top, rows.length)
+  screen.wheels.push({ x: area.x - 2, y: area.y - 1, w: area.w + 4, h: area.h + 2, list: options.id, top, last: Math.max(0, rows.length - shown), page: shown, rows: rows.length })
+  return { bar: bars }
+}
+
+/// Wrapped text that scrolls when it is longer than its room.
+export function scrolledText(screen: Screen, area: Area, id: string, scroll: number, text: Array<{ text: string; tone: Tone }>): void {
+  if (area.h < 1) return
+  const lines = text.flatMap(part => wrap(part.text, area.w).map(line => ({ line, tone: part.tone }))), last = Math.max(0, lines.length - area.h), top = Math.min(scroll, last)
+  lines.slice(top, top + area.h).forEach(({ line, tone }, i) => screen.put(area.x, area.y + i, line, tone))
+  scrollbar(screen, { x: area.x + area.w + 1, y: area.y, w: 1, h: area.h }, id, top, lines.length)
+  screen.wheels.push({ ...area, w: area.w + 2, list: id, top, last, page: area.h, rows: lines.length })
+}
+
+export function scrollbar(screen: Screen, area: Area, list: string, top: number, total: number): void {
+  const last = total - area.h
+  if (last <= 0) return
+  const size = Math.max(1, Math.round(area.h * area.h / total)), from = Math.round(top / last * (area.h - size))
+  for (let i = 0; i < area.h; i++) {
+    const thumb = i >= from && i < from + size
+    screen.put(area.x, area.y + i, thumb ? screen.chars.thumb : screen.chars.rail, thumb ? 'ink' : 'mute')
+    screen.click({ x: area.x, y: area.y + i, w: 1, h: 1 }, { do: 'scroll', list, to: Math.round(i / Math.max(1, area.h - 1) * last) }, 'Scroll', { glow: 'none' })
+  }
+}

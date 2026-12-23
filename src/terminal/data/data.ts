@@ -1,0 +1,208 @@
+/// Everything the screens draw from, and which questions to CodeBurn bring it in.
+
+import type { CompareJsonReport, ModelStats } from '../../compare-stats.js'
+import { getFractionDigits } from '../../currency.js'
+import type { LiveSession } from '../../live-sessions.js'
+import type { MenubarPayload } from '../../menubar-json.js'
+import type { OptimizeJsonReport } from '../../optimize.js'
+import type { SessionRow } from '../../sessions-report.js'
+import type { SessionWhy } from '../../session-why.js'
+import { createMoney, dayKey, type Money } from '../draw/numbers.js'
+import type { PeriodId, State } from '../state.js'
+import type { ComputerView } from './computer.js'
+import { type PeriodView, periodView, type SessionDetailRow, type SessionView, type Usage, withSessionDetails } from './period.js'
+import type { PlanReading } from './plans.js'
+
+export type Insight = {
+  /// What each kind of token cost.
+  parts: { input: number; output: number; read: number; written: number }
+  prompts: Array<{ at: Date; text: string; cost: number }>
+}
+
+export type Data = {
+  money: Money
+  periods: Partial<Record<PeriodId, PeriodView>>
+  details: Partial<Record<PeriodId, SessionDetailRow[]>>
+  shell: Partial<Record<PeriodId, Usage[]>>
+  /// Cost of each stored day, whatever period is on screen.
+  daily: ReadonlyMap<string, number>
+  /// Cost of each hour of yesterday.
+  yesterday: number[] | null
+  /// Null until CodeBurn has looked for running sessions.
+  live: LiveSession[] | null
+  quarters: Array<{ start: Date; cost: number }>
+  plans: PlanReading[]
+  computer: ComputerView | null
+  findings: OptimizeJsonReport | null
+  models: ModelStats[] | null
+  comparisons: Record<string, CompareJsonReport>
+  insights: Record<string, Insight>
+  /// Set while CodeBurn reads files for the first time.
+  reading: { done: number; total: number } | null
+  /// No tool has ever been used on this computer.
+  empty: boolean
+  customName: string | null
+  failures: Record<string, string>
+}
+
+export function emptyData(customName: string | null = null): Data {
+  return {
+    money: createMoney({ symbol: '$', rate: 1, digits: 2 }), periods: {}, details: {}, shell: {}, daily: new Map(), yesterday: null, live: null, quarters: [], plans: [], computer: null,
+    findings: null, models: null, comparisons: {}, insights: {}, reading: null, empty: false, customName, failures: {},
+  }
+}
+
+/// A question, and how its answer changes the data.
+export type Need = {
+  key: string
+  args: string[]
+  /// Not answered by `serve`: runs as a command of its own.
+  alone?: true
+  /// How long an answer is good, in milliseconds.
+  maxAge: number
+  /// Ask again right after `maxAge`, even when answering takes long: the last answer was only a part.
+  soon?: true
+  take: (data: Data, answer: unknown) => Partial<Data>
+}
+
+export type Scope = {
+  provider: string
+  project: string[]
+  exclude: string[]
+  /// A day or range from the command line, for the period `custom`.
+  custom: { from: string; to: string; name: string } | null
+  /// 0 turns reading again off.
+  refreshSeconds: number
+}
+
+const PART_AGE = 1000, BUSY_AGE = 5000, LIVE_AGE = 5000, FINDINGS_AGE = 600_000, INSIGHT_AGE = 60_000, STILL_AT_WORK = 900_000
+/// Read ahead, so that choosing a period shows it at once. Lifetime is long and rarely asked for.
+const AHEAD: PeriodId[] = ['week', 'month', '30days', 'all']
+
+export const scopeArgs = (scope: Scope): string[] => [
+  '--provider', scope.provider, ...scope.project.flatMap(name => ['--project', name]), ...scope.exclude.flatMap(name => ['--exclude', name]),
+]
+
+function periodArgs(period: PeriodId, scope: Scope): string[] {
+  return period === 'custom' ? ['--from', scope.custom!.from, '--to', scope.custom!.to] : ['--period', period]
+}
+
+function takePeriod(period: PeriodId, data: Data, answer: unknown): Partial<Data> {
+  const payload = answer as MenubarPayload, view = periodView(period, payload)
+  if (!view) throw new Error('this CodeBurn does not send the overview')
+  const details = data.details[period], { currency, hydration } = payload
+  return {
+    money: createMoney({ symbol: currency.symbol, rate: currency.rate, digits: getFractionDigits(currency.code) }),
+    periods: { ...data.periods, [period]: details ? withSessionDetails(view, details) : view },
+    daily: new Map(payload.history.daily.map(day => [day.date, day.cost])),
+    empty: payload.overview!.firstDay === null && view.calls === 0,
+    reading: hydration && hydration.totalFiles > hydration.indexedFiles ? { done: hydration.indexedFiles, total: hydration.totalFiles } : null,
+    ...(period === 'today' ? {
+      live: payload.liveSessions?.sessions ?? null,
+      quarters: (payload.history.timeline?.points ?? []).map(point => ({ start: new Date(point.timestamp), cost: point.cost })),
+    } : {}),
+  }
+}
+
+export function periodNeed(period: PeriodId, scope: Scope, maxAge: number): Need {
+  return {
+    key: `period:${period}`, maxAge, take: (data, answer) => takePeriod(period, data, answer),
+    args: ['status', '--format', 'menubar-json', ...periodArgs(period, scope), '--overview', '--no-optimize', '--no-pull-requests', ...(period === 'today' ? [] : ['--no-timeline']), ...scopeArgs(scope)],
+  }
+}
+
+function yesterdayNeed(scope: Scope, now: Date): Need {
+  const day = dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1))
+  return {
+    key: `yesterday:${day}`, maxAge: Infinity,
+    args: ['status', '--format', 'menubar-json', '--from', day, '--to', day, '--overview', '--no-optimize', '--no-pull-requests', '--no-timeline', ...scopeArgs(scope)],
+    take: (_, answer) => ({ yesterday: periodView('custom', answer as MenubarPayload)?.buckets.map(bucket => bucket.cost) ?? null }),
+  }
+}
+
+function detailsNeed(period: PeriodId, scope: Scope, maxAge: number): Need {
+  return {
+    key: `details:${period}`, maxAge, args: ['sessions', '--format', 'json', ...periodArgs(period, scope), ...scopeArgs(scope)],
+    take: (data, answer) => {
+      const details = answer as SessionRow[], view = data.periods[period]
+      return { details: { ...data.details, [period]: details }, ...(view ? { periods: { ...data.periods, [period]: withSessionDetails(view, details) } } : {}) }
+    },
+  }
+}
+
+function shellNeed(period: PeriodId, scope: Scope, maxAge: number): Need {
+  return {
+    key: `shell:${period}`, maxAge, args: ['report', '--format', 'json', ...periodArgs(period, scope), ...scopeArgs(scope)],
+    take: (data, answer) => ({ shell: { ...data.shell, [period]: (answer as { shellCommands: Usage[] }).shellCommands } }),
+  }
+}
+
+export const FINDINGS_KEY = 'findings', MODELS_KEY = 'models', QUOTA_KEY = 'quota'
+const findingsNeed = (scope: Scope): Need => ({
+  key: FINDINGS_KEY, maxAge: FINDINGS_AGE, args: ['optimize', '--format', 'json', '--period', '30days', ...scopeArgs(scope)],
+  take: (_, answer) => ({ findings: answer as OptimizeJsonReport }),
+})
+const modelsNeed = (scope: Scope): Need => ({
+  key: MODELS_KEY, maxAge: FINDINGS_AGE, args: ['compare', '--format', 'json', '--period', 'all', ...scopeArgs(scope)],
+  take: (_, answer) => ({ models: answer as ModelStats[] }),
+})
+
+export const pairKey = (left: string, right: string): string => `pair:${left}:${right}`
+const pairNeed = (left: string, right: string, scope: Scope): Need => ({
+  key: pairKey(left, right), maxAge: FINDINGS_AGE, args: ['compare', '--format', 'json', '--period', 'all', '--model-a', left, '--model-b', right, ...scopeArgs(scope)],
+  take: (data, answer) => ({ comparisons: { ...data.comparisons, [pairKey(left, right)]: answer as CompareJsonReport } }),
+})
+
+/// A session that just had an answer will have another one soon.
+const insightNeed = ({ id, start, end }: SessionView, now: Date): Need => ({
+  key: `insight:${id}`, maxAge: now.getTime() - (end ?? start).getTime() < STILL_AT_WORK ? INSIGHT_AGE : Infinity, alone: true, args: ['sessions', '--id', id, '--why', '--format', 'json'],
+  take: (data, answer) => {
+    const { parts, turns } = answer as SessionWhy
+    return { insights: { ...data.insights, [id]: {
+      parts: { input: parts.input, output: parts.output, read: parts.cacheRead, written: parts.cacheWrite },
+      prompts: turns.map(turn => ({ at: new Date(turn.ts), text: turn.prompt.kind === 'system' ? 'Started by the tool itself' : turn.prompt.text.replace(/\s+/g, ' ').trim(), cost: turn.cost })),
+    } } }
+  },
+})
+
+/// The two models with the most edits say the most about each other.
+export function comparedModels(state: State, data: Data): [ModelStats, ModelStats] | null {
+  const byEdits = [...data.models ?? []].sort((a, b) => b.editTurns - a.editTurns)
+  const find = (name: string | null): ModelStats | undefined => byEdits.find(model => model.model === name)
+  const left = find(state.left) ?? byEdits.find(model => model.model !== state.right)
+  const right = find(state.right) ?? byEdits.find(model => model !== left)
+  return left && right ? [left, right] : null
+}
+
+/// Tools whose sessions `sessions --why` can explain.
+const EXPLAINED = new Set(['claude', 'cursor', 'grok', 'copilot', 'antigravity'])
+export const isExplained = (session: SessionView): boolean => EXPLAINED.has(session.toolKey)
+
+/// What is on screen, in the order it is needed. What is only read ahead comes last.
+export function needs(state: State, data: Data, scope: Scope, view: { small: boolean; wide: boolean; session: SessionView | null; now: Date }): Need[] {
+  // `state` is the one the window shows, so a small view already asks for today only.
+  const again = scope.refreshSeconds > 0 ? scope.refreshSeconds * 1000 : Infinity
+  const watching = again < Infinity && (view.small || state.page === 'live')
+  const { page, period } = state
+  const read = (id: PeriodId, usual: number): Need => {
+    const need = periodNeed(id, scope, usual)
+    if (!data.periods[id]?.isPartial) return need
+    return data.reading ? { ...need, maxAge: PART_AGE, soon: true } : { ...need, maxAge: Math.min(usual, BUSY_AGE) }
+  }
+  const list: Need[] = [read('today', watching ? LIVE_AGE : again)]
+  if (period !== 'today' && !view.small) list.push(read(period, again))
+  if (page === 'plans' || page === 'overview') list.push(read('month', again))
+  if (view.session && isExplained(view.session)) list.push(insightNeed(view.session, view.now))
+  if (page === 'optimize') list.push(findingsNeed(scope))
+  if (page === 'compare') {
+    list.push(modelsNeed(scope))
+    const pair = comparedModels(state, data)
+    if (pair) list.push(pairNeed(pair[0].model, pair[1].model, scope))
+  }
+  if (data.reading) return list
+  if (state.chart === 'total' && period === 'today') list.push(yesterdayNeed(scope, view.now))
+  if (page === 'sessions' || page === 'overview' || page === 'live') list.push(detailsNeed(period, scope, again))
+  if ((page === 'breakdown' && state.tab === 'actions') || (page === 'overview' && view.wide)) list.push(shellNeed(period, scope, again))
+  list.push(findingsNeed(scope), ...AHEAD.map(id => read(id, Infinity)))
+  return list.filter((need, i) => list.findIndex(other => other.key === need.key) === i)
+}

@@ -1,0 +1,90 @@
+/// Plans: how much is used, and whether it lasts.
+
+import { isShort, type LimitView, type PlanView } from '../data/plans.js'
+import { moment, percent, shortMoment } from '../draw/numbers.js'
+import { bar, chip, panel, paragraph } from '../draw/parts.js'
+import type { Area } from '../draw/screen.js'
+import { textWidth } from '../draw/text.js'
+import type { Tone } from '../draw/theme.js'
+import type { Action } from '../state.js'
+import type { Context } from './context.js'
+
+export const READ_LIMITS: { action: Action; tip: string } = { action: { do: 'effect', effect: { run: 'readLimits' } }, tip: 'Ask your tools for the limits' }
+
+const past = (date: Date, now: Date): boolean => date.getTime() <= now.getTime()
+
+/// What stands beside a limit: when it runs out, or when it starts again.
+export function limitNote(limit: LimitView, now: Date): string {
+  const reset = limit.resetsAt && moment(limit.resetsAt, now)
+  switch (limit.outlook) {
+    case 'reset': return 'has reset since'
+    case 'usedUp': return reset ? `back ${reset}` : 'used up'
+    case 'runsOut': return past(limit.outAt!, now) ? 'likely used up' : `out ${moment(limit.outAt!, now)}`
+    case 'fast': return `fast, till ${reset}`
+    default: return reset ? `resets ${reset}` : 'reset unknown'
+  }
+}
+
+function shortNote(limit: LimitView, now: Date): string {
+  switch (limit.outlook) {
+    case 'reset': return 'reset'
+    case 'usedUp': return 'used up'
+    case 'runsOut': return past(limit.outAt!, now) ? 'used up?' : `out ${shortMoment(limit.outAt!, now)}`
+    default: return limit.resetsAt ? shortMoment(limit.resetsAt, now) : '?'
+  }
+}
+
+/// The verdict on a whole plan.
+export function planVerdict(plan: PlanView, now: Date): string {
+  const limit = plan.limits[0]
+  if (!limit) return plan.problem ?? 'no limits known'
+  switch (limit.outlook) {
+    case 'reset': return 'has reset since'
+    case 'usedUp': return 'used up'
+    case 'runsOut': return past(limit.outAt!, now) ? 'likely used up by now' : `runs out ${moment(limit.outAt!, now)}`
+    case 'fast': return 'going fast'
+    case 'lasts': return 'will last'
+    case 'unknown': return ''
+  }
+}
+
+export const usedText = (limit: LimitView | undefined): string => limit?.used == null ? '?' : percent(limit.used)
+export const usedTone = (limit: LimitView | undefined): Tone => isShort(limit) ? 'red' : 'ink'
+export const limitBar = (ctx: Context, x: number, y: number, room: number, limit: LimitView | undefined): void => bar(ctx.screen, x, y, room, limit?.used ?? 0, { until: limit?.projected ?? 0 })
+
+/// When the oldest of the readings was taken.
+export function readNote(plans: PlanView[], now: Date): string {
+  const times = plans.flatMap(plan => plan.readAt ? [plan.readAt.getTime()] : [])
+  return times.length ? `read ${moment(new Date(Math.min(...times)), now)}` : ''
+}
+
+export function invitePlans(ctx: Context, area: Area): void {
+  const next = paragraph(ctx.screen, { ...area, h: Math.max(1, area.h - 2) }, 'See how much of each plan is left, and if it lasts.')
+  if (next + 1 < area.y + area.h) chip(ctx.screen, area.x, next + 1, 'Read my limits', READ_LIMITS, { selected: true })
+}
+
+const PLANS_LIST = 'plans'
+
+export function planPanel(ctx: Context, area: Area, options: { box?: boolean } = {}): void {
+  const { screen, state, plans, now } = ctx
+  const room = panel(screen, area, 'orange', { title: 'Plans', open: options.box ? undefined : { action: { do: 'go', page: 'plans' }, tip: 'Open Plans' }, note: readNote(plans, now), noteOpen: READ_LIMITS })
+  if (!plans.length) { invitePlans(ctx, room); return }
+  const last = Math.max(0, plans.length - room.h), top = Math.min(state.scroll[PLANS_LIST] ?? 0, last), tight = room.w < 46
+  const names = Math.min(Math.max(...plans.map(plan => textWidth(plan.name))), room.w >= 50 ? 20 : 13), notes = tight ? 9 : 17, bars = Math.min(26, room.w - names - notes - 7)
+  plans.slice(top, top + room.h).forEach((plan, i) => {
+    const limit = plan.limits[0], y = room.y + i, short = isShort(limit), used = room.x + room.w - notes - 1
+    screen.put(room.x, y, screen.cut(plan.name, names), 'ink', { bold: short })
+    if (bars >= 5) limitBar(ctx, room.x + names + 1, y, bars, limit)
+    screen.putRight(used, y, usedText(limit), usedTone(limit))
+    const note = limit ? tight ? shortNote(limit, now) : limitNote(limit, now) : tight ? 'not read' : 'limits not read'
+    screen.put(used + 1, y, screen.cut(note, notes), short ? 'red' : 'sub')
+    const action: Action = options.box ? { do: 'open', overlay: { kind: 'plan', id: plan.id } } : { do: 'go', page: 'plans', pick: plan.id }
+    screen.click({ x: room.x - 1, y, w: room.w + 2, h: 1 }, action, plan.problem ? `${plan.name}: ${plan.problem}` : `Open ${plan.name}`, { row: { list: PLANS_LIST, index: top + i } })
+  })
+  screen.wheels.push({ ...area, list: PLANS_LIST, top, last, page: room.h, rows: plans.length })
+  if (last > 0) {
+    const atEnd = top >= last, text = ` ${atEnd ? top : last - top} more ${atEnd ? screen.chars.up : screen.chars.down} `
+    screen.put(room.x, area.y + area.h - 1, text, 'sub')
+    screen.click({ x: room.x, y: area.y + area.h - 1, w: textWidth(text), h: 1 }, { do: 'scroll', list: PLANS_LIST, to: atEnd ? 0 : last }, atEnd ? 'Back to the first' : 'Show the rest')
+  }
+}

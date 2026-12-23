@@ -1,0 +1,60 @@
+/// Keeps the data current: asks one question at a time, the most urgent first, and keeps old answers on screen until
+/// new ones are there.
+
+import type { Data, Need } from './data.js'
+
+type Asker = { ask: (args: string[]) => Promise<string>; once: (args: string[]) => Promise<string> }
+type Asked = { at: number; took: number; failed: boolean }
+
+const RETRY_AFTER = 30_000
+/// Reading again takes at most a tenth of the time, however long the history is.
+const REST_AFTER_ANSWER = 10
+
+export class Store {
+  private readonly asked = new Map<string, Asked>()
+  private readonly busy = { server: false, alone: false }
+
+  constructor(private readonly asker: Asker, public data: Data, private readonly changed: () => void, private readonly clock: () => number = Date.now) {}
+
+  /// Starts what is due. Safe to call at any time.
+  update(needs: Need[]): void {
+    for (const lane of ['server', 'alone'] as const) {
+      if (this.busy[lane]) continue
+      const next = needs.find(need => (need.alone ? 'alone' : 'server') === lane && this.isDue(need))
+      if (next) void this.fetch(next, lane)
+    }
+  }
+
+  isAsking(): boolean { return this.busy.server || this.busy.alone }
+
+  /// Makes an answer old, so that it is asked for again.
+  forget(key: string): void { this.asked.delete(key) }
+
+  set(change: Partial<Data>): void {
+    this.data = { ...this.data, ...change }
+    this.changed()
+  }
+
+  private isDue({ key, maxAge, soon }: Need): boolean {
+    const last = this.asked.get(key)
+    if (!last) return true
+    return this.clock() - last.at >= (last.failed ? RETRY_AFTER : soon ? maxAge : Math.max(maxAge, last.took * REST_AFTER_ANSWER))
+  }
+
+  private async fetch(need: Need, lane: 'server' | 'alone'): Promise<void> {
+    this.busy[lane] = true
+    const started = this.clock(), { [need.key]: _, ...failures } = this.data.failures
+    let change: Partial<Data>, failed = false
+    try {
+      const output = await (need.alone ? this.asker.once(need.args) : this.asker.ask(need.args))
+      change = { ...need.take(this.data, JSON.parse(output)), failures }
+    } catch (error) {
+      failed = true
+      change = { failures: { ...failures, [need.key]: error instanceof Error ? error.message : String(error) } }
+    }
+    const now = this.clock()
+    this.asked.set(need.key, { at: now, took: now - started, failed })
+    this.busy[lane] = false
+    this.set(change)
+  }
+}
