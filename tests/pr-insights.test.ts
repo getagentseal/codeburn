@@ -334,7 +334,7 @@ describe('pr-signals command reading', () => {
     "echo $'it\\'s'; gh api repos/o/r/pulls/12; echo $'x'",
     'cat > a.md <<EOF\nIt\'s "$(gh api repos/o/r/pulls/12 --jq .state)"\nEOF',
     "echo 'gh api repos/o/r/pulls/12' | sh",
-    "echo $'it\\'s'; gh api repos/o/r/pulls/12; echo $'it\\'s'",
+    "echo $'it\\'s'; gh api repos/o/r/pulls/12 # it's",
     'echo repos/o/r/pulls/12 | xargs gh api',
     `bash -c "$(echo 'gh api repos/o/r/pulls/12')"`,
     "awk 'x' f 'not closed\ngh api repos/o/r/pulls/12",
