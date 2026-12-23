@@ -421,7 +421,7 @@ export async function evictCachedCodexResults(filePaths: Iterable<string>): Prom
   }
 }
 
-function rescueCodexEntries(cacheDir: string, entries: Array<[string, FileEntry]>, reason = 'source-gone'): Promise<void> {
+function rescueCodexEntries(cacheDir: string, entries: Array<[string, FileEntry]>, reason = 'source-gone'): Promise<boolean> {
   return rescueEntries(cacheDir, entries.map(([path, entry]) => ({ tool: 'codex', family: 'codex-results', version: CODEX_CACHE_VERSION, path, reason, read: () => JSON.stringify(entry) })))
 }
 
