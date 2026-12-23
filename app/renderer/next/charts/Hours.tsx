@@ -1,10 +1,9 @@
 import { useRef } from 'react'
 
 import { t } from '../../i18n'
-import { formatMoney } from '../../lib/format'
 import type { HourGrid } from '../overview/story'
 import { localDateKey } from '../../lib/period'
-import { dayTick, longDay, weekdayName } from '../text'
+import { dayTick, longDay, useCostText, weekdayName } from '../text'
 import { tipOn, useMarks, walkMarks } from './Tip'
 
 const clock = (hour: number) => `${hour}:00`
@@ -15,6 +14,7 @@ const MONDAY = '2026-01-05'
 export function Hours({ label, grid, onOpen }: { label: string; grid: HourGrid; onOpen: (day: string) => void }) {
   const cells = useRef<HTMLDivElement>(null)
   useMarks(cells)
+  const money = useCostText()
   const today = localDateKey(new Date())
   const inBest = (hour: number) => !grid.missing && hour >= grid.best.from && hour < grid.best.from + 3
   return (
@@ -30,7 +30,7 @@ export function Hours({ label, grid, onOpen }: { label: string; grid: HourGrid; 
                 const open = day && row.sum > 0 ? () => onOpen(day) : undefined
                 const hour = grid.hours[j]
                 const title = `${day ? longDay(day) : weekdayName(name)}, ${clock(hour)}`
-                const amount = formatMoney(cost)
+                const amount = money(cost)
                 const said = { role: 'button' as const, 'data-mark': true, tabIndex: i || j ? -1 : 0, 'aria-label': `${title}, ${amount}`, 'aria-disabled': open ? undefined : true }
                 return (
                   <i
@@ -41,7 +41,7 @@ export function Hours({ label, grid, onOpen }: { label: string; grid: HourGrid; 
                 )
               })}
             </div>,
-            <b key={`${i}s`}>{row.sum > 0 ? formatMoney(row.sum) : ''}</b>,
+            <b key={`${i}s`}>{row.sum > 0 ? money(row.sum) : ''}</b>,
           ]
         })}
         <span />
@@ -49,7 +49,7 @@ export function Hours({ label, grid, onOpen }: { label: string; grid: HourGrid; 
         <span />
       </div>
       <p className="cb-shades" aria-hidden="true">
-        {t('next.over.hours.less')}{[0, 25, 50, 75, 100].map(shade => <i key={shade} style={{ '--v': `${shade}%` }} />)}{t('next.over.hours.more', { amount: formatMoney(grid.max) })}
+        {t('next.over.hours.less')}{[0, 25, 50, 75, 100].map(shade => <i key={shade} style={{ '--v': `${shade}%` }} />)}{t('next.over.hours.more', { amount: money(grid.max) })}
       </p>
     </>
   )

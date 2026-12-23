@@ -87,6 +87,44 @@ describe('work without a price', () => {
   })
 })
 
+describe('amounts that hold estimates', () => {
+  const SHARE = { providerDetails: [{ id: 'claude', label: 'Claude', cost: 100, estimatedCostUSD: 30 }] }
+  /** Sonnet 5 is estimated, 10 on Wednesday and 20 on Sunday, and so is most of site. */
+  const guessed = (over: object = {}) => {
+    const block = sampleBlock()
+    block.splits.model.rows[1]!.estimated = 30
+    block.splits.project.rows[1]!.estimated = 20
+    return { ...block, estimated: [[1, 10], [5, 20]] as Array<[number, number]>, ...over }
+  }
+  it('are marked wherever they stand, by what is known of the part and else by the whole', async () => {
+    await show(samplePayload(guessed(), SHARE))
+    const chart = card(/^Wednesday cost the most/), columns = [...chart.querySelectorAll('.cb-columns [data-mark]')].map(mark => mark.getAttribute('aria-label')!.split(', ').at(-1))
+    expect(chart.textContent).toContain('Wednesday cost the most, ~$50.00')
+    expect(columns.filter(text => text !== '$0.00')).toEqual(['~$50.00', '$20.00', '~$20.00', '$10.00'])
+    expect(chart.textContent).toContain('Average, ~$12.50 a day')
+    expect(card(/^On course for ~\$/).textContent).toContain('~$88.00 so far')
+    expect(card(/^api is up \$30.00 while site is down ~\$12.00$/)).toBeTruthy()
+    expect([...document.querySelectorAll('.cb-stop')].map(stop => stop.textContent)).toEqual(expect.arrayContaining(['Opus 5.5$60.00', 'Sonnet 5~$30.00', 'Haiku 4.5$10.00', 'api$70.00', 'site~$25.00', 'Other~$5.00']))
+  })
+  it('are all marked where an older command line tool only knows it of the whole', async () => {
+    await show(samplePayload({ ...guessed(), estimated: undefined }, SHARE))
+    expect(card(/^Wednesday cost the most, ~\$50.00$/).querySelectorAll('[aria-label$="~$20.00"]')).toHaveLength(2)
+  })
+  it('are not marked where nothing is estimated', async () => {
+    await show(samplePayload(sampleBlock()))
+    expect(document.querySelector('.cb-content')!.textContent).not.toContain('~$')
+  })
+  it('say it of the month by what its tools cost, and of each computer by its own', async () => {
+    mocks.getPlans.mockResolvedValue({ month: { cost: 88, savings: 0, calls: 9, tools: { claude: { cost: 60, calls: 8 }, cursor: { cost: 28, calls: 1, estimated: 28 } } } })
+    await show(samplePayload(sampleBlock()))
+    expect(await screen.findByText(/^On course for ~\$/)).toBeTruthy()
+    cleanup(); clearPolledMemo()
+    await show(joint({}, { error: undefined, cost: 80, sessions: 3, estimatedCostUSD: 8 }), { scope: 'combined' })
+    expect(card(/computer/i).textContent).toContain('~$80.00')
+    expect(first()[0][1]).toBe('~$180.00')
+  })
+})
+
 describe('the ways to Compare', () => {
   const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
   it('lead to the two periods the card is about', async () => {

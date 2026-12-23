@@ -4,7 +4,7 @@ import { CliErrorPanel } from '../../components/CliErrorPanel'
 import { type Polled, usePolled } from '../../hooks/usePolled'
 import { useYieldOnRequest } from '../../hooks/useYieldOnRequest'
 import { t } from '../../i18n'
-import { formatMoney } from '../../lib/format'
+import { estimatedPortion, formatMoney, isEstimatedCost } from '../../lib/format'
 import { sessionFilters } from '../../lib/investigation'
 import { codeburn } from '../../lib/ipc'
 import { providerLabel } from '../../lib/providers'
@@ -16,7 +16,7 @@ import { type Figure, FigureList } from '../Figures'
 import { Card, Ghost, Page } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import { nameOf } from '../sessions/rows'
-import { percentText } from '../text'
+import { costText, percentText } from '../text'
 import { CheaperCard, FilesCard, FixesCard, ReworkCard } from './cards'
 import { findingName, Findings, guess } from './Findings'
 import { Shipped, useCheck } from './Shipped'
@@ -83,9 +83,10 @@ export function OptimizePage({ period, provider, range, overview, refreshToken, 
       </Page>
     )
   }
-  const figures = figuresOf(report, current, data.overview?.total.editTurns, saved, !!fixes && roughIn(fixes))
+  const guessed = isEstimatedCost(data.overview?.total.cost ?? current.cost, estimatedPortion(current))
+  const figures = figuresOf(guessed, report, current, data.overview?.total.editTurns, saved, !!fixes && roughIn(fixes))
   return (
-    <Page>
+    <Page guess={guessed}>
       <header>
         {figures.length > 0 && <FigureList figures={figures} />}
         {covers}
@@ -113,12 +114,12 @@ function Ghosts() {
   return <><Ghost label={label} /><Ghost wide="three" label={label} /><Ghost wide="three" label={label} /></>
 }
 
-function figuresOf(report: OptimizeJsonReport | null, { cost, retryTax, workflow, unpricedModels }: MenubarPayload['current'], edits: number | undefined, saved: number, rough: boolean): Figure[] {
+function figuresOf(guessed: boolean, report: OptimizeJsonReport | null, { cost, retryTax, workflow, unpricedModels }: MenubarPayload['current'], edits: number | undefined, saved: number, rough: boolean): Figure[] {
   const top = report && groupsOf(report.findings.filter(finding => finding.estimatedSavingsUSD > 0))[0]?.findings[0]
   const { totalUSD } = retryTax
   return [
     ...(top ? [{ name: t('next.optimize.figures.largest'), value: top.estimatedSavingsUSD < 0.005 ? `<${formatMoney(0.01)}` : guess(top.estimatedSavingsUSD), note: findingName(top.id, top.title) }] : []),
-    ...(cost > 0 ? [{ name: t('next.optimize.figures.rework'), value: formatMoney(totalUSD), note: totalUSD > 0 ? t('next.over.ofCost', { share: percentText(totalUSD / cost) }) : edits === 0 ? t('next.optimize.figures.rework.none') : unpricedModels?.length ? t('next.optimize.rework.unpriced') : '' }] : []),
+    ...(cost > 0 ? [{ name: t('next.optimize.figures.rework'), value: costText(totalUSD, guessed), note: totalUSD > 0 ? t('next.over.ofCost', { share: percentText(totalUSD / cost) }) : edits === 0 ? t('next.optimize.figures.rework.none') : unpricedModels?.length ? t('next.optimize.rework.unpriced') : '' }] : []),
     ...(workflow && workflow.correctionRate !== null ? [{ name: t('next.optimize.figures.corrected'), value: workflow.corrections ? percentText(workflow.correctionRate) : '0', note: t(workflow.corrections ? 'next.optimize.figures.corrected.of' : 'next.optimize.figures.corrected.none'), more: t('next.optimize.figures.corrected.how') }] : []),
     ...(workflow && workflow.medianTimeToFirstEditMs !== null ? [{ name: t('next.optimize.figures.first'), value: formatStepDuration(workflow.medianTimeToFirstEditMs), note: t('next.optimize.figures.first.note') }] : []),
     ...(saved >= 0.005 ? [{ name: t('next.optimize.figures.saved'), value: `~${formatMoney(saved)}`, note: t(rough ? 'next.optimize.figures.saved.rough' : 'next.optimize.figures.saved.note') }] : []),

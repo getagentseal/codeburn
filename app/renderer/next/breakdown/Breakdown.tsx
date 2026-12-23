@@ -13,7 +13,7 @@ import { Card, Ghost, Page } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import { thanText } from '../overview/Overview'
 import { comparedOf, trendOf, type Compared } from '../overview/story'
-import { nothingText, percentText, whenText } from '../text'
+import { costText, nothingText, percentText, whenText } from '../text'
 import './breakdown.css'
 import { NotesCard, TokensCard, WorkCard } from './Models'
 import { Names } from './Names'
@@ -78,7 +78,7 @@ export function BreakdownPage({ view, period, provider, range, overview, configS
   const down = block.breakdown
   const known = down?.models.reduce((sum, row) => sum + row.cost, 0) ?? 0, lost = known < total.cost * 0.995 ? total.cost - known : 0
   return (
-    <Page>
+    <Page guess={isEstimatedCost(total.cost, estimatedPortion(data.current))}>
       <header><Figures data={data} compared={compared} than={than} when={when} project={project} />{covers}{status}</header>
       {by && (
         <div className="cb-by cb-breakdown-by">
@@ -106,8 +106,8 @@ function Figures({ data, compared, than, when, project }: { data: MenubarPayload
   const halves = compared?.than.kind === 'halves' ? 'halves.' : ''
   const figures: Figure[] = [
     cost > 0 ? {
-      name: t('next.over.figures.cost'), value: `${guess ? '~' : ''}${formatMoney(cost)}`, ...(guess ? { more: t('next.over.figures.cost.estimated', { amount: formatMoney(estimated) }) } : {}),
-      note: trend ? t(`next.over.figures.cost.${halves}${trend.kind}`, { by: by!, than, before: formatMoney(compared.before.cost) }) : when,
+      name: t('next.over.figures.cost'), value: costText(cost, guess), ...(guess ? { more: t('next.over.figures.cost.estimated', { amount: formatMoney(estimated) }) } : {}),
+      note: trend ? t(`next.over.figures.cost.${halves}${trend.kind}`, { by: by!, than, before: costText(compared.before.cost, guess) }) : when,
     } : { name: t('next.over.tokens'), value: formatCompact(tokens), note: current.unpricedModels?.length ? t('next.over.figures.cost.unknown') : when },
     ...(['project', 'model', 'work', 'branch'] as const).flatMap((by): Figure[] => {
       const top = by === 'project' && project ? null : topOf(block, by)

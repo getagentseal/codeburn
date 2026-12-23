@@ -16,7 +16,7 @@ import { Segments } from '../frame/Segments'
 import { Icon } from '../icons'
 import { Card, Ghost, Page } from '../overview/Card'
 import type { Ways } from '../overview/open'
-import { percentText, shortDay } from '../text'
+import { costText, percentText, shortDay } from '../text'
 import { Alike } from './Alike'
 import { Duel, Lanes, Slopes, type DuelRow } from './charts'
 import type { CompareProps } from './Compare'
@@ -190,8 +190,8 @@ function Kinds({ report, names, inSessions, workName, ways }: { report: CompareJ
 function Measures({ report, names }: { report: CompareJsonReport; names: Pair<string> }) {
   const told = (label: string) => { const row = [...report.metrics, ...report.workingStyle].find(entry => entry.label === label); return { a: row?.valueA ?? null, b: row?.valueB ?? null } }
   const share = (n: number) => percentText(n / 100), one = (n: number) => n.toLocaleString(localeTag(), { maximumFractionDigits: 1 })
-  const cost = (n: number) => amountText(n)
-  const each: Array<{ key: string; value: Pair<number | null>; text: (n: number) => string }> = [
+  const cost = (n: number, side: 'a' | 'b') => amountText(n, !!report.prompts && guessed(report.prompts, side))
+  const each: Array<{ key: string; value: Pair<number | null>; text: (n: number, side: 'a' | 'b') => string }> = [
     ...(SIDES.some(side => noPrice(report, side)) ? [] : [{ key: 'call', value: hundred(told('Cost / call')), text: cost }, { key: 'edit', value: told('Cost / edit'), text: cost }]),
     { key: 'clean', value: told('One-shot rate'), text: share },
     { key: 'retries', value: hundred(told('Retry rate')), text: one },
@@ -201,7 +201,7 @@ function Measures({ report, names }: { report: CompareJsonReport; names: Pair<st
   ]
   const rows: DuelRow[] = each.flatMap(({ key, value, text }) => {
     if (value.a === null || value.b === null) return []
-    const texts = { a: text(value.a), b: text(value.b) }, name = t(`next.compare.measure.${key}`)
+    const texts = { a: text(value.a, 'a'), b: text(value.b, 'b') }, name = t(`next.compare.measure.${key}`)
     return [{ key, name, at: halfway(value.a, value.b), text: texts, tip: () => ({ name, lines: SIDES.map(side => ({ name: names[side], amount: texts[side], color: COLORS[side] })), note: t(`next.compare.measure.${key}.is`) }) }]
   })
   const call = rows.find(row => row.key === 'call')
@@ -222,7 +222,7 @@ function All({ report, names }: { report: CompareJsonReport; names: Pair<string>
   const style = (key: string, label: string) => { const row = report.workingStyle.find(entry => entry.label === label); return [`next.compare.all.${key}`, ...[row?.valueA, row?.valueB].map(value => value == null ? t('next.over.unknown') : percentText(value / 100))] as unknown as readonly [string, string, string] }
   const tables = [
     [
-      amount('next.over.figures.cost', (model, side) => noPrice(report, side) ? t('next.sess.unpriced') : formatMoney(model.cost)), amount('next.over.figures.calls', model => whole(model.calls)),
+      amount('next.over.figures.cost', (model, side) => noPrice(report, side) ? t('next.sess.unpriced') : costText(model.cost, !!report.prompts && guessed(report.prompts, side))), amount('next.over.figures.calls', model => whole(model.calls)),
       amount('next.compare.all.prompts', model => whole(model.totalTurns)), amount('next.compare.all.edits', model => whole(model.editTurns)), style('fast', 'Fast mode usage'), amount('next.compare.all.days', days),
     ],
     [

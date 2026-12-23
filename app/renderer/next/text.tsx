@@ -1,3 +1,5 @@
+import { createContext, useContext } from 'react'
+
 import { localeTag, t } from '../i18n'
 import { formatMoney } from '../lib/format'
 import { localDateKey } from '../lib/period'
@@ -11,9 +13,24 @@ export function percentText(share: number): string {
   return (shown / 100).toLocaleString(localeTag(), { style: 'percent' })
 }
 
+/** With "~" where it holds estimates. */
+export const costText = (amount: number, guess: boolean, rounded = false) => {
+  const text = formatMoney(amount, rounded)
+  return guess && /[1-9]/.test(text) ? `~${text}` : text
+}
+
+/** Whether the cost a page is about holds estimates. */
+export const Guess = createContext(false)
+
+/** Where nobody knows how much of a part is estimated, it is marked as the whole is. */
+export function useCostText() {
+  const whole = useContext(Guess)
+  return (amount: number, guess = whole, rounded = false) => costText(amount, guess, rounded)
+}
+
 /** "+$12.00" or "−$12.00". */
-export function changeText(amount: number): string {
-  return `${amount < 0 ? '−' : '+'}${formatMoney(amount)}`
+export function changeText(amount: number, guess = false): string {
+  return `${amount < 0 ? '−' : '+'}${costText(amount, guess)}`
 }
 
 const inWords = (key: string, options: Intl.DateTimeFormatOptions) => dayOf(key).toLocaleDateString(localeTag(), options)

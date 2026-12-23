@@ -2,7 +2,7 @@ import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
 
 import { clearPolledMemo, usePolled } from '../../hooks/usePolled'
 import { t } from '../../i18n'
-import { formatConverted, formatCount, shortenProjectPath } from '../../lib/format'
+import { formatConverted, formatCount, isEstimatedCost, shortenProjectPath } from '../../lib/format'
 import { codeburn } from '../../lib/ipc'
 import { projectHidePattern, projectNamedBy, projectPattern, projectVisible } from '../../lib/projectMatch'
 import { reportMemoKey } from '../../lib/reportMemoKey'
@@ -34,6 +34,8 @@ export function ProjectsPart({ refreshToken, onConfigMutated }: { refreshToken: 
   const shown = all ? found : found.slice(0, FIRST)
   const hidden = projects.filter(project => !projectVisible(project, filter)).length
   const known = report.data && saved.data
+  // How much of one project is estimated is not known, only how much of all.
+  const sum = report.data?.overview, guess = !!sum && isEstimatedCost(sum.cost, sum.estimatedCost)
 
   const save = async (from: 'list' | 'names', next: ProjectFilter) => {
     setAt(from)
@@ -73,7 +75,7 @@ export function ProjectsPart({ refreshToken, onConfigMutated }: { refreshToken: 
           const name = project.temporary ? t('shell.project.temporary') : project.checkouts ? project.name : shortenProjectPath(project.path || project.name, 2)
           return (
             <Row key={path} off={!visible} name={<span className="cb-cut">{name}</span>} hint={<span className="cb-cut">{path}</span>}>
-              <span className="cb-settings-amount">{formatConverted(project.cost)}<small>{formatCount(project.sessions, 'session')}</small></span>
+              <span className="cb-settings-amount">{guess && project.cost > 0 && '~'}{formatConverted(project.cost)}<small>{formatCount(project.sessions, 'session')}</small></span>
               <Switch label={t('settings.projects.showAriaLabel', { pattern: path })} on={visible} disabled={change.busy} onChange={next => void show(project, next)} />
             </Row>
           )

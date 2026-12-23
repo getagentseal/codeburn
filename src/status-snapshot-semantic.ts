@@ -45,7 +45,7 @@ import { DAILY_CACHE_VERSION } from './daily-cache.js'
 // v16: retryTax says how many prompts were redone, by model and by kind of work.
 // v17: a single day says when each of its sessions was at work.
 // v18: subagents holds those started without a kind, breakdown tells sessions of one id apart, and optimize counts a session once in its total.
-// v19: claudeConfigs says that the other reports can be limited to one config too, and the time to the first edit leaves out sessions with one time for a whole turn.
+// v19: claudeConfigs says that the other reports can be limited to one config too, and the time to the first edit leaves out sessions with one time for a whole turn. The overview says which of its buckets hold estimates, and each device how much of its cost is one.
 export const STATUS_SNAPSHOT_RENDER_VERSION = 19
 
 /// The semantic key recorded on every status snapshot. A snapshot whose stored

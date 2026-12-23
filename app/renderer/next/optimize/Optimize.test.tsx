@@ -233,6 +233,18 @@ describe('whether the work shipped', () => {
     expect(result.textContent).toContain('as of 12:00')
   })
 
+  it('marks what holds estimates: a session by itself, sums by what is in them', async () => {
+    const list = await mocks.getSessions()
+    mocks.getSessions.mockResolvedValue(list.map((row: { sessionId: string; cost: number }) => row.sessionId === 's2' ? { ...row, estimatedCost: row.cost } : row))
+    await show(payload({ providerDetails: [{ id: 'claude', label: 'Claude', cost: 90, estimatedCostUSD: 30 }] } as never))
+    await ask()
+    expect(card("~$40.00 went into work that didn't ship").textContent).toContain('~$15.00, 6 commits')
+    expect(behind().textContent).toContain('~$50.00 together')
+    expect(rows(behind()).map(row => row[3])).toEqual(['~$30.00', '$10.00', '$8.00', '~$2.00'])
+    await press('Reverted')
+    expect(behind().textContent).not.toContain('~')
+  })
+
   it('lists the sessions behind it with the reason, by result', async () => {
     await show()
     await ask()

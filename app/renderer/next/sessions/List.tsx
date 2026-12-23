@@ -12,7 +12,7 @@ import { shiftDays } from '../frame/dates'
 import { Segments } from '../frame/Segments'
 import { Icon, type IconName } from '../icons'
 import { Card } from '../overview/Card'
-import { asOfText, clockText, longDay, percentText, plainDay, shortDay, weekdayName, whenText } from '../text'
+import { asOfText, clockText, costText, longDay, percentText, plainDay, shortDay, weekdayName, whenText } from '../text'
 import { single } from './why'
 import { allTokens, type Column, COLUMNS, dayKey, firstRows, type Group, GROUPS, groupRows, nameOf, type Outcome, outcomeOf, OUTCOMES, ownPrompts, projectOf, type Results, type RowGroup, type Sort, type ToolName } from './rows'
 import { Stale } from '../notices/Trouble'
@@ -33,12 +33,12 @@ const priceless = (row: SessionRow, unpriced: readonly string[]) => !(row.cost >
 /** What several cost together. Null where none of them has a price and one is missing. */
 function sumText(entries: readonly IncludedRow[], unpriced: readonly string[]): string | null {
   const cost = entries.reduce((sum, entry) => sum + entry.cost, 0)
-  return cost > 0 || !entries.some(({ row }) => priceless(row, unpriced)) ? `${anyEstimated(entries) ? '~' : ''}${formatMoney(cost)}` : null
+  return cost > 0 || !entries.some(({ row }) => priceless(row, unpriced)) ? costText(cost, anyEstimated(entries)) : null
 }
 
 /** What a session cost, with "~" for a guess and words where there is no amount. */
 export function costOf(row: SessionRow, cost: number, unpriced: readonly string[]): { text: string; hint?: string; words?: true } {
-  if (cost > 0 || row.cost > 0) return { text: `${isEstimatedCost(row.cost, row.estimatedCost) ? '~' : ''}${formatMoney(cost)}` }
+  if (cost > 0 || row.cost > 0) return { text: costText(cost, isEstimatedCost(row.cost, row.estimatedCost)) }
   if (row.savingsUSD > 0) return { text: t('next.sess.free'), hint: t('next.sess.free.hint'), words: true }
   if (priceless(row, unpriced)) return { text: t('next.sess.unpriced'), hint: t('next.sess.unpriced.hint'), words: true }
   return { text: formatMoney(cost) }
@@ -107,10 +107,10 @@ export function SessionList(props: Props) {
   const amount = sumText(entries, unpriced), sum = { sessions: formatCount(entries.length, 'session'), amount: amount ?? '', when }
   const kind = `next.sess.title${filtered ? '.found' : ''}${amount === null ? '.unpriced' : ''}${filtered ? single(entries.length) ? '.one' : '.other' : ''}`
   const hint = entries.length === 0 ? '' : [
-    part && part.full - cost > 0.005 ? t('next.sess.hint.part', { amount: formatMoney(part.full) }) : t('next.sess.hint.tokens', { tokens: formatCompact(tokens) }),
+    part && part.full - cost > 0.005 ? t('next.sess.hint.part', { amount: costText(part.full, guessed) }) : t('next.sess.hint.tokens', { tokens: formatCompact(tokens) }),
     guessed && t('next.sess.hint.estimated'),
     part && part.unsplit > 0 && t(`next.sess.hint.unsplit.${single(part.unsplit) ? 'one' : 'other'}`, { sessions: formatCount(part.unsplit, 'session') }),
-    missing > 0 && t('next.sess.hint.more', { amount: formatMoney(missing) }),
+    missing > 0 && t('next.sess.hint.more', { amount: costText(missing, guessed) }),
   ].filter(Boolean).join(' ')
   const nothing = query ? t('next.sess.none.search', { query }) : t('next.sess.none.chosen')
 
@@ -188,7 +188,7 @@ function Row({ entry: { row, cost }, today, group, results, unpriced, toolName, 
       <td className="low">{formatCompact(allTokens(row))}</td>
       <td className="low mid">{row.cacheHitPercent == null ? <span className="cb-sub">{t('next.over.unknown')}</span> : percentText(row.cacheHitPercent / 100)}</td>
       {results !== null && <td>{outcome ? <OutcomeMark outcome={outcome} /> : <span className="cb-sub">{t('next.sess.result.unchecked')}</span>}</td>}
-      <td className="r">{paid.words ? <span className="cb-sub" title={paid.hint}>{paid.text}</span> : <b>{paid.text}</b>}{row.cost - cost > 0.005 && <span className="cb-hint cb-of">{t('next.sess.ofAll', { amount: formatMoney(row.cost) })}</span>}</td>
+      <td className="r">{paid.words ? <span className="cb-sub" title={paid.hint}>{paid.text}</span> : <b>{paid.text}</b>}{row.cost - cost > 0.005 && <span className="cb-hint cb-of">{t('next.sess.ofAll', { amount: costText(row.cost, isEstimatedCost(row.cost, row.estimatedCost)) })}</span>}</td>
     </tr>
   )
 }

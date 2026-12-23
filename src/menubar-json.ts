@@ -220,6 +220,8 @@ export type DeviceSummary = {
   cacheCreateTokens: number
   cacheReadTokens: number
   totalTokens: number
+  /// Portion of `cost` priced from estimated tokens. Absent when nothing is.
+  estimatedCostUSD?: number
 }
 
 export type CombinedUsage = {

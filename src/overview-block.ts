@@ -92,6 +92,8 @@ export type OverviewBlock = {
   recent?: OverviewTotals
   /// In no bucket: an hour is known only while the session file exists.
   unplaced?: OverviewAmount
+  /// [bucket, the part of its cost that is an estimate]. Absent when nothing is.
+  estimated?: Array<[number, number]>
   splits: { model: OverviewSplit; project: OverviewSplit; tool: OverviewSplit; work: OverviewSplit; branch: OverviewSplit }
   models: Array<{ name: string; prompts: number; promptCost: number; editTurns: number; oneShotTurns: number; work: { name: string; share: number } | null }>
   /// Model to project to kind of work. An index of -1 is all others.
@@ -621,9 +623,11 @@ export function buildOverviewBlock(input: OverviewInput): OverviewBlock {
       recent = held(second, 'recent')
     }
   }
+  const placeOf = (call: Call): number | null => one ? call.hour : bucketOf(call.day), guessed = new Map<number, number>()
   for (const call of calls) {
     if (!call.estimated) continue
-    const ids = idsOf(call)
+    const ids = idsOf(call), at = placeOf(call)
+    if (at !== null) guessed.set(at, (guessed.get(at) ?? 0) + call.estimated)
     for (const name of EVERY) { const row = splits[name].rows.get(ids[name]); if (row) row.estimated = (row.estimated ?? 0) + call.estimated }
   }
   if (earlier && input.firstUse) for (const name of ['model', 'project', 'tool', 'work'] as const) for (const [id, row] of splits[name].rows) {
@@ -637,12 +641,13 @@ export function buildOverviewBlock(input: OverviewInput): OverviewBlock {
     firstDay: input.firstDay,
     total, before: earlier, ...(recent ? { recent } : {}),
     ...(placed && (total.cost - placed.cost > 1e-6 || total.tokens - placed.tokens >= 1) ? { unplaced: { cost: round(Math.max(0, total.cost - placed.cost)), tokens: Math.max(0, Math.round(total.tokens - placed.tokens)) } } : {}),
+    ...(guessed.size ? { estimated: [...guessed].map(([bucket, cost]): [number, number] => [bucket, round(cost)]) } : {}),
     splits: { model: splits.model.out(true), project: splits.project.out(false), tool: splits.tool.out(tokens), work: splits.work.out(false), branch: splits.branch.out(true) },
     models: perModel(period),
     flow: flowOf(calls, total.cost),
     hours: input.week ? hoursOf(input.week, callsWithin(callsOf(input.week), input.week, input)) : hoursOf(period, calls),
     sessions: sessionsOf(input, one),
   }
-  return input.breakdown ? { ...block, breakdown: buildBreakdown(input, input.breakdown, calls, splits, total, call => one ? call.hour : bucketOf(call.day)) } : block
+  return input.breakdown ? { ...block, breakdown: buildBreakdown(input, input.breakdown, calls, splits, total, placeOf) } : block
 }
 

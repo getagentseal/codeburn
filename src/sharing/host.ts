@@ -18,7 +18,7 @@ export type { CombinedUsage, DeviceSummary } from '../menubar-json.js'
 // when the peer sends them; older peers only carry cache in the daily history,
 // so we fall back to summing that (scoped by `window` when provided).
 type DevicePayload = {
-  current?: { cost?: number; calls?: number; sessions?: number; inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number }
+  current?: { cost?: number; estimatedCostUSD?: number; calls?: number; sessions?: number; inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number }
   history?: { daily?: Array<{ date?: string; cacheReadTokens?: number; cacheWriteTokens?: number }> }
 }
 
@@ -86,6 +86,7 @@ function summarizeOneDevice(d: DeviceUsage, window?: SummaryWindow): DeviceSumma
     cacheCreateTokens,
     cacheReadTokens,
     totalTokens: inputTokens + outputTokens + cacheCreateTokens + cacheReadTokens,
+    ...(cur?.estimatedCostUSD ? { estimatedCostUSD: cur.estimatedCostUSD } : {}),
   }
 }
 

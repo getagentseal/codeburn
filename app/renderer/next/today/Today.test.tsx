@@ -198,7 +198,7 @@ describe('the day hour by hour', () => {
   it('keeps apart what has no time, and what is not in the list', async () => {
     await show(dayPayload(dayBlock({}, { count: 40, course: [{ at: [at(22, 9), at(22, 10)] }, { at: [] }, { at: [at(22, 11), at(22, 12)] }] })))
     expect(blocks()).toHaveLength(2)
-    expect(card(/took/).textContent).toContain('1 session has no time recorded and is not drawn ($8.00).')
+    expect(card(/took/).textContent).toContain('1 session has no time recorded and is not drawn (~$8.00).')
     expect(card(/took/).textContent).toMatch(/3 costliest|costliest 3/)
   })
 

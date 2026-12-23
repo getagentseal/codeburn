@@ -252,6 +252,14 @@ describe('one name', () => {
     some.splits.project!.rows[1]!.estimated = 20
     await show(fullAnswer(some))
     expect(rows().map(row => row.at(-1))).toEqual(['$70.00', '~$25.00', '$5.00'])
+    expect(one().textContent).not.toContain('~$')
+    cleanup(); clearPolledMemo()
+    some.splits.project!.rows[0]!.estimated = 60
+    await show(fullAnswer(some, {}, { ...sampleBlock(), estimated: [[1, 50]] }))
+    expect(one().textContent).toContain('~$70.00 70% of the cost, +75% from ~$40.00')
+    // The list of sessions knows the first and the last to be none.
+    expect([...one().querySelectorAll('.cb-list .r')].map(cell => cell.textContent)).toEqual(['Cost', '$30.00', '~$20.00', '$5.00'])
+    expect([...one().querySelectorAll('.cb-columns [data-mark]')].map(mark => mark.getAttribute('aria-label')!.split(', ').at(-1)).filter(text => text?.includes('$'))).toEqual(['~$50.00', '$20.00'])
   })
 })
 
@@ -323,7 +331,7 @@ describe('the ways on', () => {
 describe('the models', () => {
   it('say what they read and wrote and what it cost', async () => {
     await show()
-    expect(card(/^40% of the cost is writing to the cache$/).querySelector('.cb-legend')!.textContent).toBe('New input$20.00, 20%Written to cache$40.00, 40%Read from cache$10.00, 10%Output$30.00, 30%')
+    expect(card(/^40% of the cost is writing to the cache$/).querySelector('.cb-legend')!.textContent).toBe('New input~$20.00, 20%Written to cache~$40.00, 40%Read from cache~$10.00, 10%Output~$30.00, 30%')
     expect(rows('.cb-breakdown-tokens')).toEqual([
       ['Opus 5.5Claude', '100', '100K', '40K', '900K', '50K12K thinking', '', '$60.00'], ['Sonnet 5Claude, Codex', '200', '200K', '80K', '1.8M', '100K', '', '~$30.00'], ['Haiku 4.5Claude', '100', '100K', '40K', '900K', '50K', '', '$10.00'],
     ])

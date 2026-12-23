@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 
 import { t } from '../../i18n'
-import { formatCompact, formatMoney, moneyTicks } from '../../lib/format'
+import { formatCompact, isEstimatedCost, moneyTicks } from '../../lib/format'
 import { tightTicks } from '../../lib/chartAxis'
 import { contiguousDailyWindow, localDateKey } from '../../lib/period'
 import type { DailyHistoryEntry, OverviewBlock } from '../../lib/types'
@@ -9,11 +9,11 @@ import { Columns, type ColumnMark } from '../charts/Columns'
 import { Strip } from '../charts/Strip'
 import { shiftDays } from '../frame/dates'
 import { Segments } from '../frame/Segments'
-import { dayTick, longDay, plainDay, shortDay, weekdayName } from '../text'
+import { dayTick, longDay, plainDay, shortDay, useCostText, weekdayName } from '../text'
 import { Card } from './Card'
 import { tipOn } from '../charts/Tip'
 import { wayTo, type Ways } from './open'
-import { averageOf, colorsOf, columnsOf, hasTokens, mostlyKnown, partsOf, peakOf, SPLITS, type Measure, type Part, type SplitBy } from './story'
+import { averageOf, colorsOf, columnsOf, hasTokens, mostlyKnown, partsOf, peakOf, SPLITS, type Column, type Measure, type Part, type SplitBy } from './story'
 
 const STRIP_DAYS = 366
 
@@ -39,7 +39,9 @@ export function ChartCard({ block, whole, daily, read, ways }: {
   const split = block.splits[by]
   const counted = hasTokens(split)
   const measure: Measure = counted && (shown.measure === 'tokens' || block.total.cost <= 0) ? 'tokens' : 'cost'
-  const amount = measure === 'cost' ? formatMoney : formatCompact
+  const money = useCostText(), amount = (value: number, guess?: boolean) => measure === 'cost' ? money(value, guess) : formatCompact(value)
+  const guess = (column: Column) => block.estimated && isEstimatedCost(column.sum, column.estimated)
+  const guessIn = (part: Part) => part.row === undefined ? undefined : isEstimatedCost(split.rows[part.row].cost, split.rows[part.row].estimated)
   const today = localDateKey(new Date())
   const { bucket } = block
 
@@ -67,7 +69,7 @@ export function ChartCard({ block, whole, daily, read, ways }: {
     if (peak.alone && !unplaced) return t(`next.over.chart.only.${bucket}`, when)
     // Eight days hold one weekday twice.
     const how = bucket === 'day' && few && !columns.some(column => column !== peak.column && column.sum > 0 && weekdayName(String(column.at)) === weekdayName(String(at))) ? 'weekday' : bucket
-    return upper(t(`next.over.chart.${measure}.${how}`, { ...when, ...(how === 'weekday' ? { day: weekdayName(String(at)) } : {}), amount: amount(sum) }))
+    return upper(t(`next.over.chart.${measure}.${how}`, { ...when, ...(how === 'weekday' ? { day: weekdayName(String(at)) } : {}), amount: amount(sum, guess(peak.column)) }))
   }
   const tick = (at: string | number) => typeof at === 'number' ? `${at}:00` : at === today ? t('next.period.today') : few ? dayTick(at) : shortDay(at)
   const marks = columns.map((column, i): ColumnMark => {
@@ -75,11 +77,11 @@ export function ChartCard({ block, whole, daily, read, ways }: {
     const name = typeof at === 'number' ? t('next.over.chart.hours', { from: `${at}:00`, to: `${at + 1}:00` }) : bucket === 'week' ? t('next.over.chart.weekOf', { day: plainDay(at) }) : longDay(at)
     const onOpen = bucket === 'day' && typeof at === 'string' && columns.length > 1 && column.used ? () => ways.day(at) : undefined
     return {
-      key: at, values: column.values, sum: column.sum, amount: amount(column.sum), tick: tick(at), now: at === today,
-      label: column.unknown ? `${name}, ${t('next.over.dayUnknown')}` : `${name}, ${amount(column.sum)}`, onOpen,
+      key: at, values: column.values, sum: column.sum, amount: amount(column.sum, guess(column)), tick: tick(at), now: at === today,
+      label: column.unknown ? `${name}, ${t('next.over.dayUnknown')}` : `${name}, ${amount(column.sum, guess(column))}`, onOpen,
       tip: () => ({
-        name, amount: amount(column.sum),
-        lines: live.filter(({ i }) => column.values[i] > 0).map(({ part, i }) => ({ name: nameOf(part), amount: amount(column.values[i]), color: part.color, hatched: part.row === undefined })),
+        name, amount: amount(column.sum, guess(column)),
+        lines: live.filter(({ i }) => column.values[i] > 0).map(({ part, i }) => ({ name: nameOf(part), amount: amount(column.values[i], guess(column) === false ? false : guessIn(part)), color: part.color, hatched: part.row === undefined })),
         note: column.unknown ? t('next.over.dayUnknown') : !column.used ? t('next.over.dayUnused') : [column.sum <= 0 && t('next.over.noPrices'), onOpen && t('next.over.openDay')].filter(Boolean).join('. '),
       }),
     }
@@ -105,11 +107,11 @@ export function ChartCard({ block, whole, daily, read, ways }: {
         {live.map(({ part, i }) => {
           const way = part.row === undefined ? undefined : wayTo(by, split.rows[part.row], ways)
           const inside = <><i className={part.row === undefined ? 'cb-dot cb-hatch' : 'cb-dot'} style={{ '--c': part.color }} /><span className="cb-cut">{nameOf(part)}</span></>
-          return <li key={part.id}>{way ? <button type="button" className="cb-named" onClick={way.open} {...tipOn(() => ({ name: nameOf(part), amount: amount(columns.reduce((sum, column) => sum + column.values[i], 0)), note: t(way.filters ? 'next.over.only' : 'next.over.itsSessions') }))}>{inside}</button> : inside}</li>
+          return <li key={part.id}>{way ? <button type="button" className="cb-named" onClick={way.open} {...tipOn(() => ({ name: nameOf(part), amount: amount(columns.reduce((sum, column) => sum + column.values[i], 0), guessIn(part)), note: t(way.filters ? 'next.over.only' : 'next.over.itsSessions') }))}>{inside}</button> : inside}</li>
         })}
         {average !== null && <li className="cb-sub"><i className="line" />{t('next.over.chart.average', { amount: amount(average) })}</li>}
       </ul>
-      {block.unplaced && block.unplaced.cost >= 0.005 && <p className="cb-hint">{t('next.over.chart.unplaced', { amount: formatMoney(block.unplaced.cost) })}</p>}
+      {block.unplaced && block.unplaced.cost >= 0.005 && <p className="cb-hint">{t('next.over.chart.unplaced', { amount: money(block.unplaced.cost) })}</p>}
       {strip && <Strip days={strip} from={block.total.from} to={block.total.to} onOpen={ways.day} />}
     </Card>
   )

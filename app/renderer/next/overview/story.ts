@@ -1,10 +1,14 @@
+import { estimatedPortion, isEstimatedCost } from '../../lib/format'
 import { localDateKey } from '../../lib/period'
-import type { DailyHistoryEntry, DateRange, OverviewAmount, OverviewBlock, OverviewSplit, OverviewTotals, Period, YieldJsonReport } from '../../lib/types'
+import type { CombinedUsage, DailyHistoryEntry, DateRange, OverviewAmount, OverviewBlock, OverviewSplit, OverviewTotals, MenubarPayload, Period, YieldJsonReport } from '../../lib/types'
 import { dayOf, lastDayOf, shiftDays, shiftMonths } from '../frame/dates'
 
 export type SplitBy = keyof OverviewBlock['splits']
 export type Measure = 'cost' | 'tokens'
 export const SPLITS: readonly SplitBy[] = ['model', 'project', 'tool', 'branch', 'work']
+
+/** What is estimated of the cost a page is about. An older command line tool knows it only of this computer. */
+export const estimatedOf = (data: MenubarPayload, usage?: CombinedUsage) => Math.max(estimatedPortion(data.current), (usage?.perDevice ?? []).reduce((sum, device) => sum + (device.estimatedCostUSD ?? 0), 0))
 
 /** Two amounts closer than this are called about the same. */
 const SAME = 0.03
@@ -113,6 +117,8 @@ export type Column = {
   unknown?: boolean
   /** Something was used, even if it has no price. */
   used: boolean
+  /** The part of its cost that is an estimate. */
+  estimated?: number
 }
 
 /** One column for each hour, day or week. Hours without use at the ends are left out. */
@@ -130,6 +136,7 @@ export function columnsOf(block: OverviewBlock, by: SplitBy, measure: Measure, p
     column.sum += value
   }
   for (const [index, , cost, tokens] of block.splits.model.cells) if (columns[index] && (cost > 0 || tokens > 0)) columns[index].used = true
+  for (const [index, cost] of block.estimated ?? []) if (columns[index]) columns[index].estimated = cost
   if (bucket !== 'hour') return columns
   const used = columns.filter(column => column.sum > 0).map(column => Number(column.at))
   return columns.filter(column => Number(column.at) >= Math.min(8, ...used) && Number(column.at) <= Math.max(18, ...used))
@@ -151,7 +158,7 @@ export function averageOf(block: OverviewBlock, columns: Column[]): number | nul
 
 // --- what changed ---
 
-export type Move = { id: string; name: string | undefined; before: number; now: number; by: number; isNew?: true }
+export type Move = { id: string; name: string | undefined; before: number; now: number; by: number; guess: boolean; isNew?: true }
 export type Moves = {
   rows: Move[]
   /** The rest, summed. */
@@ -168,7 +175,7 @@ export function movesOf(block: OverviewBlock, by: SplitBy, compared: Compared): 
   const now = (row: { cost: number; recent?: OverviewAmount }) => long ? row.recent?.cost ?? 0 : row.cost
   const all = split.rows.map((row): Move => {
     const before = row.before?.cost ?? 0
-    return { id: rowId(by, row), name: row.name ?? undefined, before, now: now(row), by: now(row) - before, ...(row.isNew ? { isNew: true } : {}) }
+    return { id: rowId(by, row), name: row.name ?? undefined, before, now: now(row), by: now(row) - before, guess: isEstimatedCost(row.cost, row.estimated), ...(row.isNew ? { isNew: true } : {}) }
   })
   const tail = split.others
   const moved = all.filter(move => Math.abs(move.by) >= 0.005).sort((a, b) => Math.abs(b.by) - Math.abs(a.by))

@@ -127,6 +127,8 @@ export type DeviceSummary = {
   cacheCreateTokens: number
   cacheReadTokens: number
   totalTokens: number
+  // The part of `cost` that is an estimate. Absent when nothing is, and from an older command line tool.
+  estimatedCostUSD?: number
 }
 
 export type CombinedUsage = {
@@ -251,6 +253,8 @@ export type OverviewBlock = {
   recent?: OverviewTotals
   // In no bucket: an hour is known only while the session file exists.
   unplaced?: OverviewAmount
+  // [bucket, the part of its cost that is an estimate]. Absent when nothing is, and from an older command line tool.
+  estimated?: Array<[number, number]>
   splits: { model: OverviewSplit; project: OverviewSplit; tool: OverviewSplit; work: OverviewSplit; branch: OverviewSplit }
   models: Array<{ name: string; prompts: number; promptCost: number; editTurns: number; oneShotTurns: number; work: { name: string; share: number } | null }>
   // Model to project to kind of work. An index of -1 is all others.
@@ -1583,7 +1587,7 @@ export type ProjectFilter = { project: string[]; exclude: string[] }
 
 export type ProjectRow = { name: string; path: string; cost: number; sessions: number; checkouts?: Array<{ path: string; cost: number; matchedByFolderName?: boolean }>; checkoutCount?: number; temporary?: boolean }
 
-export type ProjectsReport = { projects: ProjectRow[] }
+export type ProjectsReport = { projects: ProjectRow[]; overview?: { cost: number; estimatedCost?: number } }
 
 export type IdeCommand = { section?: string; period?: string; refresh?: boolean }
 

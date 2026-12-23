@@ -159,21 +159,23 @@ function Figures({ report, basis }: { report: PeriodDiffReport; basis: Basis }) 
     { name: t('next.over.figures.sessions'), value: whole(B.sessions), note: count(B.sessions, A.sessions) },
     { name: t('next.over.figures.calls'), value: whole(B.calls), note: count(B.calls, A.calls) },
     { name: t('next.compare.per100'), value: per.is === null ? t('next.compare.none') : amountText(per.is, guess(B)), note: per.is === null || per.was === null ? '' : from(per.is, per.was, formatMoney, amountText(per.was, guess(A))) },
-    ...(up && rows.length > 1 ? [{ name: t(`next.over.figures.${up.by > 0 ? 'up' : 'down'}.project`), value: names.get(up.key)!, named: true as const, note: t(daily ? 'next.compare.fromPerDay' : 'next.compare.from', { change: moneyChange(up.by), before: formatMoney(up.was ?? 0) }) }] : []),
+    ...(up && rows.length > 1 ? [{ name: t(`next.over.figures.${up.by > 0 ? 'up' : 'down'}.project`), value: names.get(up.key)!, named: true as const, note: t(daily ? 'next.compare.fromPerDay' : 'next.compare.from', { change: moneyChange(up.by, estimated(up.row)), before: amountText(up.was ?? 0, estimated(up.row, 'A')) }) }] : []),
   ]
   return <FigureList figures={figures} />
 }
 
-const moneyChange = (by: number) => Math.abs(by) < 0.005 ? formatMoney(0) : `${sign(by)}${amountText(Math.abs(by))}`
+const moneyChange = (by: number, guess: boolean) => Math.abs(by) < 0.005 ? formatMoney(0) : `${sign(by)}${amountText(Math.abs(by), guess)}`
+/** Whether what a name cost holds estimates, in one period or in either. */
+const estimated = (row: PeriodContribution, ...sides: Array<'A' | 'B'>) => (sides.length ? sides : ['A', 'B'] as const).some(side => isEstimatedCost(row[`cost${side}`], row[`estimated${side}`]))
 
 // --- what made the difference ---
 
 function Reasons({ report, basis }: { report: PeriodDiffReport; basis: Basis }) {
   const parts = stepsOf(basis)
   if (!parts || basis.unsure === 'unknown') return null
-  const { A, B } = report.totals, main = mainReason(parts), sure = holds(basis, parts.is - parts.was), daily = basis.before.known !== basis.now.known
+  const { A, B } = report.totals, some = guess(A) || guess(B), main = mainReason(parts), sure = holds(basis, parts.is - parts.was), daily = basis.before.known !== basis.now.known
   const way = (step: Step) => step.by < 0 ? 'less' as const : 'more' as const
-  const text = (step: Step, amount: number) => step.reason === 'price' ? formatMoney(amount * 100) : few(amount)
+  const text = (step: Step, amount: number) => step.reason === 'price' ? amountText(amount * 100, some) : few(amount)
   const about = (step: Step) => {
     const from = text(step, step.from), to = text(step, step.to), kind = `next.compare.step.${step.reason}${step.reason === 'sessions' && daily ? '.daily' : ''}`
     return from === to ? t(`${kind}.both`, { to }) : t(`${kind}.is`, { from, to })
@@ -185,7 +187,7 @@ function Reasons({ report, basis }: { report: PeriodDiffReport; basis: Basis }) 
       const from = at
       at += step.by
       const name = Math.abs(step.by) < 0.005 ? t(`next.compare.step.${step.reason}.same`) : t(`next.compare.step.${step.reason}.${way(step)}`)
-      return { key: step.reason, from, to: at, amount: moneyChange(step.by), name, sub: about(step), look: step.by < 0 ? 'down' : 'up', tip: () => ({ name, amount: moneyChange(step.by), note: about(step) }) }
+      return { key: step.reason, from, to: at, amount: moneyChange(step.by, some), name, sub: about(step), look: step.by < 0 ? 'down' : 'up', tip: () => ({ name, amount: moneyChange(step.by, some), note: about(step) }) }
     }),
     { key: 'is', from: 0, to: parts.is, amount: amountText(parts.is, guess(B)), name: spanText(basis.now.range), sub: basis.now.running ? t('next.compare.soFar') : daily ? t('next.compare.aDay') : '', look: 'is', tip: () => ({ name: spanText(basis.now.range), amount: amountText(parts.is, guess(B)) }) },
   ]
@@ -205,6 +207,8 @@ const WAS = 'var(--series-4)', IS = 'var(--accent)'
 function DayByDay({ report, basis }: { report: PeriodDiffReport; basis: Basis }) {
   const [look, setLook] = useState<'total' | 'days'>('total')
   const { before, now } = basis, { A, B } = report.daily
+  // How much of one day is estimated is not known, only how much of its period.
+  const some = { A: guess(report.totals.A), B: guess(report.totals.B) }
   const totals = { was: runningTotal(A, report.firstDay, basis.today), is: runningTotal(B, report.firstDay, basis.today) }
   const own = (days: typeof A, running: Array<number | null>) => days.map((day, i) => running[i] === null ? null : day.cost)
   const values = look === 'total' ? totals : { was: own(A, totals.was), is: own(B, totals.is) }
@@ -214,9 +218,9 @@ function DayByDay({ report, basis }: { report: PeriodDiffReport; basis: Basis })
   const over = (days: typeof A, running: Array<number | null>, half: Half) => half.running ? running.map((total, i) => days[i]!.date === basis.today ? null : total) : running
   const course = basis.unsure ? null : courseOf(over(A, totals.was, before), over(B, totals.is, now))
   const costliest = [...A, ...B].reduce((top, day) => day.cost > top.cost ? day : top)
-  const title = look === 'days' ? (costliest.cost > 0 ? t('next.over.chart.cost.day', { day: longDay(costliest.date), amount: formatMoney(costliest.cost) }) : t('next.compare.course.days'))
+  const title = look === 'days' ? (costliest.cost > 0 ? t('next.over.chart.cost.day', { day: longDay(costliest.date), amount: amountText(costliest.cost, some[A.includes(costliest) ? 'A' : 'B']) }) : t('next.compare.course.days'))
     : !course ? t('next.compare.course') : course.since === undefined ? t(`next.compare.course.${course.kind}`) : t(`next.compare.course.${course.kind}.since`, { day: longDay(B[course.since]!.date) })
-  const line = (days: typeof A, amounts: Array<number | null>, i: number, color: string) => days[i] ? [{ name: longDay(days[i]!.date), amount: amounts[i] === null || amounts[i] === undefined ? t('next.over.unknown') : formatMoney(amounts[i]!), color }] : []
+  const line = (days: typeof A, amounts: Array<number | null>, i: number, color: string) => days[i] ? [{ name: longDay(days[i]!.date), amount: amounts[i] === null || amounts[i] === undefined ? t('next.over.unknown') : amountText(amounts[i]!, some[days === A ? 'A' : 'B']), color }] : []
   return (
     <Card
       className="fill" title={title} hint={t(look === 'total' ? 'next.compare.course.total.hint' : 'next.compare.course.days.hint')}
@@ -317,12 +321,11 @@ function Movers({ report, basis, choice, onChoice, provider, account, refreshTok
   const shown = cut ? named.slice(0, SHOWN) : named, others = cut ? named.slice(SHOWN) : []
   const chosen = (picked?.by === by ? named.find(({ key }) => key === picked.key) : undefined) ?? named[0]
   const most = Math.max(...movers.flatMap(({ was, is }) => [was ?? 0, is ?? 0]), 1e-9), at = (amount: number | null) => `${(amount ?? 0) / most * 100}%`
-  const lost = (row: PeriodContribution, side: 'A' | 'B') => isEstimatedCost(row[`cost${side}`], row[`estimated${side}`])
   const total = sum(rows, row => row.costA + row.costB), sure = (!unknown || unknown.row.costA + unknown.row.costB < 0.1 * total)
-  const lead = named[0], title = alone ? t('next.compare.movers.only') : sure && lead && Math.abs(lead.by) >= 0.005 && (view === 'per100Calls' ? !basis.unsure : holds(basis, lead.by)) ? t(`next.compare.movers.${view}.${lead.by > 0 ? 'up' : 'down'}`, { name: unbroken(nameOf(lead.row)), amount: amountText(Math.abs(lead.by)) }) : t('next.over.moves.title')
+  const lead = named[0], title = alone ? t('next.compare.movers.only') : sure && lead && Math.abs(lead.by) >= 0.005 && (view === 'per100Calls' ? !basis.unsure : holds(basis, lead.by)) ? t(`next.compare.movers.${view}.${lead.by > 0 ? 'up' : 'down'}`, { name: unbroken(nameOf(lead.row)), amount: amountText(Math.abs(lead.by), estimated(lead.row)) }) : t('next.over.moves.title')
   const together = (side: 'was' | 'is', half: Half) => view === 'per100Calls' || half.known === 0 ? null : sum(others, mover => mover[side] ?? 0)
   const rest = { was: together('was', basis.before), is: together('is', basis.now) }
-  const change = ({ was, is, by: moved }: Pick<Mover, 'was' | 'is' | 'by'>) => alone ? (was ?? is) === null ? '' : amountText((was ?? is)!) : was === null || is === null ? '' : moneyChange(moved)
+  const change = ({ was, is, by: moved }: Pick<Mover, 'was' | 'is' | 'by'>, guess: boolean) => alone ? (was ?? is) === null ? '' : amountText((was ?? is)!, guess) : was === null || is === null ? '' : moneyChange(moved, guess)
   const picture = ({ was, is }: { was: number | null; is: number | null }, look?: string) => (
     <span className="pic"><span className={['cb-joint', (is ?? 0) < (was ?? 0) && 'down', look].filter(Boolean).join(' ')}>
       {was !== null && is !== null && <i className={look ? 'way cb-hatch' : 'way'} style={{ '--x': at(Math.min(was, is)), '--w': `${Math.abs(is - was) / most * 100}%` }} />}
@@ -337,11 +340,11 @@ function Movers({ report, basis, choice, onChoice, provider, account, refreshTok
     return (
       <Row
         key={key} className="cb-row" {...(key ? { type: 'button' as const, 'aria-pressed': chosen?.key === key, onClick: () => setPicked({ by, key }) } : {})}
-        {...tipOn(() => ({ name, amount: change(mover), lines: amounts.map(([half, amount, side, color]) => ({ name: spanText(half.range), amount: amount === null ? t('next.compare.none') : amountText(amount, lost(row, side)), color })), note: key ? t('next.compare.movers.pick') : t(`next.compare.movers.unknown.${by}`) }))}
+        {...tipOn(() => ({ name, amount: change(mover, estimated(row)), lines: amounts.map(([half, amount, side, color]) => ({ name: spanText(half.range), amount: amount === null ? t('next.compare.none') : amountText(amount, estimated(row, side)), color })), note: key ? t('next.compare.movers.pick') : t(`next.compare.movers.unknown.${by}`) }))}
       >
         <span className="cb-named"><span className="cb-cut">{name}</span>{place && <span className="cb-sub cb-cut">{place}</span>}{key && row.costA <= 0 && row.costB > 0 && basis.before.known > 0 && basis.before.range.from < basis.now.range.from && <span className="cb-tag">{t('next.over.moves.new')}</span>}</span>
         {picture(mover, key ? undefined : 'unknown')}
-        <b className="cb-r">{change(mover)}</b>
+        <b className="cb-r">{change(mover, estimated(row))}</b>
       </Row>
     )
   }
@@ -357,7 +360,7 @@ function Movers({ report, basis, choice, onChoice, provider, account, refreshTok
           {shown.map(line)}
           {others.length > 0 && (
             <button type="button" className="cb-row" onClick={() => setAll(true)} {...tipOn(() => ({ name: t('next.over.moves.others', { count: others.length }), note: t('next.compare.every', { count: whole(named.length) }) }))}>
-              <span className="cb-link">{t('next.over.moves.others', { count: others.length })}</span>{picture(rest, 'unknown')}<b className="cb-r">{change({ ...rest, by: (rest.is ?? 0) - (rest.was ?? 0) })}</b>
+              <span className="cb-link">{t('next.over.moves.others', { count: others.length })}</span>{picture(rest, 'unknown')}<b className="cb-r">{change({ ...rest, by: (rest.is ?? 0) - (rest.was ?? 0) }, others.some(({ row }) => estimated(row)))}</b>
             </button>
           )}
           {unknown && line(unknown)}
