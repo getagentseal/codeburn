@@ -25,6 +25,7 @@
   .next-menus > .cb-button > span { display: none; }
   .cb-bar > .next-title { flex-basis: 170px; }
   .cb-bar:has([data-arrange]) .cb-segments button { padding-inline: 5px; }
+  .cb-bar:has([data-arrange]) > .next-title { flex-basis: 140px; }
 }
 
 .next-dates-head { display: flex; align-items: center; margin-bottom: 8px; }
