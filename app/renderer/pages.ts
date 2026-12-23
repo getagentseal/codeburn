@@ -34,6 +34,8 @@ export type Page = {
   account?: 'all' | 'part'
   /** It can add up all computers. */
   computers?: true
+  /** The page of the new design that shows this one as a view of its own. */
+  partOf?: Section
   loads?: (view: PageView) => PageLoad[]
 }
 
@@ -57,7 +59,7 @@ export const PAGES: readonly Page[] = [
     }],
   },
   {
-    id: 'models', key: '6', icon: 'box', group: 'usage', dated: true,
+    id: 'models', key: '6', icon: 'box', group: 'usage', dated: true, partOf: 'spend',
     loads: ({ period, provider, range }) => [{
       key: reportMemoKey('models', period, provider, range, 'false'),
       early: () => codeburn.getModels(period, provider, false, undefined, true),
@@ -68,7 +70,7 @@ export const PAGES: readonly Page[] = [
     loads: ({ period, provider, range, overviewKey }) => [{ key: overviewKey }, { key: reportMemoKey('optimize', period, provider, range) }],
   },
   { id: 'compare', key: '7', icon: 'scale', group: 'insight', dated: true, loads: ({ period, provider, range }) => [{ key: reportMemoKey('comparemodels', period, provider, range) }] },
-  { id: 'periods', key: '9', icon: 'calendar-range', group: 'insight', loads: ({ provider }) => [{ key: periodCompareMemoKey(provider) }] },
+  { id: 'periods', key: '9', icon: 'calendar-range', group: 'insight', partOf: 'compare', loads: ({ provider }) => [{ key: periodCompareMemoKey(provider) }] },
   {
     id: 'plans', key: '8', icon: 'credit-card', group: 'account',
     loads: ({ period, disabledProviders }) => [{ key: `quota|${[...disabledProviders].sort().join(',')}` }, {

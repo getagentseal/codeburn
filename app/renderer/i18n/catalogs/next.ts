@@ -4,6 +4,7 @@ import type { SectionCatalog } from './types'
 export const next: SectionCatalog = {
   en: {
     'next.sidebar.pages': 'Pages',
+    'next.nav.breakdown': 'Breakdown',
     'next.period.label': 'Period',
     'next.period.today': 'Today',
     'next.period.week': '7 days',
@@ -56,6 +57,7 @@ export const next: SectionCatalog = {
   },
   fr: {
     'next.sidebar.pages': 'Pages',
+    'next.nav.breakdown': 'Répartition',
     'next.period.label': 'Période',
     'next.period.today': 'Aujourd\'hui',
     'next.period.week': '7 jours',
@@ -108,6 +110,7 @@ export const next: SectionCatalog = {
   },
   ja: {
     'next.sidebar.pages': 'ページ',
+    'next.nav.breakdown': '内訳',
     'next.period.label': '期間',
     'next.period.today': '今日',
     'next.period.week': '7日間',
@@ -160,6 +163,7 @@ export const next: SectionCatalog = {
   },
   ko: {
     'next.sidebar.pages': '페이지',
+    'next.nav.breakdown': '내역',
     'next.period.label': '기간',
     'next.period.today': '오늘',
     'next.period.week': '7일',
@@ -212,6 +216,7 @@ export const next: SectionCatalog = {
   },
   zhCN: {
     'next.sidebar.pages': '页面',
+    'next.nav.breakdown': '明细',
     'next.period.label': '时间段',
     'next.period.today': '今天',
     'next.period.week': '7 天',
@@ -264,6 +269,7 @@ export const next: SectionCatalog = {
   },
   zhTW: {
     'next.sidebar.pages': '頁面',
+    'next.nav.breakdown': '明細',
     'next.period.label': '時間範圍',
     'next.period.today': '今天',
     'next.period.week': '7 天',

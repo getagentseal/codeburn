@@ -1017,7 +1017,7 @@ describe('the new design', () => {
     fireEvent.keyDown(document, { key: '4', metaKey: true })
     await waitFor(() => expect(mocks.getSpendFlow).toHaveBeenCalled())
     await waitFor(() => expect(container.querySelector('.body')!.childElementCount).toBeGreaterThan(0))
-    const page = container.querySelector('.body')!, inside = page.firstElementChild
+    const page = container.querySelector('.body')!, loads = mocks.getSpendFlow.mock.calls.length
     expect(container.querySelector('.cb')).toBeNull()
     const [listen, forget] = [vi.spyOn(document, 'addEventListener'), vi.spyOn(document, 'removeEventListener')]
     const names = (spy: typeof listen | typeof forget) => spy.mock.calls.filter(([type]) => type === 'pointerover').length
@@ -1027,7 +1027,6 @@ describe('the new design', () => {
     expect(container.querySelector('.cb-sidebar')).not.toBeNull()
     expect(container.querySelector('.sb, .bar, .hint')).toBeNull()
     expect(container.querySelector('.body')).toBe(page)
-    expect(page.firstElementChild).toBe(inside)
     expect(page.closest('.cb')).toBeNull()
 
     turn('today')
@@ -1036,7 +1035,7 @@ describe('the new design', () => {
     expect(container.querySelector('.cb')).toBeNull()
     expect(container.querySelector('.sb')).not.toBeNull()
     expect(container.querySelector('.body')).toBe(page)
-    expect(page.firstElementChild).toBe(inside)
+    expect(mocks.getSpendFlow).toHaveBeenCalledTimes(loads)
   })
 
   it('draws its own Sessions, where a search leaves the open one, and the open one stays in the design of before', async () => {
@@ -1070,8 +1069,8 @@ describe('the new design', () => {
     await heading('Sessions')
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search sessions' }), { target: { value: 'task 2' } })
     await waitFor(() => expect(container.querySelectorAll('[data-session]')).toHaveLength(1))
-    page('Spend')
-    await heading('Spend')
+    page('Breakdown')
+    await heading('Breakdown')
     page('Sessions')
     await waitFor(() => expect(container.querySelectorAll('[data-session]')).toHaveLength(3))
     expect(screen.getByRole('searchbox', { name: 'Search sessions' })).toHaveValue('')
@@ -1082,7 +1081,7 @@ describe('the new design', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Refresh, refreshed/ }))
     await heading('Sessions')
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
-    await heading('Spend')
+    await heading('Breakdown')
   })
 
   it('compares the sessions with the Overview only when both are of this computer', async () => {
@@ -1229,11 +1228,11 @@ describe('the new design', () => {
   it.each([
     ['2', 'Sessions', [], ['Tool', 'Project']],
     ['3', 'Pull Requests', ['Default Claude'], ['Tool', 'Claude account', 'Project']],
-    ['4', 'Spend', ['Default Claude'], ['Tool', 'Claude account', 'Project']],
+    ['4', 'Breakdown', ['Default Claude'], ['Tool', 'Claude account', 'Project']],
     ['5', 'Optimize', ['Default Claude'], ['Tool', 'Claude account', 'Project']],
-    ['6', 'Models', [], ['Tool', 'Project']],
+    ['6', 'Breakdown', [], ['Tool', 'Project']],
     ['7', 'Compare', [], ['Tool', 'Project']],
-    ['9', 'Compare periods', [], ['Tool', 'Project']],
+    ['9', 'Compare', [], ['Tool', 'Project']],
   ])('shows on the page behind ⌘%s only the filters it follows', async (key, title, chip, groups) => {
     localStorage.setItem('codeburn.claudeConfigSource', CONFIG_A)
     mocks.getOverview.mockResolvedValue(withConfigs(overviewPayload()))

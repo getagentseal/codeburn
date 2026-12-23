@@ -380,9 +380,10 @@ describe('the sidebar', () => {
     const { onNavigate, container } = show()
     const pages = [...container.querySelectorAll<HTMLElement>('.cb-page:not(.quiet)')]
     pages.forEach(page => fireEvent.click(page))
-    expect(onNavigate.mock.calls.map(([id]) => id)).toEqual(['overview', 'sessions', 'spend', 'models', 'pullRequests', 'optimize', 'compare', 'periods', 'plans', 'plugins', 'settings'])
+    expect(onNavigate.mock.calls.map(([id]) => id)).toEqual(['overview', 'spend', 'sessions', 'pullRequests', 'optimize', 'compare', 'plans', 'plugins', 'settings'])
     expect(container.querySelectorAll('[aria-current=page]')).toHaveLength(1)
-    expect(screen.getByRole('button', { name: 'Models' })).toHaveAttribute('aria-current', 'page')
+    // Models is a view of Breakdown.
+    expect(screen.getByRole('button', { name: 'Breakdown' })).toHaveAttribute('aria-current', 'page')
   })
 
   it('says how old the numbers are and refreshes them', () => {
@@ -409,7 +410,7 @@ describe('the sidebar', () => {
     const { container } = show()
     expect(container.querySelector('nav')).toHaveClass('narrow')
     expect(screen.getByRole('button', { name: 'Expand sidebar' })).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.getByRole('button', { name: 'Compare periods' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Pull requests' })).toBeInTheDocument()
     await waitFor(() => expect(stored.get('codeburn.sidebarCollapsed')).toBeTruthy())
   })
 })

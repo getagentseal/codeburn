@@ -28,6 +28,13 @@ import { ide } from './catalogs/ide'
 import { next } from './catalogs/next'
 import { nextOverview } from './catalogs/nextOverview'
 import { nextSessions } from './catalogs/nextSessions'
+import { nextBreakdown } from './catalogs/nextBreakdown'
+import { nextPulls } from './catalogs/nextPulls'
+import { nextOptimize } from './catalogs/nextOptimize'
+import { nextCompare } from './catalogs/nextCompare'
+import { nextPlans } from './catalogs/nextPlans'
+import { nextSettings } from './catalogs/nextSettings'
+import { nextPlugins } from './catalogs/nextPlugins'
 
 const SECTIONS: SectionCatalog[] = [
   common,
@@ -48,6 +55,13 @@ const SECTIONS: SectionCatalog[] = [
   next,
   nextOverview,
   nextSessions,
+  nextBreakdown,
+  nextPulls,
+  nextOptimize,
+  nextCompare,
+  nextPlans,
+  nextSettings,
+  nextPlugins,
 ]
 
 function merge(pick: (s: SectionCatalog) => Record<string, string>): Record<string, string> {

@@ -1,5 +1,7 @@
 import { branchFilters, categoryFilters, modelFilters, projectFilters, unionFilters, type InvestigationFilters } from '../../lib/investigation'
 import type { OverviewBlock } from '../../lib/types'
+import type { Section } from '../../pages'
+import type { SettingsPane } from '../../sections/Settings'
 import type { SplitBy } from './story'
 
 /** Where the parts of the page lead. Undefined where this window has no such place. */
@@ -8,7 +10,7 @@ export type Ways = {
   day: (day: string) => void
   tool?: (id: string) => void
   project?: (project: { name: string; path: string }) => void
-  go: (section: 'optimize' | 'sessions' | 'spend' | 'plans' | 'compare' | 'periods') => void
+  go: (section: Section, pane?: SettingsPane) => void
 }
 
 /** What a click on a name does: a tool or project filters the page, anything else

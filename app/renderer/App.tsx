@@ -46,12 +46,19 @@ import { generationAt } from './lib/generation'
 import { detectedProviders as detectedProviderList, providerLabel, readDisabledProviders, type DetectedProvider } from './lib/providers'
 import { useRefreshedLabel, type Refreshed } from './lib/refreshed'
 import { useAccentColors, useDesign } from './next/design'
+import { BreakdownPage } from './next/breakdown/Breakdown'
+import { ComparePage } from './next/compare/Compare'
 import { HistoryContext, ViewBar } from './next/frame/Bar'
-import { Sidebar as NextSidebar } from './next/frame/Sidebar'
+import { pageName, Sidebar as NextSidebar } from './next/frame/Sidebar'
+import { OptimizePage } from './next/optimize/Optimize'
 import type { Ways } from './next/overview/open'
 import { OverviewPage } from './next/overview/Overview'
+import { PlansPage } from './next/plans/Plans'
+import { PluginsPage } from './next/plugins/Plugins'
+import { PullsPage } from './next/pulls/Pulls'
 import { chosenChips } from './next/sessions/chips'
 import { SessionsPage } from './next/sessions/Sessions'
+import { SettingsPage } from './next/settings/Settings'
 import { installReel } from './next/reel'
 import { earlyLoads, isPage, pageForKey, pageLoads, type Section, pageOf } from './pages'
 import { persistRefreshValue, readRefreshValue, resolveCadenceMs, useOnBattery, RefreshCadenceContext, type RefreshCadence } from './lib/refreshCadence'
@@ -902,7 +909,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     commitNav({ provider: value })
   }
 
-  const overviewWays: Ways = {
+  const ways: Ways = {
     // A click there is about what it says. Filters left over from an earlier one would narrow it unseen.
     sessions: (filters, sessionId) => commitNav({ section: 'sessions', filters, sessionId: sessionId ?? null, visibleCount: INITIAL_VISIBLE }),
     day: day => commitNav({ range: { from: day, to: day } }),
@@ -1012,6 +1019,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   const selectedLastSuccessAt = generationClock != null && (reportLastSuccessAt == null || generationClock > reportLastSuccessAt)
     ? generationClock
     : reportLastSuccessAt
+  const [PlansView, SettingsView, PluginsView] = next ? [PlansPage, SettingsPage, PluginsPage] : [Plans, Settings, PluginsSection]
   const refreshed: Refreshed = { lastSuccessAt: selectedLastSuccessAt, savedAt: selectedSavedAt, refreshing }
 
   return (
@@ -1031,16 +1039,16 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
         </div>
         <ErrorBoundary key={section}>
         {section === 'plans' ? (
-          <Plans period={period} refreshToken={refreshToken} userRefreshToken={userRefreshToken} onNavigate={navigate} ready={ready} />
+          <PlansView period={period} refreshToken={refreshToken} userRefreshToken={userRefreshToken} onNavigate={navigate} ready={ready} />
         ) : section === 'settings' ? (
-          <Settings period={period} refreshToken={refreshToken} userRefreshToken={userRefreshToken} onNavigate={navigate} initialPane={settingsPane} claudeConfigs={claudeConfigs} claudeConfigSource={claudeConfigSource} onConfigMutated={onConfigMutated} scope={scope} onScopeChange={onScopeChange} projectFiltered={projectFiltered} />
+          <SettingsView period={period} refreshToken={refreshToken} userRefreshToken={userRefreshToken} onNavigate={navigate} initialPane={settingsPane} claudeConfigs={claudeConfigs} claudeConfigSource={claudeConfigSource} onConfigMutated={onConfigMutated} scope={scope} onScopeChange={onScopeChange} projectFiltered={projectFiltered} />
         ) : section === 'plugins' ? (
-          <PluginsSection onNavigate={navigate} />
+          <PluginsView onNavigate={navigate} />
         ) : (
           <>
             {next ? (
               <ViewBar
-                title={section === 'sessions' && openSessionId !== null ? t('next.sess.one') : t(`shell.nav.${section}`)}
+                title={section === 'sessions' && openSessionId !== null ? t('next.sess.one') : pageName(section)}
                 {...(section === 'sessions' ? {
                   alone: openSessionId === null ? undefined : t('next.sess.one.sub'),
                   chosen: chosenChips(filters, onFilters, toolName, workName), onClear: () => onFilters(EMPTY_FILTERS),
@@ -1087,7 +1095,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
               {section === 'overview' && next ? (
                 <OverviewPage
                   period={period} provider={provider} range={customRange} overview={overview} headline={headlineSnapshot} scope={scope} configSource={claudeConfigSource} project={!!transientProject} ready={ready} refreshToken={refreshToken}
-                  whole={provider === 'all' ? undefined : readPolledMemo<MenubarPayload>(allProviderOverviewKey)?.overview} ways={overviewWays}
+                  whole={provider === 'all' ? undefined : readPolledMemo<MenubarPayload>(allProviderOverviewKey)?.overview} ways={ways}
                 />
               ) : section === 'overview' ? (
                 <OverviewContent period={period} provider={provider} range={customRange} overview={overview} onNavigate={navigate} onInvestigate={investigate} ready={ready} scope={scope} configSource={claudeConfigSource} refreshToken={refreshToken} headlineSnapshot={headlineSnapshot} />
@@ -1103,14 +1111,22 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
                 // entry, and the depth a Back/Forward restores stays whatever it
                 // was when that position was committed.
                 <Sessions period={period} provider={provider} range={customRange} refreshToken={refreshToken} detectedProviders={visibleProviderEntries} onProviderChange={onProviderSelect} ready={ready} filters={filters} onFiltersChange={next => commitNav({ filters: next, visibleCount: INITIAL_VISIBLE })} openSessionId={openSessionId} onSessionOpen={key => commitNav({ sessionId: key })} onSessionClose={() => commitNav({ sessionId: null })} sort={nav.sort as SessionSort} onSortChange={value => commitNav({ sort: value, visibleCount: INITIAL_VISIBLE })} visibleCount={nav.visibleCount} onVisibleCountChange={value => commitNav({ visibleCount: value })} />
+              ) : section === 'pullRequests' && next ? (
+                <PullsPage overview={polledOverview} period={period} provider={provider} range={customRange} onInvestigate={investigate} ways={ways} />
               ) : section === 'pullRequests' ? (
                 <PullRequestsContent overview={polledOverview} period={period} provider={provider} range={customRange} onInvestigate={investigate} />
+              ) : (section === 'spend' || section === 'models') && next ? (
+                <BreakdownPage view={section} period={period} provider={provider} range={customRange} overview={overview} refreshToken={refreshToken} ready={ready} onInvestigate={investigate} ways={ways} />
               ) : section === 'spend' ? (
                 <SpendContent period={period} provider={provider} range={customRange} overview={overview} refreshToken={refreshToken} ready={ready} onInvestigate={investigate} />
+              ) : section === 'optimize' && next ? (
+                <OptimizePage period={period} provider={provider} range={customRange} overview={overview} refreshToken={refreshToken} ready={ready} configSource={claudeConfigSource} scope={scope} ways={ways} />
               ) : section === 'optimize' ? (
                 <OptimizeContent period={period} provider={provider} range={customRange} overview={overview} refreshToken={refreshToken} ready={ready} configSource={claudeConfigSource} scope={scope} />
               ) : section === 'models' ? (
                 <Models period={period} provider={provider} range={customRange} refreshToken={refreshToken} onNavigate={navigate} onInvestigate={investigate} ready={ready} />
+              ) : (section === 'compare' || section === 'periods') && next ? (
+                <ComparePage view={section} period={period} provider={provider} range={customRange} refreshToken={refreshToken} ready={ready} onInvestigate={investigate} onInspectContribution={inspectContribution} ways={ways} />
               ) : section === 'compare' ? (
                 <Compare period={period} provider={provider} range={customRange} refreshToken={refreshToken} ready={ready} onInvestigate={investigate} />
               ) : section === 'periods' ? (

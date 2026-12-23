@@ -5,20 +5,24 @@ import { chord, useSidebarCollapsed } from '../../components/Sidebar'
 import { t } from '../../i18n'
 import { displayVersion } from '../../lib/platform'
 import { useRefreshedLabel, type Refreshed } from '../../lib/refreshed'
-import { PAGES, type Section } from '../../pages'
+import { PAGES, pageOf, type Section } from '../../pages'
 import { Icon, type IconName } from '../icons'
 
 /** What happened, what to do about it, the app itself. */
 const GROUPS: Section[][] = [
-  ['overview', 'sessions', 'spend', 'models'],
-  ['pullRequests', 'optimize', 'compare', 'periods', 'plans'],
+  ['overview', 'spend', 'sessions'],
+  ['pullRequests', 'optimize', 'compare', 'plans'],
   ['plugins', 'settings'],
 ]
 
-const ICONS: Record<Section, IconName> = {
-  overview: 'overview', sessions: 'sessions', spend: 'breakdown', models: 'model', pullRequests: 'pulls', optimize: 'optimize',
-  compare: 'compare', periods: 'calendar', plans: 'plans', plugins: 'plugins', settings: 'settings',
+const ICONS: Partial<Record<Section, IconName>> = {
+  overview: 'overview', sessions: 'sessions', spend: 'breakdown', pullRequests: 'pulls', optimize: 'optimize',
+  compare: 'compare', plans: 'plans', plugins: 'plugins', settings: 'settings',
 }
+
+/** The page a view belongs to, and what it is called in the sidebar and above it. */
+const mainPage = (id: Section) => pageOf(id).partOf ?? id
+export const pageName = (id: Section) => t(mainPage(id) === 'spend' ? 'next.nav.breakdown' : `shell.nav.${mainPage(id)}`)
 
 const KEYS = new Map(PAGES.map(page => [page.id, page.key]))
 
@@ -42,13 +46,13 @@ export function Sidebar({ active, onNavigate, refreshed, onRefresh }: {
             key={id}
             type="button"
             className={at > 0 && i === 0 ? 'cb-page gap' : 'cb-page'}
-            aria-current={id === active ? 'page' : undefined}
-            aria-label={t(`shell.nav.${id}`)}
-            title={`${t(`shell.nav.${id}`)}${chord(KEYS.get(id)!)}`}
+            aria-current={id === mainPage(active) ? 'page' : undefined}
+            aria-label={pageName(id)}
+            title={`${pageName(id)}${chord(KEYS.get(id)!)}`}
             onClick={() => onNavigate(id)}
           >
-            <Icon name={ICONS[id]} />
-            <span className="cb-cut">{t(`shell.nav.${id}`)}</span>
+            <Icon name={ICONS[id]!} />
+            <span className="cb-cut">{pageName(id)}</span>
           </button>
         )))}
         <button type="button" className="cb-page quiet" aria-label={t('shell.sidebar.about')} title={t('shell.sidebar.about')} onClick={() => setAboutOpens(opens => opens + 1)}>
