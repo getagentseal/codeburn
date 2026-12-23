@@ -20,7 +20,8 @@
 .cb .cb-first-tools li.cb-sub { font-weight: 400; }
 .cb .cb-first > .cb-sub { text-wrap: pretty; }
 .cb .cb-first .note { margin-top: var(--space-14); }
-.cb .cb-first .note .cb-link { display: flex; width: max-content; max-width: 100%; align-items: center; gap: var(--space-4); margin-bottom: var(--space-6); }
+.cb .cb-first .note p + p { margin-top: var(--space-6); }
+.cb .cb-first .note .cb-link { display: inline-flex; align-items: center; gap: var(--space-4); }
 .cb .cb-first .note .cb-icon { width: 13px; height: 13px; }
 .cb .cb-first .cb-next { flex-wrap: wrap; margin-top: var(--space-24); }
 .cb .cb-first .cb-next > span { flex: 1 1 80px; color: var(--sub); }

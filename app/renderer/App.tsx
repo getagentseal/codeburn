@@ -578,7 +578,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   // first launch, silently complete onboarding with the default (on); users
   // change it in Settings. Bridge
   // calls stay typeof-guarded so an older preload degrades to no tracking.
-  // The new design asks instead (next/first).
+  // The new design does it when its first start is over (next/first).
   useEffect(() => {
     if (next || typeof codeburn.telemetryStatus !== 'function') return
     codeburn.telemetryStatus()

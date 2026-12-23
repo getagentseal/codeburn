@@ -15,11 +15,6 @@ vi.mock('../../lib/platform', async orig => ({ ...await orig<typeof import('../.
 const stored = new Map<string, string>()
 vi.stubGlobal('localStorage', { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => { stored.set(key, value) }, removeItem: (key: string) => { stored.delete(key) }, key: () => null, length: 0 })
 
-/** Later by the clock of the page. */
-let later = 0
-const now = performance.now.bind(performance)
-vi.spyOn(performance, 'now').mockImplementation(() => now() + later)
-
 const settle = () => act(async () => { for (let i = 0; i < 6; i++) await Promise.resolve() })
 const cover = () => document.querySelector<HTMLElement>('.cb-first-cover')
 const send = (...events: ScanProgressEvent[]) => act(() => { for (const event of events) push.progress(event) })
@@ -27,7 +22,7 @@ const found = (providers: string[], cold = true) => ({ kind: 'providers', provid
 const start = (provider: string) => ({ kind: 'provider', provider, state: 'start' }) as ScanProgressEvent
 const done = (provider: string) => ({ kind: 'provider', provider, state: 'done' }) as ScanProgressEvent
 const tick = (n: number, total: number) => ({ kind: 'tick', provider: 'claude', done: n, total }) as ScanProgressEvent
-const consent = (over: object | null = {}) => { bridge.telemetryStatus = vi.fn().mockResolvedValue(over && { enabled: false, defaultEnabled: true, onboarded: false, ...over }) }
+const consent = (over: object | null = {}) => { bridge.telemetryStatus = vi.fn().mockResolvedValue(over && { enabled: true, defaultEnabled: true, onboarded: false, ...over }) }
 
 async function show(props: Partial<FirstProps> = {}) {
   const all: FirstProps = { ready: false, slow: false, tools: [], onRetry: vi.fn(), over: false, onOver: vi.fn(), ...props }
@@ -119,9 +114,9 @@ describe('the first start', () => {
   const key = (name: string, target: Element = document.activeElement!) => { fireEvent.keyDown(target, { key: name }) }
   const rows = () => [...document.querySelectorAll('.cb-setting b')].map(row => row.textContent)
   const tools = () => [...document.querySelectorAll('.cb-first-tools li')].map(row => row.textContent)
-  const last = async (props: Partial<FirstProps> = {}) => { consent(); const view = await show(props); key('Escape'); return view }
+  const last = async (props: Partial<FirstProps> = {}) => { consent(); const view = await show(props); key('ArrowRight'); key('ArrowRight'); return view }
 
-  it('comes only until it was answered, and never where there is nothing to ask', async () => {
+  it('comes only once, and never where there are no statistics to know it from', async () => {
     await show({ ready: true })
     expect(cover()).toBeNull()
     cleanup()
@@ -138,7 +133,7 @@ describe('the first start', () => {
     expect(cover()).toBeNull()
   })
 
-  it('stays until it was answered, also when everything is read by then', async () => {
+  it('stays until it was closed, also when everything is read by then', async () => {
     consent()
     const { again, onOver } = await show()
     await again({ ready: true })
@@ -152,21 +147,23 @@ describe('the first start', () => {
   it('goes forward and back, with the focus on what is new', async () => {
     consent()
     await show()
-    expect(step()).toBe('1 of 4')
+    expect(step()).toBe('1 of 3')
     expect(head()).toHaveFocus()
     expect(screen.queryByRole('button', { name: 'Back' })).toBeNull()
     press('Next')
     expect(head()).toHaveTextContent('Find out what to change')
     expect(head()).toHaveFocus()
     press('Next')
-    expect(head()).toHaveTextContent('It stays on this computer')
-    expect(rows()).toEqual(['No account', 'No keys', 'No uploads'])
-    press('Back')
-    expect(step()).toBe('2 of 4')
-    press('Skip')
-    expect(step()).toBe('4 of 4')
+    expect(head()).toHaveTextContent('Your work stays on this computer')
+    expect(rows()).toEqual(['No account', 'No keys', 'No upload of your work'])
     expect(screen.queryByRole('button', { name: 'Skip' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Next' })).toBeNull()
+    press('Back')
+    expect(step()).toBe('2 of 3')
+    expect(bridge.completeOnboarding).not.toHaveBeenCalled()
+    press('Next')
+    press('Get started')
+    expect(cover()).toHaveClass('reading')
   })
 
   it('calls its made-up numbers an example, to the eye and read out', async () => {
@@ -186,80 +183,67 @@ describe('the first start', () => {
     expect(example()).toBeNull()
   })
 
-  it('takes the keys, and none of them reaches the app or gives the answer', async () => {
+  it('takes the keys, and none of them reaches the app', async () => {
     const behind = vi.fn()
     document.addEventListener('keydown', behind)
     consent()
-    await show()
+    await show({ ready: true })
     key('ArrowLeft')
-    expect(step()).toBe('1 of 4')
+    expect(step()).toBe('1 of 3')
     key('ArrowRight'); key('Enter')
-    expect(step()).toBe('3 of 4')
+    expect(step()).toBe('3 of 3')
+    key('ArrowRight')
+    expect(step()).toBe('3 of 3')
     key('ArrowLeft')
-    expect(step()).toBe('2 of 4')
+    expect(step()).toBe('2 of 3')
     key('Enter', screen.getByRole('button', { name: 'Back' }))
-    expect(step()).toBe('2 of 4')
+    expect(step()).toBe('2 of 3')
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight', metaKey: true })
-    expect(step()).toBe('2 of 4')
-    for (const name of ['Escape', 'Escape', 'Enter', 'ArrowRight']) key(name)
-    expect(step()).toBe('4 of 4')
+    fireEvent.keyDown(document.activeElement!, { key: 'Enter', repeat: true })
+    expect(step()).toBe('2 of 3')
+    key('Enter')
     expect(bridge.completeOnboarding).not.toHaveBeenCalled()
+    key('Enter')
+    expect(cover()).toBeNull()
+    expect(bridge.completeOnboarding).toHaveBeenCalledTimes(1)
     expect(behind).not.toHaveBeenCalled()
     document.removeEventListener('keydown', behind)
   })
 
-  it('takes no double click on the button before it for an answer', async () => {
+  it.each([['Skip', () => press('Skip')], ['Escape', () => key('Escape')]])('is over with %s', async (_, leave) => {
     consent()
-    await show()
-    press('Next'); press('Next'); press('Next')
-    press('Get started')
-    expect(bridge.completeOnboarding).not.toHaveBeenCalled()
-    expect(cover()).not.toBeNull()
-    press('Back'); press('Next')
-    press('Get started')
-    expect(bridge.completeOnboarding).not.toHaveBeenCalled()
-    later += 700
-    press('Get started')
+    await show({ ready: true })
+    leave()
+    await settle()
+    expect(cover()).toBeNull()
+    expect(document.querySelector('.win')).not.toHaveAttribute('inert')
     expect(bridge.completeOnboarding).toHaveBeenCalledTimes(1)
   })
 
-  it('asks in the words of before and sends what the switch says', async () => {
+  it('asks nothing about the statistics, says that they are on, and starts them only when it is over', async () => {
     await last()
-    expect(head()).toHaveTextContent('Help improve CodeBurn')
-    expect(cover()).toHaveTextContent('Share anonymous usage statistics: model and provider mix, task success rates, performance and errors. The daily report includes the names of the models, tools, skills and MCP servers you use, alongside bucketed counts of how often each one came up. Never your prompts, your code, or your project and file names.')
-    const share = screen.getByRole('switch', { name: 'Anonymous usage statistics' })
-    expect(share).toHaveAttribute('aria-checked', 'true')
+    expect(screen.queryByRole('switch')).toBeNull()
+    expect(cover()).toHaveTextContent('Anonymous usage statistics are on, with none of this in them. You can turn them off in Settings.')
     press('What data we collect')
     expect(bridge.openExternal).toHaveBeenCalledWith('https://www.codeburn.app/telemetry')
-    fireEvent.click(share)
-    expect(share).toHaveAttribute('aria-checked', 'false')
-    press('Back')
-    key('Escape')
-    expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'false')
-    later += 700
+    expect(bridge.completeOnboarding).not.toHaveBeenCalled()
     press('Get started')
-    await settle()
-    expect(bridge.completeOnboarding).toHaveBeenCalledTimes(1)
-    expect(bridge.completeOnboarding).toHaveBeenCalledWith(false)
-    expect(screen.queryByRole('dialog')).toBeNull()
-    expect(cover()).toHaveClass('reading')
+    expect(vi.mocked(bridge.completeOnboarding as () => void).mock.calls).toEqual([[true]])
   })
 
-  it.each([true, false])('starts the switch at the default of the app: %s', async preset => {
-    consent({ defaultEnabled: preset })
-    await show({ ready: true })
-    key('Escape')
-    expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', String(preset))
-    later += 700
+  it('leaves the statistics off where somebody turned them off, and does not say they are on', async () => {
+    consent({ enabled: false })
+    await show()
+    key('ArrowRight'); key('ArrowRight')
+    expect(head()).toHaveTextContent('Your work stays on this computer')
+    expect(cover()).not.toHaveTextContent('statistics')
     press('Get started')
-    expect(bridge.completeOnboarding).toHaveBeenCalledWith(preset)
-    expect(cover()).toBeNull()
+    expect(vi.mocked(bridge.completeOnboarding as () => void).mock.calls).toEqual([[false]])
   })
 
   it('is over also when the answer could not be kept', async () => {
     bridge.completeOnboarding = vi.fn().mockRejectedValue(new Error('disk full'))
     await last({ ready: true })
-    later += 700
     press('Get started')
     await settle()
     expect(cover()).toBeNull()
@@ -272,7 +256,7 @@ describe('the first start', () => {
     host.mac = false
     await last()
     expect(cover()).not.toHaveTextContent('Full Disk Access')
-    expect(screen.getByRole('button', { name: 'What data we collect' })).toBeInTheDocument()
+    expect(cover()).toHaveTextContent('Anonymous usage statistics are on')
   })
 
   it('shows the tools as they are found, each once', async () => {
@@ -327,11 +311,10 @@ it.each(LOCALES)('has every text in %s', async code => {
   consent()
   await show({ slow: true })
   const texts: string[] = []
-  for (let i = 0; i < 4; i++) { texts.push(cover()!.textContent!); fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' }) }
-  later += 700
+  for (let i = 0; i < 3; i++) { texts.push(cover()!.textContent!); fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' }) }
   fireEvent.click(document.querySelector('.cb-next button:last-child')!)
   send(found(['claude', 'codex']), start('claude'), tick(1, 2))
   texts.push(cover()!.textContent!)
-  expect(new Set(texts).size).toBe(5)
+  expect(new Set(texts).size).toBe(4)
   expect(texts.join(' ')).not.toMatch(/next\.|onboarding\.|\{\w+\}|[\u2013\u2014]/)
 })

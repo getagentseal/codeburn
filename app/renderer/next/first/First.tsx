@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
 import flame from '../../assets/onboarding-flame.png'
@@ -23,29 +23,36 @@ export type FirstProps = {
 }
 
 /** What covers the window before there is anything to show: on the very first
- *  start a few words and one question, and the reading of the history. */
+ *  start a few words, and the reading of the history. */
 export function First({ ready, slow, tools, onRetry, over, onOver }: FirstProps) {
-  const [ask, setAsk] = useState<{ preset: boolean } | null>(null)
+  const [first, setFirst] = useState<{ shares: boolean } | null>(null)
   const [progress, setProgress] = useState<Progress>(EMPTY)
   const [late, setLate] = useState(slow)
   if (slow && !late) setLate(true)
 
   useEffect(() => codeburn.onProgress?.(event => setProgress(before => reduceProgress(before, event))), [])
-  // Without an answer nothing is asked, and nothing is sent either: an editor has no statistics.
+  // The statistics know whether this is the first start, so without them (in an editor) there is none.
   useEffect(() => {
     codeburn.telemetryStatus?.()
-      .then(status => { if (status && !status.onboarded && typeof codeburn.completeOnboarding === 'function') setAsk({ preset: status.defaultEnabled }) })
+      .then(status => { if (status && !status.onboarded && typeof codeburn.completeOnboarding === 'function') setFirst({ shares: status.enabled }) })
       .catch(() => {})
   }, [])
   useEffect(() => { if (ready) onOver() }, [ready, onOver])
 
-  if (ask) {
+  // Nobody is asked about the statistics, but they start only now, and never where somebody turned them off.
+  const onDone = useCallback(() => {
+    if (!first) return
+    setFirst(null)
+    void codeburn.completeOnboarding(first.shares).catch(() => {})
+  }, [first])
+
+  if (first) {
     return createPortal(
       <FirstStart
-        preset={ask.preset}
         tools={[...new Set([...progress.order, ...tools])]}
         looking={!ready}
-        onDone={share => { setAsk(null); void codeburn.completeOnboarding(share).catch(() => {}) }}
+        shares={first.shares}
+        onDone={onDone}
       />,
       document.body,
     )

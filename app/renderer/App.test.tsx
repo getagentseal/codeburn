@@ -1537,24 +1537,21 @@ describe('the new design', () => {
     expect(lines()).toEqual([budget])
   })
 
-  it('asks about the statistics instead of agreeing by itself', async () => {
+  it('starts the statistics when the first start is over, not before', async () => {
     const statistics = mocks as unknown as Record<string, unknown>, complete = vi.fn().mockResolvedValue(true)
-    statistics.telemetryStatus = vi.fn().mockResolvedValue({ enabled: false, defaultEnabled: true, onboarded: false })
+    statistics.telemetryStatus = vi.fn().mockResolvedValue({ enabled: true, defaultEnabled: true, onboarded: false })
     statistics.completeOnboarding = complete
     try {
       const { unmount } = render(<App />)
       expect(await screen.findByRole('dialog', { name: 'Welcome to CodeBurn' })).toBeInTheDocument()
       expect(complete).not.toHaveBeenCalled()
       fireEvent.click(screen.getByRole('button', { name: 'Skip' }))
-      fireEvent.click(screen.getByRole('switch'))
-      // A click right after the question came up is the second half of a double click.
-      await act(() => new Promise(resolve => setTimeout(resolve, 650)))
-      fireEvent.click(screen.getByRole('button', { name: 'Get started' }))
-      expect(complete.mock.calls).toEqual([[false]])
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(complete.mock.calls).toEqual([[true]])
       unmount()
       localStorage.removeItem('codeburn.design')
       render(<App />)
-      await waitFor(() => expect(complete.mock.calls).toEqual([[false], [true]]))
+      await waitFor(() => expect(complete.mock.calls).toEqual([[true], [true]]))
       expect(screen.queryByRole('dialog')).toBeNull()
     } finally {
       delete statistics.telemetryStatus; delete statistics.completeOnboarding

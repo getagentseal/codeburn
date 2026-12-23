@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 
 import flame from '../../assets/onboarding-flame.png'
 import { ProviderLogo } from '../../components/ProviderLogo'
@@ -11,55 +11,49 @@ import { useAlone } from '../notices/useAlone'
 import { ChangeExample, DayExample } from './Example'
 
 const SENT_URL = 'https://www.codeburn.app/telemetry'
-const STEPS = 4
-const ASK = STEPS - 1
+const LAST = 2
 const TOOLS = 5
-/** The button that agrees stands where "Next" was: a double click is not an answer. */
-const READ_MS = 600
 
-/** Two steps that show what CodeBurn does, one on what stays here, and one that asks about the statistics.
- *  Nothing goes past the last one, so the choice is always made. */
-export function FirstStart({ preset, tools, looking, onDone }: {
-  preset: boolean
+/** What CodeBurn shows, what it can change, and what stays here. */
+export function FirstStart({ tools, looking, shares, onDone }: {
   tools: string[]
   /** More of them can still turn up. */
   looking: boolean
-  onDone: (share: boolean) => void
+  /** Anonymous statistics will be sent once this is over. */
+  shares: boolean
+  onDone: () => void
 }) {
   const [step, setStep] = useState(0)
-  const [share, setShare] = useState(preset)
   const box = useRef<HTMLDivElement>(null)
   const title = useRef<HTMLHeadingElement>(null)
   useAlone(box)
-  const since = useRef(0)
-  useEffect(() => { since.current = performance.now(); title.current?.focus() }, [step])
+  useEffect(() => title.current?.focus(), [step])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       // The app's own shortcuts would turn the page behind this.
       event.stopImmediatePropagation()
-      if (event.metaKey || event.ctrlKey || event.altKey) return
-      if (event.key === 'Escape') setStep(ASK)
-      else if (event.key === 'ArrowLeft') setStep(at => Math.max(at - 1, 0))
-      // On the last step only its own controls answer: no key agrees by the way.
-      else if (event.key === 'ArrowRight' || (event.key === 'Enter' && !(event.target as Element).closest?.('button'))) setStep(at => Math.min(at + 1, ASK))
+      if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return
+      if (event.key === 'Escape') onDone()
+      else if (event.key === 'ArrowLeft') setStep(Math.max(step - 1, 0))
+      else if (event.key === 'ArrowRight') setStep(Math.min(step + 1, LAST))
+      else if (event.key === 'Enter' && !(event.target as Element).closest?.('button')) { if (step < LAST) setStep(step + 1); else onDone() }
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [])
+  }, [step, onDone])
 
   const words = (name: string) => ({ title: t(`next.first.${name}.title`), hint: t(`next.first.${name}.hint`) })
   const facts = (name: string, rows: string[]) => rows.map(row => <Fact key={row} name={t(`next.first.${name}.${row}`)} hint={t(`next.first.${name}.${row}.hint`)} />)
   const [head, body, note] = [
     () => [words('tools'), <Fragment key="tools"><DayExample /><Tools ids={tools} looking={looking} /></Fragment>, t('next.first.tools.note')] as const,
     () => [words('change'), <ChangeExample key="change" />, null] as const,
-    () => [words('here'), facts('here', ['account', 'keys', 'upload']), t('next.first.here.note')] as const,
     () => [
-      { title: t('onboarding.consent.title'), hint: t('onboarding.consent.body') },
-      <Fact key="stats" name={t('onboarding.consent.label')} hint={t('next.first.stats.later')}>
-        <button type="button" role="switch" className="cb-switch" aria-checked={share} aria-label={t('onboarding.consent.label')} onClick={() => setShare(on => !on)}><i /></button>
-      </Fact>,
-      <><button type="button" className="cb-link" onClick={() => { void codeburn.openExternal(SENT_URL) }}>{t('onboarding.consent.dataLink')}<Icon name="outside" /></button>{isMacPlatform() && <span>{t('next.first.stats.access')}</span>}</>,
+      words('here'), facts('here', ['account', 'keys', 'upload']),
+      <>
+        {shares && <p>{t('next.first.here.stats')} <button type="button" className="cb-link" onClick={() => { void codeburn.openExternal(SENT_URL) }}>{t('onboarding.consent.dataLink')}<Icon name="outside" /></button></p>}
+        {isMacPlatform() && <p>{t('next.first.here.access')}</p>}
+      </>,
     ] as const,
   ][step]!()
 
@@ -70,27 +64,20 @@ export function FirstStart({ preset, tools, looking, onDone }: {
         <h2 ref={title} tabIndex={-1}>{head.title}</h2>
         <p className="cb-sub">{head.hint}</p>
         <div>{body}</div>
-        {note && <p className="cb-hint note">{note}</p>}
+        {note && <div className="cb-hint note">{note}</div>}
         <div className="cb-next">
-          <span>{t('next.first.step', { n: step + 1, count: STEPS })}</span>
+          <span>{t('next.first.step', { n: step + 1, count: LAST + 1 })}</span>
           {step > 0 && <button type="button" className="cb-button plain" onClick={() => setStep(step - 1)}>{t('onboarding.button.back')}</button>}
-          {step < ASK && <button type="button" className="cb-button plain" onClick={() => setStep(ASK)}>{t('onboarding.button.skip')}</button>}
-          {step < ASK
-            ? <button type="button" className="cb-button" onClick={() => setStep(step + 1)}>{t('onboarding.button.next')}</button>
-            : <button type="button" className="cb-button" onClick={() => { if (performance.now() - since.current > READ_MS) onDone(share) }}>{t('onboarding.button.getStarted')}</button>}
+          {step < LAST && <button type="button" className="cb-button plain" onClick={onDone}>{t('onboarding.button.skip')}</button>}
+          <button type="button" className="cb-button" onClick={() => { if (step < LAST) setStep(step + 1); else onDone() }}>{t(step < LAST ? 'onboarding.button.next' : 'onboarding.button.getStarted')}</button>
         </div>
       </div>
     </div>
   )
 }
 
-function Fact({ name, hint, children }: { name: string; hint?: string; children?: ReactNode }) {
-  return (
-    <div className="cb-setting">
-      <div><b>{name}</b>{hint && <small>{hint}</small>}</div>
-      {children}
-    </div>
-  )
+function Fact({ name, hint }: { name: string; hint?: string }) {
+  return <div className="cb-setting"><div><b>{name}</b>{hint && <small>{hint}</small>}</div></div>
 }
 
 function Tools({ ids, looking }: { ids: string[]; looking: boolean }) {
