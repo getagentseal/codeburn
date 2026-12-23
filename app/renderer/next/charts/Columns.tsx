@@ -57,6 +57,8 @@ function Area({ values, color }: { values: Array<number | null>; color: string }
 }
 
 const LETTER = 7
+/** Chinese, Japanese and Korean letters are twice as wide. */
+export const lettersOf = (text: string) => [...text].reduce((sum, letter) => sum + (letter > '\u2e80' ? 2 : 1), 0)
 export const axisWidth = (ticks: Tick[]) => Math.max(40, 12 + 7.5 * Math.max(0, ...ticks.map(tick => tick.text.length)))
 
 /** Lines and amounts behind a chart, from the lowest tick up. */
@@ -85,7 +87,7 @@ export function Columns({ label, columns, colors, ticks, average, from, area }: 
   useMarks(row)
   const top = ticks.at(-1)?.at || 1
   const room = useWidth(row) / columns.length
-  const longest = Math.max(...columns.map(column => column.tick.length)) * LETTER + (columns.length > 8 ? 20 : 6)
+  const longest = Math.max(...columns.map(column => lettersOf(column.tick))) * LETTER + (columns.length > 8 ? 20 : 6)
   const step = room > 0 ? Math.max(1, Math.ceil(longest / room)) : 1
   const amounts = room > 0 && columns.every(column => column.amount.length * LETTER + 4 <= room)
   return (

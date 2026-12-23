@@ -13,7 +13,7 @@ import { buildLiveSessions, collectLiveSessions } from './live-sessions.js'
 import { claude, getClaudeConfigDirs, getDesktopSessionsDirs } from './providers/claude.js'
 import { stat } from 'node:fs/promises'
 import { aggregateProjectsIntoDays, buildPeriodDataFromDays, dateKeyInTz } from './day-aggregator.js'
-import { aggregateModelEfficiency, buildRetryTax } from './model-efficiency.js'
+import { aggregateModelEfficiency, buildRetryTax, reworkByWork } from './model-efficiency.js'
 import { aggregateModels } from './models-report.js'
 import { aggregateModelTaskTurns, sessionDurationMinutes } from './telemetry-snapshot.js'
 import { scanUserCorrections, medianTimeToFirstEditMs, aggregateFileChurn, computePricingCoverage } from './workflow-insights.js'
@@ -2114,7 +2114,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
     oneShotRate: eff.oneShotRate,
   }))
 
-  const retryTax = buildRetryTax(effMap.values())
+  const retryTax = { ...buildRetryTax(effMap.values()), byWork: reworkByWork(scanProjects) }
 
   const sessionRows = foldedSessionRows(mergeProjectSplits(scanProjects))
   currentData.topSessions = sessionRows.map(row => ({

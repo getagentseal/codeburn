@@ -526,6 +526,21 @@ export function findingUSD(f: WasteFinding, costRate: number, tokens = f.tokensS
   return f.tokensSaved > 0 ? f.savingsUSD * (tokens / f.tokensSaved) : 0
 }
 
+/// The blended rate can price a cheap session's tokens above all that session
+/// cost. Its share then ends at its cost, and the finding is the sum of the shares.
+export function capAtSessionCost(f: WasteFinding, projects: ProjectSummary[], costRate: number): WasteFinding {
+  if (f.savingsUSD !== undefined || !f.sessions) return f
+  const costs = new Map(projects.flatMap(p => p.sessions.map(s => [`${p.project}\0${s.sessionId}`, s.totalCostUSD] as const)))
+  let capped = false
+  const sessions = f.sessions.map(one => {
+    const usd = (one.tokens ?? 0) * costRate, cost = costs.get(`${one.project}\0${one.sessionId}`) ?? 0
+    if (cost <= 0 || usd <= cost) return { ...one, usd }
+    capped = true
+    return { ...one, usd: cost }
+  })
+  return capped ? { ...f, sessions, savingsUSD: sessions.reduce((sum, one) => sum + one.usd, 0) } : f
+}
+
 export function classTotals(findings: WasteFinding[], costRate: number): Record<FindingClass, ClassTotals> {
   const totals: Record<FindingClass, ClassTotals> = {
     fix: { tokensSaved: 0, savingsUSD: 0, count: 0 },
@@ -610,6 +625,9 @@ export type WasteFinding = {
   /// rates or real cost). Absent: `tokensSaved` at the blended `costRate`.
   /// Read through `findingUSD`.
   savingsUSD?: number
+  /// The sessions the finding was made in, each with its share: `usd` when
+  /// `savingsUSD` is set, else `tokens` of `tokensSaved`.
+  sessions?: Array<{ project: string; sessionId: string; usd?: number; tokens?: number }>
   fix: WasteAction
   trend?: Trend
   apply?: FindingApply
@@ -661,14 +679,17 @@ export type OptimizeJsonReport = {
     class: FindingClass
     basis: FindingBasis
     fix: WasteAction
+    /// The sessions it was made in with each one's share, the biggest first (top 20 of `sessionCount`).
+    sessions?: Array<{ project: string; sessionId: string; savingsUSD: number }>
+    sessionCount?: number
   }>
   /// Files most reworked by edit-family calls, relative to project root (top 15).
   topReworkedFiles: ReworkedFile[]
   /// 1-3 templated one-liners keyed on the strongest workflow signals.
   coachingNotes: string[]
   modelRecommendations?: Array<ModelDefaultRecommendation>
-  /// One entry per still-applied fix, re-measured on every run (see act/report.ts).
-  appliedFixes: Array<Omit<AppliedFix, 'ageDays' | 'note'>>
+  /// One entry per still-applied fix, re-measured on every run (see act/report.ts). Absent when that could not be read.
+  appliedFixes?: Array<Omit<AppliedFix, 'ageDays' | 'note'>>
 }
 
 export type ToolCall = {
@@ -3927,6 +3948,7 @@ export function detectLowWorthSessions(projects: ProjectSummary[], provider?: st
     impact,
     tokensSaved,
     savingsUSD,
+    sessions: candidates.map(({ project, sessionId, recoverableUSD }) => ({ project, sessionId, usd: recoverableUSD })),
     fix: {
       type: 'paste',
       destination: 'session-opener',
@@ -4043,6 +4065,7 @@ export function detectContextBloat(projects: ProjectSummary[], excludedSessionId
     explanation: `Effective input/cache tokens swamp output in these sessions: ${list}${extra}. This can come from stale context carryover, inherently context-heavy work, or abandoned runs that loaded too much context; starting fresh with only the current goal and relevant files can cut repeated prompt overhead.`,
     impact,
     tokensSaved,
+    sessions: candidates.map(({ project, sessionId, excessInputTokens }) => ({ project, sessionId, tokens: excessInputTokens })),
     fix: {
       type: 'paste',
       destination: 'session-opener',
@@ -4123,6 +4146,7 @@ export function detectSessionOutliers(projects: ProjectSummary[], excludedSessio
     explanation: `Sessions costing more than ${SESSION_OUTLIER_MULTIPLIER}x their peer-session average in the same project: ${list}${extra}. These usually come from broad prompts, runaway loops, or context-heavy work that should be split into smaller sessions.`,
     impact: outliers.length >= 3 || totalExcessCost >= 10 ? 'high' : 'medium',
     tokensSaved,
+    sessions: outliers.map(({ project, sessionId, tokenExcess }) => ({ project, sessionId, tokens: tokenExcess })),
     ...(usedEstimatedCosts ? { basis: 'estimated' as const } : {}),
     fix: {
       type: 'paste',
@@ -4175,6 +4199,7 @@ export function detectLowCacheHitSessions(projects: ProjectSummary[]): WasteFind
     explanation: `These sessions read less than ${LOW_CACHE_HIT_TARGET_PERCENT}% of their input from the prompt cache: ${list}${extra}. Healthy agent sessions usually sit above ${LOW_CACHE_HIT_TARGET_PERCENT}%. Low rates come from switching models or tools mid-session, editing instruction files mid-session, or long pauses that let the cache expire, so the full prompt is paid again.`,
     impact: candidates.length >= 3 || tokensSaved >= CONTEXT_BLOAT_HIGH_INPUT_TOKENS ? 'high' : 'medium',
     tokensSaved,
+    sessions: candidates.map(({ project, sessionId, missedReads }) => ({ project, sessionId, tokens: missedReads * (1 - CACHE_READ_DISCOUNT) })),
     fix: {
       type: 'paste',
       destination: 'manual',
@@ -4246,7 +4271,7 @@ export function detectLongContextPremium(projects: ProjectSummary[]): WasteFindi
   let totalCalls = 0
   let tokensAbove = 0
   let premiumUSD = 0
-  const sessions = new Set<string>()
+  const sessions = new Map<string, { project: string; sessionId: string; usd: number }>()
   const byModel = new Map<string, { threshold: number; calls: number }>()
   for (const project of projects) {
     for (const session of project.sessions) {
@@ -4264,7 +4289,8 @@ export function detectLongContextPremium(projects: ProjectSummary[]): WasteFindi
           const prompt = u.inputTokens + u.cacheReadInputTokens + Math.max(u.cacheCreationInputTokens, call.cacheCreationOneHourTokens ?? 0)
           tokensAbove += Math.max(0, prompt - threshold)
           premiumUSD += premium
-          sessions.add(`${project.projectPath}\0${session.sessionId}`)
+          const key = `${project.projectPath}\0${session.sessionId}`
+          sessions.set(key, { project: project.project, sessionId: session.sessionId, usd: (sessions.get(key)?.usd ?? 0) + premium })
           const name = getShortModelName(call.model)
           const entry = byModel.get(name) ?? { threshold, calls: 0 }
           entry.calls++
@@ -4288,6 +4314,7 @@ export function detectLongContextPremium(projects: ProjectSummary[]): WasteFindi
     impact: premiumImpact(premiumUSD),
     tokensSaved: tokensAbove,
     savingsUSD: premiumUSD,
+    sessions: [...sessions.values()],
     fix: {
       type: 'paste',
       destination: 'manual',
@@ -4586,7 +4613,7 @@ export async function scanAndDetect(
   ]
   for (const detect of syncDetectors) {
     const finding = detect()
-    if (finding) findings.push(finding)
+    if (finding) findings.push(capAtSessionCost(finding, projects, costRate))
   }
 
   const ghostResults = scanCoversClaude
@@ -4889,12 +4916,14 @@ export async function runOptimize(
   console.log(output)
 }
 
+const FINDING_SESSIONS_SENT = 20
+
 export function buildOptimizeJsonReport(
   projects: ProjectSummary[],
   periodLabel: string,
   result: OptimizeResult,
   dateRange?: DateRange,
-  appliedFixes: AppliedFix[] = [],
+  appliedFixes?: AppliedFix[],
 ): OptimizeJsonReport {
   const periodCostUSD = projects.reduce((s, p) => s + p.totalCostUSD, 0)
   const calls = projects.reduce((s, p) => s + p.totalApiCalls, 0)
@@ -4937,10 +4966,17 @@ export function buildOptimizeJsonReport(
       class: findingClass(f),
       basis: findingBasis(f),
       fix: f.fix,
+      ...(f.sessions ? {
+        sessions: [...f.sessions]
+          .map(({ project, sessionId, usd, tokens = 0 }) => ({ project, sessionId, savingsUSD: usd ?? tokens * result.costRate }))
+          .sort((a, b) => b.savingsUSD - a.savingsUSD)
+          .slice(0, FINDING_SESSIONS_SENT),
+        sessionCount: f.sessions.length,
+      } : {}),
     })),
     ...buildWorkflowReport(projects),
     modelRecommendations: result.modelRecommendations,
-    appliedFixes: appliedFixes.map(f => ({
+    appliedFixes: appliedFixes?.map(f => ({
       id: f.id,
       kind: f.kind,
       findingId: f.findingId,

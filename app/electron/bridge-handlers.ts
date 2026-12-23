@@ -8,6 +8,7 @@ import type { CompanionUpdateStatus } from './companion-update'
 import type { CompanionStatus, MenubarCompanion } from './menubar'
 import { NO_MAC_MENUBAR, type MacMenubar } from './mac-menubar'
 import { readOptimizeSnapshot, sameLocalDay, writeOptimizeSnapshot, type OptimizeBlock, type OptimizeSnapshot } from './optimize-store'
+import { readYield, writeYield } from './yield-store'
 import { sanitizeError, type getQuota } from './quota'
 import type { LimitCourse } from './quota/limit-history'
 import { cliErrorReason, durationBucket, type Telemetry } from './telemetry'
@@ -609,6 +610,13 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
     }
   }
 
+  const yieldArgs = (period: string, provider: string, range?: DateRange): string[] => [
+    'yield', '--format', 'json', '--period', vPeriod(period),
+    ...providerArgs(vProvider(provider)),
+    ...projectArgs(),
+    ...rangeArgs(vRange(range)),
+  ]
+
   // The desktop never renders the granular timeline, so it always passes
   // --no-timeline (skips buildGranularHistory on every poll). The Swift menubar
   // omits the flag and keeps the timeline unchanged.
@@ -863,12 +871,21 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
       '--model-a', vToken(modelA), '--model-b', vToken(modelB), ...rangeArgs(vRange(range)),
       ...(vProjectIds(projects)), ...(category ? ['--category', vCategory(category)] : []),
     ], 7),
-    'codeburn:getYield': run((period: string, provider: string, range?: DateRange) => [
-      'yield', '--format', 'json', '--period', vPeriod(period),
-      ...providerArgs(vProvider(provider)),
-      ...projectArgs(),
-      ...rangeArgs(vRange(range)),
-    ], 3),
+    'codeburn:getYield': async (period: string, provider: string, range?: DateRange, background?: boolean) => {
+      // The project filter can change while git is asked.
+      let scope = ''
+      const answer = await run((...args: Parameters<typeof yieldArgs>) => {
+        const argv = yieldArgs(...args)
+        scope = argv.join(' ')
+        return argv
+      }, 3)(period, provider, range, background)
+      if (answer.ok && deps.stateDir) writeYield(deps.stateDir, { scope, at: new Date().toISOString(), appVersion: deps.appVersion ?? '0', report: answer.value })
+      return answer
+    },
+    'codeburn:getSavedYield': async (period: string, provider: string, range?: DateRange) => {
+      const saved = deps.stateDir ? readYield(deps.stateDir, yieldArgs(period, provider, range).join(' '), deps.appVersion ?? '0') : null
+      return { ok: true, value: saved && { at: saved.at, report: saved.report } }
+    },
     'codeburn:stopYield': async () => {
       deps.stopYield?.()
       return { ok: true, value: null }

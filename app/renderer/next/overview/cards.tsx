@@ -154,7 +154,7 @@ export function FlowCard({ block, whole, outcome, ways }: { block: OverviewBlock
   )
 }
 
-const OUTCOME_COLORS = { committed: 'var(--accent)', notShipped: 'var(--series-3)', reverted: 'var(--series-2)', unclear: 'var(--series-rest)' }
+export const OUTCOME_COLORS = { committed: 'var(--accent)', notShipped: 'var(--series-3)', reverted: 'var(--series-2)', unclear: 'var(--series-rest)' }
 
 function Outcome({ outcome, shipped }: { outcome: YieldOnRequest; shipped: ReturnType<typeof shippedOf> }) {
   if (!shipped || !outcome.report) {

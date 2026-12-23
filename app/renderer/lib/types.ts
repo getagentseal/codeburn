@@ -402,7 +402,11 @@ export type MenubarPayload = {
         taxUSD: number
         retries: number
         retriesPerEdit: number | null
+        editTurns?: number
+        retriedTurns?: number
       }>
+      // The same total by kind of work. Older CLIs omit it.
+      byWork?: Array<{ category: string; name: string; editTurns: number; retriedTurns: number; retries: number; taxUSD: number }>
     }
     routingWaste: {
       totalSavingsUSD: number
@@ -571,6 +575,9 @@ export type SessionYieldJson = {
   state?: 'unmerged' | 'no-commit'
   evidence?: YieldEvidence
 }
+
+/** What the last check of a view found, kept from an earlier run of the app. */
+export type SavedYield = { at: string; report: YieldJsonReport }
 
 export type YieldJsonReport = {
   period: {
@@ -752,7 +759,12 @@ export type OptimizeJsonReport = {
     class: FindingClass
     basis: 'measured' | 'estimated'
     fix: WasteAction
+    /** The sessions it was made in, the biggest share first, at most 20 of `sessionCount`. Older CLIs omit both. */
+    sessions?: Array<{ project: string; sessionId: string; savingsUSD: number }>
+    sessionCount?: number
   }>
+  /** Files changed again most, relative to their project. */
+  topReworkedFiles?: Array<{ path: string; sessions: number; edits: number }>
   /** Still-applied fixes, re-measured on every run. Absent on older CLIs. */
   appliedFixes?: Array<{
     id: string
@@ -801,6 +813,16 @@ export type ActReportJson = {
     realizedCostUSD: number
     measuredActions: number
   }
+  actions?: Array<{
+    id: string
+    date: string
+    kind: string
+    description: string
+    status: 'measured' | 'reverted' | 'not-measurable' | 'pending'
+    confidence: 'normal' | 'low' | null
+    /** What was compared, or why nothing could be. */
+    note?: string
+  }>
 }
 
 // ————— src/sessions-report.ts —————
@@ -1569,6 +1591,8 @@ export interface CodeburnBridge {
   getYield(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<YieldJsonReport>
   /** End the running `getYield` process, if any. */
   stopYield(): Promise<void>
+  /** Null when this view was never checked. Optional: older preloads keep none. */
+  getSavedYield?(period: Period, provider: string, range?: DateRange): Promise<SavedYield | null>
   getSpendFlow(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<SpendFlow>
   /** Spend per canonical project × branch (`spend --format branch-json`). */
   getBranchSpend(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<BranchSpendReport>
