@@ -2,6 +2,8 @@
 // Only a command is cached, never its result, so a failed push or merge still
 // counts.
 
+import { BASH_COMMAND_CAP } from './types.js'
+
 // A description names its PR with a `PR` prefix or a /pull/N URL. A bare `#22`
 // is too often an issue, a worker number, or the PR a fix grew out of.
 const NAMED_PR_RE = /\bPR\s*#?(\d{1,6})\b|github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/g
@@ -44,9 +46,35 @@ const ASKS_GITHUB_RE = new RegExp(String.raw`${AT_CMD}(?:gh|curl)\s`)
 const API_PR_RE = /\/pulls?\/(\d+)\b/g
 
 // A here-document's body is text being written (a test, a page), not a command
-// that ran; one the cache cut off has no end. The rest of its first line runs.
-const HEREDOC_RE = /((?<!<)<<(?!<)-?[ \t]*(['"]?)([\w-]+)\2[^\n]*)[\s\S]*?(?:\n[ \t]*\3[ \t]*(?=\n|$)|$)/g
-const ran = (cmd: string): string => cmd.includes('<<') && cmd.includes('\n') ? cmd.replace(HEREDOC_RE, '$1') : cmd
+// that ran, unless a shell reads it. `<<` alone can be a shift, a stream or
+// quoted text, so one without its end counts only where the cache cut the
+// command off and its word looks like one.
+const HEREDOC_RE = /(?<!<)<<(?!<)(-?)[ \t]*(?:(['"])([^\n]+?)\2|\\?([^\s'"\\;&|<>()]+))/g
+const SHELL_RE = /(?:^|[\s"'/])(?:ba|z|da|k)?sh(?:\s+-s\s.*|(?:\s+-\S+|\s+pipefail)*)["']?\s*$|^\s*ssh(?:\s+-\w+)*\s+[^\s-]\S*\s*$/
+
+function ran(cmd: string): string {
+  if (!cmd.includes('<<') || !cmd.includes('\n')) return cmd
+  const lines = cmd.split('\n'), kept: string[] = []
+  // A line that also closes a `$(` still ends one for some shells.
+  const ends = lines.map(text => text.trimEnd().split(')')[0]!)
+  const tabbed = ends.map(text => text.replace(/^\t+/, '')), indented = ends.map(text => text.trimStart())
+  for (let i = 0; i < lines.length;) {
+    const line = lines[i++]!
+    kept.push(line)
+    for (const m of line.matchAll(HEREDOC_RE)) {
+      const word = m[3] ?? m[4]!
+      let end = (m[1] ? tabbed : ends).indexOf(word, i)
+      if (end < 0) end = indented.indexOf(word, i)
+      if (end < 0 && cmd.length >= BASH_COMMAND_CAP && (m[2] || /^[A-Z_]/.test(word))) end = lines.length
+      if (end < 0) continue
+      const reader = line.slice(0, m.index).split(/[;&|]/).pop()!, piped = /^[^;&|]*\|([^;&]*)/.exec(line.slice(m.index + m[0].length))?.[1]
+      if (SHELL_RE.test(reader) || (piped && SHELL_RE.test(piped))) continue
+      i = end
+      if (i === lines.length) break
+    }
+  }
+  return kept.join('\n')
+}
 
 const unquote = (s: string): string => s.replace(/"[^"]*"|'[^']*'/g, ' ')
 

@@ -10,7 +10,7 @@ import { buildPrAttribution, foldedSessionRows } from '../src/sessions-report.js
 import { buildMenubarPayloadForRange } from '../src/usage-aggregator.js'
 import { buildSessionWhy } from '../src/session-why.js'
 import { createHead, ghPrCommands, isCommit, isPush, namedPr, prNumbersIn, prTitles, pushes, readsCode, rounds } from '../src/pr-signals.js'
-import type { ProjectSummary } from '../src/types.js'
+import { BASH_COMMAND_CAP, type ProjectSummary } from '../src/types.js'
 
 // One orchestrator session in the shape Claude Code writes it: pr-link entries,
 // Agent spawns with their results, subagent transcripts whose first user line is
@@ -286,7 +286,8 @@ describe('pr-signals command reading', () => {
 
   it('takes no command and no PR from a file that a command writes', () => {
     const script = ["cat > a.test.ts <<'E'", "bash('gh pr close 11')", 'then gh pr merge 11, git push origin fix/y, git commit, git diff', "const url = 'https://github.com/o/r/pull/11'", 'E'].join('\n')
-    for (const cmd of [script, script.slice(0, -2)]) {
+    const cutOff = (cmd: string) => cmd.padEnd(BASH_COMMAND_CAP, 'x\n').slice(0, BASH_COMMAND_CAP)
+    for (const cmd of [script, script.replaceAll('\n', '\r\n'), cutOff(script.slice(0, -2)), cutOff(`cat > a <<A - <<'E'\nx\nA\n${script.slice(script.indexOf('\n') + 1, -2)}`)]) {
       expect([...prNumbersIn(cmd)]).toEqual([])
       expect([ghPrCommands(cmd), pushes(cmd), isCommit(cmd), readsCode(cmd)]).toEqual([[], [], false, false])
     }
@@ -297,6 +298,32 @@ describe('pr-signals command reading', () => {
     expect([...prNumbersIn('U=https://github.com/o/r/pull/16; gh pr view $U')]).toEqual([16])
     expect([...prNumbersIn('curl -s https://api.github.com/repos/o/r/pulls/17')]).toEqual([17])
     expect(isCommit("git commit -F - <<'E'\nfix: x\nE")).toBe(true)
+  })
+
+  const NEXT = 'git push origin fix/x\ngh pr merge 12 --squash'
+  it.each([
+    ['a shift', `size=$((1 << 20))\n${NEXT}`],
+    ['a shift in a script', `python3 -c "\nx = 1 << n\nprint(x)"\n${NEXT}`],
+    ['a stream in a search', `grep -rn "cout << value" src\n${NEXT}`],
+    ['the sign in a message', `git commit -m "Handle << in the lexer"\n${NEXT}`],
+    ['a here-string', `cat <<< EOF\n${NEXT}`],
+    ['a here-document with Windows line ends', `cat > a <<'EOF'\r\nx\r\nEOF\r\n${NEXT.replace('\n', '\r\n')}\r\n`],
+    ['one that is closed with what follows', `git commit -m "$(cat <<'EOF'\nfix: x\nEOF)" && ${NEXT}`],
+    ['one closed after tabs, before one that is not', `cat > a <<-EOF\n\tgh pr merge 13\n\tEOF\n${NEXT}\ncat > b <<EOF\nx\nEOF`],
+    ['a shell that reads it', `bash <<'EOF'\n${NEXT}\nEOF`],
+    ['a shell with options that reads it', `cd app && sudo /bin/bash -euo pipefail -s <<EOF 2>&1 | tail -3\n${NEXT}\nEOF`],
+    ['a shell it is piped into', `cat <<'EOF' | bash -s -- --now\n${NEXT}\nEOF`],
+    ['a shell on another machine', `ssh -T box 'bash -s' <<'EOF'\ncat > a <<'E'\ngh pr merge 13\nE\n${NEXT}\nEOF`],
+    ['another machine', `ssh box <<EOF\n${NEXT}\nEOF`],
+  ])('still sees the commands after %s', (_what, cmd) => {
+    const numbers = (text: string) => ghPrCommands(text).map(c => c.number)
+    expect([pushes(cmd), numbers(cmd)]).toEqual([[['fix/x']], [12]])
+    const long = cmd.replace('git push', `: ${'x'.repeat(BASH_COMMAND_CAP)}\ngit push`)
+    expect([pushes(long), numbers(long)]).toEqual([[['fix/x']], [12]])
+  })
+
+  it('still sees the commands after a shift by a constant', () => {
+    expect(pushes(`echo $((1 << BITS))\n${NEXT}`)).toEqual([['fix/x']])
   })
 
   it('leaves a link the tool made as that when a helper only wrote its address into a test', async () => {
