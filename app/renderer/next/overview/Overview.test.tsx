@@ -69,6 +69,22 @@ describe('numbers of the day before', () => {
   })
 })
 
+describe('work without a price', () => {
+  const daily = (over: object) => Array.from({ length: 5 }, (_, i) => ({ date: `2026-12-${18 + i}`, cost: 0, savingsUSD: 0, calls: 3, ...over })) as MenubarPayload['history']['daily']
+  const shown = async (over: object) => {
+    const data = samplePayload(sampleBlock())
+    await show({ ...data, history: { ...data.history, daily: daily(over) } })
+    return [...document.querySelectorAll('.cb-tile h2, .cb-tile h3')].map(title => title.textContent).find(title => title?.includes('December'))
+  }
+  it('is not called nothing, and free work is not called unknown', async () => {
+    expect(await shown({})).toBe('Nothing used in December has a known price')
+    cleanup(); clearPolledMemo()
+    expect(await shown({ savingsUSD: 2 })).toBe('$0 in December')
+    cleanup(); clearPolledMemo()
+    expect(await shown({ calls: 0 })).toBe('Nothing used in December yet')
+  })
+})
+
 describe('the first lines', () => {
   it('say what was used, against what, and where the change came from', async () => {
     await show(samplePayload(sampleBlock()))

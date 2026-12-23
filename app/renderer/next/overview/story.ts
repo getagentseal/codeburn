@@ -65,11 +65,11 @@ export type Part = {
 
 export const rowId = (split: SplitBy, row: { name: string | null; key?: string; project?: string }) => split === 'branch' ? `${row.project ?? ''}\u0000${row.name}` : row.key ?? row.name ?? ''
 
-/** The five costliest get a color and keep it when a filter leaves fewer of them:
+/** The five costliest get a color, after them those without a price, and keep it when a filter leaves fewer of them:
  *  `whole` is the same split without the filter. */
 export function colorsOf(by: SplitBy, split: OverviewSplit, whole?: OverviewSplit): Map<string, string> {
   const colors = new Map<string, string>()
-  const top = (from: OverviewSplit) => from.rows.filter(row => row.name !== null && row.cost > 0).map(row => rowId(by, row))
+  const top = (from: OverviewSplit) => from.rows.filter(row => row.name !== null && (row.cost > 0 || row.tokens)).map(row => rowId(by, row))
   const here = new Set(top(split))
   const free = new Set(Array.from({ length: COLORS }, (_, i) => `var(--series-${i + 1})`))
   top(whole ?? split).slice(0, COLORS).forEach((id, i) => {

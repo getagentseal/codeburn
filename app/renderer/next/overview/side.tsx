@@ -169,6 +169,8 @@ export function MonthCard({ daily, read, firstDay, period, refreshToken, enabled
   const course = useMemo(() => monthCourse(daily, firstDay, new Date(read)), [daily, firstDay, read])
   const status = usePolled<StatusJson>(() => codeburn.getPlans(period), [period, refreshToken], { enabled: enabled && whole, memoKey: reportMemoKey('plans', period), cadence: { slowMs: ACT_SLOW_MS } })
   const month = monthName(`${course.month}-01`)
+  // Models on this computer cost nothing, which is not the same as an unknown price.
+  const used = daily.filter(day => day.date.startsWith(course.month) && day.calls > 0), free = used.some(day => day.savingsUSD > 0)
   const lastMonth = shiftName(course.month)
   const max = Math.max(course.end, course.before?.at(-1) ?? 0, 0.01)
   const x = (day: number) => day / (course.days - 1) * 300
@@ -182,7 +184,7 @@ export function MonthCard({ daily, read, firstDay, period, refreshToken, enabled
     gap === null ? '' : Math.abs(gap) < 0.03 ? t('next.over.month.same', { month: lastMonth }) : gap >= 9 ? t('next.over.month.times', { times: Math.round(gap + 1), month: lastMonth }) : t(gap > 0 ? 'next.over.month.more' : 'next.over.month.less', { share: percentText(Math.abs(gap)), month: lastMonth }),
   ].filter(Boolean).join(' ')
   return (
-    <Card className="fill" title={course.soFar < 0.005 ? t('next.over.month.nothing', { month }) : !ahead ? t('next.over.month.done', { amount: round(course.soFar), month }) : t('next.over.month.title', { amount: round(course.end), month })} hint={hint}>
+    <Card className="fill" title={course.soFar < 0.005 && !free ? t(used.length > 0 ? 'next.over.month.unpriced' : 'next.over.month.nothing', { month }) : !ahead || course.soFar < 0.005 ? t('next.over.month.done', { amount: round(course.soFar), month }) : t('next.over.month.title', { amount: round(course.end), month })} hint={hint}>
       {(course.soFar >= 0.005 || course.before) && <>
         <div className="cb-course" role="img" aria-label={hint}>
           <svg viewBox={`0 0 300 ${COURSE_HEIGHT}`} preserveAspectRatio="none" aria-hidden="true">

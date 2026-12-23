@@ -172,6 +172,21 @@ describe('the list', () => {
     await waitFor(() => expect(document.body.textContent).toContain('broken pipe'))
     expect(names()).toEqual([])
   })
+  it('has no price for sessions whose price is unknown, not zero', async () => {
+    const odd = () => row({ cost: 0, models: ['mystery-coder-9'], savingsUSD: 0 })
+    const sums = () => [title(), document.querySelector('.cb-over .cb-sub')!.textContent]
+    await show([odd(), odd()], { unpriced: ['mystery-coder-9'] })
+    expect(sums()).toEqual(['2 sessions in the last 7 days, without a known price', '2 sessions, No price'])
+    cleanup(); clearPolledMemo()
+    await show([odd()], { unpriced: ['mystery-coder-9'], query: 'session' })
+    expect(title()).toBe('1 session found, without a known price')
+    cleanup(); clearPolledMemo()
+    await show([odd(), row()], { unpriced: ['mystery-coder-9'] })
+    expect(sums()).toEqual(['2 sessions in the last 7 days, $1.00 at API prices', '2 sessions, $1.00'])
+    cleanup(); clearPolledMemo()
+    await show([odd()], {})
+    expect(sums()[0]).toBe('1 session in the last 7 days, $0.00 at API prices')
+  })
   it('says why there is nothing, in the words of the other pages', async () => {
     await show([])
     expect([document.querySelector('header .cb-lead')!.textContent, document.querySelector('.cb-tile')]).toEqual(['Nothing here.', null])
