@@ -1,7 +1,7 @@
 import { useRef } from 'react'
 
 import { t } from '../../i18n'
-import { formatCompact, formatCount, formatMoney, isEstimatedCost } from '../../lib/format'
+import { formatCompact, formatCount, formatMoney, isEstimatedCost, shortMoney } from '../../lib/format'
 import { categoryFilters, modelFilters, unionFilters } from '../../lib/investigation'
 import type { BreakdownBlock, MenubarPayload } from '../../lib/types'
 import { tipOn, useMarks, walkMarks, type TipLine } from '../charts/Tip'
@@ -113,7 +113,7 @@ export function WorkCard({ work, lost, ways }: { work: BreakdownBlock['work']; l
                 key={`${row.work}${j}`} type="button" data-mark tabIndex={i || j ? -1 : 0} aria-label={`${name}, ${amount}`} aria-disabled={open ? undefined : true} onClick={open} style={{ '--w': value > 0 ? `${Math.round(8 + value / max * 42)}%` : undefined }} className={value > 0 ? undefined : 'none'}
                 {...tipOn(() => ({ name, amount: value > 0 ? amount : undefined, note: value > 0 ? [`${formatCount(cell.calls, 'call')}, ${t('next.breakdown.tokens', { tokens: formatCompact(cell.tokens) })}`, open && t('next.over.itsSessions')].filter(Boolean).join('. ') : amount }))}
               >
-                {value > 0 && (unit === 'cost' ? formatMoney(value, true) : formatCompact(value))}
+                {value > 0 && (unit === 'cost' ? shortMoney(value) : formatCompact(value))}
               </button>
             )
           }),

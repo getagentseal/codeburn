@@ -118,11 +118,10 @@ describe('the figures', () => {
     expect(screen.getByText('Not recorded by this version of the command line tool: Claude Max 5x, Codex Plus')).toBeTruthy()
   })
 
-  it('mark an estimate, and get two rows for long amounts', async () => {
+  it('mark an estimate', async () => {
     bridge.getPlans!.mockResolvedValue(status({}, { claude: { cost: 1234567, calls: 1, estimated: 1234567 } }))
     await show()
     expect(figures()['Work at API prices'][0]).toBe('~$1,234,567')
-    expect(document.querySelector('header.cb-plans-long')).not.toBeNull()
   })
 })
 

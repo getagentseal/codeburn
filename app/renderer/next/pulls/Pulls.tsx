@@ -101,8 +101,7 @@ function Figures({ pulls, total, when }: { pulls: Pulls; total: number; when: st
     { name: t('next.pulls.figures.sessions'), value: moneyText(pulls.distinctCost), note: formatCount(pulls.distinctSessions, 'session') },
     { name: t('next.pulls.figures.count'), value: whole(rows.length), note: states },
   ]
-  // Six in a row leave too little room for a long amount.
-  return <div className={figures.some(figure => figure.value.length > (figures.length > 4 ? 8 : 10)) ? 'cb-pulls-roomy' : undefined}><FigureList figures={figures} /></div>
+  return <FigureList figures={figures} />
 }
 
 /** Nothing used, nothing read yet, or nothing that named a pull request: three different things. */

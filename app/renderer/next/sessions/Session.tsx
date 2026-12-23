@@ -10,6 +10,7 @@ import type { CliError, DateRange, Period, SessionDrillRow, SessionWhy } from '.
 import { sessionRowKey } from '../../sections/Sessions'
 import { hasSessionView } from '../../sections/SessionView'
 import type { Check } from '../check'
+import { useRoom } from '../Figures'
 import { Icon } from '../icons'
 import { Card, Ghost } from '../overview/Card'
 import { useKept } from '../place'
@@ -203,7 +204,7 @@ function Head({ row, filters, toolName, work, results, unpriced, onBack, why, ol
         <div><h2>{nameOf(row, toolName)}</h2><p className="cb-sub">{line}</p>{notes.map(note => <p key={note} className="cb-hint">{note}</p>)}</div>
         <div className="cb-acts"><Copy look="button" label={t('next.sess.copy')} text={text} />{onReplay && <button type="button" className="cb-button plain" onClick={onReplay}>{t('next.sess.play')}</button>}</div>
       </div>
-      <dl className="cb-figures" style={{ '--n': 5 }}>{figures.map(([name, value, under]) => <div key={name}><dt>{name}</dt><dd>{value}</dd><dd>{under}</dd></div>)}</dl>
+      <dl ref={useRoom()} className="cb-figures" style={{ '--n': 5, '--first-3': 2, '--first-2': 2 }}>{figures.map(([name, value, under]) => <div key={name}><dt>{name}</dt><dd>{value}</dd><dd>{under}</dd></div>)}</dl>
     </section>
   )
 }

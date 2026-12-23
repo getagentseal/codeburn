@@ -1,5 +1,5 @@
 import { t } from '../../i18n'
-import { formatMoney, isEstimatedCost, leastMoney } from '../../lib/format'
+import { formatMoney, isEstimatedCost, leastMoney, shortMoney } from '../../lib/format'
 import type { CategoryComparison, ComparePrompts, ModelStats, PromptCosts, PromptSession } from '../../lib/types'
 import { fineMoney } from '../sessions/why'
 import { percentText } from '../text'
@@ -178,7 +178,7 @@ export function timesScale(amounts: number[], rate: number): { at: (amount: numb
   for (const steps of STEPS) {
     ticks = []
     for (let ten = Math.floor(Math.log10(low * rate)); ten <= Math.ceil(Math.log10(high * rate)); ten++) for (const step of steps) {
-      const amount = step * 10 ** ten / rate, text = formatMoney(amount, true)
+      const amount = step * 10 ** ten / rate, text = shortMoney(amount)
       if (amount >= low && amount <= high && text !== formatMoney(0) && text !== ticks.at(-1)?.text) ticks.push({ at: at(amount), text })
     }
     if (ticks.length >= 3) break

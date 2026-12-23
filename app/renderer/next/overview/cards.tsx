@@ -206,7 +206,7 @@ export function ModelsCard({ block, whole, unpriced, ways }: { block: OverviewBl
             <tr key={row.name}>
               <td>
                 <button type="button" className="cb-named" onClick={wayTo('model', row, ways)!.open}><i className="cb-dot" style={{ '--c': colors.get(row.name) ?? 'var(--series-rest)' }} /><b className="cb-cut">{row.name}</b></button>
-                {row.work && <p className="cb-hint cb-cut">{t('next.over.models.work', { work: row.work.name, share: percentText(row.work.share) })}</p>}
+                {row.work && <p className="cb-hint cb-named"><span className="cb-cut">{row.work.name}</span> <span>{percentText(row.work.share)}</span></p>}
               </td>
               <td className="r">{guess(row)}{formatMoney(row.cost)}</td>
               <td className="r">{row.perPrompt === null ? <span className="cb-sub">{t('next.over.models.helper')}</span> : guess(row) + formatMoney(row.perPrompt)}</td>

@@ -122,6 +122,9 @@ export function formatCount(n: number, singular: string, plural = `${singular}s`
   return template.includes('{count}') ? template.replace('{count}', count) : `${count} ${n === 1 ? singular : plural}`
 }
 
+/** Money where there is little room for it: "IDR7.9M". */
+export const shortMoney = (n: number): string => toShown(n) >= 10_000 ? `${activeCurrency.symbol}${formatCompact(toShown(n))}` : formatMoney(n, true)
+
 /** Compact token/count formatting: 1_842 → "1.8K", 184_000 → "184K", 1_200_000 → "1.2M". */
 export function formatCompact(n: number): string {
   if (!Number.isFinite(n)) return '—'

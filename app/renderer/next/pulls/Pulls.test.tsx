@@ -98,17 +98,9 @@ describe('the figures', () => {
     expect(figures()[2]).toEqual(['After the first review', 'Nothing', '0% of the pull request cost'])
   })
 
-  it('give a long amount more room', () => {
-    const view = show()
-    expect(document.querySelector('.cb-pulls-roomy')).toBeNull()
-    view.again({ overview: polled(payload(many([merged, { ...open, cost: 12_345_678 }]))) })
-    expect(document.querySelector('.cb-pulls-roomy')).toBeTruthy()
-  })
-
-  it('stay in one row when only a few of them are there', () => {
+  it('say when the usual cost is not known', () => {
     show(payload(many([open])))
     expect(figures().map(figure => figure[1])).toContain("Can't tell")
-    expect(document.querySelector('.cb-pulls-roomy')).toBeNull()
   })
 
   it('mark an estimate', () => {

@@ -1,13 +1,38 @@
+import { useLayoutEffect, useRef } from 'react'
+
 import { tipOn, type TipLine } from './charts/Tip'
 
 export type Figure = { name: string; value: string; /** The value is a name, which can be too long. */ named?: true; note: string; lines?: TipLine[]; more?: string }
+
+/** Fewer figures in a row while a number needs more room than it has, for example in rupiah. */
+export function useRoom() {
+  const list = useRef<HTMLDListElement>(null)
+  useLayoutEffect(() => {
+    const el = list.current
+    if (!el) return
+    const fit = () => {
+      delete el.dataset.columns
+      for (const columns of [3, 2, 1]) {
+        if (![...el.querySelectorAll('dt + dd')].some(value => value.scrollWidth > value.clientWidth)) return
+        el.dataset.columns = String(columns)
+      }
+    }
+    fit()
+    if (typeof ResizeObserver === 'undefined') return
+    let width = el.clientWidth
+    const watch = new ResizeObserver(() => { if (el.clientWidth !== width) { width = el.clientWidth; requestAnimationFrame(fit) } })
+    watch.observe(el)
+    return () => watch.disconnect()
+  })
+  return list
+}
 
 /** The numbers at the top of a page. One row, or two full ones: the first figure takes the room that is left over. */
 export function FigureList({ figures }: { figures: Figure[] }) {
   const columns = figures.length > 6 ? Math.ceil(figures.length / 2) : figures.length
   const first = (of: number) => of - (figures.length - 1) % of
   return (
-    <dl className="cb-figures" style={{ '--n': columns, '--first': first(columns), '--first-3': first(3), '--first-2': first(2) }}>
+    <dl ref={useRoom()} className="cb-figures" style={{ '--n': columns, '--first': first(columns), '--first-3': first(3), '--first-2': first(2) }}>
       {figures.map(figure => (
         <div key={figure.name}>
           <dt>{figure.name}</dt>
