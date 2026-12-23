@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { afterAll, beforeEach, expect, it, vi } from 'vitest'
 
 import { computeLines, formatLines, linesRange } from '../src/lines.js'
+import { computeYield } from '../src/yield.js'
 import type { ProjectSummary, SessionSummary } from '../src/types.js'
 
 vi.setConfig({ testTimeout: 120_000 })
@@ -60,6 +61,34 @@ it('covers twelve calendar months and reads main at the end of each and now', as
   expect(report.months.map(month => month.month)).toEqual(['2025-07', '2025-08', '2025-09', '2025-10', '2025-11', '2025-12', '2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-06'])
   expect(report.points).toEqual(['2025-07-31', '2025-08-31', '2025-09-30', '2025-10-31', '2025-11-30', '2025-12-31', '2026-01-31', '2026-02-28', '2026-03-31', '2026-04-30', '2026-05-31', '2026-06-20'])
   expect(formatLines(report)).toContain('No commit of a session was found on main in this time.')
+})
+
+it('says that it could not read when there is no folder for its files', async () => {
+  const dir = repo()
+  commit(dir, '2026-04-10', { 'a.ts': 10 })
+  use([[dir, [session('one', '2026-04-10')]]])
+  vi.stubEnv('TMPDIR', join(root, 'nowhere'))
+  vi.stubEnv('TEMP', join(root, 'nowhere'))
+  const report = await lines()
+  vi.unstubAllEnvs()
+  expect([report.added, report.leftOut.commits.unreadable]).toEqual([0, 1])
+})
+
+it('finds a pull request on top of one that the report has already found', async () => {
+  const dir = repo()
+  commit(dir, '2026-04-01', { 'o.ts': 1 })
+  commit(dir, '2026-04-10', { 'a.ts': 10 }, 'one')
+  commit(dir, '2026-04-11', { 'b.ts': 6 }, 'two')
+  commit(dir, '2026-04-12', { 'c.ts': 5 }, 'two')
+  commit(dir, '2026-04-13', { 'x.ts': 1 })
+  for (const branch of ['one', 'two']) {
+    git(dir, ['merge', '-q', '--squash', branch])
+    git(dir, ['commit', '-q', '-m', `Ship ${branch}`], '2026-04-14T09:00:00Z')
+  }
+  use([[dir, [session('one', '2026-04-10'), session('two', '2026-04-11'), session('three', '2026-04-12')]]])
+  expect(await lines()).toMatchObject({ added: 21, present: 21, commits: 3, notOnMain: { commits: 0 } })
+  // The released report keeps its own, narrower answer.
+  expect((await computeYield(linesRange(NOW))).details.map(detail => [detail.sessionId, detail.category])).toEqual([['one', 'productive'], ['two', 'abandoned'], ['three', 'abandoned']])
 })
 
 it('sorts the lines by the month they were written and follows them month by month', async () => {

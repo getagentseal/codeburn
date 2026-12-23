@@ -444,6 +444,169 @@ describe('lines that are still on main', () => {
     expect([both.of(sha), both.of(copy)]).toEqual([[10, 10], [0, 0]])
   })
 
+  describe.each([['checkout'], ['squash'], ['cherry-pick']])('leaves lines that main had first to who wrote them, when a branch takes them over (%s)', how => {
+    it.each([['merge'], ['squash'], ['rebase'], ['edited and merged']])('and then lands: %s', async end => {
+      const repo = new Repo()
+      repo.commit('2026-01-02', { 'p.ts': numbered('o', 10) })
+      repo.git(['branch', 'feat'])
+      const january = repo.commit('2026-01-15', { 'p.ts': [...numbered('o', 10), ...numbered('p', 20)] }, ['--author', 'Pat <pat@example.com>'])
+      repo.git(['switch', '-q', 'feat'])
+      const own = repo.commit('2026-04-09', { 's.ts': numbered('s', 6) })
+      repo.git(how === 'checkout' ? ['checkout', 'main', '--', 'p.ts'] : how === 'squash' ? ['merge', '-q', '--squash', 'main'] : ['cherry-pick', '--no-commit', january])
+      const copy = repo.commit('2026-04-10', end === 'edited and merged' ? { 'p.ts': ['one more', ...numbered('o', 10), ...numbered('p', 20)] } : {}, how === 'cherry-pick' ? ['--author', 'Pat <pat@example.com>', '--date', '2026-01-15T12:00:00Z'] : [])
+      repo.git(['switch', '-q', 'main'])
+      if (end === 'squash') repo.squash('feat', '2026-04-12')
+      else if (end === 'rebase') {
+        repo.git(['switch', '-q', 'feat'])
+        repo.git(['rebase', '-q', 'main'], { GIT_COMMITTER_DATE: '2026-04-12T12:00:00Z' })
+        repo.git(['switch', '-q', 'main'])
+        repo.git(['merge', '-q', '--ff-only', 'feat'])
+      } else repo.merge('feat', '2026-04-12')
+      const sum = (answer: RepoAnswer) => answer.works.reduce(([added, present], work) => [added + work.added, present + work.present.at(-1)!], [0, 0])
+      const more = end === 'edited and merged' ? 1 : 0
+      expect(sum(await read(repo, [own, copy]))).toEqual([6 + more, 6 + more])
+      const both = await read(repo, [january, own, copy], [day('2026-02-28'), NOW])
+      expect(both.of(january)).toEqual([20, 20, 20])
+      expect(both.works.filter(work => work.sha !== january).map(work => work.present[0])).not.toContain(20)
+      expect(sum(both)).toEqual([26 + more, 26 + more])
+    })
+  })
+
+  it('finds a squash next to lines that main had changed, of one pull request and of one on top of it', async () => {
+    const repo = new Repo()
+    repo.commit('2026-01-10', { 'a.ts': numbered('o', 40) })
+    repo.git(['switch', '-q', '-c', 'one'])
+    const a = repo.commit('2026-02-10', { 'a.ts': [...numbered('o', 10), ...numbered('a', 10), ...numbered('o', 30, 11)] })
+    const b = repo.commit('2026-02-10', { 'b.ts': numbered('b', 9) })
+    repo.git(['switch', '-q', '-c', 'two'])
+    const c = repo.commit('2026-02-11', { 'c.ts': numbered('c', 8) })
+    const d = repo.commit('2026-02-12', { 'd.ts': numbered('d', 7) })
+    repo.git(['switch', '-q', 'main'])
+    repo.commit('2026-02-13', { 'a.ts': [...numbered('o', 12), 'near', ...numbered('o', 28, 13)] })
+    repo.squash('one', '2026-02-14')
+    repo.squash('two', '2026-02-15')
+    const answer = await read(repo, [a, b, c, d])
+    expect([a, b, c, d].map(answer.of)).toEqual([[10, 10], [9, 9], [8, 8], [7, 7]])
+  })
+
+  it('follows lines a branch has from main as it was updated, after a squash onto a changed file', async () => {
+    const repo = new Repo()
+    repo.commit('2026-01-10', { 'a.ts': numbered('o', 40) })
+    repo.git(['switch', '-q', '-c', 'one'])
+    const a = repo.commit('2026-02-10', { 'a.ts': [...numbered('o', 10), ...numbered('a', 20), ...numbered('o', 30, 11)] })
+    repo.git(['switch', '-q', '-c', 'two'])
+    const b = repo.commit('2026-02-11', { 'b.ts': numbered('b', 6) })
+    repo.git(['switch', '-q', 'main'])
+    repo.commit('2026-02-12', { 'a.ts': [...numbered('o', 40), 'theirs'] })
+    repo.squash('one', '2026-02-13')
+    repo.git(['switch', '-q', 'two'])
+    repo.git(['merge', '-q', '--no-ff', '-m', 'Update branch', 'main'], { GIT_AUTHOR_DATE: '2026-02-14T12:00:00Z', GIT_COMMITTER_DATE: '2026-02-14T12:00:00Z' })
+    repo.merge('two', '2026-02-15')
+    const answer = await read(repo, [a, b])
+    expect([a, b].map(answer.of)).toEqual([[20, 20], [6, 6]])
+  })
+
+  it.each([['cherry-picked', 10], ['written again', 0]])('goes by who wrote a line first when a branch comes to main whose lines a session had %s there', async (how, kept) => {
+    const repo = new Repo()
+    repo.commit('2026-01-10', { 'o.ts': ['o'] })
+    repo.git(['switch', '-q', '-c', 'theirs'])
+    const theirs = repo.commit('2026-02-08', { 'a.ts': numbered('a', 10) })
+    const more = repo.commit('2026-02-09', { 'c.ts': numbered('c', 3) })
+    repo.git(['switch', '-q', 'main'])
+    if (how === 'cherry-picked') repo.git(['cherry-pick', theirs], { GIT_COMMITTER_DATE: '2026-02-10T12:00:00Z' })
+    const sha = how === 'cherry-picked' ? repo.git(['rev-parse', 'HEAD']) : repo.commit('2026-02-10', { 'a.ts': numbered('a', 10) })
+    repo.merge('theirs', '2026-02-11')
+    const answer = await read(repo, [sha, more])
+    expect([sha, more].map(answer.of)).toEqual([[kept, kept], [3, 3]])
+  })
+
+  it('counts a cherry-pick once when the two branches then took each other in', async () => {
+    const repo = new Repo()
+    repo.commit('2026-01-10', { 'o.ts': ['o'] })
+    repo.git(['branch', 'other'])
+    repo.git(['switch', '-q', '-c', 'feat'])
+    const first = repo.commit('2026-02-10', { 'a.ts': numbered('a', 10) })
+    repo.git(['switch', '-q', 'other'])
+    repo.commit('2026-02-10', { 'x.ts': ['x'] })
+    repo.git(['cherry-pick', first], { GIT_COMMITTER_DATE: '2026-02-12T12:00:00Z' })
+    const copy = repo.git(['rev-parse', 'HEAD'])
+    const join = (into: string, other: string, when: string) => {
+      repo.git(['switch', '-q', into])
+      repo.git(['merge', '-q', '--no-ff', '--no-edit', other], { GIT_AUTHOR_DATE: `${when}T12:00:00Z`, GIT_COMMITTER_DATE: `${when}T12:00:00Z` })
+    }
+    join('feat', copy, '2026-02-13')
+    join('other', first, '2026-02-13')
+    join('main', 'feat', '2026-02-14')
+    join('main', 'other', '2026-02-15')
+    const { works } = await read(repo, [first, copy])
+    expect(works.map(work => work.added + work.present[0]!).sort((a, b) => a - b)).toEqual([0, 20])
+  })
+
+  it('counts lines once that were rewritten before main got both commits a second time', async () => {
+    const repo = new Repo()
+    repo.commit('2026-01-10', { 'o.ts': ['o'] })
+    repo.git(['switch', '-q', '-c', 'feat'])
+    const first = repo.commit('2026-02-10', { 'a.ts': numbered('a', 10) })
+    const second = repo.commit('2026-02-11', { 'a.ts': [...numbered('a', 2), ...numbered('b', 8)] })
+    repo.git(['switch', '-q', 'main'])
+    const copies = [first, second].map(sha => {
+      repo.git(['cherry-pick', sha], { GIT_COMMITTER_DATE: '2026-02-12T12:00:00Z' })
+      return repo.git(['rev-parse', 'HEAD'])
+    })
+    repo.commit('2026-02-13', { 'x.ts': ['x'] })
+    repo.merge('feat', '2026-02-14')
+    const { works } = await read(repo, [first, second, ...copies])
+    expect(works.reduce((sum, work) => sum + work.added, 0)).toBe(18)
+    expect(works.reduce((sum, work) => sum + work.present[0]!, 0)).toBe(10)
+  })
+
+  it.each([[false], [true]])('has the lines again when a revert was reverted, whatever happened in between (squashed: %s)', async squashed => {
+    const repo = new Repo()
+    repo.commit('2026-01-10', { 'o.ts': ['o'] })
+    if (squashed) repo.git(['switch', '-q', '-c', 'feat'])
+    const sha = repo.commit('2026-02-10', { 'a.ts': numbered('a', 10) })
+    const onMain = squashed ? repo.squash('feat', '2026-02-12') : sha
+    const revert = (commit: string, when: string) => {
+      repo.git(['revert', '--no-edit', commit], { GIT_AUTHOR_DATE: `${when}T12:00:00Z`, GIT_COMMITTER_DATE: `${when}T12:00:00Z` })
+      return repo.git(['rev-parse', 'HEAD'])
+    }
+    const undone = revert(onMain, '2026-03-10')
+    repo.commit('2026-04-10', { 'x.ts': ['x'] })
+    const again = revert(undone, '2026-05-10')
+    const ends = [day('2026-02-28'), day('2026-03-31'), NOW]
+    expect((await read(repo, [sha], ends)).of(sha)).toEqual([10, 10, 0, 10])
+    // The commit that brought them back wrote none of them.
+    expect((await read(repo, [sha, again], ends)).of(again)?.[0]).toBe(0)
+  })
+
+  it.each([['on main'], ['in a pull request that was squashed'], ['in the squashed branch that made the change']])('gives lines back to who wrote them when a change of them was reverted %s', async where => {
+    const repo = new Repo()
+    const others = repo.commit('2026-01-10', { 'a.ts': numbered('o', 10) })
+    const sha = repo.commit('2026-02-10', { 'a.ts': [...numbered('o', 10), ...numbered('a', 10)], 'raw name\t.ts': ['x'] })
+    if (where !== 'on main') repo.git(['switch', '-q', '-c', 'feat'])
+    repo.commit('2026-03-09', { 'b.ts': ['b'] })
+    const change = repo.commit('2026-03-10', { 'a.ts': [...numbered('o', 6), ...numbered('new', 4), 'mine', ...numbered('a', 7, 4)] })
+    const onMain = where === 'in a pull request that was squashed' ? repo.squash('feat', '2026-03-12') : change
+    if (where === 'in a pull request that was squashed') repo.git(['switch', '-q', '-c', 'undo'])
+    repo.git(['revert', '--no-edit', onMain], { GIT_AUTHOR_DATE: '2026-04-10T12:00:00Z', GIT_COMMITTER_DATE: '2026-04-10T12:00:00Z' })
+    const revert = repo.git(['rev-parse', 'HEAD'])
+    if (where !== 'on main') repo.squash(where === 'in a pull request that was squashed' ? 'undo' : 'feat', '2026-04-12')
+    const answer = await read(repo, [sha, change, revert], [day('2026-03-31'), NOW])
+    expect(answer.of(sha)).toEqual(where === 'in the squashed branch that made the change' ? [11, 11, 11] : [11, 8, 11])
+    // It wrote nothing: neither those lines nor the ones of somebody else.
+    expect(answer.of(revert) ?? [0, 0, 0]).toEqual([0, 0, 0])
+    expect(answer.of(others)).toBeUndefined()
+  })
+
+  it('leaves a commit its lines that only says it was a revert', async () => {
+    const repo = new Repo()
+    const sha = repo.commit('2026-02-10', { 'a.ts': numbered('a', 10) })
+    const change = repo.commit('2026-03-10', { 'a.ts': numbered('a', 7) })
+    const own = repo.commit('2026-04-10', { 'a.ts': [...numbered('a', 7), ...numbered('new', 3)] }, ['-m', `This reverts commit ${change}.`])
+    const answer = await read(repo, [sha, own])
+    expect([sha, own].map(answer.of)).toEqual([[10, 7], [3, 3]])
+  })
+
   it('counts only what is new when one file became two, the way git has it on main', async () => {
     const repo = new Repo()
     const before = numbered('theirs', 40)

@@ -673,7 +673,7 @@ function chainEnds(parents: string): Map<string, string[]> {
 }
 
 /** Each `COMMIT_FORMAT` line judged: on main, shipped under another commit, reverted. */
-function judgeCommits(cwd: string, log: string, since: Date, until: Date, mainRefs: readonly string[], listings: Listings, chainTips?: ReadonlyMap<string, readonly string[]>): CommitInfo[] {
+function judgeCommits(cwd: string, log: string, since: Date, until: Date, mainRefs: readonly string[], listings: Listings, chainTips?: ReadonlyMap<string, readonly string[]>, closely = false): CommitInfo[] {
   if (!log) return []
 
   const mainCommits = new Set(mainRefs.length === 0 ? [] :
@@ -687,7 +687,7 @@ function judgeCommits(cwd: string, log: string, since: Date, until: Date, mainRe
     return { sha, timestamp: new Date(author), committedAt: Number(committed), tree, authoredAt, subject: subject.join('|') }
   })
   const offMain = rows.filter(row => !mainCommits.has(row.sha))
-  const shippedVia = offMain.length > 0 ? findShippedOffMain(cwd, offMain, mainRefs, since, until, listings, chainTips) : new Map<string, Carrier>()
+  const shippedVia = offMain.length > 0 ? findShippedOffMain(cwd, offMain, mainRefs, since, until, listings, chainTips, closely) : new Map<string, Carrier>()
 
   return rows.map(({ sha, timestamp }) => {
     const carrier = shippedVia.get(sha)
@@ -756,12 +756,12 @@ function pathSetKey(paths: string[]): string {
  * read once per run and never saved, since git attributes in files no
  * fingerprint covers (the work tree's `.gitattributes`) change how a patch reads.
  */
-function patchIds(cwd: string, shas: string[], listings: Listings): Map<string, string> {
-  const key = (sha: string) => `patch-id\0${sha}`
+function patchIds(cwd: string, shas: string[], listings: Listings, how: readonly string[]): Map<string, string> {
+  const key = (sha: string) => ['patch-id', ...how, sha].join('\0')
   const missing = [...new Set(shas.filter(sha => !readsOf(listings).has(`${cwd}\0${key(sha)}`)))]
   const ids = new Map<string, string>()
   if (missing.length > 0) {
-    for (const line of patchIdsOfOutput(['log', '-p', '--no-color', '--no-ext-diff', '--no-textconv', '--format=commit %H', '--no-walk=unsorted', '--stdin'], cwd, missing.filter(isObjectId).join('\n') + '\n').split('\n')) {
+    for (const line of patchIdsOfOutput(['log', '-p', ...how, '--no-color', '--no-ext-diff', '--no-textconv', '--format=commit %H', '--no-walk=unsorted', '--stdin'], cwd, missing.filter(isObjectId).join('\n') + '\n').split('\n')) {
       const [patchId, sha] = line.split(' ')
       if (patchId && sha) ids.set(sha, patchId)
     }
@@ -779,6 +779,8 @@ function patchIds(cwd: string, shas: string[], listings: Listings): Map<string, 
  * created after that tip (squash of the whole branch). A tree match against an
  * OLDER main commit never counts: restoring an earlier state is not shipping.
  * Only main commits near the report window are read, which bounds the work.
+ * `closely` also finds a change whose surroundings main had changed before, and
+ * a pull request stacked on one that shipped before it.
  */
 function findShippedOffMain(
   cwd: string,
@@ -788,7 +790,9 @@ function findShippedOffMain(
   until: Date,
   listings: Listings,
   chainTips: ReadonlyMap<string, readonly string[]> = new Map(),
+  closely = false,
 ): Map<string, Carrier> {
+  const how = closely ? ['-U0'] : []
   const shipped = new Map<string, Carrier>()
   if (mainRefs.length === 0) return shipped
   const window = [
@@ -864,9 +868,9 @@ function findShippedOffMain(
   if (pending.length > 0) {
     const twins = [...new Set(pending.flatMap(candidates))]
     const mainByPatch = new Map<string, string[]>()
-    for (const [sha, patchId] of patchIds(cwd, twins, listings)) mainByPatch.set(patchId, [...(mainByPatch.get(patchId) ?? []), sha])
+    for (const [sha, patchId] of patchIds(cwd, twins, listings, how)) mainByPatch.set(patchId, [...(mainByPatch.get(patchId) ?? []), sha])
     const committedAt = new Map(pending.map(c => [c.sha, c.committedAt]))
-    for (const [sha, patchId] of patchIds(cwd, pending.map(c => c.sha), listings)) {
+    for (const [sha, patchId] of patchIds(cwd, pending.map(c => c.sha), listings, how)) {
       // Like the tree rules: re-applying a patch already on main is not shipping.
       const mains = (mainByPatch.get(patchId) ?? []).filter(main => mainCommittedAt.get(main)! >= committedAt.get(sha)!)
       if (mains.length > 0) shipped.set(sha, { mains, tip: sha, sameTree: false, base: null })
@@ -930,18 +934,18 @@ function findShippedOffMain(
   for (const [paths, shas] of mainByPaths) {
     for (const sha of shas) for (const path of paths.split('\n')) lastChanged.set(path, Math.max(lastChanged.get(path) ?? 0, mainCommittedAt.get(sha)!))
   }
-  const squashTwin = (tip: string, members: string[]): { carrier: Carrier; paths: string } | undefined => {
+  const squashTwin = (tip: string, members: string[], under?: string): { carrier: Carrier; paths: string } | undefined => {
     if (!isRev(tip)) return undefined
     const tipAt = refTime.get(tip) ?? Number(runGitOnce(['log', '-1', '--format=%ct', tip], cwd, listings))
     if (!members.some(sha => offMainPaths.get(sha)?.split('\n').some(path => (lastChanged.get(path) ?? -1) >= tipAt))) return undefined
-    const base = runGitOnce(['merge-base', tip, ...mainRefs], cwd, listings, 'full', isObjectId)
+    const base = under ?? runGitOnce(['merge-base', tip, ...mainRefs], cwd, listings, 'full', isObjectId)
     if (!base || !isObjectId(base) || !tipAt) return undefined
     const paths = pathSetKey(listGitOnce(['diff', '--no-renames', '--name-only', base, tip], cwd, listings).split('\n'))
     const twins = (mainByPaths.get(paths) ?? []).filter(sha => mainCommittedAt.get(sha)! >= tipAt).slice(0, MAX_COPY_CANDIDATES)
     if (twins.length === 0) return undefined
-    const combined = once(listings, cwd, `combined\0${base}\0${tip}`, () =>
-      patchIdsOfOutput(['diff', '--no-color', '--no-ext-diff', '--no-textconv', base, tip], cwd).split(' ')[0]!)
-    const mains = combined ? [...patchIds(cwd, twins, listings)].filter(([, patchId]) => patchId === combined).map(([sha]) => sha) : []
+    const combined = once(listings, cwd, ['combined', ...how, base, tip].join('\0'), () =>
+      patchIdsOfOutput(['diff', ...how, '--no-color', '--no-ext-diff', '--no-textconv', base, tip], cwd).split(' ')[0]!)
+    const mains = combined ? [...patchIds(cwd, twins, listings, how)].filter(([, patchId]) => patchId === combined).map(([sha]) => sha) : []
     return mains.length > 0 ? { carrier: { mains, tip: tipOf.get(tip) ?? tip, sameTree: false, base }, paths } : undefined
   }
   const tips = new Map<string, string[]>()
@@ -956,13 +960,30 @@ function findShippedOffMain(
     if (!offMainShas.has(sha) || shipped.has(sha)) continue
     for (const tip of chainEnds) tips.set(tip, [...(tips.get(tip) ?? []), sha])
   }
-  for (const [tip, members] of tips) {
-    if (members.every(sha => shipped.has(sha))) continue
-    const squash = squashTwin(tip, members.filter(sha => !shipped.has(sha)))
-    if (!squash) continue
+  const ship = (tip: string, members: string[], under?: string): boolean => {
+    if (members.every(sha => shipped.has(sha))) return false
+    const squash = squashTwin(tip, members.filter(sha => !shipped.has(sha)), under)
+    if (!squash) return false
     const changed = new Set(squash.paths.split('\n'))
     for (const sha of members) {
       if (!shipped.has(sha) && offMainPaths.get(sha)?.split('\n').some(path => changed.has(path))) shipped.set(sha, squash.carrier)
+    }
+    return true
+  }
+  for (const [tip, members] of tips) ship(tip, members)
+  if (!closely) return shipped
+  const reached = new Map(windowRefCommits)
+  for (const [sha, ends] of chainTips) for (const tip of ends) reached.set(tip, [...(reached.get(tip) ?? []), sha])
+  // Each that is found can be the one below another.
+  for (let more = true, tried = new Set<string>(); more;) {
+    more = false
+    for (const [tip, members] of tips) {
+      const part = new Set(reached.get(tip))
+      for (const under of new Set([...part].flatMap(sha => shipped.get(sha)?.tip ?? []))) {
+        if (under === tip || !part.has(under) || tried.has(`${under} ${tip}`)) continue
+        tried.add(`${under} ${tip}`)
+        if (ship(tip, members, under)) more = true
+      }
     }
   }
   return shipped
@@ -1448,8 +1469,8 @@ function resolveCommits(cwd: string, ids: readonly string[], listings: Listings)
 
 /**
  * Known commits judged against main as it is now, however long ago they were
- * made, and also through a branch that was deleted since or went on after its
- * merge. One the repository no longer has is missing.
+ * made, more closely than for a report, and also through a branch that was
+ * deleted since or went on after its merge. One the repository no longer has is missing.
  */
 export function judgeKnownCommits(cwd: string, shas: readonly string[]): CommitInfo[] {
   const listings: Listings = new Map()
@@ -1473,7 +1494,7 @@ export function judgeKnownCommits(cwd: string, shas: readonly string[]): CommitI
       stack.push(...parents.get(sha)!)
     }
   }
-  return judgeCommits(cwd, lines.join('\n'), new Date(since), new Date(), mainRefs, listings, tips)
+  return judgeCommits(cwd, lines.join('\n'), new Date(since), new Date(), mainRefs, listings, tips, true)
 }
 
 /** Where main is now, by the refs that count as main: none, one, or two when the local and the remote-tracking branch differ, the one that is further along first. */

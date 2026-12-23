@@ -76,7 +76,7 @@ const DAY_MS = 24 * 60 * 60 * 1000
 
 /** The folders of runs that were killed. */
 export function sweepTemporary(): void {
-  for (const name of readdirSync(tmpdir())) {
+  for (const name of existsSync(tmpdir()) ? readdirSync(tmpdir()) : []) {
     if (!name.startsWith(TEMPORARY)) continue
     const dir = join(tmpdir(), name)
     try {
@@ -127,6 +127,8 @@ class Objects {
   private readonly children = new Set<ChildProcess>()
   private running = 0
   private readonly waiting: Array<() => void> = []
+  /** Of every commit blame named: when it was written, and when it became this commit. */
+  private readonly times = new Map<string, { wrote: number; made: number; author: string }>()
 
   constructor(repo: string, private readonly deadline: number, sha256: boolean) {
     if (open.size === 0) for (const signal of SIGNALS) process.once(signal, leave)
@@ -296,15 +298,30 @@ class Objects {
   async blame(commit: string, path: string, until: string | null, wanted: { has(sha: string): boolean }): Promise<Piece[]> {
     const pieces: Piece[] = []
     let head: [string, number, number, number] | null = null
+    let of = { wrote: 0, made: 0, author: '' }
     await this.read(['blame', '--incremental', '-w', '--no-textconv', commit, ...(until ? [`^${until}`] : []), '--', asArgument(path)], line => {
       const found = /^([0-9a-f]{40,64}) (\d+) (\d+) (\d+)$/.exec(line)
       if (found) head = [found[1]!, Number(found[2]), Number(found[3]), Number(found[4])]
+      else if (head && line.startsWith('author-mail ')) this.times.set(head[0], of = { wrote: 0, made: 0, author: line.slice(12) })
+      else if (line.startsWith('author-time ')) of.wrote = Number(line.slice(12))
+      // Somebody else's commit, copied: it was not written here before that.
+      else if (line.startsWith('committer-mail ') && line.slice(15) !== of.author) of.author = ''
+      else if (line.startsWith('committer-time ')) {
+        of.made = Number(line.slice(15))
+        if (!of.author) of.wrote = of.made
+      }
       else if (head && line.startsWith('filename ')) {
         if (wanted.has(head[0])) pieces.push({ sha: head[0], path: unquoted(line.slice(9)), line: head[1], at: head[2], count: head[3] })
         head = null
       }
     })
     return pieces
+  }
+
+  /** Whether main had a line before the branch wrote it, so that the branch has it from there. */
+  hadFirst(main: string, branch: string): boolean {
+    const [there, here] = [this.times.get(main), this.times.get(branch)]
+    return !!there && !!here && there.made < here.wrote
   }
 
   /** Every commit after `since` up to `commit`, with the paths it changed against all of its parents. */
@@ -532,8 +549,7 @@ async function readObjects(git: Objects, repo: string, tips: ReadonlyArray<{ sha
     ledger.mark(marks, spot, count)
     if (depth < 5) links.get(`${spot.sha}\0${spot.path}`)?.shared(spot.line, count, ({ at, to }, from, shared) => note(marks, { ...to, line: to.line + from - at }, shared, depth + 1))
   }
-  const own = new Set(counted.flatMap(commit => commit.carrier ? [] : [commit.sha]))
-  let pending = new Set([...own, ...[...links.keys()].map(key => key.slice(0, key.indexOf('\0')))])
+  let pending = new Set([...counted.flatMap(commit => commit.carrier ? [] : [commit.sha]), ...[...links.keys()].map(key => key.slice(0, key.indexOf('\0')))])
   for (const { sha: tip } of tips) {
     if (pending.size === 0) break
     const elsewhere = new Set(await git.list(['rev-list', '--stdin'], [...pending, `^${tip}`]))
@@ -541,12 +557,22 @@ async function readObjects(git: Objects, repo: string, tips: ReadonlyArray<{ sha
     pending = new Set([...pending].filter(sha => elsewhere.has(sha)))
     if (here.size === 0) continue
     const start = await startOf(git, tip, here)
-    const joins = await joinsOf(git, tip, start.before, new Set([...own].filter(sha => here.has(sha))), patches)
-    for (const { key, link } of joins) {
+    const returned = await returnedOf(git, [tip, ...covered], start.before, new Set([...here, ...covered]))
+    for (const { key, link } of returned.links) {
       addLink(key, link)
       here.add(key.slice(0, key.indexOf('\0')))
     }
-    await readMain(git, tip, joins.length > 0 ? await startOf(git, tip, here) : start, here, ends, moves, unknown, (point, piece) => note(seen[point]!, piece, piece.count), onPoint)
+    const joins = await joinsOf(git, tip, start.before, here, patches)
+    for (const spot of [...returned.undone, ...joins.undone]) undone.push(spot)
+    for (const { key, link } of joins.links) {
+      const sha = key.slice(0, key.indexOf('\0'))
+      let back = false
+      links.get(`${link.to.sha}\0${link.to.path}`)?.shared(link.to.line, link.count, ({ to }) => { back ||= to.sha === sha })
+      if (back) continue
+      addLink(key, link)
+      here.add(sha)
+    }
+    await readMain(git, tip, joins.links.length > 0 ? await startOf(git, tip, here) : start, here, ends, moves, unknown, (point, piece) => note(seen[point]!, piece, piece.count), onPoint)
   }
   if (pending.size > 0) throw new Error('main moved while it was read')
 
@@ -557,6 +583,21 @@ async function readObjects(git: Objects, repo: string, tips: ReadonlyArray<{ sha
   for (const [key, list] of links) {
     const [sha = '', path = ''] = key.split('\0')
     list.each(({ at, count }) => ledger.mark(out, { sha, path, line: at }, count))
+  }
+  // Two copies of one commit, by a cherry-pick or a rebase: each line counts for one of them.
+  const copies = new Map<string, Array<{ from: number; to: number }>>()
+  for (const [index, { key, from, to }] of works.entries()) {
+    const same = `${counted[index]!.at} ${key} ${to - from}`
+    copies.set(same, [...copies.get(same) ?? [], { from, to }])
+  }
+  for (const [first, ...others] of copies.values()) {
+    for (let index = 0; others.length > 0 && index < first!.to - first!.from; index++) {
+      const [held, ...rest] = [first!, ...others].map(({ from }) => from + index).filter(line => !out[line])
+      for (const line of rest) {
+        for (const marks of seen) if (marks[line]) marks[held!] = 1
+        out[line] = 1
+      }
+    }
   }
   const twice = out.slice()
   follow(unknown, moves, true)
@@ -582,11 +623,13 @@ async function readObjects(git: Objects, repo: string, tips: ReadonlyArray<{ sha
   }
 }
 
-type Found = {
+type Joins = {
   links: Array<{ key: string; link: Link }>
-  unknown: string[]
-  /** Lines that main had before the branch: taken out and put back on it. */
+  /** Lines that main had before the branch: taken over from there, or taken out and put back. */
   undone: Array<Spot & { count: number }>
+}
+type Found = Joins & {
+  unknown: string[]
   branch: Set<string>
   moves: Move[]
 }
@@ -608,7 +651,7 @@ async function linksOf(git: Objects, { mains, tip, sameTree, base }: Carrier, pa
   }
 
   // A branch that took main in has several edges to it. Its first one is where the lines of its oldest commits begin.
-  const listed = (await git.list(['rev-list', '--boundary', '--parents', tip, ...mains.map(main => `^${main}`)])).map(line => line.split(' '))
+  const listed = (await git.list(['rev-list', '--boundary', '--parents', tip, ...[...mains, ...(base ? [base] : [])].map(main => `^${main}`)])).map(line => line.split(' '))
   const from = await git.fork(listed.filter(([sha = '']) => sha.startsWith('-')).map(([sha = '']) => sha.slice(1)))
   if (!from) return null
   found.branch = new Set(listed.map(([sha = '']) => sha).filter(sha => !sha.startsWith('-')))
@@ -648,12 +691,7 @@ async function linksOf(git: Objects, { mains, tip, sameTree, base }: Carrier, pa
       onMain.push(async path => {
         const same = kept.get(path)
         if (!same && created.has(path)) return []
-        const pieces = await git.blame(base!, same?.old ?? path, from, side)
-        return !same ? pieces : pieces.flatMap(piece => {
-          const moved: Piece[] = []
-          same.rows.shared(piece.at, piece.count, (row, start, count) => moved.push({ ...piece, line: piece.line + start - piece.at, at: row.to + start - row.at, count }))
-          return moved
-        })
+        return carried(await git.blame(base!, same?.old ?? path, from, side), same?.rows)
       })
     }
   }
@@ -668,6 +706,7 @@ async function linksOf(git: Objects, { mains, tip, sameTree, base }: Carrier, pa
         let next = at
         const older = (until: number) => { if (until > next) found.undone.push({ ...place(next), count: until - next }) }
         there.shared(at, count, (piece, start, shared) => {
+          if (git.hadFirst(piece.sha, spot.sha)) return
           older(start)
           next = Math.max(next, start + shared)
           add(piece.sha, piece.path, piece.line + start - piece.at, shared, place(start))
@@ -686,39 +725,47 @@ async function linksOf(git: Objects, { mains, tip, sameTree, base }: Carrier, pa
     if (!side || sha.startsWith('-')) continue
     for (const main of parents.filter(parent => !found.branch.has(parent))) {
       const paths = (await git.list(['diff-tree', '-r', '-z', '--name-only', '--no-renames', side, sha], [], '\0')).filter(path => touched.has(path) && isWritten(path))
-      if (paths.length > 0) found.links.push(...await linksAt(git, { sha, side, from, wrote: found.branch, had: new Set(await git.list(['rev-list', main, `^${from}`])), paths }))
+      if (paths.length > 0) await joinAt(git, { sha, branch: side, main, from, ours: found.branch, theirs: new Set(await git.list(['rev-list', main, `^${from}`])), paths }, found.branch, found)
     }
   }
   return found
 }
 
+/** Pieces of a file where they stand after a change that kept `rows` of its lines. */
+const carried = (pieces: Piece[], rows: Rows<Same> | undefined): Piece[] => !rows ? pieces : pieces.flatMap(piece => {
+  const found: Piece[] = []
+  rows.shared(piece.at, piece.count, (row, start, count) => found.push({ ...piece, line: piece.line + start - piece.at, at: row.to + start - row.at, count }))
+  return found
+})
+
 /**
- * Lines a merge has from one parent although the commits `wrote` on its other
- * `side` have them too: links them to the commit there.
+ * Lines a merge has that both its sides wrote after they went apart at `from`.
+ * Whoever wrote one first has it, and git can name either: links the other
+ * commit to the first, or takes the line from the other if the first is not `wanted`.
  */
-async function linksAt(git: Objects, { sha, side, from, wrote, had, paths }: { sha: string; side: string; from: string | null; wrote: ReadonlySet<string>; had: ReadonlySet<string>; paths: readonly string[] }): Promise<Found['links']> {
-  const links: Found['links'] = []
-  const kept = await git.kept(side, sha)
+async function joinAt(git: Objects, { sha, branch, main, from, ours, theirs, paths }: { sha: string; branch: string; main: string; from: string | null; ours: ReadonlySet<string>; theirs: ReadonlySet<string>; paths: readonly string[] }, wanted: ReadonlySet<string>, joins: Joins): Promise<void> {
+  const [onBranch, onMain] = await Promise.all([git.kept(branch, sha), git.kept(main, sha)])
+  const before = new Map([...onMain].flatMap(([old, now]) => now ? [[now.path, { old, rows: now.rows }] as const] : []))
   await Promise.all(paths.map(async path => {
-    const now = kept.get(path)
+    const now = onBranch.get(path)
     if (now === null) return
+    const name = now?.path ?? path
+    const its = before.get(name)
     try {
-      const written = await git.blame(side, path, from, wrote)
+      const written = carried(await git.blame(branch, path, from, ours), now?.rows)
       if (written.length === 0) return
-      const there = new Rows(await git.blame(sha, now?.path ?? path, from, had))
-      const link = (line: number, count: number, to: Spot) => there.shared(line, count, (piece, start, shared) => {
-        links.push({ key: `${piece.sha}\0${piece.path}`, link: { at: piece.line + start - piece.at, count: shared, to: { ...to, line: to.line + start - line } } })
+      const there = new Rows(carried(await git.blame(main, its?.old ?? name, from, theirs), its?.rows))
+      for (const mine of written) there.shared(mine.at, mine.count, (piece, start, count) => {
+        const [own, other] = [mine, piece].map(({ at, line, ...spot }): Spot => ({ sha: spot.sha, path: spot.path, line: line + start - at }))
+        const [first, second] = git.hadFirst(other!.sha, own!.sha) || (!wanted.has(own!.sha) && !git.hadFirst(own!.sha, other!.sha)) ? [other!, own!] : [own!, other!]
+        if (wanted.has(first.sha)) joins.links.push({ key: `${second.sha}\0${second.path}`, link: { at: second.line, count, to: first } })
+        else if (wanted.has(second.sha)) joins.undone.push({ ...second, count })
       })
-      for (const { at, count, ...spot } of written) {
-        if (!now) link(at, count, spot)
-        else now.rows.shared(at, count, (row, start, shared) => link(row.to + start - row.at, shared, { ...spot, line: spot.line + start - at }))
-      }
     } catch (error) {
-      // Without the link the lines count as gone, as git has it.
+      // The other side has no such file. Otherwise the lines count as gone, as git has it.
       if (error instanceof TimeUp) throw error
     }
   }))
-  return links
 }
 
 /** Files the project itself marks as generated, copied in, binary or kept elsewhere. */
@@ -758,9 +805,18 @@ async function startOf(git: Objects, tip: string, wanted: ReadonlySet<string>): 
   return { chain, before: [...wanted].every(sha => after.has(sha)) ? before : null }
 }
 
-/** Every merge on the way to `tip` with what it brought: commits that were not on that line before, those of merges inside a branch included. */
-function mergesOf(graph: ReadonlyMap<string, readonly string[]>, tip: string, wanted: ReadonlySet<string>): Array<{ sha: string; first: string; second: string; wanted: string[]; edges: string[]; brought: () => Set<string> }> {
-  const found: ReturnType<typeof mergesOf> = []
+type Merge = {
+  sha: string
+  /** The side that came to main with it, or took main in, and the other one. */
+  branch: string
+  main: string
+  /** Commits of the branch that were not on main before, those of merges inside it included. Null where it took main in. */
+  brought: ReadonlySet<string> | null
+}
+
+/** The merges on the way to `tip` that bring one of `wanted`, and those inside such a branch that took main in. */
+function mergesOf(graph: ReadonlyMap<string, readonly string[]>, tip: string, wanted: ReadonlySet<string>): Merge[] {
+  const found: Merge[] = []
   const known = new Set<string>()
   const isNew = (sha: string) => graph.has(sha) && !known.has(sha)
   const lineTo = (head: string) => {
@@ -768,25 +824,25 @@ function mergesOf(graph: ReadonlyMap<string, readonly string[]>, tip: string, wa
     for (let sha: string | undefined = head; sha !== undefined && isNew(sha); sha = graph.get(sha)![0]) line.push(sha)
     return line
   }
-  const lines = [{ line: lineTo(tip), sha: '', first: '', others: [] as string[] }]
+  const lines = [{ line: lineTo(tip), counts: false, sha: '', first: '', others: [] as string[] }]
   for (let top; (top = lines[lines.length - 1]);) {
     const second = top.others.shift()
     if (second !== undefined) {
-      if (!isNew(second)) continue
-      const brought = new Set<string>()
-      const edges = new Set<string>()
-      for (const stack = [second]; stack.length > 0;) {
-        const sha = stack.pop()!
-        if (brought.has(sha)) continue
-        if (!isNew(sha)) edges.add(sha)
-        else {
-          brought.add(sha)
-          stack.push(...graph.get(sha)!)
-        }
+      const { sha, first } = top
+      if (!isNew(second)) {
+        if (top.counts) found.push({ sha, branch: first, main: second, brought: null })
+        continue
       }
-      const own = [...brought].filter(sha => wanted.has(sha))
-      if (own.length > 0) found.push({ sha: top.sha, first: top.first, second, wanted: own, edges: [...edges], brought: () => brought })
-      lines.push({ line: lineTo(second), sha: '', first: '', others: [] })
+      const brought = new Set<string>()
+      for (const stack = [second]; stack.length > 0;) {
+        const next = stack.pop()!
+        if (brought.has(next) || !isNew(next)) continue
+        brought.add(next)
+        stack.push(...graph.get(next)!)
+      }
+      const counts = [...brought].some(commit => wanted.has(commit))
+      if (counts) found.push({ sha, branch: second, main: first, brought })
+      lines.push({ line: lineTo(second), counts, sha: '', first: '', others: [] })
       continue
     }
     const sha = top.line.pop()
@@ -802,28 +858,76 @@ function mergesOf(graph: ReadonlyMap<string, readonly string[]>, tip: string, wa
 }
 
 /**
- * Lines that a merge brought although main had them already, from a squash or a
- * cherry-pick of the same work: git gives them to the commit that was there
- * first. Links them to the `wanted` commit that wrote them on the branch.
+ * Lines that both sides of a merge had, from a squash or a cherry-pick of the
+ * same work: git gives them to one side only.
  */
-async function joinsOf(git: Objects, tip: string, before: string | null, wanted: ReadonlySet<string>, patches: ReadonlyMap<string, Patch>): Promise<Found['links']> {
-  const links: Found['links'] = []
+async function joinsOf(git: Objects, tip: string, before: string | null, wanted: ReadonlySet<string>, patches: ReadonlyMap<string, Patch>): Promise<Joins> {
+  const joins: Joins = { links: [], undone: [] }
   const graph = new Map((await git.list(['rev-list', '--parents', tip, ...(before ? [`^${before}`] : [])])).map(line => {
     const [sha = '', ...parents] = line.split(' ')
     return [sha, parents] as const
   }))
-  const merges = (await Promise.all(mergesOf(graph, tip, wanted).map(async merge => ({ ...merge, from: await git.fork(merge.edges) })))).filter(merge => merge.from !== null)
-  // What the branch added, and what of it was new to main: only where the second is less can main have had it.
-  const [branches, news] = await Promise.all([git.patches([...new Set(merges.map(({ second, from }) => `${second} ${from}`))]), git.patches(merges.map(({ sha, first }) => `${sha} ${first}`))])
-  await Promise.all(merges.map(async ({ sha, first, second, from, edges, ...merge }) => {
-    const mine = new Set(merge.wanted)
-    const touched = new Set(merge.wanted.flatMap(commit => [...patches.get(commit)?.files.keys() ?? []]))
-    const paths = [...branches.get(second)?.files ?? []].filter(([path, lines]) => isWritten(path) && (edges.length < 2 || touched.has(path)) && size(lines) > size(news.get(sha)?.files.get(path) ?? [])).map(([path]) => path)
-    if (paths.length === 0) return
-    const brought = merge.brought()
-    links.push(...await linksAt(git, { sha, side: second, from, wrote: mine, had: new Set((await git.list(['rev-list', first, `^${from}`])).filter(commit => !brought.has(commit))), paths }))
+  const merges = (await Promise.all(mergesOf(graph, tip, wanted).map(async merge => {
+    const { branch, main, brought } = merge
+    const edges = brought ? [...new Set([...brought].flatMap(sha => graph.get(sha)!.filter(parent => !brought.has(parent))))] : [branch, main]
+    return { ...merge, updated: edges.length > 1, from: await git.fork(edges) }
+  }))).filter(({ from }) => from !== null)
+  // What the branch added, and what of it main did not have: only where the second is less do they share lines.
+  const [branches, news] = await Promise.all([git.patches([...new Set(merges.map(({ branch, from }) => `${branch} ${from}`))]), git.patches(merges.map(({ sha, main }) => `${sha} ${main}`))])
+  await Promise.all(merges.map(async ({ sha, branch, main, brought, updated, from }) => {
+    const shared = [...branches.get(branch)?.files ?? []].filter(([path, lines]) => isWritten(path) && size(lines) > size(news.get(sha)?.files.get(path) ?? [])).map(([path]) => path)
+    if (shared.length === 0) return
+    const theirs = new Set((await git.list(['rev-list', main, `^${from}`])).filter(commit => !brought?.has(commit)))
+    const ours = brought ?? new Set((await git.list(['rev-list', branch, `^${main}`])))
+    const touched = new Set([...ours, ...theirs].filter(commit => wanted.has(commit)).flatMap(commit => [...patches.get(commit)?.files.keys() ?? []]))
+    const paths = updated ? shared.filter(path => touched.has(path)) : shared
+    if (paths.length > 0) await joinAt(git, { sha, branch, main, from, ours, theirs, paths }, wanted, joins)
   }))
-  return links
+  return joins
+}
+
+/**
+ * Lines a revert put back, which git gives to the revert: links them to who
+ * had written them before the change that was undone, or takes them from the
+ * revert if that is not one of `wanted`. Only a revert that put back exactly
+ * what the change removed counts as one.
+ */
+async function returnedOf(git: Objects, heads: readonly string[], before: string | null, wanted: ReadonlySet<string>): Promise<Joins> {
+  const joins: Joins = { links: [], undone: [] }
+  const reverts: Array<{ sha: string; undone: string }> = []
+  let sha = ''
+  for (const line of await git.list(['log', '--topo-order', '--reverse', '--grep=^This reverts commit ', '--format=%x01%H%n%B', '--stdin'], [...heads, ...(before ? [`^${before}`] : [])])) {
+    if (line.startsWith('\x01')) sha = line.slice(1)
+    const undone = /^This reverts commit ([0-9a-f]{40,64})\b/.exec(line)?.[1]
+    if (undone) reverts.push({ sha, undone })
+  }
+  if (reverts.length === 0) return joins
+  const parents = new Map((await git.list(['rev-list', '--ignore-missing', '--no-walk=unsorted', '--parents', '--stdin'], reverts.map(({ undone }) => undone))).map(line => {
+    const [sha = '', parent = ''] = line.split(' ')
+    return [sha, parent] as const
+  }))
+  const known = new Set(wanted)
+  const exact = await Promise.all(reverts.map(async ({ sha, undone }) => {
+    const parent = parents.get(undone)
+    if (!parent) return null
+    const [back, gone] = await Promise.all([[sha], [`${parent} ${undone}`]].map(commit => git.patches(commit)))
+    const [put, taken] = [back!.get(sha), gone!.get(parent)]
+    return put && put.hash === taken?.hash ? { sha, parent, files: [...put.files].map(([path, ranges]) => ({ path, lines: pairs(ranges, taken.files.get(path) ?? []) ?? [] })) } : null
+  }))
+  // The oldest first: a later one can undo it.
+  for (const { sha, parent, files } of exact.flatMap(revert => revert ?? [])) await Promise.all(files.filter(({ path }) => isWritten(path)).map(async ({ path, lines }) => {
+    const there = new Rows(await git.blame(parent, path, before, { has: () => true }).catch(error => {
+      if (error instanceof TimeUp) throw error
+      return []
+    }))
+    for (const { a, b, count } of lines) there.shared(b, count, (piece, start, shared) => {
+      const [line, to] = [a + start - b, { sha: piece.sha, path: piece.path, line: piece.line + start - piece.at }]
+      if (!known.has(piece.sha)) return void joins.undone.push({ sha, path, line, count: shared })
+      joins.links.push({ key: `${sha}\0${path}`, link: { at: line, count: shared, to } })
+      known.add(sha)
+    })
+  }))
+  return joins
 }
 
 /** The lines `wanted` commits still have on main, at each point in time. */

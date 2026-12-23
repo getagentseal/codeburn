@@ -106,11 +106,12 @@ export async function computeLines(range: DateRange, provider = 'all', include: 
       const tips = isPartialClone(repo) ? null : mainTips(repo)
       if (tips?.length) {
         // `yield` looks no further than 30 days past the period and not at branches that were deleted.
-        const off = entries.filter(entry => !entry.inMain)
-        const judged = new Map(off.length > 0 ? judgeKnownCommits(repo, off.map(entry => entry.sha)).map(info => [info.sha, info]) : [])
+        // Those it did find are where a branch on top of them begins.
+        const off = entries.filter(entry => !entry.inMain || entry.carrier)
+        const judged = new Map(off.some(entry => !entry.inMain) ? judgeKnownCommits(repo, off.map(entry => entry.sha)).map(info => [info.sha, info]) : [])
         repos.push({ repo, tips, entries: entries.map(entry => {
           const info = judged.get(entry.sha)
-          return info?.inMain ? { ...entry, inMain: true, ...(info.carrier ? { carrier: info.carrier } : {}) } : entry
+          return !entry.inMain && info?.inMain ? { ...entry, inMain: true, ...(info.carrier ? { carrier: info.carrier } : {}) } : entry
         }) })
       } else unread.push({ reason: tips ? 'no-main' : 'partial-clone', shas: entries.map(entry => entry.sha) })
     } catch {

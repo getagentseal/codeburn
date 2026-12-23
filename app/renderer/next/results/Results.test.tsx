@@ -167,7 +167,7 @@ describe('the lines', () => {
   it('say where they rest on time, once that is most of them', async () => {
     checked(sampleReport({ byEvidence: evidenceOf({ 'commit-call': { commits: 1, added: 160 }, 'time-window': { commits: 2, added: 240 } }) }))
     const view = await show()
-    expect(terms()['How commits were found']).toBe('40% matched to a commit, 60% judged by time or related sessions. Most rest on the time alone, so lines you wrote yourself can be among them')
+    expect(terms()['How commits were found']).toBe('40% matched to a commit, 60% judged by time or related sessions. Most rest on the time alone, so lines a person wrote can be among them')
     view.unmount(); clearPolledMemo()
     checked(sampleReport({ byEvidence: evidenceOf({ 'commit-call': { commits: 1, added: 200 }, 'time-window': { commits: 2, added: 200 } }) }))
     await show()
