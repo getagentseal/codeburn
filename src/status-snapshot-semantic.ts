@@ -50,7 +50,8 @@ import { DAILY_CACHE_VERSION } from './daily-cache.js'
 // v21: a finding of optimize carries its id, and the largest saving is always among them.
 // v22: listedSessions counts the sessions as the sessions list shows them, with helpers as part of theirs,
 // and medianPromptToFirstEditMs measures the first edit from its own prompt.
-export const STATUS_SNAPSHOT_RENDER_VERSION = 22
+// v23: pullRequests rows carry the title of the pull request.
+export const STATUS_SNAPSHOT_RENDER_VERSION = 23
 
 /// The semantic key recorded on every status snapshot. A snapshot whose stored
 /// key differs (an older render revision, or a different daily-cache version)

@@ -96,6 +96,62 @@ export function createHead(args: string): string | undefined {
   return head && !head.startsWith('-') && !head.startsWith('$') ? head : undefined
 }
 
+/// The words of a command up to its end; undefined for one the shell still has to fill in.
+function* words(text: string): Generator<string | undefined> {
+  const end = /[\s;&|)]/
+  let i = 0
+  for (;;) {
+    while (text[i] === ' ' || text[i] === '\t' || text.startsWith('\\\n', i)) i += text[i] === '\\' ? 2 : 1
+    if (i >= text.length || end.test(text[i]!)) return
+    let word = '', quote = '', filled = false
+    for (; i < text.length && (quote || !end.test(text[i]!)); i++) {
+      const c = text[i]!
+      if (quote ? c === quote : c === '"' || c === "'") quote = quote ? '' : c
+      else if (c === '\\' && quote !== "'") word += quote && !'"\\$`\n'.includes(text[i + 1] ?? '') ? c : (text[++i] ?? '').replace('\n', '')
+      else {
+        if ((c === '$' || c === '`') && quote !== "'") filled = true
+        word += c
+      }
+    }
+    // The cache cut the command off inside of it.
+    if (quote) return
+    yield filled ? undefined : word
+  }
+}
+
+const TITLED_RE = new RegExp(String.raw`${AT_CMD}gh\s+pr\s+(create|edit)(?=\s)`, 'g')
+
+/// What PRs were called when they were opened or renamed, by URL. `turns` in order, `refs` the PRs each one was on:
+/// a create is paired with the one that is new in its turn, several with several by number.
+export function prTitles(turns: Iterable<{ refs?: readonly string[]; commands: readonly string[] }>): Record<string, string> {
+  const titles: Record<string, string> = {}, seen = new Set<string>()
+  const numberOf = (url: string): number => Number(PR_URL_RE.exec(url)?.[3])
+  for (const { refs = [], commands } of turns) {
+    const fresh = refs.filter(url => !seen.has(url)).sort((a, b) => numberOf(a) - numberOf(b))
+    for (const url of fresh) seen.add(url)
+    const created: Array<string | undefined> = [], renamed: Array<[number, string]> = []
+    for (const cmd of commands) {
+      if (!cmd.includes('gh pr')) continue
+      const text = ran(cmd)
+      for (const m of text.matchAll(TITLED_RE)) {
+        const args = [...words(text.slice(m.index + m[0].length))]
+        const at = args.findIndex(arg => arg === '--title' || arg === '-t'), joined = args.find(arg => arg?.startsWith('--title='))
+        const title = (at >= 0 ? args[at + 1] : joined?.slice('--title='.length))?.replace(/\s+/g, ' ').trim().slice(0, 300) || undefined
+        if (m[1] === 'create') created.push(title)
+        else if (title && args[0]) renamed.push([Number(PR_URL_RE.exec(args[0])?.[3] ?? args[0].replace('#', '')), title])
+      }
+    }
+    // One that failed was run again.
+    const own = fresh.length === 1 ? created.slice(-1) : fresh.length === created.length ? created : []
+    own.forEach((title, i) => { if (title) titles[fresh[i]!] = title })
+    for (const [number, title] of renamed) {
+      const named = [...seen].filter(url => numberOf(url) === number)
+      if (named.length === 1) titles[named[0]!] = title
+    }
+  }
+  return titles
+}
+
 /// PR numbers a command names: `gh pr <verb> N`, a PR URL or an API path it asks GitHub for.
 export function prNumbersIn(cmd: string): Set<number> {
   const out = new Set<number>()

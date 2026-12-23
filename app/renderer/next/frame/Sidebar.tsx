@@ -7,6 +7,7 @@ import { useRefreshedLabel, type Refreshed } from '../../lib/refreshed'
 import { PAGES, pageOf, type Section } from '../../pages'
 import { Icon, type IconName } from '../icons'
 import { About } from '../notices/About'
+import { asOfText } from '../text'
 
 /** What happened, what to do about it, the app itself. */
 const GROUPS: Section[][] = [
@@ -67,7 +68,7 @@ export function Sidebar({ active, onNavigate, refreshed, onRefresh }: {
 }
 
 function RefreshButton({ refreshed, onRefresh }: { refreshed: Refreshed; onRefresh: () => void }) {
-  const label = useRefreshedLabel(refreshed)
+  const label = useRefreshedLabel(refreshed, asOfText)
   return (
     <>
       <span className="sr-only" role="status" aria-live="polite">{refreshed.refreshing ? t('shell.status.refreshing') : ''}</span>

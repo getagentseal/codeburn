@@ -22,12 +22,12 @@ const NO_PROMPTS = 'Legacy estimate (no per-turn detail)'
 /** What one pull request cost, in which sessions, and what happened when. */
 export function One({ pull, id, lines, head, unpriced, ways }: { pull: Pull; id: { repo: string; number: string }; /** How much of the story is there at first. */ lines: number; /** Not needed right under its row. */ head: boolean; unpriced: readonly string[]; ways: Ways }) {
   const cost = costText(pull), split = cost.words ? null : splitOf(pull)
-  const github = pull.url.startsWith('https://github.com/')
+  const github = pull.url.startsWith('https://github.com/'), name = `${id.repo} ${id.number}`.trim()
   return (
-    <div className="cb-pulls-one" role="region" aria-label={`${id.repo} ${id.number}`.trim()}>
+    <div className="cb-pulls-one" role="region" aria-label={pull.title ?? name}>
       <div>
-        {head && <h3 tabIndex={-1}>{id.repo} {id.number}</h3>}
-        <p className="cb-hint">{stateSentence(pull)}</p>
+        {head && <h3 tabIndex={-1}>{pull.title ?? name}</h3>}
+        <p className="cb-hint">{head && pull.title && <>{name}<br /></>}{stateSentence(pull)}</p>
         {split?.reviewed && <span className="cb-share big" aria-hidden="true">{PARTS.map(([part, color]) => split[part] > 0 && <i key={part} style={{ '--v': `${split[part] / pull.cost * 100}%`, '--c': color }} />)}</span>}
         <dl className="cb-sums">
           {split?.reviewed && PARTS.map(([part, color]) => <div key={part}><dt><i className="cb-dot" style={{ '--c': color }} />{t(`next.pulls.split.${part}`)}</dt><dd>{split[part] > 0 ? moneyText(split[part], isGuess(pull)) : <span className="cb-sub">{t(pull.approx ? 'next.pulls.after.unknown' : 'next.pulls.after.nothing')}</span>}</dd></div>)}

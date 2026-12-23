@@ -10,6 +10,7 @@
 .cb .cb-pulls-name { display: flex; gap: var(--space-4); white-space: nowrap; }
 .cb .cb-pulls-name > b:first-child { flex: 0 1 auto; }
 .cb .cb-pulls-name > b + b { flex: none; }
+.cb .cb-pulls-id { margin-right: var(--space-8); color: var(--ink); white-space: nowrap; }
 .cb .cb-pulls-list > [aria-expanded=true] { background: color-mix(in oklab, var(--accent) 11%, var(--tile)); }
 .cb .cb-pulls-in { grid-column: 1 / -1; padding: var(--space-8) var(--in) var(--space-20); }
 .cb .cb-pulls-one h3 { font-size: 16px; font-weight: 600; line-height: 1.3; letter-spacing: -.012em; overflow-wrap: anywhere; }

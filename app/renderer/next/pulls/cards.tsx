@@ -22,8 +22,8 @@ export function TimeCard({ pulls: { rows }, onOpen }: { pulls: Pulls; onOpen: (u
   const parts = { count: took.inOneDay.toLocaleString(localeTag()), all: took.count.toLocaleString(localeTag()) }
   const back = (pull: Pull) => (roundsOf(pull) ?? 0) > 0
   const dots = seen.map(({ pull, ms }) => {
-    const id = idOf(pull), name = `${id.repo} ${id.number}`.trim(), amount = costText(pull).text
-    const note = [t('next.pulls.time.after', { took: timeText(ms) }), roundsText(pull)].filter(Boolean).join(', ')
+    const id = idOf(pull), own = `${id.repo} ${id.number}`.trim(), name = pull.title ?? own, amount = costText(pull).text
+    const note = [pull.title && own, t('next.pulls.time.after', { took: timeText(ms) }), roundsText(pull)].filter(Boolean).join(', ')
     return { key: pull.url, x: line.at(ms), cost: pull.cost, big: back(pull), label: `${name}, ${amount}, ${note}`, onOpen: () => onOpen(pull.url), tip: () => ({ name, amount, note }) }
   })
   const kinds = [true, false].filter(kind => seen.some(({ pull }) => back(pull) === kind))

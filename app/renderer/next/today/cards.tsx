@@ -181,10 +181,10 @@ export function WaitingCard({ rows, failed, onAll }: { rows: Pull[] | null; fail
       {waiting.length > 0 && (
         <div className="cb-list" style={{ '--cols': 'minmax(0, 1fr) max-content' }}>
           {waiting.slice(0, WAITING).map(pull => {
-            const { repo, number } = ids(pull), opened = Date.parse(pull.openedAt ?? '')
+            const { repo, number } = ids(pull), id = `${repo} ${number}`.trim(), more = [pull.title && id, pull.state === 'draft' && stateText(pull)].filter(Boolean).join(', '), opened = Date.parse(pull.openedAt ?? '')
             return (
               <button key={pull.url} type="button" className="cb-row" title={t(pull.url.startsWith('https://github.com/') ? 'next.pulls.one.github' : 'next.pulls.one.browser')} onClick={() => void codeburn.openExternal(pull.url)}>
-                <span className="cb-today-name"><b className="cb-cut">{`${repo} ${number}`.trim()}</b>{pull.state === 'draft' && <small className="cb-cut">{stateText(pull)}</small>}</span>
+                <span className="cb-today-name"><b className="cb-cut">{pull.title ?? id}</b>{more && <small className="cb-cut">{more}</small>}</span>
                 <span className="r cb-sub">{!Number.isNaN(opened) && t('next.today.pulls.age', { time: timeText(Date.now() - opened) })}</span>
               </button>
             )

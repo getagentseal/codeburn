@@ -103,7 +103,7 @@ export function redactProjectNames(payload: MenubarPayload, includeNames: boolea
         ? {
             pullRequests: {
               ...payload.current.pullRequests,
-              rows: payload.current.pullRequests.rows.map(row => ({
+              rows: payload.current.pullRequests.rows.map(({ title: _title, ...row }) => ({
                 ...row,
                 url: prPseudonym(row.url),
                 label: prPseudonym(row.url),

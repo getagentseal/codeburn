@@ -46,7 +46,7 @@ export function PullList({ pulls, chosen, onChoose, unpriced, ways }: {
   const list = state === 'all' ? rows : rows.filter(row => stateOf(row) === state)
   const one = list.find(row => row.url === chosen?.url) ?? (beside ? list[0]! : undefined)
   const shown = all ? list : list.slice(0, first)
-  const idOf = idsOf(rows), known = rows.some(row => row.costSplit)
+  const idOf = idsOf(rows), known = rows.some(row => (splitOf(row)?.after ?? 0) > 0)
 
   useEffect(() => {
     const row = chosen && [...box.current!.querySelectorAll<HTMLElement>('[data-pull]')].find(element => element.dataset.pull === chosen.url)
@@ -86,8 +86,8 @@ export function PullList({ pulls, chosen, onChoose, unpriced, ways }: {
               >
                 <Icon name={ICONS[stateOf(pull)]} />
                 <span>
-                  <span className="cb-pulls-name"><b className="cb-cut">{id.repo}</b><b>{id.number}</b></span>
-                  <small>{[stateText(pull), roundsText(pull)].filter(Boolean).join(', ')}</small>
+                  {pull.title ? <b className="cb-cut">{pull.title}</b> : <span className="cb-pulls-name"><b className="cb-cut">{id.repo}</b><b>{id.number}</b></span>}
+                  <small>{pull.title && <span className="cb-pulls-id">{`${id.repo} ${id.number}`.trim()}</span>}{[stateText(pull), roundsText(pull)].filter(Boolean).join(', ')}</small>
                 </span>
                 {known && <After pull={pull} />}
                 {cost.words ? <span className="r cb-sub">{cost.text}</span> : <b className="r">{cost.text}</b>}

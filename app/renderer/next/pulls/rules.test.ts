@@ -54,6 +54,8 @@ describe('what is known about one', () => {
     const other = pullOf({ label: 'zeta/api#9' })
     expect(idsOf([merged, open])(merged)).toEqual({ repo: 'api', number: '#12' })
     expect(idsOf([merged, other])(other)).toEqual({ repo: 'zeta/api', number: '#9' })
+    const elsewhere = pullOf({ label: 'zeta/web#4' })
+    expect(idsOf([merged, elsewhere])(elsewhere)).toEqual({ repo: 'web', number: '#4' })
     expect(idsOf([pullOf({ label: 'a link' })])(pullOf({ label: 'a link' }))).toEqual({ repo: 'a link', number: '' })
   })
 
@@ -150,6 +152,10 @@ describe('all of them', () => {
     expect(names.map(name => name.text)).toEqual(['1 hour', '6 hours', '1 day', '3 days'])
     expect(names.every((name, i) => !i || name.at > names[i - 1]!.at)).toBe(true)
     expect(timeLine([500 * DAY]).names.at(-1)!.text).toBe('1 year')
+    expect(timeLine([2 * 60_000, DAY]).names.map(name => name.text)).toEqual(['5 minutes', '20 minutes', '1 hour', '6 hours', '1 day'])
+    const wide = timeLine([60_000, 400 * DAY]).names
+    expect(wide.length).toBeGreaterThan(3)
+    expect(wide.every((name, i) => !i || name.at - wide[i - 1]!.at > 0.12)).toBe(true)
   })
 
   it('tell a time in the unit people would use', () => {

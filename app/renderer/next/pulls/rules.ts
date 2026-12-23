@@ -60,13 +60,17 @@ export function costText(pull: Pull): { text: string; words?: true } {
   return { text: t(pull.savingsUSD > 0 ? 'next.sess.free' : 'next.sess.unpriced'), words: true }
 }
 
-/** "api #486", with the owner only where there are several. */
+/** "api #486", with the owner only where two of them have an "api". */
 export function idsOf(rows: readonly Pull[]): (pull: Pull) => { repo: string; number: string } {
   const partsOf = (pull: Pull) => /^([^/]+)\/(.+)(#\d+)$/.exec(pull.label)
-  const several = new Set(rows.map(row => partsOf(row)?.[1] ?? '')).size > 1
+  const owners = new Map<string, Set<string>>()
+  for (const row of rows) {
+    const [, owner, repo] = partsOf(row) ?? []
+    if (repo) owners.set(repo, (owners.get(repo) ?? new Set()).add(owner!))
+  }
   return pull => {
     const parts = partsOf(pull)
-    return parts ? { repo: several ? `${parts[1]}/${parts[2]}` : parts[2]!, number: parts[3]! } : { repo: pull.label, number: '' }
+    return parts ? { repo: (owners.get(parts[2]!)?.size ?? 0) > 1 ? `${parts[1]}/${parts[2]}` : parts[2]!, number: parts[3]! } : { repo: pull.label, number: '' }
   }
 }
 
@@ -161,14 +165,21 @@ export function roundGroups(rows: readonly Pull[]): { groups: Group[]; /** The l
   return { groups, times: first.rounds === 0 && first.count > 1 && last.count > 1 && times >= 1.5 ? times : null }
 }
 
-const MARKS: Array<[number, Intl.NumberFormatOptions['unit'], number]> = [[HOUR, 'hour', 1], [6 * HOUR, 'hour', 6], [DAY, 'day', 1], [3 * DAY, 'day', 3], [7 * DAY, 'week', 1], [30 * DAY, 'month', 1], [90 * DAY, 'month', 3], [365 * DAY, 'year', 1]]
+const MARKS: Array<[number, Intl.NumberFormatOptions['unit'], number]> = [[HOUR / 12, 'minute', 5], [HOUR / 3, 'minute', 20], [HOUR, 'hour', 1], [6 * HOUR, 'hour', 6], [DAY, 'day', 1], [3 * DAY, 'day', 3], [7 * DAY, 'week', 1], [30 * DAY, 'month', 1], [90 * DAY, 'month', 3], [365 * DAY, 'year', 1]]
+
+/** Part of the line that a name needs for itself. */
+const APART = 0.13
 
 /** Hours and months on one line: each step to the right is as many times longer. */
 export function timeLine(took: number[]): { at: (ms: number) => number; names: Array<{ at: number; text: string }> } {
   const from = Math.log(Math.min(HOUR / 2, ...took) / 1.2), to = Math.log(Math.max(1.5 * DAY, ...took) * 1.2)
   const at = (ms: number) => (Math.log(ms) - from) / (to - from)
-  const inside = MARKS.map(([ms, unit, count]) => ({ at: at(ms), text: inUnits(count, unit!) })).filter(mark => mark.at > 0.04 && mark.at < 0.96)
-  return { at, names: inside }
+  const names: Array<{ at: number; text: string }> = []
+  for (const [ms, unit, count] of MARKS) {
+    const here = at(ms)
+    if (here > 0.04 && here < 0.96 && here - (names.at(-1)?.at ?? -1) >= APART) names.push({ at: here, text: inUnits(count, unit!) })
+  }
+  return { at, names }
 }
 
 const inUnits = (count: number, unit: string) => count.toLocaleString(localeTag(), { style: 'unit', unit, unitDisplay: 'long' })
