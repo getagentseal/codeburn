@@ -41,40 +41,138 @@ const GH_PR_RE = new RegExp(String.raw`${AT_CMD}gh\s+pr\s+([a-z-]+)([^|;&\n]*)`,
 const PR_ARG_VERBS = new Set(['view', 'diff', 'checkout', 'checks', 'merge', 'review', 'edit', 'comment', 'close', 'reopen', 'ready'])
 const READ_VERBS = new Set(['view', 'diff', 'checkout', 'review'])
 const PR_URL_RE = /github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/
-// Searching for a PR's address or writing it down does nothing to the PR.
-const ONLY_TEXT_RE = new RegExp(String.raw`(?:${AT_CMD}(?:[ef]?grep|rg|ag|sed|awk|echo|printf)|${GIT}(?:grep|commit|log(?=[^|;&\n]*--grep)))\s(?:"(?:\\[\s\S]|\$(?!\()|[^"\\$])*"|'[^']*'|[^"'|;&\n])*`, 'g')
 const API_PR_RE = /\/pulls?\/(\d+)\b/g
 
-// A here-document's body is text being written (a test, a page), not a command
-// that ran, unless a shell reads it. `<<` alone can be a shift, a stream or
-// quoted text, so one without its end counts only where the cache cut the
-// command off and its word looks like one.
-const HEREDOC_RE = /(?<!<)<<(?!<)(-?)[ \t]*(?:(['"])([^\n]+?)\2|\\?([^\s'"\\;&|<>()]+))/g
-const SHELL_RE = /(?:^|[\s"'/])(?:ba|z|da|k)?sh(?:\s+-s\s.*|(?:\s+-\S+|\s+pipefail)*)["']?\s*$|^\s*ssh(?:\s+-\w+)*\s+[^\s-]\S*\s*$/
+/// One command of a line. `raw` is its text without the commands inside of it, `plain` what of that isn't quoted.
+/// Its output goes `into` the next one of a pipe, or fills in a part of the one it is `within`.
+type Command = { raw: string; plain: string; into?: Command; within?: Command; shell?: boolean; fed?: boolean }
 
-function ran(cmd: string): string {
-  if (!cmd.includes('<<') || !cmd.includes('\n')) return cmd
-  const lines = cmd.split('\n'), kept: string[] = []
-  // A line that also closes a `$(` still ends one for some shells.
-  const ends = lines.map(text => text.trimEnd().split(')')[0]!)
-  const tabbed = ends.map(text => text.replace(/^\t+/, '')), indented = ends.map(text => text.trimStart())
-  for (let i = 0; i < lines.length;) {
-    const line = lines[i++]!
-    kept.push(line)
-    for (const m of line.matchAll(HEREDOC_RE)) {
-      const word = m[3] ?? m[4]!
-      let end = (m[1] ? tabbed : ends).indexOf(word, i)
-      if (end < 0) end = indented.indexOf(word, i)
-      if (end < 0 && cmd.length >= BASH_COMMAND_CAP && (m[2] || /^[A-Z_]/.test(word))) end = lines.length
-      if (end < 0) continue
-      const reader = line.slice(0, m.index).split(/[;&|]/).pop()!, piped = /^[^;&|]*\|([^;&]*)/.exec(line.slice(m.index + m[0].length))?.[1]
-      if (SHELL_RE.test(reader) || (piped && SHELL_RE.test(piped))) continue
-      i = end
-      if (i === lines.length) break
-    }
+const SHELL_RE = /(?:^|[\s/])(?:(?:ba|z|da|k)?sh|ssh|eval|source)(?=\s|$)|^\s*\.\s/
+const FEEDS_RE = /(?:^|\s)(?:xargs|parallel|while)\s/
+const LEAD_RE = /^\s*(?:(?:if|then|elif|else|do|while|until|time|nohup|exec|sudo|command|env|!|\{|\w+=\S*)\s+)*/
+// Searching for a PR's address or writing it down does nothing to the PR. A git command can only ask for its ref.
+const ONLY_TEXT_RE = /^(?:(?:[efz]?grep|rg|ag|ack|sed|awk|echo|printf|test|\[\[?|perl\s+-\w*[pn]\w*|git(?![\s\S]*\/pull\/\d+\/))(?=\s|$)|(?:cat|tee)\s[\s\S]*<<<)/
+const GH_TEXT_RE = /(?:--(?:body|notes|title|subject)|\s-[bnt]|\sbody)[=\s]\s*(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\S+)/g
+const HEREDOC_RE = /<<(-?)[ \t]*(?:(['"])([^\n]+?)\2|(\\?)([^\s'"\\;&|<>()`]+))/y
+const ANSI_QUOTE_RE = /'[^'\\]*(?:\\[\s\S][^'\\]*)*'/y
+const WRITES_TO_RE = />\s*["']?([^\s"'<>&|;]+)|\btee\s+(?:-a\s+)?["']?([^\s"']+)|^\s*(\w+)=/g
+
+/// Where a here-document that starts at `from` ends, and where the line goes on. A line that also closes a `$(` ends
+/// one in there for some shells. Without an end it is none, unless the cache cut the command off.
+function endOf(cmd: string, from: number, word: string, tabs: boolean, inside: boolean): [end: number, next: number] | undefined {
+  let loose: [number, number] | undefined
+  for (let at = from; at < cmd.length;) {
+    const stop = cmd.indexOf('\n', at), next = stop < 0 ? cmd.length : stop + 1
+    const line = cmd.slice(at, stop < 0 ? undefined : stop).replace(/\r$/, ''), text = tabs ? line.replace(/^\t+/, '') : line
+    if (text === word) return [at, next]
+    if (inside && text.startsWith(`${word})`)) return [at, at + line.length - text.length + word.length]
+    if (line.trim() === word) loose ??= [at, next]
+    at = next
   }
-  return kept.join('\n')
+  return loose ?? (cmd.length >= BASH_COMMAND_CAP ? [cmd.length, cmd.length] : undefined)
 }
+
+/// What of a command line runs, and what of that can ask for a PR. A here-document is text being written (a test, a
+/// page) unless a shell reads it, only what the shell fills in there runs: `inText` reads such a text.
+function read(cmd: string, inText = false): { ran: string; asks: string } {
+  const commands: Command[] = [], kept: Array<string | { by: Command; text: string; filled: boolean }> = []
+  // The quotes and brackets around this place, each with the command it is in.
+  const open: Array<{ end: string; around: Command; sum?: boolean }> = []
+  const start = (within?: Command): Command => { const one: Command = { raw: '', plain: '', within }; commands.push(one); return one }
+  let at = start(), waiting: Array<{ by: Command; word: string; tabs: boolean; filled: boolean }> = [], broken = false
+  for (let i = 0; i < cmd.length;) {
+    const c = cmd[i]!, two = cmd.slice(i, i + 2), top = open.at(-1), end = top?.end ?? '', quoted = end === '"' || (inText && !top)
+    let take = 1, plain = quoted ? '' : c
+    if (c === '\\') {
+      take = 2
+      if (!quoted) plain = (cmd[i + 1] ?? '').replace('\n', ' ')
+    } else if (c === end) {
+      open.pop()
+      at = top!.around
+      if (c === '"') plain = ''
+    } else if (c === '`' || two === '$(' || (!quoted && (c === '(' || two === '<(' || two === '>('))) {
+      take = c === '`' || c === '(' ? 1 : 2
+      if (!inText || top) { at.raw += ' '; at.plain += c === '(' ? c : ' ' }
+      open.push({ end: c === '`' ? c : ')', around: at, sum: top?.sum || (c === '(' && cmd[i - 1] === '(') })
+      at = start(at)
+      kept.push(cmd.slice(i, i + take))
+      i += take
+      continue
+    } else if (quoted) {
+      if (!top) { i++; continue }
+    } else if (c === '"') {
+      open.push({ end: c, around: at })
+      plain = ''
+    } else if (c === "'") {
+      ANSI_QUOTE_RE.lastIndex = i
+      const close = cmd[i - 1] === '$' ? ANSI_QUOTE_RE.test(cmd) ? ANSI_QUOTE_RE.lastIndex : 0 : cmd.indexOf(c, i + 1) + 1
+      if (!close) broken = true
+      take = (close || cmd.length) - i
+      plain = ''
+    } else if (c === '#' && (i === 0 || /[\s;&|(]/.test(cmd[i - 1]!))) {
+      const stop = cmd.indexOf('\n', i)
+      i = stop < 0 ? cmd.length : stop
+      continue
+    } else if (two === '<<' && !top?.sum) {
+      HEREDOC_RE.lastIndex = i
+      const m = cmd[i + 2] === '<' ? null : HEREDOC_RE.exec(cmd)
+      if (m) waiting.push({ by: at, word: m[3] ?? m[5]!, tabs: !!m[1], filled: !m[2] && !m[4] })
+      take = m?.[0].length ?? 3
+      plain = m ? '<< ' : '<<<'
+    } else if (c === '\n' || c === ';' || c === '|' || (c === '&' && !/[<>]/.test(cmd[i - 1] ?? '') && cmd[i + 1] !== '>')) {
+      if (two === '|&') take = 2
+      kept.push(cmd.slice(i, i + take))
+      i += take
+      if (c === '\n') for (const { word, tabs, ...doc } of waiting.splice(0)) {
+        const found = endOf(cmd, i, word, tabs, end === ')')
+        if (!found) continue
+        kept.push({ ...doc, text: cmd.slice(i, found[0]) })
+        i = found[1]
+      }
+      if (at.raw.trim()) {
+        const next = start(at.within)
+        if (c === '|' && two !== '||') at.into = next
+        at = next
+      }
+      continue
+    }
+    at.raw += cmd.slice(i, i + take)
+    at.plain += plain
+    kept.push(cmd.slice(i, i + take))
+    i += take
+  }
+  // Not read right, or no command: better too much than a push that is lost.
+  if ((broken || open.length > 0) && cmd.length < BASH_COMMAND_CAP) return { ran: cmd, asks: cmd }
+
+  for (const one of [...commands].reverse()) {
+    one.fed = !!one.into && (one.into.shell || one.into.fed || FEEDS_RE.test(one.into.plain))
+    one.shell = SHELL_RE.test(one.plain) || one.into?.shell
+  }
+  for (const one of commands) one.shell ||= one.within?.shell
+  const asks = commands.flatMap(one => {
+    const text = one.plain.replace(LEAD_RE, '')
+    if (ONLY_TEXT_RE.test(text) && !one.shell && !one.fed) return []
+    return [text.startsWith('gh ') ? one.raw.replace(GH_TEXT_RE, ' ') : one.raw]
+  })
+  const runs = (by: Command): boolean => {
+    if (by.shell) return true
+    const place = commands.indexOf(by), later = commands.slice(place + 1)
+    // The input of a whole group or loop.
+    if (/^\s*(?:\(\)|\}|done|fi|esac)/.test(by.plain) && commands.slice(0, place).some(one => one.shell)) return true
+    const names = [by, by.into, by.within].flatMap(one => [...(one?.raw ?? '').matchAll(WRITES_TO_RE)].map(m => (m[1] ?? m[2] ?? m[3]!).split('/').pop()!)).filter(Boolean)
+    const named = (text: string): string[] => text.split(/[\s"'/=${}]+/).filter(Boolean)
+    return names.length > 0 && later.some(one => (one.shell ? named(one.raw) : named(one.raw.replace(LEAD_RE, '').split(/\s/, 1)[0]!).slice(-1)).some(name => names.includes(name)))
+  }
+  const ran = kept.map(part => {
+    if (typeof part === 'string') return part
+    const inner = runs(part.by) ? read(part.text) : part.filled ? read(part.text, true) : undefined
+    if (inner) asks.push(inner.asks)
+    return inner?.ran ?? ''
+  }).join('')
+  return { ran, asks: asks.join('\n') }
+}
+
+const ran = (cmd: string): string => cmd.includes('<<') && cmd.includes('\n') ? read(cmd).ran : cmd
 
 const unquote = (s: string): string => s.replace(/"[^"]*"|'[^']*'/g, ' ')
 
@@ -110,7 +208,7 @@ export function ghPrCommands(cmd: string): GhPrCommand[] {
   for (const m of ran(cmd).matchAll(GH_PR_RE)) {
     const args = unquote(m[2]!)
     const url = PR_URL_RE.exec(args)
-    const num = PR_ARG_VERBS.has(m[1]!) ? /(?:^|\s)#?(\d{1,6})(?=\s|$)/.exec(args) : null
+    const num = PR_ARG_VERBS.has(m[1]!) ? /(?:^|\s)#?(\d{1,6})(?=[\s)]|$)/.exec(args) : null
     const repo = url ? `${url[1]}/${url[2]}` : /(?:^|\s)(?:-R|--repo)[\s=]+([^\s/$]+\/[^\s/]+)/.exec(args)?.[1]
     const number = url ? Number(url[3]) : num ? Number(num[1]) : undefined
     out.push({ verb: m[1]!, args, ...(number !== undefined ? { number } : {}), ...(repo ? { repo } : {}) })
@@ -196,7 +294,7 @@ export function prNumbersIn(cmd: string): Set<number> {
   const out = new Set<number>()
   for (const c of ghPrCommands(cmd)) if (c.number !== undefined) out.add(c.number)
   if (!cmd.includes('/pull')) return out
-  const text = ran(cmd).replace(ONLY_TEXT_RE, ' ')
+  const text = read(cmd).asks
   for (const m of text.matchAll(API_PR_RE)) out.add(Number(m[1]))
   for (const m of text.matchAll(new RegExp(PR_URL_RE.source, 'g'))) out.add(Number(m[3]))
   return out

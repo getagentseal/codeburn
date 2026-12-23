@@ -324,6 +324,18 @@ describe('pr-signals command reading', () => {
     './scripts/review-pr.sh https://github.com/o/r/pull/12',
     'echo "$(gh api repos/o/r/pulls/12)"',
     `grep -c 'a"b' x; gh api repos/o/r/pulls/12`,
+    'echo "Title:" $(gh api repos/o/r/pulls/12 --jq .title)',
+    "grep -n TODO <(gh api repos/o/r/pulls/12/files --jq '.[].patch')",
+    'sed -n 1,20p <(gh pr diff 12)',
+    'git commit -m "$(gh api repos/o/r/pulls/12 --jq .title)"',
+    'echo `gh api repos/o/r/pulls/12`',
+    "echo Checking what\\'s open\ngh api repos/o/r/pulls/12/comments\necho that\\'s all",
+    "echo start # don't stop here\ngh api repos/o/r/pulls/12/comments\necho 'done'",
+    "echo $'it\\'s'; gh api repos/o/r/pulls/12; echo $'x'",
+    'cat > a.md <<EOF\nIt\'s "$(gh api repos/o/r/pulls/12 --jq .state)"\nEOF',
+    "echo 'gh api repos/o/r/pulls/12' | sh",
+    'echo repos/o/r/pulls/12 | xargs gh api',
+    "awk 'x' f 'not closed\ngh api repos/o/r/pulls/12",
   ])('has the pull request a command works on: %s', cmd => {
     expect([...prNumbersIn(cmd)]).toEqual([12])
   })
@@ -338,6 +350,20 @@ describe('pr-signals command reading', () => {
     'echo "https://github.com/o/r/pull/12" >> notes; gh auth status',
     `sed -i 's|x|https://github.com/o/r/pull/12|' CHANGELOG.md && gh auth status`,
     "gh auth status; cat > a.md <<'E'\nhttps://github.com/o/r/pull/12\nE",
+    'gh auth status # see https://github.com/o/r/pull/12',
+    'git commit -m "At $(date): https://github.com/o/r/pull/12"',
+    'git log -S"https://github.com/o/r/pull/12"',
+    "git --no-pager log -G '/pull/12'",
+    'git tag -a v1 -m "https://github.com/o/r/pull/12"',
+    'git stash push -m "https://github.com/o/r/pull/12"',
+    'git notes add -m "https://github.com/o/r/pull/12"',
+    'cat <<< "https://github.com/o/r/pull/12"',
+    '[[ $x == *"/pull/12"* ]] && echo hi',
+    'if zgrep -q "o/r/pull/12" log; then echo yes; fi',
+    "perl -pe 's|x|https://github.com/o/r/pull/12|' f",
+    'gh pr create --title "x" --body "Follows https://github.com/o/r/pull/12"',
+    "gh issue create --body 'see https://github.com/o/r/pull/12'",
+    'gh release create v1 --notes "* fix in https://github.com/o/r/pull/12"',
   ])('has none for a command that only looks for its address or writes it down: %s', cmd => {
     expect([...prNumbersIn(cmd)]).toEqual([])
   })
@@ -357,6 +383,20 @@ describe('pr-signals command reading', () => {
     ['a shell it is piped into', `cat <<'EOF' | bash -s -- --now\n${NEXT}\nEOF`],
     ['a shell on another machine', `ssh -T box 'bash -s' <<'EOF'\ncat > a <<'E'\ngh pr merge 13\nE\n${NEXT}\nEOF`],
     ['another machine', `ssh box <<EOF\n${NEXT}\nEOF`],
+    ['another machine with options that have a value', `ssh -i key -p 22 -o X=y box <<'EOF'\n${NEXT}\nEOF`],
+    ['a start in a message, before a real one', `git commit -am "Read <<EOF blocks"\n${NEXT}\ncat > notes.md <<EOF\ndone\nEOF`],
+    ['a start in a comment', `# write notes with cat <<EOF later, don't forget\n${NEXT}\ncat > notes.md <<EOF\ndone\nEOF`],
+    ['a start that is searched for', `grep -n "<<'EOF'" x.sh\n${NEXT}\ncat > y <<'EOF'\nz\nEOF`],
+    ['a script that is written and run', `cat > "$T/s.sh" <<'EOF'\n${NEXT}\nEOF\nbash "$T/s.sh"`],
+    ['a script that is written and run by its name', `cat > s.sh <<'EOF'\n${NEXT}\nEOF\nchmod +x s.sh && ./s.sh`],
+    ['a script that is written over a pipe and run', `cat <<'EOF' | tee s.sh\n${NEXT}\nEOF\nsource s.sh`],
+    ['a shell that is given it as text', `bash -c "$(cat <<'EOF'\n${NEXT}\nEOF\n)"`],
+    ['a shell that is given it in a variable', `S=$(cat <<'EOF'\n${NEXT}\nEOF\n)\nbash -c "$S"`],
+    ['eval', `eval "$(cat <<'EOF'\n${NEXT}\nEOF\n)"`],
+    ['source', `. /dev/stdin <<'EOF'\n${NEXT}\nEOF`],
+    ['a shell in brackets', `(bash <<'EOF'\n${NEXT}\nEOF\n)`],
+    ['a group that has it as input', `{ bash; } <<'EOF'\n${NEXT}\nEOF`],
+    ['a shell named after it', `<<'EOF' bash\n${NEXT}\nEOF`],
   ])('still sees the commands after %s', (_what, cmd) => {
     const numbers = (text: string) => ghPrCommands(text).map(c => c.number)
     expect([pushes(cmd), numbers(cmd)]).toEqual([[['fix/x']], [12]])
@@ -371,6 +411,9 @@ describe('pr-signals command reading', () => {
     ['a second one on its line', `diff <(cat <<A) <(cat <<B)\nx\nA\ngh pr merge 13\nB`],
     ['its own end word further in', `cat > t.sh <<'EOF'\n  EOF\ngh pr merge 13\nEOF`],
     ['an end that is further in', `cat > t.sh <<'EOF'\n  gh pr merge 13\n  EOF`],
+    ['a line that only starts with its end word', `cat > t.sh <<'EOF'\nEOF)\ngh pr merge 13\nEOF`],
+    ['a command in it that the shell fills in', `cat > t.md <<EOF\n$(date)\ngh pr merge 13\nEOF`],
+    ['a file named like the end of a shell', `cat > h <<'EOF'\ngh pr merge 13\nEOF\nbash x.sh`],
   ])('takes no command from a here-document with %s', (_what, cmd) => {
     expect(ghPrCommands(`${cmd}\n${NEXT}`).map(c => c.number)).toEqual([12])
   })
