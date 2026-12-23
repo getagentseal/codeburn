@@ -5,7 +5,9 @@ import { tmpdir } from 'os'
 
 import { parseAllSessions, clearSessionCache } from '../src/parser.js'
 import { loadPricing } from '../src/models.js'
-import { buildPrAttribution } from '../src/sessions-report.js'
+import { nameRuns } from '../src/session-name.js'
+import { buildPrAttribution, foldedSessionRows } from '../src/sessions-report.js'
+import { buildMenubarPayloadForRange } from '../src/usage-aggregator.js'
 import { buildSessionWhy } from '../src/session-why.js'
 import { createHead, ghPrCommands, isPush, namedPr, pushes, rounds } from '../src/pr-signals.js'
 import type { ProjectSummary } from '../src/types.js'
@@ -193,12 +195,48 @@ describe('local PR signals', () => {
     expect(r.reviewRuns).toEqual([{ kind: 'agent', label: 'general-purpose', model: 'Opus 4.8', costUSD: sessionCost('agent-aR1694'), at: '2026-10-10T08:31:00.000Z', evidence: 'reads-pr' }])
     expect(r.reviewCostUSD).toBeCloseTo(sessionCost('agent-aR1694'), 12)
     expect(r.mergedAt).toBe('2026-10-10T09:30:05.000Z')
+    expect(r).not.toHaveProperty('lastMergeAt')
     expect(r.timeToMergeMs).toBe(90 * 60 * 1000)
     expect(r.linkEvidence).toBe('explicit')
     const { buildUSD, reviewUSD, fixesUSD } = r.costSplit
     expect(buildUSD + reviewUSD + fixesUSD).toBeCloseTo(r.cost, 12)
     expect(buildUSD).toBeCloseTo(turnCost('2026-10-10T08:00', '2026-10-10T08:30'), 12)
     expect(fixesUSD).toBeCloseTo(sessionCost('agent-aF1694') + turnCost('2026-10-10T08:59', '2026-10-10T10:00'), 12)
+  })
+
+  it('says which session each run is in, and leads a helper to the session that started it', () => {
+    const { rows } = buildPrAttribution(projects)
+    const helper = rows.find(r => r.url === PR(1729))!.runList[0]!
+    expect(helper).toMatchObject({ kind: 'subagent', provider: 'claude', sessionId: 'agent-aR1729' })
+    const sessions = foldedSessionRows(projects)
+    const own = rows.find(r => r.url === PR(1694))!.runList.find(r => r.link === 'opened')!
+    expect(sessions.map(({ sessionId, provider, project }) => ({ sessionId, provider, project }))).toEqual([{ sessionId: own.sessionId, provider: own.provider, project: own.project }])
+
+    const named = nameRuns(rows, sessions)
+    for (const run of named.flatMap(r => r.runList)) expect(run).toMatchObject({ sessionId: PARENT, project: own.project, name: 'look around first' })
+    expect(named.map(r => r.cost)).toEqual(rows.map(r => r.cost))
+    expect(named[0]!.runList.map(r => r.costUSD)).toEqual(rows[0]!.runList.map(r => r.costUSD))
+  })
+
+  it('marks the runs of a session whose cost is a guess', () => {
+    const { rows } = buildPrAttribution(projects)
+    const sessions = foldedSessionRows(projects)
+    expect(nameRuns(rows, sessions).flatMap(r => r.runList).filter(r => 'estimated' in r)).toEqual([])
+    const guessed = nameRuns(rows, sessions.map(row => ({ ...row, isEstimated: true }))).flatMap(r => r.runList)
+    expect(guessed.length).toBeGreaterThan(0)
+    expect(guessed.every(r => r.estimated)).toBe(true)
+  })
+
+  it('leaves a run alone that no listed session holds', () => {
+    const { rows } = buildPrAttribution(projects)
+    expect(nameRuns(rows, [])).toEqual(rows)
+  })
+
+  it('names the sessions only in the answer for the new pages', async () => {
+    const info = { range: { start: new Date('2026-10-10T00:00:00Z'), end: new Date('2026-10-10T23:59:59Z') }, label: 'one day' }
+    const runs = async (overview: boolean) => (await buildMenubarPayloadForRange(info, { provider: 'all', optimize: false, timeline: false, overview })).current.pullRequests!.rows.flatMap(r => r.runList)
+    expect(new Set((await runs(true)).map(r => r.name))).toEqual(new Set(['look around first']))
+    expect((await runs(false)).filter(r => 'name' in r)).toEqual([])
   })
 
   it('never calls a PR one shot when its open was not seen, and flags a pr-link-only row', () => {
@@ -346,6 +384,7 @@ describe('push evidence beats the carried pr-link', () => {
     for (const r of rows) expect(r.runList.reduce((n, x) => n + x.costUSD, 0)).toBeCloseTo(r.cost, 9)
     // Reopened, still a draft (no gh pr ready).
     expect(r1732.state).toBe('draft')
+    expect(r1732).not.toHaveProperty('closedAt')
     expect(r1732.openedAt).toBe('2026-10-10T15:18:42.000Z')
     expect(r1732.followUpRounds).toBe(1)
     expect(r1732.followUpAt).toEqual(['2026-10-10T19:41:52.000Z'])
@@ -353,5 +392,42 @@ describe('push evidence beats the carried pr-link', () => {
     // The build run's pushes came before #1733 opened: not follow-ups.
     expect(r1733.oneShot).toBe(true)
     expect(rows.reduce((s, r) => s + r.cost, 0)).toBeCloseTo(totals.attributedCost, 9)
+  })
+})
+
+describe('when a pull request was closed', () => {
+  const S3 = '44444444-4444-4444-8444-444444444444'
+  const l3 = (o: Record<string, unknown>) => JSON.stringify({ sessionId: S3, cwd: CWD, ...o }) + '\n'
+  const turn = (ts: string, command: string) => [
+    l3({ type: 'user', timestamp: ts, message: { role: 'user', content: command } }),
+    l3({ type: 'assistant', timestamp: ts, message: { id: `m${msg++}`, type: 'message', role: 'assistant', model: 'claude-opus-4-8', content: [{ type: 'tool_use', id: `tu${msg}`, name: 'Bash', input: { command } }], usage: { input_tokens: 1000, output_tokens: 500 } } }),
+  ]
+  const closedAfter = async (...commands: Array<[string, string]>) => {
+    const dir = join(configDir, 'projects', 'prins-closed')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, `${S3}.jsonl`), [
+      ...turn('2026-10-10T06:00:00.000Z', 'gh pr view 77 -R getagentseal/codeburn'),
+      l3({ type: 'pr-link', timestamp: '2026-10-10T06:00:01.000Z', prUrl: PR(77) }),
+      ...commands.flatMap(([at, command]) => turn(`2026-10-10T${at}:00.000Z`, command)),
+    ].join(''))
+    clearSessionCache()
+    const all = await parseAllSessions({ start: new Date('2026-10-10T00:00:00Z'), end: new Date('2026-10-10T23:59:59Z') }, 'claude')
+    const { state, closedAt } = buildPrAttribution(all).rows.find(r => r.url === PR(77))!
+    return [state, closedAt]
+  }
+
+  it('is the close that still holds', async () => {
+    expect(await closedAfter(['07:00', 'gh pr close 77'], ['08:00', 'gh pr reopen 77'], ['09:00', 'gh pr close 77'], ['10:00', 'gh pr close 77'])).toEqual(['closed', '2026-10-10T09:00:00.000Z'])
+  })
+
+  it('sends the last merge beside the first one, which may have failed', async () => {
+    const commands = [['07:00', 'gh pr merge 77 --squash'], ['09:00', 'gh pr merge 77 --squash']] as Array<[string, string]>
+    await closedAfter(...commands)
+    const all = await parseAllSessions({ start: new Date('2026-10-10T00:00:00Z'), end: new Date('2026-10-10T23:59:59Z') }, 'claude')
+    expect(buildPrAttribution(all).rows.find(r => r.url === PR(77))).toMatchObject({ mergedAt: '2026-10-10T07:00:00.000Z', lastMergeAt: '2026-10-10T09:00:00.000Z' })
+  })
+
+  it.each([['reopen 77', 'open'], ['merge 77 --squash', 'merged']])('is gone after gh pr %s', async (command, state) => {
+    expect(await closedAfter(['07:00', 'gh pr close 77'], ['08:00', `gh pr ${command}`])).toEqual([state, undefined])
   })
 })

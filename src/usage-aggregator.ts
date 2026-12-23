@@ -27,6 +27,7 @@ import { getDaysInRange, ensureCacheHydrated, loadDailyCache, withProviderRederi
 import { buildGranularHistory, extendGranularHistory } from './granular-history.js'
 import { applyClaudeIdentities, identitySplit } from './claude-identity.js'
 import { spendProjectIdentity } from './spend-flow.js'
+import { nameRuns } from './session-name.js'
 import { apart, buildOverviewBlock, daysBefore, FIRST_POSSIBLE_DAY, rangeOfDays, type OverviewBlock, type OverviewPeriod } from './overview-block.js'
 import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, originRepoName, projectOriginKey, TEMPORARY_PROJECTS } from './git-origin.js'
 import { AGGREGATE_ONLY_PROVIDER, excludeAggregateOnlyProjects, excludesAggregateOnlyProviders } from './parser.js'
@@ -2130,7 +2131,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
         currentData.pullRequests = {
           // PRs are user-auditable spend records, so never collapse the tail into
           // an opaque "Other" bucket. The desktop list scrolls with the page.
-          rows: prRows,
+          rows: opts.overview ? nameRuns(prRows, sessionRows) : prRows,
           distinctCost: prTotals.cost,
           distinctSessions: prTotals.sessions,
           attributedCost: prTotals.attributedCost,

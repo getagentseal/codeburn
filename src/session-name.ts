@@ -3,7 +3,7 @@ import stripAnsi from 'strip-ansi'
 import { cleanSessionTitle } from './granular-history.js'
 import { typedText } from './opening-prompt.js'
 import { cutAt, redact } from './session-why.js'
-import type { SessionRow } from './sessions-report.js'
+import type { foldedSessionRows, PrRow, SessionRow } from './sessions-report.js'
 import type { ProjectSummary, SessionSummary } from './types.js'
 
 /// These turn the text around them, up to the end of the line.
@@ -47,4 +47,23 @@ export function describeSessions(rows: SessionRow[], projects: ProjectSummary[],
     const branches = [...new Set(session.turns.flatMap(turn => turn.gitBranch ? [turn.gitBranch] : []))]
     return { ...row, title: title ?? '', ...(opening ? { opening } : {}), ...(branches.length ? { branches } : {}), ...(place ? { place } : {}) }
   })
+}
+
+/// The runs of each pull request with the row of the session list they are in, its name, and whether its cost is a
+/// guess. A helper is part of the session that started it there.
+export function nameRuns(pulls: PrRow[], sessions: ReturnType<typeof foldedSessionRows>): PrRow[] {
+  const idOf = (session: { provider?: string; project?: string; sessionId?: string }) => [session.provider, session.project, session.sessionId].join('\0')
+  const rows = new Map(sessions.flatMap(row => [row, ...row.subagents ?? []].map(one => [idOf(one), row])))
+  const names = new Map<string, string | undefined>()
+  return pulls.map(pull => ({
+    ...pull,
+    runList: pull.runList.map(run => {
+      const row = rows.get(idOf(run))
+      if (!row) return run
+      const { sessionId, provider, project } = row, id = idOf(row)
+      if (!names.has(id)) names.set(id, sessionName(row.title, row.summary.sessions.find(session => session.sessionId === sessionId)))
+      const name = names.get(id)
+      return { ...run, sessionId, provider, project, ...(name ? { name } : {}), ...(row.isEstimated ? { estimated: true as const } : {}) }
+    }),
+  }))
 }

@@ -584,19 +584,29 @@ export type PrRow = {
   state: 'open' | 'draft' | 'merged' | 'closed' | null
   /// Start of each follow-up round counted in `followUpRounds`.
   followUpAt: string[]
+  /// Time of the `gh pr close` that `state` 'closed' stands for. Absent in every other state.
+  closedAt?: string
+  /// Time of the last `gh pr merge` when there were several: an earlier one may have failed.
+  lastMergeAt?: string
 }
 
 /// Why a run counts toward a PR: its description named it, it pushed the PR's
 /// head branch, a command named the PR, it opened it, or only the carried tag.
 export type PrRunLink = 'named' | 'pushed-head' | 'gh-pr' | 'opened' | 'carried'
 
-export type PrRun = {
+/// How the session list names a session: with these three a run can be opened there.
+export type PrRunSession = { sessionId: string; provider: string; project: string }
+
+export type PrRun = Partial<PrRunSession> & {
   kind: 'session' | 'subagent'
   description: string | null
   model: string | null
   costUSD: number
   at: string
   link: PrRunLink
+  /// Only in the desktop's overview answer: the session's title or first prompt, and whether its cost is a guess.
+  name?: string
+  estimated?: true
 }
 
 export type PrReviewRun = {
@@ -715,6 +725,7 @@ export type ChildFold = {
   /// last pushed by name).
   branches: Set<string>
   description: string
+  session: PrRunSession
 }
 
 function parseMs(ts: string | undefined): number {
@@ -760,6 +771,8 @@ function providerParentKey(session: SessionSummary): string {
 function rowSessionKey(session: SessionSummary): string {
   return `${linkageProvider(session)}${KEY_SEP}${session.project}${KEY_SEP}${session.sessionId}`
 }
+
+const runSession = (session: SessionSummary): PrRunSession => ({ sessionId: session.sessionId, provider: sessionTool(session), project: session.project })
 
 // Recursive canonical normalizer: sorts every OBJECT's keys so serialization is
 // order-independent, and preserves ARRAY order (the caller pre-sorts arrays whose
@@ -922,6 +935,7 @@ function buildChildFold(child: SessionSummary, index: Map<string, SessionSummary
     ...(child.agentType ? { agentType: child.agentType } : {}),
     mentioned: namedPrNumber(description),
     pushed, committed, readsCode: reads, readPrs, prNumbers, branches, description,
+    session: runSession(child),
   }
   for (const gc of index.get(providerSessionKey(child)) ?? []) {
     // Skip a descendant whose id is ambiguous (two conflicting records share it):
@@ -1290,7 +1304,7 @@ export function buildPrAttribution(projects: ProjectSummary[]): PrAttribution {
       for (const [url, c] of perUrl) {
         attributedCost += c.cost
         addTo(url, sessionKey, c.firstTs || session.firstTimestamp, c.lastTs || session.lastTimestamp, c.cost, c.savingsUSD, c.calls, c.approx, c.models, c.categories)
-        if (c.approx) sig(url).spend.push({ ms: parseMs(session.firstTimestamp), cost: c.cost, review: false, legacy: true, run: { kind: 'session', key: sessionKey, description: null, models: c.models, at: session.firstTimestamp, link: 'carried' } })
+        if (c.approx) sig(url).spend.push({ ms: parseMs(session.firstTimestamp), cost: c.cost, review: false, legacy: true, run: { ...runSession(session), kind: 'session', key: sessionKey, description: null, models: c.models, at: session.firstTimestamp, link: 'carried' } })
       }
       turnSignals(session, sessionKey, tc, turnPrs, sig)
       unattributedCost += unattributed.cost
@@ -1354,7 +1368,7 @@ export function buildPrAttribution(projects: ProjectSummary[]): PrAttribution {
   return { rows, totals: { cost: attributedCost + unattributedCost, sessions, subagentSessions, attributedCost, unattributedCost } }
 }
 
-type SpendRun = { kind: 'session' | 'subagent'; key: string; description: string | null; models: Map<string, number>; at: string; link: PrRunLink }
+type SpendRun = PrRunSession & { kind: 'session' | 'subagent'; key: string; description: string | null; models: Map<string, number>; at: string; link: PrRunLink }
 
 type PrSignals = {
   /// Each attributed share with its start time and run; `review` marks review
@@ -1396,7 +1410,7 @@ function foldSignals(s: PrSignals, url: string, fold: ChildFold, share: number, 
     : s.head && fold.branches.has(s.head) ? 'pushed-head'
     : pr && fold.prNumbers.has(pr.number) ? 'gh-pr'
     : 'carried'
-  s.spend.push({ ms: parseMs(fold.firstTs), cost, review, run: { kind: 'subagent', key: fold.agentId, description: fold.description || null, models: fold.models, at: fold.firstTs, link } })
+  s.spend.push({ ms: parseMs(fold.firstTs), cost, review, run: { ...fold.session, kind: 'subagent', key: fold.agentId, description: fold.description || null, models: fold.models, at: fold.firstTs, link } })
   if (review) s.reviews.push({ kind: 'agent', label: fold.agentType ?? 'subagent', model: topModel(fold.models), costUSD: cost, at: fold.firstTs, evidence: 'reads-pr' })
   if (pr && (fold.prNumbers.has(pr.number) || fold.mentioned === pr.number)) s.explicit = true
 }
@@ -1482,7 +1496,7 @@ function turnSignals(session: SessionSummary, sessionKey: string, tc: TurnComman
         : s.head && pushed.includes(s.head) ? 'pushed-head'
         : mentioned ? 'named'
         : 'carried'
-      s.spend.push({ ms: parseMs(at), cost: share, review: !!posted, run: { kind: 'session', key: sessionKey, description: null, models, at, link } })
+      s.spend.push({ ms: parseMs(at), cost: share, review: !!posted, run: { ...runSession(session), kind: 'session', key: sessionKey, description: null, models, at, link } })
       if (posted) s.reviews.push({ kind: 'you', label: reviewVerdict(posted.args), model: topModel(models), costUSD: share, at, evidence: 'gh-pr-review' })
       if (namesPr || mentioned) s.explicit = true
     }
@@ -1553,7 +1567,7 @@ function runList(spend: PrSignals['spend']): PrRun[] {
 // leave it unmatched.
 function rowSignals(url: string, s: PrSignals | undefined, cost: number, scan: PrCommandScan, byNumber: Map<number, string[]>): Pick<PrRow,
   'linkEvidence' | 'openedAt' | 'followUpRounds' | 'followUpPushes' | 'oneShot' | 'reviewRuns' | 'reviewCostUSD' | 'mergedAt' | 'timeToMergeMs' | 'costSplit'
-  | 'carriedUSD' | 'runList' | 'state' | 'followUpAt'> {
+  | 'carriedUSD' | 'runList' | 'state' | 'followUpAt' | 'closedAt' | 'lastMergeAt'> {
   const pr = prParts(url)
   const isRow = (number: number, repo?: string): boolean => {
     const hits = (byNumber.get(number) ?? []).filter(u => !repo || prParts(u)!.repo === repo)
@@ -1570,14 +1584,17 @@ function rowSignals(url: string, s: PrSignals | undefined, cost: number, scan: P
   const starts = tracked || pushMs.length ? roundStarts(pushMs) : null
   const followUpRounds = starts ? starts.length : null
   const events = scan.events.filter(e => isRow(e.number, e.repo) && (opened === null || e.ms >= opened))
-  const merged = Math.min(Infinity, ...events.filter(e => e.verb === 'merge').map(e => e.ms))
+  const merges = events.filter(e => e.verb === 'merge').map(e => e.ms)
+  const merged = Math.min(Infinity, ...merges)
   const mergedMs = Number.isFinite(merged) ? merged : null
   // A plain open says nothing about now (a merge by script is not seen), so
   // only a draft open counts; a reopened draft stays a draft until `gh pr ready`.
   let draft = opened !== null && !!s?.draft
   let state: PrRow['state'] = draft ? 'draft' : null
+  let closedMs = 0
   for (const e of [...events].sort((a, b) => a.ms - b.ms)) {
     if (e.verb === 'ready') draft = false
+    if (e.verb === 'close' && state !== 'closed') closedMs = e.ms
     state = e.verb === 'merge' ? 'merged' : e.verb === 'close' ? 'closed' : draft ? 'draft' : 'open'
   }
   const spend = s?.spend ?? []
@@ -1600,6 +1617,8 @@ function rowSignals(url: string, s: PrSignals | undefined, cost: number, scan: P
     runList: runList(spend),
     state,
     followUpAt: (starts ?? []).map(ms => new Date(ms).toISOString()),
+    ...(state === 'closed' ? { closedAt: new Date(closedMs).toISOString() } : {}),
+    ...(merges.length > 1 ? { lastMergeAt: new Date(Math.max(...merges)).toISOString() } : {}),
   }
 }
 
