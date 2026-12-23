@@ -56,6 +56,7 @@ import { DAILY_CACHE_VERSION } from './daily-cache.js'
 // and a period's start, and pullRequests rows have the commands after a `<<` and those that name a pull request by its address.
 // v26: what a helper did on in a forked session counts for that fork, under an id of its own, and pullRequests rows have
 // what runs in a `$(...)` or in a script that is written and run, and none for an address that a command writes down.
+// medianPromptToFirstEditMs starts at a prompt that has a reminder before it.
 export const STATUS_SNAPSHOT_RENDER_VERSION = 26
 
 /// The semantic key recorded on every status snapshot. A snapshot whose stored

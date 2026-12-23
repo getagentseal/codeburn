@@ -190,6 +190,9 @@ describe('medianTimeToFirstEditMs', () => {
     expect(from(asked, sent('This session is being continued from a previous conversation that ran out of context.'))).toBe(21 * 60_000)
     expect(from(asked, sent('<command-name>/fix</command-name>'))).toBe(60_000)
     expect(from(sent('<task-notification>\n<task-id>x</task-id>\n</task-notification>'))).toBeNull()
+    const note = '<system-reminder>\nToday is Monday.\n</system-reminder>'
+    expect(from(asked, sent(`${note}\n${note}\n`))).toBe(21 * 60_000)
+    expect(from(asked, sent(`${note}\n${note}\nnow edit it`))).toBe(60_000)
   })
 
   it('excludes sessions with no edits (not counted as zero)', () => {
