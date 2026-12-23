@@ -60,7 +60,8 @@ export function PullList({ pulls, chosen, onChoose, unpriced, ways }: {
 
   const details = (pull: Pull) => <One key={pull.url} pull={pull} id={idOf(pull)} head={beside} lines={beside && shown.length < 10 ? 6 : 10} unpriced={unpriced} ways={ways} />
   const top = rows[0]!, topId = idOf(top), name = `${topId.repo} ${topId.number}`.trim(), amount = costText(top).text
-  const most = state === 'all' && top.cost > 0 && amount !== costText(rows[1]!).text && name.length <= NAME
+  // What only a link of the tool ties to it may be work on something else.
+  const most = state === 'all' && top.cost > 0 && top.linkEvidence !== 'pr-link-only' && amount !== costText(rows[1]!).text && name.length <= NAME
   return (
     <section ref={box} className={`cb-tile cb-pulls-main${beside ? ' beside' : ''}${all ? ' long' : ''}`}>
       <div>

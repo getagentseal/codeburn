@@ -159,6 +159,13 @@ describe('the list', () => {
     expect(screen.getByRole('heading', { level: 2, name: 'What each one cost' })).toBeTruthy()
   })
 
+  it('names no costliest one that only a link of the tool ties to its work', () => {
+    const view = show(payload(many([merged, open])))
+    expect(screen.getByRole('heading', { level: 2, name: 'api #12 cost the most, $40.00' })).toBeTruthy()
+    view.again({ overview: polled(payload(many([{ ...merged, linkEvidence: 'pr-link-only' }, open]))) })
+    expect(screen.getByRole('heading', { level: 2, name: 'What each one cost' })).toBeTruthy()
+  })
+
   it('marks what an even part makes a guess', () => {
     show(payload(many([{ ...merged, approx: true }, { ...closed, approx: true }])))
     expect(cells().map(cell => cell.slice(1))).toEqual([['~$10.00', '~$40.00'], ["Can't tell", '~$18.00']])
