@@ -1067,6 +1067,17 @@ describe('applied-fix verdicts', () => {
     expect(fixes[0]!.undoCommand).toBe('codeburn act undo a1')
   })
 
+  it('says which were only tried in a temporary folder', async () => {
+    const changes = (...paths: string[]) => paths.map(path => ({ path, backup: null, op: 'edit' as const, afterHash: 'x' }))
+    const { fixes } = await fixOf([
+      mcpRecord({ id: 'home', changes: changes('/Users/sam/.claude/settings.json') }),
+      mcpRecord({ id: 'temp', changes: changes('/private/tmp/try/.claude/settings.json', join(tmpdir(), 'try', 'CLAUDE.md')) }),
+      mcpRecord({ id: 'both', changes: changes('/tmp/try/.mcp.json', '/Users/sam/.claude.json') }),
+      mcpRecord({ id: 'none' }),
+    ], [])
+    expect(Object.fromEntries(fixes.map(fix => [fix.id, 'temporary' in fix]))).toEqual({ home: false, temp: true, both: false, none: false })
+  })
+
   it('holds the worked/partial boundary at the 70% ratio', async () => {
     const rec = mcpRecord({ kind: 'mcp-project-scope' })
     // 14 of 20 sessions saved = exactly 70% of the window estimate.

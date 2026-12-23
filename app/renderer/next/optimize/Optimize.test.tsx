@@ -461,7 +461,7 @@ describe('the fixes', () => {
     const fixes = card('Your fixes saved about $1.73 so far')
     expect(fixes.textContent).toContain('Some are rough')
     expect(fixes.textContent).toContain('Dec 10, worked, rough so far')
-    expect(fixes.textContent).toContain('compared, not in tokensquality regression, consider undo: one-shot rate 92.0% -> 71.0%')
+    expect(fixes.textContent).toContain('compared, not in tokensEdits without rework: 92% before, 71% since.')
     expect(fixes.textContent).toContain('The command codeburn act report shows what was compared.')
     expect(figures().at(-1)).toEqual(['Saved by your fixes', '~$1.73', 'rough estimate, last 30 days at most'])
   })
@@ -489,6 +489,18 @@ describe('the fixes', () => {
     mocks.getActReport.mockResolvedValue({ totals: { realizedCostUSD: 0, measuredActions: 0 }, actions: [] })
     await show()
     expect(card('Your fixes have no result yet').querySelector('.cb-legend')).toBeNull()
+  })
+
+  it('say in plain words why there never will be one, and undo nothing twice', async () => {
+    const fix = reportSample().appliedFixes![0]
+    const action = { date: '', kind: '', description: '', confidence: null }
+    mocks.getOptimizeReport.mockResolvedValue(reportSample({ appliedFixes: [{ ...fix, id: 'a', verdict: 'pending', appliedAt: '2026-12-10T08:00:00Z' }, { ...fix, id: 'b', verdict: 'pending', kind: 'shell-config', appliedAt: '2026-12-09T08:00:00Z' }] }))
+    mocks.getActReport.mockResolvedValue(actSample({ totals: { realizedCostUSD: 0, measuredActions: 0 }, actions: [{ ...action, id: 'a', status: 'reverted', note: 'reverted by user: an archived item was moved back into place' }, { ...action, id: 'b', status: 'not-measurable', note: 'not measurable: bash result token sizes are not retained in the summary' }] }))
+    await show()
+    expect(rows(card('No result for your fixes'))).toEqual([
+      ['Removed unused servers', 'Dec 10, undone since', 'What it had taken out is back.'],
+      ['Changed the shell settings', "Dec 9, can't be measured", 'There is nothing to compare it with.', 'Copy undo'],
+    ])
   })
 
   it('say how fixes come here when none was made, and nothing to an older command line tool', async () => {

@@ -859,6 +859,8 @@ export type OptimizeJsonReport = {
     estimatedTokens: number
     realizedTokens: number
     undoCommand: string
+    /** Everything it changed lies in a temporary folder. Older CLIs don't say so. */
+    temporary?: true
   }>
 }
 
