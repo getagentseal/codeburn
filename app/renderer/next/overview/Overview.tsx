@@ -11,7 +11,7 @@ import type { CombinedUsage, DateRange, MenubarPayload, OverviewBlock, Period, S
 import type { TipLine } from '../charts/Tip'
 import { useCheck, type Check } from '../check'
 import { tokenKinds } from '../kinds'
-import { asOfText, changeText, monthName, pastText, percentText, plainDay, whenText } from '../text'
+import { ahead, asOfText, changeText, monthName, pastText, percentText, plainDay, whenText } from '../text'
 import { ChartCard } from './ChartCard'
 import { FigureList, type Figure } from '../Figures'
 import { Card, Ghost, Page } from './Card'
@@ -197,7 +197,7 @@ export function Figures({ data, block, compared, cost, when, dims, combined: com
     const trend = compared && trendOf(compared.now.cost, compared.before.cost)
     const by = trend && (trend.kind === 'times' ? Math.round(trend.by).toLocaleString(localeTag()) : percentText(trend.by))
     const mover = trend && trend.kind !== 'same' && dims[0] ? reasonOf(movesOf(block!, dims[0], compared), trend.kind !== 'less') : null
-    const top = block?.splits.model.rows.find(row => row.name !== null && row.cost > 0)
+    const top = block && ahead(block.splits.model.rows.filter(row => row.name !== null && row.cost > 0), row => formatMoney(row.cost))
     const share = top ? top.cost / block!.total.cost : 1
     return [
       { name, value, note: trend ? t(`next.over.figures.cost.${halves ? 'halves.' : ''}${trend.kind}`, { by: by!, than: thanText(compared.than), before: formatMoney(compared.before.cost) }) : when, ...(guess ? { more: t('next.over.figures.cost.estimated', { amount: formatMoney(estimated) }) } : {}) },

@@ -88,6 +88,15 @@ describe('the figures', () => {
   it('name the costliest of a split with its share', () => {
     expect(topOf(sampleBlock(), 'project')).toEqual({ name: 'api', share: 0.7 })
   })
+  it('name no winner among equals, and the project of a branch that two projects have', () => {
+    const equal = sampleBlock(), twins = sampleBlock()
+    equal.splits.project.rows[1]!.cost = equal.splits.project.rows[0]!.cost + 0.001
+    expect(topOf(equal, 'project')).toBeNull()
+    twins.splits.branch.rows = [{ ...twins.splits.branch.rows[0]!, name: 'fix/retry', project: 'api', cost: 60 }, { ...twins.splits.branch.rows[0]!, name: 'main', project: 'web', cost: 30 }]
+    expect(topOf(twins, 'branch')).toEqual({ name: 'fix/retry', share: 0.6 })
+    twins.splits.branch.rows[1]!.name = 'fix/retry'
+    expect(topOf(twins, 'branch')).toEqual({ name: 'fix/retry', share: 0.6, project: 'api' })
+  })
   it('stay away when only one was used, or most of it has no name', () => {
     const one = sampleBlock(), unknown = sampleBlock()
     one.splits.project.rows = one.splits.project.rows.slice(0, 1)

@@ -89,6 +89,16 @@ describe('the first lines', () => {
     expect(figures()).not.toContain('Top model')
   })
 
+  it('name no winner among equals', async () => {
+    const block = sampleBlock({ before: null }), { model } = block.splits
+    model.rows = [{ ...model.rows[0]!, name: 'Opus 5.5', cost: 50 }, { ...model.rows[0]!, name: 'Sonnet 5', cost: 50 }]
+    model.cells = [[0, 0, 50, 10], [1, 1, 50, 10]]
+    await show(samplePayload(block))
+    expect(figures()).not.toContain('Top model')
+    expect(screen.queryByText(/cost the most/, { selector: 'h2' })).toBeNull()
+    expect(card(/^Cost per day/)).toBeTruthy()
+  })
+
   it('hold a long period against its own halves', async () => {
     const block = sampleBlock({ recent: totals({ cost: 100 }) })
     block.splits.project.rows[0].recent = { cost: 65 }

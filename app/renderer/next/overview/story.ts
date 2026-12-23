@@ -1,6 +1,7 @@
 import { localDateKey } from '../../lib/period'
 import type { DailyHistoryEntry, DateRange, OverviewAmount, OverviewBlock, OverviewSplit, OverviewTotals, Period, YieldJsonReport } from '../../lib/types'
 import { dayOf, lastDayOf, shiftDays, shiftMonths } from '../frame/dates'
+import { ahead, changeText } from '../text'
 
 export type SplitBy = keyof OverviewBlock['splits']
 export type Measure = 'cost' | 'tokens'
@@ -192,7 +193,7 @@ export function movesOf(block: OverviewBlock, by: SplitBy, compared: Compared): 
 /** What moved the total the most in its direction. */
 export function reasonOf(moves: Moves, rose: boolean): Move | null {
   if (moves.unsure || moves.rows.length < 2) return null
-  return moves.rows.find(move => move.name !== undefined && (rose ? move.by > 0 : move.by < 0)) ?? null
+  return ahead(moves.rows.filter(move => move.name !== undefined && (rose ? move.by > 0 : move.by < 0)), move => changeText(move.by)) ?? null
 }
 
 // --- from model to project to kind of work ---

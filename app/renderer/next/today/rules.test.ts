@@ -157,6 +157,7 @@ describe('which plan has room', () => {
 
   it('names none with one plan, or with next to nothing left', () => {
     expect(roomsOf([plan('a', [2, 0.3])]).best).toBeNull()
+    expect(roomsOf([plan('a', [2, 0.3]), plan('b', [2, 0.302])]).best).toBeNull()
     expect(roomsOf([plan('a', [2, 0.92]), plan('b', [1, 1])]).best).toBeNull()
     expect(roomsOf([plan('a', [0, 1]), plan('b', [1, 1])]).best).toBeNull()
   })

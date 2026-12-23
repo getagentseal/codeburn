@@ -64,6 +64,7 @@ export function ChartCard({ block, whole, daily, ways }: {
     const { at, sum } = peak.column
     const when: Record<string, string> = bucket === 'hour' ? { from: `${at}:00`, to: `${Number(at) + 1}:00` } : { day: bucket === 'day' ? longDay(String(at)) : plainDay(String(at)) }
     if (peak.alone && !unplaced) return t(`next.over.chart.only.${bucket}`, when)
+    if (columns.some(column => column !== peak.column && amount(column.sum) === amount(sum))) return per
     // Eight days hold one weekday twice.
     const how = bucket === 'day' && few && !columns.some(column => column !== peak.column && column.sum > 0 && weekdayName(String(column.at)) === weekdayName(String(at))) ? 'weekday' : bucket
     return upper(t(`next.over.chart.${measure}.${how}`, { ...when, ...(how === 'weekday' ? { day: weekdayName(String(at)) } : {}), amount: amount(sum) }))

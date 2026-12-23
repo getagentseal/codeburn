@@ -5,7 +5,7 @@ import { dayOf } from '../frame/dates'
 import type { PlanLook } from '../overview/plans'
 import { mostlyKnown } from '../overview/story'
 import { stateOf, type Pull } from '../pulls/rules'
-import { asOfText, longDay } from '../text'
+import { ahead, asOfText, longDay, percentText } from '../text'
 
 export type Shown = 'yesterday' | 'today'
 
@@ -133,7 +133,7 @@ export function decidingOf({ looks }: PlanLook): PlanLook['looks'][number] | und
 export function roomsOf(plans: PlanLook[]): { rows: Array<{ plan: PlanLook; room: number | null }>; best: PlanLook | null; all: boolean } {
   const place = (plan: PlanLook) => { const look = decidingOf(plan); return look ? PLACES[look.rank] : 4 }
   const rows = plans.map(plan => ({ plan, room: roomOf(plan) })).sort((a, b) => place(a.plan) - place(b.plan) || (b.room ?? 0) - (a.room ?? 0))
-  const top = rows[0]
+  const top = ahead(rows, one => one.room === null ? '' : percentText(one.room))
   return { rows, best: plans.length > 1 && top && (top.room ?? 0) > ROOMY ? top.plan : null, all: plans.every(plan => plan.looks.length > 0 && decidingOf(plan)!.rank !== 3) }
 }
 

@@ -55,7 +55,7 @@ afterEach(() => { cleanup(); vi.useRealTimers(); vi.clearAllMocks() })
 describe('the first lines', () => {
   it('say what was used and what most of it went to', async () => {
     await show()
-    expect(figures()).toEqual([['Cost at API prices', '$100.00', '25% more than the 7 days before ($80.00)'], ['Costliest project', 'api', '70% of the cost'], ['Costliest model', 'Opus 5.5', '60% of the cost'], ['Costliest work', 'Coding', '80% of the cost'], ['Costliest branch', 'main', '70% of the cost']])
+    expect(figures()).toEqual([['Cost at API prices', '$100.00', '25% more than the 7 days before ($80.00)'], ['Costliest project', 'api', '70% of the cost'], ['Costliest model', 'Opus 5.5', '60% of the cost'], ['Costliest work', 'Coding', '80% of the cost'], ['Costliest branch', 'main', 'In api, 70% of the cost']])
   })
   it('leave out the project the page is filtered by', async () => {
     await show(fullAnswer(), { project: true })

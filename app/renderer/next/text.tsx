@@ -11,6 +11,9 @@ export function percentText(share: number): string {
   return (shown / 100).toLocaleString(localeTag(), { style: 'percent' })
 }
 
+/** The first of a list in order, unless the second one reads the same: there is no winner among equals. */
+export const ahead = <T,>(list: readonly T[], shown: (one: T) => string): T | undefined => list.length > 1 && shown(list[0]!) === shown(list[1]!) ? undefined : list[0]
+
 /** "+$12.00" or "−$12.00". */
 export function changeText(amount: number): string {
   return `${amount < 0 ? '−' : '+'}${formatMoney(amount)}`

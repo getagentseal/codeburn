@@ -1,6 +1,8 @@
+import { formatCompact, formatMoney } from '../../lib/format'
 import type { BreakdownDetail, BreakdownModel, BreakdownWork, MenubarPayload, OverviewBlock, OverviewRow } from '../../lib/types'
 import { KINDS, type Kind } from '../kinds'
 import { columnsOf, mostlyKnown, rowId, type Column, type Compared, type SplitBy } from '../overview/story'
+import { ahead } from '../text'
 
 export const USES = ['command', 'skill', 'server', 'helper'] as const
 export const BYS = ['project', 'folder', 'branch', 'model', 'work', 'account', 'tool', ...USES] as const
@@ -89,11 +91,11 @@ export function offered(data: MenubarPayload, view: { project: boolean; tool: bo
 
 /** The name with the most of a split, when it can be named: more than one was used, and what nobody recorded is not
  *  larger. */
-export function topOf(block: OverviewBlock, by: SplitBy): { name: string; share: number } | null {
-  const { rows, others } = block.splits[by], named = rows.filter(row => row.name !== null && row.cost > 0)
-  const top = named.reduce<OverviewRow | undefined>((best, row) => row.cost > (best?.cost ?? 0) ? row : best, undefined)
+export function topOf(block: OverviewBlock, by: SplitBy): { name: string; share: number; /** Another project has the same name in it. */ project?: string } | null {
+  const { rows, others } = block.splits[by], named = rows.filter(row => row.name !== null && row.cost > 0).sort((a, b) => b.cost - a.cost)
+  const top = ahead(named, row => formatMoney(row.cost))
   if (!top || named.length + (others?.count ?? 0) < 2 || (rows.find(row => row.name === null)?.cost ?? 0) >= top.cost) return null
-  return { name: top.name!, share: top.cost / block.total.cost }
+  return { name: top.name!, share: top.cost / block.total.cost, ...(top.project && rows.some(row => row !== top && row.name === top.name) ? { project: top.project } : {}) }
 }
 
 // --- how a name changed ---
@@ -268,7 +270,7 @@ export function gridOf(work: BreakdownWork[]): Grid | null {
     const cell = rows[placeOf(kinds, row.work)]?.cells[placeOf(models, row.name)]
     if (cell) for (const key of ['cost', 'tokens', 'calls', 'estimated'] as const) cell[key] += row[key]
   }
-  let top: Grid['top'] = null
-  for (const row of rows) row.cells.forEach((cell, i) => { if (row.work !== null && models[i] !== null && cell[unit] > (top?.cell[unit] ?? 0)) top = { model: models[i]!, work: row.work, cell } })
-  return { models, rows, unit, top }
+  const cells = rows.flatMap(row => row.cells.flatMap((cell, i) => row.work !== null && models[i] !== null && cell[unit] > 0 ? [{ model: models[i]!, work: row.work, cell }] : []))
+  const top = ahead(cells.sort((a, b) => b.cell[unit] - a.cell[unit]), ({ cell }) => unit === 'cost' ? formatMoney(cell.cost) : formatCompact(cell.tokens))
+  return { models, rows, unit, top: top ?? null }
 }

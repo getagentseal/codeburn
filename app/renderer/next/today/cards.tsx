@@ -14,7 +14,7 @@ import { useKept } from '../place'
 import { idsOf, timeText, titleOf, type Pull } from '../pulls/rules'
 import { stateText } from '../pulls/words'
 import { outcomeOf, resultsOf } from '../sessions/rows'
-import { asOfText, clockText, longDay, pastText, percentText } from '../text'
+import { ahead, asOfText, clockText, longDay, pastText, percentText } from '../text'
 import { openSession, type OnSession } from './DayCard'
 import { dearOf, decidingOf, missingOf, roomsOf, waitingOf, workedOf, type liveOf, type Worked } from './rules'
 import { amountOf, counted, nameOf } from './words'
@@ -138,7 +138,7 @@ export function YesterdayCard({ day, data, failed, outcome, account, toolName, o
   const top = worked.slice(0, COSTLIEST).filter(session => session.cost > 0)
   const { missing, agree } = block ? missingOf(block) : { missing: 0, agree: true }
   const partOf = ({ cost: own, project }: Worked, first: boolean) => count > 1 && agree
-    ? t(`next.today.yesterday.${first && own > missing ? 'costliest' : 'share'}`, { share: percentText(own / Math.max(cost, cost - missing)) }) : project ?? ''
+    ? t(`next.today.yesterday.${first && own > missing && ahead(top, amountOf) ? 'costliest' : 'share'}`, { share: percentText(own / Math.max(cost, cost - missing)) }) : project ?? ''
   const line = (session: Worked, share: string) => (
     <li key={session.key}>
       <b>{amountOf(session)}</b>
