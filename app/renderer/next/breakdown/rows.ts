@@ -124,6 +124,8 @@ export function toneOf(item: Item): Tone {
 export type Lead =
   | { kind: 'only' | 'half'; name: string; project?: string }
   | { kind: 'few'; count: number; all: number; share: number }
+  /** `share` is a whole percent none is above. */
+  | { kind: 'spread'; all: number; share: number }
   | { kind: 'most'; name: string; value: number }
   | { kind: 'plain' }
 
@@ -139,6 +141,7 @@ export function leadOf({ items, others, total, unit }: Listing): Lead {
   if (top.value > total / 2) return { kind: 'half', ...about }
   let part = 0
   const count = named.findIndex(item => (part += item.value) >= total / 2) + 1
+  if (count > Math.max(MOST, all / 4)) return { kind: 'spread', all, share: Math.ceil(top.value / total * 100 - 1e-9) / 100 }
   return count > 1 && count < all ? { kind: 'few', count, all, share: part / total } : { kind: 'plain' }
 }
 
@@ -147,12 +150,16 @@ export function leadOf({ items, others, total, unit }: Listing): Lead {
 const MOST = 12
 /** A name with less of the whole than this has no room for its own area. */
 const LEAST = 0.008
+/** Without its name it can be this small. */
+const BARE = 0.002
 
 /** The names that get an area, and what the others add up to. */
 export function areasOf({ items, others, total }: Pick<Listing, 'items' | 'others' | 'total'>): { items: Item[]; rest: { count: number; value: number } | null } {
   const used = items.filter(item => item.value > 0), named = used.filter(item => item.name !== null)
   const far = named.findIndex((item, i) => i >= MOST || item.value < total * LEAST)
   let keep = far < 0 ? named.length : far
+  // One box for all the others says nothing where they are nearly everything: how evenly it is spread does.
+  if (sum(named.slice(0, keep), item => item.value) < total / 4) keep = named.filter(item => item.value >= total * BARE).length
   // One more name takes no more room than "1 other".
   if (named.length - keep === 1 && !others) keep = named.length
   const left = named.slice(keep), count = left.length + (others?.count ?? 0)

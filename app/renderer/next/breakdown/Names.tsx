@@ -46,10 +46,11 @@ export function Names(props: Props) {
   const alone = items.length === 1 && !listing.others
   const lead = leadOf(listing), head = unitName(by, unit)
   const title = lead.kind === 'plain' ? t('next.breakdown.title.plain', { what: head, by: t(`next.breakdown.by.${by}`) })
+    : lead.kind === 'spread' ? t(`next.breakdown.title.spread.${unit}`, { count: wholeText(lead.all), share: percentText(lead.share) })
     : lead.kind === 'few' ? t(`next.breakdown.title.few.${unit}`, { count: lead.count, all: wholeText(lead.all), share: percentText(lead.share) })
       : lead.kind === 'most' ? t(`next.breakdown.title.most.${by}`, { name: nameText(by, lead.name), count: wholeText(lead.value) })
         : t(`next.breakdown.title.${lead.kind}.${unit}`, { name: nameText(by, lead.name, lead.project) })
-  const { rest } = areasOf(listing)
+  const { items: drawn, rest } = areasOf(listing)
   const tones = compared && unit === 'cost' ? (['more', 'same', 'less'] as const).filter(tone => items.some(item => item.value > 0 && toneOf(item) === tone)) : []
   const halves = compared?.than.kind === 'halves' ? '.halves' : ''
   const legend = (tone: Tone) => tone === 'same' ? t('next.breakdown.legend.same') : t(`next.breakdown.legend.${tone}${halves}`, halves ? undefined : { than })
@@ -60,7 +61,7 @@ export function Names(props: Props) {
       <div className="cb-breakdown-all">
         <div className="cb-head"><div><h2>{title}</h2><p className="cb-hint">{hint}</p></div></div>
         <Areas listing={listing} data={data} chosen={one?.id} label={title} onChoose={setChosen} onRest={rows.length > shown.length ? () => setAll(true) : undefined} />
-        {total > 0 && (
+        {drawn.length > 0 && (
           <ul className="cb-legend">
             {tones.length ? tones.map(tone => <li key={tone}><i className="cb-dot cb-breakdown-tone" style={{ '--c': `color-mix(in oklab, var(--accent) ${TONES[tone]}, var(--tile))` }} />{legend(tone)}</li>) : <li className="cb-sub">{t('next.breakdown.legend.area')}</li>}
             {rest && <li><i className="cb-dot cb-hatch" style={{ '--c': 'var(--series-rest)' }} />{t('next.over.moves.others', { count: wholeText(rest.count) })}</li>}

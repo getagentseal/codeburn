@@ -47,12 +47,12 @@ export function Areas({ listing, data, chosen, label, onChoose, onRest }: {
   useMarks(box)
   const { by, unit, total } = listing
   const { items, rest } = areasOf(listing)
+  if (!items.length) return null
   const areas = items.map((item): Area => ({
     key: `=${item.id}`, value: item.value, name: nameText(by, item.name, item.project), ...(by === 'folder' && item.name && !item.name.startsWith('@') ? { short: item.name.split(/[\\/]/).pop() } : {}), ...(by === 'branch' && item.project ? { project: item.project } : {}), amount: amountOf(by, unit, item, data).text, more: shiftText(item),
     ...(item.name === null ? { look: 'cb-hatch' } : {}), tone: TONES[toneOf(item)], on: item.id === chosen, onClick: () => onChoose(item.id),
   }))
   if (rest) areas.push({ key: 'rest', value: rest.value, name: t('next.over.moves.others', { count: rest.count }), amount: unitText(unit, rest.value), more: '', look: 'rest cb-hatch', onClick: onRest })
-  if (!areas.length) return null
   const squares = squaresOf(areas.map(area => area.value), w, h)
   return (
     <div ref={box} className={areas.length === 1 ? 'cb-areas cb-breakdown-areas one' : 'cb-areas cb-breakdown-areas'} role="group" aria-label={label} style={{ '--tall': `${(ROWS - Math.min(ROWS, Math.max(5, listing.items.length))) * 20}px` }} onKeyDown={event => walkMarks(event)}>

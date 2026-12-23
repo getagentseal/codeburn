@@ -129,6 +129,8 @@ describe('the title', () => {
     expect(leadOf(listing([30, 25, 20, 15], { others: { count: 9, value: 10 } }))).toEqual({ kind: 'few', count: 2, all: 13, share: 0.55 })
     // A name without a price is one of them.
     expect(leadOf(listing([30, 25, 20, 15, 10, 0]))).toMatchObject({ all: 6 })
+    expect(leadOf(listing(Array.from({ length: 260 }, () => 1)))).toEqual({ kind: 'spread', all: 260, share: 0.01 })
+    expect(leadOf(listing(Array.from({ length: 28 }, (_, i) => i ? 3 : 4)))).toEqual({ kind: 'spread', all: 28, share: 0.05 })
     expect(leadOf(listing([9, 0]))).toMatchObject({ kind: 'half' })
   })
   it('says nothing about the whole while more than a tenth has no name', () => {
@@ -144,10 +146,15 @@ describe('the title', () => {
 
 describe('the areas', () => {
   const many = (n: number) => areasOf(listing(Array.from({ length: n }, (_, i) => n - i)))
-  it.each([[1, 1, null], [2, 2, null], [12, 12, null], [13, 13, null], [14, 12, 2], [60, 12, 48], [177, 12, 165]])('of %i names are %i and the rest', (n, shown, rest) => {
+  it.each([[1, 1, null], [2, 2, null], [12, 12, null], [13, 13, null], [14, 12, 2], [60, 12, 48], [177, 146, 31]])('of %i names are %i and the rest', (n, shown, rest) => {
     const { items, rest: left } = many(n)
     expect([items.length, left?.count ?? null]).toEqual([shown, rest])
     expect(items.reduce((sum, item) => sum + item.value, 0) + (left?.value ?? 0)).toBe(n * (n + 1) / 2)
+  })
+  it('show how evenly it is spread when all are small, and nothing when they are too small for that', () => {
+    const equal = (n: number) => areasOf(listing(Array.from({ length: n }, () => 1)))
+    expect([equal(260).items.length, equal(260).rest]).toEqual([260, null])
+    expect([equal(900).items.length, equal(900).rest]).toEqual([0, { count: 900, value: 900 }])
   })
   it('fold names too small to see, leave out zeros, and keep what nobody recorded', () => {
     const { items, rest } = areasOf(listing([900, 90, 4, 3, 2, 0], {}, i => i === 4 ? { name: null } : {}))
