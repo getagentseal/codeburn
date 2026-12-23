@@ -7,8 +7,8 @@ import type { MenubarPayload } from '../../menubar-json.js'
 import type { OptimizeJsonReport } from '../../optimize.js'
 import type { SessionRow } from '../../sessions-report.js'
 import type { SessionWhy } from '../../session-why.js'
-import { createMoney, dayKey, type Money } from '../draw/numbers.js'
-import type { PeriodId, State } from '../state.js'
+import { createMoney, dateOf, dayKey, type Money } from '../draw/numbers.js'
+import { dayOf, dayPeriod, type PeriodId, type State } from '../state.js'
 import type { ComputerView } from './computer.js'
 import { type PeriodView, periodView, type SessionDetailRow, type SessionView, type Usage, withSessionDetails } from './period.js'
 import type { PlanReading } from './plans.js'
@@ -30,6 +30,10 @@ export type Data = {
   yesterday: { day: string; costs: number[] } | null
   /// Null until CodeBurn has looked for running sessions.
   live: LiveSession[] | null
+  /// The first day anything was used. Null until it is known.
+  firstDay: string | null
+  /// Every tool known when one of them was chosen. Null while all are shown.
+  tools: Array<{ key: string; name: string }> | null
   /// When each period on hand was read.
   readAt: Partial<Record<PeriodId, Date>>
   plans: PlanReading[]
@@ -63,9 +67,25 @@ export const isPart = (scope: Scope): boolean => scope.provider !== 'all' || isP
 
 export function emptyData(scope: Scope = EVERYTHING): Data {
   return {
-    money: createMoney({ symbol: '$', rate: 1, digits: 2 }), periods: {}, details: {}, shell: {}, daily: new Map(), yesterday: null, live: null, readAt: {}, plans: [], computer: null,
+    money: createMoney({ symbol: '$', rate: 1, digits: 2 }), periods: {}, details: {}, shell: {}, daily: new Map(), yesterday: null, live: null, firstDay: null, tools: null, readAt: {}, plans: [], computer: null,
     findings: null, models: null, comparisons: {}, insights: {}, reading: null, empty: false, scope, failures: {},
   }
+}
+
+export const readPeriods = (data: Data): PeriodView[] => Object.values(data.periods).filter(period => period !== undefined)
+
+/// Every tool any time read so far has, used or only found on this computer.
+export function toolsOf(data: Data): Array<{ key: string; name: string }> {
+  const names = new Map(readPeriods(data).flatMap(({ rows, toolsFound }) => [...toolsFound, ...rows.tool].flatMap(({ key, name }): Array<[string, string]> => key && name ? [[key, name]] : [])))
+  return [...names].map(([key, name]) => ({ key, name })).sort((a, b) => a.name.localeCompare(b.name))
+}
+
+/// The day so many days after another one, which is `today` when it is that. Null before anything was used, and after today.
+export function dayBeside({ periods, firstDay }: Data, day: string, step: number): PeriodId | null {
+  const date = dateOf(day), today = periods.today?.to
+  const next = dayKey(new Date(date.getFullYear(), date.getMonth(), date.getDate() + step))
+  if (!today || next > today || (firstDay !== null && next < firstDay)) return null
+  return next === today ? 'today' : dayPeriod(next)
 }
 
 /// A question, and how its answer changes the data.
@@ -90,7 +110,8 @@ export const scopeArgs = (scope: Scope): string[] => [
 ]
 
 function periodArgs(period: PeriodId, scope: Scope): string[] {
-  return period === 'custom' ? ['--from', scope.custom!.from, '--to', scope.custom!.to] : ['--period', period]
+  const day = dayOf(period)
+  return day !== null ? ['--from', day, '--to', day] : period === 'custom' ? ['--from', scope.custom!.from, '--to', scope.custom!.to] : ['--period', period]
 }
 
 function takePeriod(period: PeriodId, data: Data, answer: unknown, now: Date): Partial<Data> {
@@ -101,6 +122,7 @@ function takePeriod(period: PeriodId, data: Data, answer: unknown, now: Date): P
     money: createMoney({ symbol: currency.symbol, rate: currency.rate, digits: getFractionDigits(currency.code) }),
     periods: { ...data.periods, [period]: details ? withSessionDetails(view, details) : view },
     daily: new Map(payload.history.daily.map(day => [day.date, day.cost])),
+    firstDay: payload.overview!.firstDay ?? data.firstDay,
     readAt: { ...data.readAt, [period]: now },
     empty: payload.overview!.firstDay === null && view.calls === 0 && !isPart(data.scope),
     reading: hydration && hydration.totalFiles > hydration.indexedFiles ? { done: hydration.indexedFiles, total: hydration.totalFiles } : null,
@@ -198,14 +220,15 @@ export function needs(state: State, data: Data, view: { small: boolean; session:
   // `state` is the one the window shows, so a small view already asks for today only.
   const { scope } = data, again = scope.refreshSeconds > 0 ? scope.refreshSeconds * 1000 : Infinity
   const watching = again < Infinity && (view.small || state.page === 'live')
-  const { page } = state, period = shownPeriodId({ state, data })
-  const read = (id: PeriodId, usual: number): Need => {
-    const need = periodNeed(id, scope, usual)
+  // A day that is over stays as it is.
+  const { page } = state, period = shownPeriodId({ state, data }), usual = dayOf(period) === null ? again : Infinity
+  const read = (id: PeriodId, maxAge: number): Need => {
+    const need = periodNeed(id, scope, maxAge)
     if (!data.periods[id]?.isPartial) return need
-    return data.reading ? { ...need, maxAge: PART_AGE, soon: true } : { ...need, maxAge: Math.min(usual, BUSY_AGE) }
+    return data.reading ? { ...need, maxAge: PART_AGE, soon: true } : { ...need, maxAge: Math.min(maxAge, BUSY_AGE) }
   }
   const list: Need[] = [read('today', watching ? LIVE_AGE : again)]
-  if (period !== 'today') list.push(read(period, again))
+  if (period !== 'today') list.push(read(period, usual))
   if (page === 'plans' || page === 'overview') list.push(read('month', again))
   if (view.session && isExplained(view.session)) list.push(insightNeed(view.session, view.now))
   if (page === 'optimize') list.push(findingsNeed(scope))
@@ -215,11 +238,11 @@ export function needs(state: State, data: Data, view: { small: boolean; session:
     if (pair) list.push(pairNeed(pair[0].model, pair[1].model, scope))
   }
   // Its menu lists the tools used at any time.
-  if (state.overlay?.kind === 'menu' && state.overlay.menu === 'tool' && !scope.custom) list.push(read('lifetime', Infinity))
+  if (state.overlay?.kind === 'menu' && state.overlay.menu === 'tool' && scope.provider === 'all' && !scope.custom) list.push(read('lifetime', Infinity))
   if (data.reading) return list
   if (state.chart === 'total' && period === 'today') list.push(yesterdayNeed(scope, view.now))
-  if (page === 'sessions' || page === 'overview' || page === 'live' || page === 'breakdown') list.push(detailsNeed(period, scope, again))
-  if ((page === 'overview' && !state.hidden.includes('shell')) || (page === 'breakdown' && state.tab === 'actions')) list.push(shellNeed(period, scope, again))
+  if (page === 'sessions' || page === 'overview' || page === 'live' || page === 'breakdown') list.push(detailsNeed(period, scope, usual))
+  if ((page === 'overview' && !state.hidden.includes('shell')) || (page === 'breakdown' && state.tab === 'actions')) list.push(shellNeed(period, scope, usual))
   list.push(findingsNeed(scope), ...AHEAD.map(id => read(id, Infinity)))
   return list.filter((need, i) => list.findIndex(other => other.key === need.key) === i)
 }

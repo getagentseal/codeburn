@@ -2,10 +2,11 @@
 
 import { shownPeriodId } from '../data/data.js'
 import { percent } from '../draw/numbers.js'
+import { chip } from '../draw/parts.js'
 import type { Area } from '../draw/screen.js'
 import { textWidth } from '../draw/text.js'
 import type { Tone } from '../draw/theme.js'
-import type { PeriodId } from '../state.js'
+import { dayOf, type PeriodId, showTool } from '../state.js'
 import { atLeast, type Context, nameOfPeriod, scopeWords } from './context.js'
 
 type Part = [text: string, tone: Tone]
@@ -15,7 +16,7 @@ const ALIKE = 0.05
 function inPeriod(ctx: Context, id: PeriodId): string {
   if (id === 'today') return ' today'
   if (id === 'lifetime') return ' in all'
-  const { custom } = ctx.data.periods, word = id !== 'custom' ? 'in' : custom && custom.from === custom.to ? 'on' : 'from'
+  const { custom } = ctx.data.periods, word = dayOf(id) !== null ? 'on' : id !== 'custom' ? 'in' : custom && custom.from === custom.to ? 'on' : 'from'
   return ` ${word} ${nameOfPeriod(ctx, id)}`
 }
 
@@ -46,4 +47,6 @@ export function headline(ctx: Context, area: Area): void {
     if (x >= area.x + area.w - 1) return
     x = screen.put(x, area.y, screen.cut(text, area.x + area.w - 1 - x), tone, { bold: tone !== 'ink' })
   }
+  const all = 'Show all tools'
+  if (ctx.data.scope.provider !== 'all' && x + textWidth(all) + 5 <= area.x + area.w) chip(screen, x + 2, area.y, all, { action: showTool('all'), tip: all })
 }

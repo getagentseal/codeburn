@@ -1,14 +1,14 @@
 /// The short menus: time, more pages, colors, tools, what the Overview shows and the two compared models.
 
 import { getShortModelName } from '../../models.js'
-import { comparedModels } from '../data/data.js'
+import { comparedModels, dayBeside, toolsOf } from '../data/data.js'
 import { panel } from '../draw/parts.js'
 import { textWidth } from '../draw/text.js'
 import { THEME_IDS, THEMES } from '../draw/theme.js'
 import { type Context, nameOfPeriod, onlyTool, shownPeriod } from '../panels/context.js'
 import { SPLIT_TITLES } from '../panels/splits.js'
 import { measureTitle } from '../panels/work.js'
-import { type Action, type MenuId, type PanelId, PANELS, PERIODS } from '../state.js'
+import { type Action, type MenuId, type PanelId, PANELS, PERIODS, showTool } from '../state.js'
 import { coverPage } from './box.js'
 
 export const MENU_LIST = 'menu'
@@ -27,21 +27,25 @@ const panelName = (id: PanelId): string => {
 export function menuChoices(ctx: Context, menu: MenuId): Choice[] {
   const { state, data, screen } = ctx
   switch (menu) {
-    case 'period': return [...(data.scope.custom ? ['custom' as const] : []), ...PERIODS].map(id => ({ name: nameOfPeriod(ctx, id), action: { do: 'period', period: id }, chosen: state.period === id }))
+    case 'period': {
+      const today = data.periods.today?.to, yesterday = today ? dayBeside(data, today, -1) : null
+      return [...new Set([...(data.scope.custom ? ['custom' as const] : []), ...PERIODS, ...(yesterday ? [yesterday] : []), state.period])]
+        .map(id => ({ name: id === yesterday ? 'Yesterday' : nameOfPeriod(ctx, id), action: { do: 'period', period: id }, chosen: state.period === id }))
+    }
     case 'more': return (['optimize', 'compare'] as const).map(page => ({ name: page === 'optimize' ? 'Optimize' : 'Compare', action: { do: 'go', page }, chosen: state.page === page }))
     case 'theme': return screen.coarse
       ? [{ name: 'Color sets need a terminal with more colors', action: { do: 'close' }, chosen: false }]
       : THEME_IDS.map(id => ({ name: THEMES[id].name, action: { do: 'theme', theme: id }, chosen: state.theme === id }))
     case 'tool': {
-      const { tool: chosen, ...rest } = state.filter, onSessions = state.page === 'sessions'
-      const show = (tool?: string): Action => onSessions ? { do: 'filter', filter: tool ? { ...rest, tool } : rest, bucket: state.bucket } : { do: 'go', page: 'sessions', filter: tool ? { tool } : {} }
+      const { provider } = data.scope, all: Choice = { name: 'All tools', action: showTool('all'), chosen: provider === 'all' }
+      if (provider !== 'all') return [all, ...(data.tools ?? [{ key: provider, name: onlyTool(ctx)! }]).map(({ key, name }): Choice => ({ name, action: showTool(key), chosen: key === provider, tip: `Only ${name}` }))]
       const period = shownPeriod(ctx)
       // A session without a cost and without tokens is in no row of the split.
-      const used = [...new Set([...period?.rows.tool ?? [], ...period?.sessionList.map(({ tool, toolKey }) => ({ name: tool, key: toolKey })) ?? []].flatMap(row => row.name && row.key && row.key !== data.scope.provider ? [row.name] : []))]
+      const used = new Map([...period?.sessionList.map(({ tool, toolKey }) => ({ name: tool, key: toolKey })) ?? [], ...period?.rows.tool ?? []].flatMap(({ key, name }): Array<[string, string]> => key && name ? [[key, name]] : []))
       return [
-        { name: onlyTool(ctx) ?? 'All tools', action: show(), chosen: onSessions && !chosen },
-        ...used.map(name => ({ name, action: show(name), chosen: chosen === name })),
-        ...otherTools(ctx, used).map((name): Choice => ({ name, action: { do: 'go', page: 'sessions', period: 'lifetime', filter: { tool: name } }, chosen: false, tip: `${name}, not used in this time. Opens all of its sessions`, isFaint: true })),
+        all,
+        ...[...used].map(([key, name]): Choice => ({ name, action: showTool(key), chosen: false, tip: `Only ${name}` })),
+        ...toolsOf(data).filter(({ key }) => !used.has(key)).map(({ key, name }): Choice => ({ name, action: showTool(key, 'lifetime'), chosen: false, tip: `Only ${name}, not used in this time. Shows all of its time`, isFaint: true })),
       ]
     }
     case 'panels': return [
@@ -56,14 +60,6 @@ export function menuChoices(ctx: Context, menu: MenuId): Choice[] {
       return [...data.models ?? []].sort((a, b) => b.editTurns - a.editTurns).filter(model => model.model !== other).map(({ model }) => ({ name: getShortModelName(model), action: { do: 'compare', side: menu, model }, chosen: model === own }))
     }
   }
-}
-
-/// Tools used at another time. Until all of the past is read, the ones with files on this computer stand in for it.
-function otherTools({ data }: Context, used: string[]): string[] {
-  if (data.scope.provider !== 'all' || data.scope.custom) return []
-  const { lifetime } = data.periods, periods = lifetime ? [lifetime] : Object.values(data.periods)
-  const names = periods.flatMap(period => [...period.rows.tool.flatMap(row => row.name && row.key ? [row.name] : []), ...(lifetime ? [] : period.toolsFound.map(tool => tool.name))])
-  return [...new Set(names)].filter(name => !used.includes(name)).sort((a, b) => a.localeCompare(b))
 }
 
 /// Where each menu hangs: below what opened it.

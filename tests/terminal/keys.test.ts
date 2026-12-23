@@ -48,6 +48,31 @@ describe('the keys', () => {
     expect([window.press(RIGHT).state.period, window.press(LEFT, LEFT).state.period]).toEqual(['week', 'lifetime'])
   })
 
+  it('go to one day, to the days beside it, and back to today', () => {
+    const window = new Window({}, 120, 34, fullData({ firstDay: '2026-03-16' }))
+    expect([window.press('d'), window.press(LEFT)].length && window.state.period).toBe('day:2026-03-16')
+    expect(window.press(LEFT).status).toContain('Nothing was used before this day.')
+    expect([window.press(RIGHT).state.period, window.press(RIGHT).state.period]).toEqual(['day:2026-03-17', 'today'])
+    expect(window.press('d', 'd').state.period).toBe('today')
+    expect(window.press('l', 'd').state).toMatchObject({ page: 'overview', period: 'day:2026-03-17' })
+    expect(window.press('b').state).toMatchObject({ page: 'plans', period: 'today' })
+    expect(window.press('s', 'd').state).toMatchObject({ page: 'sessions', period: 'day:2026-03-17' })
+    expect(new Window({}, 120, 34, fullData({ firstDay: '2026-03-18' })).press('d').status).toContain('Nothing was used before today.')
+  })
+
+  it('come back from a day to the time its bar was in', () => {
+    const window = new Window({ period: '30days' }, 160, 50).click('Open Tue 17 Mar')
+    expect(window.state).toMatchObject({ page: 'overview', period: 'day:2026-03-17' })
+    expect(window.press('b').state).toMatchObject({ page: 'overview', period: '30days' })
+  })
+
+  it('show one tool everywhere, without a filter from before', () => {
+    const window = new Window({ page: 'sessions', filter: { tool: 'Claude', project: 'atlas' }, bucket: 9, pick: 'a atlas' }).press('p').click('Only codex')
+    expect(window.effects.at(-1)).toEqual({ do: 'effect', effect: { run: 'showTool', tool: 'codex' } })
+    expect(window.state).toMatchObject({ page: 'sessions', period: 'today', filter: {}, bucket: null, pick: null, overlay: null })
+    expect(window.press('p').click('Only Kimi Code, not used in this time. Shows all of its time').state.period).toBe('lifetime')
+  })
+
   it('turn dollars into tokens and back, where there are any', () => {
     const window = new Window({}, 160, 50)
     expect(window.press('u').state.unit).toBe('tokens')

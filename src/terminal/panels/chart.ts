@@ -1,6 +1,6 @@
 /// What each hour, day or week cost, or its tokens, as bars or as a running total against the time before.
 
-import { type Data, dayBefore, shownPeriodId } from '../data/data.js'
+import { type Data, dayBefore, dayBeside, shownPeriodId } from '../data/data.js'
 import type { Bucket, PeriodView } from '../data/period.js'
 import { compact, dateOf, dayKey, dayMonth, hourLabel, weekday } from '../draw/numbers.js'
 import { DotCanvas } from '../draw/dots.js'
@@ -84,8 +84,9 @@ function barChart(ctx: Context, area: Area, period: PeriodView, tabs: PanelOptio
       if (part > 0) screen.put(x, y, screen.chars.eighths[part]!.repeat(width), bar === pointed ? 'ink' : 'orange')
       else if (row === 0) screen.put(x, y, screen.chars.floor.repeat(width), 'track')
     }
-    // The sessions page can show one hour or one day, so nothing longer is a link.
-    if (bar.size > 0 && period.unit !== 'week' && each === 1) screen.click({ x, y: room.y, w: width, h: height + 1 }, { do: 'go', page: 'sessions', period: period.id, bucket: bar.first }, `Sessions, ${barName(period, bar)}`, { glow: 'none' })
+    // A day opens as a time of its own, an hour as a list of its sessions. Nothing longer is a link.
+    const day = typeof bar.first === 'string' && period.unit === 'day' ? dayBeside(data, bar.first, 0) : null
+    if (bar.size > 0 && each === 1 && (day || period.unit === 'hour')) screen.click({ x, y: room.y, w: width, h: height + 1 }, day ? { do: 'go', page: 'overview', period: day } : { do: 'go', page: 'sessions', period: period.id, bucket: bar.first }, `${day ? 'Open' : 'Sessions,'} ${barName(period, bar)}`, { glow: 'none' })
   })
   if (room.h > 1) barLabels(ctx, period, bars, { x: start, y: room.y + height, w: room.x + room.w - start, h: 1 }, step, width)
 }

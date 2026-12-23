@@ -39,6 +39,7 @@ export type Characters = {
   atLeast: string
   ellipsis: string
   back: string
+  next: string
   thumb: string
   rail: string
 }
@@ -46,13 +47,13 @@ export type Characters = {
 export const FULL_CHARACTERS: Characters = {
   plain: false, bar: '▆', rest: '▆', thin: '▂', eighths: ' ▁▂▃▄▅▆▇█', floor: '▁',
   frame: { topLeft: '╭', topRight: '╮', bottomLeft: '╰', bottomRight: '╯', across: '─', down: '│' },
-  up: '▲', down: '▼', dot: '●', atLeast: '≥', ellipsis: '…', back: '‹', thumb: '┃', rail: '│',
+  up: '▲', down: '▼', dot: '●', atLeast: '≥', ellipsis: '…', back: '‹', next: '›', thumb: '┃', rail: '│',
 }
 /// For `TERM=dumb`, old Windows consoles and languages other than UTF-8.
 export const PLAIN_CHARACTERS: Characters = {
   plain: true, bar: '#', rest: '.', thin: '-', eighths: ' __..##|#', floor: '_',
   frame: { topLeft: '+', topRight: '+', bottomLeft: '+', bottomRight: '+', across: '-', down: '|' },
-  up: '+', down: '-', dot: '*', atLeast: '>=', ellipsis: '...', back: '<', thumb: '#', rail: '|',
+  up: '+', down: '-', dot: '*', atLeast: '>=', ellipsis: '...', back: '<', next: '>', thumb: '#', rail: '|',
 }
 
 const BLANK: Cell = { text: ' ', fg: 'default' }

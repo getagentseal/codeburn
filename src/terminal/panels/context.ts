@@ -1,6 +1,6 @@
 /// What every panel and page gets to draw with, and the questions several of them ask.
 
-import { type Data, isPart, shownPeriodId } from '../data/data.js'
+import { type Data, isPart, readPeriods, shownPeriodId } from '../data/data.js'
 import { inBucket, periodName, type PeriodView, type SessionView, type Tokens } from '../data/period.js'
 import type { PlanView } from '../data/plans.js'
 import { clock, compact, count, dateOf, dayKey, dayMonth, hourLabel, weekday } from '../draw/numbers.js'
@@ -18,13 +18,13 @@ export const isSmall = (width: number, height: number): boolean => width < WIDTH
 export const nameOfPeriod = (ctx: Context, id: PeriodId): string => id === 'custom' && ctx.data.scope.custom?.name || periodName(id, ctx.now)
 
 /// The tool given on the command line, by its own name once a session of it is read.
-export function onlyTool({ data }: Context): string | null {
+export function onlyTool({ data }: Pick<Context, 'data'>): string | null {
   const { provider } = data.scope
-  return provider === 'all' ? null : Object.values(data.periods).flatMap(period => period.rows.tool).find(row => row.key === provider)?.name ?? provider
+  return provider === 'all' ? null : readPeriods(data).flatMap(period => period.rows.tool).find(row => row.key === provider)?.name ?? provider
 }
 
 /// What the command line leaves out, in words: a part must never look like the whole.
-export function scopeWords(ctx: Context): string {
+export function scopeWords(ctx: Pick<Context, 'data'>): string {
   const { scope } = ctx.data, names = (paths: string[]): string => paths.map(path => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path).join(', ')
   if (!isPart(scope)) return ''
   const only = [onlyTool(ctx) ?? '', scope.project.length ? `in ${names(scope.project)}` : ''].filter(Boolean).join(' ')

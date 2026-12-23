@@ -39,10 +39,10 @@ function filterLine(ctx: Context, area: Area): void {
   screen.click({ x: area.x + 1, y: area.y, w: room, h: 1 }, { do: 'search', text: state.search, typing: true }, 'Search titles, projects, models and tools')
   let x = area.x + room + 2
   const end = area.x + area.w, remove = { tip: 'Remove this filter' }
-  if (area.w >= WIDTH.paired) x = chip(screen, x, area.y, `${state.filter.tool ?? onlyTool(ctx) ?? 'All tools'} ${screen.chars.down}`, { action: { do: 'open', overlay: { kind: 'menu', menu: 'tool' } }, tip: 'Show one tool' }, { selected: state.filter.tool !== undefined })
+  if (area.w >= WIDTH.paired) x = chip(screen, x, area.y, `${onlyTool(ctx) ?? 'All tools'} ${screen.chars.down}`, { action: { do: 'open', overlay: { kind: 'menu', menu: 'tool' } }, tip: 'Show one tool' }, { selected: onlyTool(ctx) !== null })
   for (const field of ['project', 'model', 'tool'] as const) {
     const value = state.filter[field]
-    if (value === undefined || (field === 'tool' && area.w >= WIDTH.paired) || end - x < 10) continue
+    if (value === undefined || end - x < 10) continue
     const { [field]: _, ...rest } = state.filter
     x = chip(screen, x, area.y, `${screen.cut(value, Math.min(22, end - x - 5))} x`, { action: { do: 'filter', filter: rest as SessionFilter, bucket: state.bucket }, ...remove }, { selected: true })
   }

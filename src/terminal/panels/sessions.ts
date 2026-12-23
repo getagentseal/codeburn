@@ -38,6 +38,8 @@ export function sessionPanel(ctx: Context, area: Area, options: SessionListOptio
     if (full && room.h > 2) chip(screen, room.x, room.y + 2, 'Show all', { action: { do: 'go', page: 'sessions' }, tip: 'Remove search and filters' }, { selected: true })
     return
   }
+  // In one day only the hour tells its sessions apart.
+  const day = period && period.from === period.to ? period.to : dayKey(now)
   const most = Math.max(...rows.map(row => sizeOf(ctx, row) ?? 0), 0.01), short = (text: string): string => screen.cut(text, COLUMN_ROOM)
   const details: Array<Column<SessionView>> = [
     { text: row => short(row.model ?? ''), tone: row => makerTone(row.model ?? row.tool), leaves: byTokens(ctx) ? 7 : 4, head: 'model', sort: 'model' },
@@ -51,7 +53,7 @@ export function sessionPanel(ctx: Context, area: Area, options: SessionListOptio
     columns: [
       { text: row => row.title && !options.isOneProject ? short(row.project ?? '') : '', leaves: 2, head: 'project', sort: 'project' },
       ...(full ? details : []),
-      { text: row => dayKey(row.start) === dayKey(now) ? clock(row.start) : dayMonth(row.start), tone: 'mute', leaves: 3, head: 'started', sort: 'time' },
+      { text: row => dayKey(row.start) === day ? clock(row.start) : dayMonth(row.start), tone: 'mute', leaves: 3, head: 'started', sort: 'time' },
       { text: row => sizeText(ctx, row, room.w), tone: row => sizeTone(ctx, row), head: state.unit, sort: 'cost' },
     ],
     // Without a title the project is all there is to say, so it is not said twice.

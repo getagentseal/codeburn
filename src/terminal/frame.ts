@@ -1,9 +1,9 @@
 /// One whole frame: the tab bar, a page, the bottom line, and a box on top. Drawn from the state and
 /// the data alone, so the same input always gives the same frame.
 
-import { type Data, shownPeriodId } from './data/data.js'
+import { type Data, dayBeside, shownPeriodId } from './data/data.js'
 import type { PlanView } from './data/plans.js'
-import { clock, moment, percent } from './draw/numbers.js'
+import { clock, dateOf, dayMonth, moment, percent } from './draw/numbers.js'
 import { bar, chip, panel } from './draw/parts.js'
 import { type Area, type Characters, type Click, contains, Screen } from './draw/screen.js'
 import { textWidth } from './draw/text.js'
@@ -24,7 +24,7 @@ import { headline, needsHeadline } from './panels/headline.js'
 import { runningSessions } from './panels/live.js'
 import { pageWheel } from './panels/long.js'
 import { invitePlans, READ_LIMITS } from './panels/plans.js'
-import { type Action, canGoBack, initialState, otherUnit, type PageId, PERIODS, type State, UNIT_PAGES } from './state.js'
+import { type Action, canGoBack, dayOf, hasPeriod, initialState, otherUnit, type PageId, type PeriodId, PERIODS, type State, UNIT_PAGES } from './state.js'
 import { TABS } from './tabs.js'
 
 export type View = { width: number; height: number; theme: Theme; chars: Characters; now: Date; plans: PlanView[]; mouse: boolean }
@@ -32,8 +32,6 @@ export type View = { width: number; height: number; theme: Theme; chars: Charact
 const PAGES: Record<PageId, (ctx: Context, area: Area) => void> = {
   overview: overviewPage, live: livePage, sessions: sessionsPage, breakdown: breakdownPage, plans: plansPage, optimize: optimizePage, compare: comparePage,
 }
-/// The time in the top right corner says nothing on these.
-const WITHOUT_PERIOD: PageId[] = ['live', 'plans', 'optimize', 'compare']
 
 /// The state as a window of this size can show it. Small views have one page, and Live is always about today.
 export function shownState(state: State, width: number, height: number): State {
@@ -83,11 +81,12 @@ function tipOf(screen: Screen, click: Click): string {
 const TIGHT_TAIL: PageId[] = ['optimize', 'compare'], BRAND = 'CodeBurn'
 
 function topBar(ctx: Context): void {
-  const { screen, state, now } = ctx, { width, chars } = screen, tight = width < WIDTH.paired, running = runningSessions(ctx).length, pad = tight ? '' : ' '
+  const { screen, state, data, now } = ctx, { width, chars } = screen, tight = width < WIDTH.paired, running = runningSessions(ctx).length, pad = tight ? '' : ' '
   const tabs = TABS.filter(({ page }) => !tight || !TIGHT_TAIL.includes(page)).map(tab => ({ ...tab, label: `${pad}${tab.page === 'live' && running && !tight ? `${tab.name} ${running}` : tab.name}${pad}` }))
   const times = PERIODS.map(id => ({ id, label: ` ${id === 'month' ? 'Month' : nameOfPeriod(ctx, id)} ` }))
   const wide = (labels: Array<{ label: string }>): number => labels.reduce((sum, { label }) => sum + textWidth(label), 0), spare = width - wide(tabs) - wide(times) - 2
   let x = spare > BRAND.length + 3 ? screen.put(1, 0, BRAND, 'orange', { bold: true }) + 2 : 0
+  const left = spare - x
   for (const { page, name, key, label } of tabs) {
     const active = state.page === page, start = x
     x = screen.put(x, 0, label, active ? 'orange' : 'sub', active ? { on: 'accent', bold: true } : {})
@@ -103,14 +102,18 @@ function topBar(ctx: Context): void {
     x = screen.put(x, 0, label, active ? 'orange' : 'sub', { bold: active })
     screen.click({ x: start, y: 0, w: x - start, h: 1 }, { do: 'open', overlay: { kind: 'menu', menu: 'more' } }, 'More pages')
   }
-  if (WITHOUT_PERIOD.includes(state.page)) {
+  if (!hasPeriod(state)) {
     const says = state.page === 'live' ? clock(now) : state.page === 'optimize' ? '30 days' : state.page === 'compare' ? '6 months' : ''
     if (x + textWidth(says) + 2 < width) screen.putRight(width - 1, 0, says, 'sub')
     return
   }
-  if (spare < 0 || state.period === 'custom') {
-    const label = ` ${screen.cut(nameOfPeriod(ctx, state.period), width - x - 6)} ${chars.down} `, start = screen.putRight(width, 0, label, 'ink', { on: 'chip', bold: true })
+  const day = dayOf(state.period), today = data.periods.today?.to, yesterday = today ? dayBeside(data, today, -1) : null
+  if (spare < 0 || state.period === 'custom' || (day !== null && left < DAY_ROOM)) {
+    const name = nameOfPeriod(ctx, state.period), short = day === null ? [] : [` ${dayMonth(dateOf(day))} ${chars.down} `, ` ${dayMonth(dateOf(day))} `]
+    const steps = short.length && width - x - 6 >= textWidth(short[1]!) ? 3 : 0, room = width - x - 2 * steps
+    const label = [` ${name} ${chars.down} `, ...short].find(text => textWidth(text) <= room) ?? ` ${screen.cut(name, room - 4)} ${chars.down} `, start = screen.putRight(width - steps, 0, label, 'ink', { on: 'chip', bold: true })
     screen.click({ x: start, y: 0, w: textWidth(label), h: 1 }, { do: 'open', overlay: { kind: 'menu', menu: 'period' } }, 'Choose the time')
+    if (steps) dayArrows(ctx, day!, start - steps, width - steps)
     return
   }
   let end = width - 1
@@ -118,6 +121,24 @@ function topBar(ctx: Context): void {
     const active = state.period === id
     end = screen.putRight(end, 0, label, active ? 'ink' : 'sub', active ? { on: 'selected', bold: true } : {})
     if (!active) screen.click({ x: end, y: 0, w: textWidth(label), h: 1 }, { do: 'period', period: id }, nameOfPeriod(ctx, id))
+  }
+  if (day !== null) {
+    end = screen.putRight(end - 3, 0, ` ${nameOfPeriod(ctx, state.period)} `, 'ink', { on: 'selected', bold: true })
+    dayArrows(ctx, day, end - 3, end + textWidth(nameOfPeriod(ctx, state.period)) + 2)
+  } else if (yesterday && left >= textWidth(ONE_DAY)) {
+    end = screen.putRight(end, 0, ONE_DAY, 'sub')
+    screen.click({ x: end, y: 0, w: textWidth(ONE_DAY), h: 1 }, { do: 'period', period: yesterday }, 'One day: yesterday, or any other with the arrows')
+  }
+}
+
+/// Room for a day with its arrows, "Wed 31 Dec 2025" being the longest.
+const DAY_ROOM = 24, ONE_DAY = ' One day '
+
+function dayArrows({ screen, data }: Context, day: string, before: number, after: number): void {
+  for (const [x, step, arrow, tip] of [[before, -1, screen.chars.back, 'The day before'], [after, 1, screen.chars.next, 'The day after']] as const) {
+    const to: PeriodId | null = dayBeside(data, day, step)
+    screen.put(x, 0, ` ${arrow} `, to ? 'orange' : 'mute', { on: 'chip', bold: to !== null })
+    if (to) screen.click({ x, y: 0, w: 3, h: 1 }, { do: 'period', period: to }, tip)
   }
 }
 
@@ -129,7 +150,7 @@ function buttons(ctx: Context, small: boolean): Button[] {
   return [
     ...(canGoBack(state) ? [{ key: 'b', label: 'Back', action: { do: 'back' } as const, tip: 'One step back' }] : []),
     ...(small ? [] : [{ key: '/', label: 'Find', action: { do: 'open', overlay: { kind: 'find', text: '', index: 0 } } as const, tip: 'Find anything' }]),
-    ...(!small && wide && (state.page === 'overview' || state.page === 'sessions') ? [{ key: 'p', label: state.filter.tool ?? onlyTool(ctx) ?? 'All tools', action: { do: 'open', overlay: { kind: 'menu', menu: 'tool' } } as const, tip: 'Show one tool' }] : []),
+    ...(!small && wide ? [{ key: 'p', label: onlyTool(ctx) ?? 'All tools', action: { do: 'open', overlay: { kind: 'menu', menu: 'tool' } } as const, tip: 'Show one tool' }] : []),
     ...(!small && UNIT_PAGES.includes(state.page) ? [{ key: 'u', label: state.unit === 'cost' ? 'Tokens' : 'Cost', action: otherUnit(state), tip: state.unit === 'cost' ? 'Count in tokens: in, out and cache' : 'Count in dollars at API prices' }] : []),
     ...(state.page === 'overview' && (!small || width < WIDTH.small) ? [{ key: 'h', label: 'Panels', action: { do: 'open', overlay: { kind: 'menu', menu: 'panels' } } as const, tip: state.hidden.length ? `${state.hidden.length} hidden. Choose what is shown here` : 'Choose what is shown here' }] : []),
     ...(state.page === 'plans' ? [{ key: 'r', label: 'Read again', ...READ_LIMITS }] : []),

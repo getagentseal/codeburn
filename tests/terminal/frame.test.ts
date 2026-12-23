@@ -540,22 +540,71 @@ describe('tokens', () => {
 describe('the tool menu', () => {
   it('counts a tool as used that has a session, even one without a cost and without tokens', () => {
     const today = DATA.periods.today!, data = { ...DATA, periods: { ...DATA.periods, today: { ...today, rows: { ...today.rows, tool: today.rows.tool.filter(row => row.name !== 'codex') } } } }
-    expect(draw({ overlay: { kind: 'menu', menu: 'tool' } }, 120, 34, data).clicks.map(click => click.tip)).toContain('codex')
+    expect(draw({ overlay: { kind: 'menu', menu: 'tool' } }, 120, 34, data).clicks.map(click => click.tip)).toContain('Only codex')
   })
 
-  it('lists every tool found, and opens the past of one not used in this time', () => {
-    const screen = draw({ page: 'sessions', overlay: { kind: 'menu', menu: 'tool' } }, 120, 34), other = screen.clicks.find(click => click.tip.startsWith('Kimi Code'))
-    expect(lines(screen)).toMatch(/All tools[^]*Claude[^]*codex[^]*opencode/)
-    // All of the past is read, and Kimi Code is not in it.
-    expect(other).toBeUndefined()
-    const unread = { ...DATA, periods: { today: DATA.periods.today! } }
-    expect(draw({ page: 'sessions', overlay: { kind: 'menu', menu: 'tool' } }, 120, 34, unread).clicks.find(click => click.tip.startsWith('Kimi Code'))?.action).toEqual({ do: 'go', page: 'sessions', period: 'lifetime', filter: { tool: 'Kimi Code' } })
+  it('lists every tool found, and shows all the time of one not used in this one', () => {
+    const screen = draw({ page: 'sessions', overlay: { kind: 'menu', menu: 'tool' } }, 120, 34), action = (tip: string) => screen.clicks.find(click => click.tip.startsWith(tip))?.action
+    expect(lines(screen)).toMatch(/All tools[^]*Claude[^]*codex[^]*opencode[^]*Kimi Code/)
+    expect(action('Only codex')).toEqual({ do: 'effect', effect: { run: 'showTool', tool: 'codex' } })
+    expect(action('Only Kimi Code')).toEqual({ do: 'effect', effect: { run: 'showTool', tool: 'kimicode', period: 'lifetime' } })
+  })
+
+  it('still knows the other tools when only one is shown, and says on every page that it is a part', () => {
+    const data = { ...DATA, scope: { ...DATA.scope, provider: 'claude' }, tools: [{ key: 'claude', name: 'Claude' }, { key: 'codex', name: 'codex' }] }, all = { do: 'effect', effect: { run: 'showTool', tool: 'all' } }
+    const menu = draw({ overlay: { kind: 'menu', menu: 'tool' } }, 120, 34, data)
+    expect(menu.clicks.filter(click => click.row?.list === 'menu').map(click => [click.tip, click.row!.chosen])).toEqual([['All tools', false], ['Only Claude', true], ['Only codex', false]])
+    for (const page of PAGES) for (const [width, height] of [[160, 50], [120, 34], [80, 24]] as const) {
+      const screen = draw({ page }, width, height, data)
+      expect(lines(screen), `${page} ${width}`).toContain('only Claude')
+      expect(screen.text().at(-1), `${page} ${width}`).toContain('p Claude')
+      expect(screen.clicks.find(click => click.tip === 'Show all tools')?.action, `${page} ${width}`).toEqual(all)
+    }
+    expect(lines(draw({}, 44, 40, data))).toContain('only Claude')
   })
 
   it('says what is left of a tool whose files are gone', () => {
     const lifetime = DATA.periods.lifetime!, tool = [...lifetime.rows.tool, { ...lifetime.rows.tool[0]!, name: 'Old Tool', key: 'old', cost: 12.5 }], data = { ...DATA, periods: { ...DATA.periods, lifetime: { ...lifetime, rows: { ...lifetime.rows, tool } } } }
     expect(lines(draw({ page: 'sessions', period: 'lifetime', filter: { tool: 'Old Tool' } }, 120, 34, data))).toContain('The files of these sessions are gone. Their cost was kept: $12.50')
     expect(lines(draw({ page: 'sessions', period: 'today', overlay: { kind: 'menu', menu: 'tool' } }, 120, 34, data))).toContain('Old Tool')
+  })
+})
+
+describe('one day', () => {
+  const day = 'day:2026-03-17' as const, today = DATA.periods.today!, data = { ...DATA, firstDay: '2026-03-16', periods: { ...DATA.periods, [day]: { ...today, id: day, from: '2026-03-17', to: '2026-03-17' } } }
+
+  it('stands in the top line with the way to the days beside it, in every width', () => {
+    for (const width of [62, 80, 100, 120, 139, 140, 150, 160, 220]) {
+      const screen = draw({ period: day }, width, 34, data), action = (tip: string) => screen.clicks.find(click => click.tip === tip)?.action
+      expect(screen.text()[0], String(width)).toMatch(/ ‹ +(Tue )?17 Mar (▼ )? ›( |$)/)
+      expect(action('The day before'), String(width)).toEqual({ do: 'period', period: 'day:2026-03-16' })
+      expect(action('The day after'), String(width)).toEqual({ do: 'period', period: 'today' })
+      expectSound(screen, `one day, ${width}`)
+    }
+    // No room for arrows: the keys still go there.
+    for (const width of [56, 76]) expect(draw({ period: day }, width, 34, data).text()[0]).toMatch(/ 17 Mar ▼$/)
+    expect(draw({ period: 'day:2026-03-16' }, 160, 34, data).clicks.some(click => click.tip === 'The day before')).toBe(false)
+    expect(lines(draw({ period: 'day:2025-12-31' }, 160, 34, data))).toContain('Wed 31 Dec 2025')
+  })
+
+  it('shows all its figures, and opens from its bar in the chart', () => {
+    expect(lines(draw({ period: day }, 160, 50, data))).toMatch(/By hour[^]*By project[^]*atlas +[$]7[.]00[^]*Sessions[^]*Add a map view/)
+    const bar = draw({ period: '30days' }, 160, 50, data).clicks.find(click => click.tip === 'Open Tue 17 Mar')
+    expect(bar?.action).toEqual({ do: 'go', page: 'overview', period: day })
+    expect(draw({ period: day }, 160, 50, data).clicks.find(click => click.tip === 'Sessions, 09:00')?.action).toEqual({ do: 'go', page: 'sessions', period: day, bucket: 9 })
+  })
+
+  it('says at what hour its sessions began, and the day of one from before', () => {
+    const own = data.periods[day]!, moved = { ...data, periods: { ...data.periods, [day]: { ...own, sessionList: own.sessionList.map((session, i) => ({ ...session, start: i ? at(17, 10, 5) : at(16, 23) })) } } }
+    for (const page of ['overview', 'sessions'] as const) expect(lines(draw({ page, period: day }, 160, 50, moved)), page).toMatch(/ 10:05 [^]* 16 Mar /)
+    expect(lines(draw({ page: 'sessions', period: '30days' }, 160, 50, DATA))).not.toMatch(/ 17 Mar .* 10:05 /)
+  })
+
+  it('is found by its date, but not with the name of its month alone', () => {
+    const found = (text: string, page: State['page'] = 'overview') => draw({ page, overlay: { kind: 'find', text, index: 0 } }, 120, 34, data).clicks.filter(click => click.row?.list === 'find')
+    expect(found('17 mar')[0]).toMatchObject({ tip: 'Tue 17 Mar', action: { do: 'period', period: day } })
+    expect(found('yester', 'plans')[0]).toMatchObject({ tip: 'Yesterday', action: { do: 'go', page: 'overview', period: day } })
+    expect(found('mar').map(click => click.tip)).not.toContain('Tue 17 Mar')
   })
 })
 

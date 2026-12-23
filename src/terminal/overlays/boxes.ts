@@ -9,9 +9,9 @@ import { sessionDetails } from '../panels/sessions.js'
 import { box, centered, CLOSE, coverPage } from './box.js'
 
 const KEYS: Array<[keys: string, does: string]> = [
-  ['Click', 'open anything'], ['Wheel', 'scroll the panel under the mouse'], ['Shift + drag', 'select text'], ['Arrows, 1-6', 'time'], ['i s e l o c', 'the pages'], ['Tab', 'next panel'],
+  ['Click', 'open anything'], ['Wheel', 'scroll the panel under the mouse'], ['Shift + drag', 'select text'], ['Arrows, 1-6', 'time'], ['d', 'one day, the arrows change it'], ['i s e l o c', 'the pages'], ['Tab', 'next panel'],
   ['j k, up down', 'choose a row'], ['g G', 'first and last row'], ['Space', 'a page further'], ['Enter', 'open it'], ['v', 'next tab in a panel'], ['x', 'sort by the next column'], ['Esc, b', 'back'], ['/', 'find anything'],
-  ['p', 'one tool only'], ['u', 'cost or tokens'], ['h', 'hide or show panels'], ['t', 'colors'], ['r', 'read the limits again'], ['f', 'fix it, on Optimize'], ['m', 'mouse on or off'], ['q', 'quit'],
+  ['p', 'one tool, on every page'], ['u', 'cost or tokens'], ['h', 'hide or show panels'], ['t', 'colors'], ['r', 'read the limits again'], ['f', 'fix it, on Optimize'], ['m', 'mouse on or off'], ['q', 'quit'],
 ]
 const SMALL_KEYS: typeof KEYS = [
   ['Esc, b', 'back'], ['q', 'quit'], ['Click', 'open a session or plan'], ['Wheel', 'scroll the panel'], ['j k, up down', 'choose'], ['Tab', 'next panel'], ['Enter', 'open it'], ['Space', 'scroll the page'], ['u', 'cost or tokens'], ['h', 'hide or show panels'], ['t', 'colors'], ['m', 'mouse on or off'],

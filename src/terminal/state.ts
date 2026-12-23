@@ -6,8 +6,11 @@ import type { ThemeId } from './draw/theme.js'
 export const PAGES = ['overview', 'live', 'sessions', 'breakdown', 'plans', 'optimize', 'compare'] as const
 export type PageId = typeof PAGES[number]
 export const PERIODS = ['today', 'week', '30days', 'month', 'all', 'lifetime'] as const
-/// `custom` is a day or range given on the command line.
-export type PeriodId = typeof PERIODS[number] | 'custom'
+/// `custom` is a day or range given on the command line, `day:2026-12-20` one day chosen here.
+type DayId = `day:${string}`
+export type PeriodId = typeof PERIODS[number] | 'custom' | DayId
+export const dayPeriod = (day: string): DayId => `day:${day}`
+export const dayOf = (period: PeriodId): string | null => period.startsWith('day:') ? period.slice(4) : null
 export const SPLITS = ['project', 'model', 'tool', 'work', 'branch'] as const
 export type SplitId = typeof SPLITS[number]
 export type BreakdownTab = SplitId | 'actions' | 'other'
@@ -35,7 +38,8 @@ export type Overlay =
   | { kind: 'find'; text: string; index: number }
 
 /// What only the running program can do. `frame` and `reduce` just name it.
-export type Effect = { run: 'quit' } | { run: 'readLimits' } | { run: 'applyFix'; finding: string } | { run: 'toggleMouse' }
+/// `showTool` changes what every page counts: one tool by its id, or `all`.
+export type Effect = { run: 'quit' } | { run: 'readLimits' } | { run: 'showTool'; tool: string; period?: PeriodId } | { run: 'applyFix'; finding: string } | { run: 'toggleMouse' }
 
 type Place = {
   page: PageId
@@ -108,6 +112,14 @@ export function initialState(start: Partial<Pick<State, 'period' | 'theme' | 'un
   }
 }
 
+/// Every page about one tool, or about `all` of them again.
+export const showTool = (tool: string, period?: PeriodId): Action => ({ do: 'effect', effect: { run: 'showTool', tool, ...(period ? { period } : {}) } })
+
+/// The other pages have a time of their own.
+export const hasPeriod = ({ page }: State): boolean => page === 'overview' || page === 'sessions' || page === 'breakdown'
+/// Shows a time wherever it can be seen.
+export const showPeriod = (state: State, period: PeriodId): Action => hasPeriod(state) ? { do: 'period', period } : { do: 'go', page: 'overview', period }
+
 const placeOf = ({ page, period, tab, filter, bucket, search, pick, scroll }: State): Place => ({ page, period, tab, filter, bucket, search, pick, scroll })
 
 export const canGoBack = (state: State): boolean => state.overlay !== null || state.typing || state.back.length > 0 || state.page !== 'overview'
@@ -121,7 +133,7 @@ function goBack(state: State): State {
 
 function go(state: State, target: Extract<Action, { do: 'go' }>): State {
   const { do: _, sort, ...place } = target
-  const moved = target.page !== state.page
+  const moved = target.page !== state.page || (target.page === 'overview' && target.period !== undefined && target.period !== state.period)
   return {
     ...state, filter: {}, bucket: null, search: '', ...place, overlay: null, typing: false,
     ...(moved ? { back: [...state.back, placeOf(state)].slice(-MOST_STEPS_BACK), scroll: {}, reversed: false, sort: sort ?? 'time' } : {}),
@@ -178,6 +190,6 @@ export function reduce(before: State, action: Action): State {
     case 'back': return goBack(state)
     // It can come at any time, so it leaves an open box and its text alone.
     case 'say': return { ...state, message: action.message }
-    case 'effect': return { ...state, overlay: null }
+    case 'effect': return { ...state, overlay: null, ...(action.effect.run === 'showTool' ? { period: action.effect.period ?? state.period, filter: {}, bucket: null, pick: null, finding: null, left: null, right: null, scroll: ofPages(state.scroll) } : {}) }
   }
 }

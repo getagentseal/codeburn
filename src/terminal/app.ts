@@ -3,7 +3,7 @@
 import { type ChildProcess, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { type CoreTimes, coreTimes, readComputer } from './data/computer.js'
-import { emptyData, FINDINGS_KEY, needs, type Scope, scopeArgs } from './data/data.js'
+import { emptyData, FINDINGS_KEY, needs, type Scope, scopeArgs, toolsOf } from './data/data.js'
 import type { SessionView } from './data/period.js'
 import { newerPlans, planViews, readPlansFrom, storedPlans, withToolsInUse } from './data/plans.js'
 import { ownCommand, Server } from './data/server.js'
@@ -18,7 +18,7 @@ import { Painter } from './io/paint.js'
 import { TerminalSession } from './io/session.js'
 import { actionFor } from './keys.js'
 import { detailsWidth, sessionBeside } from './pages/sessions.js'
-import { isSmall, listedSessions, sessionByKey, WIDTH } from './panels/context.js'
+import { isSmall, listedSessions, scopeWords, sessionByKey, WIDTH } from './panels/context.js'
 import { type Action, type Effect, initialState, type PeriodId, reduce, type State } from './state.js'
 
 const SECOND = 1000, COMPUTER_EVERY = 2 * SECOND, PLANS_EVERY = 60 * SECOND
@@ -35,7 +35,9 @@ export type Start = { period: PeriodId; scope: Scope }
 export class App {
   private state: State
   private readonly server = new Server()
-  private readonly store: Store
+  private store: Store
+  /// What was read about all tools, and about each one that was chosen.
+  private readonly stores = new Map<string, Store>()
   private readonly parser = new InputParser()
   private readonly terminal: TerminalSession
   private readonly painter: Painter
@@ -63,7 +65,7 @@ export class App {
 
   constructor(private readonly start: Start, choices: Choices) {
     this.state = initialState({ period: start.period, ...choices })
-    this.store = new Store(this.server, emptyData(start.scope), () => { this.refresh(); this.draw() })
+    this.store = this.storeOf(start.scope.provider)
     this.terminal = new TerminalSession({
       onInput: chunk => this.receive(chunk),
       onResize: () => this.resized(),
@@ -75,6 +77,22 @@ export class App {
       this.isBlocked = true
       process.stdout.once('drain', () => { this.isBlocked = false; this.draw() })
     })
+  }
+
+  private storeOf(provider: string): Store {
+    let store = this.stores.get(provider)
+    if (!store) {
+      store = new Store(this.server, emptyData({ ...this.start.scope, provider }), () => { this.refresh(); this.draw() })
+      this.stores.set(provider, store)
+    }
+    return store
+  }
+
+  /// The plans and this computer are the same for every tool.
+  private showTool(tool: string): void {
+    const { data } = this.store, { plans, computer, money, firstDay } = data
+    this.store = this.storeOf(tool)
+    this.store.set({ plans, computer, ...(this.store.data.periods.today ? {} : { money, firstDay }), tools: data.scope.provider === 'all' ? toolsOf(data) : data.tools })
   }
 
   static async open(start: Start): Promise<void> {
@@ -132,10 +150,11 @@ export class App {
     const { theme, unit, hidden } = this.state
     this.state = reduce(this.state, action)
     if (this.state.theme !== theme || this.state.unit !== unit || this.state.hidden !== hidden) saveChoices(this.state).catch(() => this.say('Your choice could not be saved.'))
+    // First, because another tool needs other data.
+    if (action.do === 'effect') this.runEffect(action.effect)
     // The mouse moves often, and needs no other data.
     if (action.do !== 'point') this.refresh()
     this.draw()
-    if (action.do === 'effect') this.runEffect(action.effect)
   }
 
   private say(message: string): void { this.act({ do: 'say', message }) }
@@ -145,6 +164,7 @@ export class App {
       case 'quit': return this.quit(0)
       case 'readLimits': return void this.readLimits()
       case 'applyFix': return void this.applyFix(effect.finding)
+      case 'showTool': return this.showTool(effect.tool)
       case 'toggleMouse':
         this.mouseOn = !this.mouseOn
         this.terminal.setMouse(this.mouseOn)
@@ -173,7 +193,7 @@ export class App {
     this.isLent = true
     await this.terminal.lend(async () => {
       const { bin, args } = ownCommand()
-      const guest = this.guest = spawn(bin, [...args, 'optimize', '--apply', '--only', finding, '--period', '30days', ...scopeArgs(this.start.scope)], { stdio: 'inherit' })
+      const guest = this.guest = spawn(bin, [...args, 'optimize', '--apply', '--only', finding, '--period', '30days', ...scopeArgs(this.store.data.scope)], { stdio: 'inherit' })
       await Promise.race([once(guest, 'close'), once(guest, 'error').then(([error]) => process.stdout.write(`\n  ${String(error)}\n`))])
       this.guest = null
       process.stdout.write('\n  Press any key to go back.')
@@ -206,7 +226,7 @@ export class App {
     if (this.isLent) return
     const { width, height } = this.terminal.size, { data } = this.store, state = shownState(this.state, width, height), now = new Date()
     // Every period ends today, so at midnight each of them is another one.
-    if (this.today !== dayKey(now)) { this.today = dayKey(now); this.store.forget() }
+    if (this.today !== dayKey(now)) { this.today = dayKey(now); for (const store of this.stores.values()) store.forget() }
     this.store.update(needs(state, data, { small: isSmall(width, height), session: this.sessionLookedAt(state, width), now }))
   }
 
@@ -252,8 +272,8 @@ export class App {
   }
 
   private title(): string {
-    const { data } = this.store, today = data.periods.today
-    return today ? `CodeBurn: ${today.atLeast ? `${this.chars.atLeast} ` : ''}${data.money.full(today.cost)} today` : 'CodeBurn'
+    const { data } = this.store, today = data.periods.today, part = scopeWords({ data })
+    return today ? `CodeBurn: ${today.atLeast ? `${this.chars.atLeast} ` : ''}${data.money.full(today.cost)} today${part && `, ${part}`}` : 'CodeBurn'
   }
 
   private quit(code: number): void {

@@ -7,7 +7,7 @@ import type { Area } from '../draw/screen.js'
 import { textWidth } from '../draw/text.js'
 import { makerTone, type Tone } from '../draw/theme.js'
 import type { LiveSession } from '../../live-sessions.js'
-import { isPart, isPartOfProjects } from '../data/data.js'
+import { isPart, isPartOfProjects, readPeriods } from '../data/data.js'
 import type { SessionView } from '../data/period.js'
 import { amount, type Context } from './context.js'
 
@@ -34,7 +34,7 @@ function activity(run: LiveSession, now: Date): { words: string; tone: Tone } {
 }
 
 export function runCard(ctx: Context, area: Area, run: LiveSession): void {
-  const { screen, data, now } = ctx, session = sessionOf(run, data.periods.today?.sessionList), before = session ?? Object.values(data.periods).map(period => sessionOf(run, period.sessionList)).find(Boolean), { words, tone } = activity(run, now), narrow = area.w < 48
+  const { screen, data, now } = ctx, session = sessionOf(run, data.periods.today?.sessionList), before = session ?? readPeriods(data).map(period => sessionOf(run, period.sessionList)).find(Boolean), { words, tone } = activity(run, now), narrow = area.w < 48
   const title = before?.title ?? run.project
   const room = panel(screen, area, tone, { title: screen.cut(title, area.w - (narrow ? 6 : textWidth(words) + 12)), note: narrow ? '' : `${screen.chars.dot} ${words}`, noteTone: tone })
   screen.click(area, before ? { do: 'open', overlay: { kind: 'session', key: before.key } } : { do: 'say', message: 'Its first answer is not counted yet.' }, title, { glow: 'frame', row: { list: 'running', id: run.id } })

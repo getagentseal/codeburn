@@ -4,8 +4,8 @@ import { isEstimatedCost } from '../../format.js'
 import type { MenubarPayload } from '../../menubar-json.js'
 import type { OverviewBlock, OverviewRow, OverviewSplit } from '../../overview-block.js'
 import type { SessionRow } from '../../sessions-report.js'
-import { dateOf, dayKey, MONTH_NAMES } from '../draw/numbers.js'
-import { type BucketId, type PeriodId, type SplitId } from '../state.js'
+import { dateOf, dayKey, dayMonth, MONTH_NAMES, weekday } from '../draw/numbers.js'
+import { type BucketId, dayOf, type PeriodId, type SplitId } from '../state.js'
 
 /// `input` is what was new, `read` came from the cache and `written` went into it.
 export type TokenKinds = { input: number; output: number; read: number; written: number }
@@ -102,10 +102,12 @@ export type PeriodView = {
   workflow: { corrections: number; correctionRate: number | null; firstEditMinutes: number | null; reworked: { file: string; edits: number } | null; priced: number | null }
 }
 
-export const PERIOD_NAMES: Record<PeriodId, string> = { today: 'Today', week: '7 days', '30days': '30 days', month: 'This month', all: '6 months', lifetime: 'Lifetime', custom: 'Your dates' }
+const PERIOD_NAMES: Record<string, string> = { today: 'Today', week: '7 days', '30days': '30 days', month: 'This month', all: '6 months', lifetime: 'Lifetime', custom: 'Your dates' }
 
 export function periodName(id: PeriodId, now: Date): string {
-  return id === 'month' ? MONTH_NAMES[now.getMonth()]! : PERIOD_NAMES[id]
+  const day = dayOf(id)
+  if (day !== null) { const date = dateOf(day); return `${weekday(date)} ${dayMonth(date)}${date.getFullYear() === now.getFullYear() ? '' : ` ${date.getFullYear()}`}` }
+  return id === 'month' ? MONTH_NAMES[now.getMonth()]! : PERIOD_NAMES[id]!
 }
 
 function comparison(id: PeriodId, block: OverviewBlock): PeriodView['change'] {
@@ -115,11 +117,11 @@ function comparison(id: PeriodId, block: OverviewBlock): PeriodView['change'] {
   const days = Math.round((dateOf(block.total.to).getTime() - dateOf(block.total.from).getTime()) / 86_400_000) + 1
   // On the first of a month there is no month so far to hold against the last one, only a day.
   const since = dateOf(block.before.from), lastMonth = since.getDate() === 1 ? `${MONTH_NAMES[since.getMonth()]!} by now` : 'the day before'
-  const than: Record<PeriodId, string> = {
+  const than: Record<string, string> = {
     today: 'yesterday by now', week: 'the week before', '30days': 'the 30 days before', month: lastMonth,
     all: 'the time before', lifetime: 'the time before', custom: days === 1 ? 'the day before' : `the ${days} days before`,
   }
-  return { from: before, to: block.total.cost, than: than[id], since: '' }
+  return { from: before, to: block.total.cost, than: than[id] ?? 'the day before', since: '' }
 }
 
 export const sumOf = ({ input, output, read, written }: TokenKinds): number => input + output + read + written

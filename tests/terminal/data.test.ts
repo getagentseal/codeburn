@@ -219,10 +219,19 @@ describe('what to ask for', () => {
     expect(need.take(emptyData(), report, NOW).findings!.findings.map(finding => finding.estimatedSavingsUSD)).toEqual([79.77, 32, 1, 0])
   })
 
+  it('asks for one day by its date, and only once', () => {
+    const list = ask({ period: 'day:2026-03-17' }, fullData()), own = list.filter(need => need.key.endsWith('day:2026-03-17'))
+    expect(own.map(need => need.key)).toEqual(['period:day:2026-03-17', 'details:day:2026-03-17', 'shell:day:2026-03-17'])
+    for (const need of own) { expect(need.args.join(' ')).toContain('--from 2026-03-17 --to 2026-03-17'); expect(need.maxAge).toBe(Infinity) }
+    const taken = own[0]!.take(emptyData(), payload(), NOW)
+    expect(taken.periods!['day:2026-03-17']).toMatchObject({ id: 'day:2026-03-17', change: { than: 'the day before' } })
+  })
+
   it('reads all of the past for the menu that lists every tool', () => {
     const asked = (overlay: State['overlay'], scope: Partial<Scope> = {}): boolean => needs({ ...initialState(), overlay }, { ...emptyData(), scope: { ...EVERYTHING, ...scope } }, { small: false, session: null, now: NOW }).some(need => need.key === 'period:lifetime')
     expect(asked({ kind: 'menu', menu: 'tool' })).toBe(true)
     expect(asked({ kind: 'menu', menu: 'theme' })).toBe(false)
+    expect(asked({ kind: 'menu', menu: 'tool' }, { provider: 'claude' })).toBe(false)
     expect(asked({ kind: 'menu', menu: 'tool' }, { custom: { from: '2026-03-01', to: '2026-03-02', name: '1 to 2 Mar' } })).toBe(false)
   })
 

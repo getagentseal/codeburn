@@ -1,11 +1,12 @@
 /// Find anything: pages, times, projects, models, tools, plans, sessions and what can be done.
 
+import { dayBeside, readPeriods } from '../data/data.js'
 import type { SessionView } from '../data/period.js'
 import type { Area } from '../draw/screen.js'
 import type { Tone } from '../draw/theme.js'
 import { type Context, nameOfPeriod, searchMatcher, sessionTime, shownPeriod } from '../panels/context.js'
 import { READ_LIMITS } from '../panels/plans.js'
-import { type Action, PERIODS, type PeriodId } from '../state.js'
+import { type Action, PERIODS, type PeriodId, showPeriod } from '../state.js'
 import { TABS } from '../tabs.js'
 import { box } from './box.js'
 
@@ -54,7 +55,7 @@ function titledSessions(ctx: Context): SessionView[] {
 }
 
 export function findAnything(ctx: Context, text: string, room: number): Found[] {
-  const { data, plans, now } = ctx, words = text.toLowerCase().split(/\s+/).filter(Boolean)
+  const { data, plans, now } = ctx, words = text.toLowerCase().split(/\s+/).filter(Boolean), today = data.periods.today?.to, yesterday = today ? dayBeside(data, today, -1) : null
   const always: Found[] = [
     ...TABS.map(({ page, name, key }): Found => ({ name, kind: 'page', key, action: { do: 'go', page } })),
     { name: 'Read the limits again', kind: 'action', key: 'r', action: READ_LIMITS.action },
@@ -62,7 +63,8 @@ export function findAnything(ctx: Context, text: string, room: number): Found[] 
     { name: 'Change the colors', kind: 'action', key: 't', action: { do: 'open', overlay: { kind: 'menu', menu: 'theme' } } },
     { name: 'Mouse and keys', kind: 'action', key: '?', action: { do: 'open', overlay: { kind: 'help' } } },
     { name: 'Mouse on or off', kind: 'action', key: 'm', action: { do: 'effect', effect: { run: 'toggleMouse' } } },
-    ...PERIODS.map((period, i): Found => ({ name: nameOfPeriod(ctx, period), kind: 'time', key: String(i + 1), action: { do: 'period', period } })),
+    ...PERIODS.map((period, i): Found => ({ name: nameOfPeriod(ctx, period), kind: 'time', key: String(i + 1), action: showPeriod(ctx.state, period) })),
+    ...(yesterday ? [{ name: 'Yesterday', kind: 'time' as const, key: 'd', action: showPeriod(ctx.state, yesterday) }] : []),
   ]
   if (!words.length) return always.slice(0, room)
 
@@ -72,8 +74,13 @@ export function findAnything(ctx: Context, text: string, room: number): Found[] 
     for (const { id, rows } of read) for (const { name, key } of rows[split]) if (name && key && !longest.has(name)) longest.set(name, id)
     return [...longest].map(([name, period]) => ({ name, kind: split, action: { do: 'go', page: 'sessions', period, filter: { [split]: name } } }))
   }
+  // Without a number every day of a month would fit.
+  const days = !/\d/.test(text) ? [] : [...data.daily].reverse().flatMap(([day, cost]): Found[] => {
+    const period = dayBeside(data, day, 0)
+    return period && period !== 'today' && cost > 0 ? [{ name: nameOfPeriod(ctx, period), kind: 'time', says: data.money.short(cost), action: showPeriod(ctx.state, period) }] : []
+  })
   const sessions = titledSessions(ctx).map((session): Found => ({ name: session.title!, kind: 'session', says: sessionTime(session, now), action: { do: 'open', overlay: { kind: 'session', key: session.key } } }))
-  const found = [...always, ...names('project'), ...names('model'), ...names('tool'), ...plans.map((plan): Found => ({ name: plan.name, kind: 'plan', action: { do: 'go', page: 'plans', pick: plan.id } })), ...sessions]
+  const found = [...always, ...names('project'), ...names('model'), ...names('tool'), ...days, ...plans.map((plan): Found => ({ name: plan.name, kind: 'plan', action: { do: 'go', page: 'plans', pick: plan.id } })), ...sessions]
     // A page or project is more often meant than one of hundreds of sessions.
     .map(entry => { const own = score(entry.name, words); return { entry, points: own && own + (entry.kind === 'session' ? 0 : 5) } })
     .filter(({ points }) => points > 0).sort((a, b) => b.points - a.points).map(({ entry }) => entry).slice(0, room)
