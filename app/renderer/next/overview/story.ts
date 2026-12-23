@@ -316,7 +316,7 @@ export function promptPrices(block: OverviewBlock): { kind: 'none' } | { kind: '
 
 // --- when ---
 
-export type HourGrid = { hours: number[]; rows: Array<{ day?: string; weekday?: number; cells: number[]; sum: number }>; max: number; best: { from: number; share: number }; missing: boolean }
+export type HourGrid = { hours: number[]; rows: Array<{ day?: string; weekday?: number; cells: number[]; sum: number; /** What of it is an estimate. Null when only the whole is known to hold some. */ guessed: number[] | null }>; max: number; best: { from: number; share: number }; missing: boolean }
 
 /** One row for each day, or the average of each weekday when there are many days. */
 export function hourGrid(block: OverviewBlock): HourGrid | null {
@@ -333,11 +333,13 @@ export function hourGrid(block: OverviewBlock): HourGrid | null {
     const start = firstDay && firstDay > hours.from ? firstDay : hours.from
     for (let day = start; day <= hours.to; day = shiftDays(day, 1)) times[(dayOf(day).getDay() + 6) % 7]++
   }
-  const rows = Array.from({ length: hours.days?.length ?? 7 }, (_, i) => ({ ...(hours.days ? { day: hours.days[i] } : { weekday: i }), cells: span.map(() => 0), sum: 0 }))
-  for (const [row, hour, cost] of hours.cells) {
+  const marked = Boolean(block.estimated) || hours.cells.some(cell => cell[3])
+  const rows = Array.from({ length: hours.days?.length ?? 7 }, (_, i) => ({ ...(hours.days ? { day: hours.days[i] } : { weekday: i }), cells: span.map(() => 0), sum: 0, guessed: marked ? span.map(() => 0) : null }))
+  for (const [row, hour, cost, estimated = 0] of hours.cells) {
     const value = cost / (hours.days ? 1 : Math.max(1, times[row]))
     rows[row].cells[hour - first] += value
     rows[row].sum += value
+    if (rows[row].guessed) rows[row].guessed[hour - first] += estimated * value / cost
   }
   const whole = total + hours.missing
   let best = { from: first, share: 0 }

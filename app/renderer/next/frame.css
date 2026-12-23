@@ -38,6 +38,9 @@
 .win-next > .ct > .cb-notices:has(.cb-notice) { padding: var(--space-14) var(--space-20) var(--space-8); }
 .win-next > .ct > .cb-notices:has(.cb-notice) ~ .body { padding-top: 8px; }
 
+/* Six figures in a row leave little room for words. */
+.cb .cb-figures:has(> :nth-child(6)) .word { font-size: 18px; }
+
 /* Two groups of the filter in one column. */
 .cb-groups > div > :has(> h3) + div { margin-top: var(--space-14); }
 

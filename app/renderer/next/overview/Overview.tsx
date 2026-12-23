@@ -217,8 +217,8 @@ export function Figures({ data, block, compared, cost, when, dims, combined: com
     ...(combined ? [] : [{ name: t('next.over.figures.sessions'), value: `${partial ? '≥ ' : ''}${whole(sessions)}`, note: (!partial && before?.everySession && from(sessions, before.sessions, whole)) || (total.cost > 0 ? each(total.cost, money) : ''), ...(more ? { more } : {}) }]),
     ...(few ? [] : [{ name: t('next.over.figures.calls'), value: whole(calls), note: from(calls, before?.calls, whole) || each(calls, n => whole(Math.round(n))) }]),
     { name: t('next.over.tokens'), value: formatCompact(tokens), note: from(tokens, before?.tokens, formatCompact) || each(tokens, formatCompact), lines: kinds },
-    ...(few ? [] : [{ name: t('next.over.figures.cached'), value: cache === null ? t(own.inputTokens > 0 ? 'next.over.unknown' : 'next.over.figures.none') : percentText(cache), note: points(cache, cached(before)) }]),
-    ...(combined || few ? [] : [{ name: t('next.over.figures.clean'), value: edits === null ? t('next.over.figures.none') : percentText(edits), note: rework >= 0.005 ? t('next.over.figures.rework', { amount: money(rework) }) : points(edits, clean(before)) }]),
+    ...(few ? [] : [{ name: t('next.over.figures.cached'), value: cache === null ? t(own.inputTokens > 0 ? 'next.over.unknown' : 'next.over.figures.none') : percentText(cache), ...(cache === null ? { words: true as const } : {}), note: points(cache, cached(before)) }]),
+    ...(combined || few ? [] : [{ name: t('next.over.figures.clean'), value: edits === null ? t('next.over.figures.none') : percentText(edits), ...(edits === null ? { words: true as const } : {}), note: rework >= 0.005 ? t('next.over.figures.rework', { amount: money(rework) }) : points(edits, clean(before)) }]),
     ...(shipped ? [{ name: t('next.over.figures.commits'), value: whole(shipped.commits), note: shipped.perCommit === null ? '' : t('next.over.figures.perCommit', { amount: money(shipped.perCommit) }) }] : []),
   ]
   return <FigureList figures={figures} />

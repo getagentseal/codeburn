@@ -390,7 +390,7 @@ describe('the Overview block', () => {
   it('says which days hold estimates, and nothing when none does', () => {
     const guess = local('2026-12-16', '10:00:00'), sure = local('2026-12-15', '10:00:00')
     const over = (estimated: boolean) => build(period('2026-12-15', '2026-12-17', [day('2026-12-15', 3), day('2026-12-16', 2)], [project('app', [session([{ calls: [{ at: sure, cost: 3 }, { at: guess, cost: 2, estimated }] }])])]))
-    expect(over(true).estimated).toEqual([[1, 2]])
+    expect(over(true)).toMatchObject({ estimated: [[1, 2]], hours: { cells: [[0, 10, 3], [1, 10, 2, 2]] } })
     expect(over(false)).not.toHaveProperty('estimated')
   })
 

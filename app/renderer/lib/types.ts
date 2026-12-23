@@ -262,7 +262,7 @@ export type OverviewBlock = {
   // Model to project to kind of work. An index of -1 is all others.
   flow: { models: string[]; projects: string[]; work: string[]; cells: Array<[number, number, number, number]>; missing: number }
   // Cost by hour of the day: one row for each day in `days`, or, without it, for each weekday from Monday.
-  hours: { from: string; to: string; days?: string[]; cells: Array<[number, number, number]>; missing: number }
+  hours: { from: string; to: string; days?: string[]; cells: Array<[number, number, number, estimated?: number]>; missing: number }
   // Costliest first. `half` is how many of them make up half of the cost. `helpers` are sessions other
   // sessions started: part of their row here, but sessions of their own in `total`.
   // `folders` are the projects as the session list knows them. One of `projects` can join several.

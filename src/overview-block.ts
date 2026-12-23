@@ -101,7 +101,7 @@ export type OverviewBlock = {
   /// Model to project to kind of work. An index of -1 is all others.
   flow: { models: string[]; projects: string[]; work: string[]; cells: Array<[number, number, number, number]>; missing: number }
   /// Cost by hour of the day: one row for each day in `days`, or, without it, for each weekday from Monday.
-  hours: { from: string; to: string; days?: string[]; cells: Array<[number, number, number]>; missing: number }
+  hours: { from: string; to: string; days?: string[]; cells: Array<[number, number, number, estimated?: number]>; missing: number }
   /// Costliest first. `half` is how many of them make up half of the cost. `helpers` are sessions other
   /// sessions started: part of their row here, but sessions of their own in `total`.
   /// `folders` are the projects as the session list knows them. One of `projects` can join several.
@@ -518,7 +518,7 @@ function flowOf(calls: Call[], total: number): OverviewBlock['flow'] {
 function hoursOf(period: OverviewPeriod, calls: Call[]): OverviewBlock['hours'] {
   const from = toDateString(period.range.start), to = toDateString(period.range.end), count = dayCount(from, to)
   const days = count <= EACH_DAY_UP_TO ? Array.from({ length: count }, (_, i) => shiftDay(from, i)) : undefined
-  const cells = new Map<string, [number, number, number]>()
+  const cells = new Map<string, [number, number, number, number]>()
   let known = 0
   const rows = new Map(days?.map((day, i) => [day, i]))
   for (const call of calls) {
@@ -526,12 +526,12 @@ function hoursOf(period: OverviewPeriod, calls: Call[]): OverviewBlock['hours'] 
     let row = rows.get(call.day)
     if (row === undefined) rows.set(call.day, row = weekday(call.day))
     const id = `${row} ${call.hour}`, held = cells.get(id)
-    if (held) held[2] += call.cost
-    else cells.set(id, [row, call.hour, call.cost])
+    if (held) { held[2] += call.cost; held[3] += call.estimated }
+    else cells.set(id, [row, call.hour, call.cost, call.estimated])
     known += call.cost
   }
   const total = period.days.reduce((a, day) => a + day.cost, 0)
-  return { from, to, ...(days ? { days } : {}), cells: [...cells.values()].sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(([row, hour, cost]) => [row, hour, round(cost)]), missing: round(Math.max(0, total - known)) }
+  return { from, to, ...(days ? { days } : {}), cells: [...cells.values()].sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(([row, hour, cost, estimated]) => estimated ? [row, hour, round(cost), round(estimated)] : [row, hour, round(cost)]), missing: round(Math.max(0, total - known)) }
 }
 
 function stretchesOf(sessions: SessionSummary[], { start, end }: DateRange): number[] {

@@ -94,7 +94,7 @@ describe('amounts that hold estimates', () => {
     const block = sampleBlock()
     block.splits.model.rows[1]!.estimated = 30
     block.splits.project.rows[1]!.estimated = 20
-    return { ...block, estimated: [[1, 10], [5, 20]] as Array<[number, number]>, ...over }
+    return { ...block, estimated: [[1, 10], [5, 20]] as Array<[number, number]>, hours: { ...block.hours, cells: [[1, 9, 30], [1, 10, 20, 10], [3, 10, 20], [5, 15, 20, 20], [7, 11, 10]] as Array<[number, number, number, number?]> }, ...over }
   }
   it('are marked wherever they stand, by what is known of the part and else by the whole', async () => {
     await show(samplePayload(guessed(), SHARE))
@@ -102,6 +102,10 @@ describe('amounts that hold estimates', () => {
     expect(chart.textContent).toContain('Wednesday cost the most, ~$50.00')
     expect(columns.filter(text => text !== '$0.00')).toEqual(['~$50.00', '$20.00', '~$20.00', '$10.00'])
     expect(chart.textContent).toContain('Average, ~$12.50 a day')
+    const hours = card(/of the cost falls between/)
+    expect([...hours.querySelectorAll('.cb-hours b')].map(sum => sum.textContent).filter(Boolean)).toEqual(['~$50.00', '$20.00', '~$20.00', '$10.00'])
+    expect(hours.querySelector('.cb-shades')!.textContent).toContain('$30.00 an hour')
+    expect(hours.querySelector('[aria-label$=", 10:00, ~$20.00"]')).not.toBeNull()
     expect(card(/^On course for ~\$/).textContent).toContain('~$88.00 so far')
     expect(card(/^api is up \$30.00 while site is down ~\$12.00$/)).toBeTruthy()
     expect([...document.querySelectorAll('.cb-stop')].map(stop => stop.textContent)).toEqual(expect.arrayContaining(['Opus 5.5$60.00', 'Sonnet 5~$30.00', 'Haiku 4.5$10.00', 'api$70.00', 'site~$25.00', 'Other~$5.00']))
