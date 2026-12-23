@@ -5,7 +5,7 @@ import type { MenubarPayload } from '../../menubar-json.js'
 import type { OverviewBlock, OverviewRow, OverviewSplit } from '../../overview-block.js'
 import type { SessionRow } from '../../sessions-report.js'
 import { dateOf, dayKey, MONTH_NAMES } from '../draw/numbers.js'
-import { type BucketId, type PeriodId, type SplitId, SPLITS } from '../state.js'
+import { type BucketId, type PeriodId, type SplitId } from '../state.js'
 
 /// A cost of null has no price. It is never shown as zero.
 export type SplitRow = {
@@ -15,6 +15,8 @@ export type SplitRow = {
   project: string | null
   cost: number | null
   estimated: boolean
+  /// Part of it ran on a model without a price.
+  atLeast?: boolean
   /// Against the time before. Null when nothing can be compared.
   change: number | null
   isNew: boolean
@@ -23,17 +25,22 @@ export type SplitRow = {
 }
 
 export type SessionView = {
+  /// One session can have worked in two folders: each has a row, a cost and a `key` of its own.
+  key: string
   id: string
   title: string | null
   tool: string
   toolKey: string
   project: string | null
+  /// The one that cost the most, and all of them once the session report is read.
   model: string | null
+  models: string[] | null
   start: Date
   end: Date | null
   minutes: number | null
   cost: number | null
   estimated: boolean
+  atLeast?: boolean
   prompts: number
   cacheHit: number | null
 }
@@ -60,10 +67,13 @@ export type PeriodView = {
   /// Some files are not read yet, or another CodeBurn is reading them.
   isPartial: boolean
   buckets: Bucket[]
+  /// Cost that no hour is known for, so no bar has it.
+  unplaced: number
   rows: Record<SplitId, SplitRow[]>
   /// Costliest first. The payload keeps the 600 costliest of `sessionCount`.
   sessionList: SessionView[]
   sessionCount: number
+  unpriced: ReadonlySet<string>
   models: Map<string, { calls: number | null; cached: number | null; firstTime: number | null }>
   work: Map<string, { prompts: number; firstTime: number | null }>
   tools: Usage[]
@@ -85,9 +95,10 @@ function comparison(id: PeriodId, block: OverviewBlock): PeriodView['change'] {
   const before = block.before.cost
   if (block.recent) return { from: before, to: block.recent.cost, than: 'the 3 months before', since: 'in the last 3 months' }
   const days = Math.round((dateOf(block.total.to).getTime() - dateOf(block.total.from).getTime()) / 86_400_000) + 1
-  const lastMonth = MONTH_NAMES[dateOf(block.before.from).getMonth()]!
+  // On the first of a month there is no month so far to hold against the last one, only a day.
+  const since = dateOf(block.before.from), lastMonth = since.getDate() === 1 ? `${MONTH_NAMES[since.getMonth()]!} by now` : 'the day before'
   const than: Record<PeriodId, string> = {
-    today: 'yesterday by now', week: 'the week before', '30days': 'the 30 days before', month: `${lastMonth} by now`,
+    today: 'yesterday by now', week: 'the week before', '30days': 'the 30 days before', month: lastMonth,
     all: 'the time before', lifetime: 'the time before', custom: days === 1 ? 'the day before' : `the ${days} days before`,
   }
   return { from: before, to: block.total.cost, than: than[id], since: '' }
@@ -127,18 +138,20 @@ function bucketsOf(block: OverviewBlock): Bucket[] {
   return block.buckets.map((id, i) => ({ id, cost: sums[i]! }))
 }
 
-export type SessionDetailRow = Pick<SessionRow, 'sessionId' | 'title' | 'endedAt' | 'durationMs' | 'cacheHitPercent'>
+export type SessionDetailRow = Pick<SessionRow, 'sessionId' | 'project' | 'models' | 'title' | 'endedAt' | 'durationMs' | 'cacheHitPercent'>
 
 function sessionViews(block: OverviewBlock, unpriced: ReadonlySet<string>): SessionView[] {
   const { sessions } = block
   const toolNames = new Map(block.splits.tool.rows.map(row => [row.key ?? row.name, row.name]))
-  return sessions.list.map(([id, tool, project, model, startMinute, cost, prompts, estimated, , title]) => ({
+  return sessions.list.map(([id, tool, project, model, startMinute, cost, prompts, estimated, folder, title]) => ({
+    key: sessionKey(id, sessions.folders[folder]),
     id,
     title: title ?? null,
     tool: toolNames.get(sessions.tools[tool]!) ?? sessions.tools[tool]!,
     toolKey: sessions.tools[tool]!,
     project: sessions.projects[project] ?? null,
     model: sessions.models[model] ?? null,
+    models: null,
     start: new Date(startMinute * 60_000),
     end: null,
     minutes: null,
@@ -149,24 +162,45 @@ function sessionViews(block: OverviewBlock, unpriced: ReadonlySet<string>): Sess
   }))
 }
 
-/// Adds what only the session report knows: the end, the length, and titles beyond the costliest sessions.
+/// Written as the model of an answer that is only an error message.
+const FAILED_REQUEST = '<synthetic>'
+const sessionKey = (id: string, folder = ''): string => `${id} ${folder}`
+
+/// Adds what only the session report knows: the end, the length, every model, and titles beyond the costliest sessions.
 export function withSessionDetails(period: PeriodView, details: SessionDetailRow[]): PeriodView {
-  const known = new Map(details.map(row => [row.sessionId, row]))
-  return {
-    ...period,
-    sessionList: period.sessionList.map(session => {
-      const row = known.get(session.id)
-      if (!row) return session
-      const end = new Date(row.endedAt)
-      return {
-        ...session,
-        title: session.title ?? (row.title || null),
-        end: Number.isNaN(end.getTime()) ? null : end,
-        minutes: Number.isFinite(row.durationMs) ? row.durationMs / 60_000 : null,
-        cacheHit: row.cacheHitPercent === null ? null : row.cacheHitPercent / 100,
-      }
-    }),
-  }
+  const known = new Map(details.map(row => [sessionKey(row.sessionId, row.project), row]))
+  const sessionList = period.sessionList.map((session): SessionView => {
+    const row = known.get(session.key)
+    if (!row) return session
+    const end = new Date(row.endedAt)
+    return {
+      ...session,
+      models: row.models.filter(model => model !== FAILED_REQUEST),
+      atLeast: session.cost !== null && row.models.some(model => period.unpriced.has(model)),
+      title: session.title ?? (row.title || null),
+      end: Number.isNaN(end.getTime()) ? null : end,
+      minutes: Number.isFinite(row.durationMs) ? row.durationMs / 60_000 : null,
+      cacheHit: row.cacheHitPercent === null ? null : row.cacheHitPercent / 100,
+    }
+  })
+  return withMarks({ ...period, sessionList })
+}
+
+/// Marks each row a model without a price is missing from. Nobody can tell which kinds of work and branches those are, so all of them could be.
+function withMarks(period: PeriodView): PeriodView {
+  if (!period.unpriced.size) return period
+  const short = (split: 'project' | 'tool'): Set<string | null> => new Set(period.sessionList.flatMap(session => session.atLeast || session.cost === null ? [session[split]] : []))
+  const marked = (rows: SplitRow[], names?: Set<string | null>): SplitRow[] => rows.map(row => row.cost !== null && (!names || row.key === null || names.has(row.name)) ? { ...row, atLeast: true } : row)
+  const { project, tool, work, branch } = period.rows
+  return { ...period, rows: { ...period.rows, project: marked(project, short('project')), tool: marked(tool, short('tool')), work: marked(work), branch: marked(branch) } }
+}
+
+/// The payload has no row for a project whose every model lacks a price. Its sessions still name it. One that has a
+/// priced session as well is among those the payload adds up as "more".
+function withUnpricedProjects(rows: SplitRow[], sessions: SessionView[]): SplitRow[] {
+  const known = new Set([...rows.map(row => row.name), ...sessions.flatMap(({ cost, project }) => cost === null ? [] : [project])]), missing = new Set(sessions.flatMap(({ cost, project }) => cost === null && project !== null && !known.has(project) ? [project] : []))
+  if (!missing.size) return rows
+  return [...rows.filter(row => row.name !== null || row.cost), ...[...missing].map((name): SplitRow => ({ name, key: name, project: null, cost: null, estimated: false, change: null, isNew: false, trend: null }))]
 }
 
 const share = (part: number, whole: number): number | null => whole > 0 ? part / whole : null
@@ -184,8 +218,9 @@ export function periodView(id: PeriodId, payload: MenubarPayload): PeriodView | 
     const known = perModel.get(model.name) ?? { calls: null, cached: null, firstTime: null }
     perModel.set(model.name, { ...known, firstTime: share(model.oneShotTurns, model.editTurns) })
   }
-  const reworked = current.topReworkedFiles?.[0]
-  return {
+  const reworked = current.topReworkedFiles?.[0], sessionList = sessionViews(block, unpriced)
+  const rows = (split: SplitId): SplitRow[] => splitRows(block, block.splits[split], split === 'model' ? row => row.name !== null && unpriced.has(row.name) : () => missingPrice.length > 0)
+  return withMarks({
     id,
     unit: block.bucket,
     from: typeof block.buckets[0] === 'string' ? block.buckets[0] : block.total.from,
@@ -201,9 +236,11 @@ export function periodView(id: PeriodId, payload: MenubarPayload): PeriodView | 
     change: partial ? null : comparison(id, block),
     isPartial: partial,
     buckets: bucketsOf(block),
-    rows: Object.fromEntries(SPLITS.map(split => [split, splitRows(block, block.splits[split], split === 'model' ? row => row.name !== null && unpriced.has(row.name) : () => missingPrice.length > 0)])) as Record<SplitId, SplitRow[]>,
-    sessionList: sessionViews(block, unpriced),
+    unplaced: block.unplaced?.cost ?? 0,
+    rows: { model: rows('model'), project: withUnpricedProjects(rows('project'), sessionList), tool: rows('tool'), work: rows('work'), branch: rows('branch') },
+    sessionList,
     sessionCount: block.sessions.count,
+    unpriced,
     models: perModel,
     work: new Map(current.topActivities.map(activity => [activity.name, { prompts: activity.turns, firstTime: activity.oneShotRate }])),
     tools: current.tools,
@@ -218,14 +255,16 @@ export function periodView(id: PeriodId, payload: MenubarPayload): PeriodView | 
       reworked: reworked ? { file: reworked.path, edits: reworked.edits } : null,
       priced: current.pricingCoverage ?? null,
     },
-  }
+  })
 }
 
 /// Whether a session was at work in one bar of the chart: an hour of `day`, or a whole day.
 export function inBucket(session: SessionView, bucket: BucketId, day: string): boolean {
   const end = session.end ?? session.start
   if (typeof bucket === 'string') return dayKey(session.start) <= bucket && dayKey(end) >= bucket
-  const from = dateOf(day)
-  from.setHours(bucket, 0, 0, 0)
-  return session.start.getTime() < from.getTime() + 3_600_000 && end.getTime() >= from.getTime()
+  // From one full hour to the next: when the clocks go back, that is two hours.
+  const from = dateOf(day), to = dateOf(day)
+  from.setHours(bucket)
+  to.setHours(bucket + 1)
+  return session.start < to && end >= from
 }

@@ -26,11 +26,13 @@ export type Data = {
   shell: Partial<Record<PeriodId, Usage[]>>
   /// Cost of each stored day, whatever period is on screen.
   daily: ReadonlyMap<string, number>
-  /// Cost of each hour of yesterday.
-  yesterday: number[] | null
+  /// Cost of each hour of the day before `today`.
+  yesterday: { day: string; costs: number[] } | null
   /// Null until CodeBurn has looked for running sessions.
   live: LiveSession[] | null
   quarters: Array<{ start: Date; cost: number }>
+  /// When each period on hand was read.
+  readAt: Partial<Record<PeriodId, Date>>
   plans: PlanReading[]
   computer: ComputerView | null
   findings: OptimizeJsonReport | null
@@ -41,14 +43,29 @@ export type Data = {
   reading: { done: number; total: number } | null
   /// No tool has ever been used on this computer.
   empty: boolean
-  customName: string | null
+  scope: Scope
   failures: Record<string, string>
 }
 
-export function emptyData(customName: string | null = null): Data {
+export type Scope = {
+  provider: string
+  project: string[]
+  exclude: string[]
+  exactProject: boolean
+  /// A day or range from the command line, for the period `custom`.
+  custom: { from: string; to: string; name: string } | null
+  /// 0 turns reading again off.
+  refreshSeconds: number
+}
+export const EVERYTHING: Scope = { provider: 'all', project: [], exclude: [], exactProject: false, custom: null, refreshSeconds: 60 }
+
+export const isPartOfProjects = ({ project, exclude }: Scope): boolean => project.length + exclude.length > 0
+export const isPart = (scope: Scope): boolean => scope.provider !== 'all' || isPartOfProjects(scope)
+
+export function emptyData(scope: Scope = EVERYTHING): Data {
   return {
-    money: createMoney({ symbol: '$', rate: 1, digits: 2 }), periods: {}, details: {}, shell: {}, daily: new Map(), yesterday: null, live: null, quarters: [], plans: [], computer: null,
-    findings: null, models: null, comparisons: {}, insights: {}, reading: null, empty: false, customName, failures: {},
+    money: createMoney({ symbol: '$', rate: 1, digits: 2 }), periods: {}, details: {}, shell: {}, daily: new Map(), yesterday: null, live: null, quarters: [], readAt: {}, plans: [], computer: null,
+    findings: null, models: null, comparisons: {}, insights: {}, reading: null, empty: false, scope, failures: {},
   }
 }
 
@@ -62,17 +79,7 @@ export type Need = {
   maxAge: number
   /// Ask again right after `maxAge`, even when answering takes long: the last answer was only a part.
   soon?: true
-  take: (data: Data, answer: unknown) => Partial<Data>
-}
-
-export type Scope = {
-  provider: string
-  project: string[]
-  exclude: string[]
-  /// A day or range from the command line, for the period `custom`.
-  custom: { from: string; to: string; name: string } | null
-  /// 0 turns reading again off.
-  refreshSeconds: number
+  take: (data: Data, answer: unknown, now: Date) => Partial<Data>
 }
 
 const PART_AGE = 1000, BUSY_AGE = 5000, LIVE_AGE = 5000, FINDINGS_AGE = 600_000, INSIGHT_AGE = 60_000, STILL_AT_WORK = 900_000
@@ -80,14 +87,14 @@ const PART_AGE = 1000, BUSY_AGE = 5000, LIVE_AGE = 5000, FINDINGS_AGE = 600_000,
 const AHEAD: PeriodId[] = ['week', 'month', '30days', 'all']
 
 export const scopeArgs = (scope: Scope): string[] => [
-  '--provider', scope.provider, ...scope.project.flatMap(name => ['--project', name]), ...scope.exclude.flatMap(name => ['--exclude', name]),
+  '--provider', scope.provider, ...scope.project.flatMap(name => ['--project', name]), ...scope.exclude.flatMap(name => ['--exclude', name]), ...(scope.exactProject ? ['--exact-project'] : []),
 ]
 
 function periodArgs(period: PeriodId, scope: Scope): string[] {
   return period === 'custom' ? ['--from', scope.custom!.from, '--to', scope.custom!.to] : ['--period', period]
 }
 
-function takePeriod(period: PeriodId, data: Data, answer: unknown): Partial<Data> {
+function takePeriod(period: PeriodId, data: Data, answer: unknown, now: Date): Partial<Data> {
   const payload = answer as MenubarPayload, view = periodView(period, payload)
   if (!view) throw new Error('this CodeBurn does not send the overview')
   const details = data.details[period], { currency, hydration } = payload
@@ -95,7 +102,8 @@ function takePeriod(period: PeriodId, data: Data, answer: unknown): Partial<Data
     money: createMoney({ symbol: currency.symbol, rate: currency.rate, digits: getFractionDigits(currency.code) }),
     periods: { ...data.periods, [period]: details ? withSessionDetails(view, details) : view },
     daily: new Map(payload.history.daily.map(day => [day.date, day.cost])),
-    empty: payload.overview!.firstDay === null && view.calls === 0,
+    readAt: { ...data.readAt, [period]: now },
+    empty: payload.overview!.firstDay === null && view.calls === 0 && !isPart(data.scope),
     reading: hydration && hydration.totalFiles > hydration.indexedFiles ? { done: hydration.indexedFiles, total: hydration.totalFiles } : null,
     ...(period === 'today' ? {
       live: payload.liveSessions?.sessions ?? null,
@@ -106,17 +114,19 @@ function takePeriod(period: PeriodId, data: Data, answer: unknown): Partial<Data
 
 export function periodNeed(period: PeriodId, scope: Scope, maxAge: number): Need {
   return {
-    key: `period:${period}`, maxAge, take: (data, answer) => takePeriod(period, data, answer),
+    key: `period:${period}`, maxAge, take: (data, answer, now) => takePeriod(period, data, answer, now),
     args: ['status', '--format', 'menubar-json', ...periodArgs(period, scope), '--overview', '--no-optimize', '--no-pull-requests', ...(period === 'today' ? [] : ['--no-timeline']), ...scopeArgs(scope)],
   }
 }
 
+export const dayBefore = (date: Date): string => dayKey(new Date(date.getFullYear(), date.getMonth(), date.getDate() - 1))
+
 function yesterdayNeed(scope: Scope, now: Date): Need {
-  const day = dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1))
+  const day = dayBefore(now)
   return {
     key: `yesterday:${day}`, maxAge: Infinity,
     args: ['status', '--format', 'menubar-json', '--from', day, '--to', day, '--overview', '--no-optimize', '--no-pull-requests', '--no-timeline', ...scopeArgs(scope)],
-    take: (_, answer) => ({ yesterday: periodView('custom', answer as MenubarPayload)?.buckets.map(bucket => bucket.cost) ?? null }),
+    take: (_, answer) => ({ yesterday: { day, costs: periodView('custom', answer as MenubarPayload)?.buckets.map(bucket => bucket.cost) ?? [] } }),
   }
 }
 
@@ -137,7 +147,7 @@ function shellNeed(period: PeriodId, scope: Scope, maxAge: number): Need {
   }
 }
 
-export const FINDINGS_KEY = 'findings', MODELS_KEY = 'models', QUOTA_KEY = 'quota'
+export const FINDINGS_KEY = 'findings', MODELS_KEY = 'models'
 const findingsNeed = (scope: Scope): Need => ({
   key: FINDINGS_KEY, maxAge: FINDINGS_AGE, args: ['optimize', '--format', 'json', '--period', '30days', ...scopeArgs(scope)],
   take: (_, answer) => ({ findings: answer as OptimizeJsonReport }),
@@ -178,12 +188,18 @@ export function comparedModels(state: State, data: Data): [ModelStats, ModelStat
 const EXPLAINED = new Set(['claude', 'cursor', 'grok', 'copilot', 'antigravity'])
 export const isExplained = (session: SessionView): boolean => EXPLAINED.has(session.toolKey)
 
+/// The first page shows the last 7 days while today is still empty.
+export function shownPeriodId({ state, data }: { state: State; data: Data }): PeriodId {
+  const { today, week } = data.periods
+  return state.page === 'overview' && state.period === 'today' && today && !today.calls && week?.calls ? 'week' : state.period
+}
+
 /// What is on screen, in the order it is needed. What is only read ahead comes last.
-export function needs(state: State, data: Data, scope: Scope, view: { small: boolean; wide: boolean; session: SessionView | null; now: Date }): Need[] {
+export function needs(state: State, data: Data, view: { small: boolean; wide: boolean; session: SessionView | null; now: Date }): Need[] {
   // `state` is the one the window shows, so a small view already asks for today only.
-  const again = scope.refreshSeconds > 0 ? scope.refreshSeconds * 1000 : Infinity
+  const { scope } = data, again = scope.refreshSeconds > 0 ? scope.refreshSeconds * 1000 : Infinity
   const watching = again < Infinity && (view.small || state.page === 'live')
-  const { page, period } = state
+  const { page } = state, period = shownPeriodId({ state, data })
   const read = (id: PeriodId, usual: number): Need => {
     const need = periodNeed(id, scope, usual)
     if (!data.periods[id]?.isPartial) return need
@@ -201,7 +217,7 @@ export function needs(state: State, data: Data, scope: Scope, view: { small: boo
   }
   if (data.reading) return list
   if (state.chart === 'total' && period === 'today') list.push(yesterdayNeed(scope, view.now))
-  if (page === 'sessions' || page === 'overview' || page === 'live') list.push(detailsNeed(period, scope, again))
+  if (page === 'sessions' || page === 'overview' || page === 'live' || page === 'breakdown') list.push(detailsNeed(period, scope, again))
   if ((page === 'breakdown' && state.tab === 'actions') || (page === 'overview' && view.wide)) list.push(shellNeed(period, scope, again))
   list.push(findingsNeed(scope), ...AHEAD.map(id => read(id, Infinity)))
   return list.filter((need, i) => list.findIndex(other => other.key === need.key) === i)

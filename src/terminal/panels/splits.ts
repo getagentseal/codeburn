@@ -57,12 +57,14 @@ export function splitPanel(ctx: Context, area: Area, split: SplitId, options: Sp
   const columns: Array<Column<SplitRow>> = [
     { text: row => changeText(ctx, row), leaves: 2, head: period.change ? 'change' : undefined },
     ...(options.trend ? [{ text: (row: SplitRow) => trendText(row.trend, screen.chars.eighths), leaves: 3, head: 'trend', tone: 'blue' as const }] : []),
-    { text: row => row.cost === null || !period.cost ? '?' : percent(row.cost / period.cost), leaves: 1, head: 'share' },
+    // Each cost is rounded on its own, so all of it can be a hair less than the total.
+    { text: row => row.cost === null || !period.cost ? '?' : percent(period.cost - row.cost < 0.005 ? 1 : row.cost / period.cost), leaves: 1, head: 'share' },
     { text: row => amount(ctx, row, room.w), tone: row => row.cost === null ? 'sub' : 'gold', head: 'cost' },
   ]
   return list(screen, room, rows, {
     id: `${state.page}-${split}`, scroll: state.scroll[`${state.page}-${split}`] ?? 0, columns, heads, barRoom: options.barRoom,
     name: splitRowName,
+    rowId: row => splitRowId(split, row),
     nameTone: row => row.name === null || row.key === null ? 'sub' : split === 'work' ? workTone(row.name) : 'ink',
     bar: row => (row.cost ?? 0) / most,
     dot: split === 'model' || split === 'tool' ? row => makerTone(row.name ?? '') : undefined,

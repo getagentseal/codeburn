@@ -19,7 +19,7 @@ describe('keys', () => {
   it('takes a lone escape character for the key only once nothing follows', () => {
     const parser = new InputParser()
     expect(parser.feed(Buffer.from('\x1b'))).toEqual([])
-    expect(parser.isUndecided).toBe(true)
+    expect(parser.wait).toBe(40)
     expect(names(parser.settle())).toEqual(['escape'])
     expect(parser.settle()).toEqual([])
     expect(names(read('\x1b\x1b[A'))).toEqual(['escape', 'up'])
@@ -28,13 +28,30 @@ describe('keys', () => {
   it('leaves out what it does not know, without taking its letters for keys', () => {
     expect(read('\x1b[15~\x1b[[A\x1bq\x1b[?62;4c\x1b[I\x1b[O\x1bP1$r0m\x1b\\')).toEqual([])
     expect(names(read('\x1b[M #!q'))).toEqual(['q'])
-    expect(names(read('\x1b[99;5uq'))).toEqual(['q'])
+  })
+
+  it('reads them as numbers from a terminal that another program left that way', () => {
+    expect(names(read('\x1b[99;5u\x1b[27u\x1b[13;1u\x1b[9u\x1b[127u\x1b[113u\x1b[113;5u\x1b[57399u'))).toEqual(['interrupt', 'escape', 'enter', 'tab', 'backspace', 'q'])
+    // Shift with Tab, and a key that is let go of.
+    expect(names(read('\x1b[9;2u\x1b[97;1:1u\x1b[97;1:3u'))).toEqual(['backTab', 'a'])
   })
 })
 
 describe('pasted text', () => {
   it('is one text, whatever it holds and however it arrives', () => {
     expect(read('\x1b[200~q\nr\x1b[A', '\x1b[20', '1~j')).toEqual([{ kind: 'text', text: 'q\nr\x1b[A', pasted: true }, { kind: 'text', text: 'j', pasted: false }])
+  })
+
+  it('ends after a while when its end got lost, so that the keys work again', () => {
+    const parser = new InputParser()
+    expect(parser.feed(Buffer.from('\x1b[200~half a text'))).toEqual([])
+    expect(parser.wait).toBe(5000)
+    expect(parser.settle()).toEqual([{ kind: 'text', text: 'half a text', pasted: true }])
+    expect(names(parser.feed(Buffer.from('q')))).toEqual(['q'])
+  })
+
+  it('never takes Ctrl+C away', () => {
+    expect(names(read('\x1b[200~a text without an end', '\x03', 'q'))).toEqual(['interrupt', 'q'])
   })
 })
 

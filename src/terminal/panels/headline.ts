@@ -1,17 +1,20 @@
 /// One sentence: what it cost, how that compares, and whether the plans last.
 
-import { isShort } from '../data/plans.js'
-import { percent } from '../draw/numbers.js'
+import { isShort, type PlanView } from '../data/plans.js'
+import { shownPeriodId } from '../data/data.js'
+import { moment, percent } from '../draw/numbers.js'
 import type { Area } from '../draw/screen.js'
 import { textWidth } from '../draw/text.js'
 import type { Tone } from '../draw/theme.js'
 import type { PeriodId } from '../state.js'
-import { atLeast, type Context, nameOfPeriod, shownPeriodId } from './context.js'
+import { atLeast, type Context, nameOfPeriod, scopeWords } from './context.js'
 import { planVerdict } from './plans.js'
 
 type Part = [text: string, tone: Tone]
 /// Less than this much more or less is the same.
 const ALIKE = 0.05
+/// A forecast from an older reading says when it was read.
+const OLD_READING = 3_600_000
 
 function inPeriod(ctx: Context, id: PeriodId): string {
   if (id === 'today') return ' today'
@@ -21,25 +24,31 @@ function inPeriod(ctx: Context, id: PeriodId): string {
 }
 
 function costParts(ctx: Context, brief: boolean): Part[] {
-  const { data, state } = ctx, period = data.periods[state.period]
+  const { data, state } = ctx, period = data.periods[state.period], scope = scopeWords(ctx), part = scope && ` (${scope})`
   if (data.empty) return [['No AI coding tool found on this computer yet.', 'ink']]
   if (!period) return [[data.failures[`period:${state.period}`] ? 'CodeBurn could not read this time.' : 'Reading your sessions...', 'ink']]
   if (!period.calls) {
     const nothing = state.period === 'today' ? 'Nothing used yet today' : `Nothing used${inPeriod(ctx, state.period)}`
-    return [[shownPeriodId(ctx) === state.period ? `${nothing}.` : `${nothing}, these are the last 7 days.`, 'ink']]
+    return [[`${nothing}${part}${shownPeriodId(ctx) === state.period ? '' : ', these are the last 7 days'}.`, 'ink']]
   }
   const { change } = period, share = change && change.from > 0 ? change.to / change.from - 1 : null
   const than = share === null ? '.' : Math.abs(share) < ALIKE ? `, about like ${change!.than}` : brief ? `, ${share > 0 ? 'up' : 'down'} ${percent(Math.abs(share))}` : `, ${percent(Math.abs(share))} ${share > 0 ? 'more' : 'less'} than ${change!.than}`
-  return [[atLeast(ctx, period.atLeast) + data.money.full(period.cost), 'gold'], [inPeriod(ctx, state.period), 'ink'], [share === null ? than : `${change!.since ? `; ${change!.since}${than.slice(1)}` : than}.`, 'ink']]
+  return [[atLeast(ctx, period.atLeast) + data.money.full(period.cost), 'gold'], [inPeriod(ctx, state.period) + part, 'ink'], [share === null ? than : `${change!.since ? `; ${change!.since}${than.slice(1)}` : than}.`, 'ink']]
 }
 
 function planParts({ plans, now, screen }: Context): Part[] {
   const short = plans.filter(plan => isShort(plan.limits[0])), first = short[0]
   if (first) {
-    const verdict = planVerdict(first, now)
-    return [[` ${first.name} ${verdict.startsWith('used up') ? 'is ' : verdict.startsWith('likely') ? 'is ' : ''}${verdict}`, 'red'], [short.length > 1 && screen.width >= 100 ? `, ${short.length - 1} more won't last.` : '.', 'ink']]
+    const verdict = planVerdict(first, now), old = first.limits[0]!.outlook === 'usedUp' ? '' : readBefore([first], now)
+    return [[` ${first.name} ${verdict.startsWith('used up') ? 'is ' : verdict.startsWith('likely') ? 'is ' : ''}${verdict}${old}`, 'red'], [short.length > 1 && screen.width >= 100 ? `, ${short.length - 1} more won't last.` : '.', 'ink']]
   }
-  return plans.length && plans.every(plan => plan.limits[0]?.outlook === 'lasts') ? [[' All your plans last.', 'ink']] : []
+  const all = plans.length > 0 && plans.every(plan => plan.limits.length > 0 && plan.limits.every(limit => limit.outlook === 'lasts'))
+  return all ? [[` All your plans last${readBefore(plans, now)}.`, 'ink']] : []
+}
+
+function readBefore(plans: PlanView[], now: Date): string {
+  const read = new Date(Math.min(...plans.map(plan => (plan.readAt ?? now).getTime())))
+  return now.getTime() - read.getTime() > OLD_READING ? ` (read ${moment(read, now)})` : ''
 }
 
 export function headline(ctx: Context, area: Area): void {

@@ -18,7 +18,8 @@ const CONTROLS: Record<string, KeyName> = {
 const FINALS: Record<string, KeyName> = { A: 'up', B: 'down', C: 'right', D: 'left', H: 'home', F: 'end', Z: 'backTab', M: 'enter' }
 const NUMBERED: Record<string, KeyName> = { 1: 'home', 4: 'end', 5: 'pageUp', 6: 'pageDown', 7: 'home', 8: 'end' }
 
-const PASTE_ENDS = '\x1b[201~'
+const PASTE_ENDS = '\x1b[201~', INTERRUPT = 3
+const ESCAPE_WAIT = 40, PASTE_WAIT = 5000
 /// Longer than any answer a terminal gives.
 const LONGEST_REPLY = 1024
 
@@ -28,6 +29,12 @@ export class InputParser {
   private pasted: string | null = null
 
   feed(chunk: Buffer): Input[] {
+    // Alone it was pressed, not pasted: the way out while a paste has no end.
+    if (this.pasted !== null && chunk.length === 1 && chunk[0] === INTERRUPT) {
+      this.pasted = null
+      this.rest = ''
+      return [{ kind: 'key', key: 'interrupt' }]
+    }
     this.rest += this.decoder.write(chunk)
     const found: Input[] = []
     while (this.rest) {
@@ -39,12 +46,22 @@ export class InputParser {
     return found
   }
 
-  /// True after a lone escape character: a key of its own, or the start of a longer one still on its way.
-  get isUndecided(): boolean { return this.pasted === null && this.rest.startsWith('\x1b') && this.rest.length <= 2 }
+  /// How long to wait for the rest before `settle`: after a lone escape character, which is a key of its own or the
+  /// start of a longer one, and in a paste whose end got lost.
+  get wait(): number | null {
+    if (this.pasted !== null) return PASTE_WAIT
+    return this.rest.startsWith('\x1b') && this.rest.length <= 2 ? ESCAPE_WAIT : null
+  }
 
-  /// Nothing followed, so it was the key.
+  /// Nothing followed.
   settle(): Input[] {
-    if (!this.isUndecided) return []
+    if (this.wait === null) return []
+    if (this.pasted !== null) {
+      const text = this.pasted + this.rest
+      this.pasted = null
+      this.rest = ''
+      return [{ kind: 'text', text, pasted: true }]
+    }
     const lone = this.rest === '\x1b'
     this.rest = ''
     return lone ? [{ kind: 'key', key: 'escape' }] : []
@@ -92,6 +109,7 @@ export class InputParser {
     if (whole === '\x1b[M') return this.rest.length < used + 3 ? null : { used: used + 3 }
     // The function keys of the Linux console.
     if (whole === '\x1b[[') return this.rest.length < used + 1 ? null : { used: used + 1 }
+    if (final === 'u') return { used, input: codedInput(numbers!) }
     return { used, input: keyInput(final === '~' ? NUMBERED[numbers!.split(';')[0]!] : final === 'M' ? undefined : FINALS[final!]) }
   }
 
@@ -104,6 +122,18 @@ export class InputParser {
     const parts = color.slice(1, 4).map(part => part.length === 1 ? part + part : part.slice(0, 2))
     return { used: match[0].length, input: { kind: 'background', color: `#${parts.join('').toLowerCase()}` } }
   }
+}
+
+const SHIFT = 1, CONTROL = 4, LET_GO = 3, HELD_BY_CTRL: Record<number, KeyName> = { 99: 'interrupt', 117: 'clearLine', 122: 'suspend', 108: 'redraw' }
+const CODED: Record<number, KeyName> = { 9: 'tab', 13: 'enter', 27: 'escape', 127: 'backspace' }
+
+/// A key as its number, from a terminal that another program left in the mode for it.
+function codedInput(numbers: string): Input | undefined {
+  const [[code = 0] = [], [modifiers = 1, event] = []] = numbers.split(';').map(part => part.split(':').map(Number)), held = modifiers - 1
+  if (event === LET_GO) return undefined
+  if (held & CONTROL) return keyInput(HELD_BY_CTRL[code])
+  if (held & SHIFT && CODED[code] === 'tab') return keyInput('backTab')
+  return keyInput(CODED[code]) ?? (held === 0 && code >= 32 && code < 127 ? { kind: 'text', text: String.fromCharCode(code), pasted: false } : undefined)
 }
 
 const keyInput = (key: KeyName | undefined): Input | undefined => key && { kind: 'key', key }

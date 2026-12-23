@@ -1,6 +1,6 @@
 /// The running program: takes input, keeps the state and the data, and draws a frame when something changed.
 
-import { spawn } from 'node:child_process'
+import { type ChildProcess, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { type CoreTimes, coreTimes, readComputer } from './data/computer.js'
 import { emptyData, FINDINGS_KEY, needs, type Scope, scopeArgs } from './data/data.js'
@@ -8,8 +8,8 @@ import type { SessionView } from './data/period.js'
 import { newerPlans, planViews, readPlansFrom, storedPlans } from './data/plans.js'
 import { ownCommand, Server } from './data/server.js'
 import { Store } from './data/store.js'
-import { percent } from './draw/numbers.js'
 import type { Screen } from './draw/screen.js'
+import { dayKey, percent } from './draw/numbers.js'
 import { createTheme, type Theme, type ThemeId } from './draw/theme.js'
 import { clickAt, frame, shownState } from './frame.js'
 import { characters, colorDepth, lookFromEnv, saveTheme, savedTheme } from './io/colors.js'
@@ -18,16 +18,15 @@ import { Painter } from './io/paint.js'
 import { TerminalSession } from './io/session.js'
 import { actionFor } from './keys.js'
 import { detailsWidth, sessionBeside } from './pages/sessions.js'
-import { isSmall, listedSessions, sessionById, WIDTH } from './panels/context.js'
+import { isSmall, listedSessions, sessionByKey, WIDTH } from './panels/context.js'
 import { type Action, type Effect, initialState, type PeriodId, reduce, type State } from './state.js'
 
 const SECOND = 1000, COMPUTER_EVERY = 2 * SECOND, PLANS_EVERY = 60 * SECOND
-/// How long a lone escape character may still become a longer key.
-const ESCAPE_WAIT = 40
 /// How long the terminal gets to name its background color before the first frame.
 const BACKGROUND_WAIT = 120
 /// Moving through a list with the keys does not read every session on the way.
 const LOOK_WAIT = 300
+const INTERRUPTED = 130
 
 export type Start = { period: PeriodId; scope: Scope }
 
@@ -42,25 +41,31 @@ export class App {
   private readonly chars = characters()
   private background: string | null = null
   private screen: Screen | null = null
+  private drawnFrom: unknown[] = []
   private readonly timers: NodeJS.Timeout[] = []
-  private escape: NodeJS.Timeout | undefined
+  private unfinished: NodeJS.Timeout | undefined
   private isDrawing = false
   private isReady = false
   private isBlocked = false
   private isLent = false
+  /// The program that has the terminal while it is lent.
+  private guest: ChildProcess | null = null
   private isReadingComputer = false
   private isReadingLimits = false
+  private limitsReadAt: Date | null = null
+  private today = dayKey(new Date())
   private cores: CoreTimes = coreTimes()
   private mouseOn = true
   private looked: { id: string; at: number } | null = null
 
   constructor(private readonly start: Start, theme: ThemeId) {
     this.state = initialState({ period: start.period, theme })
-    this.store = new Store(this.server, emptyData(start.scope.custom?.name ?? null), () => { this.refresh(); this.draw() })
+    this.store = new Store(this.server, emptyData(start.scope), () => { this.refresh(); this.draw() })
     this.terminal = new TerminalSession({
       onInput: chunk => this.receive(chunk),
       onResize: () => { this.state = { ...this.state, message: '', mouse: null }; this.painter.forget(); this.refresh(); this.draw() },
-      onSignal: code => { if (!this.isLent) this.quit(code) },
+      // Ctrl+C is meant for the program that has the terminal. Everything else means both.
+      onSignal: code => { if (!this.guest || code !== INTERRUPTED) this.quit(code) },
     })
     this.painter = new Painter(text => {
       if (process.stdout.write(text)) return
@@ -94,9 +99,9 @@ export class App {
 
   private receive(chunk: Buffer): void {
     if (this.isLent) return
-    clearTimeout(this.escape)
+    clearTimeout(this.unfinished)
     this.handle(this.parser.feed(chunk))
-    if (this.parser.isUndecided) this.escape = setTimeout(() => this.handle(this.parser.settle()), ESCAPE_WAIT)
+    if (this.parser.wait !== null) this.unfinished = setTimeout(() => this.handle(this.parser.settle()), this.parser.wait)
   }
 
   private handle(inputs: Input[]): void {
@@ -104,7 +109,7 @@ export class App {
       if (input.kind === 'background') { this.background = input.color; this.painter.forget(); this.draw(); continue }
       if (input.kind === 'key' && input.key === 'suspend') { this.terminal.suspend(() => { this.painter.forget(); this.draw() }); continue }
       if (input.kind === 'key' && input.key === 'redraw') { this.painter.forget(); this.draw(); continue }
-      if (input.kind === 'key' && input.key === 'interrupt') { this.quit(130); return }
+      if (input.kind === 'key' && input.key === 'interrupt') { this.quit(INTERRUPTED); return }
       // Several keys can come at once, and each acts on what the one before it changed.
       const screen = this.frame(), action = actionFor(input, shownState(this.state, screen.width, screen.height), screen, this.store.data)
       if (action) this.act(action)
@@ -115,7 +120,8 @@ export class App {
     const { theme } = this.state
     this.state = reduce(this.state, action)
     if (this.state.theme !== theme) saveTheme(this.state.theme).catch(() => this.say('The color set could not be saved.'))
-    this.refresh()
+    // The mouse moves often, and needs no other data.
+    if (action.do !== 'point') this.refresh()
     this.draw()
     if (action.do === 'effect') this.runEffect(action.effect)
   }
@@ -140,7 +146,8 @@ export class App {
     this.isReadingLimits = true
     this.say('Asking your tools for the limits...')
     try {
-      const plans = await readPlansFrom(JSON.parse(await this.server.once(['quota', '--format', 'json'])), new Date())
+      const report = JSON.parse(await this.server.once(['quota', '--format', 'json'])), now = new Date(), plans = await readPlansFrom(report, now)
+      this.limitsReadAt = now
       this.store.set({ plans })
       this.say(plans.length ? 'Limits read.' : 'No tool with a plan is signed in on this computer.')
     } catch (error) {
@@ -154,11 +161,11 @@ export class App {
     this.isLent = true
     await this.terminal.lend(async () => {
       const { bin, args } = ownCommand()
-      const child = spawn(bin, [...args, 'optimize', '--apply', '--only', finding, '--period', '30days', ...scopeArgs(this.start.scope)], { stdio: 'inherit' })
-      await Promise.race([once(child, 'close'), once(child, 'error').then(([error]) => process.stdout.write(`\n  ${String(error)}\n`))])
-      process.stdout.write('\n  Press Enter to go back.')
-      this.terminal.listen()
-      await once(process.stdin, 'data')
+      const guest = this.guest = spawn(bin, [...args, 'optimize', '--apply', '--only', finding, '--period', '30days', ...scopeArgs(this.start.scope)], { stdio: 'inherit' })
+      await Promise.race([once(guest, 'close'), once(guest, 'error').then(([error]) => process.stdout.write(`\n  ${String(error)}\n`))])
+      this.guest = null
+      process.stdout.write('\n  Press any key to go back.')
+      if (await this.terminal.anyKey() === '\x03') this.quit(INTERRUPTED)
     })
     this.isLent = false
     this.painter.forget()
@@ -169,7 +176,7 @@ export class App {
 
   private async readStoredPlans(): Promise<void> {
     const stored = await storedPlans().catch(() => [])
-    this.store.set({ plans: newerPlans(this.store.data.plans, stored) })
+    this.store.set({ plans: newerPlans(this.store.data.plans, stored, this.limitsReadAt) })
   }
 
   private async watchComputer(): Promise<void> {
@@ -186,12 +193,14 @@ export class App {
   private refresh(): void {
     if (this.isLent) return
     const { width, height } = this.terminal.size, { data } = this.store, state = shownState(this.state, width, height), now = new Date()
-    this.store.update(needs(state, data, this.start.scope, { small: isSmall(width, height), wide: width >= WIDTH.wide, session: this.sessionLookedAt(state, width), now }))
+    // Every period ends today, so at midnight each of them is another one.
+    if (this.today !== dayKey(now)) { this.today = dayKey(now); this.store.forget() }
+    this.store.update(needs(state, data, { small: isSmall(width, height), wide: width >= WIDTH.wide, session: this.sessionLookedAt(state, width), now }))
   }
 
   private sessionLookedAt(state: State, width: number): SessionView | null {
     const { data } = this.store, open = state.overlay
-    const session = open?.kind === 'session' ? sessionById({ state, data }, open.id) : state.page === 'sessions' && detailsWidth(width) ? sessionBeside(state, listedSessions({ state, data })) : null
+    const session = open?.kind === 'session' ? sessionByKey({ state, data }, open.key) : state.page === 'sessions' && detailsWidth(width) ? sessionBeside(state, listedSessions({ state, data })) : null
     if (!session) { this.looked = null; return null }
     if (this.looked?.id !== session.id) {
       this.looked = { id: session.id, at: Date.now() }
@@ -205,15 +214,19 @@ export class App {
     this.isDrawing = true
     setImmediate(() => {
       this.isDrawing = false
-      if (this.isLent || this.isBlocked) return
+      if (!this.terminal.isActive || this.isBlocked) return
       this.painter.draw(this.frame())
       this.terminal.setTitle(this.title())
     })
   }
 
+  /// The same frame again for the next key, as long as nothing it was drawn from has changed.
   private frame(): Screen {
-    const now = new Date(), { data } = this.store
-    return this.screen = frame(this.state, data, { ...this.terminal.size, theme: this.theme(), chars: this.chars, now, plans: planViews(data.plans, now), mouse: this.mouseOn })
+    const now = new Date(), { data } = this.store, { width, height } = this.terminal.size
+    const from = [this.state, data, width, height, this.background, this.mouseOn, Math.floor(now.getTime() / SECOND)]
+    if (this.screen && from.every((value, i) => value === this.drawnFrom[i])) return this.screen
+    this.drawnFrom = from
+    return this.screen = frame(this.state, data, { width, height, theme: this.theme(), chars: this.chars, now, plans: planViews(data.plans, now), mouse: this.mouseOn })
   }
 
   /// A color set shows itself while the mouse or the keys are on its name.
@@ -234,12 +247,14 @@ export class App {
 
   private quit(code: number): void {
     for (const timer of this.timers) clearInterval(timer)
+    this.guest?.kill()
     this.terminal.stop()
     this.server.close()
     process.exit(code)
   }
 
   private fail(error: unknown): void {
+    this.guest?.kill()
     this.terminal.stop()
     this.server.close()
     process.stderr.write(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`)

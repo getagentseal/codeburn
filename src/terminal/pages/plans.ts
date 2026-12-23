@@ -1,5 +1,6 @@
 /// Every plan with all its limits, and what the work of this month would have cost without them.
 
+import { isPartOfProjects } from '../data/data.js'
 import type { SplitRow } from '../data/period.js'
 import { isShort, type PlanView } from '../data/plans.js'
 import { MONTH_NAMES, shortMoment } from '../draw/numbers.js'
@@ -20,25 +21,26 @@ export function plansPage(ctx: Context, area: Area): void {
   const picked = plans.findIndex(plan => plan.id === state.pick), top = Math.min(state.scroll[CARDS_LIST] ?? (picked < 0 ? 0 : Math.max(0, Math.floor(picked / across) - visible + 1)), last)
   plans.slice(top * across, (top + visible) * across).forEach((plan, i) => {
     const column = i % across, x = area.x + column * width
-    planCard(ctx, { x, y: area.y + Math.floor(i / across) * height, w: column === across - 1 ? area.x + area.w - x : width, h: height }, plan, top * across + i)
+    planCard(ctx, { x, y: area.y + Math.floor(i / across) * height, w: column === across - 1 ? area.x + area.w - x : width, h: height }, plan)
   })
-  screen.wheels.push({ ...area, list: CARDS_LIST, top, last, page: visible, rows: plans.length, across })
+  screen.wheels.push({ ...area, list: CARDS_LIST, top, last, page: visible, ids: plans.map(plan => plan.id), across })
   const used = Math.min(down, visible) * height
   if (area.h - used >= LOWEST_CARD) worthPanel(ctx, { ...area, y: area.y + used, h: area.h - used })
 }
 
-/// The month's work with a plan's tool. Null when two plans share the tool, because nobody can split it.
+/// The month's work with a plan's tool. Null when two plans share the tool, because nobody can tell them apart.
 function monthOf(ctx: Context, plan: PlanView): SplitRow | null {
-  if (!plan.tool || ctx.plans.filter(other => other.tool === plan.tool).length > 1) return null
+  // A plan pays for every project, so part of them would say too little about it.
+  if (!plan.tool || isPartOfProjects(ctx.data.scope) || ctx.plans.filter(other => other.tool === plan.tool).length > 1) return null
   return ctx.data.periods.month?.rows.tool.find(row => row.key === plan.tool) ?? null
 }
 
-function planCard(ctx: Context, area: Area, plan: PlanView, index: number): void {
+function planCard(ctx: Context, area: Area, plan: PlanView): void {
   const { screen, state, now } = ctx, tone = isShort(plan.limits[0]) ? 'red' : 'orange', month = monthOf(ctx, plan), says = plan.limits.length ? planVerdict(plan, now) : '', room = area.w - textWidth(says) - (says ? 10 : 6)
   const inside = panel(screen, area, tone, { title: screen.cut(plan.name, Math.max(12, room)), note: says, noteTone: tone === 'red' ? 'red' : 'sub' })
   if (plan.id === state.pick) screen.put(area.x, area.y, screen.chars.dot, tone, { bold: true })
   screen.click(area, month?.name ? { do: 'go', page: 'sessions', period: 'month', filter: { tool: month.name } } : { do: 'open', overlay: { kind: 'plan', id: plan.id } },
-    month?.name ? `Sessions with ${month.name}` : plan.problem ?? `Limits of ${plan.name}`, { glow: 'frame', row: { list: CARDS_LIST, index } })
+    month?.name ? `Sessions with ${month.name}` : plan.problem ?? `Limits of ${plan.name}`, { glow: 'frame', row: { list: CARDS_LIST, id: plan.id } })
 
   const right = inside.x + inside.w, names = 11, resets = inside.w >= 34 ? 11 : 0, bars = inside.w - names - resets - 6
   const lines = Math.max(1, inside.h - 1)

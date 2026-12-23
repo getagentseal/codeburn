@@ -4,7 +4,7 @@ import { clock, percent } from '../draw/numbers.js'
 import { figure, FIGURE_HEIGHT, figureWidth, panel } from '../draw/parts.js'
 import type { Area } from '../draw/screen.js'
 import { headline } from '../panels/headline.js'
-import { atLeast, type Context, WIDTH } from '../panels/context.js'
+import { atLeast, type Context, scopeWords, WIDTH } from '../panels/context.js'
 import { chartPanel } from '../panels/chart.js'
 import { computerPanel, RUN_CARD_HEIGHT, runCard, runningSessions } from '../panels/live.js'
 import { planPanel } from '../panels/plans.js'
@@ -16,13 +16,14 @@ const LARGE_FROM = 22, COMPUTER_HEIGHT = 5
 /// Answers with how many running sessions found no room.
 export function narrowPage(ctx: Context, area: Area): number {
   const { screen, data, now } = ctx, today = data.periods.today, runs = runningSessions(ctx), end = area.y + area.h
-  screen.put(area.x + 1, area.y, 'CodeBurn', 'orange', { bold: true })
+  const next = screen.put(area.x + 1, area.y, 'CodeBurn', 'orange', { bold: true })
+  screen.put(next + 1, area.y, screen.cut(scopeWords(ctx), area.x + area.w - next - 8), 'sub')
   screen.putRight(area.x + area.w - 1, area.y, clock(now), 'sub')
   let y = area.y + 1, shown = 0
   const room = (): number => end - y
   if (!today) { screen.put(area.x + 1, y, 'Reading...', 'sub'); y++ }
   else y = todayCost(ctx, { ...area, y, h: room() })
-  for (const run of runs) if (room() - RUN_CARD_HEIGHT > 3) { runCard(ctx, { ...area, y, h: RUN_CARD_HEIGHT }, run, shown++); y += RUN_CARD_HEIGHT }
+  for (const run of runs) if (room() - RUN_CARD_HEIGHT > 3) { runCard(ctx, { ...area, y, h: RUN_CARD_HEIGHT }, run); shown++; y += RUN_CARD_HEIGHT }
   if (!runs.length && room() > 6) {
     const inside = panel(screen, { ...area, y, h: 3 }, 'green', { title: 'Running' })
     screen.put(inside.x, inside.y, data.live ? 'Nothing at the moment' : 'Not known', 'sub')
@@ -54,8 +55,8 @@ export function lowPage(ctx: Context, area: Area): number {
   const columns = area.w >= WIDTH.wide && cards ? 4 : area.w >= WIDTH.roomy ? 3 : area.w >= WIDTH.paired ? 2 : 1, width = Math.floor(area.w / columns)
   const at = (column: number): Area => ({ x: area.x + column * width, y, w: column === columns - 1 ? area.w - column * width : width, h })
   let shown = 0
-  if (columns > 1) { if (cards) runCard(ctx, at(0), runs[0]!, shown++); else chartPanel(ctx, at(0)) }
-  if (columns > 2) { if (cards && runs[1]) runCard(ctx, at(1), runs[1], shown++); else sessionPanel(ctx, at(1)) }
+  if (columns > 1) { if (cards) { runCard(ctx, at(0), runs[0]!); shown++ } else chartPanel(ctx, at(0)) }
+  if (columns > 2) { if (cards && runs[1]) { runCard(ctx, at(1), runs[1]); shown++ } else sessionPanel(ctx, at(1)) }
   if (columns > 3) computerPanel(ctx, at(2))
   planPanel(ctx, at(columns - 1), { box: true })
   return screen.width >= WIDTH.small ? runs.length - shown : 0

@@ -1,6 +1,6 @@
 /// What every panel and page gets to draw with, and the questions several of them ask.
 
-import type { Data } from '../data/data.js'
+import { type Data, isPart, shownPeriodId } from '../data/data.js'
 import { inBucket, periodName, type PeriodView, type SessionView } from '../data/period.js'
 import type { PlanView } from '../data/plans.js'
 import { clock, dateOf, dayKey, dayMonth, hourLabel, weekday } from '../draw/numbers.js'
@@ -15,21 +15,30 @@ export const HEIGHT = { small: 20, strip: 7, slim: 12 } as const
 /// A narrow or low window gets a view of its own, made for a split beside a coding agent.
 export const isSmall = (width: number, height: number): boolean => width < WIDTH.small || height < HEIGHT.small
 
-export const nameOfPeriod = (ctx: Context, id: PeriodId): string => id === 'custom' && ctx.data.customName || periodName(id, ctx.now)
+export const nameOfPeriod = (ctx: Context, id: PeriodId): string => id === 'custom' && ctx.data.scope.custom?.name || periodName(id, ctx.now)
 
-/// The first page shows the last 7 days while today is still empty.
-export function shownPeriodId({ state, data }: Pick<Context, 'state' | 'data'>): PeriodId {
-  const today = data.periods.today
-  return state.page === 'overview' && state.period === 'today' && today && !today.calls && !data.empty && data.periods.week ? 'week' : state.period
+/// The tool given on the command line, by its own name once a session of it is read.
+export function onlyTool({ data }: Context): string | null {
+  const { provider } = data.scope
+  return provider === 'all' ? null : Object.values(data.periods).flatMap(period => period.rows.tool).find(row => row.key === provider)?.name ?? provider
 }
+
+/// What the command line leaves out, in words: a part must never look like the whole.
+export function scopeWords(ctx: Context): string {
+  const { scope } = ctx.data, names = (paths: string[]): string => paths.map(path => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path).join(', ')
+  if (!isPart(scope)) return ''
+  const only = [onlyTool(ctx) ?? '', scope.project.length ? `in ${names(scope.project)}` : ''].filter(Boolean).join(' ')
+  return [only && `only ${only}`, scope.exclude.length ? `without ${names(scope.exclude)}` : ''].filter(Boolean).join(', ')
+}
+
 export const shownPeriod = (ctx: Pick<Context, 'state' | 'data'>): PeriodView | null => ctx.data.periods[shownPeriodId(ctx)] ?? null
 
 export const atLeast = (ctx: Context, yes: boolean): string => yes ? `${ctx.screen.chars.atLeast} ` : ''
 
-/// An amount as a list shows it: marked when estimated, in words when there is no price.
-export function amount(ctx: Context, row: { cost: number | null; estimated?: boolean }, room = Infinity): string {
+/// An amount as a list shows it: marked when estimated or only a part, in words when there is no price.
+export function amount(ctx: Context, row: { cost: number | null; estimated?: boolean; atLeast?: boolean }, room = Infinity): string {
   if (row.cost === null) return 'no price'
-  return (row.estimated ? '~' : '') + (room < 44 ? ctx.data.money.short(row.cost) : ctx.data.money.full(row.cost))
+  return atLeast(ctx, row.atLeast === true) + (row.estimated ? '~' : '') + (room < 44 ? ctx.data.money.short(row.cost) : ctx.data.money.full(row.cost))
 }
 
 /// The full amount for the bottom line, where a narrow list shows a short one.
@@ -57,8 +66,13 @@ export function sessionTime({ start }: SessionView, now: Date): string {
   return dayKey(start) === dayKey(now) ? clock(start) : `${dayMonth(start)} ${clock(start)}`
 }
 
+/// Until the session report is read, only the model that cost the most is known of each session.
+export const knowsModels = ({ data }: Pick<Context, 'data'>, period: PeriodView): boolean => data.details[period.id] !== undefined
+
+export const worksWith = ({ model, models }: SessionView, name: string): boolean => model === name || models?.includes(name) === true
+
 const matches = (session: SessionView, filter: SessionFilter): boolean =>
-  (filter.project === undefined || session.project === filter.project) && (filter.model === undefined || session.model === filter.model) && (filter.tool === undefined || session.tool === filter.tool)
+  (filter.project === undefined || session.project === filter.project) && (filter.model === undefined || worksWith(session, filter.model)) && (filter.tool === undefined || session.tool === filter.tool)
 
 export function searchMatcher(search: string): (session: SessionView) => boolean {
   const words = search.toLowerCase().split(/\s+/).filter(Boolean)
@@ -84,9 +98,9 @@ export function listedSessions(ctx: Pick<Context, 'state' | 'data'>): SessionVie
 }
 
 /// As the period on screen knows it: a session that ran over midnight costs less in each of its days than in all.
-export function sessionById(ctx: Pick<Context, 'state' | 'data'>, id: string): SessionView | null {
+export function sessionByKey(ctx: Pick<Context, 'state' | 'data'>, key: string): SessionView | null {
   for (const period of [shownPeriod(ctx), ...Object.values(ctx.data.periods).reverse()]) {
-    const found = period?.sessionList.find(session => session.id === id)
+    const found = period?.sessionList.find(session => session.key === key)
     if (found) return found
   }
   return null

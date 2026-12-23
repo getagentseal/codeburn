@@ -6,7 +6,7 @@ import { clock, dayKey, dayMonth, duration, percent, plural, weekday } from '../
 import { bar, chip, dot, figure, FIGURE_HEIGHT, figureWidth, list, panel, type PanelOptions, paragraph } from '../draw/parts.js'
 import type { Area } from '../draw/screen.js'
 import { makerTone } from '../draw/theme.js'
-import { amount, type Context, fullAmount, listedSessions, sessionName, shownPeriod, waiting } from './context.js'
+import { amount, type Context, fullAmount, knowsModels, listedSessions, sessionName, shownPeriod, waiting } from './context.js'
 
 export type SessionListOptions = Pick<PanelOptions, 'title' | 'note'> & {
   id?: string
@@ -24,6 +24,7 @@ export function sessionPanel(ctx: Context, area: Area, options: SessionListOptio
   const period = shownPeriod(ctx)
   const room = panel(screen, area, 'pink', { title: options.title ?? 'Sessions', open: full ? undefined : { action: { do: 'go', page: 'sessions' }, tip: 'Open Sessions' }, note: options.note ?? (period ? String(rows.length) : '') })
   if (!period && !options.rows) { waiting(ctx, room, `period:${state.period}`); return }
+  if (!options.rows && state.filter.model !== undefined && !knowsModels(ctx, period!)) { waiting(ctx, room, `details:${period!.id}`); return }
   if (!rows.length) {
     screen.put(room.x, room.y, screen.cut(state.search && !options.rows ? `Nothing matches "${state.search}"` : 'No sessions here', room.w), 'sub')
     if (full && room.h > 2) chip(screen, room.x, room.y + 2, 'Show all', { action: { do: 'go', page: 'sessions' }, tip: 'Remove search and filters' }, { selected: true })
@@ -42,10 +43,11 @@ export function sessionPanel(ctx: Context, area: Area, options: SessionListOptio
       { text: row => amount(ctx, row, room.w), tone: row => row.cost === null ? 'sub' : 'gold', head: head('cost'), sort: 'cost' },
     ],
     name: row => sessionName(row, now),
+    rowId: row => row.key,
     nameTone: row => row.title ? 'ink' : 'sub',
     bar: row => (row.cost ?? 0) / most,
-    chosen: options.chosen === undefined ? undefined : row => row.id === options.chosen,
-    open: row => ({ action: options.chosen === undefined ? { do: 'open', overlay: { kind: 'session', id: row.id } } : { do: 'pick', id: row.id }, tip: sessionName(row, now) + fullAmount(ctx, row.cost) }),
+    chosen: options.chosen === undefined ? undefined : row => row.key === options.chosen,
+    open: row => ({ action: options.chosen === undefined ? { do: 'open', overlay: { kind: 'session', key: row.key } } : { do: 'pick', id: row.key }, tip: sessionName(row, now) + fullAmount(ctx, row.cost) }),
   })
 }
 
@@ -61,15 +63,15 @@ export function sessionDetails(ctx: Context, area: Area, session: SessionView): 
   if (session.cacheHit !== null) line(`${percent(session.cacheHit)} from cache`)
   y++
   y = costFigure(ctx, { ...area, y, h: end - y }, session)
+  if (session.cost === null || session.atLeast) line(session.cost === null ? 'CodeBurn knows no price for its model' : 'One of its models has no price')
   insight(ctx, { ...area, y, h: end - y }, session)
-  if (session.cost === null && y < end) screen.put(area.x, y, screen.cut('CodeBurn knows no price for its model', area.w), 'sub')
   if (data.failures[`insight:${session.id}`] && y < end) screen.put(area.x, y, screen.cut('Its prompts could not be read', area.w), 'mute')
 }
 
 function costFigure(ctx: Context, area: Area, session: SessionView): number {
   const { screen, data } = ctx
   if (area.h < 1) return area.y
-  if (session.cost !== null && !session.estimated && !screen.chars.plain && area.h >= FIGURE_HEIGHT + 3) {
+  if (session.cost !== null && !session.estimated && !session.atLeast && !screen.chars.plain && area.h >= FIGURE_HEIGHT + 3) {
     figure(screen, area.x, area.y, data.money.fit(session.cost, area.w, figureWidth), 'gold')
     return area.y + FIGURE_HEIGHT + 1
   }
@@ -102,5 +104,6 @@ function insight(ctx: Context, area: Area, session: SessionView): void {
     id, scroll: state.scroll[id] ?? 0, nameRoom: 8,
     columns: [{ text: prompt => data.money.short(prompt.cost), tone: 'gold' }],
     name: prompt => `${clock(prompt.at)}  ${prompt.text}`,
+    rowId: prompt => `${prompt.at.getTime()} ${prompt.text}`,
   })
 }

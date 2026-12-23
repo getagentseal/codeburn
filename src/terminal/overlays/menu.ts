@@ -5,7 +5,7 @@ import { comparedModels } from '../data/data.js'
 import { panel } from '../draw/parts.js'
 import { textWidth } from '../draw/text.js'
 import { THEME_IDS, THEMES } from '../draw/theme.js'
-import { type Context, nameOfPeriod, shownPeriod } from '../panels/context.js'
+import { type Context, nameOfPeriod, onlyTool, shownPeriod } from '../panels/context.js'
 import { type Action, type MenuId, PERIODS } from '../state.js'
 import { coverPage } from './box.js'
 
@@ -15,7 +15,7 @@ type Choice = { name: string; action: Action; chosen: boolean }
 export function menuChoices(ctx: Context, menu: MenuId): Choice[] {
   const { state, data, screen } = ctx
   switch (menu) {
-    case 'period': return [...(state.period === 'custom' || data.customName ? ['custom' as const] : []), ...PERIODS].map(id => ({ name: nameOfPeriod(ctx, id), action: { do: 'period', period: id }, chosen: state.period === id }))
+    case 'period': return [...(data.scope.custom ? ['custom' as const] : []), ...PERIODS].map(id => ({ name: nameOfPeriod(ctx, id), action: { do: 'period', period: id }, chosen: state.period === id }))
     case 'more': return (['optimize', 'compare'] as const).map(page => ({ name: page === 'optimize' ? 'Optimize' : 'Compare', action: { do: 'go', page }, chosen: state.page === page }))
     case 'theme': return screen.coarse
       ? [{ name: 'Color sets need a terminal with more colors', action: { do: 'close' }, chosen: false }]
@@ -23,7 +23,7 @@ export function menuChoices(ctx: Context, menu: MenuId): Choice[] {
     case 'tool': {
       const { tool: chosen, ...rest } = state.filter, onSessions = state.page === 'sessions'
       const show = (tool?: string): Action => onSessions ? { do: 'filter', filter: tool ? { ...rest, tool } : rest, bucket: state.bucket } : { do: 'go', page: 'sessions', filter: tool ? { tool } : {} }
-      return [{ name: 'All tools', action: show(), chosen: onSessions && !chosen }, ...(shownPeriod(ctx)?.rows.tool ?? []).flatMap(row => row.name && row.key ? [{ name: row.name, action: show(row.name), chosen: chosen === row.name }] : [])]
+      return [{ name: onlyTool(ctx) ?? 'All tools', action: show(), chosen: onSessions && !chosen }, ...(shownPeriod(ctx)?.rows.tool ?? []).flatMap(row => row.name && row.key && row.key !== data.scope.provider ? [{ name: row.name, action: show(row.name), chosen: chosen === row.name }] : [])]
     }
     case 'left': case 'right': {
       const pair = comparedModels(state, data), other = pair?.[menu === 'left' ? 1 : 0].model, own = pair?.[menu === 'left' ? 0 : 1].model
@@ -54,7 +54,7 @@ export function menuBox(ctx: Context, menu: MenuId): void {
   choices.slice(top, top + room.h).forEach(({ name, action, chosen }, i) => {
     if (chosen) screen.put(room.x, room.y + i, screen.chars.dot, 'orange')
     screen.put(room.x + 2, room.y + i, screen.cut(name, room.w - 2), 'ink', { bold: chosen })
-    screen.click({ x: area.x + 1, y: room.y + i, w: w - 2, h: 1 }, action, name, { row: { list: MENU_LIST, index: top + i, chosen } })
+    screen.click({ x: area.x + 1, y: room.y + i, w: w - 2, h: 1 }, action, name, { row: { list: MENU_LIST, id: String(top + i), chosen } })
   })
-  screen.wheels.push({ ...area, list: MENU_LIST, top, last: Math.max(0, last), page: room.h, rows: choices.length })
+  screen.wheels.push({ ...area, list: MENU_LIST, top, last: Math.max(0, last), page: room.h, ids: choices.map((_, i) => String(i)) })
 }

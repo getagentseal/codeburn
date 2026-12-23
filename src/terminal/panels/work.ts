@@ -1,23 +1,31 @@
 /// What the agents did, and the smaller figures of today's dashboard.
 
+import { shownPeriodId } from '../data/data.js'
 import type { PeriodView } from '../data/period.js'
 import { compact, count, duration, percent } from '../draw/numbers.js'
 import { list, panel } from '../draw/parts.js'
 import type { Area } from '../draw/screen.js'
 import type { Tone } from '../draw/theme.js'
 import type { Action } from '../state.js'
-import { atLeast, type Context, shownPeriod, shownPeriodId, waiting } from './context.js'
+import { atLeast, type Context, shownPeriod, waiting } from './context.js'
 
-type Measure = { title: string; tone: Tone; unit: string; rows: (ctx: Context, period: PeriodView) => Array<{ name: string; value: number; text: string }> | null }
+type Measure = {
+  title: string
+  tone: Tone
+  unit: string
+  /// The payload stops after this many.
+  cut?: number
+  rows: (ctx: Context, period: PeriodView) => Array<{ name: string; value: number; text: string }> | null
+}
 
 const calls = (rows: Array<{ name: string; calls: number }>): Array<{ name: string; value: number; text: string }> => rows.map(row => ({ name: row.name, value: row.calls, text: count(row.calls) }))
 const costs = (ctx: Context, rows: Array<{ name: string; cost: number }>): Array<{ name: string; value: number; text: string }> =>
   rows.filter(row => row.cost > 0).map(row => ({ name: row.name, value: row.cost, text: ctx.data.money.short(row.cost) }))
 
 const MEASURES = {
-  tools: { title: 'Agent tools', tone: 'teal', unit: 'calls', rows: (_, period) => calls(period.tools) },
+  tools: { title: 'Agent tools', tone: 'teal', unit: 'calls', cut: 10, rows: (_, period) => calls(period.tools) },
   shell: { title: 'Shell commands', tone: 'amber', unit: 'calls', rows: ctx => { const rows = ctx.data.shell[shownPeriodId(ctx)]; return rows ? calls(rows) : null } },
-  servers: { title: 'MCP servers', tone: 'pink', unit: 'calls', rows: (_, period) => calls(period.servers) },
+  servers: { title: 'MCP servers', tone: 'pink', unit: 'calls', cut: 10, rows: (_, period) => calls(period.servers) },
   skills: { title: 'Skills and agents', tone: 'violet', unit: 'times', rows: (_, period) => calls(period.skills) },
   tokens: {
     title: 'Tokens', tone: 'blue', unit: 'all tools', rows: (ctx, { tokens, atLeast: least }) => [['Read again', tokens.read], ['Kept for reuse', tokens.written], ['New input', tokens.input], ['Answers', tokens.output]]
@@ -33,7 +41,7 @@ export const OTHER_MEASURES: MeasureId[] = ['tokens', 'helpers', 'accounts']
 
 export function measurePanel(ctx: Context, area: Area, id: MeasureId, open?: { action: Action; tip: string }): void {
   const { screen, state } = ctx, measure: Measure = MEASURES[id], period = shownPeriod(ctx), rows = period && measure.rows(ctx, period), scroll = `measure-${id}`
-  const room = panel(screen, area, measure.tone, { title: measure.title, open, note: rows?.length ? measure.unit : '' })
+  const room = panel(screen, area, measure.tone, { title: measure.title, open, note: rows?.length ? (measure.cut && rows.length >= measure.cut ? `first ${measure.cut}, ` : '') + measure.unit : '' })
   if (!rows) { waiting(ctx, room, id === 'shell' && period ? `shell:${period.id}` : `period:${state.period}`); return }
   const most = Math.max(...rows.map(row => row.value), 0)
   if (!most) { screen.put(room.x, room.y, 'None used', 'sub'); return }

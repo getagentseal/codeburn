@@ -8,10 +8,10 @@ import { wrap } from '../draw/text.js'
 import type { Tone } from '../draw/theme.js'
 import type { AppliedVerdict } from '../../act/types.js'
 import type { OptimizeJsonReport } from '../../optimize.js'
-import type { State } from '../state.js'
 import { type Context, waiting, WIDTH } from '../panels/context.js'
+import { FINDINGS_LIST } from '../state.js'
 
-export const FINDINGS_LIST = 'findings', FINDING_TEXT = 'finding-text'
+export const FINDING_TEXT = 'finding-text'
 type Finding = OptimizeJsonReport['findings'][number]
 type Fixed = OptimizeJsonReport['appliedFixes'][number]
 
@@ -21,9 +21,8 @@ const FIXED_HEIGHT = 5
 
 export function chosenFinding({ state, data }: Pick<Context, 'state' | 'data'>): Finding | null {
   const findings = data.findings?.findings ?? []
-  return findings[Math.min(findingIndex(state), findings.length - 1)] ?? null
+  return findings.find(finding => finding.id === state.finding) ?? findings[0] ?? null
 }
-const findingIndex = (state: State): number => state.selected?.list === FINDINGS_LIST ? state.selected.index : state.finding
 
 export function optimizePage(ctx: Context, area: Area): void {
   const { screen, state, data } = ctx, report = data.findings
@@ -49,8 +48,8 @@ export function optimizePage(ctx: Context, area: Area): void {
       { text: finding => KINDS[finding.class][0], tone: finding => KINDS[finding.class][1], leaves: 1 },
       { text: finding => (finding.basis === 'estimated' && finding.estimatedSavingsUSD >= 0.005 ? '~' : '') + data.money.full(finding.estimatedSavingsUSD), tone: 'gold' },
     ],
-    name: finding => finding.title, chosen: finding => finding === chosen,
-    open: finding => ({ action: { do: 'finding', index: findings.indexOf(finding) }, tip: finding.title }),
+    name: finding => finding.title, rowId: finding => finding.id, chosen: finding => finding === chosen,
+    open: finding => ({ action: { do: 'finding', id: finding.id }, tip: finding.title }),
   })
   findingDetails(ctx, beside ? { ...area, x: area.x + table.w, w: area.w - table.w, h: height } : { ...area, y: area.y + table.h, h: height - table.h }, chosen)
   if (below) fixedPanel(ctx, { ...area, y: area.y + height, h: Math.min(area.h - height, appliedFixes.length + 2) })
@@ -83,7 +82,7 @@ export function fixedPanel(ctx: Context, area: Area, options: { box?: boolean } 
     : { title: 'Fixed earlier', note: area.w >= 60 ? 'measured afterwards, each can be undone' : '' })
   const saved = (fix: Fixed): string => fix.verdict === 'pending' ? '' : `${compact(Math.max(0, fix.realizedTokens))} tokens saved`
   list(screen, room, fixes, {
-    id: FIXED_LIST, scroll: state.scroll[FIXED_LIST] ?? 0, nameRoom: 12, name: fixedName,
+    id: FIXED_LIST, scroll: state.scroll[FIXED_LIST] ?? 0, nameRoom: 12, name: fixedName, rowId: fix => fix.id,
     columns: [
       { text: fix => dayMonth(new Date(fix.appliedAt)), leaves: 1 },
       { text: saved, leaves: 2 },

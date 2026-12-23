@@ -6,7 +6,7 @@ import { bar, chip, figure, FIGURE_HEIGHT, figureWidth, list, panel } from '../d
 import type { Area } from '../draw/screen.js'
 import { textWidth } from '../draw/text.js'
 import { makerTone } from '../draw/theme.js'
-import { amount, type Context, fullAmount, sessionName, shownPeriod, WIDTH } from '../panels/context.js'
+import { amount, type Context, fullAmount, knowsModels, sessionName, shownPeriod, waiting, WIDTH, worksWith } from '../panels/context.js'
 import { chartPanel } from '../panels/chart.js'
 import { canFilter, changeText, type Fact, isFilterable, SPLIT_TONES, splitFacts, splitPanel, splitRowId, splitRowName } from '../panels/splits.js'
 import { ACTION_MEASURES, measurePanel, OTHER_MEASURES, workflowPanel } from '../panels/work.js'
@@ -62,7 +62,7 @@ function rowDetails(ctx: Context, area: Area, period: PeriodView, split: SplitId
   const { screen, data } = ctx, filterable = canFilter(split, row), name = splitRowName(row)
   const open = filterable ? { action: { do: 'go', page: 'sessions', filter: { [split]: row.name! } } as const, tip: `Sessions of ${name}` } : undefined
   const room = panel(screen, area, SPLIT_TONES[split], { title: screen.cut(name, area.w - (open ? 24 : 6)), note: open ? 'all sessions' : '', noteOpen: open }), end = room.y + room.h
-  const change = changeText(ctx, row), large = room.h >= 14 && !screen.chars.plain && row.cost !== null && !row.estimated
+  const change = changeText(ctx, row), large = room.h >= 14 && !screen.chars.plain && row.cost !== null && !row.estimated && !row.atLeast
   let y = room.y
   if (large) {
     const text = data.money.fit(row.cost!, room.w - (change ? textWidth(change) + 3 : 0), figureWidth), x = figure(screen, room.x, y, text, 'gold')
@@ -75,13 +75,15 @@ function rowDetails(ctx: Context, area: Area, period: PeriodView, split: SplitId
     y++
   }
 
-  const own = isFilterable(split) ? period.sessionList.filter(session => session[split] === row.name) : null, complete = period.sessionCount === period.sessionList.length
-  const facts: Fact[] = [...splitFacts(period, split, row, countOrCompact), ...(own?.length && complete ? [[String(own.length), own.length === 1 ? 'session' : 'sessions'] as Fact] : [])]
+  const own = isFilterable(split) ? period.sessionList.filter(session => split === 'model' ? worksWith(session, row.name!) : session[split] === row.name) : null
+  const complete = period.sessionCount === period.sessionList.length, known = split !== 'model' || knowsModels(ctx, period)
+  const facts: Fact[] = [...splitFacts(period, split, row, countOrCompact), ...(own?.length && complete && known ? [[String(own.length), own.length === 1 ? 'session' : 'sessions'] as Fact] : [])]
   const next = factLines(ctx, { ...room, y, h: end - y }, facts)
   y = next > y && room.h >= 8 ? next + 1 : next
-  if (!own) return
-  if (room.h >= 14) y = madeOf(ctx, { ...room, y, h: end - y }, own, split === 'model' ? 'project' : 'model')
-  if (y < end - 1 && room.h >= 14) screen.put(room.x, y++, 'Most expensive', SPLIT_TONES[split], { bold: true })
+  if (!own || y >= end) return
+  if (!known) { waiting(ctx, { ...room, y, h: end - y }, `details:${period.id}`); return }
+  if (room.h >= 14 && row.cost !== null) y = madeOf(ctx, { ...room, y, h: end - y }, row.cost, own, split === 'model' ? 'project' : 'model')
+  if (y < end - 1 && room.h >= 14 && own.length) screen.put(room.x, y++, 'Most expensive sessions', SPLIT_TONES[split], { bold: true })
   sessionRows(ctx, { ...room, y, h: end - y }, own)
 }
 
@@ -97,18 +99,24 @@ function factLines({ screen }: Context, area: Area, facts: Fact[]): number {
   return facts.length ? y + 1 : y
 }
 
-/// Which models a project used, or which projects a model worked for.
-function madeOf(ctx: Context, area: Area, sessions: SessionView[], by: 'project' | 'model'): number {
+const MADE_OF = 5
+
+/// Which models a project used, or which projects a model worked for. Only a session with one model can say so: one with
+/// several has one cost for all of them, which is in the rest, as is the cost of sessions whose files are gone.
+function madeOf(ctx: Context, area: Area, total: number, sessions: SessionView[], by: 'project' | 'model'): number {
   const { screen, data } = ctx, sums = new Map<string, number>()
-  for (const session of sessions) { const name = session[by] ?? 'Not recorded'; sums.set(name, (sums.get(name) ?? 0) + (session.cost ?? 0)) }
-  const rows = [...sums].filter(([, cost]) => cost > 0).sort((a, b) => b[1] - a[1]).slice(0, 5), most = rows[0]?.[1] ?? 1
+  for (const session of sessions) if (session.models?.length === 1 && session.cost) { const name = session[by] ?? 'Not recorded'; sums.set(name, (sums.get(name) ?? 0) + session.cost) }
+  const named = [...sums].sort((a, b) => b[1] - a[1]).slice(0, MADE_OF - 1), rest = total - named.reduce((sum, [, cost]) => sum + cost, 0)
+  // A stored day can know less than its sessions, when those were priced again later.
+  if (!named.length || rest <= -0.005) return area.y
+  const rows = rest >= 0.005 ? [...named, ['The rest', rest] as const] : named, most = Math.max(...rows.map(([, cost]) => cost))
   rows.forEach(([name, cost], i) => {
     const text = data.money.fit(cost, 11)
     bar(screen, area.x, area.y + i, 10, cost / most)
-    screen.put(area.x + 12, area.y + i, screen.cut(name, area.w - 14 - textWidth(text)), by === 'model' ? makerTone(name) : 'ink')
+    screen.put(area.x + 12, area.y + i, screen.cut(name, area.w - 14 - textWidth(text)), i === named.length ? 'sub' : by === 'model' ? makerTone(name) : 'ink')
     screen.putRight(area.x + area.w, area.y + i, text, 'gold')
   })
-  return area.y + rows.length + (rows.length ? 1 : 0)
+  return area.y + rows.length + 1
 }
 
 const TOP_LIST = 'top-sessions'
@@ -117,8 +125,8 @@ function sessionRows(ctx: Context, area: Area, sessions: SessionView[]): void {
   if (area.h < 1) return
   const rows = [...sessions].sort((a, b) => (b.cost ?? -1) - (a.cost ?? -1))
   list(ctx.screen, area, rows, {
-    id: TOP_LIST, scroll: ctx.state.scroll[TOP_LIST] ?? 0, name: session => sessionName(session, ctx.now), nameTone: session => session.title ? 'ink' : 'sub',
+    id: TOP_LIST, scroll: ctx.state.scroll[TOP_LIST] ?? 0, name: session => sessionName(session, ctx.now), rowId: session => session.key, nameTone: session => session.title ? 'ink' : 'sub',
     columns: [{ text: session => amount(ctx, session, area.w), tone: session => session.cost === null ? 'sub' : 'gold' }],
-    open: session => ({ action: { do: 'open', overlay: { kind: 'session', id: session.id } }, tip: sessionName(session, ctx.now) + fullAmount(ctx, session.cost) }),
+    open: session => ({ action: { do: 'open', overlay: { kind: 'session', key: session.key } }, tip: sessionName(session, ctx.now) + fullAmount(ctx, session.cost) }),
   })
 }

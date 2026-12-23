@@ -2,7 +2,14 @@
 
 import { textWidth } from './text.js'
 
-const grouped = (value: number, digits = 0): string => value.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })
+/// Kept, because making one takes far longer than using it, and a long list asks for hundreds in each frame.
+const formats = new Map<number, Intl.NumberFormat>()
+
+function grouped(value: number, digits = 0): string {
+  let format = formats.get(digits)
+  if (!format) formats.set(digits, format = new Intl.NumberFormat('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits }))
+  return format.format(value)
+}
 
 function scaled(value: number, unit: string): string {
   return `${value.toFixed(value >= 99.95 ? 0 : value >= 9.995 ? 1 : 2)}${unit}`

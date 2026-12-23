@@ -11,7 +11,7 @@ const RETRY_AFTER = 30_000
 const REST_AFTER_ANSWER = 10
 
 export class Store {
-  private readonly asked = new Map<string, Asked>()
+  private asked = new Map<string, Asked>()
   private readonly busy = { server: false, alone: false }
 
   constructor(private readonly asker: Asker, public data: Data, private readonly changed: () => void, private readonly clock: () => number = Date.now) {}
@@ -25,10 +25,8 @@ export class Store {
     }
   }
 
-  isAsking(): boolean { return this.busy.server || this.busy.alone }
-
-  /// Makes an answer old, so that it is asked for again.
-  forget(key: string): void { this.asked.delete(key) }
+  /// Makes one answer old, or all of them, so that they are asked for again. An answer still on its way is old already.
+  forget(key?: string): void { this.asked = new Map(key === undefined ? [] : [...this.asked].filter(([other]) => other !== key)) }
 
   set(change: Partial<Data>): void {
     this.data = { ...this.data, ...change }
@@ -43,17 +41,17 @@ export class Store {
 
   private async fetch(need: Need, lane: 'server' | 'alone'): Promise<void> {
     this.busy[lane] = true
-    const started = this.clock(), { [need.key]: _, ...failures } = this.data.failures
+    const { asked } = this, started = this.clock(), { [need.key]: _, ...failures } = this.data.failures
     let change: Partial<Data>, failed = false
     try {
       const output = await (need.alone ? this.asker.once(need.args) : this.asker.ask(need.args))
-      change = { ...need.take(this.data, JSON.parse(output)), failures }
+      change = { ...need.take(this.data, JSON.parse(output), new Date(this.clock())), failures }
     } catch (error) {
       failed = true
       change = { failures: { ...failures, [need.key]: error instanceof Error ? error.message : String(error) } }
     }
     const now = this.clock()
-    this.asked.set(need.key, { at: now, took: now - started, failed })
+    asked.set(need.key, { at: now, took: now - started, failed })
     this.busy[lane] = false
     this.set(change)
   }

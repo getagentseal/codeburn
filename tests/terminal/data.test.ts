@@ -1,18 +1,16 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { agentsFrom, coreLoads, usedFromVmStat } from '../../src/terminal/data/computer.js'
-import { type Data, emptyData, type Need, needs, periodNeed, type Scope } from '../../src/terminal/data/data.js'
+import { type Data, emptyData, EVERYTHING, type Need, needs, periodNeed, type Scope } from '../../src/terminal/data/data.js'
 import { inBucket, periodView, withSessionDetails } from '../../src/terminal/data/period.js'
 import { limitView, newerPlans, type PlanReading, planViews, windowSeconds } from '../../src/terminal/data/plans.js'
 import { Server } from '../../src/terminal/data/server.js'
 import { Store } from '../../src/terminal/data/store.js'
 import { initialState, type State } from '../../src/terminal/state.js'
 import { at, fullData, NOW, payload, PLANS } from './fixture.js'
-
-const SCOPE: Scope = { provider: 'all', project: [], exclude: [], custom: null, refreshSeconds: 30 }
 
 describe('a period', () => {
   it('counts a session and its helpers once', () => {
@@ -41,10 +39,55 @@ describe('a period', () => {
   })
 
   it('takes the end of a session from the session report', () => {
-    const view = periodView('today', payload())!, row = { sessionId: 'c', title: 'Found later', endedAt: at(18, 15, 10).toISOString(), durationMs: 100 * 60_000, cacheHitPercent: null }
+    const view = periodView('today', payload())!, row = { sessionId: 'c', project: 'atlas', models: ['Sonnet 5'], title: 'Found later', endedAt: at(18, 15, 10).toISOString(), durationMs: 100 * 60_000, cacheHitPercent: null }
     const session = withSessionDetails(view, [row]).sessionList.find(other => other.id === 'c')!
     expect(session).toMatchObject({ title: 'Found later', minutes: 100, cacheHit: null })
     expect([12, 13, 14, 15, 16].map(hour => inBucket(session, hour, '2026-03-18'))).toEqual([false, true, true, true, false])
+  })
+
+  it('keeps the two parts of a session apart that worked in two folders', () => {
+    const view = periodView('today', payload({ sessions: [{ id: 'a', project: 'atlas', model: 'Opus 4.8', cost: 1 }, { id: 'a', project: 'harbor', model: 'Opus 4.8', cost: 9 }] }))!
+    const row = { sessionId: 'a', project: 'harbor', models: ['Opus 4.8', 'Sonnet 5'], title: 'Only the second', endedAt: at(18, 15).toISOString(), durationMs: 60_000, cacheHitPercent: null }
+    expect(new Set(view.sessionList.map(session => session.key)).size).toBe(2)
+    expect(withSessionDetails(view, [row]).sessionList.map(({ project, title, models }) => [project, title, models])).toEqual([['atlas', null, null], ['harbor', 'Only the second', ['Opus 4.8', 'Sonnet 5']]])
+  })
+
+  it('marks what a model without a price leaves out, and names a project that has no price at all', () => {
+    const sessions = [{ id: 'a', project: 'atlas', model: 'Opus 4.8', cost: 2 }, { id: 'b', project: 'harbor', model: 'mystery', cost: 0 }], view = periodView('today', payload({ sessions, projects: { atlas: 2 }, unpriced: ['mystery'] }))!
+    expect(view.rows.project.map(({ name, cost }) => [name, cost])).toEqual([['atlas', 2], ['harbor', null]])
+    const mixed = withSessionDetails(view, [{ sessionId: 'a', project: 'atlas', models: ['Opus 4.8', 'mystery'], title: '', endedAt: '', durationMs: 0, cacheHitPercent: null }])
+    expect([mixed.sessionList[0]!.atLeast, mixed.rows.project[0]!.atLeast, mixed.rows.project[1]!.atLeast]).toEqual([true, true, undefined])
+  })
+
+  it('marks a project for a session without any price, and every kind of work, because nobody knows which', () => {
+    const sessions = [{ id: 'a', project: 'atlas', model: 'Opus 4.8', cost: 2 }, { id: 'b', project: 'atlas', model: 'mystery', cost: 0 }, { id: 'c', project: 'harbor', model: 'Opus 4.8', cost: 3 }]
+    const { rows } = periodView('today', payload({ sessions, projects: { atlas: 2, harbor: 3 }, unpriced: ['mystery'] }))!
+    expect(rows.project.map(row => row.atLeast ?? false)).toEqual([true, false])
+    expect(rows.work.every(row => row.atLeast)).toBe(true)
+    expect(rows.model.some(row => row.atLeast)).toBe(false)
+  })
+
+  it('does not name a project as unpriced whose cost is among "more"', () => {
+    const sessions = [{ id: 'a', project: 'atlas', model: 'Opus 4.8', cost: 2 }, { id: 'b', project: 'zoo', model: 'mystery', cost: 0 }, { id: 'c', project: 'zoo', model: 'Opus 4.8', cost: 0.1 }], answer = payload({ sessions, projects: { atlas: 2 }, unpriced: ['mystery'] })
+    answer.overview!.splits.project.others = { count: 4, cost: 0.4 } as never
+    expect(periodView('today', answer)!.rows.project.map(({ name, cost, atLeast }) => [name, cost, atLeast ?? false])).toEqual([['atlas', 2, false], ['4 more', 0.4, true]])
+  })
+
+  it('takes a request that failed for no model of its own', () => {
+    const row = { sessionId: 'c', project: 'atlas', models: ['Sonnet 5', '<synthetic>'], title: '', endedAt: '', durationMs: 0, cacheHitPercent: null }
+    expect(withSessionDetails(periodView('today', payload())!, [row]).sessionList.find(session => session.id === 'c')!.models).toEqual(['Sonnet 5'])
+  })
+
+  it('counts both hours when the clocks go back', () => {
+    const zone = process.env.TZ
+    process.env.TZ = 'America/New_York'
+    try {
+      const session = (iso: string) => ({ ...periodView('today', payload())!.sessionList[0]!, start: new Date(iso), end: new Date(Date.parse(iso) + 600_000) })
+      expect(['05:20', '06:20'].map(time => [0, 1, 2].map(hour => inBucket(session(`2026-11-01T${time}:00Z`), hour, '2026-11-01')))).toEqual([[false, true, false], [false, true, false]])
+    } finally {
+      if (zone === undefined) delete process.env.TZ
+      else process.env.TZ = zone
+    }
   })
 })
 
@@ -78,10 +121,17 @@ describe('plans', () => {
     expect(newerPlans([codex], [own]).map(plan => plan.id)).toEqual(['codex'])
     expect(newerPlans([], [own]).map(plan => plan.id)).toEqual(['plan:codex'])
   })
+
+  it('does not bring back a plan the tools left out when they were last asked, but takes a new price', () => {
+    const [claude, codex] = [{ ...PLANS[0]!, readAt: NOW }, PLANS[1]!]
+    expect(newerPlans([claude], [claude, codex], NOW).map(plan => plan.id)).toEqual(['claude'])
+    expect(newerPlans([claude], [claude, { ...codex, readAt: new Date(NOW.getTime() + 1) }], NOW).map(plan => plan.id)).toEqual(['claude', 'codex'])
+    expect(newerPlans([claude], [{ ...claude, price: 100 }], NOW)[0]!.price).toBe(100)
+  })
 })
 
 describe('what to ask for', () => {
-  const ask = (state: Partial<State>, data: Data = emptyData(), scope = SCOPE): Need[] => needs({ ...initialState(), ...state }, data, scope, { small: false, wide: false, session: null, now: NOW })
+  const ask = (state: Partial<State>, data: Data = emptyData(), scope = EVERYTHING): Need[] => needs({ ...initialState(), ...state }, { ...data, scope }, { small: false, wide: false, session: null, now: NOW })
   const keys = (list: Need[]): string[] => list.map(need => need.key)
 
   it('starts with what is on screen and asks for each thing once', () => {
@@ -102,10 +152,18 @@ describe('what to ask for', () => {
   })
 
   it('passes on what the command line limits, and stays quiet with --refresh 0', () => {
-    const scope = { ...SCOPE, provider: 'claude', project: ['atlas'], exclude: ['old'], custom: { from: '2026-03-01', to: '2026-03-04', name: '1 to 4 March' }, refreshSeconds: 0 }
+    const scope: Scope = { ...EVERYTHING, provider: 'claude', project: ['atlas'], exclude: ['old'], exactProject: true, custom: { from: '2026-03-01', to: '2026-03-04', name: '1 to 4 March' }, refreshSeconds: 0 }
     expect(periodNeed('custom', scope, 1).args.join(' ')).toContain('--from 2026-03-01 --to 2026-03-04')
-    for (const need of ask({ period: 'custom' }, fullData(), scope)) expect(need.args.join(' '), need.key).toContain('--provider claude --project atlas --exclude old')
+    for (const need of ask({ period: 'custom' }, fullData(), scope)) expect(need.args.join(' '), need.key).toContain('--provider claude --project atlas --exclude old --exact-project')
     expect(ask({ page: 'live' }, fullData(), scope)[0]!.maxAge).toBe(Infinity)
+  })
+
+  it('reads the week again while it stands in for an empty today', () => {
+    const idle = payload()
+    idle.current.calls = idle.overview!.total.calls = 0
+    const data = fullData({ periods: { ...fullData().periods, today: periodView('today', idle)! } }), week = ask({}, data).find(need => need.key === 'period:week')!
+    expect(week.maxAge).toBeLessThan(Infinity)
+    expect(keys(needs(initialState(), data, { small: false, wide: true, session: null, now: NOW }))).toContain('shell:week')
   })
 })
 
@@ -115,7 +173,7 @@ describe('the store', () => {
     const calls: Call[] = [], clock = { now: 0 }, ask = (args: string[]): Promise<string> => new Promise((resolve, reject) => { calls.push({ args, resolve, reject }) })
     return { calls, clock, store: new Store({ ask, once: ask }, emptyData(), () => {}, () => clock.now) }
   }
-  const need = (key: string, more: Partial<Need> = {}): Need => ({ key, args: [key], maxAge: 1_000, take: (_, answer) => ({ customName: String(answer) }), ...more })
+  const need = (key: string, more: Partial<Need> = {}): Need => ({ key, args: [key], maxAge: 1_000, take: (_, answer) => ({ yesterday: { day: String(answer), costs: [] } }), ...more })
   const settle = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
 
   it('asks one question at a time, the first one due', async () => {
@@ -125,7 +183,7 @@ describe('the store', () => {
     expect(calls.map(call => call.args[0])).toEqual(['a', 'c'])
     calls[0]!.resolve('"one"')
     await settle()
-    expect(store.data.customName).toBe('one')
+    expect(store.data.yesterday?.day).toBe('one')
     store.update(list)
     expect(calls.map(call => call.args[0])).toEqual(['a', 'c', 'b'])
   })
@@ -143,13 +201,23 @@ describe('the store', () => {
     expect(calls).toHaveLength(2)
   })
 
+  it('asks again for what was forgotten while its answer was on the way', async () => {
+    const { calls, store } = setup()
+    store.update([need('a', { maxAge: Infinity })])
+    store.forget()
+    calls[0]!.resolve('"of the day before"')
+    await settle()
+    store.update([need('a', { maxAge: Infinity })])
+    expect(calls).toHaveLength(2)
+  })
+
   it('keeps the old answer when a question fails, says why, and tries again later', async () => {
     const { calls, clock, store } = setup()
-    store.set({ customName: 'before' })
+    store.set({ yesterday: { day: 'before', costs: [] } })
     store.update([need('a')])
     calls[0]!.reject(new Error('no answer'))
     await settle()
-    expect(store.data).toMatchObject({ customName: 'before', failures: { a: 'no answer' } })
+    expect(store.data).toMatchObject({ yesterday: { day: 'before' }, failures: { a: 'no answer' } })
     clock.now = 29_000
     store.update([need('a')])
     expect(calls).toHaveLength(1)
@@ -189,6 +257,48 @@ describe('the server', () => {
     const server = new Server(await command(`if (process.argv[2] === 'bad') { console.error('first\\nno such session'); process.exit(1) } console.log('[]')`))
     await expect(server.once(['good'])).resolves.toBe('[]\n')
     await expect(server.once(['bad'])).rejects.toThrow('no such session')
+  })
+
+  it('gives up on a process that is silent, not on one that is busy, and starts another', async () => {
+    const server = new Server(await command(`
+      import { createInterface } from 'node:readline'
+      createInterface({ input: process.stdin }).on('line', line => {
+        const { id, args } = JSON.parse(line), done = () => console.log(JSON.stringify({ id, ok: true, output: args[0] }))
+        if (args[0] === 'slow') { const busy = setInterval(() => console.log(JSON.stringify({ id, progress: 1 })), 100); setTimeout(() => { clearInterval(busy); done() }, 1500) }
+        else if (args[0] === 'quick') done()
+      })`), { first: 1_000, silence: 600, command: 1_000, grace: 300 })
+    await expect(server.ask(['slow'])).resolves.toBe('slow')
+    await expect(server.ask(['frozen'])).rejects.toThrow('stopped answering')
+    await expect(server.ask(['quick'])).resolves.toBe('quick')
+    server.close()
+  })
+
+  it('waits longer for the first answer, and a little longer than it must for any', async () => {
+    const server = new Server(await command(`
+      import { createInterface } from 'node:readline'
+      createInterface({ input: process.stdin }).on('line', line => { const { id, args } = JSON.parse(line); setTimeout(() => console.log(JSON.stringify({ id, ok: true, output: args[0] })), Number(args[0])) })`), { first: 1_500, silence: 200, command: 1_000, grace: 700 })
+    await expect(server.ask(['1000'])).resolves.toBe('1000')
+    await expect(server.ask(['500'])).resolves.toBe('500')
+    server.close()
+  })
+
+  it('leaves no process behind that hangs when it closes', async () => {
+    const mark = join(folder, 'pid'), server = new Server(await command(`import { writeFileSync } from 'node:fs'; process.stdin.once('data', () => writeFileSync(${JSON.stringify(mark)}, String(process.pid))); setInterval(() => {}, 1000)`), { first: 5_000, silence: 500, command: 1_000, grace: 1_000 })
+    const pause = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms))
+    void server.ask(['frozen'])
+    await pause(700)
+    server.close()
+    await pause(50)
+    const pid = Number(await readFile(mark, 'utf8'))
+    expect(() => process.kill(pid, 0)).toThrow()
+  })
+
+  it('ends a command that takes too long, and every one still running when it closes', async () => {
+    const server = new Server(await command('setInterval(() => {}, 1000)'), { first: 1_000, silence: 1_000, command: 200, grace: 100 })
+    await expect(server.once(['hang'])).rejects.toThrow('too long')
+    const patient = new Server(await command('setInterval(() => {}, 1000)')), waiting = patient.once(['hang'])
+    patient.close()
+    await expect(waiting).rejects.toThrow('too long')
   })
 })
 

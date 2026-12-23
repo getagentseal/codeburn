@@ -18,12 +18,12 @@ export type Click = Area & {
   action: Action | null
   tip: string
   glow: Glow
-  /// The list this spot is a row of, for the arrow keys.
-  row?: { list: string; index: number; chosen?: boolean }
+  /// The list this spot is a row of, for the arrow keys. `id` stays with the row when the list changes around it.
+  row?: { list: string; id: string; chosen?: boolean }
 }
 /// A list the wheel scrolls. `top` is the first line on screen, `last` the furthest it can be, `page` how many lines
-/// are shown, `rows` how many entries there are, `across` how many of them stand in one line.
-export type Wheel = Area & { list: string; top: number; last: number; page: number; rows: number; across?: number }
+/// are shown, `ids` every entry in its order, `across` how many of them stand in one line.
+export type Wheel = Area & { list: string; top: number; last: number; page: number; ids: string[]; across?: number }
 
 export type Characters = {
   plain: boolean

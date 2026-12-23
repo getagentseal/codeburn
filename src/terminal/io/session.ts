@@ -1,5 +1,6 @@
 /// Takes the terminal over and gives it back exactly as it was, however the program ends.
 
+import { once } from 'node:events'
 import { patchStdoutForWindows } from '../../ink-win.js'
 
 const ENTER = '\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?2004h\x1b[22;2t\x1b[2J'
@@ -21,15 +22,20 @@ export class TerminalSession {
 
   constructor(private readonly handlers: Handlers, private readonly input = process.stdin, private readonly output = process.stdout) {}
 
+  /// False while the shell or another program has the terminal.
+  get isActive(): boolean { return this.active }
+
   get size(): { width: number; height: number } { return { width: this.output.columns || 80, height: this.output.rows || 24 } }
 
   start(): void {
     patchStdoutForWindows()
     const leave = (): void => this.leave(), resize = (): void => this.handlers.onResize()
     process.on('exit', leave)
+    const gone = (): void => this.handlers.onSignal(EXIT_CODES.SIGHUP)
     this.input.on('data', this.handlers.onInput)
+    this.input.on('end', gone)
     this.output.on('resize', resize)
-    this.listeners.push(() => { process.off('exit', leave); this.input.off('data', this.handlers.onInput); this.output.off('resize', resize) })
+    this.listeners.push(() => { process.off('exit', leave); this.input.off('data', this.handlers.onInput); this.input.off('end', gone); this.output.off('resize', resize) })
     for (const signal of SIGNALS) {
       const stop = (): void => this.handlers.onSignal(EXIT_CODES[signal])
       process.on(signal, stop)
@@ -41,6 +47,8 @@ export class TerminalSession {
 
   stop(): void {
     this.leave()
+    // Raw as well while a question of our own waited for its key.
+    try { this.input.setRawMode(false) } catch { /* the terminal is already gone */ }
     for (const remove of this.listeners.splice(0)) remove()
   }
 
@@ -50,8 +58,12 @@ export class TerminalSession {
     try { await run() } finally { this.enter() }
   }
 
-  /// Hears the keys while another program had the terminal, for a question of our own.
-  listen(): void { this.input.resume() }
+  /// Waits for one key after another program had the terminal. Raw, or Ctrl+D would end the input for good.
+  async anyKey(): Promise<string> {
+    this.input.setRawMode(true)
+    this.input.resume()
+    return String((await once(this.input, 'data'))[0])
+  }
 
   /// Ctrl+Z: gives the terminal back to the shell until `fg`.
   suspend(resumed: () => void): void {

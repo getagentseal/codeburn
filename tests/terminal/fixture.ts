@@ -20,6 +20,8 @@ export type Made = {
   unpriced?: string[]
   hydration?: { indexedFiles: number; totalFiles: number }
   projects?: Record<string, number>
+  /// Cost that no hour is known for.
+  unplaced?: number
 }
 
 const sum = (values: number[]): number => values.reduce((total, value) => total + value, 0)
@@ -32,16 +34,17 @@ export const SESSIONS: Session[] = [
   { id: 'd', title: 'Fix the login redirect', project: 'atlas', model: 'local-model', tool: 'opencode', start: at(18, 14), cost: 0, prompts: 2 },
 ]
 
-export function payload({ buckets = [...Array(24).keys()], models, sessions = SESSIONS, before = 7, unpriced = [], hydration, projects }: Made = {}): MenubarPayload {
+export function payload({ buckets = [...Array(24).keys()], models, sessions = SESSIONS, before = 7, unpriced = [], hydration, projects, unplaced = 0 }: Made = {}): MenubarPayload {
   const flat = (cost: number, hour: number): number[] => buckets.map((_, i) => i === hour ? cost : 0)
   const byModel = models ?? { 'Opus 4.8': flat(6.4, Math.min(9, buckets.length - 1)), 'GPT-5.5': flat(2.1, Math.min(11, buckets.length - 1)), 'Sonnet 5': flat(1.5, Math.min(13, buckets.length - 1)) }
-  const total = sum(Object.values(byModel).map(sum)), names = Object.keys(byModel)
+  const total = sum(Object.values(byModel).map(sum)) + unplaced, names = Object.keys(byModel)
   const own = <K extends keyof Session>(key: K): string[] => [...new Set(sessions.flatMap(session => session[key] === undefined ? [] : [String(session[key])]))]
   const tools = [...new Set(sessions.map(session => session.tool ?? 'claude'))], places = own('project'), used = own('model')
   const totals = { from: '2026-03-18', to: '2026-03-18', cost: total, tokens: 4_000_000, calls: 1_234, sessions: sessions.length, inputTokens: 40_000, cacheReadTokens: 3_600_000, cacheWriteTokens: 300_000, outputTokens: 60_000, editTurns: 40, oneShotTurns: 31 }
   const half = (cost: number): { before: OverviewAmount } => ({ before: { cost: cost / 2 } })
   const block: OverviewBlock = {
     bucket: typeof buckets[0] === 'string' ? 'day' : 'hour', buckets, firstDay: '2025-10-01', total: totals, before: before === null ? null : { ...totals, cost: before },
+    ...(unplaced ? { unplaced: { cost: unplaced, tokens: 100 } } : {}),
     splits: {
       model: { rows: names.map(name => ({ name, cost: sum(byModel[name]!), tokens: 1000, ...half(sum(byModel[name]!)) })), cells: names.flatMap((name, row) => byModel[name]!.flatMap((cost, bucket) => cost ? [[bucket, row, cost, 100] as [number, number, number, number]] : [])) },
       project: rows(projects ?? { atlas: total * 0.7, 'harbor-with-a-long-name': total * 0.3 }, name => ({ key: `/w/${name}` })),
@@ -84,12 +87,14 @@ const model = (name: string, cost: number): NonNullable<Data['models']>[number] 
 
 /// Everything read: what a window looks like after a minute.
 export function fullData(change: Partial<Data> = {}): Data {
-  const view = (id: PeriodId, made?: Made) => withSessionDetails(periodView(id, payload(made))!, SESSIONS.map(session => ({ sessionId: session.id!, title: session.title ?? '', endedAt: new Date(session.start!.getTime() + 40 * 60_000).toISOString(), durationMs: 40 * 60_000, cacheHitPercent: 91 })))
+  const report = SESSIONS.map(session => ({ sessionId: session.id!, project: session.project!, models: [session.model!], title: session.title ?? '', endedAt: new Date(session.start!.getTime() + 40 * 60_000).toISOString(), durationMs: 40 * 60_000, cacheHitPercent: 91 }))
+  const view = (id: PeriodId, made?: Made) => withSessionDetails(periodView(id, payload(made))!, report)
   const days = view('30days', { buckets: DAYS, models: { 'Opus 4.8': DAYS.map((_, i) => i % 7 * 31.5), 'GPT-5.5': DAYS.map((_, i) => i % 3) } })
   return {
     ...emptyData(), plans: PLANS, live: payload().liveSessions!.sessions, quarters: payload().history.timeline!.points.map(point => ({ start: new Date(point.timestamp), cost: point.cost })),
     periods: { today: view('today'), week: { ...days, id: 'week' }, '30days': days, month: { ...days, id: 'month' }, all: { ...days, id: 'all' }, lifetime: { ...days, id: 'lifetime' } },
-    shell: { today: [{ name: 'npm', calls: 80 }, { name: 'git', calls: 41 }] }, daily: new Map([['2026-03-17', 8]]), yesterday: Array.from({ length: 24 }, (_, hour) => hour / 10),
+    details: { today: report, week: report, '30days': report, month: report, all: report, lifetime: report },
+    shell: { today: [{ name: 'npm', calls: 80 }, { name: 'git', calls: 41 }] }, daily: new Map([['2026-03-17', 8]]), yesterday: { day: '2026-03-17', costs: Array.from({ length: 24 }, (_, hour) => hour / 10) },
     computer: { cores: [0.9, 0.4, 0.2, 0.1, 0, 0, 0.5, 0.3], memory: { used: 11e9, total: 16e9 }, agents: { names: ['claude'], cores: 0.4, memory: 1.2e9 } },
     findings: {
       summary: { healthScore: 64, healthGrade: 'C', findingCount: 2, potentialSavingsCostUSD: 41.2 },

@@ -27,6 +27,8 @@ function figures(ctx: Context, area: Area): void {
   const { screen, data } = ctx, { chars } = screen, period = shownPeriod(ctx), tall = area.h >= TALL_TILE, narrow = area.w < WIDTH.paired
   const change = period?.change, share = change && change.from > 0 ? change.to / change.from - 1 : null
   const turn = share === null ? '' : `${share > 0 ? chars.up : chars.down} ${percent(Math.abs(share))}`
+  // A long time is compared by its last months, which only a line with room for the words can say.
+  const turnNote = !turn || !change ? '' : change.since ? tall ? `${turn} ${change.since}` : '' : tall ? `${turn} on ${change.than}` : turn
   const { input, read, written, output } = period?.tokens ?? { input: 0, read: 0, written: 0, output: 0 }, asked = input + read + written
   const findings = data.findings?.summary, saving = findings?.potentialSavingsCostUSD ?? 0
 
@@ -35,7 +37,7 @@ function figures(ctx: Context, area: Area): void {
   tile(screen, at(0), 'orange', {
     label: narrow ? 'Cost' : 'Cost at API prices', valueTone: 'gold',
     value: period ? { usd: period.cost, money: data.money, atLeast: period.atLeast } : '...',
-    note: turn && tall ? `${turn} on ${change!.than}` : turn, open: { action: { do: 'go', page: 'breakdown', tab: 'project' }, tip: period ? `Where it went, ${data.money.full(period.cost)}` : 'Where it went' },
+    note: turnNote, open: { action: { do: 'go', page: 'breakdown', tab: 'project' }, tip: period ? `Where it went, ${data.money.full(period.cost)}` : 'Where it went' },
   })
   tile(screen, at(1), 'pink', {
     label: 'Sessions', valueTone: 'ink', value: period ? atLeast(ctx, period.sessionsAtLeast) + count(period.sessions) : '...',

@@ -1,28 +1,50 @@
 /// What each hour, day or week cost, as bars or as a running total against the time before.
 
+import { type Data, dayBefore, shownPeriodId } from '../data/data.js'
 import type { Bucket, PeriodView } from '../data/period.js'
-import { dateOf, dayKey, dayMonth, weekday } from '../draw/numbers.js'
+import { dateOf, dayKey, dayMonth, hourLabel, weekday } from '../draw/numbers.js'
 import { DotCanvas } from '../draw/dots.js'
 import { panel, type PanelOptions } from '../draw/parts.js'
 import { type Area, contains } from '../draw/screen.js'
 import { textWidth } from '../draw/text.js'
-import { bucketName, type Context, nameOfPeriod, roundAmount, shownPeriod, shownPeriodId, waiting } from './context.js'
+import type { BucketId } from '../state.js'
+import { bucketName, type Context, nameOfPeriod, roundAmount, shownPeriod, waiting } from './context.js'
 
 const UNIT_TITLES: Record<PeriodView['unit'], string> = { hour: 'By hour', day: 'By day', week: 'By week' }
 /// An empty night is left out, a normal working day always stands.
 const DAY_STARTS = 8, DAY_ENDS = 18
 const WIDEST_BAR = 6, LABELS_EACH = 7, FEW_LABELS = 12
 
-function visibleBuckets(period: PeriodView, room: number): Bucket[] {
-  if (period.unit !== 'hour') return period.buckets.slice(-room)
-  const used = period.buckets.flatMap((bucket, hour) => bucket.cost > 0 ? [hour] : [])
-  return period.buckets.slice(Math.min(DAY_STARTS, ...used), Math.max(DAY_ENDS, ...used) + 1).slice(-room)
+/// One bar: an hour, day or week, or several in a row where a window has no room for each.
+type Bar = { first: BucketId; last: BucketId; cost: number }
+
+function visibleBuckets({ unit, buckets }: PeriodView): Bucket[] {
+  if (unit !== 'hour') return buckets
+  const used = buckets.flatMap((bucket, hour) => bucket.cost > 0 ? [hour] : [])
+  return buckets.slice(Math.min(DAY_STARTS, ...used), Math.max(DAY_ENDS, ...used) + 1)
+}
+
+function barsOf(buckets: Bucket[], each: number): Bar[] {
+  const bars: Bar[] = []
+  for (let end = buckets.length; end > 0; end -= each) {
+    const part = buckets.slice(Math.max(0, end - each), end)
+    bars.unshift({ first: part[0]!.id, last: part.at(-1)!.id, cost: part.reduce((sum, bucket) => sum + bucket.cost, 0) })
+  }
+  return bars
+}
+
+function barName(period: PeriodView, { first, last }: Bar): string {
+  if (first === last) return bucketName(period, first)
+  if (typeof first === 'number' || typeof last === 'number') return `${hourLabel(Number(first))} to ${hourLabel(Number(last) + 1)}`
+  const end = dateOf(last), until = dateOf(period.to)
+  if (period.unit === 'week') end.setDate(end.getDate() + 6)
+  return `${dayMonth(dateOf(first))} to ${dayMonth(end < until ? end : until)}`
 }
 
 export function chartPanel(ctx: Context, area: Area): void {
   const { screen, state } = ctx, period = shownPeriod(ctx)
   if (!period) { waiting(ctx, panel(screen, area, 'blue', { title: 'Cost over time' }), `period:${state.period}`); return }
-  const tabs = canTotal(ctx, period) ? [
+  const tabs = canTotal(ctx.data, period) ? [
     { label: UNIT_TITLES[period.unit], active: state.chart === 'bars', action: { do: 'chart', chart: 'bars' } as const },
     { label: 'Total', active: state.chart === 'total', action: { do: 'chart', chart: 'total' } as const },
   ] : undefined
@@ -32,45 +54,50 @@ export function chartPanel(ctx: Context, area: Area): void {
 
 function barChart(ctx: Context, area: Area, period: PeriodView, tabs: PanelOptions['tabs']): void {
   const { screen, state, data } = ctx, { money } = data, room = { x: area.x + 2, y: area.y + 1, w: area.w - 4, h: area.h - 2 }
-  const most = Math.max(...period.buckets.map(bucket => bucket.cost), 0), axis = textWidth(money.short(most)) + 1
-  const buckets = visibleBuckets(period, Math.max(1, room.w - axis)), start = room.x + axis, height = Math.max(1, room.h - 1)
-  const each = (room.w - axis) / buckets.length, gap = each >= 2 ? 1 : 0, width = Math.max(1, Math.min(WIDEST_BAR, Math.floor(each) - gap)), step = width + gap
-  const pointed = state.mouse && !state.overlay && contains({ x: start, y: room.y, w: step * buckets.length, h: height + 1 }, state.mouse.x, state.mouse.y) ? buckets[Math.floor((state.mouse.x - start) / step)] : undefined
-  const best = buckets.reduce((a, b) => b.cost > a.cost ? b : a), named = pointed ?? best
-  const says = named.cost > 0 ? (area.w < 48 ? money.short : money.full)(named.cost) : 'nothing'
+  const buckets = visibleBuckets(period), mostOf = (bars: Bar[]): number => Math.max(...bars.map(bar => bar.cost)), axisFor = (bars: Bar[]): number => textWidth(money.short(mostOf(bars))) + 1
+  let each = 1, bars = barsOf(buckets, each)
+  // Fewer bars cost more each, and a longer amount on the axis leaves less room for them, so only trying tells.
+  while (bars.length > 1 && bars.length > room.w - axisFor(bars)) bars = barsOf(buckets, ++each)
+  const most = mostOf(bars), axis = axisFor(bars), start = room.x + axis, height = Math.max(1, room.h - 1)
+  const share = (room.w - axis) / bars.length, gap = share >= 2 ? 1 : 0, width = Math.max(1, Math.min(WIDEST_BAR, Math.floor(share) - gap)), step = width + gap
+  const pointed = state.mouse && !state.overlay && contains({ x: start, y: room.y, w: step * bars.length, h: height + 1 }, state.mouse.x, state.mouse.y) ? bars[Math.floor((state.mouse.x - start) / step)] : undefined
+  const best = bars.reduce((a, b) => b.cost > a.cost ? b : a), named = pointed ?? best
+  const title = each > 1 ? `Every ${each} ${period.unit}s` : UNIT_TITLES[period.unit], says = named.cost > 0 ? (area.w < 48 ? money.short : money.full)(named.cost) : 'nothing'
   panel(screen, area, 'blue', {
-    ...(tabs ? { tabs } : { title: UNIT_TITLES[period.unit] }),
-    note: pointed || best.cost > 0 ? `${pointed ? '' : 'most '}${bucketName(period, named.id)} ${says}` : '', noteTone: pointed ? 'ink' : 'sub',
+    ...(tabs ? { tabs: [{ ...tabs[0]!, label: title }, ...tabs.slice(1)] } : { title }),
+    note: pointed || best.cost > 0 ? `${pointed ? '' : 'most '}${barName(period, named)} ${says}` : '', noteTone: pointed ? 'ink' : 'sub',
+    foot: period.unplaced >= 0.005 ? `${money.short(period.unplaced)} at an unknown hour` : '',
   })
   screen.putRight(start - 1, room.y, money.short(most), 'mute')
   if (height > 1) screen.putRight(start - 1, room.y + height - 1, roundAmount(ctx, 0), 'mute')
 
-  buckets.forEach((bucket, i) => {
-    const x = start + i * step, filled = bucket.cost > 0 ? Math.max(1, Math.round(bucket.cost / most * height * 8)) : 0
+  bars.forEach((bar, i) => {
+    const x = start + i * step, filled = bar.cost > 0 ? Math.max(1, Math.round(bar.cost / most * height * 8)) : 0
     for (let row = 0; row < height; row++) {
       const part = Math.min(8, filled - row * 8), y = room.y + height - 1 - row
-      if (part > 0) screen.put(x, y, screen.chars.eighths[part]!.repeat(width), 'ink', { color: bucket === pointed ? undefined : screen.theme.heat((row + 0.5) / height) })
+      if (part > 0) screen.put(x, y, screen.chars.eighths[part]!.repeat(width), 'ink', { color: bar === pointed ? undefined : screen.theme.heat((row + 0.5) / height) })
       else if (row === 0) screen.put(x, y, screen.chars.floor.repeat(width), 'track')
     }
-    // A week's sessions can't be told from its first day, so a week is not a link.
-    if (bucket.cost > 0 && period.unit !== 'week') screen.click({ x, y: room.y, w: width, h: height + 1 }, { do: 'go', page: 'sessions', period: period.id, bucket: bucket.id }, `Sessions, ${bucketName(period, bucket.id)}`, { glow: 'none' })
+    // The sessions page can show one hour or one day, so nothing longer is a link.
+    if (bar.cost > 0 && period.unit !== 'week' && each === 1) screen.click({ x, y: room.y, w: width, h: height + 1 }, { do: 'go', page: 'sessions', period: period.id, bucket: bar.first }, `Sessions, ${barName(period, bar)}`, { glow: 'none' })
   })
-  if (room.h > 1) bucketLabels(ctx, period, buckets, { x: start, y: room.y + height, w: room.x + room.w - start, h: 1 }, step, width)
+  if (room.h > 1) barLabels(ctx, period, bars, { x: start, y: room.y + height, w: room.x + room.w - start, h: 1 }, step, width)
 }
 
-function bucketLabels(ctx: Context, period: PeriodView, buckets: Bucket[], area: Area, step: number, width: number): void {
+function barLabels(ctx: Context, period: PeriodView, bars: Bar[], area: Area, step: number, width: number): void {
   let free = area.x
-  buckets.forEach((bucket, i) => {
-    const text = typeof bucket.id === 'number' ? String(bucket.id).padStart(2, '0') : period.unit === 'day' && buckets.length <= 9 ? weekday(dateOf(bucket.id)) : dayMonth(dateOf(bucket.id))
-    const x = area.x + i * step + (typeof bucket.id === 'number' ? Math.max(0, Math.floor((width - 2) / 2)) : 0)
-    if (x < free || x + textWidth(text) > area.x + area.w || (buckets.length > FEW_LABELS && i % LABELS_EACH)) return
+  bars.forEach(({ first }, i) => {
+    const text = typeof first === 'number' ? String(first).padStart(2, '0') : period.buckets.length <= 9 && period.unit === 'day' ? weekday(dateOf(first)) : dayMonth(dateOf(first))
+    const x = area.x + i * step + (typeof first === 'number' ? Math.max(0, Math.floor((width - 2) / 2)) : 0)
+    if (x < free || x + textWidth(text) > area.x + area.w || (bars.length > FEW_LABELS && i % LABELS_EACH)) return
     free = ctx.screen.put(x, area.y, text, 'mute') + 2
   })
 }
 
-/// Running totals need a time before of the same shape: yesterday's hours, or stored days.
-function canTotal(ctx: Context, period: PeriodView): boolean {
-  return period.change !== null && !period.change.since && (period.id === 'today' || (period.unit === 'day' && ctx.data.daily.size > 0))
+/// Running totals need a time before of the same shape, yesterday's hours or stored days, and every hour of the cost.
+export function canTotal(data: Data, period: PeriodView): boolean {
+  if (!period.change || period.change.since || period.unplaced >= 0.005) return false
+  return period.id === 'today' || (period.unit === 'day' && period.buckets.length > 1 && data.daily.size > 0)
 }
 
 type Running = { now: number[]; before: number[]; steps: number; first: number; from: string }
@@ -79,9 +106,10 @@ const summed = (costs: number[]): number[] => { let sum = 0; return costs.map(co
 
 function running(ctx: Context, period: PeriodView): Running | null {
   if (period.unit === 'hour') {
-    if (!ctx.data.yesterday) return null
-    const first = Math.min(DAY_STARTS, ...[period.buckets.map(bucket => bucket.cost), ctx.data.yesterday].map(costs => costs.findIndex(cost => cost > 0)).filter(hour => hour >= 0))
-    return { now: summed(period.buckets.slice(0, ctx.now.getHours() + 1).map(bucket => bucket.cost)), before: summed(ctx.data.yesterday), steps: 24, first, from: String(first).padStart(2, '0') }
+    const { yesterday } = ctx.data
+    if (yesterday?.day !== dayBefore(ctx.now)) return null
+    const first = Math.min(DAY_STARTS, ...[period.buckets.map(bucket => bucket.cost), yesterday.costs].map(costs => costs.findIndex(cost => cost > 0)).filter(hour => hour >= 0))
+    return { now: summed(period.buckets.slice(0, ctx.now.getHours() + 1).map(bucket => bucket.cost)), before: summed(yesterday.costs), steps: 24, first, from: String(first).padStart(2, '0') }
   }
   const start = dateOf(period.from), days = period.buckets.length
   const lastMonth = new Date(start.getFullYear(), start.getMonth() - 1, 1)

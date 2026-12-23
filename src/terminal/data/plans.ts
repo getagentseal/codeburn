@@ -143,13 +143,15 @@ export async function readPlansFrom(report: QuotaReport, now: Date): Promise<Pla
 }
 
 /// Other CodeBurn windows and apps read the limits too. A newer reading replaces the one on screen, and any reading
-/// replaces a plan of that tool known only by its price.
-export function newerPlans(shown: PlanReading[], stored: PlanReading[]): PlanReading[] {
+/// replaces a plan of that tool known only by its price. What the tools left out when they were last asked here is a
+/// plan nobody has any more.
+export function newerPlans(shown: PlanReading[], stored: PlanReading[], askedAt: Date | null = null): PlanReading[] {
   const at = (plan: PlanReading): number => plan.readAt?.getTime() ?? 0, isPriceOnly = ({ id }: PlanReading): boolean => id.startsWith(PRICE_ONLY)
   const known = new Map(shown.filter(plan => !isPriceOnly(plan) || stored.some(other => other.id === plan.id)).map(plan => [plan.id, plan]))
   for (const plan of stored) {
     const other = known.get(plan.id)
-    if (other ? at(plan) > at(other) : !isPriceOnly(plan) || !shown.some(row => !isPriceOnly(row) && row.tool === plan.tool)) known.set(plan.id, plan)
+    if (other) known.set(plan.id, at(plan) > at(other) ? plan : { ...other, price: plan.price })
+    else if (isPriceOnly(plan) ? !shown.some(row => !isPriceOnly(row) && row.tool === plan.tool) : at(plan) > (askedAt?.getTime() ?? 0)) known.set(plan.id, plan)
   }
   return [...known.values()]
 }

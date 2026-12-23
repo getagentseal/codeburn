@@ -79,9 +79,9 @@ export function planPanel(ctx: Context, area: Area, options: { box?: boolean } =
     const note = limit ? tight ? shortNote(limit, now) : limitNote(limit, now) : tight ? 'not read' : 'limits not read'
     screen.put(used + 1, y, screen.cut(note, notes), short ? 'red' : 'sub')
     const action: Action = options.box ? { do: 'open', overlay: { kind: 'plan', id: plan.id } } : { do: 'go', page: 'plans', pick: plan.id }
-    screen.click({ x: room.x - 1, y, w: room.w + 2, h: 1 }, action, plan.problem ? `${plan.name}: ${plan.problem}` : `Open ${plan.name}`, { row: { list: PLANS_LIST, index: top + i } })
+    screen.click({ x: room.x - 1, y, w: room.w + 2, h: 1 }, action, plan.problem ? `${plan.name}: ${plan.problem}` : `Open ${plan.name}`, { row: { list: PLANS_LIST, id: plan.id } })
   })
-  screen.wheels.push({ ...area, list: PLANS_LIST, top, last, page: room.h, rows: plans.length })
+  screen.wheels.push({ ...area, list: PLANS_LIST, top, last, page: room.h, ids: plans.map(plan => plan.id) })
   if (last > 0) {
     const atEnd = top >= last, text = ` ${atEnd ? top : last - top} more ${atEnd ? screen.chars.up : screen.chars.down} `
     screen.put(room.x, area.y + area.h - 1, text, 'sub')

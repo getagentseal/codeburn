@@ -149,6 +149,8 @@ export type ListOptions<Row> = {
   scroll: number
   columns: Array<Column<Row>>
   name: (row: Row) => string
+  /// What tells a row from the others for good. Its name, when that is enough.
+  rowId?: (row: Row) => string
   nameTone?: (row: Row) => Tone
   nameHead?: string
   /// Room a name should have before columns leave for it.
@@ -164,6 +166,12 @@ export type ListOptions<Row> = {
 
 const GAP = 2, SHORTEST_BAR = 5
 
+/// The arrow keys would never get past two rows that answer to the same id.
+function distinct(ids: string[]): string[] {
+  const seen = new Set<string>()
+  return ids.map((id, i) => { const own = seen.has(id) ? `${id} ${i}` : id; seen.add(own); return own })
+}
+
 /// A name for each row that fits. Names that would read the same after cutting keep their ends.
 function fittingNames(screen: Screen, names: string[], room: number): (name: string) => string {
   const seen = new Map<string, number>()
@@ -176,7 +184,7 @@ export function list<Row>(screen: Screen, area: Area, rows: Row[], options: List
   const heads = options.heads ? 1 : 0, shown = area.h - heads, first = area.y + heads
   if (shown < 1) return { bar: 0 }
   const top = Math.max(0, Math.min(options.scroll, rows.length - shown)), visible = rows.slice(top, top + shown)
-  const dots = options.dot ? 2 : 0
+  const dots = options.dot ? 2 : 0, ids = distinct(rows.map(options.rowId ?? options.name))
   let columns = options.columns.map(column => ({ ...column, room: Math.max(options.heads ? textWidth(column.head ?? '') : 0, ...rows.map(row => textWidth(column.text(row)))) })).filter(column => column.room > 0)
   let bars = options.bar ? Math.max(SHORTEST_BAR, Math.min(options.barRoom ?? 14, Math.floor(area.w * 0.26))) : 0
   const nameRoom = (): number => area.w - (bars ? bars + GAP : 0) - dots - columns.reduce((sum, column) => sum + column.room + GAP, 0)
@@ -216,10 +224,10 @@ export function list<Row>(screen: Screen, area: Area, rows: Row[], options: List
     }
     // A row that opens nothing still lights up, so a name that was cut can be read in the bottom line.
     const { action, tip } = options.open?.(row) ?? { action: null, tip: options.name(row) }
-    screen.click({ x: area.x - 1, y, w: area.w + 2, h: 1 }, action, tip, { row: { list: options.id, index: top + i, chosen: options.chosen?.(row) } })
+    screen.click({ x: area.x - 1, y, w: area.w + 2, h: 1 }, action, tip, { row: { list: options.id, id: ids[top + i]!, chosen: options.chosen?.(row) } })
   })
   scrollbar(screen, { x: area.x + area.w + 1, y: first, w: 1, h: shown }, options.id, top, rows.length)
-  screen.wheels.push({ x: area.x - 2, y: area.y - 1, w: area.w + 4, h: area.h + 2, list: options.id, top, last: Math.max(0, rows.length - shown), page: shown, rows: rows.length })
+  screen.wheels.push({ x: area.x - 2, y: area.y - 1, w: area.w + 4, h: area.h + 2, list: options.id, top, last: Math.max(0, rows.length - shown), page: shown, ids })
   return { bar: bars }
 }
 
@@ -229,7 +237,7 @@ export function scrolledText(screen: Screen, area: Area, id: string, scroll: num
   const lines = text.flatMap(part => wrap(part.text, area.w).map(line => ({ line, tone: part.tone }))), last = Math.max(0, lines.length - area.h), top = Math.min(scroll, last)
   lines.slice(top, top + area.h).forEach(({ line, tone }, i) => screen.put(area.x, area.y + i, line, tone))
   scrollbar(screen, { x: area.x + area.w + 1, y: area.y, w: 1, h: area.h }, id, top, lines.length)
-  screen.wheels.push({ ...area, w: area.w + 2, list: id, top, last, page: area.h, rows: lines.length })
+  screen.wheels.push({ ...area, w: area.w + 2, list: id, top, last, page: area.h, ids: [] })
 }
 
 export function scrollbar(screen: Screen, area: Area, list: string, top: number, total: number): void {

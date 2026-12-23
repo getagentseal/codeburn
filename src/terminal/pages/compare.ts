@@ -54,7 +54,7 @@ export function comparePage(ctx: Context, area: Area): void {
     else compared(ctx, below, below.y + i * step, line)
   })
   scrollbar(screen, { x: room.x + room.w + 1, y: below.y, w: 1, h: below.h }, LINES_LIST, top, lines.length)
-  screen.wheels.push({ ...below, list: LINES_LIST, top, last, page: shown, rows: lines.length })
+  screen.wheels.push({ ...below, list: LINES_LIST, top, last, page: shown, ids: [] })
   const caution = results ? `${count(left.editTurns)} and ${count(right.editTurns)} edits. The work may not have been equally hard.` : 'Habits are not better or worse, only different.'
   screen.put(room.x, room.y + room.h - 1, screen.cut(caution, room.w), 'mute')
 }
@@ -62,7 +62,7 @@ export function comparePage(ctx: Context, area: Area): void {
 function name({ screen }: Context, edge: number, y: number, model: string, side: 'left' | 'right', room: number): void {
   const text = ` ${screen.cut(model, room - 4)} ${screen.chars.down} `, x = side === 'left' ? edge - textWidth(text) : edge
   screen.put(x, y, text, side === 'left' ? LEFT : RIGHT, { on: 'accent', bold: true })
-  screen.click({ x, y, w: textWidth(text), h: 1 }, { do: 'open', overlay: { kind: 'menu', menu: side } }, `Choose the ${side} model`, { row: { list: 'compared', index: side === 'left' ? 0 : 1 } })
+  screen.click({ x, y, w: textWidth(text), h: 1 }, { do: 'open', overlay: { kind: 'menu', menu: side } }, `Choose the ${side} model`, { row: { list: 'compared', id: side } })
 }
 
 const percents = (value: number): string => `${Math.round(value)}%`

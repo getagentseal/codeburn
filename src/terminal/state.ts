@@ -23,7 +23,7 @@ export type MenuId = 'period' | 'more' | 'theme' | 'tool' | 'left' | 'right'
 export type Overlay =
   | { kind: 'menu'; menu: MenuId }
   | { kind: 'help' }
-  | { kind: 'session'; id: string }
+  | { kind: 'session'; key: string }
   | { kind: 'plan'; id: string }
   | { kind: 'fixed' }
   | { kind: 'find'; text: string; index: number }
@@ -51,13 +51,14 @@ export type State = Place & {
   sort: SortKey
   reversed: boolean
   chart: 'bars' | 'total'
-  finding: number
+  /// The finding whose details are shown. Null is the first one.
+  finding: string | null
   compareTab: 'results' | 'habits'
   left: string | null
   right: string | null
   theme: ThemeId
   /// Row chosen with the arrow keys.
-  selected: { list: string; index: number } | null
+  selected: { list: string; id: string } | null
   mouse: { x: number; y: number } | null
   message: string
 }
@@ -73,10 +74,10 @@ export type Action =
   | { do: 'search'; text: string; typing: boolean }
   | { do: 'sort'; by: SortKey }
   | { do: 'pick'; id: string }
-  | { do: 'finding'; index: number }
+  | { do: 'finding'; id: string }
   | { do: 'theme'; theme: ThemeId }
   | { do: 'scroll'; list: string; to: number }
-  | { do: 'select'; list: string; index: number; to?: number }
+  | { do: 'select'; list: string; id: string; to?: number }
   | { do: 'point'; x: number; y: number }
   | { do: 'open'; overlay: Overlay }
   | { do: 'close' }
@@ -85,11 +86,12 @@ export type Action =
   | { do: 'effect'; effect: Effect }
 
 const MOST_STEPS_BACK = 20
+export const SESSIONS_LIST = 'sessions-table', FINDINGS_LIST = 'findings'
 
 export function initialState(start: Partial<Pick<State, 'period' | 'theme'>> = {}): State {
   return {
     page: 'overview', period: 'today', tab: 'project', filter: {}, bucket: null, search: '', pick: null, scroll: {},
-    back: [], overlay: null, typing: false, sort: 'time', reversed: false, chart: 'bars', finding: 0, compareTab: 'results', left: null, right: null,
+    back: [], overlay: null, typing: false, sort: 'time', reversed: false, chart: 'bars', finding: null, compareTab: 'results', left: null, right: null,
     theme: 'ember', selected: null, mouse: null, message: '', ...start,
   }
 }
@@ -125,10 +127,12 @@ export function reduce(before: State, action: Action): State {
   if (action.do === 'scroll') return { ...before, scroll: { ...before.scroll, [action.list]: action.to } }
   if (action.do === 'select') {
     const scroll = action.to === undefined ? before.scroll : { ...before.scroll, [action.list]: action.to }
-    return { ...before, selected: { list: action.list, index: action.index }, mouse: null, scroll }
+    // On the two pages with details beside a list, choosing a row shows it, and it stays shown when the keys move on.
+    const shown = action.list === SESSIONS_LIST ? { pick: action.id } : action.list === FINDINGS_LIST ? { finding: action.id } : {}
+    return { ...before, ...shown, selected: { list: action.list, id: action.id }, mouse: null, scroll }
   }
 
-  const keepsRow = action.do === 'pick' || action.do === 'finding' || action.do === 'close' || action.do === 'back' || (action.do === 'open' && action.overlay.kind === 'session')
+  const keepsRow = action.do === 'say' || action.do === 'close' || action.do === 'back' || (action.do === 'open' && action.overlay.kind === 'session')
   const state: State = { ...before, message: '', selected: keepsRow ? before.selected : null }
   switch (action.do) {
     case 'go': return go(state, action)
@@ -141,12 +145,13 @@ export function reduce(before: State, action: Action): State {
     case 'search': return { ...(state.page === 'sessions' ? state : go(state, { do: 'go', page: 'sessions' })), search: action.text, typing: action.typing, scroll: {} }
     case 'sort': return { ...state, sort: action.by, reversed: state.sort === action.by && !state.reversed, scroll: {} }
     case 'pick': return { ...state, pick: action.id }
-    case 'finding': return { ...state, finding: action.index, scroll: {} }
+    case 'finding': return { ...state, finding: action.id, scroll: {} }
     case 'theme': return { ...state, theme: action.theme, overlay: null }
     case 'open': return { ...state, overlay: isSameBox(state.overlay, action.overlay) ? null : action.overlay }
     case 'close': return { ...state, overlay: null }
     case 'back': return goBack(state)
-    case 'say': return { ...state, message: action.message, overlay: null }
+    // It can come at any time, so it leaves an open box and its text alone.
+    case 'say': return { ...state, message: action.message }
     case 'effect': return { ...state, overlay: null }
   }
 }

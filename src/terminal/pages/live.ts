@@ -32,7 +32,7 @@ export function livePage(ctx: Context, area: Area): void {
   if (runs.length) {
     shown.forEach((run, i) => {
       const column = i % across
-      runCard(ctx, { x: area.x + column * half, y: y + Math.floor(i / across) * RUN_CARD_HEIGHT, w: narrow ? area.w : column ? area.w - half : half, h: RUN_CARD_HEIGHT }, run, i)
+      runCard(ctx, { x: area.x + column * half, y: y + Math.floor(i / across) * RUN_CARD_HEIGHT, w: narrow ? area.w : column ? area.w - half : half, h: RUN_CARD_HEIGHT }, run)
     })
   } else nothingRuns(ctx, { ...area, y, h: Math.min(NOTHING_HEIGHT, room) })
 
