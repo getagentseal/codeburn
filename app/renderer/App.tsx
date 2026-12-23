@@ -1112,7 +1112,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
                 // was when that position was committed.
                 <Sessions period={period} provider={provider} range={customRange} refreshToken={refreshToken} detectedProviders={visibleProviderEntries} onProviderChange={onProviderSelect} ready={ready} filters={filters} onFiltersChange={next => commitNav({ filters: next, visibleCount: INITIAL_VISIBLE })} openSessionId={openSessionId} onSessionOpen={key => commitNav({ sessionId: key })} onSessionClose={() => commitNav({ sessionId: null })} sort={nav.sort as SessionSort} onSortChange={value => commitNav({ sort: value, visibleCount: INITIAL_VISIBLE })} visibleCount={nav.visibleCount} onVisibleCountChange={value => commitNav({ visibleCount: value })} />
               ) : section === 'pullRequests' && next ? (
-                <PullsPage overview={polledOverview} period={period} provider={provider} range={customRange} onInvestigate={investigate} ways={ways} />
+                <PullsPage overview={polledOverview} period={period} provider={provider} range={customRange} account={claudeConfigSource} onAccount={onConfigSelect} ways={ways} />
               ) : section === 'pullRequests' ? (
                 <PullRequestsContent overview={polledOverview} period={period} provider={provider} range={customRange} onInvestigate={investigate} />
               ) : (section === 'spend' || section === 'models') && next ? (

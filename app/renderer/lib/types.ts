@@ -447,9 +447,12 @@ export type MenubarPayload = {
         timeToMergeMs?: number | null
         costSplit?: { buildUSD: number; reviewUSD: number; fixesUSD: number }
         carriedUSD?: number
-        runList?: Array<{ kind: 'session' | 'subagent'; description: string | null; model: string | null; costUSD: number; at: string; link: 'named' | 'pushed-head' | 'gh-pr' | 'opened' | 'carried' }>
+        // `sessionId`, `provider` and `project` find the run's row in the session list. `name` is that session's.
+        runList?: Array<{ kind: 'session' | 'subagent'; description: string | null; model: string | null; costUSD: number; at: string; link: 'named' | 'pushed-head' | 'gh-pr' | 'opened' | 'carried'; sessionId?: string; provider?: string; project?: string; name?: string; estimated?: true }>
         state?: 'open' | 'draft' | 'merged' | 'closed' | null
         followUpAt?: string[]
+        closedAt?: string
+        lastMergeAt?: string
       }>
       distinctCost: number
       distinctSessions: number
