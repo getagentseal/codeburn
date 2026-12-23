@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import type { QuotaProvider, QuotaWindow } from '../../lib/types'
-import { lookAt, planCounts, planLooks } from './plans'
+import type { LimitCourse, QuotaProvider, QuotaWindow } from '../../lib/types'
+import { courseOf, lookAt, planCounts, planLooks } from './plans'
 
 const NOW = Date.parse('2026-12-22T12:00:00Z'), HOUR = 3_600_000, WEEK = 7 * 24
 const limit = (percent: number, left: number | null, hours?: number): QuotaWindow => ({ label: 'Weekly', percent, resetsAt: left === null ? null : new Date(NOW + left * HOUR).toISOString(), ...(hours ? { windowSeconds: hours * 3600 } : {}) })
@@ -65,5 +65,63 @@ describe('the plans in order', () => {
     const plans = planLooks([plan('claude', [], { connection: 'loading' })], new Set(), NOW)
     expect(plans[0].waiting).toBe(true)
     expect(planCounts(plans)).toMatchObject({ unknown: 1, lasting: 0 })
+  })
+})
+
+describe('with the readings that are kept', () => {
+  const MIN = 60_000, RESET = NOW + WEEK * 0.75 * HOUR
+  /** Readings as [minutes before now, use], each standing until the next. */
+  const course = (readings: Array<[number, number]>, over: Partial<LimitCourse> = {}, resetsAt: number | null = RESET): LimitCourse => ({ provider: 'claude', account: 0, window: 'Weekly', readings: readings.map(([ago, usedFraction]) => ({ at: NOW - ago * MIN, until: NOW - ago * MIN, usedFraction, resetsAt })), ...over })
+  const row = (minutes: number, over: Partial<QuotaProvider> = {}) => plan('claude', [limit(0.5, WEEK * 0.75, WEEK)], { readAt: NOW - minutes * MIN, ...over })
+  const first = (quota: QuotaProvider, history: LimitCourse[] | null) => planLooks([quota], new Set(), NOW, history)[0]
+
+  it('makes a forecast only from readings that are an hour apart, or a twentieth of a short limit', () => {
+    expect(first(row(0), [course([[59, 0.4], [0, 0.5]])]).looks[0]).toMatchObject({ rank: 3, early: true, end: 0.5 })
+    expect(first(row(0), [course([[60, 0.4], [0, 0.5]])]).looks[0]).toMatchObject({ rank: 1 })
+    expect(first(row(0), []).looks[0]).toMatchObject({ rank: 3, early: true })
+    expect(first(row(0), null).looks[0]).toMatchObject({ rank: 1 })
+    const short = plan('claude', [limit(0.95, 4, 5)], { readAt: NOW })
+    expect(first(short, [course([[14, 0.4]], {}, NOW + 4 * HOUR)]).looks[0].rank).toBe(3)
+    expect(first(short, [course([[15, 0.4]], {}, NOW + 4 * HOUR)]).looks[0].rank).toBe(1)
+  })
+
+  it('counts no reading from before the limit started again', () => {
+    expect(first(row(0), [course([[3000, 0.9], [2000, 0.95]], {}, NOW - 5 * HOUR)]).looks[0]).toMatchObject({ rank: 3, early: true })
+  })
+
+  it('shows what the app read by itself since the page did', () => {
+    const plan = first(row(300, { connection: 'transientFailure' }), [course([[400, 0.4], [300, 0.5], [20, 0.62]])])
+    expect(plan).toMatchObject({ readAt: NOW - 20 * MIN, looks: [{ used: 0.62, rank: 1 }] })
+    expect(plan.old).toBeUndefined()
+    const started = first(row(300), [course([[300, 0.5]]), course([[10, 0.02]], { window: 'x' })])
+    expect(started.looks[0].used).toBe(0.5)
+  })
+
+  it('calls numbers old when nothing was read for 45 minutes, whatever the connection says', () => {
+    const kept = [course([[600, 0.4], [46, 0.5]])]
+    expect(first(row(45), kept).old).toBeUndefined()
+    expect(first(row(46), kept)).toMatchObject({ old: true, readAt: NOW - 46 * MIN, looks: [{ rank: 3, used: 0.5, end: 0.5 }] })
+    expect(first(row(46), null)).toMatchObject({ old: true })
+    expect(first(row(1, { connection: 'transientFailure' }), kept).old).toBe(true)
+  })
+
+  it('keeps two accounts of one tool apart', () => {
+    const mine = course([[600, 0.4], [100, 0.5]]), other = course([[90, 0.9], [5, 0.95]], { account: 1 })
+    expect(first(row(100), [other, mine])).toMatchObject({ readAt: NOW - 100 * MIN, looks: [{ used: 0.5 }] })
+    expect(first(row(5), [mine, other])).toMatchObject({ looks: [{ used: 0.5 }] })
+    expect(courseOf([mine, other], { provider: 'claude', readAt: NOW - 5 * MIN }, 'Weekly')).toBe(other)
+    expect(courseOf([mine, other], { provider: 'claude' }, 'Weekly')).toBe(other)
+    const long = { ...mine, readings: [{ ...mine.readings[0], until: NOW }] }
+    expect(courseOf([long, other], { provider: 'claude', readAt: NOW - 90 * MIN }, 'Weekly')).toBe(other)
+    expect(courseOf([long, other], { provider: 'claude', readAt: NOW - 95 * MIN }, 'Weekly')).toBe(long)
+    expect(courseOf([mine, other], { provider: 'claude', readAt: NOW - 5 * MIN, partial: true }, 'Weekly')).toBeUndefined()
+    expect(courseOf([mine], { provider: 'claude', partial: true }, 'Weekly')).toBe(mine)
+  })
+
+  it('finds a limit under the short clean name it is kept by', () => {
+    const kept = course([], { window: 'Weekly x' })
+    expect(courseOf([kept], { provider: 'claude' }, ' Weekly\n\u001bx ')).toBe(kept)
+    expect(courseOf([course([], { window: 'y'.repeat(80) })], { provider: 'claude' }, 'y'.repeat(90))).toBeDefined()
+    expect(courseOf([kept], { provider: 'codex' }, 'Weekly x')).toBeUndefined()
   })
 })

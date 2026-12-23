@@ -30,6 +30,8 @@ export type LimitReading = { at: number; until: number; usedFraction: number; re
 /** `account` is a hash, null when the service does not say whose limit it is. `accountName` is the email or
  *  user name it last gave for that account. */
 export type LimitSeries = { provider: string; account: string | null; accountName?: string; window: string; readings: LimitReading[] }
+/** A series as the pages get it: accounts are told apart by a number, and nobody is named. */
+export type LimitCourse = Pick<LimitSeries, 'provider' | 'window' | 'readings'> & { account: number }
 /** An answer that came from the service just now, never one held over from an earlier read. */
 export type FreshQuota = { quota: QuotaProvider; account?: string; accountName?: string; at: number }
 
@@ -113,6 +115,15 @@ export class LimitHistory {
       .then(() => this.append(fresh))
       .catch(error => console.warn(`Limit history not saved: ${sanitizeError(error)}`))
     return this.queue
+  }
+
+  /** What was kept so far, the reading being saved now included. Never rejects either: without a history
+   *  the pages still show what they read themselves. */
+  async read(): Promise<LimitCourse[]> {
+    await this.queue
+    const series = await this.load().catch(error => console.warn(`Limit history not read: ${sanitizeError(error)}`)) ?? []
+    const accounts = [...new Set(series.map(s => s.account))]
+    return series.map(({ provider, account, window, readings }) => ({ provider, account: accounts.indexOf(account), window, readings }))
   }
 
   private async append(fresh: FreshQuota[]): Promise<void> {

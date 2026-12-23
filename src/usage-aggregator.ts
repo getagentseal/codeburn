@@ -1160,6 +1160,24 @@ export async function buildDurablePeriod(
   return { ...durable, data: buildPeriodData(periodInfo.label, scoped), days: aggregateProjectsIntoDays(scoped), sessionCountCacheDays: [], carriedCostUSD: 0, unattributedCostUSD: 0, excludedGateway: { costUSD: 0, calls: 0, tokens: 0 }, liveProjects: scoped, liveDays: undefined, periodTotals: undefined }
 }
 
+/// What each tool's work in the period cost, and which part of it is an estimate, as far as its sessions still
+/// exist.
+export function costByTool({ days, liveProjects }: Pick<DurablePeriod, 'days' | 'liveProjects'>): Record<string, { cost: number; calls: number; estimated: number }> {
+  const tools: Record<string, { cost: number; calls: number; estimated: number }> = {}
+  for (const day of days) {
+    for (const [tool, slice] of Object.entries(day.providers)) {
+      const total = tools[tool] ??= { cost: 0, calls: 0, estimated: 0 }
+      total.cost += slice.cost
+      total.calls += slice.calls
+    }
+  }
+  for (const project of liveProjects) for (const session of project.sessions) for (const turn of session.turns) for (const call of turn.assistantCalls) {
+    const total = tools[toolOf(call.provider)]
+    if (total && call.isEstimated) total.estimated += call.estimatedCostUSD ?? call.costUSD
+  }
+  return tools
+}
+
 type PayloadProject = NonNullable<PeriodData['projects']>[number]
 type PayloadSessionDetail = NonNullable<PayloadProject['sessionDetails']>[number]
 

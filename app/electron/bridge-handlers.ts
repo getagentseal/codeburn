@@ -9,6 +9,7 @@ import type { CompanionStatus, MenubarCompanion } from './menubar'
 import { NO_MAC_MENUBAR, type MacMenubar } from './mac-menubar'
 import { readOptimizeSnapshot, sameLocalDay, writeOptimizeSnapshot, type OptimizeBlock, type OptimizeSnapshot } from './optimize-store'
 import { sanitizeError, type getQuota } from './quota'
+import type { LimitCourse } from './quota/limit-history'
 import { cliErrorReason, durationBucket, type Telemetry } from './telemetry'
 import type { UpdateStatus } from './updates'
 
@@ -432,6 +433,8 @@ export type Deps = {
   getQuota: typeof getQuota
   /** Starts the reads that keep the limit history going; absent where none is kept. */
   watchLimits?: (disabled: unknown) => void
+  /** What was kept of the limits; absent where no history is. */
+  getLimitHistory?: () => Promise<LimitCourse[] | null>
   /** Forward cold-start scan-progress events to the renderer splash. */
   emitProgress?: (event: unknown) => void
   /** Consent-gated anonymous telemetry; absent under tests unless injected. */
@@ -742,6 +745,7 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
       deps.watchLimits?.(disabled)
       return { ok: true, value: undefined }
     },
+    'codeburn:getLimitHistory': async () => ({ ok: true, value: await deps.getLimitHistory?.() ?? null }),
     'codeburn:getOverview': getOverview,
     'codeburn:getOptimizeSnapshot': getOptimizeSnapshot,
     'codeburn:powerStatus': async () => {
@@ -963,7 +967,7 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
     'codeburn:setPriceOverride': runAction((model: string, rates: PriceRates) => priceOverrideArgs(model, rates)),
     'codeburn:removePriceOverride': runAction((model: string) => ['price-override', '--remove', vToken(model)]),
     'codeburn:removeDevice': runAction((name: string) => ['devices', 'rm', vToken(name)]),
-    'codeburn:setPlan': runAction((id: string, provider: string) => ['plan', 'set', vToken(id), '--provider', vProvider(provider)]),
+    'codeburn:setPlan': runAction((id: string, provider: string, monthlyUsd?: number) => ['plan', 'set', vToken(id), '--provider', vProvider(provider), ...rateArg('--monthly-usd', monthlyUsd)]),
     'codeburn:resetPlan': runAction((provider: string) => ['plan', 'reset', '--provider', vProvider(provider)]),
     // Not plain runAction: `export` prints prose and exits 0 when every period
     // came back empty, and a filter that hides every project now makes that

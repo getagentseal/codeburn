@@ -79,6 +79,10 @@ export function formatConverted(n: number): string {
   return `${activeCurrency.symbol}${n.toLocaleString(localeTag(), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 }
 
+/** Between raw USD and amounts that are already in the shown currency. */
+export const toShown = (usd: number): number => usd * activeCurrency.rate
+export const toUsd = (shown: number): number => shown / activeCurrency.rate
+
 /** Shorten filesystem and CLI-mangled project paths to their useful trailing segments. */
 export function shortenProjectPath(value: string, maxSegments = 3): string {
   const trimmed = value.trim()

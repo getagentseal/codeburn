@@ -32,6 +32,10 @@ export type QuotaProvider = {
    *  UI shows the Connect affordance only when this is set. On `disconnected`:
    *  the tool itself said it is signed out, so an earlier reading is not kept. */
   connectable?: boolean
+  /** When the service gave these numbers, which outlive a reading that fails. */
+  readAt?: number
+  /** A part of the answer did not arrive, so it is not in the limit history. */
+  partial?: true
 }
 
 export type ProviderName = QuotaProvider['provider']

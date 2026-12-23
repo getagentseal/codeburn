@@ -23,3 +23,11 @@ it('passes on which tools are turned off', async () => {
   await (exposed['codeburn']!['watchLimits'] as (disabled: string[]) => Promise<unknown>)(['kimi'])
   expect(invoke).toHaveBeenLastCalledWith('codeburn:watchLimits', ['kimi'])
 })
+
+it('asks for the limit history, and passes on the amount of a budget', async () => {
+  const bridge = exposed['codeburn'] as Record<string, (...args: unknown[]) => Promise<unknown>>
+  await bridge['getLimitHistory']!()
+  expect(invoke).toHaveBeenLastCalledWith('codeburn:getLimitHistory')
+  await bridge['setPlan']!('custom', 'codex', 60)
+  expect(invoke).toHaveBeenLastCalledWith('codeburn:setPlan', 'custom', 'codex', 60)
+})

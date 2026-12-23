@@ -40,12 +40,15 @@ it('writes what the services answered to the history, except tools turned off', 
     const primary = { label: 'Weekly', percent: 0.4, resetsAt: null }
     return { at: Date.now(), quota: { provider, connection: 'connected', primary, details: [primary], planLabel: null, footerLines: [] } }
   }
-  await createBridgeHandlers()['codeburn:watchLimits']!(['kimi'])
+  const handlers = createBridgeHandlers()
+  await handlers['codeburn:watchLimits']!(['kimi'])
+  expect(await handlers['codeburn:getLimitHistory']!()).toEqual({ ok: true, value: null })
   keepLimitHistory(folder)
   quotaService.onFresh!([answer('codex'), answer('kimi')])
   await vi.waitFor(async () => {
     const { series } = JSON.parse(await readFile(path.join(folder, 'limit-history.json'), 'utf8')) as { series: Array<{ provider: string; readings: Array<{ usedFraction: number }> }> }
     expect(series.map(s => [s.provider, s.readings.map(r => r.usedFraction)])).toEqual([['codex', [0.4]]])
   })
+  expect(await handlers['codeburn:getLimitHistory']!()).toMatchObject({ ok: true, value: [{ provider: 'codex', window: 'Weekly' }] })
   await rm(folder, { recursive: true, force: true })
 })

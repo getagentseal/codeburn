@@ -23,6 +23,7 @@ let autoUpdate: AutoUpdateChecker | null = null
 let companion: MenubarCompanion | null = null
 let macMenubar: MacMenubar | null = null
 const limitWatch = new LimitWatch(disabled => getQuota({ disabled, background: true }))
+let limitHistory: LimitHistory | null = null
 // Brings the menubar app and the global CLI up to the desktop's version. Null under tests.
 let companionUpdate: CompanionUpdater | null = null
 
@@ -152,7 +153,7 @@ function broadcastCompanionUpdate(status: CompanionUpdateStatus): void {
 
 
 
-export function createBridgeHandlers(deps: Deps = { spawnCli, spawnCliAction, stopYield, resolveCodeburnPath, getQuota: options => { limitWatch.follow(options?.disabled); return getQuota(options) }, watchLimits: disabled => limitWatch.follow(disabled), emitProgress: broadcastProgress, telemetry: telemetryInstance, getUpdateStatus: () => updateChecker ? updateChecker.getStatus() : Promise.resolve(NO_UPDATE_STATUS), downloadUpdate: () => autoUpdate ? autoUpdate.download() : Promise.resolve(NO_UPDATE_STATUS), installUpdate: () => autoUpdate?.install(), companionUpdateStatus: () => companionUpdate?.status() ?? null, updateCompanions: () => companionUpdate?.run(), companion: companion, macMenubar: macMenubar, stateDir: app.getPath('userData'), appVersion: app.getVersion(), isOnBatteryPower: () => powerMonitor.isOnBatteryPower() }): Record<string, Handler> {
+export function createBridgeHandlers(deps: Deps = { spawnCli, spawnCliAction, stopYield, resolveCodeburnPath, getQuota: options => { limitWatch.follow(options?.disabled); return getQuota(options) }, watchLimits: disabled => limitWatch.follow(disabled), getLimitHistory: async () => limitHistory?.read() ?? null, emitProgress: broadcastProgress, telemetry: telemetryInstance, getUpdateStatus: () => updateChecker ? updateChecker.getStatus() : Promise.resolve(NO_UPDATE_STATUS), downloadUpdate: () => autoUpdate ? autoUpdate.download() : Promise.resolve(NO_UPDATE_STATUS), installUpdate: () => autoUpdate?.install(), companionUpdateStatus: () => companionUpdate?.status() ?? null, updateCompanions: () => companionUpdate?.run(), companion: companion, macMenubar: macMenubar, stateDir: app.getPath('userData'), appVersion: app.getVersion(), isOnBatteryPower: () => powerMonitor.isOnBatteryPower() }): Record<string, Handler> {
   return createHandlers(deps)
 }
 
@@ -306,7 +307,7 @@ function createWindow(): BrowserWindow {
 
 /** Hands every answer of a service to the history, except for tools turned off. */
 export function keepLimitHistory(folder: string): void {
-  const history = new LimitHistory(path.join(folder, 'limit-history.json'))
+  const history = limitHistory = new LimitHistory(path.join(folder, 'limit-history.json'))
   quotaService.onFresh = fresh => { void history.record(fresh.filter(one => !limitWatch.isOff(one.quota.provider))) }
 }
 
