@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'fs/promises'
+import { appendFile, mkdir, mkdtemp, rm, utimes, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { basename, join } from 'path'
 
@@ -17,7 +17,7 @@ vi.mock('../src/fs-utils.js', async (importOriginal) => {
 })
 
 import { buildOptimizeJsonReport, detectSessionOutliers, findContextBloatCandidates, findLowWorthCandidates } from '../src/optimize.js'
-import { clearSessionCache, parseAllSessions } from '../src/parser.js'
+import { clearSessionCache, parseAllSessions, withColdFirstPaintFloor } from '../src/parser.js'
 import { clearLoadCacheMemo, clearShardMemo } from '../src/session-cache.js'
 import type { DateRange, ProjectSummary } from '../src/types.js'
 
@@ -174,17 +174,16 @@ describe.each(VARIANTS)('a message two files hold counts once ($older older, $ne
 
   it('and optimize does not judge a session left with only background usage', async () => {
     const as = (sessionId: string, rows: string[]) => rows.map(r => JSON.stringify({ ...JSON.parse(r), sessionId }) + '\n')
-    await write(older, ...as(older, START), savedTotal(older, { [SONNET]: [100, 10], [HAIKU]: [4_000_000, 9] }))
     await write(newer, ...as(newer, START))
+    await load()
+    await write(older, ...as(older, START), savedTotal(older, { [SONNET]: [100, 10], [HAIKU]: [4_000_000, 9] }))
     for (const n of [1, 2, 3, 4, 5, 6]) await write(`peer-${n}`, ...as(`peer-${n}`, [prompt(`2026-05-01T12:0${n}:00Z`, 'hi'), reply(`p${n}`, `2026-05-01T12:0${n}:01Z`)]))
     const projects = await load()
     const costly = projects.flatMap(p => p.sessions).filter(s => s.totalCostUSD > 3)
-    // The first file read owns the message, so the older one keeps it only when read first.
-    const judged = older === '1-first' ? 1 : 0
-    expect(costly.map(s => s.apiCalls)).toEqual([judged])
-    expect(findLowWorthCandidates(projects)).toHaveLength(judged)
-    expect(findContextBloatCandidates(projects)).toHaveLength(judged)
-    expect(detectSessionOutliers(projects) === null).toBe(judged === 0)
+    expect(costly.map(s => s.apiCalls)).toEqual([0])
+    expect(findLowWorthCandidates(projects)).toHaveLength(0)
+    expect(findContextBloatCandidates(projects)).toHaveLength(0)
+    expect(detectSessionOutliers(projects)).toBeNull()
     const report = buildOptimizeJsonReport(projects, '', { findings: [], costRate: 0, healthScore: 100, healthGrade: 'A', modelRecommendations: [] })
     expect(report.summary.sessions).toBe(projects.flatMap(p => p.sessions).length)
   })
@@ -196,6 +195,62 @@ describe.each(VARIANTS)('a message two files hold counts once ($older older, $ne
     await write(newer, ...X, prompt('2026-07-10T10:00:00Z', 'july'), reply('n', '2026-07-10T10:00:01Z'))
     expect(calls(await load(JULY))).toEqual(['n=10'])
     expect(calls(await load(WIDE))).toEqual(['n=10', 'x=10'])
+  })
+})
+
+describe.each(VARIANTS)('a message belongs to the session it was written in ($older older, $newer newer, $workers workers)', ({ older, newer, workers }) => {
+  beforeEach(() => { process.env['CODEBURN_PARSE_WORKERS'] = workers })
+
+  const as = (sessionId: string, rows: string[], more: object = {}) => rows.map(r => JSON.stringify({ ...JSON.parse(r), sessionId, ...more }) + '\n')
+  const ROWS = [prompt('2026-05-01T10:00:00Z', 'one'), reply('m1', '2026-05-01T10:00:01Z')]
+  const FORKED = [prompt('2026-05-01T11:30:00Z', 'fork'), reply('f1', '2026-05-01T11:30:01Z')]
+  const bySession = (projects: ProjectSummary[]) => Object.fromEntries(projects.flatMap(p => p.sessions).map(s => [s.sessionId, s.turns.flatMap(t => t.assistantCalls.map(c => c.deduplicationKey))]))
+
+  it('when the fork kept its id on the copied rows, although the fork file is the older one', async () => {
+    await write(newer, ...as(older, ROWS), ...as(newer, FORKED))
+    await write(older, ...as(older, ROWS))
+    expect(bySession(await load())).toEqual({ [older]: ['m1'], [newer]: ['f1'] })
+  })
+
+  it('when the fork wrote its own id on the copied rows', async () => {
+    await write(older, ...as(older, ROWS))
+    await write(newer, ...as(newer, [...ROWS, ...FORKED]))
+    expect(bySession(await load())).toEqual({ [older]: ['m1'], [newer]: ['f1'] })
+  })
+
+  it('also when the first start puts off the old session and shows its fork at once', async () => {
+    const long = new Date('2026-05-01T10:00:01Z')
+    await write(newer, ...as(older, ROWS), ...as(newer, FORKED))
+    await write(older, ...as(older, ROWS))
+    await write('other', ...as('other', [prompt('2026-04-01T10:00:00Z', 'other'), reply('o1', '2026-04-01T10:00:01Z')]))
+    await utimes(join(dir, `${older}.jsonl`), long, long)
+    await utimes(join(dir, 'other.jsonl'), long, long)
+    const paint = await withColdFirstPaintFloor(new Date('2026-05-10T00:00:00Z'), () => load())
+    expect(bySession(paint.result)).toEqual({ [older]: ['m1'], [newer]: ['f1'] })
+    expect(paint.deferredFiles).toBe(1)
+    expect(bySession(await load())).toEqual({ [older]: ['m1'], [newer]: ['f1'], other: ['o1'] })
+  })
+
+  it('and a fork nothing was said in is no session', async () => {
+    await write(newer, ...as(older, ROWS))
+    await write(older, ...as(older, ROWS))
+    expect(bySession(await load())).toEqual({ [older]: ['m1'] })
+  })
+
+  it('and so does a helper copied with the fork', async () => {
+    const launch = [
+      prompt('2026-05-01T10:00:00Z', 'one'),
+      row({ type: 'assistant', timestamp: '2026-05-01T10:00:01Z', message: { id: 'm1', type: 'message', role: 'assistant', model: SONNET, content: [{ type: 'tool_use', id: 'toolu_1', name: 'Agent', input: { description: 'look' } }], usage: { input_tokens: 100, output_tokens: 10 } } }),
+      row({ type: 'user', timestamp: '2026-05-01T10:00:02Z', toolUseResult: { isAsync: true, status: 'async_launched', agentId: 'x1' }, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'started' }] } }),
+    ]
+    const helper = (n: number) => as(older, Array.from({ length: n }, (_, i) => reply(`h${i + 1}`, `2026-05-01T10:01:0${i}Z`)), { isSidechain: true, agentId: 'x1' })
+    for (const id of [newer, older]) await mkdir(join(dir, id, 'subagents'), { recursive: true })
+    await write(join(newer, 'subagents', 'agent-x1'), ...helper(2))
+    await write(newer, ...as(older, launch), ...as(newer, FORKED))
+    await write(older, ...as(older, launch))
+    await write(join(older, 'subagents', 'agent-x1'), ...helper(3))
+    const projects = await load()
+    expect(bySession(projects)).toEqual({ [older]: ['m1'], [newer]: ['f1'], 'agent-x1': ['h1', 'h2', 'h3'] })
   })
 })
 

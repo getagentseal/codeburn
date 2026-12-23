@@ -4,7 +4,7 @@ import { lstat, readFile, readdir, stat } from 'fs/promises'
 import { createHash } from 'crypto'
 import { performance } from 'node:perf_hooks'
 import { basename, dirname, join, relative, resolve, sep } from 'path'
-import { FS_SCAN_CONCURRENCY, mapWithConcurrency, readSessionLines } from './fs-utils.js'
+import { FS_SCAN_CONCURRENCY, mapWithConcurrency, readSessionLines, readTextHeadSync } from './fs-utils.js'
 import { billableOutputTokens, ownValue, calculateCost, calculateLocalModelSavings, getShortModelName, modelRowKey, pricingModelAt, isProxiedPath, getProxyPathsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getLocalModelSavingsConfigHash, recordedCostFallback, getModelRoute, isStandInPricedAt, speedPriceIsEstimated, promptTokensOf, findUnpricedModels, hasPriceDiscounts } from './models.js'
 import { resolveSubagentAttribution, sessionIdentity } from './sessions-report.js'
 import { applyCodexSessionNames } from './codex-session-index.js'
@@ -2433,6 +2433,37 @@ function hasUsage(session: SessionSummary): boolean {
   return session.apiCalls > 0 || session.totalCostUSD > 0 || session.totalInputTokens + session.totalOutputTokens + session.totalCacheReadTokens + session.totalCacheWriteTokens + session.totalReasoningTokens > 0
 }
 
+/// The session a transcript belongs to by its place: a helper's is the folder it lies in.
+function sessionOfPath(filePath: string): string {
+  const at = filePath.lastIndexOf(`${sep}subagents${sep}`)
+  return basename(at < 0 ? filePath : filePath.slice(0, at), '.jsonl')
+}
+
+const COPY_HEAD_BYTES = 64 * 1024
+
+/// The other session a transcript's first rows were written in, when they still name it.
+function copiedFrom(filePath: string): string | undefined {
+  try {
+    const named = /"sessionId":"([^"]+)"/.exec(readTextHeadSync(filePath, COPY_HEAD_BYTES).toString('utf8'))?.[1]
+    return named === sessionOfPath(filePath) ? undefined : named
+  } catch {
+    return undefined
+  }
+}
+
+/// A fork starts with a copy of its parent's rows, and the first file read owns
+/// a message. Originals go first: a copied row can still name the session it was
+/// written in, and where a fork put its own id on them, the older file is the original.
+async function originalsFirst<T extends { filePath: string }>(files: T[]): Promise<T[]> {
+  if (files.length < 2) return files
+  const ranked = await mapWithConcurrency(files, FS_SCAN_CONCURRENCY, async file => ({
+    file,
+    copied: copiedFrom(file.filePath) !== undefined,
+    born: await stat(file.filePath).then(info => info.birthtimeMs, () => Infinity),
+  }))
+  return ranked.sort((a, b) => Number(a.copied) - Number(b.copied) || (a.born < b.born ? -1 : a.born > b.born ? 1 : 0)).map(one => one.file)
+}
+
 async function scanProjectDirs(
   dirs: Array<{ path: string; name: string; source?: SessionSourceMetadata }>,
   seenMsgIds: Set<string>,
@@ -2451,7 +2482,7 @@ async function scanProjectDirs(
 
   type FileInfo = { dirName: string; fp: NonNullable<Awaited<ReturnType<typeof fingerprintFile>>>; source?: SessionSourceMetadata }
   const unchangedFiles: Array<{ filePath: string; dirName: string; source?: SessionSourceMetadata; cached: CachedFile }> = []
-  const changedFiles: Array<{ filePath: string; info: FileInfo; append?: { cached: CachedFile; readFromOffset: number } }> = []
+  let changedFiles: Array<{ filePath: string; info: FileInfo; append?: { cached: CachedFile; readFromOffset: number } }> = []
 
   const discoverProgress = createScanProgress('scanning claude project dirs', dirs.length)
   let dirsDone = 0
@@ -2499,6 +2530,7 @@ async function scanProjectDirs(
   }
   const servedStubs: string[][][] = []
   const hiddenUnchanged: string[] = []
+  const putOff = new Map<string, typeof changedFiles>()
 
   for (const [i, { filePath, dirName, source }] of discovered.entries()) {
     allDiscoveredFiles.add(filePath)
@@ -2517,6 +2549,8 @@ async function scanProjectDirs(
       hiddenUnchanged.push(filePath)
       continue
     } else if (!readOnly && deferToBackgroundFill(filePath, fp, cached ?? stub)) {
+      const of = sessionOfPath(filePath)
+      putOff.set(of, [...putOff.get(of) ?? [], { filePath, info: { dirName, fp, source } }])
       continue
     } else if (stub && (readOnly || action.action === 'unchanged')) {
       if (readOnly && action.action !== 'unchanged') readOnlyServedStale = true
@@ -2541,6 +2575,15 @@ async function scanProjectDirs(
     }
   }
   discoverProgress.finish()
+  // The original of a fork that is read now can't wait: the fork would own its messages for good.
+  if (putOff.size > 0) for (const { filePath, append } of changedFiles) {
+    const original = append ? undefined : copiedFrom(filePath)
+    for (const file of original === undefined ? [] : putOff.get(original) ?? []) {
+      undoDeferral(file.filePath)
+      changedFiles.push(file)
+    }
+    if (original !== undefined) putOff.delete(original)
+  }
 
   const wslHomesForOrphans = refreshWslHomesForOrphans(Object.keys(section.files), allDiscoveredFiles)
 
@@ -2596,7 +2639,10 @@ async function scanProjectDirs(
     for (const keys of lists) for (const turn of keys) for (const key of turn) { keySet.add(key); seenMsgIds.add(key) }
     return hiddenKeys = keySet
   }
-  if (changedFiles.some(f => !f.append)) await seedHiddenKeys()
+  if (changedFiles.some(f => !f.append)) {
+    await seedHiddenKeys()
+    changedFiles = await originalsFirst(changedFiles)
+  }
   // A growing file keeps its cached messages, so a file read before it must not
   // claim them. `ownKeys` are the ones it was the first to seed: a full re-parse
   // of the file has to claim those again.
@@ -7308,6 +7354,11 @@ function deferToBackgroundFill(path: string, fp: { mtimeMs: number }, cached: un
   firstPaintDeferredPaths?.add(path)
   firstPaintDeferredThisRun++
   return true
+}
+
+function undoDeferral(path: string): void {
+  firstPaintDeferredPaths?.delete(path)
+  firstPaintDeferredThisRun--
 }
 
 /// Providers whose records are DAILY AGGREGATES instead of per-request rows:
