@@ -94,6 +94,8 @@ export type CachedCall = {
   apiCallId?: string
   interactionKey?: string
   helperRun?: string
+  usageRecord?: string
+  olderRun?: true
   // Copilot store rows, at serve time only: the served call the row pairs with.
   twinOf?: string
   // Hermes observation-time deltas persist this so a warm read does not
@@ -623,7 +625,7 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // cli-call-project-v1: CLI calls keep the session's project name.
   // cli-compactions-v1: a CLI session keeps the stamp of each compaction its
   // journal records, and a prompt's first call the time the prompt was sent.
-  copilot: 'cli-shutdown-cost-v1-skills-source-provenance-v1-session-store-v3-chatsession-otel-skills-v1-otel-trace-metadata-once-v1-transcript-unknown-usage-v1-otel-workspace-project-v1-journal-request-input-v1-tokenless-turns-v1-store-row-output-v1-jetbrains-opus-4-7-v1-chatsession-agent-totals-v1-otel-cache-inclusive-input-v1-legacy-estimated-reasoning-in-output-v1-journal-auto-model-v1-jetbrains-guid-case-v1-multiline-bash-v1-api-call-ids-v1-cli-tool-steps-v1-helper-run-v1-cli-call-project-v1-cli-compactions-v1',
+  copilot: 'cli-shutdown-cost-v1-skills-source-provenance-v1-session-store-v3-chatsession-otel-skills-v1-otel-trace-metadata-once-v1-transcript-unknown-usage-v1-otel-workspace-project-v1-journal-request-input-v1-tokenless-turns-v1-store-row-output-v1-jetbrains-opus-4-7-v1-chatsession-agent-totals-v1-otel-cache-inclusive-input-v1-legacy-estimated-reasoning-in-output-v1-journal-auto-model-v1-jetbrains-guid-case-v1-multiline-bash-v1-api-call-ids-v1-cli-tool-steps-v1-helper-run-v1-cli-call-project-v1-cli-compactions-v1-usage-records-v1',
   // authoritative-usage-v4: persist one Grok session call from top-level
   // authoritative totals, use modelUsage only for priced attribution, clamp
   // reasoning per record, and label mixed sessions estimated.
@@ -1467,6 +1469,8 @@ function validateCall(c: unknown): c is CachedCall {
     && isOptionalString(o['apiCallId'])
     && isOptionalString(o['interactionKey'])
     && isOptionalString(o['helperRun'])
+    && isOptionalString(o['usageRecord'])
+    && (o['olderRun'] === undefined || o['olderRun'] === true)
     && isOptionalString(o['twinOf'])
     && isStringArray(o['tools'])
     && isStringArray(o['bashCommands'])

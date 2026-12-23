@@ -717,6 +717,35 @@ describe('OpenCode activity re-derives from a v109 cache (v111)', () => {
   })
 })
 
+describe('Copilot days re-derive from a v111 cache (v112)', () => {
+  const copilotDay = (date: string, calls: number): DailyEntry => {
+    const entry = day(date, 1)
+    return { ...entry, calls, providers: { copilot: { ...entry.providers['grok']!, calls } } }
+  }
+  const writeV111 = (days: DailyEntry[]) => writeFile(join(cacheRoot, 'daily-cache.v111.json'), JSON.stringify({
+    version: 111,
+    savingsConfigHash: 'cfg',
+    tzKey: currentTzKey(),
+    lastComputedDate: toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000)),
+    days,
+    complete: true,
+    watermarkTrusted: true,
+  }))
+  const date = toDateString(new Date(Date.now() - 20 * 24 * 60 * 60 * 1000))
+
+  it('drops the calls an older build counted twice on a settled day', async () => {
+    await writeV111([copilotDay(date, 4)])
+    const hydrated = await ensureCacheHydrated(async () => [], () => [copilotDay(date, 2)], 'cfg', () => true)
+    expect(hydrated.days.find(entry => entry.date === date)?.calls).toBe(2)
+  })
+
+  it('keeps a settled day whose sessions are gone', async () => {
+    await writeV111([copilotDay(date, 4)])
+    const hydrated = await ensureCacheHydrated(async () => [], () => [], 'cfg', () => true)
+    expect(hydrated.days.find(entry => entry.date === date)?.calls).toBe(4)
+  })
+})
+
 describe('Grok Build\'s new stores re-derive from a v104 cache (v105)', () => {
   const writeV104 = (days: DailyEntry[]) => writeFile(join(cacheRoot, 'daily-cache.v104.json'), JSON.stringify({
     version: 104,
