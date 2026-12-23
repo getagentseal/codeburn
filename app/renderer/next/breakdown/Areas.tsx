@@ -6,7 +6,7 @@ import { lettersOf } from '../charts/Columns'
 import { tipOn, useMarks, walkMarks } from '../charts/Tip'
 import { Guess, percentText } from '../text'
 import { areasOf, ROWS, squaresOf, toneOf, type Listing, type Tone } from './rows'
-import { amountOf, nameText, shiftText, unitText } from './words'
+import { amountOf, endOf, nameText, shiftText, unitText } from './words'
 
 export const TONES: Record<Tone, string> = { more: '46%', same: '26%', less: '9%' }
 const GAP = 2
@@ -49,7 +49,7 @@ export function Areas({ listing, data, chosen, label, onChoose, onRest }: {
   const { items, rest } = areasOf(listing), guess = useContext(Guess)
   if (!items.length) return null
   const areas = items.map((item): Area => ({
-    key: `=${item.id}`, value: item.value, name: nameText(by, item.name, item.project), ...(by === 'folder' && item.name && !item.name.startsWith('@') ? { short: item.name.split(/[\\/]/).pop() } : {}), ...(by === 'branch' && item.project ? { project: item.project } : {}), amount: amountOf(by, unit, item, data).text, more: shiftText(item),
+    key: `=${item.id}`, value: item.value, name: nameText(by, item.name, item.project), ...(by === 'folder' && item.name ? { short: endOf(item.name) } : {}), ...(by === 'branch' && item.project ? { project: item.project } : {}), amount: amountOf(by, unit, item, data).text, more: shiftText(item),
     ...(item.name === null ? { look: 'cb-hatch' } : {}), tone: TONES[toneOf(item)], on: item.id === chosen, onClick: () => onChoose(item.id),
   }))
   if (rest) areas.push({ key: 'rest', value: rest.value, name: t('next.over.moves.others', { count: rest.count }), amount: unitText(unit, rest.value, guess), more: '', look: 'rest cb-hatch', onClick: onRest })
