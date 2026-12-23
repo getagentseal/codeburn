@@ -1,15 +1,8 @@
-import { Fragment, type ReactNode } from 'react'
-
 import { localeTag, t } from '../i18n'
 import { formatMoney } from '../lib/format'
 import { localDateKey } from '../lib/period'
 import type { DateRange, Period } from '../lib/types'
 import { dayOf, rangeText, shiftDays } from './frame/dates'
-
-/** A translated sentence whose {parts} are elements. */
-export function Words({ id, parts }: { id: string; parts: Record<string, ReactNode> }) {
-  return t(id).split(/\{(\w+)\}/).map((piece, i) => <Fragment key={i}>{i % 2 ? parts[piece] ?? null : piece}</Fragment>)
-}
 
 /** Whole percent. A part of something is never rounded to nothing or to all of it. */
 export function percentText(share: number): string {

@@ -112,7 +112,7 @@ describe('what changed', () => {
   it('lists the largest moves first and adds up to the whole change', () => {
     const moves = movesOf(block, 'model', compared)
     expect(moves.rows.map(move => [move.name, move.by])).toEqual([['Opus 5.5', 30], ['Sonnet 5', -15], ['Haiku 4.5', 5]])
-    expect([moves.up - moves.down, moves.others]).toEqual([20, null])
+    expect([moves.rows.reduce((sum, move) => sum + move.by, 0), moves.others]).toEqual([20, null])
   })
 
   it('puts the rest in one line, together with names beyond the list', () => {
@@ -123,9 +123,8 @@ describe('what changed', () => {
   })
 
   it('names a reason only when it is one', () => {
-    expect(reasonOf(movesOf(block, 'model', compared), true)).toEqual({ name: 'Opus 5.5', most: true })
-    expect(reasonOf(movesOf(block, 'model', compared), false)).toEqual({ name: 'Sonnet 5', most: true })
-    expect(reasonOf({ rows: [{ id: 'a', name: 'a', before: 0, now: 4, by: 4 }, { id: 'b', name: 'b', before: 0, now: 3, by: 3 }], others: null, up: 10, down: 0, unsure: false }, true)).toEqual({ name: 'a', most: false })
+    expect(reasonOf(movesOf(block, 'model', compared), true)).toMatchObject({ name: 'Opus 5.5', by: 30, before: 30 })
+    expect(reasonOf(movesOf(block, 'model', compared), false)).toMatchObject({ name: 'Sonnet 5', by: -15 })
     const nameless = sampleBlock(); nameless.splits.project.rows[2] = { name: null, cost: 30, before: { cost: 0 } }
     expect(reasonOf(movesOf(nameless, 'project', compared), true)).toBeNull()
   })

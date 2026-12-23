@@ -156,9 +156,6 @@ export type Moves = {
   rows: Move[]
   /** The rest, summed. */
   others: { count: number; before: number; now: number; by: number } | null
-  /** All that went the same way as `by`, up and down. */
-  up: number
-  down: number
   /** So much has no name that no name can be called the reason. */
   unsure: boolean
 }
@@ -187,17 +184,15 @@ export function movesOf(block: OverviewBlock, by: SplitBy, compared: Compared): 
   const nameless = all.find(move => move.name === undefined)
   const up = ways.reduce((a, by) => a + Math.max(0, by), 0), down = ways.reduce((a, by) => a + Math.max(0, -by), 0)
   return {
-    rows: shown, others, up, down,
+    rows: shown, others,
     unsure: !!nameless && !(mostlyKnown(nameless.before, compared.before.cost) && mostlyKnown(nameless.now, compared.now.cost) && mostlyKnown(Math.abs(nameless.by), Math.max(up, down))),
   }
 }
 
-/** The name that moved the total the most in its direction, and whether it is most of it. */
-export function reasonOf(moves: Moves, rose: boolean): { name: string; most: boolean } | null {
+/** What moved the total the most in its direction. */
+export function reasonOf(moves: Moves, rose: boolean): Move | null {
   if (moves.unsure || moves.rows.length < 2) return null
-  const first = moves.rows.find(move => move.name !== undefined && (rose ? move.by > 0 : move.by < 0))
-  const all = rose ? moves.up : moves.down
-  return first?.name && all > 0 ? { name: first.name, most: Math.abs(first.by) / all > 0.5 } : null
+  return moves.rows.find(move => move.name !== undefined && (rose ? move.by > 0 : move.by < 0)) ?? null
 }
 
 // --- from model to project to kind of work ---

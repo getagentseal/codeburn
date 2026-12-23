@@ -49,25 +49,73 @@ const combo = (over: object = {}, away: object = { error: 'timeout' }) => ({ per
 const joint = (over?: object, away?: object, block = sampleBlock(), current = {}) => ({ ...samplePayload(block, current), combined: combo(over, away) }) as unknown as MenubarPayload
 const none = totals({ cost: 0, calls: 0, tokens: 0, sessions: 0 })
 const figures = () => document.querySelector('.cb-figures')!.textContent
+/** Name, value and note of the figures, from the first on. */
+const first = (n = 1) => [...document.querySelectorAll('.cb-figures > div')].slice(0, n).map(figure => [...figure.children].map(part => part.textContent))
 const tip = () => document.querySelector('.cb-tip')!.textContent
 
 describe('the first lines', () => {
   it('say what was used, against what, and where the change came from', async () => {
     await show(samplePayload(sampleBlock()))
-    expect(lead()).toBe('You used $100.00 at API prices in the last 7 days, 25% more than the 7 days before ($80.00).')
-    expect(document.body.textContent).toContain('Most of the rise came from api. Opus 5.5 did 60% of the work by cost.')
+    expect(first(3)).toEqual([['Cost at API prices', '$100.00', '25% more than the 7 days before ($80.00)'], ['Project up the most', 'api', '+$30.00 from $40.00'], ['Top model by cost', 'Opus 5.5', '60% of the cost']])
+    expect(document.querySelector('.cb-lead')).toBeNull()
     expect(document.querySelector('.cb-figures')!.textContent).toContain('Edits without rework75%$4.00 spent on rework')
   })
 
   it('make no comparison when there is nothing to compare with', async () => {
     await show(samplePayload(sampleBlock({ before: null })))
-    expect(lead()).toBe('You used $100.00 at API prices in the last 7 days.')
+    expect(first(2)).toEqual([['Cost at API prices', '$100.00', 'in the last 7 days'], ['Top model by cost', 'Opus 5.5', '60% of the cost']])
     expect(screen.queryByText(/is up/)).toBeNull()
+  })
+
+  it('name what fell when the cost fell, and nothing when it stayed the same', async () => {
+    const against = (cost: number) => samplePayload(sampleBlock({ before: totals({ cost, from: '2026-12-07', to: '2026-12-14' }) }))
+    const view = await show(against(200))
+    expect(first(2)).toEqual([['Cost at API prices', '$100.00', '50% less than the 7 days before ($200.00)'], ['Project down the most', 'site', '−$12.00 from $37.00']])
+    view.again({ overview: polled(against(100)) })
+    expect(first(2)).toEqual([['Cost at API prices', '$100.00', 'About the same as the 7 days before ($100.00)'], ['Top model by cost', 'Opus 5.5', '60% of the cost']])
+    view.again({ overview: polled(against(4)) })
+    expect(first()[0][2]).toBe('25 times as much as the 7 days before ($4.00)')
+  })
+
+  it('look at the models when one project is chosen, and name no top model when there is only one', async () => {
+    const block = sampleBlock()
+    const view = await show(samplePayload(block), { project: true })
+    expect(first(2)[1]).toEqual(['Model up the most', 'Opus 5.5', '+$30.00 from $30.00'])
+    view.again({ overview: polled(samplePayload({ ...block, splits: { ...block.splits, model: { rows: [{ name: 'Opus 5.5', cost: 100, before: { cost: 80 } }], cells: [] } } })) })
+    expect(figures()).not.toContain('Top model')
+  })
+
+  it('hold a long period against its own halves', async () => {
+    const block = sampleBlock({ recent: totals({ cost: 100 }) })
+    block.splits.project.rows[0].recent = { cost: 65 }
+    await show(samplePayload(block), { period: 'all' })
+    expect(first(2)).toEqual([['Cost at API prices', '$100.00', '25% more in the last 3 months than in the 3 before'], ['Project up the most', 'api', '+$25.00 from the 3 months before']])
+  })
+
+  it('say how much of the cost is an estimate', async () => {
+    await show(samplePayload(sampleBlock(), { topModels: [{ name: 'Sonnet 5', cost: 30, estimatedCostUSD: 30 }] as never }))
+    expect(first()[0][1]).toBe('~$100.00')
+    const value = document.querySelector<HTMLElement>('.cb-figures dd')!
+    act(() => value.focus())
+    expect(tip()).toContain('$30.00 of the total is an estimate.')
+    expect(value.getAttribute('aria-description')).toBe('$30.00 of the total is an estimate.')
+  })
+
+  it('fill every row, and cut only names', async () => {
+    const spans = () => ['--n', '--first', '--first-3', '--first-2'].map(name => document.querySelector<HTMLElement>('.cb-figures')!.style.getPropertyValue(name))
+    const view = await show(samplePayload(sampleBlock()))
+    expect(document.querySelectorAll('.cb-figures > div')).toHaveLength(8)
+    expect(spans()).toEqual(['4', '1', '2', '1'])
+    expect([...document.querySelectorAll('.cb-figures .cb-cut')].map(name => name.textContent)).toEqual(['api', 'Opus 5.5'])
+    view.again({ overview: polled(samplePayload(sampleBlock({ before: null }))) })
+    expect([document.querySelectorAll('.cb-figures > div').length, spans()]).toEqual([7, ['4', '2', '3', '2']])
+    view.again({ scope: 'combined', overview: polled(joint()) })
+    expect([document.querySelectorAll('.cb-figures > div').length, spans()]).toEqual([4, ['4', '1', '3', '1']])
   })
 
   it('stop yesterday at the same time of day', async () => {
     await show(samplePayload(sampleBlock({ total: totals({ from: '2026-12-22', cost: 10 }), before: totals({ from: '2026-12-21', to: '2026-12-21', until: '12:00', cost: 20 }) })), { period: 'today' })
-    expect(lead()).toBe('You used $10.00 at API prices today, 50% less than yesterday by 12:00 ($20.00).')
+    expect(first()).toEqual([['Cost at API prices', '$10.00', '50% less than yesterday by 12:00 ($20.00)']])
   })
 
   it('tell an empty computer from an empty period and an empty filter', async () => {
@@ -85,12 +133,12 @@ describe('the first lines', () => {
   it('do not call an unpriced model free, nor a free one unpriced', async () => {
     const block = sampleBlock({ total: totals({ cost: 0 }), before: null }), unpricedModels = [{ model: 'mystery-1', calls: 9, tokens: 1_000_000 }]
     const view = await show(samplePayload(block, { cost: 0, unpricedModels }))
-    const unpriced = lead()
-    expect(unpriced).toContain('1M tokens')
+    expect(first()).toEqual([['Cost at API prices', 'No price', 'None of the tokens has a known price']])
+    expect(figures()).toContain('Tokens1M')
     expect(document.body.textContent).not.toContain('$0')
     view.again({ overview: polled(samplePayload(block, { cost: 0, unpricedModels, localModelSavings: { totalUSD: 3, calls: 5, byModel: [], byProvider: [] } })) })
-    expect(lead()).toBe('You used 1M tokens in the last 7 days.')
-    expect(unpriced).not.toBe(lead())
+    expect(figures()).not.toMatch(/Cost|price/)
+    expect(figures()).toContain('Tokens1M')
   })
 
   it('say in the chart that there was use without a price', async () => {
@@ -122,7 +170,7 @@ describe('the first lines', () => {
   it('explain that subagents count as sessions of their own', async () => {
     const block = sampleBlock()
     await show(samplePayload({ ...block, sessions: { ...block.sessions, helpers: 2 } }))
-    const figure = document.querySelector<HTMLElement>('.cb-figures dd')!
+    const figure = screen.getByText('Sessions', { selector: 'dt' }).nextElementSibling as HTMLElement
     act(() => figure.focus())
     expect(document.querySelector('.cb-tip')!.textContent).toContain('Includes 2 sessions run by subagents.')
     expect(figure.getAttribute('aria-description')).toBe('Includes 2 sessions run by subagents.')
@@ -250,8 +298,8 @@ describe('what is said about the whole', () => {
     block.splits.project.rows = [{ name: 'api', key: '/w/api', cost: 100, before: { cost: 0 } }, { name: null, cost: 0, before: { cost: 80 } }]
     await show(samplePayload(block))
     expect(card(/What changed/).textContent).toContain('Not recorded')
-    expect(lead()!.length).toBeGreaterThan(0)
-    expect(document.querySelector('header')!.textContent).not.toContain('Most of the rise')
+    expect(first()[0][2]).toContain('25% more')
+    expect(figures()).not.toContain('up the most')
   })
 
   it('draws no forecast on the first day', async () => {
@@ -397,7 +445,7 @@ describe('numbers that are missing', () => {
     const view = await show(old, { overview: polled(old, { loading: true, refresh }) })
     const ghosts = () => document.querySelectorAll('.cb-ghost').length
     expect(ghosts()).toBeGreaterThan(0)
-    expect(lead()).toBe('You used $100.00 at API prices in the last 7 days.')
+    expect(first()).toEqual([['Cost at API prices', '$100.00', 'in the last 7 days']])
     expect(refresh).not.toHaveBeenCalled()
     view.again({ overview: polled(old, { refresh }) })
     view.again({ overview: polled(old, { refresh }) })
@@ -414,10 +462,10 @@ describe('numbers that are missing', () => {
   it('says when a kept total was read, and that a refresh failed', async () => {
     const headline = { capturedAt: new Date(2026, 11, 17, 9).getTime(), cost: 41 } as OverviewProps['headline']
     const view = await show(null, { overview: polled(null, { loading: true }), headline })
-    expect(document.querySelector('header')!.textContent).toMatch(/\$41\.00.*17/)
+    expect(first(9)).toEqual([['Cost at API prices', '$41.00', expect.stringMatching(/17.*09:00/)]])
     view.again({ overview: polled(samplePayload(sampleBlock()), { error: { kind: 'nonzero', message: 'boom' } }) })
     expect(screen.getByText(/boom/).getAttribute('role')).toBe('status')
-    expect(lead()).toContain('$100.00')
+    expect(first()[0][1]).toBe('$100.00')
   })
 
   it('starts no more work after a timeout until numbers arrive', async () => {
@@ -440,15 +488,15 @@ describe('numbers that are missing', () => {
 
   it('shows the sum of several computers without a comparison', async () => {
     const view = await show(joint(), { scope: 'combined' })
-    expect(lead()).toBe('The computers that answered used $180.00 at API prices in the last 7 days.')
+    expect(first(2)).toEqual([['Cost at API prices', '$180.00', 'On the computers that answered'], ['Model calls', '300', '']])
     expect(figures()).not.toContain('Sessions')
-    expect(lead()).not.toContain('more than')
     expect(card(/By computer/).textContent).toContain('Away')
     expect(screen.queryByRole('button', { name: 'Look for commits' })).toBeNull()
     view.again({ scope: 'combined', overview: polled(joint({}, {}, sampleBlock(), { topModels: [{ name: 'Opus 5.5', cost: 170, estimatedCostUSD: 170 }] })) })
-    expect(lead()).toMatch(/^(?!The computers that answered).*~\$180\.00/)
+    expect(first()).toEqual([['Cost at API prices', '~$180.00', 'On all your computers']])
     view.again({ scope: 'combined', overview: polled(joint({ cost: 0 }, {}, sampleBlock({ total: none, before: null }), { cost: 0, calls: 0 })) })
-    expect(lead()).toBe('You used 4K tokens in the last 7 days.')
+    expect(figures()).not.toContain('Cost')
+    expect(figures()).toContain('Tokens4K')
   })
 })
 

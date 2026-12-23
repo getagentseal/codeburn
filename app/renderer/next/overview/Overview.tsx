@@ -10,7 +10,7 @@ import { estimatedPortion, formatCompact, formatCount, formatMoney, isEstimatedC
 import type { OverviewHeadlineSnapshot } from '../../lib/overviewSnapshot'
 import type { CombinedUsage, DateRange, MenubarPayload, OverviewBlock, Period, Scope } from '../../lib/types'
 import { tipOn, type TipLine } from '../charts/Tip'
-import { asOfText, monthName, percentText, plainDay, whenText, Words } from '../text'
+import { asOfText, changeText, monthName, percentText, plainDay, whenText } from '../text'
 import { ChartCard } from './ChartCard'
 import { Card, Ghost, Page } from './Card'
 import { Changes, FlowCard, HoursCard, ModelsCard, SessionDots } from './cards'
@@ -63,7 +63,7 @@ export function OverviewPage({ period, provider, range, overview, whole, headlin
     if (error) return <CliErrorPanel error={error} subject={t('common.subject.usage')} />
     return (
       <Page>
-        <header>{headline ? <div><p className="cb-lead"><Words id="next.over.lead.total" parts={{ amount: <b>{formatMoney(headline.cost)}</b>, when: whenText(period, range, null) }} /></p><p>{asOfText(headline.capturedAt)}</p></div> : <div className="cb-ghost"><i /><i /></div>}</header>
+        <header>{headline ? <FigureList figures={[{ name: t('next.over.figures.cost'), value: formatMoney(headline.cost), note: asOfText(headline.capturedAt) }]} /> : <div className="cb-ghost"><i /><i /></div>}</header>
         <Ghosts />
       </Page>
     )
@@ -86,13 +86,10 @@ export function OverviewPage({ period, provider, range, overview, whole, headlin
   return (
     <Page>
       <header>
-        <div>
-          {nothing
-            ? <p className="cb-lead">{t(reading ? 'next.over.loading' : !known ? 'next.over.nothing.ever' : range && range.to < known ? 'next.over.nothing.before' : filtered ? 'next.over.nothing.filtered' : 'next.over.nothing.period', known ? { day: plainDay(known) } : undefined)}</p>
-            : <Lead data={data} block={block} compared={compared} cost={cost} when={whenText(period, range, known)} dims={dims} combined={combined} />}
-          {error && <p className="cb-hint" role="status">{t('shell.stale.refreshFailed')} · {error.message}</p>}
-        </div>
-        {!nothing && <Figures data={data} block={block} compared={compared} combined={combined?.combined} report={combined || configSource ? null : outcome.report} />}
+        {nothing
+          ? <p className="cb-lead">{t(reading ? 'next.over.loading' : !known ? 'next.over.nothing.ever' : range && range.to < known ? 'next.over.nothing.before' : filtered ? 'next.over.nothing.filtered' : 'next.over.nothing.period', known ? { day: plainDay(known) } : undefined)}</p>
+          : <Figures data={data} block={block} compared={compared} cost={cost} when={whenText(period, range, known)} dims={dims} combined={combined} report={combined || configSource ? null : outcome.report} />}
+        {error && <p className="cb-hint" role="status">{t('shell.stale.refreshFailed')} · {error.message}</p>}
       </header>
       {combined && <ComputersCard usage={combined} />}
       {coming || reading ? <Ghosts /> : <>
@@ -135,7 +132,26 @@ function thanText(than: Than): string {
   return t(`next.over.than.${than.kind}`)
 }
 
-function Lead({ data, block, compared, cost, when, dims, combined }: {
+type Figure = { name: string; value: string; /** The value is a name, which can be too long. */ named?: true; note: string; lines?: TipLine[]; more?: string }
+
+/** One row, or two full ones: the first figure takes the room that is left over. */
+function FigureList({ figures }: { figures: Figure[] }) {
+  const columns = figures.length > 6 ? Math.ceil(figures.length / 2) : figures.length
+  const first = (of: number) => of - (figures.length - 1) % of
+  return (
+    <dl className="cb-figures" style={{ '--n': columns, '--first': first(columns), '--first-3': first(3), '--first-2': first(2) }}>
+      {figures.map(figure => (
+        <div key={figure.name}>
+          <dt>{figure.name}</dt>
+          <dd {...(figure.lines || figure.more ? { tabIndex: 0, 'aria-description': [...(figure.lines ?? []).map(line => `${line.name} ${line.amount}`), figure.more].filter(Boolean).join(', '), ...tipOn(() => ({ name: figure.name, amount: figure.value, lines: figure.lines, note: figure.more })) } : {})}>{figure.named ? <span className="cb-cut">{figure.value}</span> : figure.value}</dd>
+          <dd>{figure.note}</dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+
+function Figures({ data, block, compared, cost, when, dims, combined: computers, report }: {
   data: MenubarPayload
   block: OverviewBlock | undefined
   compared: Compared | null
@@ -144,55 +160,17 @@ function Lead({ data, block, compared, cost, when, dims, combined }: {
   dims: SplitBy[]
   /** Totals of several computers: nothing beside them is known. */
   combined: CombinedUsage | undefined
-}) {
-  const estimated = estimatedPortion(data.current)
-  const guess = isEstimatedCost(cost, estimated)
-  const tokens = combined?.combined.totalTokens ?? block?.total.tokens ?? 0
-  if (cost <= 0 && tokens > 0) {
-    // Models on this computer cost nothing, which is not the same as an unknown price.
-    const unpriced = !combined && !!data.current.unpricedModels?.length && !data.current.localModelSavings?.calls
-    return <p className="cb-lead">{t(unpriced ? 'next.over.lead.unpriced' : 'next.over.lead.tokens', { tokens: formatCompact(tokens), when })}</p>
-  }
-  const amount = <b>{guess ? '~' : ''}{formatMoney(cost)}</b>
-  if (combined) return <p className="cb-lead"><Words id={combined.perDevice.some(device => device.error) ? 'next.over.lead.answered' : 'next.over.lead.combined'} parts={{ amount, when }} /></p>
-
-  const trend = compared && trendOf(compared.now.cost, compared.before.cost)
-  const halves = compared?.than.kind === 'halves'
-  const by = trend && (trend.kind === 'times' ? Math.round(trend.by).toLocaleString(localeTag()) : percentText(trend.by))
-  const parts = { amount, when, by: <b>{by}</b>, than: compared && thanText(compared.than), before: compared && formatMoney(compared.before.cost) }
-  const reason = compared && trend && trend.kind !== 'same' && dims[0] ? reasonOf(movesOf(block!, dims[0], compared), trend.kind !== 'less') : null
-  const top = block?.splits.model.rows.find(row => row.name !== null && row.cost > 0)
-  const share = top ? top.cost / block!.total.cost : 1
-  const second = [
-    reason && <Words key="reason" id={`next.over.lead.${reason.most ? 'most' : 'first'}.${trend!.kind === 'less' ? 'fell' : 'rose'}`} parts={{ name: <b>{reason.name}</b> }} />,
-    top && share < 0.995 && <Words key="top" id="next.over.lead.top" parts={{ name: <b>{top.name}</b>, share: percentText(share) }} />,
-    guess && <Words key="guess" id="next.over.lead.estimated" parts={{ amount: formatMoney(estimated) }} />,
-  ].filter(Boolean)
-  return (
-    <>
-      <p className="cb-lead">
-        <Words id={!trend || halves ? 'next.over.lead.total' : `next.over.lead.${trend.kind}`} parts={parts} />
-        {trend && halves && <> <Words id={`next.over.lead.halves.${trend.kind}`} parts={parts} /></>}
-      </p>
-      {second.length > 0 && <p>{second.map((sentence, i) => <span key={i}>{i ? ' ' : ''}{sentence}</span>)}</p>}
-    </>
-  )
-}
-
-function Figures({ data, block, compared, combined, report }: {
-  data: MenubarPayload
-  block: OverviewBlock | undefined
-  compared: Compared | null
-  combined: NonNullable<MenubarPayload['combined']>['combined'] | undefined
   report: ReturnType<typeof useYieldOnRequest>['report']
 }) {
   const { current } = data
+  const combined = computers?.combined
   const total = block?.total ?? {
     sessions: current.sessions, calls: current.calls, cost: current.cost, inputTokens: current.inputTokens, outputTokens: current.outputTokens, cacheReadTokens: current.cacheReadTokens, cacheWriteTokens: current.cacheWriteTokens,
     tokens: current.inputTokens + current.outputTokens + current.cacheReadTokens + current.cacheWriteTokens, editTurns: 0, oneShotTurns: 0,
   }
-  // The lead names what this is held against. Its halves say nothing about the whole.
-  const before = combined || compared?.than.kind === 'halves' ? undefined : compared?.before
+  // The cost names what this is held against. Its halves say nothing about the whole.
+  const halves = compared?.than.kind === 'halves'
+  const before = combined || halves ? undefined : compared?.before
   const whole = (n: number) => n.toLocaleString(localeTag())
   const from = (now: number, then: number | undefined, text: (n: number) => string) => {
     if (!then) return ''
@@ -225,7 +203,31 @@ function Figures({ data, block, compared, combined, report }: {
   const shipped = report && shippedOf(report)
   const helpers = combined ? 0 : block?.sessions.helpers ?? 0
   const more = [helpers > 0 && t('next.over.figures.helpers', { sessions: formatCount(helpers, 'session') }), partial && sessionCountHelp()].filter(Boolean).join(' ')
-  const figures: Array<{ name: string; value: string; note: string; lines?: TipLine[]; more?: string }> = [
+  /** What was used, what changed it the most, and which model did the most of it. */
+  const costFigures = (): Figure[] => {
+    const name = t('next.over.figures.cost')
+    if (cost <= 0 && tokens > 0) {
+      // Models on this computer cost nothing, which is not the same as an unknown price.
+      const unpriced = !combined && !!current.unpricedModels?.length && !current.localModelSavings?.calls
+      return unpriced ? [{ name, value: t('next.sess.unpriced'), note: t('next.over.figures.cost.unknown') }] : []
+    }
+    const estimated = estimatedPortion(current), guess = isEstimatedCost(cost, estimated)
+    const value = `${guess ? '~' : ''}${formatMoney(cost)}`
+    if (computers) return [{ name, value, note: t(computers.perDevice.some(device => device.error) ? 'next.over.figures.cost.answered' : 'next.over.figures.cost.combined') }]
+
+    const trend = compared && trendOf(compared.now.cost, compared.before.cost)
+    const by = trend && (trend.kind === 'times' ? Math.round(trend.by).toLocaleString(localeTag()) : percentText(trend.by))
+    const mover = trend && trend.kind !== 'same' && dims[0] ? reasonOf(movesOf(block!, dims[0], compared), trend.kind !== 'less') : null
+    const top = block?.splits.model.rows.find(row => row.name !== null && row.cost > 0)
+    const share = top ? top.cost / block!.total.cost : 1
+    return [
+      { name, value, note: trend ? t(`next.over.figures.cost.${halves ? 'halves.' : ''}${trend.kind}`, { by: by!, than: thanText(compared.than), before: formatMoney(compared.before.cost) }) : when, ...(guess ? { more: t('next.over.figures.cost.estimated', { amount: formatMoney(estimated) }) } : {}) },
+      ...(mover ? [{ name: t(`next.over.figures.${mover.by > 0 ? 'up' : 'down'}.${dims[0]}`), value: mover.name!, named: true as const, note: t('next.over.figures.from', { change: changeText(mover.by), before: halves ? thanText(compared!.than) : formatMoney(mover.before) }) }] : []),
+      ...(top && share < 0.995 ? [{ name: t('next.over.figures.top'), value: top.name!, named: true as const, note: t('next.over.ofCost', { share: percentText(share) }) }] : []),
+    ]
+  }
+  const figures: Figure[] = [
+    ...costFigures(),
     // The same session can be on two computers, so nobody knows how many there are.
     ...(combined ? [] : [{ name: t('next.over.figures.sessions'), value: `${partial ? '≥ ' : ''}${whole(sessions)}`, note: (!partial && from(sessions, before?.sessions, whole)) || (total.cost > 0 ? each(total.cost, formatMoney) : ''), ...(more ? { more } : {}) }]),
     { name: t('next.over.figures.calls'), value: whole(calls), note: from(calls, before?.calls, whole) || each(calls, n => whole(Math.round(n))) },
@@ -234,16 +236,5 @@ function Figures({ data, block, compared, combined, report }: {
     ...(combined ? [] : [{ name: t('next.over.figures.clean'), value: edits === null ? t('next.over.figures.none') : percentText(edits), note: rework >= 0.005 ? t('next.over.figures.rework', { amount: formatMoney(rework) }) : points(edits, clean(before)) }]),
     ...(shipped ? [{ name: t('next.over.figures.commits'), value: whole(shipped.commits), note: shipped.perCommit === null ? '' : t('next.over.figures.perCommit', { amount: formatMoney(shipped.perCommit) }) }] : []),
   ]
-  return (
-    <dl className="cb-figures" style={{ '--n': figures.length }}>
-      {figures.map(figure => (
-        <div key={figure.name}>
-          <dt>{figure.name}</dt>
-          <dd {...(figure.lines || figure.more ? { tabIndex: 0, 'aria-description': [...(figure.lines ?? []).map(line => `${line.name} ${line.amount}`), figure.more].filter(Boolean).join(', '), ...tipOn(() => ({ name: figure.name, amount: figure.value, lines: figure.lines, note: figure.more })) } : {})}>{figure.value}</dd>
-          <dd>{figure.note}</dd>
-        </div>
-      ))}
-    </dl>
-  )
+  return <FigureList figures={figures} />
 }
-
