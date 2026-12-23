@@ -89,7 +89,7 @@ export function ViewBar({ title, alone, sub, dated, period, onPeriod, range, onR
             {() => <FilterMenu filters={filters} />}
           </MenuButton>
         </div>}
-        {arrange && <button type="button" className="cb-button plain next-only-icon" data-on={arrange.on ? '' : undefined} aria-pressed={arrange.on} aria-label={t('next.over.arrange')} title={t('next.over.arrange')} onClick={() => arrange.onChange(!arrange.on)}><Icon name="arrange" /></button>}
+        {arrange && <button type="button" className="cb-button plain next-only-icon" data-arrange data-on={arrange.on ? '' : undefined} aria-pressed={arrange.on} aria-label={t('next.over.arrange')} title={t('next.over.arrange')} onClick={() => arrange.onChange(!arrange.on)}><Icon name="arrange" /></button>}
         {search && <input type="search" className="cb-field next-search" aria-label={search.label} placeholder={search.label} value={search.value} onChange={event => search.onChange(event.target.value)} />}
       </Bar>
       {chips.length > 0 && (

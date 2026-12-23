@@ -19,10 +19,12 @@ type Drag = Place & { id: CardId; order: CardId[]; x: number; y: number; from: {
 const cardName = (id: CardId) => t(`next.over.card.${id}`)
 
 /** The cards below the figures, in the order somebody gave them. */
-export function CardBoard({ cards, layout, onLayout, arranging, onArranging }: {
+export function CardBoard({ cards, layout, kept, onLayout, arranging, onArranging }: {
   /** Those that have something to show, in any order. */
   cards: Array<{ id: CardId; card: ReactNode }>
   layout: Layout
+  /** False when it couldn't be saved. */
+  kept: boolean
   onLayout: (layout: Layout) => void
   arranging: boolean
   onArranging: (on: boolean) => void
@@ -32,7 +34,7 @@ export function CardBoard({ cards, layout, onLayout, arranging, onArranging }: {
   const drag = useRef<Drag | null>(null), stopDrag = useRef<(() => void) | null>(null)
   const landing = useRef<{ id: CardId; left: number; top: number } | null>(null)
   const places = useRef<{ look: string; at: Map<CardId, Place> }>({ look: '', at: new Map() })
-  const focusNext = useRef<CardId | null>(null)
+  const focusNext = useRef<CardId | 'done' | null>(null), arranged = useRef(arranging)
   const [held, setHeld] = useState<Pick<Drag, 'id' | 'order' | 'size'> | null>(null)
   const [said, setSaid] = useState('')
   const how = useId()
@@ -53,7 +55,7 @@ export function CardBoard({ cards, layout, onLayout, arranging, onArranging }: {
   useLayoutEffect(() => {
     // Before anything slides: a card on its way would be taken for one that is in sight.
     if (focusNext.current) {
-      const slot = slots.current.get(focusNext.current)
+      const slot = focusNext.current === 'done' ? undefined : slots.current.get(focusNext.current)
       const next = slot?.querySelector<HTMLElement>('.cb-grab') ?? bar.current?.querySelector<HTMLElement>('.cb-button')
       focusNext.current = null
       if (motionEnabled()) slot?.getAnimations().forEach(animation => animation.cancel())
@@ -82,7 +84,22 @@ export function CardBoard({ cards, layout, onLayout, arranging, onArranging }: {
     }
   })
 
-  useEffect(() => { if (arranging) bar.current?.scrollIntoView?.({ block: 'nearest' }); else setSaid('') }, [arranging])
+  useEffect(() => {
+    if (arranging) bar.current?.scrollIntoView?.({ block: 'nearest' })
+    else {
+      setSaid('')
+      // What had the focus is gone: it goes back to where arranging began.
+      if (arranged.current && document.activeElement === document.body) document.querySelector<HTMLElement>('[data-arrange]')?.focus()
+    }
+    arranged.current = arranging
+  }, [arranging])
+  useEffect(() => {
+    if (!arranging) return
+    // A menu that is open closes first.
+    const onEscape = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape' && !document.querySelector('.cb-menu')) onArranging(false) }
+    document.addEventListener('keydown', onEscape)
+    return () => document.removeEventListener('keydown', onEscape)
+  }, [arranging, onArranging])
   useEffect(() => () => stopDrag.current?.(), [arranging])
 
   const say = (id: CardId, order: CardId[]) => {
@@ -129,6 +146,9 @@ export function CardBoard({ cards, layout, onLayout, arranging, onArranging }: {
       run.frame = requestAnimationFrame(scroll)
     }
     const move = (to: PointerEvent) => {
+      if (to.pointerId !== event.pointerId) return
+      // It was let go where nobody told us.
+      if (to.buttons === 0) return end(true)
       run.x = to.clientX
       run.y = to.clientY
       if (!run.on) {
@@ -155,9 +175,10 @@ export function CardBoard({ cards, layout, onLayout, arranging, onArranging }: {
         card.style.transform = ''
       }
       setHeld(null)
-      if (keep && run.order.join() !== layout.order.join()) { onLayout({ ...layout, order: run.order }); say(id, run.order) }
+      // A card that went away with new numbers has no place to be put.
+      if (keep && card && run.order.join() !== layout.order.join()) { onLayout({ ...layout, order: run.order }); say(id, run.order) }
     }
-    const drop = (event: PointerEvent) => end(event.type === 'pointerup')
+    const drop = (up: PointerEvent) => { if (up.pointerId === event.pointerId) end(up.type === 'pointerup') }
     const key = (event: globalThis.KeyboardEvent) => {
       if (event.key !== 'Escape') return
       event.preventDefault()
@@ -198,17 +219,17 @@ export function CardBoard({ cards, layout, onLayout, arranging, onArranging }: {
   }
 
   return (
-    <div className="cb-arrange" onKeyDown={event => { if (arranging && event.key === 'Escape') { event.stopPropagation(); onArranging(false) } }}>
+    <div className="cb-arrange">
       {arranging && (
         <div ref={bar} className="cb-arrange-bar">
-          <p id={how}>{t('next.over.arrange.how')}</p>
+          <p id={how}>{t(kept ? 'next.over.arrange.how' : 'next.over.arrange.lost')}</p>
           {hidden.length > 0 && (
             <div role="group" aria-label={t('next.over.arrange.hidden')}>
               <span className="cb-sub" aria-hidden="true">{t('next.over.arrange.hidden')}</span>
               {hidden.map(id => <button key={id} type="button" className="cb-chip" aria-label={t('next.over.arrange.show', { name: cardName(id) })} onClick={() => show(id)}><span className="cb-cut">{cardName(id)}</span><Icon name="add" /></button>)}
             </div>
           )}
-          {!isFirst(layout) && <button type="button" className="cb-link" onClick={() => { onLayout(FIRST_LAYOUT); setSaid(t('next.over.arrange.isFirst')) }}>{t('next.over.arrange.reset')}</button>}
+          {!isFirst(layout) && <button type="button" className="cb-link" onClick={() => { focusNext.current = 'done'; onLayout(FIRST_LAYOUT); setSaid(t('next.over.arrange.isFirst')) }}>{t('next.over.arrange.reset')}</button>}
           <button type="button" className="cb-button" onClick={() => onArranging(false)}>{t('next.over.arrange.done')}</button>
         </div>
       )}

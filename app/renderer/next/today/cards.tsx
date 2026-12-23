@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { ProviderLogo } from '../../components/ProviderLogo'
 import type { YieldOnRequest } from '../../hooks/useYieldOnRequest'
 import { localeTag, t } from '../../i18n'
-import { formatCount, formatMoney } from '../../lib/format'
+import { estimatedPortion, formatCount, formatMoney, isEstimatedCost } from '../../lib/format'
 import { codeburn } from '../../lib/ipc'
 import { localDateKey } from '../../lib/period'
 import type { MenubarPayload } from '../../lib/types'
@@ -17,7 +17,7 @@ import { stateText } from '../pulls/words'
 import { outcomeOf, resultsOf } from '../sessions/rows'
 import { clockText, longDay, pastText, percentText } from '../text'
 import { openSession, type OnSession } from './DayCard'
-import { dearOf, roomsOf, waitingOf, workedOf, type liveOf, type Worked } from './rules'
+import { dearOf, decidingOf, missingOf, roomsOf, waitingOf, workedOf, type liveOf, type Worked } from './rules'
 import { amountOf, counted, nameOf } from './words'
 
 // --- what runs now ---
@@ -91,7 +91,7 @@ export function RoomCard({ plans, ways }: { plans: PlanLook[] | 'failed'; ways: 
     <Card title={best ? t(`next.today.room.${told ? 'best' : 'some'}`, { name: best.name }) : plansTitle(plans)} hint={rows.some(({ room }) => room !== null) && t('next.today.room.hint')} action={all}>
       <ul>
         {rows.map(({ plan, room }) => {
-          const look = plan.looks[0]
+          const look = decidingOf(plan)
           return (
             <li key={plan.id} className="cb-plan">
               <span className="cb-mark"><ProviderLogo provider={plan.id} /></span>
@@ -130,12 +130,16 @@ export function YesterdayCard({ day, data, failed, outcome, account, toolName, o
   if (calls === 0 && cost <= 0) return <Card title={t('next.today.yesterday.nothing')} hint={longDay(day)} />
 
   const compared = block ? comparedOf(block, 'today', { from: day, to: day }) : null
-  const trend = compared && trendOf(cost, compared.before.cost)
+  // Without a price there is nothing to hold against the day before.
+  const trend = compared && cost > 0 && trendOf(cost, compared.before.cost)
   const than = trend && t(`next.over.figures.cost.${trend.kind}`, { by: trend.kind === 'times' ? Math.round(trend.by) : percentText(trend.by), than: t('next.over.than.dayBefore'), before: formatMoney(compared.before.cost) })
   const worked = block ? workedOf(block) : []
   const results = resultsOf(outcome.report), shipped = outcome.report && shippedOf(outcome.report)
   const became = (session: Worked) => outcomeOf(results, { project: session.folder, sessionId: session.id })
   const top = worked.slice(0, COSTLIEST).filter(session => session.cost > 0)
+  const { missing, agree } = block ? missingOf(block) : { missing: 0, agree: true }
+  const partOf = ({ cost: own, project }: Worked, first: boolean) => count > 1 && agree
+    ? t(`next.today.yesterday.${first && own > missing ? 'costliest' : 'share'}`, { share: percentText(own / Math.max(cost, cost - missing)) }) : project ?? ''
   const line = (session: Worked, share: string) => (
     <li key={session.key}>
       <b>{amountOf(session)}</b>
@@ -143,9 +147,9 @@ export function YesterdayCard({ day, data, failed, outcome, account, toolName, o
     </li>
   )
   return (
-    <Card title={cost > 0 ? t('next.today.yesterday.title', { amount: formatMoney(cost), sessions: formatCount(count, 'session') }) : t('next.today.yesterday.plain', { sessions: formatCount(count, 'session') })} hint={than || (cost > 0 && t('next.today.yesterday.prices'))}>
+    <Card title={cost > 0 ? t('next.today.yesterday.title', { amount: `${isEstimatedCost(cost, estimatedPortion(current)) ? '~' : ''}${formatMoney(cost)}`, sessions: formatCount(count, 'session') }) : t('next.today.yesterday.plain', { sessions: formatCount(count, 'session') })} hint={than || (cost > 0 && t('next.today.yesterday.prices'))}>
       <ul className="cb-saving">
-        {top.map((session, i) => line(session, count > 1 ? t(`next.today.yesterday.${i ? 'share' : 'costliest'}`, { share: percentText(session.cost / cost) }) : session.project ?? ''))}
+        {top.map((session, i) => line(session, partOf(session, i === 0)))}
         {worked.filter(session => !top.includes(session) && became(session) === 'reverted').slice(0, UNDONE).map(session => line(session, ''))}
         {shipped && !account && (
           <li>

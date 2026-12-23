@@ -15,6 +15,11 @@ vi.mock('../../lib/platform', async orig => ({ ...await orig<typeof import('../.
 const stored = new Map<string, string>()
 vi.stubGlobal('localStorage', { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => { stored.set(key, value) }, removeItem: (key: string) => { stored.delete(key) }, key: () => null, length: 0 })
 
+/** Later by the clock of the page. */
+let later = 0
+const now = performance.now.bind(performance)
+vi.spyOn(performance, 'now').mockImplementation(() => now() + later)
+
 const settle = () => act(async () => { for (let i = 0; i < 6; i++) await Promise.resolve() })
 const cover = () => document.querySelector<HTMLElement>('.cb-first-cover')
 const send = (...events: ScanProgressEvent[]) => act(() => { for (const event of events) push.progress(event) })
@@ -185,6 +190,21 @@ describe('the first start', () => {
     document.removeEventListener('keydown', behind)
   })
 
+  it('takes no double click on the button before it for an answer', async () => {
+    consent()
+    await show()
+    press('Next'); press('Next'); press('Next')
+    press('Get started')
+    expect(bridge.completeOnboarding).not.toHaveBeenCalled()
+    expect(cover()).not.toBeNull()
+    press('Back'); press('Next')
+    press('Get started')
+    expect(bridge.completeOnboarding).not.toHaveBeenCalled()
+    later += 700
+    press('Get started')
+    expect(bridge.completeOnboarding).toHaveBeenCalledTimes(1)
+  })
+
   it('asks in the words of before and sends what the switch says', async () => {
     await last()
     expect(head()).toHaveTextContent('Help improve CodeBurn')
@@ -198,6 +218,7 @@ describe('the first start', () => {
     press('Back')
     key('Escape')
     expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'false')
+    later += 700
     press('Get started')
     await settle()
     expect(bridge.completeOnboarding).toHaveBeenCalledTimes(1)
@@ -211,6 +232,7 @@ describe('the first start', () => {
     await show({ ready: true })
     key('Escape')
     expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', String(preset))
+    later += 700
     press('Get started')
     expect(bridge.completeOnboarding).toHaveBeenCalledWith(preset)
     expect(cover()).toBeNull()
@@ -219,6 +241,7 @@ describe('the first start', () => {
   it('is over also when the answer could not be kept', async () => {
     bridge.completeOnboarding = vi.fn().mockRejectedValue(new Error('disk full'))
     await last({ ready: true })
+    later += 700
     press('Get started')
     await settle()
     expect(cover()).toBeNull()
@@ -286,6 +309,7 @@ it.each(LOCALES)('has every text in %s', async code => {
   await show({ slow: true })
   const texts: string[] = []
   for (let i = 0; i < 4; i++) { texts.push(cover()!.textContent!); fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' }) }
+  later += 700
   fireEvent.click(document.querySelector('.cb-next button:last-child')!)
   send(found(['claude', 'codex']), start('claude'), tick(1, 2))
   texts.push(cover()!.textContent!)

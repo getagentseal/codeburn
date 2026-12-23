@@ -262,8 +262,8 @@ export type OverviewBlock = {
     count: number; cost: number; half: number; helpers: number; tools: string[]; projects: string[]; models: string[]; folders: string[]; list: OverviewSession[]
     // Only for a single day, in the order of `list`, and never from a command line tool that predates it. `at` is when
     // a session and its helpers were at work: starts and ends in minutes since 1970, without silence of more than a
-    // quarter of an hour, and empty for a tool that only knows its days. `call` is what one call of its model cost at
-    // the start of the day and what it costs now.
+    // quarter of an hour, and empty for a tool that only knows its days. `call` is what one call of its model paid for
+    // reading the conversation at the start of the day and what it pays now.
     course?: Array<{ at: number[]; call?: [number, number] }>
   }
   breakdown?: BreakdownBlock

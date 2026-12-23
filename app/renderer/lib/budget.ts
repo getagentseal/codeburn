@@ -45,9 +45,10 @@ export function dailyBudgetUse(payload: MenubarPayload | null, provider: string)
     ? entry?.cost ?? 0
     : entry ? entry.inputTokens + entry.outputTokens : 0
   const percent = (used / budget.value) * 100
-  return percent < 80 ? null : { budget, used, percent }
+  return percent < 80 || (percent < 100 && closed === `${todayKey} near`) ? null : { budget, used, percent }
 }
 
-export function closeDailyBudget(): void {
-  try { globalThis.localStorage?.setItem(CLOSED_KEY, localDateKey(new Date())) } catch { /* storage can be unavailable */ }
+/** For the rest of the day, or with `near` until the budget is used up. */
+export function closeDailyBudget(near = false): void {
+  try { globalThis.localStorage?.setItem(CLOSED_KEY, `${localDateKey(new Date())}${near ? ' near' : ''}`) } catch { /* storage can be unavailable */ }
 }

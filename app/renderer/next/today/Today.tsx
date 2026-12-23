@@ -9,7 +9,7 @@ import { localDateKey } from '../../lib/period'
 import { ACT_SLOW_MS } from '../../lib/refreshCadence'
 import type { DateRange, MenubarPayload, Period } from '../../lib/types'
 import { pullRequestsMemoKey } from '../../sections/PullRequests'
-import { shiftDays } from '../frame/dates'
+import { dayOf, shiftDays } from '../frame/dates'
 import { Ghost, Page } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import { Figures } from '../overview/Overview'
@@ -23,7 +23,7 @@ import './today.css'
 
 const SLOW = { slowMs: ACT_SLOW_MS }
 
-export function TodayPage({ provider, overview, configSource, project, computers, ready, refreshToken, memoKey, toolName, onSession, onPulls, ways }: {
+export function TodayPage({ provider, overview, configSource, project, computers, ready, refreshToken, memoKey, toolName, onSession, onPulls, ways, picked, onPicked }: {
   provider: string
   overview: Polled<MenubarPayload>
   configSource: string | null
@@ -38,10 +38,14 @@ export function TodayPage({ provider, overview, configSource, project, computers
   onSession: OnSession
   onPulls: () => void
   ways: Ways
+  /** The day somebody chose to look at, and on which day they did. */
+  picked: { on: string; shown: Shown } | null
+  onPicked: (picked: { on: string; shown: Shown }) => void
 }) {
   const { data, error } = overview
   const today = localDateKey(new Date()), yesterday = shiftDays(today, -1)
-  const [picked, setPicked] = useState<Shown | null>(null)
+  const generated = Date.parse(data?.generated ?? ''), seconds = data?.liveSessions?.windowSeconds ?? 0
+  useAgainAt(generated + seconds * 1000, dayOf(shiftDays(today, 1)).getTime())
 
   // Numbers of an older run can lack the day's sessions, and numbers read before midnight are yesterday's. Both are asked for once more.
   const [asked, setAsked] = useState<Record<string, MenubarPayload>>({})
@@ -96,11 +100,10 @@ export function TodayPage({ provider, overview, configSource, project, computers
   const reading = nothing && data.hydration?.complete === false
   const filtered = project || provider !== 'all' || !!configSource
   const worked = block ? workedOf(block) : []
-  const generated = Date.parse(data.generated), seconds = data.liveSessions?.windowSeconds ?? 0
   const minutes = Math.round(seconds / 60), then = Date.now() - generated > seconds * 1000 ? clockText(new Date(generated)) : null
   const live = liveOf(data.liveSessions?.sessions ?? [], worked, { provider, account: configSource, project })
   // Before the first session of the day, the day to look at is yesterday.
-  const shown: Shown = unread ? 'yesterday' : !before ? 'today' : picked ?? (nothing && past?.overview?.total.calls ? 'yesterday' : 'today')
+  const shown: Shown = unread ? 'yesterday' : !before ? 'today' : (picked?.on === today ? picked.shown : null) ?? (nothing && past?.overview?.total.calls ? 'yesterday' : 'today')
   const pastUsed = !!past && (past.overview?.total.calls ?? past.current.calls) > 0
   const waiting = whole && (pulls === null || pulls.length > 0) && <WaitingCard rows={pulls} failed={!!pullsPolled.error} onAll={onPulls} />
 
@@ -114,7 +117,7 @@ export function TodayPage({ provider, overview, configSource, project, computers
       </header>
       {((!nothing && !unread) || pastUsed) && (
         <DayCard
-          key={shown} shown={shown} day={shown === 'today' ? today : yesterday} onShown={before && !unread ? setPicked : undefined}
+          key={shown} shown={shown} day={shown === 'today' ? today : yesterday} onShown={before && !unread ? shown => onPicked({ on: today, shown }) : undefined}
           block={shown === 'today' ? block : past ? past.overview : pastPolled.error ? 'failed' : null} now={shown === 'today' ? generated : undefined}
           running={new Set(shown === 'today' ? live.flatMap(session => session.worked?.key ?? []) : [])} active={then === null ? t('next.today.live.legend', { minutes }) : t('next.today.live.then.legend', { time: then })} outcome={outcomes[shown]} toolName={toolName} onSession={onSession}
         />
@@ -127,6 +130,18 @@ export function TodayPage({ provider, overview, configSource, project, computers
       ]} />
     </Page>
   )
+}
+
+const LOOK_MS = 20_000
+
+/** Draws the page again when one of these times has passed: without new numbers nothing else does. A single timer would stand still while the computer sleeps. */
+function useAgainAt(...times: number[]) {
+  const [, again] = useState(0)
+  const next = Math.min(...times.filter(time => time > Date.now()))
+  useEffect(() => {
+    const timer = setInterval(() => { if (Date.now() >= next) again(count => count + 1) }, LOOK_MS)
+    return () => clearInterval(timer)
+  }, [next])
 }
 
 /** Two columns that fill in turns, so a card that isn't there leaves no hole. */

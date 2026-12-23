@@ -202,6 +202,35 @@ describe('a page whose own numbers are from before', () => {
   })
 })
 
+describe('the focus and the keys', () => {
+  it('goes to the bar when the button that had it goes away', () => {
+    const page = (failed: boolean) => <RetryContext.Provider value={() => {}}><div className="cb-bar"><button type="button">Filter</button></div>{failed && <CliErrorPanel error={{ kind: 'timeout', message: 'x' }} />}</RetryContext.Provider>
+    const view = render(page(true))
+    screen.getByRole('button', { name: 'Try again' }).focus()
+    view.rerender(page(false))
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Filter' }))
+    view.rerender(page(true))
+    view.rerender(page(false))
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Filter' }))
+  })
+
+  it('stay with the About window: no shortcut turns the page behind it', async () => {
+    const heard = vi.fn(), onClose = vi.fn()
+    document.addEventListener('keydown', heard)
+    const view = render(<About onClose={onClose} />)
+    await settle()
+    fireEvent.keyDown(document.activeElement!, { key: '2', metaKey: true })
+    expect(heard).not.toHaveBeenCalled()
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+    view.unmount()
+    heard.mockClear()
+    fireEvent.keyDown(document.body, { key: '2', metaKey: true })
+    expect(heard).toHaveBeenCalledTimes(1)
+    document.removeEventListener('keydown', heard)
+  })
+})
+
 describe('the projects of an editor', () => {
   const scope = { workspace: true, label: 'codeburn' }
 

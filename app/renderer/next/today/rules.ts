@@ -3,6 +3,7 @@ import { localDateKey } from '../../lib/period'
 import type { LiveSession, MenubarPayload, OverviewBlock } from '../../lib/types'
 import { dayOf } from '../frame/dates'
 import type { PlanLook } from '../overview/plans'
+import { mostlyKnown } from '../overview/story'
 import { stateOf, type Pull } from '../pulls/rules'
 import { asOfText, longDay } from '../text'
 
@@ -29,11 +30,12 @@ export type Worked = {
   prompts: number
   /** Starts and ends in milliseconds. Empty where only the day is known. */
   at: number[]
-  /** What one model call cost at the start of the day and what it costs now. */
+  /** What one model call paid for reading the conversation at the start of the day, and what it pays now. */
   call?: [number, number]
 }
 
 const MINUTE = 60_000
+const CENT = 0.01
 
 /** Costliest first. Without `course`, which older command line tools lack, only the start is known. */
 export function workedOf({ sessions }: OverviewBlock): Worked[] {
@@ -47,7 +49,7 @@ export function workedOf({ sessions }: OverviewBlock): Worked[] {
   })
 }
 
-export type Row = { project: string | null; cost: number; sessions: Worked[] }
+export type Row = { project: string | null; cost: number; estimated: number; sessions: Worked[] }
 
 const sum = (sessions: Worked[]) => sessions.reduce((all, session) => all + session.cost, 0)
 
@@ -55,8 +57,15 @@ const sum = (sessions: Worked[]) => sessions.reduce((all, session) => all + sess
 export function rowsOf(worked: Worked[]): { rows: Row[]; untimed: Worked[] } {
   const by = new Map<string | null, Worked[]>()
   for (const session of worked) by.set(session.project, [...by.get(session.project) ?? [], session])
-  const rows = [...by].map(([project, sessions]) => ({ project, cost: sum(sessions), sessions: sessions.filter(session => session.at.length > 0).sort((a, b) => a.at[0]! - b.at[0]!) }))
+  const rows = [...by].map(([project, sessions]) => ({ project, cost: sum(sessions), estimated: sum(sessions.filter(session => session.estimated)), sessions: sessions.filter(session => session.at.length > 0).sort((a, b) => a.at[0]! - b.at[0]!) }))
   return { rows: rows.filter(row => row.sessions.length > 0).sort((a, b) => b.cost - a.cost), untimed: worked.filter(session => session.at.length === 0) }
+}
+
+/** What the kept day cost beyond the sessions whose files are still there, less than nothing when prices went up
+ *  since. `agree`: near enough to speak of shares. `whole`: nothing is missing. */
+export function missingOf({ total, sessions }: OverviewBlock): { missing: number; agree: boolean; whole: boolean } {
+  const missing = total.cost - sessions.cost
+  return { missing, agree: total.cost > 0 && mostlyKnown(Math.abs(missing), total.cost), whole: Math.abs(missing) < CENT }
 }
 
 // --- where it is drawn ---
@@ -97,9 +106,8 @@ export function liveOf(live: LiveSession[], worked: Worked[], { provider, accoun
 }
 
 const DEARER = 1.5
-const CENT = 0.01
 
-/** What a model call cost at the start and costs now, when it is worth starting anew. Only for a session that began on this day: of an older one only today's calls are known. */
+/** What a model call paid for reading the conversation at the start and pays now, when it is worth starting anew. Only for a session that began on this day: of an older one only today's calls are known. */
 export function dearOf({ live, worked }: { live: LiveSession; worked?: Worked }, today: string): [number, number] | null {
   const call = worked?.call
   return call && localDateKey(new Date(live.startedAt)) === today && call[1] >= call[0] * DEARER && call[1] - call[0] >= CENT ? call : null
@@ -113,15 +121,20 @@ const PLACES = { 2: 0, 3: 1, 1: 2, 0: 3 }
 
 /** What is left when its tightest limit starts again. Null where that can't be told or it runs out before. */
 export function roomOf(plan: PlanLook): number | null {
-  return plan.looks[0]?.rank === 2 ? 1 - Math.max(...plan.looks.map(look => look.end)) : null
+  return plan.looks.length && plan.looks.every(look => look.rank === 2) ? 1 - Math.max(...plan.looks.map(look => look.end)) : null
+}
+
+/** The limit that decides about a plan: one that runs out, else one that can't be told, else the tightest. */
+export function decidingOf({ looks }: PlanLook): PlanLook['looks'][number] | undefined {
+  return looks[0] && looks[0].rank < 2 ? looks[0] : looks.filter(look => look.rank === 3).sort((a, b) => b.used - a.used)[0] ?? looks[0]
 }
 
 /** The most room first, then what can't be told, then what runs out. `best` is only one of those that can be told, unless they are `all`. */
 export function roomsOf(plans: PlanLook[]): { rows: Array<{ plan: PlanLook; room: number | null }>; best: PlanLook | null; all: boolean } {
-  const place = (plan: PlanLook) => plan.looks.length ? PLACES[plan.looks[0]!.rank] : 4
+  const place = (plan: PlanLook) => { const look = decidingOf(plan); return look ? PLACES[look.rank] : 4 }
   const rows = plans.map(plan => ({ plan, room: roomOf(plan) })).sort((a, b) => place(a.plan) - place(b.plan) || (b.room ?? 0) - (a.room ?? 0))
   const top = rows[0]
-  return { rows, best: plans.length > 1 && top && (top.room ?? 0) > ROOMY ? top.plan : null, all: plans.every(plan => plan.looks.length > 0 && plan.looks[0]!.rank !== 3) }
+  return { rows, best: plans.length > 1 && top && (top.room ?? 0) > ROOMY ? top.plan : null, all: plans.every(plan => plan.looks.length > 0 && decidingOf(plan)!.rank !== 3) }
 }
 
 // --- what waits ---

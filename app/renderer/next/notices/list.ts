@@ -7,8 +7,9 @@ import type { Polled } from '../../hooks/usePolled'
 import { updateDownloadUrl, useCompanionUpdate, useUpdateStatus } from '../../hooks/useUpdateStatus'
 import { localeTag, t } from '../../i18n'
 import { closeDailyBudget, dailyBudgetUse } from '../../lib/budget'
-import { formatCompact, formatMoney } from '../../lib/format'
+import { estimatedPortion, formatCompact, formatMoney, isEstimatedCost } from '../../lib/format'
 import { codeburn } from '../../lib/ipc'
+import { localDateKey } from '../../lib/period'
 import type { CliError, CompanionComponent, CompanionStep, CompanionUpdateStatus, MenubarPayload, UpdateStatus } from '../../lib/types'
 import type { Section } from '../../pages'
 import { pastText, percentText } from '../text'
@@ -63,7 +64,8 @@ export function useNotices({ overview, provider, section, from, ready, onRetry, 
   const reading = payload && readingNotice(payload, again)
   const budget = budgetNotice(overview.data, provider, close, () => onNavigate('settings'))
   const newer = update?.updateAvailable && update.tag && readDismissed(DISMISS_KEY) !== update.tag ? updateNotice(update) : null
-  if (newer) newer.close = close(() => writeDismissed(DISMISS_KEY, update!.tag!))
+  // One without anything to do ends by itself, and closing it would hide how it ended.
+  if (newer?.acts) newer.close = close(() => writeDismissed(DISMISS_KEY, update!.tag!))
   const behind = companionNotice(companions, close)
   const star: Notice | null = ready && starNudgeDue() ? {
     id: 'star',
@@ -121,12 +123,15 @@ function budgetNotice(payload: MenubarPayload | null, provider: string, close: C
   const { budget, used, percent } = use
   const over = percent >= 100
   const amount = budget.kind === 'usd' ? formatMoney : formatCompact
+  // Only numbers of this one day say how much of it is an estimate.
+  const day = localDateKey(new Date()), total = payload?.overview?.total
+  const guess = budget.kind === 'usd' && !!payload && total?.from === day && total.to === day && isEstimatedCost(used, estimatedPortion(payload.current))
   return {
     id: over ? 'over' : 'near',
-    text: [t(`next.notice.budget.${over ? 'over' : 'near'}${budget.kind === 'usd' ? '' : '.tokens'}`, { spent: amount(used), cap: amount(budget.value), share: percentText(percent / 100) })],
+    text: [t(`next.notice.budget.${over ? 'over' : 'near'}${budget.kind === 'usd' ? '' : '.tokens'}`, { spent: `${guess ? '~' : ''}${amount(used)}`, cap: amount(budget.value), share: percentText(percent / 100) })],
     alert: over,
     acts: [{ label: t('next.notice.budget.change'), run: change }],
-    close: close(closeDailyBudget),
+    close: close(() => closeDailyBudget(!over)),
   }
 }
 

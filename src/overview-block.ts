@@ -9,6 +9,7 @@ import { AGGREGATE_ONLY_PROVIDER } from './parser.js'
 import { sessionName } from './session-name.js'
 import { callBillableOutputTokens } from './session-output.js'
 import type { foldedSessionRows } from './sessions-report.js'
+import { partsOf } from './session-why.js'
 import { spendProjectIdentity } from './spend-flow.js'
 import { toolOf } from './tools.js'
 import { CATEGORY_LABELS, type ClassifiedTurn, type DateRange, type ParsedApiCall, type ProjectSummary, type SessionSummary, type TaskCategory } from './types.js'
@@ -104,7 +105,8 @@ export type OverviewBlock = {
     count: number; cost: number; half: number; helpers: number; tools: string[]; projects: string[]; models: string[]; folders: string[]; list: OverviewSession[]
     /// Only for a single day, in the order of `list`. `at` is when a session and its helpers were at work: starts
     /// and ends in minutes since 1970, without silence of more than a quarter of an hour, and empty for a tool that
-    /// only knows its days. `call` is what one call of its model cost at the start of the day and what it costs now.
+    /// only knows its days. `call` is what one call of its model paid for reading the conversation at the start of the
+    /// day and what it pays now.
     course?: Array<{ at: number[]; call?: [number, number] }>
   }
   /// Only when asked for.
@@ -536,12 +538,18 @@ function stretchesOf(sessions: SessionSummary[], { start, end }: DateRange): num
     .flatMap(([from, to]) => [Math.max(from, start.getTime()), Math.min(to, end.getTime())]).map(at => Math.floor(at / 60_000))
 }
 
-/// The middle cost of the first and of the last calls of the model it uses now. Helpers have a conversation of their own.
+/// What a call paid for the conversation it was sent, without what it wrote.
+function readingCost(call: ParsedApiCall): number {
+  const parts = partsOf(call), all = Object.values(parts).reduce((sum, part) => sum + part, 0)
+  return all > 0 ? call.costUSD * (parts.input + parts.cacheRead + parts.cacheWrite) / all : 0
+}
+
+/// The middle reading cost of the first and of the last calls of the model it uses now. Helpers have a conversation of their own.
 function callCost(session: SessionSummary): [number, number] | undefined {
   const calls = session.turns.flatMap(turn => turn.assistantCalls).filter(call => call.costUSD > 0), model = calls.at(-1)?.model
-  const costs = calls.filter(call => call.model === model).map(call => call.costUSD)
-  const middle = (some: number[]): number => round(some.sort((a, b) => a - b)[some.length >> 1]!)
-  return costs.length < 4 * FEW_CALLS ? undefined : [middle(costs.slice(0, FEW_CALLS)), middle(costs.slice(-FEW_CALLS))]
+  const own = calls.filter(call => call.model === model)
+  const middle = (some: ParsedApiCall[]): number => round(some.map(readingCost).sort((a, b) => a - b)[some.length >> 1]!)
+  return own.length < 4 * FEW_CALLS ? undefined : [middle(own.slice(0, FEW_CALLS)), middle(own.slice(-FEW_CALLS))]
 }
 
 function sessionsOf(input: OverviewInput, one: boolean): OverviewBlock['sessions'] {

@@ -21,6 +21,7 @@ export const nextToday: SectionCatalog = {
     'next.today.day.all': 'Show all {count} projects',
     'next.today.day.untimed.one': '{count} session has no time recorded and is not drawn ({amount}).',
     'next.today.day.untimed.other': '{count} sessions have no time recorded and are not drawn ({amount}).',
+    'next.today.day.again': 'Counted again now, these sessions add up to {amount}.',
 
     'next.today.live.title.one': '{count} session active in the last {minutes} minutes',
     'next.today.live.title.other': '{count} sessions active in the last {minutes} minutes',
@@ -39,7 +40,7 @@ export const nextToday: SectionCatalog = {
     'next.today.live.since': 'since {time}',
     'next.today.live.part': 'today',
     'next.today.live.context': 'Context {share} full',
-    'next.today.live.dear': 'Each model call now costs about {now}, at the start it was {then}. For a new task, a new session is cheaper.',
+    'next.today.live.dear': 'Reading this conversation now costs about {now} a model call, at the start it was {then}. For a new task, a new session is cheaper.',
 
     'next.today.room.best': '{name} has the most room',
     'next.today.room.some': '{name} has room to spare',
@@ -81,6 +82,7 @@ export const nextToday: SectionCatalog = {
     'next.today.day.all': 'Afficher les {count} projets',
     'next.today.day.untimed.one': "{count} session n'a pas d'heure enregistrée et n'est pas dessinée ({amount}).",
     'next.today.day.untimed.other': "{count} sessions n'ont pas d'heure enregistrée et ne sont pas dessinées ({amount}).",
+    'next.today.day.again': 'Recomptées maintenant, ces sessions totalisent {amount}.',
 
     'next.today.live.title.one': '{count} session active ces {minutes} dernières minutes',
     'next.today.live.title.other': '{count} sessions actives ces {minutes} dernières minutes',
@@ -99,7 +101,7 @@ export const nextToday: SectionCatalog = {
     'next.today.live.since': 'depuis {time}',
     'next.today.live.part': "aujourd'hui",
     'next.today.live.context': 'Contexte rempli à {share}',
-    'next.today.live.dear': "Chaque appel au modèle coûte maintenant environ {now}, contre {then} au début. Pour une nouvelle tâche, une nouvelle session revient moins cher.",
+    'next.today.live.dear': "Relire cette conversation coûte maintenant environ {now} par appel au modèle, contre {then} au début. Pour une nouvelle tâche, une nouvelle session revient moins cher.",
 
     'next.today.room.best': '{name} a le plus de marge',
     'next.today.room.some': '{name} a de la marge',
@@ -141,6 +143,7 @@ export const nextToday: SectionCatalog = {
     'next.today.day.all': '{count}件のプロジェクトをすべて表示',
     'next.today.day.untimed.one': '時刻の記録がない{count}件のセッションは描かれていません（{amount}）。',
     'next.today.day.untimed.other': '時刻の記録がない{count}件のセッションは描かれていません（{amount}）。',
+    'next.today.day.again': '今あらためて数えると、これらのセッションの合計は{amount}です。',
 
     'next.today.live.title.one': 'この{minutes}分間に動いたセッションは{count}件',
     'next.today.live.title.other': 'この{minutes}分間に動いたセッションは{count}件',
@@ -159,7 +162,7 @@ export const nextToday: SectionCatalog = {
     'next.today.live.since': '{time}から',
     'next.today.live.part': '今日',
     'next.today.live.context': 'コンテキスト{share}使用',
-    'next.today.live.dear': 'モデル呼び出し1回のコストは今は約{now}、開始時は{then}でした。新しい作業には新しいセッションのほうが安く済みます。',
+    'next.today.live.dear': 'この会話を読み込むコストは、モデル呼び出し1回あたり今は約{now}、開始時は{then}でした。新しい作業には新しいセッションのほうが安く済みます。',
 
     'next.today.room.best': '最も余裕があるのは{name}',
     'next.today.room.some': '{name}には余裕があります',
@@ -201,6 +204,7 @@ export const nextToday: SectionCatalog = {
     'next.today.day.all': '프로젝트 {count}개 모두 보기',
     'next.today.day.untimed.one': '시각이 기록되지 않은 세션 {count}개는 그리지 않았습니다({amount}).',
     'next.today.day.untimed.other': '시각이 기록되지 않은 세션 {count}개는 그리지 않았습니다({amount}).',
+    'next.today.day.again': '지금 다시 계산하면 이 세션들의 합계는 {amount}입니다.',
 
     'next.today.live.title.one': '지난 {minutes}분 동안 활동한 세션 {count}개',
     'next.today.live.title.other': '지난 {minutes}분 동안 활동한 세션 {count}개',
@@ -219,7 +223,7 @@ export const nextToday: SectionCatalog = {
     'next.today.live.since': '{time}부터',
     'next.today.live.part': '오늘',
     'next.today.live.context': '컨텍스트 {share} 사용',
-    'next.today.live.dear': '모델 호출 한 번의 비용이 지금은 약 {now}, 시작할 때는 {then}이었습니다. 새 작업은 새 세션이 더 저렴합니다.',
+    'next.today.live.dear': '이 대화를 읽는 비용이 모델 호출 한 번에 지금은 약 {now}, 시작할 때는 {then}이었습니다. 새 작업은 새 세션이 더 저렴합니다.',
 
     'next.today.room.best': '가장 여유 있는 요금제: {name}',
     'next.today.room.some': '여유 있는 요금제: {name}',
@@ -261,6 +265,7 @@ export const nextToday: SectionCatalog = {
     'next.today.day.all': '显示全部 {count} 个项目',
     'next.today.day.untimed.one': '{count} 个会话没有记录时间，未画出（{amount}）。',
     'next.today.day.untimed.other': '{count} 个会话没有记录时间，未画出（{amount}）。',
+    'next.today.day.again': '现在重新计算，这些会话合计 {amount}。',
 
     'next.today.live.title.one': '最近 {minutes} 分钟内有 {count} 个会话在活动',
     'next.today.live.title.other': '最近 {minutes} 分钟内有 {count} 个会话在活动',
@@ -279,7 +284,7 @@ export const nextToday: SectionCatalog = {
     'next.today.live.since': '自 {time} 起',
     'next.today.live.part': '今天',
     'next.today.live.context': '上下文已用 {share}',
-    'next.today.live.dear': '现在每次模型调用约 {now}，开始时为 {then}。新任务用新会话更便宜。',
+    'next.today.live.dear': '现在每次模型调用读取这段对话约需 {now}，开始时为 {then}。新任务用新会话更便宜。',
 
     'next.today.room.best': '{name} 余量最多',
     'next.today.room.some': '{name} 还有余量',
@@ -321,6 +326,7 @@ export const nextToday: SectionCatalog = {
     'next.today.day.all': '顯示全部 {count} 個專案',
     'next.today.day.untimed.one': '{count} 個工作階段沒有記錄時間，未畫出（{amount}）。',
     'next.today.day.untimed.other': '{count} 個工作階段沒有記錄時間，未畫出（{amount}）。',
+    'next.today.day.again': '現在重新計算，這些工作階段合計 {amount}。',
 
     'next.today.live.title.one': '最近 {minutes} 分鐘內有 {count} 個工作階段在活動',
     'next.today.live.title.other': '最近 {minutes} 分鐘內有 {count} 個工作階段在活動',
@@ -339,7 +345,7 @@ export const nextToday: SectionCatalog = {
     'next.today.live.since': '自 {time} 起',
     'next.today.live.part': '今天',
     'next.today.live.context': '上下文已用 {share}',
-    'next.today.live.dear': '現在每次模型呼叫約 {now}，開始時為 {then}。新任務用新的工作階段更便宜。',
+    'next.today.live.dear': '現在每次模型呼叫讀取這段對話約需 {now}，開始時為 {then}。新任務用新的工作階段更便宜。',
 
     'next.today.room.best': '{name} 餘量最多',
     'next.today.room.some': '{name} 還有餘量',

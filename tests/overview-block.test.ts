@@ -19,7 +19,7 @@ function day(date: string, cost: number, o: { tokens?: number; models?: Record<s
   return entry
 }
 
-type CallSpec = { at: string; cost: number; tokens?: number; model?: string; tool?: string; estimated?: boolean }
+type CallSpec = { at: string; cost: number; tokens?: number; written?: number; model?: string; tool?: string; estimated?: boolean }
 type TurnSpec = { calls: CallSpec[]; prompt?: string; work?: TaskCategory; branch?: string; edits?: boolean; retries?: number }
 let made = 0
 function session(turns: TurnSpec[], o: { id?: string; title?: string; helper?: boolean } = {}): SessionSummary {
@@ -34,7 +34,7 @@ function session(turns: TurnSpec[], o: { id?: string; title?: string; helper?: b
     modelBreakdown: breakdown, toolBreakdown: {}, mcpBreakdown: {}, bashBreakdown: {}, categoryBreakdown: {} as SessionSummary['categoryBreakdown'], skillBreakdown: {}, subagentBreakdown: {},
     turns: turns.map((t): ClassifiedTurn => ({
       userMessage: t.prompt ?? '', timestamp: t.calls[0]!.at, sessionId: id, category: t.work ?? 'coding', retries: t.retries ?? 0, hasEdits: t.edits ?? false, ...(t.branch ? { gitBranch: t.branch } : {}),
-      assistantCalls: t.calls.map(c => ({ provider: c.tool ?? 'claude', deduplicationKey: c.at, model: c.model ?? 'Opus 4.8', costUSD: c.cost, ...(c.estimated ? { isEstimated: true } : {}), timestamp: c.at, usage: { inputTokens: c.tokens ?? 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, webSearchRequests: 0 } })) as ClassifiedTurn['assistantCalls'],
+      assistantCalls: t.calls.map(c => ({ provider: c.tool ?? 'claude', deduplicationKey: c.at, model: c.model ?? 'Opus 4.8', costUSD: c.cost, ...(c.estimated ? { isEstimated: true } : {}), timestamp: c.at, usage: { inputTokens: c.tokens ?? 0, outputTokens: c.written ?? 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, webSearchRequests: 0 } })) as ClassifiedTurn['assistantCalls'],
     })),
   } as unknown as SessionSummary
 }
@@ -330,12 +330,18 @@ describe('the Overview block', () => {
       expect(course([session([calls('09:00')])], '2026-12-19', '2026-12-20')).toBeUndefined()
     })
 
-    it('compares what a call of its last model cost at first and lately', () => {
-      const run = (costs: number[], model?: string): TurnSpec => ({ calls: costs.map(cost => ({ at: at('09:00'), cost, ...(model ? { model } : {}) })) })
+    it('compares what the reading of a call of its last model cost at first and lately', () => {
+      const run = (costs: number[], model = 'claude-opus-4-8'): TurnSpec => ({ calls: costs.map(cost => ({ at: at('09:00'), cost, tokens: 1000, model })) })
       const early = [9, 0.1, 0.2, 0.3, 0.1], middle = Array.from({ length: 10 }, () => 5), late = [0.6, 0.7, 0.5, 0, 0.9, 0.6]
       expect(course([session([run(early), run(middle), run(late)])])![0]!.call).toEqual([0.2, 0.6])
-      expect(course([session([run([9, 9, 9, 9, 9], 'Fable 5'), run(early), run(middle), run(late)])])![0]!.call).toEqual([0.2, 0.6])
+      expect(course([session([run([9, 9, 9, 9, 9], 'claude-fable-5'), run(early), run(middle), run(late)])])![0]!.call).toEqual([0.2, 0.6])
       expect(course([session([run(early), run(middle.slice(1)), run(late)])])![0]).not.toHaveProperty('call')
+    })
+
+    it('does not take more writing for a longer conversation', () => {
+      // An Opus 4.8 token written costs five times one read.
+      const run = (count: number, written: number): TurnSpec => ({ calls: Array.from({ length: count }, () => ({ at: at('09:00'), cost: (1000 + 5 * written) / 1000, tokens: 1000, written, model: 'claude-opus-4-8' })) })
+      expect(course([session([run(10, 0), run(10, 1000)])])![0]!.call).toEqual([1, 1])
     })
   })
 

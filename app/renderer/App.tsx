@@ -360,6 +360,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   const customRange = onToday ? null : nav.range
   const [query, setQuery] = useState('')
   useEffect(() => { if (section !== 'sessions') setQuery('') }, [section])
+  const [pickedDay, setPickedDay] = useState<Parameters<typeof TodayPage>[0]['picked']>(null)
   const [arranging, setArranging] = useState(false)
   useEffect(() => { if (section !== 'overview') setArranging(false) }, [section])
   const [settingsPane, setSettingsPane] = useState<SettingsPane>('general')
@@ -1124,7 +1125,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
               {onToday ? (
                 <TodayPage
                   provider={provider} overview={overview} configSource={claudeConfigSource} project={!!transientProject} computers={requestedScope === 'combined'} ready={ready} refreshToken={refreshToken}
-                  memoKey={overviewMemoKey} toolName={toolName} onSession={openOnDay} onPulls={() => commitNav({ section: 'pullRequests', period: '30days', range: null })} ways={ways}
+                  memoKey={overviewMemoKey} toolName={toolName} onSession={openOnDay} onPulls={() => commitNav({ section: 'pullRequests', period: '30days', range: null })} ways={ways} picked={pickedDay} onPicked={setPickedDay}
                 />
               ) : section === 'overview' && next ? (
                 <OverviewPage

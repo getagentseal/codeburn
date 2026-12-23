@@ -182,11 +182,21 @@ describe('the daily budget', () => {
     if (said) expect(document.querySelector('.cb-notice')!.classList.contains('alert')).toBe(said.includes('over'))
   })
 
+  it('is marked as an estimate where the numbers say so', async () => {
+    over(5)
+    const current = { providerDetails: [{ id: 'grok', label: 'Grok Build', cost: 5, estimatedCostUSD: 2 }] }
+    const { again } = await show({ overview: polled({ data: answer({ current, overview: { total: { from: TODAY, to: TODAY } } } as never) }) })
+    expect(shown()).toBe('Today is over your daily budget: ~$5.00 of $5.00.')
+    // Thirty days with an estimate in them say nothing about today.
+    await again({ overview: polled({ data: answer({ current, overview: { total: { from: '2026-11-23', to: TODAY } } } as never) }) })
+    expect(shown()).toBe('Today is over your daily budget: $5.00 of $5.00.')
+  })
+
   it('in tokens is only compared when every tool is shown', async () => {
     over(1000, 'tokens')
     const data = answer({}, day(0, 1500))
     const { again } = await show({ overview: polled({ data }) })
-    expect(shown()).toBe('Today is over your daily budget: 1.5K of 1K tokens.')
+    expect(shown()).toBe('Today is over your daily budget: 1.5K of 1K tokens, without cache.')
     await again({ overview: polled({ data }), provider: 'claude' })
     expect(lines()).toEqual([])
   })
@@ -206,6 +216,20 @@ describe('the daily budget', () => {
   })
 })
 
+describe('the daily budget, closed before it is used up', () => {
+  it('is said again once it is', async () => {
+    over(6)
+    const { again } = await show()
+    expect(shown()).toMatch(/^Today is at 83%/)
+    await press('Dismiss')
+    expect(lines()).toEqual([])
+    await again({ overview: polled({ data: answer({}, day(5.5)) }) })
+    expect(lines()).toEqual([])
+    await again({ overview: polled({ data: answer({}, day(6.5)) }) })
+    expect(shown()).toMatch(/^Today is over/)
+  })
+})
+
 describe('a newer version', () => {
   const offer = async (status: UpdateStatus) => { bridge.getUpdateStatus = vi.fn().mockResolvedValue(status); return show() }
 
@@ -216,6 +240,8 @@ describe('a newer version', () => {
     expect(bridge.downloadUpdate).toHaveBeenCalled()
     act(() => push.update(update({ install: 'downloading' })))
     expect(shown()).toBe('Downloading CodeBurn 0.9.30. It restarts by itself when it is ready.')
+    // Closed here, nobody would hear that it failed.
+    expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull()
     act(() => push.update(update({ install: 'ready' })))
     expect(shown()).toBe('Restarting CodeBurn to finish the update…')
     act(() => push.update(update({ install: 'ready', installFailed: true })))

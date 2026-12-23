@@ -1,4 +1,4 @@
-import { createContext, useContext, type ReactNode } from 'react'
+import { createContext, useContext, useLayoutEffect, useRef, type ReactNode } from 'react'
 
 import { cliErrorDisplay } from '../../components/CliErrorPanel'
 import { t } from '../../i18n'
@@ -13,13 +13,22 @@ import './notices.css'
 /** Reads everything again. A page outside the app has nothing to offer here. */
 export const RetryContext = createContext<(() => void) | null>(null)
 
+/** Goes away while it reads, and leaves the focus to the bar. */
+function Again({ look }: { look: 'cb-button' | 'cb-link' }) {
+  const retry = useContext(RetryContext), button = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(() => {
+    const own = button.current
+    return () => { if (own && document.activeElement === own) [...document.querySelectorAll<HTMLElement>('.cb-bar button')].at(-1)?.focus() }
+  }, [])
+  return retry && <button ref={button} type="button" className={look} onClick={retry}>{t('next.notice.again')}</button>
+}
+
 export type TroubleKind = 'soon' | 'missing' | 'access' | 'engine' | 'blocked' | 'unread'
 
 const INSTALL = 'npm i -g codeburn'
 
 /** Stands where a page would be that has nothing to show: what happened, and what to do. */
 export function Trouble({ kind, reason }: { kind: TroubleKind; reason: string }) {
-  const retry = useContext(RetryContext)
   const title = kind === 'blocked' ? 'engine' : kind
   const what = {
     soon: 'next.notice.soon.do',
@@ -30,7 +39,7 @@ export function Trouble({ kind, reason }: { kind: TroubleKind; reason: string })
     unread: 'next.notice.unread.do',
   }[kind]
   return (
-    <Alone title={t(`next.notice.${title}`)} act={retry && <button type="button" className="cb-button" onClick={retry}>{t('next.notice.again')}</button>}>
+    <Alone title={t(`next.notice.${title}`)} act={<Again look="cb-button" />}>
       <p>{t(what).split('`').map((part, i) => i % 2 ? <code key={i}>{part}</code> : part)}</p>
       {kind === 'missing' && <div className="cb-code"><pre>{INSTALL}</pre><Copy label={t('next.sess.copy.short')} text={() => INSTALL} look="button" /></div>}
       {kind === 'unread' && <Reason text={reason} />}
@@ -40,11 +49,10 @@ export function Trouble({ kind, reason }: { kind: TroubleKind; reason: string })
 
 /** Above the numbers of a page that are from before, because the last read failed. */
 export function Stale({ error, className = '' }: { error: CliError; className?: string }) {
-  const retry = useContext(RetryContext)
   return (
     <p className={`cb-hint ${className}`.trim()} role="status">
       {t('next.notice.last.unknown')} {t('next.notice.reason', { reason: cliErrorDisplay(error).message })}
-      {retry && <> <button type="button" className="cb-link" onClick={retry}>{t('next.notice.again')}</button></>}
+      {' '}<Again look="cb-link" />
     </p>
   )
 }

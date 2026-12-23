@@ -13,6 +13,8 @@ const SENT_URL = 'https://www.codeburn.app/telemetry'
 const STEPS = 4
 const ASK = STEPS - 1
 const TOOLS = 4
+/** The button that agrees stands where "Next" was: a double click is not an answer. */
+const READ_MS = 600
 
 /** Three steps on what CodeBurn is, and one that asks about the statistics.
  *  Nothing goes past the last one, so the choice is always made. */
@@ -28,7 +30,8 @@ export function FirstStart({ preset, tools, looking, onDone }: {
   const box = useRef<HTMLDivElement>(null)
   const title = useRef<HTMLHeadingElement>(null)
   useAlone(box)
-  useEffect(() => title.current?.focus(), [step])
+  const since = useRef(0)
+  useEffect(() => { since.current = performance.now(); title.current?.focus() }, [step])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -73,7 +76,7 @@ export function FirstStart({ preset, tools, looking, onDone }: {
           {step < ASK && <button type="button" className="cb-button plain" onClick={() => setStep(ASK)}>{t('onboarding.button.skip')}</button>}
           {step < ASK
             ? <button type="button" className="cb-button" onClick={() => setStep(step + 1)}>{t('onboarding.button.next')}</button>
-            : <button type="button" className="cb-button" onClick={() => onDone(share)}>{t('onboarding.button.getStarted')}</button>}
+            : <button type="button" className="cb-button" onClick={() => { if (performance.now() - since.current > READ_MS) onDone(share) }}>{t('onboarding.button.getStarted')}</button>}
         </div>
       </div>
     </div>

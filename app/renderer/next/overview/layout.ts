@@ -34,11 +34,15 @@ export function readLayout(): Layout {
   }
 }
 
-export function keepLayout(layout: Layout): void {
+/** False when it won't be there the next time. */
+export function keepLayout(layout: Layout): boolean {
   try {
     if (isFirst(layout)) localStorage.removeItem(KEY)
     else localStorage.setItem(KEY, JSON.stringify(layout))
-  } catch { /* storage can be unavailable */ }
+    return true
+  } catch {
+    return false
+  }
 }
 
 export const isFirst = ({ order, hidden }: Layout) => hidden.length === 0 && order.join() === CARDS.join()

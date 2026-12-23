@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setCurrentLocale } from '../../i18n'
 import type { PlanLook } from '../overview/plans'
 import { closed, merged, open, pullOf } from '../pulls/sample'
-import { dearOf, hoursOf, lanesOf, liveOf, roomOf, roomsOf, rowsOf, sinceText, waitingOf, workedOf, type Worked } from './rules'
+import { dearOf, decidingOf, hoursOf, lanesOf, liveOf, roomOf, roomsOf, rowsOf, sinceText, waitingOf, workedOf, type Worked } from './rules'
 import { at, dayBlock, dayPayload, liveOne, NOW, TODAY } from './sample'
 
 const zone = process.env.TZ
@@ -127,6 +127,7 @@ describe('which plan has room', () => {
     expect(roomOf(plan('a', [2, 0.4], [2, 0.7]))).toBeCloseTo(0.3)
     expect(roomOf(plan('a', [1, 1], [2, 0.7]))).toBeNull()
     expect(roomOf(plan('a', [3, 0.2]))).toBeNull()
+    expect(roomOf(plan('a', [2, 0.6], [3, 0.6]))).toBeNull()
     expect(roomOf(plan('a'))).toBeNull()
   })
 
@@ -140,6 +141,18 @@ describe('which plan has room', () => {
     expect(roomsOf([plan('a', [2, 0.3]), plan('b', [1, 1])]).all).toBe(true)
     expect(roomsOf([plan('a', [2, 0.3]), plan('b', [3, 0.1])]).all).toBe(false)
     expect(roomsOf([plan('a', [2, 0.3]), plan('b')]).all).toBe(false)
+  })
+
+  it('is held back by a limit that can\'t be told yet', () => {
+    // A week that lasts, and five hours that began an hour ago and are more than half used.
+    const early = { ...plan('early', [2, 0.4], [3, 0.6]) }
+    early.looks[1]!.used = 0.6
+    const { rows, best, all } = roomsOf([early, plan('calm', [2, 0.7], [2, 0.5])])
+    expect(rows.map(row => [row.plan.id, row.room])).toEqual([['calm', expect.closeTo(0.3)], ['early', null]])
+    expect([best!.id, all]).toEqual(['calm', false])
+    expect(decidingOf(early)).toBe(early.looks[1])
+    expect(decidingOf(plan('a', [1, 1], [3, 0.2]))!.rank).toBe(1)
+    expect(decidingOf(plan('a'))).toBeUndefined()
   })
 
   it('names none with one plan, or with next to nothing left', () => {

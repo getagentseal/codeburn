@@ -2,17 +2,16 @@ import { useRef, useState, type CSSProperties } from 'react'
 
 import type { YieldOnRequest } from '../../hooks/useYieldOnRequest'
 import { t } from '../../i18n'
-import { formatCount, formatMoney } from '../../lib/format'
+import { formatCount, formatMoney, isEstimatedCost } from '../../lib/format'
 import { sessionFilters, type InvestigationFilters } from '../../lib/investigation'
 import type { OverviewBlock } from '../../lib/types'
 import { tipOn, useMarks, walkMarks } from '../charts/Tip'
 import { useWidth } from '../charts/Columns'
 import { Segments } from '../frame/Segments'
 import { Card } from '../overview/Card'
-import { mostlyKnown } from '../overview/story'
 import { resultOf, resultsOf, outcomeOf, type Outcome } from '../sessions/rows'
 import { asOfText, clockText, pastText, percentText } from '../text'
-import { hoursOf, lanesOf, rowsOf, workedOf, type Shown, type Worked } from './rules'
+import { hoursOf, lanesOf, missingOf, rowsOf, workedOf, type Shown, type Worked } from './rules'
 import { amountOf, counted, nameOf } from './words'
 
 export type OnSession = (day: string, filters: InvestigationFilters, sessionId: string) => void
@@ -28,6 +27,8 @@ const HOUR_NAME = 50
 const NAME = 72
 /** A project with less of the day than this is no news. */
 const MOST = 1 / 3
+/** Less than this part of a day isn't worth a line. */
+const LITTLE = 0.005
 
 type Kind = 'running' | Outcome | 'unchecked'
 const KINDS: readonly Kind[] = ['committed', 'running', 'reverted', 'notShipped', 'unclear', 'unchecked']
@@ -75,15 +76,19 @@ export function DayCard({ day, shown, onShown, block: read, now, running, active
   if (read === undefined) return <Card title={t('next.over.old.title')} hint={t('next.over.old.hint')} />
   if (read === 'failed') return <Card title={t('next.today.yesterday.failed')} hint={t('next.over.plans.again')} action={pick} />
   if (!block) return <Card title={t(`next.today.day.plain.${shown}`)} action={pick}><div className="cb-ghost" role="status" aria-label={t('next.over.loading')}><i /><i /><i /><i /></div></Card>
-  if (!rows.length && !untimed.length) return <Card title={t(shown === 'today' ? 'next.today.nothing' : 'next.today.yesterday.nothing')} action={pick} />
+  const { total, sessions } = block, { missing, agree, whole } = missingOf(block), plain = t(`next.today.day.plain.${shown}`)
+  const apart = Math.abs(missing) <= total.cost * LITTLE || whole ? null
+    : missing > 0 ? t('next.breakdown.partial.here', { amount: formatMoney(missing) }) : t('next.today.day.again', { amount: formatMoney(sessions.cost) })
+  if (!rows.length && !untimed.length) {
+    return total.calls > 0 || total.cost > 0 ? <Card title={plain} hint={apart ?? t('next.breakdown.lost')} action={pick} />
+      : <Card title={t(shown === 'today' ? 'next.today.nothing' : 'next.today.yesterday.nothing')} action={pick} />
+  }
 
-  const { total, sessions } = block
-  const known = total.cost > 0 && mostlyKnown(Math.max(0, total.cost - sessions.cost), total.cost)
   const top = rows[0]
-  const only = rows.length === 1 && !untimed.length && sessions.list.length === sessions.count
-  const title = known && top?.project && top.cost >= total.cost * MOST
-    ? t(`next.today.day.${only ? 'only' : 'most'}.${shown}`, { project: top.project, share: percentText(top.cost / total.cost) })
-    : t(`next.today.day.plain.${shown}`)
+  const only = whole && rows.length === 1 && !untimed.length && sessions.list.length === sessions.count
+  const title = agree && top?.project && top.cost >= total.cost * MOST
+    ? t(`next.today.day.${only ? 'only' : 'most'}.${shown}`, { project: top.project, share: percentText(top.cost / Math.max(total.cost, sessions.cost)) })
+    : plain
 
   return (
     <Card title={title} hint={t(starts ? 'next.today.day.starts' : 'next.today.day.hint')} action={pick}>
@@ -104,7 +109,7 @@ export function DayCard({ day, shown, onShown, block: read, now, running, active
             const lanes = lanesOf(spots, GAP), count = Math.max(...lanes) + 1, tall = tallOf(count)
             return (
               <div key={row.project ?? ''} className="cb-today-project">
-                <div><b className={row.project ? 'cb-cut' : undefined}>{row.project ?? t('next.over.unknown')}</b><small>{row.cost > 0 ? formatMoney(row.cost) : ''}</small></div>
+                <div><b className={row.project ? 'cb-cut' : undefined}>{row.project ?? t('next.over.unknown')}</b><small>{row.cost > 0 ? `${isEstimatedCost(row.cost, row.estimated) ? '~' : ''}${formatMoney(row.cost)}` : ''}</small></div>
                 <div style={{ '--lanes': count, '--tall': `${tall}px` }}>
                   {row.sessions.map((session, i) => {
                     const spot = spots[i]!, wide = spot.to - spot.from, kind = kindOf(session)
@@ -147,9 +152,9 @@ export function DayCard({ day, shown, onShown, block: read, now, running, active
         {results && <li className="cb-sub" role="status">{outcome.running ? t('next.over.result.running') : outcome.error ? t('next.over.result.failed') : t('next.today.day.checked', { time: pastText(outcome.at!, Date.now()) })}</li>}
         {results && <li><button type="button" className="cb-link" onClick={outcome.running ? outcome.stop : outcome.request}>{t(outcome.running ? 'next.over.result.stop' : 'next.over.result.again')}</button></li>}
       </ul>
-      {(untimed.length > 0 || sessions.list.length < sessions.count) && (
+      {(untimed.length > 0 || sessions.list.length < sessions.count || apart) && (
         <p className="cb-hint cb-below">
-          {[untimed.length > 0 && counted('day.untimed', untimed.length, { amount: formatMoney(untimed.reduce((sum, session) => sum + session.cost, 0)) }), sessions.list.length < sessions.count && t('next.over.sessions.costliest', { count: sessions.list.length })].filter(Boolean).join(' ')}
+          {[untimed.length > 0 && counted('day.untimed', untimed.length, { amount: formatMoney(untimed.reduce((sum, session) => sum + session.cost, 0)) }), sessions.list.length < sessions.count && t('next.over.sessions.costliest', { count: sessions.list.length }), apart].filter(Boolean).join(' ')}
         </p>
       )}
       {!results && (

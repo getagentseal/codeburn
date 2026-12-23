@@ -51,8 +51,8 @@ export function OverviewPage({ period, provider, range, overview, whole, headlin
   useEffect(() => { if (error?.kind === 'timeout') setTimedOut({ data }) }, [data, error?.kind])
   const enabled = ready && error?.kind !== 'timeout' && !(timedOut && timedOut.data === data)
   const usedTools = new Set(Object.keys(data?.current.providers ?? {}))
-  const [layout, setLayout] = useState(readLayout)
-  const onLayout = (next: Layout) => { setLayout(next); keepLayout(next) }
+  const [layout, setLayout] = useState(readLayout), [kept, setKept] = useState(true)
+  const onLayout = (next: Layout) => { setLayout(next); setKept(keepLayout(next)) }
   const wanted = (id: CardId) => !layout.hidden.includes(id)
   const plans = usePlanLooks(usedTools, refreshToken, wanted('plans'))
   const outcome = useYieldOnRequest(period, provider, range)
@@ -115,7 +115,7 @@ export function OverviewPage({ period, provider, range, overview, whole, headlin
       </header>
       {coming || reading
         ? <>{combined && <ComputersCard usage={combined} />}<Ghosts /></>
-        : <CardBoard cards={cards} layout={layout} onLayout={onLayout} arranging={arranging} onArranging={onArranging} />}
+        : <CardBoard cards={cards} layout={layout} kept={kept} onLayout={onLayout} arranging={arranging} onArranging={onArranging} />}
     </Page>
   )
 }

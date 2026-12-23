@@ -21,15 +21,15 @@ for (const [name, side] of [['offsetLeft', 'left'], ['offsetTop', 'top'], ['offs
 Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 1000 })
 HTMLElement.prototype.getBoundingClientRect = function () { const { left, top, width, height } = boxOf(this); return { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) } }
 
-function Board({ ids, start, on = true }: { ids: CardId[]; start: Layout; on?: boolean }) {
+function Board({ ids, start, on = true, kept = true }: { ids: CardId[]; start: Layout; on?: boolean; kept?: boolean }) {
   const [layout, setLayout] = useState(start), [arranging, setArranging] = useState(on)
-  return <CardBoard cards={ids.map(id => ({ id, card: <section className="cb-tile"><button type="button">open {id}</button></section> }))} layout={layout} onLayout={next => { onLayout(next); setLayout(next) }} arranging={arranging} onArranging={setArranging} />
+  return <CardBoard cards={ids.map(id => ({ id, card: <section className="cb-tile"><button type="button">open {id}</button></section> }))} layout={layout} kept={kept} onLayout={next => { onLayout(next); setLayout(next) }} arranging={arranging} onArranging={setArranging} />
 }
 const show = (ids: CardId[] = ['chart', 'plans', 'savings', 'month'], start = FIRST_LAYOUT, on = true) => { const view = render(<Board ids={ids} start={start} on={on} />); lay(); return view }
 const order = () => [...document.querySelectorAll('[data-card]')].map(slot => slot.getAttribute('data-card'))
 const grab = (name: RegExp) => screen.getByRole('button', { name })
 const said = () => screen.getByRole('status').textContent
-const pointer = (type: string, x: number, y: number) => act(() => { window.dispatchEvent(new MouseEvent(type, { clientX: x, clientY: y, bubbles: true })) })
+const pointer = (type: string, x: number, y: number, over: { pointerId?: number; buttons?: number } = {}) => act(() => { window.dispatchEvent(Object.assign(new MouseEvent(type, { clientX: x, clientY: y, buttons: over.buttons ?? 1, bubbles: true }), { pointerId: over.pointerId ?? 0 })) })
 
 beforeEach(() => { setCurrentLocale('en'); onLayout.mockClear() })
 afterEach(cleanup)
@@ -104,6 +104,44 @@ describe('arranging with the keyboard', () => {
   })
 })
 
+describe('leaving the mode', () => {
+  const bar = () => { const button = document.createElement('button'); button.setAttribute('data-arrange', ''); document.body.append(button); return button }
+
+  it.each([['Done', () => fireEvent.click(screen.getByRole('button', { name: 'Done' }))], ['Escape', () => fireEvent.keyDown(document.activeElement!, { key: 'Escape' })]])('with %s gives the focus back to the button in the bar', (_, leave) => {
+    const button = bar()
+    show()
+    ;(_ === 'Done' ? screen.getByRole('button', { name: 'Done' }) : grab(/^This month/)).focus()
+    leave()
+    expect(screen.queryByRole('button', { name: 'Done' })).toBeNull()
+    expect(document.activeElement).toBe(button)
+    button.remove()
+  })
+
+  it('works with Escape from anywhere, after an open menu', () => {
+    const menu = document.createElement('div')
+    menu.className = 'cb-menu'
+    document.body.append(menu)
+    show()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(screen.getByRole('button', { name: 'Done' })).toBeTruthy()
+    menu.remove()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(screen.queryByRole('button', { name: 'Done' })).toBeNull()
+  })
+
+  it('has the focus on Done after the original layout is back', () => {
+    show(['chart', 'plans'], { order: CARDS, hidden: ['month'] })
+    screen.getByRole('button', { name: 'Original layout' }).focus()
+    fireEvent.click(screen.getByRole('button', { name: 'Original layout' }))
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Done' }))
+  })
+
+  it('does not claim a layout is saved that is not', () => {
+    render(<Board ids={['chart', 'plans']} start={FIRST_LAYOUT} kept={false} />)
+    expect(document.querySelector('.cb-arrange-bar p')!.textContent).toContain("couldn't be saved")
+  })
+})
+
 describe('arranging with the pointer', () => {
   it('makes room while a card is over another one and keeps the order when it is let go', () => {
     show()
@@ -130,6 +168,39 @@ describe('arranging with the pointer', () => {
     pointer('pointerup', 220, 20)
     expect(onLayout).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: 'Done' })).toBeTruthy()
+  })
+
+  it('follows only the finger that took the card', () => {
+    show()
+    fireEvent.pointerDown(grab(/^This month/), { button: 0, clientX: 10, clientY: 60 })
+    pointer('pointermove', 20, 20)
+    const held = order()
+    pointer('pointermove', 220, 20, { pointerId: 7 })
+    pointer('pointerup', 220, 20, { pointerId: 7 })
+    expect(order()).toEqual(held)
+    expect(onLayout).not.toHaveBeenCalled()
+    pointer('pointerup', 20, 20)
+    expect(onLayout).toHaveBeenCalledTimes(1)
+  })
+
+  it('puts the card down when the button was let go where nobody told', () => {
+    show()
+    fireEvent.pointerDown(grab(/^This month/), { button: 0, clientX: 10, clientY: 60 })
+    pointer('pointermove', 20, 20)
+    pointer('pointermove', 220, 20, { buttons: 0 })
+    expect(document.querySelector('.held')).toBeNull()
+    expect(onLayout).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps nothing for a card that went away with new numbers', () => {
+    const view = show()
+    fireEvent.pointerDown(grab(/^This month/), { button: 0, clientX: 10, clientY: 60 })
+    pointer('pointermove', 20, 20)
+    view.rerender(<Board ids={['chart', 'plans', 'savings']} start={FIRST_LAYOUT} />)
+    pointer('pointerup', 20, 20)
+    expect(onLayout).not.toHaveBeenCalled()
+    expect(said()).toBe('')
+    expect(order()).toEqual(['chart', 'plans', 'savings'])
   })
 
   it('does nothing for a plain click or another button', () => {

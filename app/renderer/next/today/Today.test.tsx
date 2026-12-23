@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { Polled } from '../../hooks/usePolled'
@@ -35,14 +36,20 @@ const answer = (past: unknown = pastPayload(), pulls: unknown = pullsPayload()) 
 })
 const never = () => new Promise(() => {})
 
-async function show(data: MenubarPayload | null = dayPayload(), over: Partial<Props> = {}) {
-  const props: Props = {
-    provider: 'all', overview: polled(data), configSource: null, project: false, computers: false, ready: true, refreshToken: 0, memoKey: (...parts) => JSON.stringify(parts), toolName: id => NAMES[id] ?? id, onSession, onPulls, ways, ...over,
+/** The app keeps the chosen day, so it is still there after a look at a session. */
+function Kept(props: Omit<Props, 'picked' | 'onPicked'>) {
+  const [picked, onPicked] = useState<Props['picked']>(null)
+  return <TodayPage {...props} picked={picked} onPicked={onPicked} />
+}
+
+async function show(data: MenubarPayload | null = dayPayload(), over: Partial<Omit<Props, 'picked' | 'onPicked'>> = {}) {
+  const props = {
+    provider: 'all', overview: polled(data), configSource: null, project: false, computers: false, ready: true, refreshToken: 0, memoKey: (...parts: unknown[]) => JSON.stringify(parts), toolName: (id: string) => NAMES[id] ?? id, onSession, onPulls, ways, ...over,
   }
-  const view = render(<TodayPage {...props} />)
+  const view = render(<Kept {...props} />)
   const settle = () => act(async () => { for (let i = 0; i < 20; i++) await Promise.resolve() })
   await settle()
-  return { ...view, again: async (next: Partial<Props>) => { view.rerender(<TodayPage {...props} {...next} />); await settle() } }
+  return { ...view, again: async (next: Partial<Props>) => { view.rerender(<Kept {...props} {...next} />); await settle() } }
 }
 
 const figures = () => [...document.querySelectorAll('.cb-figures > div')].map(figure => [...figure.children].map(part => part.textContent))
@@ -106,7 +113,7 @@ describe('the day hour by hour', () => {
   it('has a row for each project and a block for each session, with a gap for each pause', async () => {
     await show()
     expect(titles()[0]).toBe("api took 82% of today's cost")
-    expect([...document.querySelectorAll('.cb-today-project > :first-child')].map(row => row.textContent)).toEqual(['api$36.00', 'site$8.00'])
+    expect([...document.querySelectorAll('.cb-today-project > :first-child')].map(row => row.textContent)).toEqual(['api$36.00', 'site~$8.00'])
     expect(blocks().map(block => block.getAttribute('aria-label'))).toEqual([
       'api, Fix the login, $30.00, 09:00 to 11:00, 1 pause, Opus 5.5, 12 prompts, Not checked',
       'api, Write the tests, $6.00, 11:30 to 11:55, Opus 5.5, 4 prompts, Active in the last 10 minutes',
@@ -208,6 +215,45 @@ describe('the day hour by hour', () => {
     expect(titles()[0]).toBe('Today, hour by hour')
   })
 
+  it('leaves out shares when the files of its sessions are gone, and says how much is missing', async () => {
+    const past = (over: Parameters<typeof pastBlock>[1], cost = 20) => { cleanup(); clearPolledMemo(); answer(pastPayload(pastBlock({ total: totals({ from: YESTERDAY, to: YESTERDAY, cost, sessions: 9, calls: 30 }) }, over))) }
+    const chart = () => document.querySelector<HTMLElement>('.cb-tile')!
+    const said = () => [...card(/^Yesterday: /).querySelectorAll('li')].map(row => row.textContent)
+    past({}, 200)
+    await show()
+    fireEvent.click(screen.getByRole('button', { name: 'Yesterday' }))
+    expect(titles()[0]).toBe('Yesterday, hour by hour')
+    expect(chart().textContent).toContain('$180.00 of the cost comes from sessions whose files are gone, so it is left out here.')
+    expect(said()).toEqual(['$15.00Move the queueapi', '$5.00Fix the footersite'])
+    // All of them gone is not a day without work.
+    past({ list: [], count: 0, cost: 0, course: [] })
+    await show()
+    fireEvent.click(screen.getByRole('button', { name: 'Yesterday' }))
+    expect(titles()[0]).toBe('Yesterday, hour by hour')
+    expect(chart().textContent).toContain('$20.00 of the cost comes from sessions whose files are gone')
+    expect(document.body.textContent).not.toContain('Nothing used yesterday')
+    // Prices went up since the day was kept.
+    past({}, 10)
+    await show()
+    fireEvent.click(screen.getByRole('button', { name: 'Yesterday' }))
+    expect(titles()[0]).toBe('Yesterday, hour by hour')
+    expect(chart().textContent).toContain('Counted again now, these sessions add up to $20.00.')
+    expect(document.body.textContent).not.toMatch(/150%|costliest/)
+    // With a little missing the shares hold, but the missing one could be the costliest.
+    past({ list: [['y1', 0, 0, 0, at(21, 14), 1, 9, 0, 0, 'Move the queue']], cost: 18.5, course: undefined })
+    await show()
+    expect(said()).toEqual(['$1.00Move the queue5% of the day'])
+  })
+
+  it('says all only when nothing of the day is missing', async () => {
+    const one = { list: [dayBlock().sessions.list[0]!], count: 1, course: undefined }
+    await show(dayPayload(dayBlock({ total: totals({ from: TODAY, to: TODAY, cost: 33, calls: 60, sessions: 2 }) }, { ...one, cost: 30 })))
+    expect(titles()[0]).toBe("api took 91% of today's cost")
+    cleanup()
+    await show(dayPayload(dayBlock({ total: totals({ from: TODAY, to: TODAY, cost: 30, calls: 60, sessions: 1 }) }, { ...one, cost: 30 })))
+    expect(titles()[0]).toBe("All of today's cost was in api")
+  })
+
   it('marks only where a session began with an older command line tool', async () => {
     await show(dayPayload(dayBlock({}, { course: undefined })))
     expect(card(/took/).textContent).toContain('Each mark is where a session began.')
@@ -237,7 +283,7 @@ describe('what is running now', () => {
     await show(dayPayload(dayBlock(), { liveSessions: { windowSeconds: 600, tools: ['claude'], sessions: [liveOne(), liveOne({ id: 's1', startedAt: new Date(2026, 11, 22, 11).toISOString() })] } }))
     const rows = within(card(/^2 sessions active/)).getAllByRole('button')
     expect(rows[0]!.textContent).not.toContain('new session')
-    expect(rows[1]!.textContent).toContain('Each model call now costs about $0.20, at the start it was $0.10. For a new task, a new session is cheaper.')
+    expect(rows[1]!.textContent).toContain('Reading this conversation now costs about $0.20 a model call, at the start it was $0.10. For a new task, a new session is cheaper.')
     // Its file is from eleven, its first step from nine.
     expect(rows[1]!.textContent).toContain('since 09:00')
   })
@@ -310,6 +356,17 @@ describe('yesterday in short', () => {
     expect(past.textContent).toContain('CommitsNot checkedLook for commits')
     fireEvent.click(within(past).getByRole('button', { name: 'Move the queue' }))
     expect(onSession).toHaveBeenCalledWith(YESTERDAY, expect.anything(), 'claude\0-w-api\0y1')
+  })
+
+  it('marks an estimate, and holds no unknown price against the day before', async () => {
+    const block = pastBlock(), data = pastPayload(block)
+    answer({ ...data, current: { ...data.current, providerDetails: [{ id: 'claude', label: 'Claude', cost: 20, estimatedCostUSD: 5 }] } })
+    await show()
+    expect(card('Yesterday: ~$20.00 in 2 sessions')).toBeTruthy()
+    cleanup(); clearPolledMemo()
+    answer(pastPayload(pastBlock({ total: totals({ from: YESTERDAY, to: YESTERDAY, cost: 0, sessions: 2, calls: 30, tokens: 300_000 }) }, { cost: 0, list: pastBlock().sessions.list.map(([a, b, c, d, e, , ...rest]) => [a, b, c, d, e, 0, ...rest] as never) })))
+    await show()
+    expect(card('Yesterday: 2 sessions').textContent).not.toContain('less than')
   })
 
   it('counts commits only after the check, and not with an account chosen', async () => {
@@ -472,6 +529,20 @@ describe('the clock', () => {
     expect(document.body.textContent).not.toContain('a new session is cheaper')
     await view.again({ overview: polled(dayPayload(dayBlock(), { liveSessions: { windowSeconds: 600, tools: ['claude'], sessions: [] } })) })
     expect(titles()).toContain('No session was active at 12:00')
+  })
+
+  it('turns to the past by itself while no new numbers come, and to the next day at midnight', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.setSystemTime(NOW)
+    const overview = polled(dayPayload())
+    await show(null, { overview })
+    expect(titles()).toContain('1 session active in the last 10 minutes')
+    act(() => { vi.advanceTimersByTime(11 * 60_000) })
+    expect(titles()).toContain('1 session was active at 12:00')
+    expect(overview.refresh).not.toHaveBeenCalled()
+    act(() => { vi.advanceTimersByTime(12 * 3_600_000) })
+    expect(overview.refresh).toHaveBeenCalledOnce()
+    expect(document.body.textContent).not.toContain('$44.00')
   })
 
   it('reads the right yesterday after the computer slept over two nights', async () => {

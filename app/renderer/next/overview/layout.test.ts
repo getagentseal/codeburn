@@ -40,12 +40,18 @@ describe('the widths of the cards', () => {
 describe('the kept layout', () => {
   it('comes back as it was left, and the first one is not kept', () => {
     const layout = { order: movedBeside(CARDS, 'flow', 'chart', 'before'), hidden: ['plans'] as CardId[] }
-    keepLayout(layout)
+    expect(keepLayout(layout)).toBe(true)
     expect(readLayout()).toEqual(layout)
     expect(isFirst(layout)).toBe(false)
     keepLayout(FIRST_LAYOUT)
     expect(stored.has(KEY)).toBe(false)
     expect(readLayout()).toEqual(FIRST_LAYOUT)
+  })
+
+  it('says when it could not be saved', () => {
+    const set = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('full') })
+    expect(keepLayout({ order: CARDS, hidden: ['plans'] })).toBe(false)
+    set.mockRestore()
   })
 
   it('drops what it does not know and puts a new card where it belongs', () => {
