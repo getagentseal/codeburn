@@ -485,6 +485,13 @@ describe('the fixes', () => {
     expect(figures().map(figure => figure[0])).not.toContain('Saved by your fixes')
   })
 
+  it('say nothing about a result while it is being read', async () => {
+    mocks.getOptimizeReport.mockResolvedValue(reportSample({ appliedFixes: reportSample().appliedFixes!.map(fix => ({ ...fix, verdict: 'pending' as const })) }))
+    mocks.getActReport.mockReturnValue(new Promise(() => {}))
+    await show()
+    expect(card('What your fixes did').textContent).not.toContain('no result yet')
+  })
+
   it('claim nothing before there is a result', async () => {
     mocks.getOptimizeReport.mockResolvedValue(reportSample({ appliedFixes: reportSample().appliedFixes!.slice(1) }))
     mocks.getActReport.mockResolvedValue({ totals: { realizedCostUSD: 0, measuredActions: 0 }, actions: [] })
