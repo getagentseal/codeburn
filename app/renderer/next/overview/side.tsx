@@ -155,8 +155,10 @@ const COURSE_HEIGHT = 104
 const COURSE_TOP = 96
 const round = (amount: number) => formatMoney(amount, true)
 
-export function MonthCard({ daily, firstDay, period, refreshToken, enabled, whole }: {
+export function MonthCard({ daily, read, firstDay, period, refreshToken, enabled, whole }: {
   daily: DailyHistoryEntry[]
+  /** When these days were read. The ones since then are not known yet, and no zero. */
+  read: string
   firstDay: string | null
   period: Period
   refreshToken: number
@@ -164,8 +166,7 @@ export function MonthCard({ daily, firstDay, period, refreshToken, enabled, whol
   /** Nothing is filtered, so the work can be held against what the plans cost. */
   whole: boolean
 }) {
-  const now = new Date()
-  const course = useMemo(() => monthCourse(daily, firstDay, new Date()), [daily, firstDay])
+  const course = useMemo(() => monthCourse(daily, firstDay, new Date(read)), [daily, firstDay, read])
   const status = usePolled<StatusJson>(() => codeburn.getPlans(period), [period, refreshToken], { enabled: enabled && whole, memoKey: reportMemoKey('plans', period), cadence: { slowMs: ACT_SLOW_MS } })
   const month = monthName(`${course.month}-01`)
   const lastMonth = shiftName(course.month)
@@ -198,7 +199,7 @@ export function MonthCard({ daily, firstDay, period, refreshToken, enabled, whol
           {ahead && course.soFar >= 0.005 && <li><i className="line" />{t('next.over.month.pace', { count: course.basis })}</li>}
         </ul>
       </>}
-      {whole && <PlanPrice status={status.data} now={now.getTime()} />}
+      {whole && <PlanPrice status={status.data} now={Date.now()} />}
     </Card>
   )
 }

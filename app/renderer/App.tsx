@@ -1099,6 +1099,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
                 range={customRange}
                 onRange={range => commitNav({ range, visibleCount: INITIAL_VISIBLE })}
                 dated={page.dated === true}
+                readAt={refreshed.lastSuccessAt ?? refreshed.savedAt}
                 sub={onToday ? sinceText(overview.data) : undefined}
                 daily={scope === 'combined' ? [] : overview.data?.history.daily ?? []}
                 filters={{

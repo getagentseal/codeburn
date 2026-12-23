@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { cliErrorDisplay, CliErrorPanel } from '../../components/CliErrorPanel'
-import { usePolled } from '../../hooks/usePolled'
+import { polledMemoSavedAt, usePolled } from '../../hooks/usePolled'
 import { localeTag, t } from '../../i18n'
 import { formatCompact, formatCount, formatMoney, isEstimatedCost, moneyTicks, shortenProjectPath } from '../../lib/format'
 import { branchFilters, categoryFilters, modelFilters, projectFilters, providerFilters, sessionFilters, type InvestigationFilters } from '../../lib/investigation'
@@ -44,10 +44,11 @@ export function PeriodsView({ tabs, provider, account, refreshToken, ready, dail
   const [choice, setChoice] = useState(readChoice)
   const { before, now } = choice
   useEffect(() => { keepChoice(choice) }, [choice])
+  const memoKey = periodCompareMemoKey(provider, { rangeA: before, rangeB: now }) + (account ?? '')
   const report = usePolled<PeriodDiffReport>(
     () => codeburn.getPeriodCompare(before, now, provider, false, account),
     [before.from, before.to, now.from, now.to, provider, account, refreshToken],
-    { enabled: ready, memoKey: periodCompareMemoKey(provider, { rangeA: before, rangeB: now }) + (account ?? '') },
+    { enabled: ready, memoKey },
   )
   const { data, error } = report
   const bar = <div className="cb-compare-bar">{tabs}<Days choice={choice} daily={daily} onChange={setChoice} /></div>
@@ -58,7 +59,7 @@ export function PeriodsView({ tabs, provider, account, refreshToken, ready, dail
       {error ? <CliErrorPanel error={error} subject={t('compare.periodCompare.subject')} /> : <><Ghost label={t('next.over.loading')} /><Ghost wide="three" label={t('next.over.loading')} /><Ghost wide="three" label={t('next.over.loading')} /></>}
     </Page>
   )
-  const basis = basisOf(data), used = data.totals.A.calls + data.totals.B.calls > 0 || data.totals.A.cost + data.totals.B.cost > 0
+  const basis = basisOf(data, localDateKey(new Date(report.lastSuccessAt ?? polledMemoSavedAt(memoKey) ?? Date.now()))), used = data.totals.A.calls + data.totals.B.calls > 0 || data.totals.A.cost + data.totals.B.cost > 0
   const failed = error && <Stale error={error} />
   if (!used) return (
     <Page>
@@ -116,7 +117,7 @@ function Notes({ basis, firstDay }: { basis: Basis; firstDay: string | undefined
   const notes = [
     unsure === 'unknown' && firstDay && t('next.compare.note.unknown', { day: plainDay(firstDay), days: both.filter(({ known }) => known === 0).map(({ range }) => spanText(range)).join(', ') }),
     part && firstDay && t('next.compare.note.part', { day: plainDay(firstDay), days: spanText(part.range), count: part.known }),
-    both.some(({ running }) => running) && t('next.compare.note.running'),
+    both.some(({ running }) => running) && (basis.today === localDateKey(new Date()) ? t('next.compare.note.running') : t('next.compare.note.wasRunning', { day: plainDay(basis.today) })),
     before.known !== now.known && before.known > 0 && now.known > 0 && t('next.compare.note.length', { now: formatDays(now.known), before: formatDays(before.known) }),
     overlap && t(overlap.from === overlap.to ? 'next.compare.note.sharedDay' : 'next.compare.note.shared', { days: overlap.from === overlap.to ? plainDay(overlap.from) : rangeText(overlap) }),
     unsure === 'gone' && t('next.compare.note.gone', { amount: formatMoney(gone) }),
@@ -204,13 +205,13 @@ const WAS = 'var(--series-4)', IS = 'var(--accent)'
 function DayByDay({ report, basis }: { report: PeriodDiffReport; basis: Basis }) {
   const [look, setLook] = useState<'total' | 'days'>('total')
   const { before, now } = basis, { A, B } = report.daily
-  const totals = { was: runningTotal(A, report.firstDay), is: runningTotal(B, report.firstDay) }
+  const totals = { was: runningTotal(A, report.firstDay, basis.today), is: runningTotal(B, report.firstDay, basis.today) }
   const own = (days: typeof A, running: Array<number | null>) => days.map((day, i) => running[i] === null ? null : day.cost)
   const values = look === 'total' ? totals : { was: own(A, totals.was), is: own(B, totals.is) }
   const days = Math.max(A.length, B.length), most = Math.max(0, ...values.was.map(value => value ?? 0), ...values.is.map(value => value ?? 0))
   // Weekdays only help when both began on the same one.
   const weekday = days <= 8 && dayOf(before.range.from).getDay() === dayOf(now.range.from).getDay()
-  const over = (days: typeof A, running: Array<number | null>, half: Half) => half.running ? running.map((total, i) => days[i]!.date === localDateKey(new Date()) ? null : total) : running
+  const over = (days: typeof A, running: Array<number | null>, half: Half) => half.running ? running.map((total, i) => days[i]!.date === basis.today ? null : total) : running
   const course = basis.unsure ? null : courseOf(over(A, totals.was, before), over(B, totals.is, now))
   const costliest = [...A, ...B].reduce((top, day) => day.cost > top.cost ? day : top)
   const title = look === 'days' ? (costliest.cost > 0 ? t('next.over.chart.cost.day', { day: longDay(costliest.date), amount: formatMoney(costliest.cost) }) : t('next.compare.course.days'))

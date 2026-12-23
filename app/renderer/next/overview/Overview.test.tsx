@@ -53,6 +53,22 @@ const figures = () => document.querySelector('.cb-figures')!.textContent
 const first = (n = 1) => [...document.querySelectorAll('.cb-figures > div')].slice(0, n).map(figure => [...figure.children].map(part => part.textContent))
 const tip = () => document.querySelector('.cb-tip')!.textContent
 
+describe('numbers of the day before', () => {
+  it('count the day that was not read yet neither as nothing used nor towards the end of the month', async () => {
+    const seen = () => [card(/^On course for/).textContent, document.querySelectorAll('.cb-strip [data-mark], .cb-strip i').length]
+    await show(samplePayload(sampleBlock()))
+    const before = seen()
+    cleanup(); clearPolledMemo()
+    vi.setSystemTime(new Date(2026, 11, 23, 8))
+    await show(samplePayload(sampleBlock()))
+    expect(seen()).toEqual(before)
+    cleanup(); clearPolledMemo()
+    vi.setSystemTime(new Date(2027, 0, 2, 8))
+    await show(samplePayload(sampleBlock()))
+    expect(seen()).toEqual([expect.stringContaining('On course for $124 in December'), before[1]])
+  })
+})
+
 describe('the first lines', () => {
   it('say what was used, against what, and where the change came from', async () => {
     await show(samplePayload(sampleBlock()))

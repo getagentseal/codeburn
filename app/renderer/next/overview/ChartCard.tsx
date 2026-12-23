@@ -24,11 +24,13 @@ export const nameOf = (part: Pick<Part, 'name'>) => part.name === null ? t('next
 
 const upper = (text: string) => text.charAt(0).toLocaleUpperCase() + text.slice(1)
 
-export function ChartCard({ block, whole, daily, ways }: {
+export function ChartCard({ block, whole, daily, read, ways }: {
   block: OverviewBlock
   /** The same days without the tool filter, for the colors. */
   whole?: OverviewBlock
   daily: DailyHistoryEntry[]
+  /** When the numbers were read. The days since then are not known yet. */
+  read: string
   ways: Ways
 }) {
   const [shown, setShown] = useState(last)
@@ -44,9 +46,9 @@ export function ChartCard({ block, whole, daily, ways }: {
   const parts = useMemo(() => partsOf(by, split, colorsOf(by, split, whole?.splits[by])), [by, split, whole])
   const columns = useMemo(() => columnsOf(block, by, measure, parts), [block, by, measure, parts])
   const strip = useMemo(() => {
-    const from = daily.reduce((first, day) => day.date < first ? day.date : first, today), oldest = shiftDays(today, 1 - STRIP_DAYS)
-    return from < today ? contiguousDailyWindow(daily, from > oldest ? from : oldest, today).map(day => ({ day: day.date, cost: day.cost, used: day.cost > 0 || day.calls > 0 })) : null
-  }, [daily, today])
+    const until = localDateKey(new Date(read)), from = daily.reduce((first, day) => day.date < first ? day.date : first, until), oldest = shiftDays(until, 1 - STRIP_DAYS)
+    return from < until ? contiguousDailyWindow(daily, from > oldest ? from : oldest, until).map(day => ({ day: day.date, cost: day.cost, used: day.cost > 0 || day.calls > 0 })) : null
+  }, [daily, read])
 
   const live = parts.parts.map((part, i) => ({ part, i })).filter(({ i }) => columns.some(column => column.values[i] > 0))
   const peak = peakOf(columns)

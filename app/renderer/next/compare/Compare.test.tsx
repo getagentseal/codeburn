@@ -327,6 +327,17 @@ describe('two periods', () => {
     expect(titles()[0]).toBe('From one cost to the other')
     expect(titles()).toContain('What changed')
   })
+  it('takes the day they were read for the one that is not over, until they are read again', async () => {
+    const open = periodSample({ range: ['2026-12-09', '2026-12-15'], cost: 70 }, { range: ['2026-12-16', '2026-12-22'], cost: 66, days: [11, 11, 11, 11, 11, 11, 0] })
+    const view = await periods(open)
+    expect(notes()).toContain("Today isn't over")
+    const before = figures()
+    view.unmount()
+    vi.setSystemTime(new Date(2026, 11, 23, 9))
+    mocks.getPeriodCompare.mockReturnValue(new Promise(() => {}))
+    render(<ComparePage {...props({ view: 'periods' })} />)
+    expect([figures(), notes()]).toEqual([before, "December 22 wasn't over when this was read, so the cost a day leaves it out."])
+  })
   it('holds the running totals together up to yesterday', async () => {
     await periods(periodSample({ range: ['2026-12-09', '2026-12-15'], cost: 70 }, { range: ['2026-12-16', '2026-12-22'], cost: 66, days: [11, 11, 11, 11, 11, 11, 0] }))
     expect(titles()).toContain('Above the other period from start to end')

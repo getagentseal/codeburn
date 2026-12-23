@@ -1369,6 +1369,27 @@ describe('the new design', () => {
     await all('Nothing matches in these days. Remove a filter to see more.')
   })
 
+  it('keeps the dates of the day the numbers were read until they are read again', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 11, 22, 18))
+    localStorage.setItem('codeburn.defaultPeriod', 'week')
+    localStorage.setItem('codeburn.navState.v1', JSON.stringify({ section: 'overview', period: 'week', provider: 'all', filters: EMPTY_FILTERS, sessionId: null, sort: 'cost', visibleCount: INITIAL_VISIBLE }))
+    mocks.getOverview.mockResolvedValue(samplePayload(sampleBlock()))
+    const days = () => document.querySelector('.cb-bar p')!.textContent
+    const first = render(<App />)
+    await waitFor(() => expect(document.querySelector('.cb-figures')).not.toBeNull())
+    expect(days()).toBe('Dec 15 to Dec 22')
+    first.unmount()
+    vi.setSystemTime(new Date(2026, 11, 23, 8))
+    let answer = (_: MenubarPayload) => {}
+    mocks.getOverview.mockReturnValue(new Promise(resolve => { answer = resolve }))
+    render(<App />)
+    await waitFor(() => expect(document.querySelector('.cb-figures')).not.toBeNull())
+    expect(days()).toBe('Dec 15 to Dec 22')
+    await act(async () => { answer({ ...samplePayload(sampleBlock()), generated: new Date().toISOString() }); await Promise.resolve() })
+    await waitFor(() => expect(days()).toBe('Dec 16 to Dec 23'))
+  })
+
   it('keeps the accounts on offer while the numbers of the chosen one load, and never shows an id', async () => {
     mocks.getOverview.mockResolvedValue(withConfigs(overviewPayload()))
     render(<App />)
