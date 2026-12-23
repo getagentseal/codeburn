@@ -441,7 +441,7 @@ describe('helpers and the story', () => {
 describe('the rest', () => {
   it('lists what the session used', async () => {
     await show()
-    expect(facts()).toMatchObject({ Work: 'Debugging $0.84 (60%), Coding $0.56 (40%)', Helpers: '4, $0.13 together', Commands: 'Bash 3, Grep 3, Edit 2, Task 2, Read 1, Glob 1', Skills: 'ship 1', Servers: 'linear 1', 'First edit': 'after 39s', Folder: '/Users/alex/code/api' })
+    expect(facts()).toMatchObject({ Work: 'Debugging $0.84 (60%), Coding $0.56 (40%)', Helpers: '4, $0.13 together', Commands: 'Bash 3, Grep 3, Edit 2, Task 2, Read 1, Glob 1', Skills: 'ship 1', Servers: 'linear 1', 'First edit': '39s after the start', Folder: '/Users/alex/code/api' })
     expect(facts()).not.toHaveProperty('Account')
   })
   it('compares with the usual cost only when there is one', async () => {
@@ -508,7 +508,16 @@ describe('the rest', () => {
       ...row, contributions: { segments: [{ ...first!, day: '2026-12-21' }, { ...second!, day: '2026-12-20' }] }, identity: { hash: 'a', label: 'alex@example.com' },
       subagents: [child(3, { title: 'Read the logs' }), child(2, { opening: 'find it' }), child(1, {})] as SessionDrillRow['subagents'],
     } })
-    expect(facts()).toMatchObject({ 'Cost by day': 'Dec 20 $0.56, Dec 21 $0.84', Helpers: 'Read the logs $3.00, find it $2.00, child-1- $1.00', Account: 'alex@example.com' })
+    expect(facts()).toMatchObject({ 'Cost by day': 'Dec 20 $0.56, Dec 21 $0.84', Helpers: 'Read the logs $3.00, find it $2.00, Helper $1.00', Account: 'alex@example.com' })
+  })
+  it('names the helpers as their steps do, and none by its id', async () => {
+    const helpers = whySample().turns.flatMap(turn => turn.helpers).slice(0, 2)
+    const row = { ...rowSample(), subagents: helpers.map((helper, i) => ({ ...rowSample(), sessionId: helper.id, title: '', opening: undefined, cost: 2 - i })) as SessionDrillRow['subagents'] }
+    await show(whySample(), { row })
+    expect(facts()).toMatchObject({ Helpers: `${helpers[0]!.description} $2.00, ${helpers[1]!.description} $1.00` })
+    cleanup()
+    await show(null, { row: { ...row, provider: 'gemini' } })
+    expect(facts()).toMatchObject({ Helpers: '2, $3.00 together' })
   })
   it('compares nothing that was free', async () => {
     const row = { ...rowSample(), cost: 0 }
