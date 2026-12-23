@@ -22,6 +22,6 @@
   .cb .cb-optimize-detail { padding: var(--space-14) 0 0; border-left: 0; border-top: 1px solid var(--rule); }
 }
 @container cb-page (max-width: 760px) {
-  .cb .cb-optimize-group > .cb-row > span { display: contents; }
-  .cb .cb-optimize-group > .cb-row > span > b { grid-column: 1 / -1; }
+  .cb .cb-optimize-group > .cb-row:has(small) > span { display: contents; }
+  .cb .cb-optimize-group > .cb-row:has(small) > span > b { grid-column: 1 / -1; }
 }
