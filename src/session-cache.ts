@@ -1141,9 +1141,9 @@ export function cacheHiddenFingerprint(cache: SessionCache, provider: string, pa
   return hiddenOf(stateOf(cache), cache, provider)?.get(path)?.fingerprint
 }
 
-/** The hidden files that carry PR links: their entry is kept once the source is gone. */
-export function cacheHiddenPrPaths(cache: SessionCache, provider: string): string[] {
-  return [...hiddenOf(stateOf(cache), cache, provider) ?? []].flatMap(([path, row]) => (row.flags & ROW_PR) !== 0 ? [path] : [])
+/** The hidden files, those whose source is gone included: they stay until a load that sees them. */
+export function cacheHiddenPaths(cache: SessionCache, provider: string): string[] {
+  return [...hiddenOf(stateOf(cache), cache, provider)?.keys() ?? []]
 }
 
 /** The dedup keys of hidden files, per turn. A transcript parsed now can replay

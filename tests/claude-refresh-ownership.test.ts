@@ -290,6 +290,32 @@ describe.each(VARIANTS)('a message belongs to the session it was written in ($ol
     expect(bySession(await load())).toEqual({ [newer]: ['m1', 'f1', 'f2'] })
   })
 
+  // A dashboard opens with all that is saved, a deleted session included until its fork is read again.
+  const AUGUST: DateRange = { start: new Date('2026-08-12T00:00:00Z'), end: new Date('2026-08-31T00:00:00Z') }
+  const first = (range?: DateRange) => withColdFirstPaintFloor(AUGUST.start, () => load(range), true)
+  it.each<[string, { own?: true; then: Array<() => Promise<unknown>> }]>([
+    ['by a first start that puts something off', { then: [async () => { await first(); expect(reads).toEqual([]) }, () => load(AUGUST)] }],
+    ['by a first start that finds another fork', { then: [() => fork('5-second'), () => first()] }],
+    ['by a first start for a few months that finds another fork', { then: [() => fork('5-second'), () => first({ ...AUGUST, start: new Date('2026-05-20T00:00:00Z') })] }],
+    ['by a refresh of a later month, in which one more was deleted', { own: true, then: [() => rm(join(dir, '6-august.jsonl')), () => load(AUGUST)] }],
+    ['by a refresh of a later month that finds another fork', { then: [() => fork('5-second'), () => load(AUGUST)] }],
+  ])('until that one is deleted, and never for both, when that is seen %s', async (_what, { own, then }) => {
+    await write(older, ...as(older, ROWS))
+    await settle()
+    await fork(newer, own)
+    await write('4-other', ...as('4-other', [prompt('2026-04-01T10:00:00Z', 'other'), reply('o1', '2026-04-01T10:00:01Z')]))
+    await write('6-august', ...as('6-august', [prompt('2026-08-21T10:00:00Z', 'august'), reply('a1', '2026-08-21T10:00:01Z')]))
+    for (const name of [older, '4-other']) await utimes(join(dir, `${name}.jsonl`), new Date('2026-04-01T10:00:01Z'), new Date('2026-04-01T10:00:01Z'))
+    await load()
+    await rm(join(dir, `${older}.jsonl`))
+    for (const step of then) await step()
+    const saved = calls((await withColdFirstPaintFloor(AUGUST.start, () => load(), true, true)).result)
+    expect(saved.filter(call => call === 'm1=10')).toHaveLength(1)
+    expect(saved).toEqual([...new Set(saved)])
+    expect(bySession(await load())).toMatchObject({ [newer]: ['m1', `${newer}-1`], '4-other': ['o1'] })
+  })
+  const fork = (name: string, own?: true) => write(name, ...as(own ? name : older, ROWS), ...as(name, [prompt('2026-08-20T10:00:00Z', 'fork'), reply(`${name}-1`, '2026-08-20T10:00:01Z')]))
+
   it('also when that one is deleted but kept for its pull request', async () => {
     await write(older, ...as(older, [...ROWS, prLink('2026-05-01T10:00:02Z', 7)]))
     await write(newer, ...as(older, ROWS), ...as(newer, FORKED))

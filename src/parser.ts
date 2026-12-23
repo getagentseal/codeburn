@@ -41,7 +41,7 @@ import {
   beginColdHydration,
   cacheEntriesInLoadOrder,
   cacheHiddenFingerprint,
-  cacheHiddenPrPaths,
+  cacheHiddenPaths,
   cacheStubs,
   cleanupOrphanedTempFiles,
   computeEnvFingerprint,
@@ -2540,9 +2540,12 @@ async function scanProjectDirs(
   const stubs = cacheStubs(diskCache, 'claude')
   // Once the session that owns what a fork copied is deleted, the fork owns it,
   // and only a full read finds it there. A fork can have put its own id on it.
-  const deleted = new Set([...Object.entries(section.files), ...stubs ?? []].flatMap(([path, entry]) =>
+  // The one leaves the cache as the other is read, so not while files are put off.
+  const putsOff = !readOnly && discovered.some(({ filePath }, i) => fingerprints[i]
+    && shouldDeferToBackgroundFill(fingerprints[i]!, section.files[filePath] ?? stubs?.get(filePath), firstPaintFloorMs, firstPaintIncludesCachedFiles))
+  const deleted = new Set(readOnly || putsOff ? [] : [...Object.entries(section.files), ...stubs ?? []].flatMap(([path, entry]) =>
     allDiscoveredFiles.has(path) || isWslUncPath(path) || (isCacheStub(entry) ? entry.hasPr : entry.prLinks?.length) ? [] : [sessionOfPath(path)]))
-  const newOwners = new Set(readOnly || deleted.size === 0 ? [] : [...await loadCacheCopyOrigins(diskCache, 'claude')].flatMap(([path, origins]) =>
+  const newOwners = new Set(deleted.size === 0 ? [] : [...await loadCacheCopyOrigins(diskCache, 'claude')].flatMap(([path, origins]) =>
     (origins as string[]).some(id => deleted.has(id) || id === sessionOfPath(path)) ? [path] : []))
   // A subagent file seen for the first time (a synced folder can deliver it
   // after its parent) holds calls the parent's background calls still include.
@@ -2613,9 +2616,10 @@ async function scanProjectDirs(
     if (allDiscoveredFiles.has(filePath)) continue
     if (isCacheStub(cached)) {
       // Never a WSL path (those always load in full).
-      if (readOnly || cached.hasPr) servedStubs.push(cached.keys)
+      if (readOnly || cached.hasPr || putsOff) servedStubs.push(cached.keys)
       continue
     }
+    if (putsOff) servedStubs.push(cached.turns.map(turn => turn.calls.map(call => call.deduplicationKey)))
     const wslStatus = classifyWslCachePath(filePath, wslHomesForOrphans)
     // A WSL path missing from discovery is retained only when its root is
     // currently offline (or WSL discovery is explicitly disabled). If the
@@ -2650,7 +2654,7 @@ async function scanProjectDirs(
     const keySet = new Set<string>()
     const lists = await loadCacheHiddenKeys(diskCache, 'claude', [
       ...hiddenUnchanged,
-      ...cacheHiddenPrPaths(diskCache, 'claude').filter(path => !allDiscoveredFiles.has(path)),
+      ...cacheHiddenPaths(diskCache, 'claude').filter(path => !allDiscoveredFiles.has(path)),
     ])
     for (const keys of lists) for (const turn of keys) for (const key of turn) { keySet.add(key); seenMsgIds.add(key) }
     return hiddenKeys = keySet
@@ -2949,8 +2953,7 @@ async function scanProjectDirs(
   }
   parseProgress.finish()
 
-  // Not while files are put off: a fork among them has to be read when its original goes.
-  if (!readOnly && firstPaintDeferredThisRun === 0) {
+  if (!readOnly && !putsOff) {
     for (const cachedPath of Object.keys(section.files)) {
       if (allDiscoveredFiles.has(cachedPath)) continue
       // Keep PR-bearing orphans: their transcript is gone and can never re-parse,
