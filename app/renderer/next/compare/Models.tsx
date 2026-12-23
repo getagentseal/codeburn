@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
-import { cliErrorDisplay, CliErrorPanel } from '../../components/CliErrorPanel'
+import { CliErrorPanel } from '../../components/CliErrorPanel'
 import { usePolled } from '../../hooks/usePolled'
 import { localeTag, t } from '../../i18n'
 import { activeRate, formatCompact, formatCount, formatMoney } from '../../lib/format'
@@ -21,6 +21,7 @@ import { Alike } from './Alike'
 import { Duel, Lanes, Slopes, type DuelRow } from './charts'
 import type { CompareProps } from './Compare'
 import { amountText, answerOf, cheaper, closeText, COLORS, ENOUGH_SESSIONS, guessed, keepPair, mixOf, namesOf, pairOf, perPrompt, priceless, readPair, sharedEdits, sharedPart, sharedPrompts, sessionName, SIDES, steadier, sum, timesScale, typicalSession, unbroken, winsOf, type Pair, type Shared } from './pair'
+import { Stale } from '../notices/Trouble'
 
 const whole = (n: number) => n.toLocaleString(localeTag())
 
@@ -74,7 +75,7 @@ export function ModelsView({ tabs, period, provider, range, refreshToken, ready,
       <header>
         {bar}
         <Figures report={report.data} names={names} workName={workName} />
-        {error && <p className="cb-hint" role="status">{t('shell.stale.refreshFailed')} · {cliErrorDisplay(error).message}</p>}
+        {error && <Stale error={error} />}
       </header>
       <div className="cb-halves">
         <Kinds report={report.data} names={names} workName={workName} ways={ways} />
@@ -183,7 +184,6 @@ function Kinds({ report, names, workName, ways }: { report: CompareJsonReport; n
 
 /** All they did, by the measures the page always had. What they did differs, so none of it is called better. */
 function Measures({ report, names }: { report: CompareJsonReport; names: Pair<string> }) {
-  const { modelA: a, modelB: b } = report
   const told = (label: string) => { const row = [...report.metrics, ...report.workingStyle].find(entry => entry.label === label); return { a: row?.valueA ?? null, b: row?.valueB ?? null } }
   const share = (n: number) => percentText(n / 100), one = (n: number) => n.toLocaleString(localeTag(), { maximumFractionDigits: 1 })
   const cost = (n: number) => amountText(n)

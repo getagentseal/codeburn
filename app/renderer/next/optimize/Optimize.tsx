@@ -22,6 +22,7 @@ import { findingName, Findings, guess } from './Findings'
 import { Shipped, useCheck } from './Shipped'
 import { changedAgain, fixesOf, groupsOf, type Listed, listedIn, roughIn } from './story'
 import './optimize.css'
+import { Stale } from '../notices/Trouble'
 
 const ACT_SLOW_MS = 5 * 60_000
 
@@ -87,7 +88,7 @@ export function OptimizePage({ period, provider, range, overview, refreshToken, 
         {figures.length > 0 && <FigureList figures={figures} />}
         {whose.length > 0 && <p className="cb-hint">{whose.join(' ')}</p>}
         {list.error && !list.data && <p className="cb-hint" role="status">{t('next.optimize.names.failed', { reason: list.error.message })}</p>}
-        {stale && <p className="cb-hint" role="status">{t('shell.stale.refreshFailed')} · {stale.message}</p>}
+        {stale && <Stale error={stale} />}
       </header>
       {report ? <Findings report={report} sessions={sessions} />
         : found.error ? <Card className="cb-optimize-alone" title={t('next.optimize.finds.failed')} hint={found.error.message} action={<button type="button" className="cb-button plain" onClick={() => found.refresh()}>{t('next.optimize.again')}</button>} />

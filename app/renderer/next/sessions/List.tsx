@@ -13,6 +13,7 @@ import { Card } from '../overview/Card'
 import { asOfText, clockText, longDay, percentText, plainDay, shortDay, weekdayName, whenText } from '../text'
 import { single } from './why'
 import { allTokens, type Column, COLUMNS, dayKey, firstRows, type Group, GROUPS, groupRows, nameOf, type Outcome, outcomeOf, OUTCOMES, ownPrompts, projectOf, type Results, type RowGroup, type Sort, type ToolName } from './rows'
+import { Stale } from '../notices/Trouble'
 
 const STEP = 120
 const MODELS = 2
@@ -107,7 +108,7 @@ export function SessionList(props: Props) {
       title={entries.length === 0 ? nothing : filtered ? t(`next.sess.title.found.${single(entries.length) ? 'one' : 'other'}`, sum) : t('next.sess.title', { ...sum, when })} hint={hint}
       action={entries.length > 0 && <Segments look="small" label={t('next.sess.group')} options={GROUPS.map(value => ({ value, label: t(`next.sess.group.${value}`) }))} value={group} onChange={onGroup} />}
     >
-      {error && <p className="cb-hint" role="status">{t('shell.stale.refreshFailed')} · {error.message}</p>}
+      {error && <Stale error={error} />}
       {entries.length === 0 && onClear && <p><button type="button" className="cb-link" onClick={onClear}>{t(query ? 'next.sess.clear.search' : 'next.sess.clear.chosen')}</button></p>}
       {(entries.length > 0 || account) && (
         <div className="cb-tools">

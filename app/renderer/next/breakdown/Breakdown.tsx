@@ -19,6 +19,7 @@ import { NotesCard, TokensCard, WorkCard } from './Models'
 import { Names } from './Names'
 import { listOf, offered, topOf, type By } from './rows'
 import { wholeText } from './words'
+import { Stale } from '../notices/Trouble'
 
 export type BreakdownProps = {
   /** The page stands where Spend and Models stood, and opens on what that one split by. */
@@ -60,7 +61,7 @@ export function BreakdownPage({ view, period, provider, range, overview, configS
 
   const block = data.overview
   const stale = full ? own.error ?? overview.error : overview.error
-  const status = stale && <p className="cb-hint" role="status">{t('shell.stale.refreshFailed')} · {stale.message}</p>
+  const status = stale && <Stale error={stale} />
   if (!block) return <Page>{status && <header>{status}</header>}{error ? <Card title={t('next.over.old.title')} hint={t('next.over.old.hint')} /> : <Ghosts />}</Page>
 
   const { total, firstDay } = block

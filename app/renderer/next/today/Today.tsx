@@ -111,7 +111,6 @@ export function TodayPage({ provider, overview, configSource, project, computers
           ? <p className="cb-lead">{t(reading ? 'next.over.loading' : !first ? 'next.over.nothing.ever' : filtered ? 'next.over.nothing.filtered' : 'next.today.nothing')}</p>
           : <Figures data={data} block={block} compared={block ? comparedOf(block, 'today', null) : null} cost={cost} when="" dims={[]} combined={undefined} report={configSource ? null : outcomes.today.report} few />}
         {computers && <p className="cb-hint">{t('next.pulls.here')}</p>}
-        {error && <p className="cb-hint" role="status">{t('shell.stale.refreshFailed')} · {error.message}</p>}
       </header>
       {((!nothing && !unread) || pastUsed) && (
         <DayCard

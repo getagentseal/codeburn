@@ -106,8 +106,10 @@ describe('a refresh that failed', () => {
     expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
   })
 
-  it('leaves the other pages alone, and a page without numbers', async () => {
-    const { again } = await show({ overview: polled({ error: failure }), section: 'sessions' })
+  it('speaks for the two pages that show these numbers, leaves the others alone, and a page without numbers', async () => {
+    const { again } = await show({ overview: polled({ error: failure }), section: 'today' })
+    expect(lines()).toHaveLength(1)
+    await again({ overview: polled({ error: failure }), section: 'sessions' })
     expect(lines()).toEqual([])
     await again({ overview: polled({ data: null, error: failure }) })
     expect(lines()).toEqual([])

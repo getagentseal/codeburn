@@ -24,6 +24,7 @@ import { Courses, Stairs, type Stair } from './charts'
 import type { CompareProps } from './Compare'
 import { amountText, sessionName, sum, unbroken } from './pair'
 import { againstOf, basisOf, courseOf, daysIn, holds, justBefore, keepChoice, LENSES, mainReason, monthEarlier, moversOf, placeNames, readChoice, runningTotal, stepsOf, type Basis, type Choice, type Half, type Mover, type Step, type View } from './days'
+import { Stale } from '../notices/Trouble'
 
 const whole = (n: number) => n.toLocaleString(localeTag())
 const few = (n: number) => n.toLocaleString(localeTag(), { maximumFractionDigits: n < 10 ? 1 : 0 })
@@ -58,7 +59,7 @@ export function PeriodsView({ tabs, provider, refreshToken, ready, daily, toolNa
     </Page>
   )
   const basis = basisOf(data), used = data.totals.A.calls + data.totals.B.calls > 0 || data.totals.A.cost + data.totals.B.cost > 0
-  const failed = error && <p className="cb-hint" role="status">{t('shell.stale.refreshFailed')} · {cliErrorDisplay(error).message}</p>
+  const failed = error && <Stale error={error} />
   if (!used) return (
     <Page>
       <header>{bar}<p className="cb-lead">{t('next.compare.neither')}</p><Notes basis={basis} firstDay={data.firstDay} />{failed}</header>

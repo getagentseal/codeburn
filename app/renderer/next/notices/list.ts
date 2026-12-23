@@ -58,8 +58,8 @@ export function useNotices({ overview, provider, section, from, ready, onRetry, 
   const payload = current ?? (overview.error ? null : seen.current)
 
   const again: Act = { label: t('next.notice.again'), run: () => { if (!overview.loading) onRetry() } }
-  // Every other page has loads of its own, and says itself when one of them failed.
-  const last = section === 'overview' && overview.data && failed ? failedNotice(failed, from, again) : null
+  // Every other page has loads of its own, and says itself when one of them failed (Stale).
+  const last = (section === 'overview' || section === 'today') && overview.data && failed ? failedNotice(failed, from, again) : null
   const reading = payload && readingNotice(payload, again)
   const budget = budgetNotice(overview.data, provider, close, () => onNavigate('settings'))
   const newer = update?.updateAvailable && update.tag && readDismissed(DISMISS_KEY) !== update.tag ? updateNotice(update) : null

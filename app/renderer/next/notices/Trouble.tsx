@@ -1,7 +1,9 @@
 import { createContext, useContext, type ReactNode } from 'react'
 
+import { cliErrorDisplay } from '../../components/CliErrorPanel'
 import { t } from '../../i18n'
 import { displayVersion, isMacPlatform } from '../../lib/platform'
+import type { CliError } from '../../lib/types'
 import { codeburn } from '../../lib/ipc'
 import { Bar } from '../frame/Bar'
 import { Card } from '../overview/Card'
@@ -33,6 +35,17 @@ export function Trouble({ kind, reason }: { kind: TroubleKind; reason: string })
       {kind === 'missing' && <div className="cb-code"><pre>{INSTALL}</pre><Copy label={t('next.sess.copy.short')} text={() => INSTALL} look="button" /></div>}
       {kind === 'unread' && <Reason text={reason} />}
     </Alone>
+  )
+}
+
+/** Above the numbers of a page that are from before, because the last read failed. */
+export function Stale({ error, className = '' }: { error: CliError; className?: string }) {
+  const retry = useContext(RetryContext)
+  return (
+    <p className={`cb-hint ${className}`.trim()} role="status">
+      {t('next.notice.last.unknown')} {t('next.notice.reason', { reason: cliErrorDisplay(error).message })}
+      {retry && <> <button type="button" className="cb-link" onClick={retry}>{t('next.notice.again')}</button></>}
+    </p>
   )
 }
 

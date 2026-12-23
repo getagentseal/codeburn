@@ -32,7 +32,7 @@ type Props = {
 
 /** Every name of a split, and beside it what is in one of them. */
 export function Names(props: Props) {
-  const { listing, data, block, compared, than, when } = props
+  const { listing, data, compared, than, when } = props
   const { by, unit, items, total } = listing
   const [chosen, setChosen] = useState<string>()
   const [all, setAll] = useState(false)

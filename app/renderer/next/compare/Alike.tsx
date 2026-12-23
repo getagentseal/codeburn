@@ -17,6 +17,7 @@ import { percentText, shortDay } from '../text'
 import { Shares } from './charts'
 import { amountText, cheaper, COLORS, ENOUGH_SESSIONS, sessionName, SIDES, sum, timesScale, type Pair } from './pair'
 import { placeNames } from './days'
+import { Stale } from '../notices/Trouble'
 
 const SIZES = ['small', 'medium', 'large'] as const
 type Size = typeof SIZES[number]
@@ -104,7 +105,7 @@ function Groups({ pair, names, period, provider, range, refreshToken, sessions, 
         {sizes && SIZES.map(which => <option key={which} value={which}>{band(which)}</option>)}
       </select>
     </div>
-    {error && <p className="cb-hint cb-compare-old" role="status">{data ? `${t('shell.stale.refreshFailed')} · ` : ''}{cliErrorDisplay(error).message}</p>}
+    {error && (data ? <Stale error={error} className="cb-compare-old" /> : <p className="cb-hint cb-compare-old" role="status">{cliErrorDisplay(error).message}</p>)}
     {data ? <Group data={data} band={only && sizes ? sizes[only] : null} names={names} sessions={sessions} toolName={toolName} places={places} ways={ways} />
       : !error && <div className="cb-ghost" role="status" aria-label={t('next.over.loading')}><i /><i /><i /><i /></div>}
   </>

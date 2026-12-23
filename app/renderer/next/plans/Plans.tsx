@@ -26,6 +26,7 @@ import { priceKey, readPrices, writePrices } from './prices'
 import { drawnOf, limitsOf, restOf, shortOf, worthOf, type Short, type Worth } from './rules'
 import { Timeline } from './Timeline'
 import { inRow, sentences, shownText } from './words'
+import { Stale } from '../notices/Trouble'
 
 const HOUR = 3_600_000
 /** Letters a figure has room for when all of them stand in one row. */
@@ -97,7 +98,7 @@ export function PlansPage({ period, refreshToken = 0, userRefreshToken = 0, onCo
       <Bar title={t('shell.nav.plans')} sub={last ? t('next.plans.read', { when: pastText(last, now) }) : undefined} />
       <div className={motionClass('body', 'section-fade')}>
         <Page>
-          {figures.length > 0 && <header className={figures.some(figure => figure.value.length > LONG) ? 'cb-plans-long' : undefined}><FigureList figures={figures} />{amounts.error && status && <p className="cb-hint" role="status">{t('shell.stale.refreshFailed')} · {amounts.error.message}</p>}</header>}
+          {figures.length > 0 && <header className={figures.some(figure => figure.value.length > LONG) ? 'cb-plans-long' : undefined}><FigureList figures={figures} />{amounts.error && status && <Stale error={amounts.error} />}</header>}
           {reading ? <Ghost label={t('next.over.plans.loading')} /> : !quota ? <Card className="cb-plans-card" title={t('next.over.plans.failed')} hint={t('next.over.plans.again')} action={failed} />
             : plans.length > 0 && <Timeline plans={plans} limits={limits} silent={worth.filter(row => row.added).map(row => row.name)} chosen={limit?.key} onChoose={setChosen} now={now} />}
           {limit && <Detail key={limit.key} limit={limit} kept={history !== null} wide={beside(paid && !few)} now={now} />}

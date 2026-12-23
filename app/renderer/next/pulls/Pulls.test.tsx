@@ -431,7 +431,7 @@ describe('without anything to show', () => {
   it('keeps the older numbers when a refresh fails', () => {
     show(null, { overview: polled(payload(), { error: { kind: 'nonzero', message: 'boom' } as never }) })
     expect(rows()).toHaveLength(3)
-    expect(screen.getByRole('status').textContent).toMatch(/^Refresh failed/i)
+    expect(screen.getByRole('status').textContent).toMatch(/^The last update didn't work/)
   })
 
   it('tells nothing used from no pull request', async () => {

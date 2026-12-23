@@ -11,7 +11,7 @@ import { LOCALES, setCurrentLocale } from '../../i18n'
 import { dismissToast, showToast } from '../../lib/toast'
 import type { CliError, UpdateStatus } from '../../lib/types'
 import { About } from './About'
-import { Crash, RetryContext } from './Trouble'
+import { Crash, RetryContext, Stale } from './Trouble'
 
 const { bridge } = vi.hoisted(() => ({ bridge: {} as Record<string, unknown> }))
 vi.mock('../../lib/ipc', async orig => ({ ...await orig<typeof import('../../lib/ipc')>(), codeburn: bridge }))
@@ -189,6 +189,16 @@ describe('what came of a press', () => {
     expect(place.querySelector('svg')).not.toBeNull()
     act(() => { vi.advanceTimersByTime(3500) })
     expect(place).toBeEmptyDOMElement()
+  })
+})
+
+describe('a page whose own numbers are from before', () => {
+  it('says so with the reason, and reads again on a click', () => {
+    const retry = vi.fn()
+    render(<RetryContext.Provider value={retry}><Stale error={{ kind: 'timeout', message: 'timed out' }} /></RetryContext.Provider>)
+    expect(screen.getByRole('status').textContent).toMatch(/^The last update didn't work. These numbers are from an earlier one. The reason given was: .+ Try again$/)
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(retry).toHaveBeenCalledTimes(1)
   })
 })
 

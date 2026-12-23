@@ -483,10 +483,9 @@ describe('the clock', () => {
     expect(asked).toEqual([{ from: YESTERDAY, to: YESTERDAY }, { from: '2026-12-23', to: '2026-12-23' }])
   })
 
-  it('keeps the numbers of today when they can\'t be refreshed, and says so', async () => {
+  it('keeps the numbers of today when they can\'t be refreshed', async () => {
     await show(null, { overview: polled(dayPayload(), { error: { message: 'timed out' } as never }) })
     expect(figures()[0]![1]).toBe('$44.00')
-    expect(screen.getAllByRole('status').map(status => status.textContent)).toContainEqual(expect.stringContaining('timed out'))
     cleanup()
     await show(null, { overview: polled(null, { error: { kind: 'exit', message: 'code 1' } as never }) })
     expect(figures()).toEqual([])

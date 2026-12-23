@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
-import { CliErrorPanel, cliErrorDisplay } from '../../components/CliErrorPanel'
+import { CliErrorPanel } from '../../components/CliErrorPanel'
 import type { Polled } from '../../hooks/usePolled'
 import { localeTag, t } from '../../i18n'
 import { estimatedPortion, formatCount, isEstimatedCost } from '../../lib/format'
@@ -16,6 +16,7 @@ import { PullList } from './List'
 import { addsUp, moneyText, restOf, sumsOf, timeText, type Pulls } from './rules'
 import { counted } from './words'
 import './pulls.css'
+import { Stale } from '../notices/Trouble'
 
 export type PullsProps = {
   overview: Polled<MenubarPayload>
@@ -57,7 +58,7 @@ export function PullsPage({ overview, period, provider, range, account, onAccoun
   }
 
   const pulls = data.current.pullRequests, when = whenText(period, range, data.overview?.firstDay ?? null)
-  const failed = error && <p className="cb-hint" role="status">{t('shell.stale.refreshFailed')} · {cliErrorDisplay(error).message}</p>
+  const failed = error && <Stale error={error} />
   if (!pulls?.rows.length) return <Page ref={page}>{failed && <header>{failed}</header>}<None data={data} period={period} range={range} when={when} /></Page>
 
   // While sessions are still being read, what is missing isn't gone.

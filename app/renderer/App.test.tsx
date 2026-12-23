@@ -285,6 +285,7 @@ describe('App shortcuts', () => {
 
   it.each(['today', 'next'])('shows the first answer when a project filter was set outside the app while it was on its way (%s)', async design => {
     localStorage.setItem('codeburn.design', design)
+    localStorage.setItem('codeburn.navState.v1', JSON.stringify({ section: 'overview', period: '30days', provider: 'all', filters: EMPTY_FILTERS, sessionId: null, sort: 'cost', visibleCount: INITIAL_VISIBLE }))
     mocks.getProjectFilter.mockResolvedValue({ project: ['site'], exclude: [] })
     let answer = (_: MenubarPayload) => {}
     mocks.getOverview.mockReturnValueOnce(new Promise(resolve => { answer = resolve }))

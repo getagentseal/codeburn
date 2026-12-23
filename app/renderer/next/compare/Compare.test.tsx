@@ -209,7 +209,7 @@ describe('two models', () => {
     const { rerender } = await models()
     mocks.getCompare.mockRejectedValue(new Error('gone'))
     rerender(<ComparePage {...props({ refreshToken: 1 })} />)
-    await screen.findByText(/refresh/i)
+    await screen.findByText(/^The last update didn't work/)
     expect(figure('Work they share')![0]).toBe('97%')
     cleanup(); clearPolledMemo()
     mocks.getCompareModels.mockRejectedValue(new Error('gone'))
@@ -389,7 +389,7 @@ describe('two periods', () => {
     const { rerender } = await periods()
     mocks.getPeriodCompare.mockRejectedValue(new Error('gone'))
     rerender(<ComparePage {...props({ view: 'periods', refreshToken: 1 })} />)
-    await screen.findByText(/refresh/i)
+    await screen.findByText(/^The last update didn't work/)
     expect(figure('Cost at API prices')![0]).toBe('$160.00')
   })
   it('has the days and lenses an older command line tool sends', async () => {
