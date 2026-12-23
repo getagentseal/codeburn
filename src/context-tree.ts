@@ -538,7 +538,7 @@ export async function findClaudeSession(idPrefix: string): Promise<SessionRef | 
 // it without reading a potentially 100MB transcript.
 const TITLE_CHUNK_BYTES = 262_144
 
-function titleFromChunk(chunk: string): string {
+function titleFromChunk(chunk: string): { shown: string; other: string } {
   let shown = ''
   let title = ''
   let summary = ''
@@ -566,7 +566,7 @@ function titleFromChunk(chunk: string): string {
       }
     }
   }
-  return shown || title || summary
+  return { shown, other: title || summary }
 }
 
 export async function readChunk(filePath: string, start: number, length: number): Promise<string> {
@@ -583,9 +583,9 @@ export async function readChunk(filePath: string, start: number, length: number)
 export async function readSessionTitle(ref: SessionRef): Promise<string> {
   try {
     const tailStart = Math.max(0, ref.sizeBytes - TITLE_CHUNK_BYTES)
-    let title = titleFromChunk(await readChunk(ref.filePath, tailStart, TITLE_CHUNK_BYTES))
-    if (!title && tailStart > 0) title = titleFromChunk(await readChunk(ref.filePath, 0, TITLE_CHUNK_BYTES))
-    return title.replace(/\s+/g, ' ').trim()
+    const tail = titleFromChunk(await readChunk(ref.filePath, tailStart, TITLE_CHUNK_BYTES))
+    const head = !tail.shown && tailStart > 0 ? titleFromChunk(await readChunk(ref.filePath, 0, TITLE_CHUNK_BYTES)) : undefined
+    return (tail.shown || head?.shown || tail.other || head?.other || '').replace(/\s+/g, ' ').trim()
   } catch {
     return ''
   }

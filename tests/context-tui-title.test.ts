@@ -37,6 +37,10 @@ describe('readSessionTitle', () => {
       const suggested = { type: 'ai-title', aiTitle: 'Suggested' }
       expect(await titled(suggested)).toBe('Suggested')
       expect(await titled({ type: 'custom-title', customTitle: 'Old name' }, { type: 'custom-title', customTitle: 'Billing webhooks' }, suggested)).toBe('Billing webhooks')
+      const long = { type: 'user', text: 'x'.repeat(300_000) }
+      expect(await titled({ type: 'custom-title', customTitle: 'Billing webhooks' }, long, suggested)).toBe('Billing webhooks')
+      expect(await titled({ type: 'ai-title', aiTitle: 'First guess' }, long, suggested)).toBe('Suggested')
+      expect(await titled({ type: 'summary', summary: 'Old summary' }, long)).toBe('Old summary')
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
