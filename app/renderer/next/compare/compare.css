@@ -10,6 +10,11 @@
 .cb .cb-compare-legend :is(.cb-is, .cb-was) { margin: 0; }
 .cb .cb-compare-closed > .cb-head { margin-bottom: 0; }
 
+/* Beside a taller card the rows share the room that is left over. */
+@container cb-page (min-width: 861px) {
+  .cb .cb-tile:has(> .cb-compare-duel) { display: flex; flex-direction: column; }
+  .cb .cb-compare-duel { flex: 1 0 auto; max-height: calc(var(--rows) * 110px); }
+}
 .cb .cb-compare-duel .cb-row { padding-block: 7px; overflow-wrap: anywhere; }
 .cb .cb-compare-duel .cb-duel { margin: 0 var(--room); }
 .cb .cb-compare-duel .cb-duel u { text-decoration: none; }

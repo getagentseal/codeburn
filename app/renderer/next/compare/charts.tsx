@@ -41,7 +41,7 @@ export function Duel({ label, rows, marks, top }: { label: string; rows: DuelRow
   const first = top ? 2 : 1
   const words = <div ref={axis} className="cb-compare-axis" aria-hidden="true" style={{ gridRow: top ? 1 : rows.length + 1 }}>{ticks.map(mark => <span key={mark.at} style={{ '--x': `${mark.at * 100}%` }}>{mark.text}</span>)}</div>
   return (
-    <div ref={list} className={room > 85 ? 'cb-list cb-compare-duel wide' : 'cb-list cb-compare-duel'} role="group" aria-label={label} onKeyDown={event => walkMarks(event)} style={{ '--cols': 'minmax(0, 1fr) minmax(0, 1.7fr)', '--fold': 'minmax(0, 1fr)', '--room': `${room}px` }}>
+    <div ref={list} className={room > 85 ? 'cb-list cb-compare-duel wide' : 'cb-list cb-compare-duel'} role="group" aria-label={label} onKeyDown={event => walkMarks(event)} style={{ '--cols': 'minmax(0, 1fr) minmax(0, 1.7fr)', '--fold': 'minmax(0, 1fr)', '--room': `${room}px`, '--rows': rows.length, gridTemplateRows: top ? `max-content repeat(${rows.length}, auto)` : `repeat(${rows.length}, auto) max-content` }}>
       <div className="cb-compare-lines" aria-hidden="true" style={{ gridRow: `${first} / span ${rows.length}` }}>{ticks.map(mark => <i key={mark.at} style={{ '--x': `${mark.at * 100}%` }} />)}</div>
       {words}
       {rows.map((row, i) => {
