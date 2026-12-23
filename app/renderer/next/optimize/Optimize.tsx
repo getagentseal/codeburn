@@ -3,7 +3,7 @@ import { useMemo } from 'react'
 import { CliErrorPanel } from '../../components/CliErrorPanel'
 import { type Polled, usePolled } from '../../hooks/usePolled'
 import { t } from '../../i18n'
-import { formatMoney } from '../../lib/format'
+import { formatMoney, leastMoney } from '../../lib/format'
 import { sessionFilters } from '../../lib/investigation'
 import { codeburn } from '../../lib/ipc'
 import { providerLabel } from '../../lib/providers'
@@ -114,7 +114,7 @@ function figuresOf(report: OptimizeJsonReport | null, { cost, retryTax, workflow
   const top = report && groupsOf(report.findings.filter(finding => finding.estimatedSavingsUSD > 0))[0]?.findings[0]
   const { totalUSD } = retryTax
   return [
-    ...(top ? [{ name: t('next.optimize.figures.largest'), value: top.estimatedSavingsUSD < 0.005 ? `<${formatMoney(0.01)}` : guess(top.estimatedSavingsUSD), note: findingName(top.id, top.title) }] : []),
+    ...(top ? [{ name: t('next.optimize.figures.largest'), value: top.estimatedSavingsUSD < 0.005 ? `<${leastMoney()}` : guess(top.estimatedSavingsUSD), note: findingName(top.id, top.title) }] : []),
     ...(cost > 0 ? [{ name: t('next.optimize.figures.rework'), value: formatMoney(totalUSD), note: totalUSD > 0 ? t('next.over.ofCost', { share: percentText(totalUSD / cost) }) : edits === 0 ? t('next.optimize.figures.rework.none') : unpricedModels?.length ? t('next.optimize.rework.unpriced') : '' }] : []),
     ...(workflow && workflow.correctionRate !== null ? [{ name: t('next.optimize.figures.corrected'), value: workflow.corrections ? percentText(workflow.correctionRate) : '0', note: t(workflow.corrections ? 'next.optimize.figures.corrected.of' : 'next.optimize.figures.corrected.none'), more: t('next.optimize.figures.corrected.how') }] : []),
     ...(workflow && workflow.medianTimeToFirstEditMs !== null ? [{ name: t('next.optimize.figures.first'), value: formatStepDuration(workflow.medianTimeToFirstEditMs), note: t('next.optimize.figures.first.note') }] : []),

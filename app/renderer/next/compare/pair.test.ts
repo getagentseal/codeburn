@@ -55,7 +55,7 @@ describe('the same kind of work', () => {
   it('says how close two are of which neither is cheaper', () => {
     expect([closeText({ a: 1, b: 1.05 }), closeText({ a: 0.011, b: 0.014 }), closeText({ a: 0.001, b: 0.004 }), closeText({ a: 1, b: 2 })]).toEqual(['Less than 10% apart', 'Less than $0.01 apart', 'Less than $0.01 apart', 'About the same in most of the work'])
     setActiveCurrency({ code: 'JPY', symbol: '¥', rate: 157 })
-    expect(closeText({ a: 0.00001, b: 0.00002 })).toBe('Less than ¥0.01 apart')
+    expect(closeText({ a: 0.00001, b: 0.00002 })).toBe('Less than ¥1 apart')
   })
   it('counts the percents that are shown', () => {
     expect([steadier(0.8, 0.84), steadier(0.8, 0.85), steadier(0.85, 0.8), steadier(0.804, 0.846)]).toEqual(['close', 'b', 'a', 'b'])

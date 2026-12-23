@@ -4,7 +4,7 @@ import { ProviderLogo } from '../../components/ProviderLogo'
 import { useOptimizeSnapshot } from '../../hooks/useOptimizeSnapshot'
 import { usePolled } from '../../hooks/usePolled'
 import { localeTag, t } from '../../i18n'
-import { formatConverted, formatCount, formatMoney } from '../../lib/format'
+import { formatCount, formatMoney } from '../../lib/format'
 import { codeburn } from '../../lib/ipc'
 import { readDisabledProviders } from '../../lib/providers'
 import { ACT_SLOW_MS } from '../../lib/refreshCadence'
@@ -13,6 +13,7 @@ import type { ActReportJson, CombinedUsage, DailyHistoryEntry, LimitCourse, Opti
 import { useStableQuota } from '../../sections/Plans'
 import { findingName, findingWhy, guess } from '../optimize/Findings'
 import { chooseAhead } from '../place'
+import { shownText } from '../plans/words'
 import { asOfText, momentText, monthName, pastText, percentText, shortDay } from '../text'
 import { Card, Ghost } from './Card'
 import type { Ways } from './open'
@@ -217,7 +218,7 @@ function PlanPrice({ status, now }: { status: StatusJson | null; now: number }) 
   const plans = Object.values(status?.plans ?? (status?.plan ? { one: status.plan } : {})).filter(plan => plan && plan.id !== 'none' && plan.id !== 'custom' && plan.budget > 0 && Date.parse(plan.periodEnd) > now)
   if (!plans.length) return null
   const price = plans.reduce((sum, plan) => sum + plan.budget, 0), worth = plans.reduce((sum, plan) => sum + plan.spent, 0)
-  return <p className="cb-hint foot">{t(plans.length === 1 ? 'next.over.month.price.one' : 'next.over.month.price.other', { price: formatConverted(price), count: plans.length, worth: formatConverted(worth) })}</p>
+  return <p className="cb-hint foot">{t(plans.length === 1 ? 'next.over.month.price.one' : 'next.over.month.price.other', { price: shownText(price), count: plans.length, worth: shownText(worth) })}</p>
 }
 
 // --- all computers ---

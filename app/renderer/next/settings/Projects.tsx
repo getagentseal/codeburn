@@ -2,12 +2,13 @@ import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
 
 import { clearPolledMemo, usePolled } from '../../hooks/usePolled'
 import { t } from '../../i18n'
-import { formatConverted, formatCount, shortenProjectPath } from '../../lib/format'
+import { formatCount, shortenProjectPath } from '../../lib/format'
 import { codeburn } from '../../lib/ipc'
 import { projectHidePattern, projectNamedBy, projectPattern, projectVisible } from '../../lib/projectMatch'
 import { reportMemoKey } from '../../lib/reportMemoKey'
 import type { ProjectFilter, ProjectRow, ProjectsReport } from '../../lib/types'
 import { Card } from '../overview/Card'
+import { shownText } from '../plans/words'
 import { Failure, Reading, Row, Switch, Unread, useChange } from './parts'
 
 const NO_FILTER: ProjectFilter = { project: [], exclude: [] }
@@ -73,7 +74,7 @@ export function ProjectsPart({ refreshToken, onConfigMutated }: { refreshToken: 
           const name = project.temporary ? t('shell.project.temporary') : project.checkouts ? project.name : shortenProjectPath(project.path || project.name, 2)
           return (
             <Row key={path} off={!visible} name={<span className="cb-cut">{name}</span>} hint={<span className="cb-cut">{path}</span>}>
-              <span className="cb-settings-amount">{formatConverted(project.cost)}<small>{formatCount(project.sessions, 'session')}</small></span>
+              <span className="cb-settings-amount">{shownText(project.cost)}<small>{formatCount(project.sessions, 'session')}</small></span>
               <Switch label={t('settings.projects.showAriaLabel', { pattern: path })} on={visible} disabled={change.busy} onChange={next => void show(project, next)} />
             </Row>
           )

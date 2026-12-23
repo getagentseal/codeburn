@@ -9,8 +9,12 @@ export type ActiveCurrency = { code: string; symbol: string; rate: number }
 // Defaults to USD so the first render (before the payload arrives) is correct.
 let activeCurrency: ActiveCurrency = { code: 'USD', symbol: '$', rate: 1 }
 
+/** The smallest coin of the currency: yen and won have no hundredths. */
+let coin = 0.01
+
 export function setActiveCurrency(currency: ActiveCurrency): void {
   activeCurrency = currency
+  try { coin = 10 ** -(new Intl.NumberFormat('en', { style: 'currency', currency: currency.code }).resolvedOptions().maximumFractionDigits ?? 2) } catch { coin = 0.01 }
 }
 
 export const activeRate = (): number => activeCurrency.rate
@@ -52,15 +56,15 @@ export function formatUsdWithCurrency(n: number, currency: ActiveCurrency): stri
 /** Raw-USD input with cents below 1,000 and without them from there on, or from 10 on when `rounded`. */
 export function formatMoney(n: number, rounded = false): string {
   const shown = Math.abs(n * activeCurrency.rate)
-  const digits = shown < (rounded ? 9.995 : 999.995) && !(rounded && Number.isInteger(shown)) ? 2 : 0
+  const digits = coin < 1 && shown < (rounded ? 9.995 : 999.995) && !(rounded && Number.isInteger(shown)) ? 2 : 0
   return `${activeCurrency.symbol}${shown.toLocaleString(localeTag(), { minimumFractionDigits: digits, maximumFractionDigits: digits })}`
 }
 
 /** Round steps for a money axis, in the shown currency: raw-USD values with their labels. */
 export function moneyTicks(top: number): Array<{ at: number; text: string }> {
-  const shown = top * activeCurrency.rate, cents = Math.max(1, Math.ceil(shown * 25))
+  const shown = top * activeCurrency.rate, coins = Math.max(1, Math.ceil(shown / (4 * coin)))
   // Steps below a whole cent would repeat the same label.
-  const steps = shown > 0 && shown <= 0.125 ? [0, 1, 2, 3, 4].map(i => i * cents / 100) : tightTicks(shown)
+  const steps = shown > 0 && shown <= 12.5 * coin ? [0, 1, 2, 3, 4].map(i => Number((i * coins * coin).toFixed(2))) : tightTicks(shown)
   return steps.map(value => ({
     at: value / activeCurrency.rate,
     text: `${activeCurrency.symbol}${value >= 10_000 ? formatCompact(value) : value.toLocaleString(localeTag(), value % 1 ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : {})}`,
@@ -84,6 +88,8 @@ export function formatConverted(n: number): string {
 /** Between raw USD and amounts that are already in the shown currency. */
 export const toShown = (usd: number): number => usd * activeCurrency.rate
 export const toUsd = (shown: number): number => shown / activeCurrency.rate
+/** For "less than". */
+export const leastMoney = (): string => formatMoney(toUsd(coin))
 
 /** Shorten filesystem and CLI-mangled project paths to their useful trailing segments. */
 export function shortenProjectPath(value: string, maxSegments = 3): string {

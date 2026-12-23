@@ -1,5 +1,5 @@
 import { t } from '../../i18n'
-import { activeRate, formatMoney, isEstimatedCost } from '../../lib/format'
+import { formatMoney, isEstimatedCost, leastMoney } from '../../lib/format'
 import type { CategoryComparison, ComparePrompts, ModelStats, PromptCosts, PromptSession } from '../../lib/types'
 import { fineMoney } from '../sessions/why'
 import { percentText } from '../text'
@@ -69,7 +69,7 @@ export function cheaper(a: number, b: number): Better {
 /** How close two costs are of which neither is called cheaper. The kinds of work can be close where the whole isn't. */
 export function closeText({ a, b }: Pair<number>): string {
   if (cheaper(a, b) !== 'close') return t('next.compare.cheaper.most')
-  return t('next.compare.cheaper.close', { by: Math.max(a, b) < Math.min(a, b) * (1 + CLOSE) ? percentText(CLOSE) : formatMoney(0.01 / activeRate()) })
+  return t('next.compare.cheaper.close', { by: Math.max(a, b) < Math.min(a, b) * (1 + CLOSE) ? percentText(CLOSE) : leastMoney() })
 }
 
 /** Shares of edits, by the percents that are shown. */

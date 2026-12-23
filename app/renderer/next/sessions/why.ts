@@ -1,5 +1,5 @@
 import { localeTag, t } from '../../i18n'
-import { formatCompact, formatMoney, isEstimatedCost, sessionCacheHitPercent } from '../../lib/format'
+import { formatCompact, formatMoney, isEstimatedCost, leastMoney, sessionCacheHitPercent } from '../../lib/format'
 import { at, context, formatStepDuration, isSpawn, requestsOf, span, tookOf, type ModelStep, type ToolStep } from '../../lib/story'
 import type { SessionDrillRow, SessionWhy, WhyAgent, WhyFinding, WhyParts, WhyStep, WhyTokens, WhyTurn } from '../../lib/types'
 import { percentText } from '../text'
@@ -11,7 +11,7 @@ export const single = (count: number) => count === 1 || new Intl.PluralRules(loc
 /** "1 call", "3 calls". */
 export const many = (key: string, count: number, rest: Record<string, string | number> = {}) => t(`next.sess.${key}.${single(count) ? 'one' : 'other'}`, { count: count.toLocaleString(localeTag()), ...rest })
 /** Money that is there but rounds to nothing says so. */
-export const fineMoney = (amount: number) => amount > 0 && formatMoney(amount) === formatMoney(0) ? t('next.sess.under', { amount: formatMoney(0.01) }) : formatMoney(amount)
+export const fineMoney = (amount: number) => amount > 0 && formatMoney(amount) === formatMoney(0) ? t('next.sess.under', { amount: leastMoney() }) : formatMoney(amount)
 
 /** What tokens are paid for, each in the color it has on the whole page. */
 export const KINDS = [['output', 'var(--series-1)'], ['cacheRead', 'var(--series-2)'], ['cacheWrite', 'var(--series-3)'], ['input', 'var(--series-4)']] as const
