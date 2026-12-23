@@ -52,14 +52,14 @@ export const PAGES: readonly Page[] = [
   },
   { id: 'pullRequests', key: '3', icon: 'git-pull-request', group: 'usage', dated: true, account: 'all', loads: view => [{ key: pullRequestsMemoKey(view.overviewKey) }] },
   {
-    id: 'spend', key: '4', icon: 'coins', group: 'usage', dated: true, account: 'part',
+    id: 'spend', key: '4', icon: 'coins', group: 'usage', dated: true, account: 'all',
     loads: ({ period, provider, range, overviewKey }) => [{ key: overviewKey }, {
       key: reportMemoKey('spendflow', period, provider, range),
       early: () => codeburn.getSpendFlow(period, provider, undefined, true),
     }],
   },
   {
-    id: 'models', key: '6', icon: 'box', group: 'usage', dated: true, partOf: 'spend',
+    id: 'models', key: '6', icon: 'box', group: 'usage', dated: true, account: 'all', partOf: 'spend',
     loads: ({ period, provider, range }) => [{
       key: reportMemoKey('models', period, provider, range, 'false'),
       early: () => codeburn.getModels(period, provider, false, undefined, true),

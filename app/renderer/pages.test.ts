@@ -32,9 +32,9 @@ describe('the page list', () => {
   it('says which filters a page follows', () => {
     const having = (field: 'dated' | 'account' | 'computers') => PAGES.filter(page => page[field]).map(page => page.id)
     expect(having('dated')).toEqual(['overview', 'sessions', 'pullRequests', 'spend', 'models', 'optimize', 'compare'])
-    expect(having('account')).toEqual(['overview', 'pullRequests', 'spend', 'optimize'])
+    expect(having('account')).toEqual(['overview', 'pullRequests', 'spend', 'models', 'optimize'])
     expect(having('computers')).toEqual(['overview'])
-    expect(PAGES.filter(page => page.account === 'part').map(page => page.id)).toEqual(['spend', 'optimize'])
+    expect(PAGES.filter(page => page.account === 'part').map(page => page.id)).toEqual(['optimize'])
   })
 
   it('loads four reports early, one after the other in this order, each marked as background work', async () => {
