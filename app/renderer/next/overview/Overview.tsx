@@ -7,14 +7,12 @@ import { sessionCountHelp, sessionCountIsExact } from '../../lib/session-count-l
 import { useYieldOnRequest } from '../../hooks/useYieldOnRequest'
 import { localeTag, t } from '../../i18n'
 import { estimatedPortion, formatCompact, formatCount, formatMoney, isEstimatedCost } from '../../lib/format'
-import { localDateKey } from '../../lib/period'
 import type { OverviewHeadlineSnapshot } from '../../lib/overviewSnapshot'
 import type { CombinedUsage, DateRange, MenubarPayload, OverviewBlock, Period, Scope } from '../../lib/types'
-import { TipLayer, tipOn, type TipLine } from '../charts/Tip'
-import { rangeText } from '../frame/dates'
-import { asOfText, longDay, monthName, percentText, plainDay, Words } from '../text'
+import { tipOn, type TipLine } from '../charts/Tip'
+import { asOfText, monthName, percentText, plainDay, whenText, Words } from '../text'
 import { ChartCard } from './ChartCard'
-import { Card, Ghost } from './Card'
+import { Card, Ghost, Page } from './Card'
 import { Changes, FlowCard, HoursCard, ModelsCard, SessionDots } from './cards'
 import type { Ways } from './open'
 import { ComputersCard, MonthCard, PlansCard, SavingsCard, usePlanLooks } from './side'
@@ -120,10 +118,6 @@ export function OverviewPage({ period, provider, range, overview, whole, headlin
   )
 }
 
-function Page({ children }: { children: ReactNode }) {
-  return <div className="cb cb-content"><div className="cb-board">{children}</div><TipLayer /></div>
-}
-
 /** Two cards side by side. One alone takes the whole line. */
 function Halves({ children }: { children: ReactNode }) {
   return <div className="cb-halves">{children}</div>
@@ -132,13 +126,6 @@ function Halves({ children }: { children: ReactNode }) {
 function Ghosts() {
   const label = t('next.over.loading')
   return <><Ghost wide="four" label={label} /><Ghost wide="two" label={label} /><Ghost label={label} /></>
-}
-
-function whenText(period: Period, range: DateRange | null, firstDay: string | null): string {
-  if (range) return range.from === range.to ? t('next.over.when.day', { day: longDay(range.from) }) : t('next.over.when.range', { days: rangeText(range) })
-  if (period === 'month') return t('next.over.when.month', { month: monthName(localDateKey(new Date())) })
-  if (period === 'lifetime' && firstDay) return t('next.over.when.since', { day: plainDay(firstDay) })
-  return t(`next.over.when.${period}`)
 }
 
 function thanText(than: Than): string {

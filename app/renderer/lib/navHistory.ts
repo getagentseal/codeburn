@@ -29,7 +29,7 @@ export type NavHistory = {
 
 export const EMPTY_NAV_HISTORY: NavHistory = { past: [], future: [] }
 
-function sameState(a: NavState, b: NavState): boolean {
+export function sameState(a: NavState, b: NavState): boolean {
   return a.section === b.section
     && a.period === b.period
     && a.provider === b.provider

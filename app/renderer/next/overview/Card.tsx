@@ -1,4 +1,10 @@
-import type { ReactNode } from 'react'
+import type { ReactNode, Ref } from 'react'
+
+import { TipLayer } from '../charts/Tip'
+
+export function Page({ children, ref }: { children: ReactNode; ref?: Ref<HTMLDivElement> }) {
+  return <div ref={ref} className="cb cb-content"><div className="cb-board">{children}</div><TipLayer /></div>
+}
 
 export function Card({ title, hint, action, wide, className, children }: {
   title: ReactNode

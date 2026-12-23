@@ -796,6 +796,12 @@ export type SessionRow = {
   // transcript produced none; optional so older CLIs that predate the field
   // render unchanged (the row falls back to the project as its primary label).
   title?: string
+  // First prompt somebody typed, only without a title. Older CLIs omit it.
+  opening?: string
+  // Git branches its turns ran on. Older CLIs omit them.
+  branches?: string[]
+  // The project as the Overview names it. Older CLIs omit it.
+  place?: { key: string; name: string }
   project: string
   provider: string
   models: string[]
@@ -882,6 +888,8 @@ export type WhyAgent = WhyHelper & {
   delegatedAt: string | null; firstCallAt: string | null; lastCallAt: string | null; handedBackAt: string | null; handedBackIn: number | null
   taskTokensEst: number; reportTokensEst: number; handBackCost: number; cacheSaving: number
   requests: number; toolCalls: number; parts: WhyParts; tokens: WhyTokens; steps: WhyStep[]; truncatedSteps?: number
+  /** Lines of its parent it began with, which are counted there. */
+  copiedItems?: number
 }
 export type WhyDetail = { command?: string; description?: string; output?: string; path?: string; diff?: string; lines?: number; input?: string; helper?: WhyHelper }
 export type WhyStep =
@@ -934,6 +942,9 @@ export type WhyRules = {
 export type SessionWhy = {
   sessionId: string
   parentId?: string
+  /** The session this one was split off from, and how many of its lines it began with. */
+  forkedFrom?: string
+  copiedItems?: number
   title: string
   project: string
   startedAt: string
@@ -1481,6 +1492,8 @@ export interface CodeburnBridge {
    *  Same population and filtering semantics as getSessions; additive fields only. */
   getSessionsContributions(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<SessionDrillRow[]>
   /** One Claude Code session's cost diagnosis, read on demand (`sessions --id <id> --why`). */
+  /** The contributions report of one session. Empty when it isn't in these days; an older command line tool refuses it. */
+  getSessionParts(id: string, period: Period, provider: string, range?: DateRange): Promise<SessionDrillRow[]>
   getSessionWhy(id: string): Promise<SessionWhy>
   getCompareModels(period: Period, provider: string, background?: boolean): Promise<ModelStats[]>
   getCompare(period: Period, provider: string, modelA: string, modelB: string): Promise<CompareJsonReport>

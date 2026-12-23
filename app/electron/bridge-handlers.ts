@@ -801,6 +801,13 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
       }
       return { ok: true, value: entries.sort((a, b) => a.index - b.index).map(entry => entry.row) }
     },
+    // The same segments of one session, for its details.
+    'codeburn:getSessionParts': run((id: string, period: string, provider: string, range?: DateRange) => [
+      'sessions', '--format', 'json', '--contributions', '--id', vToken(id), '--period', vPeriod(period),
+      ...providerArgs(vProvider(provider)),
+      ...projectArgs(),
+      ...rangeArgs(vRange(range)),
+    ]),
     // One session's cost diagnosis. Reads that transcript's content on demand;
     // never routed through serve (its output memo would hold the text).
     'codeburn:getSessionWhy': run((id: string) => ['sessions', '--id', vToken(id), '--why', '--format', 'json']),

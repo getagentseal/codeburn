@@ -30,6 +30,7 @@ import {
   persistNavState,
   pushState,
   readPersistedNavState,
+  sameState,
   type NavHistory,
   type NavState,
 } from './lib/navHistory'
@@ -49,6 +50,8 @@ import { HistoryContext, ViewBar } from './next/frame/Bar'
 import { Sidebar as NextSidebar } from './next/frame/Sidebar'
 import type { Ways } from './next/overview/open'
 import { OverviewPage } from './next/overview/Overview'
+import { chosenChips } from './next/sessions/chips'
+import { SessionsPage } from './next/sessions/Sessions'
 import { installReel } from './next/reel'
 import { earlyLoads, isPage, pageForKey, pageLoads, type Section, pageOf } from './pages'
 import { persistRefreshValue, readRefreshValue, resolveCadenceMs, useOnBattery, RefreshCadenceContext, type RefreshCadence } from './lib/refreshCadence'
@@ -338,6 +341,8 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
 
   const { section, period, provider, filters, sessionId: openSessionId } = nav
   const customRange = nav.range
+  const [query, setQuery] = useState('')
+  useEffect(() => { if (section !== 'sessions') setQuery('') }, [section])
   const [settingsPane, setSettingsPane] = useState<SettingsPane>('general')
   const [providerCatalog, setProviderCatalog] = useState<{
     key: string | null
@@ -383,6 +388,14 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     navRef.current = next
     setNav(next)
     setHistory(currentHistory => pushState(currentHistory, current, next))
+  }, [])
+
+  // Nobody chose to leave it: an entry of its own would bring Back here again and again.
+  const dropSession = useCallback(() => {
+    const next = { ...navRef.current, sessionId: null }
+    navRef.current = next
+    setNav(next)
+    setHistory(before => before.past.length > 0 && sameState(before.past.at(-1)!, next) ? { ...before, past: before.past.slice(0, -1) } : before)
   }, [])
 
   // A tool is a view of this computer and, unless it is Claude, of no account:
@@ -789,11 +802,12 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     }).catch(err => showToast(normalizeCliError(err).message, 'error'))
   }, [onConfigMutated, onTransientProject])
 
-  const navigate = useCallback((next: Section, pane: SettingsPane = 'general') => {
+  const navigate = useCallback((to: Section, pane: SettingsPane = 'general') => {
     setSettingsPane(pane)
-    commitNav({ section: next })
-    trackEvent('section_view', { section: next })
-  }, [commitNav])
+    // "Sessions" in the new sidebar is the list, also while one of them is open.
+    commitNav({ section: to, ...(next && to === 'sessions' ? { sessionId: null } : {}) })
+    trackEvent('section_view', { section: to })
+  }, [commitNav, next])
 
   /** Compare periods' contribution drill-down: the same Sessions destination
    *  every other drill-through lands on, scoped to the clicked side's range
@@ -896,6 +910,12 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     ...(codeburn.setTransientProject ? { project: selectProject } : {}),
     go: navigate,
   }
+
+  const onFilters = (chosen: InvestigationFilters) => commitNav({ filters: chosen, visibleCount: INITIAL_VISIBLE })
+  // What somebody looks for is in the list, not in the session that is open.
+  const onSearch = (text: string) => { setQuery(text); if (openSessionId !== null) commitNav({ sessionId: null }) }
+  const toolName = (id: string) => visibleProviderEntries.find(entry => entry.id === id)?.label ?? providerLabel(id)
+  const workName = (key: string) => overview.data?.overview?.splits.work.rows.find(row => (row.key ?? row.name) === key)?.name ?? key.charAt(0).toUpperCase() + key.slice(1)
 
   // Re-read on config invalidation (another window can save the pane too), on a
   // manual refresh, and on every overview poll. The main process honours a hand
@@ -1020,7 +1040,12 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
           <>
             {next ? (
               <ViewBar
-                title={t(`shell.nav.${section}`)}
+                title={section === 'sessions' && openSessionId !== null ? t('next.sess.one') : t(`shell.nav.${section}`)}
+                {...(section === 'sessions' ? {
+                  alone: openSessionId === null ? undefined : t('next.sess.one.sub'),
+                  chosen: chosenChips(filters, onFilters, toolName, workName), onClear: () => onFilters(EMPTY_FILTERS),
+                  search: { label: t('next.sess.search'), value: query, onChange: onSearch },
+                } : {})}
                 period={period}
                 onPeriod={onPeriodChange}
                 range={customRange}
@@ -1066,6 +1091,12 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
                 />
               ) : section === 'overview' ? (
                 <OverviewContent period={period} provider={provider} range={customRange} overview={overview} onNavigate={navigate} onInvestigate={investigate} ready={ready} scope={scope} configSource={claudeConfigSource} refreshToken={refreshToken} headlineSnapshot={headlineSnapshot} />
+              ) : section === 'sessions' && next ? (
+                <SessionsPage
+                  period={period} provider={provider} range={customRange} refreshToken={refreshToken} ready={ready} filters={filters} onFilters={onFilters} query={query} onQuery={setQuery}
+                  open={openSessionId} onOpen={key => commitNav({ sessionId: key })} onGone={dropSession} sort={nav.sort} onSort={sort => commitNav({ sort, visibleCount: INITIAL_VISIBLE })} visible={nav.visibleCount} onVisible={count => commitNav({ visibleCount: count })}
+                  tools={visibleProviderEntries} workName={workName} unpriced={(overview.data?.current.unpricedModels ?? []).map(model => model.model)} total={scope === 'local' && !claudeConfigSource ? overview.data?.overview?.total.cost ?? null : null} reading={overview.data?.hydration?.complete === false}
+                />
               ) : section === 'sessions' ? (
                 // A new sort or a changed selection reorders the whole list, so
                 // the pagination depth resets IN THE SAME commit — one history

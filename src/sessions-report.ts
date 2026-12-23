@@ -16,6 +16,12 @@ export type SessionRow = {
   sessionId: string
   /// Captured human title, empty when the transcript never produced one.
   title: string
+  /// First prompt somebody typed, only without a title and only in the JSON list.
+  opening?: string
+  /// Git branches its turns ran on, in order, only in the JSON list.
+  branches?: string[]
+  /// The project as the Overview names and joins it, only in the JSON list.
+  place?: { key: string; name: string }
   project: string
   provider: string
   models: string[]

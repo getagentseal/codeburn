@@ -11,6 +11,8 @@ import { FilterMenu, type Filters } from './FilterMenu'
 import { Popover } from './Popover'
 import { Segments } from './Segments'
 
+type Chip = { id: string; name: string; remove: () => void }
+
 export type History = { canBack: boolean; canForward: boolean; onBack: () => void; onForward: () => void }
 
 /** For the pages that draw a bar of their own. */
@@ -38,8 +40,10 @@ export function Bar({ title, sub, children }: { title: string; sub?: string; chi
   )
 }
 
-export function ViewBar({ title, dated, period, onPeriod, range, onRange, daily, filters }: {
+export function ViewBar({ title, alone, dated, period, onPeriod, range, onRange, daily, filters, chosen = [], onClear, search }: {
   title: string
+  /** The page shows one thing, which no dates or filters change. Says what stands under the title. */
+  alone?: string
   /** False on a page with dates of its own. */
   dated: boolean
   period: Period
@@ -48,8 +52,12 @@ export function ViewBar({ title, dated, period, onPeriod, range, onRange, daily,
   onRange: (range: DateRange) => void
   daily: DailyHistoryEntry[]
   filters: Filters
+  /** What a click on another page limited this one to. */
+  chosen?: Chip[]
+  onClear?: () => void
+  search?: { label: string; value: string; onChange: (value: string) => void }
 }) {
-  const chips = activeFilters(filters)
+  const chips = alone === undefined ? [...chosen, ...activeFilters(filters)] : []
   const menus = useRef<HTMLDivElement>(null)
   const chipRow = useRef<HTMLDivElement>(null)
   const removed = useRef<number | null>(null)
@@ -65,9 +73,9 @@ export function ViewBar({ title, dated, period, onPeriod, range, onRange, daily,
 
   return (
     <>
-      <Bar title={title} sub={dated ? viewText(period, range) : undefined}>
-        {dated && <Segments label={t('next.period.label')} options={PERIODS.map(value => ({ value, label: t(`next.period.${value}`) }))} value={range ? null : period} onChange={onPeriod} />}
-        <div ref={menus} className="next-menus">
+      <Bar title={title} sub={alone ?? (dated ? viewText(period, range) : undefined)}>
+        {dated && alone === undefined && <Segments label={t('next.period.label')} options={PERIODS.map(value => ({ value, label: t(`next.period.${value}`) }))} value={range ? null : period} onChange={onPeriod} />}
+        {alone === undefined && <div ref={menus} className="next-menus">
           {dated && (
             <MenuButton label={t('shell.calendar.choose')} on={range !== null} icon="calendar">
               {close => <DateMenu value={range} daily={daily} onSelect={next => { onRange(next); close() }} />}
@@ -76,7 +84,8 @@ export function ViewBar({ title, dated, period, onPeriod, range, onRange, daily,
           <MenuButton label={t('next.filter.label')} on={chips.length > 0} icon="filter" named>
             {() => <FilterMenu filters={filters} />}
           </MenuButton>
-        </div>
+        </div>}
+        {search && <input type="search" className="cb-field next-search" aria-label={search.label} placeholder={search.label} value={search.value} onChange={event => search.onChange(event.target.value)} />}
       </Bar>
       {chips.length > 0 && (
         <div ref={chipRow} className="cb cb-chips">
@@ -86,13 +95,14 @@ export function ViewBar({ title, dated, period, onPeriod, range, onRange, daily,
               <Icon name="close" />
             </button>
           ))}
+          {chosen.length > 1 && onClear && <button type="button" className="cb-link" onClick={() => { removed.current = 0; onClear() }}>{t('next.sess.clear.all')}</button>}
         </div>
       )}
     </>
   )
 }
 
-function activeFilters({ provider, providerOptions, onProvider, accounts, account, onAccount, project, onProject, scope, onScope }: Filters): Array<{ id: string; name: string; remove: () => void }> {
+function activeFilters({ provider, providerOptions, onProvider, accounts, account, onAccount, project, onProject, scope, onScope }: Filters): Chip[] {
   return [
     ...(provider !== 'all' ? [{ id: 'tool', name: providerOptions.find(option => option.value === provider)?.label ?? providerLabel(provider), remove: () => onProvider('all') }] : []),
     ...(account && onAccount ? [{ id: 'account', name: accounts?.options.find(option => option.id === account)?.label ?? t('next.filter.account'), remove: () => onAccount('') }] : []),

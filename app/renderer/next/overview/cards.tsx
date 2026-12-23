@@ -17,7 +17,7 @@ import { nameOf } from './ChartCard'
 import { wayTo, type Ways } from './open'
 import { colorsOf, hourGrid, modelRows, mostlyKnown, movesOf, promptPrices, rowId, shippedOf, streamOf, type Compared, type Moves, type SplitBy, type Stop } from './story'
 
-// ————— what changed —————
+// --- what changed ---
 
 export function Changes({ block, compared, than, dims, ways }: { block: OverviewBlock; compared: Compared; than: string; dims: SplitBy[]; ways: Ways }) {
   const lists = dims.map(by => ({ by, moves: movesOf(block, by, compared) })).filter(({ moves }) => moves.rows.length > 0)
@@ -64,7 +64,7 @@ function changesTitle(moves: Moves): string {
   return t(big.by > 0 ? 'next.over.moves.up' : 'next.over.moves.down', { name: big.name!, amount: formatMoney(Math.abs(big.by)) })
 }
 
-// ————— how few sessions carry the cost —————
+// --- how few sessions carry the cost ---
 
 const MINUTE = 60_000
 const DAY = 86_400_000
@@ -125,7 +125,7 @@ export function SessionDots({ block, ways }: { block: OverviewBlock; ways: Ways 
   )
 }
 
-// ————— where it went, and whether it shipped —————
+// --- where it went, and whether it shipped ---
 
 export function FlowCard({ block, whole, outcome, ways }: { block: OverviewBlock; whole?: OverviewBlock; outcome: YieldOnRequest | null; ways: Ways }) {
   const { flow, splits } = block
@@ -179,7 +179,7 @@ function Outcome({ outcome, shipped }: { outcome: YieldOnRequest; shipped: Retur
   )
 }
 
-// ————— what each model gives for its cost —————
+// --- what each model gives for its cost ---
 
 const MODELS = 7
 
@@ -221,7 +221,7 @@ export function ModelsCard({ block, whole, unpriced, ways }: { block: OverviewBl
   )
 }
 
-// ————— when —————
+// --- when ---
 
 export function HoursCard({ block, ways }: { block: OverviewBlock; ways: Ways }) {
   const grid = useMemo(() => hourGrid(block), [block])

@@ -1,10 +1,12 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { Fragment, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 
 import { tipOn, useMarks, walkMarks, type TipText } from './Tip'
 
 export type Tick = { at: number; text: string }
 export type ColumnMark = {
   key: string | number
+  /** Nothing is known about it: a line has a gap here. */
+  unknown?: boolean
   /** One height for each of `colors`, the first at the bottom. */
   values: number[]
   sum: number
@@ -12,6 +14,11 @@ export type ColumnMark = {
   tick: string
   label: string
   now?: boolean
+  /** Shown elsewhere on the page. Marks that can be chosen all say whether they are. */
+  on?: boolean
+  /** A dot above it. */
+  flag?: boolean
+  pale?: boolean
   tip: () => TipText
   onOpen?: () => void
 }
@@ -31,6 +38,24 @@ export function useWidth(ref: RefObject<HTMLElement | null>): number {
   return width
 }
 
+/** `values` of the height, each in the middle of its column. */
+function Area({ values, color }: { values: Array<number | null>; color: string }) {
+  const runs: Array<{ from: number; tops: number[] }> = []
+  values.forEach((value, i) => {
+    if (value === null) return
+    if (i === 0 || values[i - 1] === null) runs.push({ from: i, tops: [] })
+    runs.at(-1)!.tops.push(1 - value)
+  })
+  return (
+    <svg className="cb-area" viewBox={`0 0 ${values.length} 1`} preserveAspectRatio="none" aria-hidden="true" style={{ '--c': color }}>
+      {runs.map(({ from, tops }) => {
+        const to = from + tops.length, line = `${from},${tops[0]} ${tops.map((top, i) => `${from + i + 0.5},${top}`).join(' ')} ${to},${tops.at(-1)}`
+        return <Fragment key={from}><path d={`M${from},1 ${line} ${to},1Z`} /><path d={`M${line}`} /></Fragment>
+      })}
+    </svg>
+  )
+}
+
 const LETTER = 7
 export const axisWidth = (ticks: Tick[]) => Math.max(40, 12 + 7.5 * Math.max(0, ...ticks.map(tick => tick.text.length)))
 
@@ -45,7 +70,7 @@ export function Grid({ ticks }: { ticks: Tick[] }) {
   )
 }
 
-export function Columns({ label, columns, colors, ticks, average, from }: {
+export function Columns({ label, columns, colors, ticks, average, from, area }: {
   label: string
   /** Where names start when there is no room for all. */
   from: 'start' | 'end'
@@ -53,6 +78,8 @@ export function Columns({ label, columns, colors, ticks, average, from }: {
   colors: Array<{ color: string; hatched?: boolean }>
   ticks: Tick[]
   average: number | null
+  /** One line with everything under it filled, in place of columns: for something that is carried on, not added up. */
+  area?: boolean
 }) {
   const row = useRef<HTMLDivElement>(null)
   useMarks(row)
@@ -64,14 +91,15 @@ export function Columns({ label, columns, colors, ticks, average, from }: {
   return (
     <div className="cb-chart" style={{ '--axis': `${axisWidth(ticks)}px` }}>
       <Grid ticks={ticks} />
+      {area && <Area values={columns.map(column => column.unknown ? null : column.sum / top)} color={colors[0]!.color} />}
       <div ref={row} className="cb-columns" role="group" aria-label={label} onKeyDown={event => walkMarks(event)}>
         {columns.map((column, i) => (
           <button
-            key={column.key} type="button" data-mark className="cb-column" tabIndex={i ? -1 : 0} aria-label={column.label} aria-current={column.now ? 'date' : undefined}
+            key={column.key} type="button" data-mark className={column.pale ? 'cb-column pale' : 'cb-column'} aria-pressed={column.on} tabIndex={i ? -1 : 0} aria-label={column.label} aria-current={column.now ? 'date' : undefined}
             aria-disabled={column.onOpen ? undefined : true} onClick={column.onOpen} style={{ '--t': `${column.sum / top} * var(--h, var(--chart-height))` }} {...tipOn(column.tip)}
           >
             <span>{(from === 'start' ? i : columns.length - 1 - i) % step ? '' : column.tick}</span>
-            <div>{column.values.map((value, j) => value > 0 && <i key={j} className={colors[j].hatched ? 'cb-hatch' : undefined} style={{ '--v': `${value / top * 100}%`, '--c': colors[j].color }} />)}</div>
+            <div>{column.flag && <s />}{!area && column.values.map((value, j) => value > 0 && <i key={j} className={colors[j].hatched ? 'cb-hatch' : undefined} style={{ '--v': `${value / top * 100}%`, '--c': colors[j].color }} />)}</div>
             {amounts && column.sum > 0 && <em aria-hidden="true">{column.amount}</em>}
           </button>
         ))}

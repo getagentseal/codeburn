@@ -31,6 +31,7 @@ const mocks = vi.hoisted(() => ({
   getOptimizeReport: vi.fn<(period: string, provider: string, range?: DateRange, background?: boolean) => Promise<OptimizeJsonReport>>(),
   getModels: vi.fn(),
   getSessions: vi.fn(),
+  getSessionParts: vi.fn(async () => []),
   getCompareModels: vi.fn(),
   getCompare: vi.fn(),
   getPeriodCompare: vi.fn(),
@@ -1012,12 +1013,11 @@ describe('the new design', () => {
 
   it('turns on and off in the running app without loading the open page again', async () => {
     localStorage.removeItem('codeburn.design')
-    mocks.getSessions.mockResolvedValue(sessionRows(3))
     const { container } = render(<App />)
-    fireEvent.keyDown(document, { key: '2', metaKey: true })
-    const search = await screen.findByPlaceholderText(/Search project/)
-    fireEvent.change(search, { target: { value: 'abc' } })
-    const page = container.querySelector('.body')
+    fireEvent.keyDown(document, { key: '4', metaKey: true })
+    await waitFor(() => expect(mocks.getSpendFlow).toHaveBeenCalled())
+    await waitFor(() => expect(container.querySelector('.body')!.childElementCount).toBeGreaterThan(0))
+    const page = container.querySelector('.body')!, inside = page.firstElementChild
     expect(container.querySelector('.cb')).toBeNull()
     const [listen, forget] = [vi.spyOn(document, 'addEventListener'), vi.spyOn(document, 'removeEventListener')]
     const names = (spy: typeof listen | typeof forget) => spy.mock.calls.filter(([type]) => type === 'pointerover').length
@@ -1027,9 +1027,8 @@ describe('the new design', () => {
     expect(container.querySelector('.cb-sidebar')).not.toBeNull()
     expect(container.querySelector('.sb, .bar, .hint')).toBeNull()
     expect(container.querySelector('.body')).toBe(page)
-    expect(screen.getByPlaceholderText(/Search project/)).toBe(search)
-    expect(search).toHaveValue('abc')
-    expect(page!.closest('.cb')).toBeNull()
+    expect(page.firstElementChild).toBe(inside)
+    expect(page.closest('.cb')).toBeNull()
 
     turn('today')
     expect(names(forget)).toBe(1)
@@ -1037,6 +1036,68 @@ describe('the new design', () => {
     expect(container.querySelector('.cb')).toBeNull()
     expect(container.querySelector('.sb')).not.toBeNull()
     expect(container.querySelector('.body')).toBe(page)
+    expect(page.firstElementChild).toBe(inside)
+  })
+
+  it('draws its own Sessions, where a search leaves the open one, and the open one stays in the design of before', async () => {
+    mocks.getSessions.mockResolvedValue(sessionRows(3).map((row, i) => ({ ...row, title: `Task ${i}` })))
+    const { container } = render(<App />)
+    fireEvent.keyDown(document, { key: '2', metaKey: true })
+    const search = await screen.findByRole('searchbox', { name: 'Search sessions' }), names = () => [...container.querySelectorAll('[data-session]')].map(row => row.textContent)
+    await waitFor(() => expect(names()).toEqual(['Task 0', 'Task 1', 'Task 2']))
+    fireEvent.click(screen.getByRole('button', { name: 'Task 1' }))
+    expect(await screen.findByRole('heading', { level: 1, name: 'Session' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 2, name: 'Task 1' })).toBeInTheDocument()
+    fireEvent.change(search, { target: { value: 'task 2' } })
+    expect(screen.getByRole('heading', { level: 1, name: 'Sessions' })).toBeInTheDocument()
+    await waitFor(() => expect(names()).toEqual(['Task 2']))
+    fireEvent.click(screen.getByRole('button', { name: 'Task 2' }))
+    turn('today')
+    expect(container.querySelector('.cb')).toBeNull()
+    expect(container.querySelector('.body')!.textContent).toContain('Task 2')
+  })
+
+  it('goes back past a session that is gone, and starts the list anew from the sidebar and from another page', async () => {
+    const rows = sessionRows(3).map((row, i) => ({ ...row, title: `Task ${i}` }))
+    mocks.getSessions.mockResolvedValue(rows)
+    const { container } = render(<App />)
+    const heading = (name: string) => screen.findByRole('heading', { level: 1, name }), page = (name: string) => fireEvent.click(within(container.querySelector<HTMLElement>('.cb-sidebar')!).getByRole('button', { name }))
+    await heading('Overview')
+    page('Sessions')
+    fireEvent.click(await screen.findByRole('button', { name: 'Task 1' }))
+    await heading('Session')
+    page('Sessions')
+    await heading('Sessions')
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search sessions' }), { target: { value: 'task 2' } })
+    await waitFor(() => expect(container.querySelectorAll('[data-session]')).toHaveLength(1))
+    page('Spend')
+    await heading('Spend')
+    page('Sessions')
+    await waitFor(() => expect(container.querySelectorAll('[data-session]')).toHaveLength(3))
+    expect(screen.getByRole('searchbox', { name: 'Search sessions' })).toHaveValue('')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Task 1' }))
+    await heading('Session')
+    mocks.getSessions.mockResolvedValue([rows[0]!, rows[2]!])
+    fireEvent.click(screen.getByRole('button', { name: /^Refresh, refreshed/ }))
+    await heading('Sessions')
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    await heading('Spend')
+  })
+
+  it('compares the sessions with the Overview only when both are of this computer', async () => {
+    mocks.getOverview.mockResolvedValue(samplePayload(sampleBlock()))
+    mocks.getSessions.mockResolvedValue(sessionRows(3))
+    localStorage.setItem('codeburn.scope', 'local')
+    const { container, unmount } = render(<App />)
+    await screen.findByRole('heading', { level: 1, name: 'Overview' })
+    fireEvent.keyDown(document, { key: '2', metaKey: true })
+    await waitFor(() => expect(container.querySelector('.cb-tile .cb-hint')?.textContent).toContain('The Overview counts'))
+    unmount()
+    localStorage.setItem('codeburn.scope', 'combined')
+    const other = render(<App />)
+    await waitFor(() => expect(other.container.querySelectorAll('[data-session]')).toHaveLength(3))
+    expect(other.container.querySelector('.cb-tile .cb-hint')!.textContent).not.toContain('The Overview counts')
   })
 
   it('asks for the chosen dates', async () => {

@@ -1,0 +1,43 @@
+import stripAnsi from 'strip-ansi'
+
+import { cleanSessionTitle } from './granular-history.js'
+import { typedText } from './opening-prompt.js'
+import { cutAt, redact } from './session-why.js'
+import type { SessionRow } from './sessions-report.js'
+import type { ProjectSummary, SessionSummary } from './types.js'
+
+/// These turn the text around them, up to the end of the line.
+const TURNS_TEXT = /[\u202A-\u202E\u2066-\u2069]/g
+
+/// Control codes go first, or they could split a secret so that it isn't recognised.
+const nameOf = (text: string | undefined): string | undefined => text ? cleanSessionTitle(redact(cutAt(stripAnsi(text).replace(TURNS_TEXT, ''), 1000))) : undefined
+
+/// Cursor's chat records keep each prompt together with its answer, and nothing tells where one ends.
+const holdsAnswers = (session: SessionSummary) => session.turns.some(turn => turn.assistantCalls.some(call => call.provider === 'cursor' && !call.deduplicationKey.startsWith('cursor:host:')))
+
+/// The first prompt somebody typed.
+function openingOf(session: SessionSummary): string | undefined {
+  if (holdsAnswers(session)) return undefined
+  for (const message of [session.openingPrompt ?? '', ...session.turns.map(turn => turn.userMessage)]) {
+    const text = typedText(message)
+    if (text) return nameOf(text)
+  }
+  return undefined
+}
+
+/// A tool's own title, else the first prompt somebody typed.
+export function sessionName(title: string | undefined, session: SessionSummary | undefined): string | undefined {
+  return nameOf(title) ?? (session && openingOf(session))
+}
+
+/// What a list needs to name and find a session: the opening prompt of one without a title, its branches and the
+/// project as the Overview calls it. `rows` must be the exact `aggregateSessions(projects)` output.
+export function describeSessions(rows: SessionRow[], projects: ProjectSummary[], placeOf: (project: ProjectSummary) => SessionRow['place']): SessionRow[] {
+  const sessions = projects.flatMap(project => { const place = placeOf(project); return project.sessions.map(session => ({ session, place })) })
+  return rows.map((row, i) => {
+    const { session, place } = sessions[i]!
+    const title = nameOf(row.title), opening = title ? undefined : openingOf(session)
+    const branches = [...new Set(session.turns.flatMap(turn => turn.gitBranch ? [turn.gitBranch] : []))]
+    return { ...row, title: title ?? '', ...(opening ? { opening } : {}), ...(branches.length ? { branches } : {}), ...(place ? { place } : {}) }
+  })
+}

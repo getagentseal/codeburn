@@ -296,7 +296,7 @@ export const nextOverview: SectionCatalog = {
     'next.over.figures.about': 'À peu près comme avant',
     'next.over.figures.point': '{change} point contre {before}',
     'next.over.figures.points': '{change} points contre {before}',
-    'next.over.figures.helpers': 'Dont {sessions} de sous-agents.',
+    'next.over.figures.helpers': 'Dont {sessions} d\'assistants.',
     'next.over.figures.eachAtMost': 'au plus {amount} par session',
     'next.over.figures.each': '{amount} par session',
     'next.over.figures.rework': '{amount} en reprises',

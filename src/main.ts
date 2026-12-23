@@ -24,7 +24,7 @@ import { behavioralCallWeight } from './behavioral-weight.js'
 import { CATEGORY_LABELS, type DateRange, type ProjectSummary, type TaskCategory } from './types.js'
 import type { AppliedFix } from './act/types.js'
 import { aggregateModelEfficiency } from './model-efficiency.js'
-import { advancePayloadClock, buildPayloadProjects, buildPeriodData, buildMenubarPayloadForRange, buildDurablePeriod, getDailyCacheConfigHash, SERVE_HYDRATION_ENV, type DurablePeriod } from './usage-aggregator.js'
+import { advancePayloadClock, buildPayloadProjects, buildPeriodData, buildMenubarPayloadForRange, buildDurablePeriod, getDailyCacheConfigHash, projectPlaces, SERVE_HYDRATION_ENV, type DurablePeriod } from './usage-aggregator.js'
 import { aggregateProjectsIntoDays, dateKeyInTz } from './day-aggregator.js'
 import { buildPeriodDiffReport, defaultSevenDayRanges, diffSessions, dayKeyToRange, historyBasis, localRangeInfo } from './period-diff.js'
 import { loadStatusSnapshot, saveStatusSnapshot } from './session-cache.js'
@@ -3215,7 +3215,7 @@ program
   .option('--by-work-unit', 'Group sessions into provider-recorded work units: one row per orchestration root with its delegated children folded beneath')
   .option('--contributions', 'JSON only: attach per-session contribution segments (day, category, branch, model, PR) to each row')
   .option('--part <i/n>', 'With --contributions: only slice i of n (0-based), as {index, row} entries in report order')
-  .option('--id <id>', 'With --why: the Claude Code, Grok Build, Antigravity or Copilot session to explain')
+  .option('--id <id>', 'With --why: the Claude Code, Grok Build, Antigravity or Copilot session to explain. With --contributions: only this session')
   .option('--why', 'Explain why one session cost what it did: findings, spend by prompt, steps (needs --id; Claude Code and Grok Build, or Antigravity and Copilot from their stored data)')
   .option('--no-pager', 'Print the complete table directly instead of opening the interactive browser')
   .option('--project <name>', 'Show only projects matching name (repeatable)', collect, [])
@@ -3227,7 +3227,7 @@ program
     assertRoute(opts.route, 'sessions')
     assertBilling(opts.billing, 'sessions')
     const identity = await resolveIdentityFlag(opts.identity, 'sessions')
-    if (opts.why || opts.id) {
+    if (opts.why || (opts.id && !opts.contributions)) {
       if (!opts.why || !opts.id) {
         process.stderr.write('codeburn sessions: --why and --id go together (codeburn sessions --id <id> --why).\n')
         process.exit(1)
@@ -3323,7 +3323,7 @@ program
       process.stdout.write(table + `\nRows sum to $${shownAttributed.toFixed(2)} attributed across ${runs} run${runs === 1 ? '' : 's'} (${sessions} PR-linked session${sessions === 1 ? '' : 's'}${subagentNote}). $${unattributedCost.toFixed(2)} of that spend was not tied to a specific PR.${approxNote}\n`)
       return
     }
-    const rows = aggregateSessions(projects)
+    const rows = opts.format === 'json' ? (await import('./session-name.js')).describeSessions(aggregateSessions(projects), projects, projectPlaces(projects)) : aggregateSessions(projects)
     const { resolveWorkUnits } = await import('./work-units.js')
     const { sessionTool } = await import('./session-output.js')
     const resolution = resolveWorkUnits(projects.flatMap(project => project.sessions.map(session => ({
@@ -3333,7 +3333,8 @@ program
     }))))
     if (opts.contributions) {
       const { foldContributionRows, selectContributionPart, withContributions } = await import('./session-contributions.js')
-      const report = foldContributionRows(withContributions(rows, projects), resolution)
+      const all = foldContributionRows(withContributions(rows, projects), resolution)
+      const report = opts.id ? all.filter(row => row.sessionId === opts.id) : all
       process.stdout.write(JSON.stringify(part ? selectContributionPart(report, part) : report, null, 2) + '\n')
       return
     }

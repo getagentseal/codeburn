@@ -17,7 +17,7 @@ import type { Ways } from './open'
 import { planCounts, planLooks, type Look, type PlanLook } from './plans'
 import { monthCourse } from './story'
 
-// ————— plans —————
+// --- plans ---
 
 /** Null while the limits are read, empty for someone without a plan. */
 export function usePlanLooks(usedTools: ReadonlySet<string>, refreshToken: number): PlanLook[] | 'failed' | null {
@@ -86,7 +86,7 @@ export function PlansCard({ plans, ways }: { plans: PlanLook[] | 'failed'; ways:
   )
 }
 
-// ————— what could be saved —————
+// --- what could be saved ---
 
 const WAYS = 3
 const SHORT = 200
@@ -140,7 +140,7 @@ export function SavingsCard({ snapshot, wide, localSavings, refreshToken, enable
   )
 }
 
-// ————— this month —————
+// --- this month ---
 
 const COURSE_HEIGHT = 104
 const COURSE_TOP = 96
@@ -207,7 +207,7 @@ function PlanPrice({ status, now }: { status: StatusJson | null; now: number }) 
   return <p className="cb-hint foot">{t(plans.length === 1 ? 'next.over.month.price.one' : 'next.over.month.price.other', { price: formatConverted(price), count: plans.length, worth: formatConverted(worth) })}</p>
 }
 
-// ————— all computers —————
+// --- all computers ---
 
 export function ComputersCard({ usage }: { usage: CombinedUsage }) {
   const total = usage.combined.cost

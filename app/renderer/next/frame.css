@@ -17,6 +17,7 @@
 .cb-bar > .next-title { flex: 1 1 210px; }
 .next-menus { display: flex; flex: none; gap: 12px; }
 .next-only-icon { padding-inline: 6px; }
+.next-search { flex: 1 1 160px; max-width: 230px; }
 .win-next > .ct { container: next-main / inline-size; }
 @container next-main (max-width: 760px) {
   .cb-bar .cb-segments button { padding-inline: 7px; }

@@ -4,7 +4,7 @@
  *  the webview answers those itself, without a round trip. */
 export const FORWARDED_METHODS = [
   'getQuota', 'getOverview', 'getTimeline', 'getPlans', 'getActReport', 'getModels',
-  'getSessions', 'getSessionsContributions', 'getSessionWhy', 'getCompareModels', 'getCompare',
+  'getSessions', 'getSessionsContributions', 'getSessionParts', 'getSessionWhy', 'getCompareModels', 'getCompare',
   'getPeriodCompare', 'getPeriodCompareSessions', 'getCompareCohortModels', 'getCompareCohort',
   'getYield', 'stopYield', 'getSpendFlow', 'getBranchSpend', 'getOptimizeReport', 'getOptimizeSnapshot',
   'getDevices', 'getDevicesScan', 'getShareStatus', 'getIdentity', 'getAliases', 'getProxyPaths',

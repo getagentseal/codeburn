@@ -1,15 +1,11 @@
-import stripAnsi from 'strip-ansi'
-
 import { parseDateRangeFlags, shiftDay } from './cli-date.js'
 import { toDateString, type DailyEntry, type ProjectDayStats } from './daily-cache.js'
 import { aggregateProjectsIntoDays } from './day-aggregator.js'
 import { isBehavioralTurn } from './behavioral-weight.js'
-import { cleanSessionTitle } from './granular-history.js'
 import { modelRowKey } from './models.js'
-import { typedText } from './opening-prompt.js'
 import { AGGREGATE_ONLY_PROVIDER } from './parser.js'
+import { sessionName } from './session-name.js'
 import { callBillableOutputTokens } from './session-output.js'
-import { cutAt, redact } from './session-why.js'
 import type { foldedSessionRows } from './sessions-report.js'
 import { spendProjectIdentity } from './spend-flow.js'
 import { toolOf } from './tools.js'
@@ -492,20 +488,6 @@ function hoursOf(period: OverviewPeriod, calls: Call[]): OverviewBlock['hours'] 
   }
   const total = period.days.reduce((a, day) => a + day.cost, 0)
   return { from, to, ...(days ? { days } : {}), cells: [...cells.values()].sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(([row, hour, cost]) => [row, hour, round(cost)]), missing: round(Math.max(0, total - known)) }
-}
-
-/// Control codes go first, or they could split a secret so that it isn't recognised.
-const nameOf = (text: string | undefined): string | undefined => text ? cleanSessionTitle(redact(cutAt(stripAnsi(text), 1000))) : undefined
-
-/// A tool's own title, else the first prompt somebody typed.
-function sessionName(title: string | undefined, session: SessionSummary | undefined): string | undefined {
-  const own = nameOf(title)
-  if (own || !session) return own
-  for (const message of [session.openingPrompt ?? '', ...session.turns.map(turn => turn.userMessage)]) {
-    const text = typedText(message)
-    if (text) return nameOf(text)
-  }
-  return undefined
 }
 
 function sessionsOf(input: OverviewInput): OverviewBlock['sessions'] {

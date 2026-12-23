@@ -13,7 +13,7 @@ const MISSING = 0.1
 export const mostlyKnown = (missing: number, total: number) => missing <= total * MISSING
 const COLORS = 5
 
-// ————— what is compared with what —————
+// --- what is compared with what ---
 
 export type Than =
   | { kind: 'yesterday'; time: string }
@@ -52,7 +52,7 @@ export function trendOf(now: number, before: number): { kind: 'more' | 'less' | 
   return { kind: change > 0 ? 'more' : 'less', by: Math.abs(change) }
 }
 
-// ————— the parts of a split —————
+// --- the parts of a split ---
 
 export type Part = {
   id: string
@@ -103,7 +103,7 @@ export function partsOf(by: SplitBy, split: OverviewSplit, colors: Map<string, s
 
 export const hasTokens = (split: OverviewSplit) => split.rows.some(row => row.tokens !== undefined)
 
-// ————— the chart —————
+// --- the chart ---
 
 export type Column = {
   at: string | number
@@ -149,7 +149,7 @@ export function averageOf(block: OverviewBlock, columns: Column[]): number | nul
   return known.length > 2 && sum > 0 ? sum / known.length : null
 }
 
-// ————— what changed —————
+// --- what changed ---
 
 export type Move = { id: string; name: string | undefined; before: number; now: number; by: number; isNew?: true }
 export type Moves = {
@@ -200,7 +200,7 @@ export function reasonOf(moves: Moves, rose: boolean): { name: string; most: boo
   return first?.name && all > 0 ? { name: first.name, most: Math.abs(first.by) / all > 0.5 } : null
 }
 
-// ————— from model to project to kind of work —————
+// --- from model to project to kind of work ---
 
 export type Stop = { id: string; column: number; index: number; name: string | null; cost: number; top: number; height: number; color?: string }
 export type Band = { id: string; from: Stop; to: Stop; model: number; color: string; cost: number; path: string; trips: number[] }
@@ -268,7 +268,7 @@ export function streamOf(flow: OverviewBlock['flow'], colorOf: (model: string) =
   return { stops: columns.flat(), bands: bands.map(band => ({ ...band, path: bandPath(band, 1) })), height: STREAM_HEIGHT, trips, bandPath }
 }
 
-// ————— models side by side —————
+// --- models side by side ---
 
 export type ModelRow = {
   name: string
@@ -312,7 +312,7 @@ export function promptPrices(block: OverviewBlock): { kind: 'none' } | { kind: '
   return { kind: 'apart', high: high.name, low: low.name, times }
 }
 
-// ————— when —————
+// --- when ---
 
 export type HourGrid = { hours: number[]; rows: Array<{ day?: string; weekday?: number; cells: number[]; sum: number }>; max: number; best: { from: number; share: number }; missing: boolean }
 
@@ -346,7 +346,7 @@ export function hourGrid(block: OverviewBlock): HourGrid | null {
   return { hours: span, rows, max: Math.max(...rows.flatMap(row => row.cells)), best, missing: !mostlyKnown(hours.missing, whole) }
 }
 
-// ————— this month —————
+// --- this month ---
 
 export type MonthCourse = { month: string; days: number; now: number[]; before: number[] | null; soFar: number; end: number; beforeByNow: number | null; /** How many used days the forecast rests on. Too few make none. */ basis: number }
 
@@ -383,7 +383,7 @@ export function monthCourse(daily: DailyHistoryEntry[], firstDay: string | null,
   }
 }
 
-// ————— did it ship —————
+// --- did it ship ---
 
 export type Shipped = { commits: number; perCommit: number | null; parts: Array<{ id: 'committed' | 'notShipped' | 'reverted' | 'unclear'; share: number; cost: number }>; known: number }
 

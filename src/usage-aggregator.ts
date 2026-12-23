@@ -1723,6 +1723,17 @@ export function advancePayloadClock(payload: MenubarPayload, timelineRange: Date
 }
 
 type Placed = Map<string, { key: string; name: string }>
+
+/// The project a folder belongs to, by the name the Overview shows for it.
+export function projectPlaces(projects: ProjectSummary[]): (project: ProjectSummary) => { key: string; name: string } | undefined {
+  const placed: Placed = new Map()
+  buildPayloadProjects(projects, null, homedir(), null, placed)
+  const names = apart(new Map([...placed.values()].map(row => [row.key, row.name])))
+  return ({ project, projectPath }) => {
+    const row = placed.get(spendProjectIdentity({ project, projectPath }).id) ?? placed.get(project)
+    return row && { key: row.key, name: names.get(row.key) ?? row.name }
+  }
+}
 type OverviewRead = Omit<OverviewPeriod, 'dayProject' | 'liveProject'>
 
 /// The day before one that is still running, up to the same time of day. Null when its calls do not account for

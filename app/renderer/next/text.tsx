@@ -2,7 +2,9 @@ import { Fragment, type ReactNode } from 'react'
 
 import { localeTag, t } from '../i18n'
 import { formatMoney } from '../lib/format'
-import { dayOf, shiftDays } from './frame/dates'
+import { localDateKey } from '../lib/period'
+import type { DateRange, Period } from '../lib/types'
+import { dayOf, rangeText, shiftDays } from './frame/dates'
 
 /** A translated sentence whose {parts} are elements. */
 export function Words({ id, parts }: { id: string; parts: Record<string, ReactNode> }) {
@@ -29,6 +31,14 @@ export const plainDay = (key: string) => inWords(key, { day: 'numeric', month: '
 export const shortDay = (key: string) => inWords(key, { day: 'numeric', month: 'short', ...yearOf(key) })
 export const weekdayName = (key: string, weekday: 'long' | 'short' = 'long') => inWords(key, { weekday })
 export const monthName = (key: string, month: 'long' | 'short' = 'long') => inWords(`${key.slice(0, 7)}-01`, { month })
+
+/** "in the last 7 days", to end a sentence with. */
+export function whenText(period: Period, range: DateRange | null, firstDay: string | null): string {
+  if (range) return range.from === range.to ? t('next.over.when.day', { day: longDay(range.from) }) : t('next.over.when.range', { days: rangeText(range) })
+  if (period === 'month') return t('next.over.when.month', { month: monthName(localDateKey(new Date())) })
+  if (period === 'lifetime' && firstDay) return t('next.over.when.since', { day: plainDay(firstDay) })
+  return t(`next.over.when.${period}`)
+}
 
 /** Where months begin over a stretch of days, at most `most` of them. Past a year, January is named by its year. */
 export function monthMarks(from: string, days: number, most: number): Array<{ at: number; text: string }> {
