@@ -10,7 +10,7 @@ import { Card, Ghost } from '../overview/Card'
 import { useKept } from '../place'
 import { inRow, sentences } from '../plans/words'
 import { monthMarks, monthName, percentText } from '../text'
-import { apart, leftOutOf, strataOf, surenessOf, type Layer, type Strata } from './rules'
+import { apart, leftOutOf, noneOf, strataOf, surenessOf, type Layer, type Strata } from './rules'
 import { counted, countTicks, momentOf, whole } from './words'
 
 /** Of the lines that sessions committed, how many main still has. */
@@ -26,7 +26,7 @@ export function LinesCard({ report, at, old, looking, running, error, request, s
   const meter = running?.share != null && <span className="cb-meter" aria-hidden="true"><i style={{ '--v': `${running.share * 100}%` }} /></span>
 
   if (!report || !strata) {
-    const left = report ? leftOutOf(report) : [], none = report && (report.notOnMain.added > 0 ? 'waiting' : left.some(({ id }) => id !== 'sessions') ? 'uncounted' : left.length ? 'unnamed' : 'none')
+    const none = report && noneOf(report)
     return (
       <Card className="cb-results-ask" title={t(none ? `next.results.lines.${none}` : 'next.results.lines.ask')} hint={none ? dated('next.results.lines.covers') : t('next.results.lines.why')} action={button}>
         {status}{meter}

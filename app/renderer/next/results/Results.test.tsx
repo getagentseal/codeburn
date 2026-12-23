@@ -168,7 +168,7 @@ describe('the lines', () => {
     const own = card(/^What is left of the lines written in December$/)
     expect(own.querySelector('svg path')).toBeNull()
     expect(own.querySelector('.cb-legend')!.textContent).toBe('Still there270, 90%Changed or removed30, 10%')
-    expect(own.textContent).toContain('From the second month on')
+    expect(own.textContent).toContain('Once the lines of two months are here')
   })
 
   it('say where they rest on time, once that is most of them', async () => {
@@ -182,13 +182,15 @@ describe('the lines', () => {
   })
 
   it('name what is not on main and what is left out', async () => {
-    checked(sampleReport({ notOnMain: { commits: 1, added: 1_200 }, leftOut: { lines: 1, sessions: 2, commits: { others: 0, dropped: 0, 'no-main': 0, 'partial-clone': 0, gone: 1, unreadable: 0, unclear: 0, time: 4 } } }))
+    checked(sampleReport({ notOnMain: { commits: 1, added: 1_200 }, leftOut: { lines: 1, sessions: 2, commits: { others: 2, mixed: 1, 'no-lines': 1, dropped: 0, 'no-main': 0, 'partial-clone': 0, gone: 1, unreadable: 0, unclear: 0, time: 4 } } }))
     await show()
     expect(terms()['Not on the main branch']).toBe('1,200 lines in 1 commit, not counted until they are merged')
     const left = screen.getByText('What is left out').closest('details')!
     expect(left.textContent).toContain('What can\'t be known never counts as removed.')
     expect([...left.querySelectorAll('li')].map(line => line.textContent)).toEqual([
-      '1 line in lock files, copied-in packages, generated files or files git could not follow', '1 commit in a repository that is no longer in its place',
+      '1 line in lock files, copied-in packages, generated files, very large files or files git could not follow',
+      '2 commits that aren\'t known to be yours, made while a session ran or part of a squash', '1 commit that several people wrote, and git no longer shows whose line is whose',
+      '1 commit that added no lines that count', '1 commit that is no longer there, or whose repository isn\'t',
       '4 commits in projects that were not reached in the time limit', '2 sessions that changed files, but don\'t say what they committed',
     ])
   })
@@ -197,8 +199,11 @@ describe('the lines', () => {
     ['No session committed anything in the last 12 months', {}],
     ['Your sessions don\'t say what they committed', { leftOut: { sessions: 4 } }],
     ['The lines of your sessions can\'t be counted', { leftOut: { sessions: 4, commits: { gone: 2 } } }],
+    ['The lines of your sessions can\'t be counted', { leftOut: { lines: 3 } }],
+    ['The commits of your sessions added no lines that count', { leftOut: { lines: 9, sessions: 1, commits: { 'no-lines': 1, others: 4 } } }],
+    ['No commit made while a session ran is known to be yours', { leftOut: { sessions: 1, commits: { others: 4 } } }],
     ['The commits of your sessions are not on the main branch yet', { notOnMain: { commits: 2, added: 9 }, leftOut: { commits: { gone: 2 } } }],
-  ])('say so without a line: %s', async (title, over: { notOnMain?: LinesReport['notOnMain']; leftOut?: { sessions?: number; commits?: object } }) => {
+  ])('say so without a line: %s', async (title, over: { notOnMain?: LinesReport['notOnMain']; leftOut?: { lines?: number; sessions?: number; commits?: object } }) => {
     const none = reportOf({})
     checked({ ...none, ...over, leftOut: { ...none.leftOut, ...over.leftOut, commits: { ...none.leftOut.commits, ...over.leftOut?.commits } } })
     await show()
@@ -569,7 +574,7 @@ describe('the page', () => {
 
   it.each(LOCALES)('is whole in %s, without a key or a hole', async locale => {
     setCurrentLocale(locale)
-    checked(sampleReport({ notOnMain: { commits: 1, added: 9 }, leftOut: { lines: 1, sessions: 2, commits: { others: 1, dropped: 1, 'no-main': 1, 'partial-clone': 2, gone: 1, unreadable: 2, unclear: 1, time: 4 } } }))
+    checked(sampleReport({ notOnMain: { commits: 1, added: 9 }, leftOut: { lines: 1, sessions: 2, commits: { others: 1, mixed: 1, 'no-lines': 1, dropped: 1, 'no-main': 1, 'partial-clone': 2, gone: 1, unreadable: 2, unclear: 1, time: 4 } } }))
     await show({ filtered: true })
     expect(text()).not.toMatch(/next\.|undefined|NaN|[{}]/)
     expect(text()).not.toMatch(/[\u2013\u2014]/)
