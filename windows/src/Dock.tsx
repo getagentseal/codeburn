@@ -15,6 +15,16 @@ import {
   type QuotaState,
 } from './lib/quota'
 import {
+  accountWindow,
+  ageLabel,
+  cardAccounts,
+  isCurrent,
+  otherLimits,
+  refreshClaudeAccounts,
+  subscribeClaudeAccounts,
+  type ClaudeAccount,
+} from './lib/claudeAccounts'
+import {
   DEFAULT_DOCK_PREFS,
   autoSeed,
   loadDockPrefs,
@@ -44,6 +54,7 @@ import {
 import {
   MAX_WINDOW_COLUMNS,
   MOTION,
+  accountListHeight,
   alongPad,
   bezier,
   bubblePath,
@@ -384,6 +395,66 @@ function drawsWindows(connection: Connection): boolean {
   return connection !== 'disconnected' && connection !== 'terminalFailure'
 }
 
+function AccountCell({ g, window, current }: { g: GlanceMetrics; window: QuotaWindow | null; current: boolean }) {
+  if (!window) return <span className="dock-account-cell dock-account-unknown">Unknown</span>
+  const used = pct(window.usedPct)
+  return (
+    <span className="dock-account-cell">
+      {current ? (
+        <GaugeText className="dock-account-pct" label={`${used}%`} fraction={used / 100} lineHeight={g.accountName} />
+      ) : (
+        // No colour: an old share must not pass for a fine one.
+        <span className="dock-account-pct is-old">{used}%</span>
+      )}
+      <span className="dock-account-detail">{resetsIn(window.resetsAt)}</span>
+    </span>
+  )
+}
+
+/// Every Claude account in place of the one account's windows, one line per text.
+export function Accounts({ g, accounts, now }: { g: GlanceMetrics; accounts: ClaudeAccount[]; now: number }) {
+  const others = accounts.map((account) => otherLimits(account, now))
+  return (
+    <section className="dock-glance-block">
+      <div className="dock-glance-caption dock-account-head">
+        <span className="dock-account-who">Account</span>
+        <span className="dock-account-cell">5-hour</span>
+        <span className="dock-account-cell">Week</span>
+      </div>
+      <div className="dock-accounts" style={{ height: accountListHeight(g, others.map((rows) => (rows.length > 0 ? 2 : 1))) }}>
+        {accounts.map((account, index) => {
+          const { reading } = account
+          const current = reading !== null && isCurrent(reading, now)
+          const detail = reading && [reading.plan, current ? null : ageLabel(reading.at, now)].filter(Boolean).join(' · ')
+          return (
+            <div className="dock-account" key={account.id}>
+              <div className="dock-account-row">
+                <span className="dock-account-who">
+                  <span className="dock-account-name" title={account.name}>{account.name}</span>
+                  <span className="dock-account-detail">{detail}</span>
+                </span>
+                {reading ? (
+                  <>
+                    <AccountCell g={g} window={accountWindow(account, '5-hour', now)} current={current} />
+                    <AccountCell g={g} window={accountWindow(account, 'Weekly', now)} current={current} />
+                  </>
+                ) : (
+                  <span className="dock-account-none">{account.isSignedOut ? 'Not connected' : 'No reading yet'}</span>
+                )}
+              </div>
+              {others[index].length > 0 ? (
+                <span className="dock-account-detail">
+                  {others[index].map((row) => `${displayLabel(row.label)} ${pct(row.usedPct)}%`).join(', ')}
+                </span>
+              ) : null}
+            </div>
+          )
+        })}
+      </div>
+    </section>
+  )
+}
+
 /// The glance popover. Sections stack at fixed heights, every one a whole pixel, separated by
 /// hairlines drawn as overlays so a rule never adds a pixel the height did not reserve. The
 /// page measures the result and Rust lays the window out around it.
@@ -391,6 +462,7 @@ function Detail({
   m,
   provider,
   quota,
+  accounts,
   glance,
   budget,
   loading,
@@ -399,6 +471,7 @@ function Detail({
   m: Metrics
   provider: Provider
   quota: QuotaState
+  accounts: ClaudeAccount[]
   glance: Glance
   budget: number | null
   loading: boolean
@@ -413,7 +486,9 @@ function Detail({
   const sessions = profile ? sessionsForSource(glance, provider.id) : sessionsFor(glance, provider.id)
   const today = profile && provider.today ? provider.today : glance.today
   const windows = provider.windows.slice(0, MAX_WINDOW_COLUMNS)
-  const footer = footerLines(provider, fetchedAt, now)
+  // An expired login of the first account says nothing about the others, so they stay.
+  const drawsAccounts = accounts.length > 1 && connection !== 'disconnected'
+  const footer = footerLines(drawsAccounts ? { ...provider, windows: [] } : provider, fetchedAt, now)
   const action = loading ? null : connectionAction(provider)
   // A single window has no siblings to line up with, so it reads as a left-aligned figure
   // rather than as a lone centred digit.
@@ -427,7 +502,11 @@ function Detail({
           <ProviderGlyph id={baseId} size={m.detailGlyphSize} />
         </span>
         <span className="dock-glance-name">{title}</span>
-        {provider.plan ? <span className="dock-glance-plan">{provider.plan}</span> : null}
+        {drawsAccounts ? (
+          <span className="dock-glance-plan">{accounts.length} accounts</span>
+        ) : provider.plan ? (
+          <span className="dock-glance-plan">{provider.plan}</span>
+        ) : null}
       </header>
 
       {connection === 'loading' ? <p className="dock-conn is-loading">Refreshing…</p> : null}
@@ -490,7 +569,9 @@ function Detail({
         </section>
       ) : null}
 
-      {drawsWindows(connection) ? (
+      {drawsAccounts ? (
+        <Accounts g={g} accounts={accounts} now={now} />
+      ) : drawsWindows(connection) ? (
         <section className={`dock-glance-windows${footer.length > 0 ? ' has-rule' : ''}`}>
           {windows.length === 0 ? (
             <p className="dock-budget-line">
@@ -586,6 +667,11 @@ function dockVars(m: Metrics): CSSProperties {
     '--glance-window-pct': `${g.windowPercent}px`,
     '--glance-window-reset': `${g.windowReset}px`,
     '--glance-window-gap': `${g.windowGap}px`,
+    '--glance-account-name': `${g.accountName}px`,
+    '--glance-account-detail': `${g.accountDetail}px`,
+    '--glance-account-gap': `${g.accountGap}px`,
+    '--glance-account-col': `${g.accountColumn}px`,
+    '--glance-account-col-gap': `${g.accountColumnGap}px`,
     '--glance-connect-h': `${g.connectHeight}px`,
     '--glance-conn-loading': `${g.connLoading}px`,
     '--glance-conn-title': `${g.connTitle}px`,
@@ -621,6 +707,7 @@ function tuckedTransform(docked: boolean, edge: Edge, cross: number): string {
 
 export function Dock() {
   const [quota, setQuota] = useState<QuotaState>(EMPTY_QUOTA)
+  const [claudeAccounts, setClaudeAccounts] = useState<ClaudeAccount[]>([])
   // What the glance bubble draws beside the quota: the sessions running now and today's
   // totals. Rust caches the slice of every payload the popover's own fetch goes past.
   const [glance, setGlance] = useState<Glance>(EMPTY_GLANCE)
@@ -666,6 +753,7 @@ export function Dock() {
   // cadence with the mac's backoff and jitter, rather than the fixed five minutes this window
   // used to keep to itself, and it stops while nobody could see the rail.
   useEffect(() => subscribeQuota(setQuota), [])
+  useEffect(() => subscribeClaudeAccounts(setClaudeAccounts), [])
   useEffect(() => subscribeGlance(setGlance), [])
   useEffect(() => subscribeDailyBudget(setBudget), [])
 
@@ -694,6 +782,11 @@ export function Dock() {
     profilesModeRef.current = prefs.claudeProfiles
     if (prefsLoaded) void refreshQuota()
   }, [prefs.claudeProfiles, prefsLoaded])
+
+  // Rides along with the quota poll, so it stops when that does; the store keeps its own wait.
+  useEffect(() => {
+    if (prefsLoaded) void refreshClaudeAccounts(quota, prefs)
+  }, [prefsLoaded, prefs, quota, claudeAccounts])
 
   // Until the user edits the set in the settings window, a newly connected provider fills a
   // free slot. The resting provider stays the one already saved. The write reaches the
@@ -1267,6 +1360,7 @@ export function Dock() {
             m={m}
             provider={hoveredProvider}
             quota={quota}
+            accounts={hoveredProvider.id === 'claude' ? cardAccounts(claudeAccounts, quota) : []}
             glance={glance}
             budget={budget}
             loading={loading}

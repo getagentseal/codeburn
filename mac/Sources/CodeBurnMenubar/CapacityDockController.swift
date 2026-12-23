@@ -153,6 +153,7 @@ final class CapacityDockController {
             provider: provider,
             sessionCount: store.capacityDockLiveSessions(for: provider)?.count,
             hasToday: store.capacityDockToday(for: provider) != nil,
+            accounts: store.capacityDockAccounts(for: provider),
             tailEdge: model.detailTailEdge,
             scale: model.detailScale
         )

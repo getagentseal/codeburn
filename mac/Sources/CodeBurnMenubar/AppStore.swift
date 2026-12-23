@@ -245,9 +245,19 @@ final class AppStore {
     var capacityDockProvidersLoading: Set<String> = []
     var capacityDockProviderTransientFailures: Set<String> = []
     private var capacityDockProviderRefreshGenerations: [String: UInt64] = [:]
+    var claudeAccounts: [ClaudeAccount] = []
+    @ObservationIgnored var claudeAccountsReadInFlight = false
+    @ObservationIgnored var claudeAccountsLoad = 0
+    @ObservationIgnored var nextClaudeAccountsReadAt = Date.distantPast
+    /// Every login listed so far, by folder.
+    @ObservationIgnored var claudeLoginsSeen: [String: Set<String?>] = [:]
+    /// The login of `~/.claude` and since when the lists name it.
+    @ObservationIgnored var ownClaudeLogin: (accountID: String, since: Date)?
+    @ObservationIgnored var claudeAccountsDefaults = UserDefaults.standard
     @ObservationIgnored var capacityDockProviderQuotaService = CapacityDockProviderQuotaService.shared
     /// Injectable seams keep the quota refresh state machine testable without
     /// making the production tests contact provider endpoints.
+    @ObservationIgnored var claudeAccountsCommand: @Sendable ([String]) async throws -> Data = ClaudeAccountsCLI.run
     @ObservationIgnored var claudeQuotaFetcher: @Sendable () async throws -> SubscriptionUsage? = {
         try await ClaudeSubscriptionService.refreshIfBootstrapped()
     }

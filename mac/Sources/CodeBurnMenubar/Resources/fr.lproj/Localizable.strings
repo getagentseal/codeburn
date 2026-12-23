@@ -750,3 +750,16 @@
 "Downloads your own usage export with the Cursor app's login, at most once an hour." = "Télécharge votre propre export d'utilisation avec la connexion de l'app Cursor, au plus une fois par heure.";
 "Turned off by CODEBURN_CURSOR_SYNC=0" = "Désactivé par CODEBURN_CURSOR_SYNC=0";
 "Couldn't save the setting: config.json is invalid or locked" = "Impossible d'enregistrer le réglage : config.json est invalide ou verrouillé";
+
+/* MARK: Claude accounts in the Capacity Dock */
+"%lld accounts" = "%lld comptes";
+"Account" = "Compte";
+"No reading yet" = "Aucun relevé pour l'instant";
+"Claude accounts" = "Comptes Claude";
+"Account name" = "Nom du compte";
+"Remembered" = "Mémorisé";
+"Read before, and no folder is signed in to it now." = "Relevé auparavant ; aucun dossier n'y est connecté en ce moment.";
+"Add Account…" = "Ajouter un compte…";
+"Choose the Claude config folder of the account, for example `~/.claude-work`." = "Choisissez le dossier de configuration Claude du compte, par exemple `~/.claude-work`.";
+"The usage reports read an added folder too." = "Les rapports d'usage lisent aussi un dossier ajouté.";
+"Update the CodeBurn CLI to add and name accounts." = "Mettez à jour la CLI CodeBurn pour ajouter et nommer des comptes.";

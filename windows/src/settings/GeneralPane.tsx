@@ -17,6 +17,9 @@ import {
   DOCK_THEMES, canDeselect, loadDockPrefs, manageableProviders, onDockPrefsChanged,
   writeDockPrefs, type DockPrefs,
 } from '../lib/dockPrefs'
+import {
+  addClaudeAccount, cliMessage, loadClaudeAccounts, renameClaudeAccount, subscribeClaudeAccounts, type ClaudeAccount,
+} from '../lib/claudeAccounts'
 import { ProviderGlyph } from '../providerIcons'
 import { TelemetryNotice } from '../components/TelemetryNotice'
 import {
@@ -473,7 +476,81 @@ function CapacityDockSection({ quota }: { quota: QuotaState }) {
           )
         })
       )}
+      {manageable.includes('claude') && <ClaudeAccountRows />}
     </Group>
+  )
+}
+
+/// The mac's ClaudeAccountsSettings. The accounts are the CLI's own list, so a name given here
+/// shows in `codeburn quota` too.
+export function ClaudeAccountRows() {
+  const [accounts, setAccounts] = useState<ClaudeAccount[]>([])
+  const [error, setError] = useState<string | null>(null)
+  const [adding, setAdding] = useState(false)
+
+  const run = async (action: () => Promise<void>): Promise<boolean> => {
+    try {
+      await action()
+      setError(null)
+      return true
+    } catch (err) {
+      setError(cliMessage(err))
+      return false
+    }
+  }
+
+  useEffect(() => {
+    const stop = subscribeClaudeAccounts(setAccounts)
+    void run(loadClaudeAccounts)
+    return stop
+  }, [])
+
+  const add = async () => {
+    const folder = await invoke<string | null>('pick_directory', {
+      title: 'Choose the Claude config folder of the account.',
+    }).catch(() => null)
+    if (!folder) return
+    setAdding(true)
+    await run(() => addClaudeAccount(folder))
+    setAdding(false)
+  }
+
+  return (
+    <>
+      <Row label="Claude accounts" hint="The usage reports read an added folder too." />
+      {accounts.map(account => (
+        <ClaudeAccountRow key={account.id} account={account} onRename={name => run(() => renameClaudeAccount(account, name))} />
+      ))}
+      {error && <Note><span className="stg-error">{error}</span></Note>}
+      {accounts.length > 0 && (
+        <Row control={<button type="button" className="btn" disabled={adding} onClick={() => { void add() }}>Add Account...</button>} />
+      )}
+    </>
+  )
+}
+
+function ClaudeAccountRow({ account, onRename }: { account: ClaudeAccount; onRename: (name: string) => Promise<boolean> }) {
+  const [name, setName] = useState(account.name)
+  useEffect(() => setName(account.name), [account.name])
+
+  const save = async () => {
+    const typed = name.trim()
+    if (typed === '' || typed === account.name) return setName(account.name)
+    if (!await onRename(typed)) setName(account.name)
+  }
+
+  return (
+    <Row
+      label={<Field ariaLabel="Account name" value={name} onChange={setName} onCommit={() => { void save() }} width={190} />}
+      control={
+        <span
+          className="stg-path stg-account-folder"
+          title={account.folder ?? 'Read before, and no folder is signed in to it now.'}
+        >
+          {account.folder ?? 'Remembered'}
+        </span>
+      }
+    />
   )
 }
 

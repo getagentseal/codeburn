@@ -319,5 +319,6 @@ export function cleanText(value: string): string {
 
 /** A label as it may reach a terminal, at most 40 characters. */
 export function cleanLabel(value: string): string {
-  return cleanText(value).slice(0, MAX_LABEL).trim()
+  // A cut through an emoji leaves half of it, which other JSON readers refuse.
+  return cleanText(value).slice(0, MAX_LABEL).replace(/[\ud800-\udbff]$/, '').trim()
 }

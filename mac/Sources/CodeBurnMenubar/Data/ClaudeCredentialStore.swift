@@ -22,7 +22,7 @@ import Security
 ///      CodeBurn Keychain item remains a read-only continuity fallback.
 enum ClaudeCredentialStore {
     private static let bootstrapCompletedKey = "codeburn.claude.bootstrapCompleted"
-    private static let inMemoryTTL: TimeInterval = 5 * 60
+    static let inMemoryTTL: TimeInterval = 5 * 60
     private static let proactiveRefreshMargin: TimeInterval = 5 * 60
 
     private static let claudeKeychainService = "Claude Code-credentials"

@@ -84,6 +84,8 @@ export type QuotaProvider = {
   plan?: string
   windows: QuotaWindow[]
   error?: string
+  /// The Claude login these limits belong to, when several folders or accounts are known.
+  account?: { id: string }
 }
 
 /// One Claude config directory's own answer, from the quota payload's claudeProfiles: the
