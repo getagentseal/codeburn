@@ -398,8 +398,8 @@ describe.each(VARIANTS)('a message belongs to the session it was written in ($ol
   })
 
   it('also when a tool in it printed the id of its fork', async () => {
-    const lists = row({ type: 'user', timestamp: '2026-05-01T10:00:02Z', toolUseResult: { sessions: [{ sessionId: newer }] }, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: `{"sessionId":"${newer}"}` }] } })
-    await write(older, ...as(older, [...ROWS, lists]))
+    const lists = JSON.stringify({ type: 'user', timestamp: '2026-05-01T10:00:02Z', toolUseResult: { sessions: [{ sessionId: newer }] }, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: `{"sessionId":"${newer}"}` }] }, sessionId: older }) + '\n'
+    await write(older, ...as(older, ROWS), lists)
     await settle()
     await write(newer, ...as(newer, [...ROWS, ...FORKED]))
     expect(bySession(await load())).toEqual({ [older]: ['m1'], [newer]: ['f1'] })

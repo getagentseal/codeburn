@@ -3098,7 +3098,10 @@ async function scanProjectDirs(
     const anchorOnly = classifiedTurns.length === 0 && isSpawnAnchor
     if (classifiedTurns.length === 0 && !isSpawnAnchor) continue
 
-    const sessionId = basename(filePath, '.jsonl')
+    const fileName = basename(filePath, '.jsonl')
+    // A fork copies the helpers too. What one did on there is a helper of the fork, not of the session it started in.
+    const goesOnIn = cachedFile.isSidechain && (cachedFile.copyOrigin as string[] | undefined)?.some(path => allDiscoveredFiles.has(path) && basename(path) === basename(filePath)) ? sessionOfPath(filePath) : undefined
+    const sessionId = goesOnIn ? `${fileName}@${goesOnIn}` : fileName
     const projectPath = cachedFile.canonicalCwd ?? claudeSlugFallbackPath(dirName)
     const projectName = cachedFile.canonicalProjectName ?? dirName
     const projectKey = cachedFile.canonicalCwd
@@ -3130,9 +3133,10 @@ async function scanProjectDirs(
       // filename. A sidechain whose parent id was never captured stays standalone.
       if (cachedFile.isSidechain) {
         session.isSidechain = true
-        if (cachedFile.parentSessionId) session.parentSessionId = cachedFile.parentSessionId
+        const parent = goesOnIn ?? cachedFile.parentSessionId
+        if (parent) session.parentSessionId = parent
         session.agentMetaPath = filePath.replace(/\.jsonl$/, '.meta.json')
-        session.agentId = sessionId.startsWith('agent-') ? sessionId.slice('agent-'.length) : sessionId
+        session.agentId = fileName.startsWith('agent-') ? fileName.slice('agent-'.length) : fileName
       }
       // Parent linkage maps (only present on sessions that spawned subagents).
       if (cachedFile.agentSpawnLinks && Object.keys(cachedFile.agentSpawnLinks).length > 0) {
@@ -3142,7 +3146,7 @@ async function scanProjectDirs(
       if (Object.keys(spawnPrSets).length > 0) session.spawnPrSets = spawnPrSets
       // Provider-recorded parent/child lineage (CB-1, slice 1). Mirrors whatever
       // the install path stored on the cached file; absent when no evidence.
-      if (cachedFile.lineage) session.lineage = cachedFile.lineage
+      if (cachedFile.lineage) session.lineage = goesOnIn ? { ...cachedFile.lineage, parentSessionId: goesOnIn } : cachedFile.lineage
       return session
     }
     const addToProject = (project: CallProject, session: SessionSummary, anchor: boolean): void => {
@@ -6269,34 +6273,29 @@ function carryLinkageFields(rebuilt: SessionSummary, original: SessionSummary): 
 /// Session-level views (session rows, PR attribution, subagent folds) need one
 /// record per session. Rejoin the per-project slices of a split session into the
 /// project holding its primary slice, or the first slice present under a filter.
-/// A forked session has copies of the helper files of the first one, each with the
-/// calls no other file had yet: together they are one helper, of the first one.
 export function mergeProjectSplits(projects: ProjectSummary[]): ProjectSummary[] {
   const groups = new Map<string, { home: ProjectSummary; slices: SessionSummary[] }>()
   for (const project of projects) {
     for (const session of project.sessions) {
       const split = session.projectSplit
-      if (!split && !session.agentId) continue
-      const key = split ? `${split.primaryProjectPath}\0${session.sessionId}` : `${project.projectPath}\0${session.sessionId}\0${session.source?.id ?? ''}`
+      if (!split) continue
+      const key = `${split.primaryProjectPath}\0${session.sessionId}`
       const group = groups.get(key)
       if (!group) groups.set(key, { home: project, slices: [session] })
       else {
         group.slices.push(session)
-        if (split?.primary) group.home = project
+        if (split.primary) group.home = project
       }
     }
   }
-  for (const [key, { slices }] of groups) if (slices.length === 1 && !slices[0]!.projectSplit) groups.delete(key)
   if (groups.size === 0) return projects
-  const joined = new Set([...groups.values()].flatMap(({ slices }) => slices))
   const added = new Map<ProjectSummary, SessionSummary[]>()
   const turnStart = (turn: ClassifiedTurn): number => Date.parse(turn.timestamp || turn.assistantCalls[0]?.timestamp || '') || 0
   for (const { home, slices } of groups.values()) {
-    if (!slices[0]!.projectSplit) slices.sort((a, b) => Date.parse(a.firstTimestamp) - Date.parse(b.firstTimestamp))
-    const base = slices.find(s => s.projectSplit?.primary) ?? slices.find(s => s.agentMetaPath?.split(/[\\/]/).includes(s.parentSessionId ?? '')) ?? slices[0]!
+    const base = slices.find(s => s.projectSplit!.primary) ?? slices[0]!
     const turns = slices.flatMap(s => s.turns)
       .sort((a, b) => turnStart(a) - turnStart(b) || Number(!!a.projectContinuation) - Number(!!b.projectContinuation))
-    const session = buildSessionSummary(base.sessionId, base.projectSplit?.primaryProject ?? base.project, turns, base.mcpInventory, base.source)
+    const session = buildSessionSummary(base.sessionId, base.projectSplit!.primaryProject, turns, base.mcpInventory, base.source)
     carryLinkageFields(session, base)
     delete session.projectSplit
     if (base.prRefsAtRangeStart?.length) session.prRefsAtRangeStart = base.prRefsAtRangeStart
@@ -6308,7 +6307,7 @@ export function mergeProjectSplits(projects: ProjectSummary[]): ProjectSummary[]
   }
   const out: ProjectSummary[] = []
   for (const project of projects) {
-    const sessions = project.sessions.filter(s => !joined.has(s))
+    const sessions = project.sessions.filter(s => !s.projectSplit)
     const extra = added.get(project)
     if (!extra && sessions.length === project.sessions.length) {
       out.push(project)
