@@ -126,7 +126,7 @@ function Ghosts() {
   return <><Ghost wide="four" label={label} /><Ghost wide="two" label={label} /><Ghost label={label} /></>
 }
 
-function thanText(than: Than): string {
+export function thanText(than: Than): string {
   if (than.kind === 'yesterday') return t('next.over.than.yesterday', { time: than.time })
   if (than.kind === 'daysBefore') return t('next.over.than.daysBefore', { days: than.days })
   if (than.kind === 'month' || than.kind === 'wholeMonth') return t(`next.over.than.${than.kind}`, { month: monthName(than.month) })

@@ -10,6 +10,7 @@ export type Ways = {
   day: (day: string) => void
   tool?: (id: string) => void
   project?: (project: { name: string; path: string }) => void
+  account?: (id: string) => void
   go: (section: Section, pane?: SettingsPane) => void
 }
 

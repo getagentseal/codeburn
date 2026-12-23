@@ -1291,6 +1291,7 @@ program
   .option('--no-timeline', 'Skip the granular timeline (menubar-json only, faster)')
   .option('--no-pull-requests', 'Skip the pull request list (menubar-json only, faster)')
   .option('--overview', 'Add the splits over time and the comparison with the period before (menubar-json only)')
+  .option('--breakdown', 'With --overview: also what is in every project, folder, branch, model, tool and command')
   .addOption(new Option('--claude-config-source <id>').hideHelp())
   .action(async (opts) => {
     assertFormat(opts.format, ['terminal', 'menubar-json', 'json'], 'status')
@@ -1310,6 +1311,10 @@ program
     }
     if (opts.overview && (opts.format !== 'menubar-json' || opts.days)) {
       process.stderr.write('error: --overview requires --format menubar-json and cannot be combined with --days\n')
+      process.exit(1)
+    }
+    if (opts.breakdown && (!opts.overview || opts.scope === 'combined')) {
+      process.stderr.write('error: --breakdown requires --overview and cannot be combined with --scope combined\n')
       process.exit(1)
     }
     if (opts.format === 'menubar-json' && opts.scope === 'combined' && opts.days) {
@@ -1366,6 +1371,7 @@ program
         // snapshot written under it) stays exactly as before the flag existed.
         ...(opts.pullRequests === false ? { pullRequests: false } : {}),
         ...(opts.overview ? { overview: !daysSelection && !customRange && !daySelection && opts.period === 'month' ? 'month' as const : true } : {}),
+        ...(opts.breakdown ? { breakdown: true } : {}),
       }
       // The selector renders source labels/options derived from ordered Claude
       // roots, including idle sources. Config order can change those labels

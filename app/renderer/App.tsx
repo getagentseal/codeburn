@@ -911,6 +911,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     sessions: (filters, sessionId) => commitNav({ section: 'sessions', filters, sessionId: sessionId ?? null, visibleCount: INITIAL_VISIBLE }),
     day: day => commitNav({ range: { from: day, to: day } }),
     tool: onProviderSelect,
+    account: onConfigSelect,
     ...(codeburn.setTransientProject ? { project: selectProject } : {}),
     go: navigate,
   }
@@ -1113,7 +1114,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
               ) : section === 'pullRequests' ? (
                 <PullRequestsContent overview={polledOverview} period={period} provider={provider} range={customRange} onInvestigate={investigate} />
               ) : (section === 'spend' || section === 'models') && next ? (
-                <BreakdownPage view={section} period={period} provider={provider} range={customRange} overview={overview} refreshToken={refreshToken} ready={ready} onInvestigate={investigate} ways={ways} />
+                <BreakdownPage view={section} period={period} provider={provider} range={customRange} overview={overview} configSource={claudeConfigSource} project={!!transientProject} refreshToken={refreshToken} ready={ready} ways={ways} />
               ) : section === 'spend' ? (
                 <SpendContent period={period} provider={provider} range={customRange} overview={overview} refreshToken={refreshToken} ready={ready} onInvestigate={investigate} />
               ) : section === 'optimize' && next ? (

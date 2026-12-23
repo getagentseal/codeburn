@@ -393,3 +393,36 @@ describe('the Overview block', () => {
     for (const split of Object.values(block.splits)) expect(split).toEqual({ rows: [], cells: [] })
   })
 })
+
+describe('what is in every name', () => {
+  const reports = { models: [], work: [], audit: [] }
+  const down = (projects: ProjectSummary[], o: Partial<OverviewInput> = {}) => build(period('2026-12-21', '2026-12-21', [day('2026-12-21', 5)], projects), null, { breakdown: reports, ...o }).breakdown!
+
+  it('has no name for calls without cost and tokens', () => {
+    const idle = project('idle', [session([{ calls: [{ at: local('2026-12-21', '10:00'), cost: 0 }] }])])
+    const { splits } = down([project('app', [session([{ calls: [{ at: local('2026-12-21', '10:00'), cost: 5, tokens: 10 }] }])]), idle])
+    expect(splits.project!.rows.map(row => row.name)).toEqual(['app'])
+  })
+
+  it('leaves out the tool that is not in the total', () => {
+    const calls = [{ at: local('2026-12-21', '10:00'), cost: 5, tokens: 10 }, { at: local('2026-12-21', '11:00'), cost: 40, tokens: 10, tool: 'vercel-gateway', model: 'Gateway' }]
+    const row = (provider: string) => ({ provider, providerDisplayName: provider, modelDisplayName: provider, category: 'coding', rawModels: ['m'], costUSD: 5, estimatedCostUSD: 0, savingsUSD: 0, totalTokens: 1, calls: 1 })
+    const rows = [row('claude'), row('vercel-gateway')] as never
+    const { splits, models, work } = down([project('app', [session([{ calls }])])], { excludedTool: 'vercel-gateway', breakdown: { models: rows, work: rows, audit: [] } })
+    expect(splits.model!.rows.map(({ name }) => name)).toEqual(['Opus 4.8'])
+    expect([models, work].map(list => list.map(({ tool }) => tool))).toEqual([['claude'], ['claude']])
+  })
+
+  it('counts a helper that is only known by its own session once', () => {
+    const own = session([{ calls: [{ at: local('2026-12-21', '10:00'), cost: 1, tool: 'omp' }, { at: local('2026-12-21', '10:01'), cost: 2, tool: 'omp' }] }])
+    own.agentName = 'scout'
+    expect(down([project('app', [own])]).uses.helper.rows).toMatchObject([{ name: 'scout', uses: 1, cost: 3 }])
+  })
+
+  it('says what the tokens of a model cost only where its rates are its own', () => {
+    const row = (name: string, raw: string) => ({ provider: 'claude', providerDisplayName: 'Claude', modelDisplayName: name, rawModels: [raw], costUSD: 5, estimatedCostUSD: 0, savingsUSD: 0, totalTokens: 1, calls: 1 })
+    const audit = (model: string) => ({ provider: 'claude', model, raw: { reasoningTokens: 0 }, rates: {}, cost: { input: 5, cacheWrite: 0, cacheRead: 0, output: 0, webSearch: 0 } })
+    const { models } = down([], { breakdown: { models: [row('One', 'one'), row('Two', 'two'), row('Two (Bedrock)', 'two')] as never, work: [], audit: [audit('one'), audit('two')] as never } })
+    expect(models.map(({ name, parts }) => [name, parts])).toEqual([['One', [5, 0, 0, 0, 0]], ['Two', undefined], ['Two (Bedrock)', undefined]])
+  })
+})

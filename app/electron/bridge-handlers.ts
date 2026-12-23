@@ -756,6 +756,9 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
     'codeburn:getLimitHistory': async () => ({ ok: true, value: await deps.getLimitHistory?.() ?? null }),
     'codeburn:getOverview': getOverview,
     'codeburn:getOptimizeSnapshot': getOptimizeSnapshot,
+    // What is in every name of every split. An older command line tool refuses it.
+    'codeburn:getBreakdown': run((period: string, provider: string, range?: DateRange, configSource?: string | null) =>
+      [...buildOverviewArgs(period, provider, range, configSource, undefined, false, false, true), '--breakdown']),
     'codeburn:powerStatus': async () => {
       try { return { ok: true, value: deps.isOnBatteryPower ? deps.isOnBatteryPower() : false } }
       catch { return { ok: true, value: false } }

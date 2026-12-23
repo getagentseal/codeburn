@@ -14,6 +14,7 @@ import { claude, getClaudeConfigDirs, getDesktopSessionsDirs } from './providers
 import { stat } from 'node:fs/promises'
 import { aggregateProjectsIntoDays, buildPeriodDataFromDays, dateKeyInTz } from './day-aggregator.js'
 import { aggregateModelEfficiency, buildRetryTax, reworkByWork } from './model-efficiency.js'
+import { aggregateAudit } from './audit-report.js'
 import { aggregateModels } from './models-report.js'
 import { aggregateModelTaskTurns, sessionDurationMinutes } from './telemetry-snapshot.js'
 import { scanUserCorrections, medianTimeToFirstEditMs, aggregateFileChurn, computePricingCoverage } from './workflow-insights.js'
@@ -28,6 +29,7 @@ import { buildGranularHistory, extendGranularHistory } from './granular-history.
 import { applyClaudeIdentities, identitySplit } from './claude-identity.js'
 import { spendProjectIdentity } from './spend-flow.js'
 import { nameRuns } from './session-name.js'
+import type { BreakdownReports } from './breakdown-block.js'
 import { apart, buildOverviewBlock, daysBefore, FIRST_POSSIBLE_DAY, rangeOfDays, type OverviewBlock, type OverviewPeriod } from './overview-block.js'
 import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, originRepoName, projectOriginKey, TEMPORARY_PROJECTS } from './git-origin.js'
 import { AGGREGATE_ONLY_PROVIDER, excludeAggregateOnlyProjects, excludesAggregateOnlyProviders } from './parser.js'
@@ -345,6 +347,9 @@ export type AggregateOpts = {
   /// it reads the period before this one as well. 'month' holds this month
   /// against the same days of the last one, not against the days before it.
   overview?: boolean | 'month'
+  /// With `overview`: also what is in every name of every split. The desktop
+  /// Breakdown page asks for it.
+  breakdown?: boolean
 }
 
 type ConfigOption = { id: string; label: string; path: string }
@@ -1753,6 +1758,14 @@ export function projectPlaces(projects: ProjectSummary[]): (project: ProjectSumm
     return row && { key: row.key, name: names.get(row.key) ?? row.name }
   }
 }
+
+/// The accounts of the filter when there are several folders of them, else the logins of the one there is.
+function accountsOf(projects: ProjectSummary[]): BreakdownReports['accountOf'] {
+  const sessions = projects.flatMap(project => project.sessions)
+  const source = ({ source: own }: SessionSummary) => own?.kind === 'claude-config' || own?.kind === 'claude-desktop' ? { key: own.id, name: own.label } : undefined
+  const login = ({ identity }: SessionSummary) => identity && { key: identity.hash, name: identity.label }
+  return [source, login].find(of => new Set(sessions.flatMap(session => of(session)?.key ?? [])).size > 1)
+}
 type OverviewRead = Omit<OverviewPeriod, 'dayProject' | 'liveProject'>
 
 /// The day before one that is still running, up to the same time of day. Null when its calls do not account for
@@ -1788,6 +1801,7 @@ async function overviewBlock(o: {
   settled: DailyEntry[] | null
   untraced: (range: DateRange) => Promise<ReadonlyMap<string, number>>
   read: (range: DateRange) => Promise<OverviewRead>
+  breakdown?: BreakdownReports
 }): Promise<OverviewBlock> {
   const from = toDateString(o.period.range.start), to = toDateString(o.period.range.end)
   const earlier = daysBefore(from, to, o.thisMonth)
@@ -1814,6 +1828,17 @@ async function overviewBlock(o: {
     const id = idOf(project, projectPath), row = all.get(id) ?? all.get(project)
     return (projectPath && o.placed.get(id)) || (row && (renamed.get(row.key) ?? row))
   }
+  // A day stored before it knew folders says only what the project was called. One folder of that name must be it.
+  const folders = new Map<string, Set<string>>()
+  const folderIs = (project: string, projectPath: string | undefined): void => { if (projectPath) folders.set(project, (folders.get(project) ?? new Set()).add(idOf(project, projectPath))) }
+  for (const { projects, days } of reads) {
+    for (const { project, projectPath } of projects) folderIs(project, projectPath)
+    for (const day of days) for (const [key, stats] of Object.entries(day.projects ?? {})) { const own = projectDayIdentity(key, stats); folderIs(own.project, own.projectPath) }
+  }
+  const folderOf = (key: string, stats: ProjectDayStats): string => {
+    const own = projectDayIdentity(key, stats), known = folders.get(own.project)
+    return !own.projectPath && known?.size === 1 ? [...known][0]! : idOf(own.project, own.projectPath)
+  }
   const named = (period: OverviewRead, place: typeof placeNow): OverviewPeriod => {
     const told = (project: string, projectPath: string | undefined): { key: string; name: string } | undefined => {
       const row = place(project, projectPath)
@@ -1823,6 +1848,7 @@ async function overviewBlock(o: {
       ...period,
       dayProject: (key, stats) => { const own = projectDayIdentity(key, stats); return told(own.project, own.projectPath) },
       liveProject: summary => told(summary.project, summary.projectPath),
+      dayFolder: folderOf,
     }
   }
   const ever: Placed = new Map(), firstUse = { model: new Map<string, string>(), project: new Map<string, string>(), tool: new Map<string, string>(), work: new Map<string, string>() }
@@ -1843,6 +1869,7 @@ async function overviewBlock(o: {
     untraced: await o.untraced(rangeOfDays(earlier?.from ?? from, to)),
     period: named(o.period, placeNow), before: before && named(before, placeThen), ...(week ? { week: named(week, placeThen) } : {}), sessions: o.sessions,
     firstDay: o.firstDay, projectFilter: o.projectFilter, excludedTool: o.excludedTool, toolNames: o.toolNames,
+    ...(o.breakdown ? { breakdown: o.breakdown } : {}),
   })
 }
 
@@ -2317,6 +2344,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
       // Not while the files are still being read: the days before them would look empty.
       firstDay: hydration?.complete === false ? null : [...cache.days, ...dailyHistory].find(day => day.date >= FIRST_POSSIBLE_DAY && (day.cost > 0 || day.calls > 0))?.date ?? null,
       settled: effectivelyScoped ? null : cache.days,
+      ...(opts.breakdown ? { breakdown: { models: modelRows, work: await aggregateModels(scanProjects, { byTask: true }), audit: await aggregateAudit(scanProjects), accountOf: accountsOf(scanProjects) } } : {}),
       untraced: async range => {
         const from = toDateString(range.start), to = toDateString(range.end)
         if (!effectivelyScoped) {

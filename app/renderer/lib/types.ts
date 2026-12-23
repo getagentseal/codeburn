@@ -259,6 +259,49 @@ export type OverviewBlock = {
   // sessions started: part of their row here, but sessions of their own in `total`.
   // `folders` are the projects as the session list knows them. One of `projects` can join several.
   sessions: { count: number; cost: number; half: number; helpers: number; tools: string[]; projects: string[]; models: string[]; folders: string[]; list: OverviewSession[] }
+  breakdown?: BreakdownBlock
+}
+
+export type BreakdownPartBy = 'project' | 'folder' | 'branch' | 'model' | 'work'
+/** What the sessions that still exist say about one name. The values are costs, or tokens for a name that cost
+ *  nothing, or uses. */
+export type BreakdownDetail = {
+  sessions: number
+  calls: number
+  /** What those sessions account for. */
+  known: number
+  /** [bucket, value] */
+  over: Array<[number, number]>
+  /** [index in `names` or -1, value], and how many others there are with their sum. */
+  in: Partial<Record<BreakdownPartBy, { top: Array<[number, number]>; more?: [number, number] }>>
+  /** [index in `sessions`, value] */
+  top: Array<[number, number]>
+}
+export type BreakdownRow = OverviewSplit['rows'][number] & BreakdownDetail
+/** `cost` is that of the prompts a skill was used in, or of the work of a helper's own sessions. */
+export type BreakdownUseRow = BreakdownDetail & { name: string; uses: number; cost?: number }
+/** [id, tool, project as the session list knows it, project and model by index in `names` or -1, start in minutes
+ *  since 1970, cost, name] */
+export type BreakdownSession = [string, string, string, number, number, number, number, string?]
+export type BreakdownModel = {
+  tool: string; toolName: string; name: string; calls: number
+  input: number; output: number; cacheWrite: number; cacheRead: number
+  cost: number; estimated: number; saved: number
+  /** It cost nothing because nobody knows its price. */
+  unpriced?: true
+  /** Part of `output`. Missing when it can't be told apart. */
+  thinking?: number
+  /** New input, added to the cache, read from it, output, web searches, at the model's rates. Missing without a price. */
+  parts?: [number, number, number, number, number]
+}
+export type BreakdownWork = { tool: string; name: string; work: string; key: string; calls: number; tokens: number; cost: number; estimated: number }
+export type BreakdownBlock = {
+  names: string[]
+  sessions: BreakdownSession[]
+  splits: Partial<Record<BreakdownPartBy | 'account' | 'tool', { rows: BreakdownRow[]; others?: OverviewAmount & { count: number } }>>
+  uses: Record<'command' | 'skill' | 'server' | 'helper', { rows: BreakdownUseRow[]; others?: { count: number; uses: number } }>
+  models: BreakdownModel[]
+  work: BreakdownWork[]
 }
 
 export type MenubarPayload = {
@@ -1593,6 +1636,8 @@ export interface CodeburnBridge {
   stopYield(): Promise<void>
   /** Null when this view was never checked. Optional: older preloads keep none. */
   getSavedYield?(period: Period, provider: string, range?: DateRange): Promise<SavedYield | null>
+  /** The Overview's answer with `overview.breakdown` filled in. An older command line tool refuses it. */
+  getBreakdown(period: Period, provider: string, range?: DateRange, configSource?: string | null): Promise<MenubarPayload>
   getSpendFlow(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<SpendFlow>
   /** Spend per canonical project × branch (`spend --format branch-json`). */
   getBranchSpend(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<BranchSpendReport>

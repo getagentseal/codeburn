@@ -39,6 +39,7 @@ function fakeSpawn(result: unknown = { current: { cost: 12.34 } }) {
 const CHANNELS = [
   'codeburn:getOverview',
   'codeburn:getOptimizeSnapshot',
+  'codeburn:getBreakdown',
   'codeburn:powerStatus',
   'codeburn:getTimeline',
   'codeburn:getQuota',
@@ -171,6 +172,8 @@ const ARGV_CASES: Array<{ channel: string; args: unknown[]; argv: string[] }> = 
   { channel: 'codeburn:getOverview', args: ['30days', 'claude', undefined, undefined, undefined, 'local'], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--no-pull-requests', '--provider', 'claude'] },
   // Only the Pull Requests page asks for the list (the seventh argument).
   { channel: 'codeburn:getOverview', args: ['30days', 'all', undefined, undefined, undefined, undefined, true], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize'] },
+  { channel: 'codeburn:getBreakdown', args: ['week', 'all'], argv: ['status', '--format', 'menubar-json', '--period', 'week', '--no-timeline', '--no-optimize', '--no-pull-requests', '--overview', '--breakdown'] },
+  { channel: 'codeburn:getBreakdown', args: ['week', 'claude', { from: '2026-07-01', to: '2026-07-11' }, 'claude-config:abc123'], argv: ['status', '--format', 'menubar-json', '--period', 'week', '--no-timeline', '--no-optimize', '--no-pull-requests', '--overview', '--provider', 'claude', '--from', '2026-07-01', '--to', '2026-07-11', '--claude-config-source', 'claude-config:abc123', '--breakdown'] },
   { channel: 'codeburn:getOverview', args: ['30days', 'claude', undefined, undefined, undefined, undefined, false, true], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--no-pull-requests', '--overview', '--provider', 'claude'] },
   { channel: 'codeburn:getOverview', args: ['30days', 'all', undefined, undefined, undefined, 'combined', true], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--scope', 'combined'] },
   { channel: 'codeburn:getModels', args: ['week', 'claude', true, { from: '2026-07-01', to: '2026-07-11' }], argv: ['models', '--format', 'json', '--period', 'week', '--min-cost', '0', '--provider', 'claude', '--by-task', '--from', '2026-07-01', '--to', '2026-07-11'] },

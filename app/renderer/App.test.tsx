@@ -25,6 +25,7 @@ vi.stubGlobal('localStorage', {
 const mocks = vi.hoisted(() => ({
   getSessionsContributions: vi.fn<(...args: unknown[]) => Promise<unknown[]>>(async () => []),
   getOverview: vi.fn<(period: string, provider: string, range?: DateRange, configSource?: string | null, background?: boolean, scope?: string, pullRequests?: boolean, block?: boolean) => Promise<MenubarPayload>>(),
+  getBreakdown: vi.fn<(...args: unknown[]) => Promise<MenubarPayload>>(async () => { throw { kind: 'nonzero', message: "error: unknown option '--breakdown'" } }),
   getSpendFlow: vi.fn<(period: string, provider: string, range?: DateRange, background?: boolean) => Promise<SpendFlow>>(),
   getBranchSpend: vi.fn<(period: string, provider: string, range?: DateRange, background?: boolean) => Promise<BranchSpendReport>>(),
   getTimeline: vi.fn<(period: string, provider: string, range?: DateRange) => Promise<MenubarPayload>>(),
@@ -1230,7 +1231,7 @@ describe('the new design', () => {
     ['3', 'Pull Requests', ['Default Claude'], ['Tool', 'Claude account', 'Project']],
     ['4', 'Breakdown', ['Default Claude'], ['Tool', 'Claude account', 'Project']],
     ['5', 'Optimize', ['Default Claude'], ['Tool', 'Claude account', 'Project']],
-    ['6', 'Breakdown', [], ['Tool', 'Project']],
+    ['6', 'Breakdown', ['Default Claude'], ['Tool', 'Claude account', 'Project']],
     ['7', 'Compare', [], ['Tool', 'Project']],
     ['9', 'Compare', [], ['Tool', 'Project']],
   ])('shows on the page behind ⌘%s only the filters it follows', async (key, title, chip, groups) => {
@@ -1243,7 +1244,7 @@ describe('the new design', () => {
     expect(chips()).toEqual(chip)
     filterMenu()
     expect(screen.getAllByRole('radiogroup').map(group => group.getAttribute('aria-label'))).toEqual(groups)
-    expect(screen.queryAllByText(/still show all accounts/)).toHaveLength(key === '4' || key === '5' ? 1 : 0)
+    expect(screen.queryAllByText(/still show all accounts/)).toHaveLength(key === '5' ? 1 : 0)
   })
 
   it('keeps the accounts on offer while the numbers of the chosen one load, and never shows an id', async () => {
