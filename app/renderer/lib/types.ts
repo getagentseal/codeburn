@@ -678,8 +678,8 @@ export type StatusJson = {
   currency: string
   today: { cost: number; savings: number; calls: number }
   /** `tools`: what each tool's work cost at API prices, in the shown currency, and how much of that is an
-   *  estimate. Absent from older command line tools. */
-  month: { cost: number; savings: number; calls: number; tools?: Record<string, { cost: number; calls: number; estimated?: number }> }
+   *  estimate. One marked `excludedFromTotal` is not in `cost`. Absent from older command line tools. */
+  month: { cost: number; savings: number; calls: number; tools?: Record<string, { cost: number; calls: number; estimated?: number; excludedFromTotal?: true }> }
   localModelSavings?: { today: number; month: number; callsToday: number; callsMonth: number }
   plan?: JsonPlanSummary
   plans?: Partial<Record<PlanProvider, JsonPlanSummary>>

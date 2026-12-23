@@ -1166,9 +1166,9 @@ export async function buildDurablePeriod(
 }
 
 /// What each tool's work in the period cost, and which part of it is an estimate, as far as its sessions still
-/// exist.
-export function costByTool({ days, liveProjects }: Pick<DurablePeriod, 'days' | 'liveProjects'>): Record<string, { cost: number; calls: number; estimated: number }> {
-  const tools: Record<string, { cost: number; calls: number; estimated: number }> = {}
+/// exist. The gateway says it is not in the total, as in the menu bar answer.
+export function costByTool({ days, liveProjects }: Pick<DurablePeriod, 'days' | 'liveProjects'>, provider = 'all'): Record<string, { cost: number; calls: number; estimated: number; excludedFromTotal?: true }> {
+  const tools: ReturnType<typeof costByTool> = {}
   for (const day of days) {
     for (const [tool, slice] of Object.entries(day.providers)) {
       const total = tools[tool] ??= { cost: 0, calls: 0, estimated: 0 }
@@ -1180,6 +1180,8 @@ export function costByTool({ days, liveProjects }: Pick<DurablePeriod, 'days' | 
     const total = tools[toolOf(call.provider)]
     if (total && call.isEstimated) total.estimated += call.estimatedCostUSD ?? call.costUSD
   }
+  const gateway = tools[AGGREGATE_ONLY_PROVIDER]
+  if (gateway && excludesGatewayFromTotals(provider)) gateway.excludedFromTotal = true
   return tools
 }
 

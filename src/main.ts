@@ -1535,8 +1535,8 @@ program
       const monthProjects = monthDurable.liveProjects
       const { code, rate } = getCurrency()
       const shown = (usd: number) => Math.round(usd * rate * 100) / 100
-      const tools: Record<string, { cost: number; calls: number; estimated?: number }> = {}
-      for (const [name, { cost, calls, estimated }] of Object.entries(costByTool(monthDurable))) tools[name] = { cost: shown(cost), calls, ...(estimated ? { estimated: shown(estimated) } : {}) }
+      const tools: Record<string, { cost: number; calls: number; estimated?: number; excludedFromTotal?: true }> = {}
+      for (const [name, { cost, calls, estimated, ...apart }] of Object.entries(costByTool(monthDurable, pf))) tools[name] = { cost: shown(cost), calls, ...(estimated ? { estimated: shown(estimated) } : {}), ...apart }
       const payload: {
         currency: string
         today: { cost: number; savings: number; calls: number }
