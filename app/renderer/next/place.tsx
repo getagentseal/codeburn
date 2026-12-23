@@ -6,7 +6,7 @@ type Spot = { name: string; nth: number }
 
 /** A page as it was left. */
 type Kept = {
-  project: string
+  filter: string
   /** The list a session was opened from. */
   list: NavState | null
   chosen: Map<string, unknown>
@@ -52,13 +52,13 @@ function at(box: Element, { name, nth }: Spot): HTMLElement | undefined {
 /** Its key stays in the position when one goes to another page. */
 const openIn = (nav: NavState) => nav.section === 'sessions' ? nav.sessionId : null
 
-function arrive(nav: NavState, project: string, from: { nav: NavState; kept: Kept } | null): Kept {
+function arrive(nav: NavState, filter: string, from: { nav: NavState; kept: Kept } | null): Kept {
   const known = places.get(nav)
-  if (known?.project === project) return known
-  if (from?.kept.project === project && sameState(from.nav, nav)) return from.kept
-  const fresh: Kept = { project, list: null, chosen: ahead, top: 0, focus: null, arrive: 'top' }
+  if (known?.filter === filter) return known
+  if (from?.kept.filter === filter && sameState(from.nav, nav)) return from.kept
+  const fresh: Kept = { filter, list: null, chosen: ahead, top: 0, focus: null, arrive: 'top' }
   ahead = new Map()
-  if (from?.kept.project !== project) return fresh
+  if (from?.kept.filter !== filter) return fresh
   // More rows, or the same in another order.
   if (sameState({ ...from.nav, visibleCount: nav.visibleCount, sort: nav.sort }, nav)) return { ...from.kept, chosen: new Map(from.kept.chosen), arrive: 'stay' }
   const session = openIn(from.nav)
@@ -71,13 +71,19 @@ function arrive(nav: NavState, project: string, from: { nav: NavState; kept: Kep
 const WAIT_MS = 10_000
 
 /** Around the pages: each place in the history has what was chosen there, how far down one was and what had the focus. */
-export function Place({ on, nav, project, children }: { on: boolean; nav: NavState; project: string; children: ReactNode }) {
+export function Place({ on, nav, filter, children }: {
+  on: boolean
+  nav: NavState
+  /** What is chosen in the bar and has no place in the history: the project, the account, all computers. */
+  filter: string
+  children: ReactNode
+}) {
   const last = useRef<{ nav: NavState; kept: Kept } | null>(null)
   const kept = useMemo(() => {
-    const its = arrive(nav, project, last.current)
+    const its = arrive(nav, filter, last.current)
     places.set(nav, its)
     return its
-  }, [nav, project])
+  }, [nav, filter])
   const pressed = useRef<Spot | null>(null), waiting = useRef(false), again = useRef<(() => () => void) | null>(null)
 
   useEffect(() => {

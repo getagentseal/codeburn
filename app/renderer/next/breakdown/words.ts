@@ -3,7 +3,7 @@ import { formatCompact, formatCount, formatMoney, isEstimatedCost } from '../../
 import { providerLabel, toolOf } from '../../lib/providers'
 import type { MenubarPayload } from '../../lib/types'
 import { kindOfWork } from '../names'
-import { percentText } from '../text'
+import { costText, percentText } from '../text'
 import { changeOf, isUse, type By, type Item, type Unit, type Use } from './rows'
 
 export const wholeText = (n: number) => n.toLocaleString(localeTag())
@@ -20,7 +20,7 @@ export function nameText(by: By, name: string | null, project?: string): string 
   return by !== 'folder' ? name : name.startsWith('@') ? project ?? name : folderText(name)
 }
 
-export const unitText = (unit: Unit, value: number) => unit === 'cost' ? formatMoney(value) : unit === 'tokens' ? formatCompact(value) : wholeText(value)
+export const unitText = (unit: Unit, value: number, guess = false) => unit === 'cost' ? costText(value, guess) : unit === 'tokens' ? formatCompact(value) : wholeText(value)
 
 const NOUNS: Record<Use, string> = { command: 'call', skill: 'time', server: 'call', helper: 'run' }
 /** "12 calls". */
@@ -33,7 +33,7 @@ export type Amount = { text: string; /** Why there are words in place of an amou
 
 /** "$12.00", or why there is no amount: nobody knows the price, or it cost nothing. */
 export function amountOf(by: By, unit: Unit, item: Item, { current, overview }: MenubarPayload): Amount {
-  if (unit !== 'cost' || item.value > 0) return { text: `${unit === 'cost' && isEstimatedCost(item.value, item.estimated) ? '~' : ''}${unitText(unit, item.value)}` }
+  if (unit !== 'cost' || item.value > 0) return { text: unitText(unit, item.value, isEstimatedCost(item.value, item.estimated)) }
   const models = by === 'model' ? [item.name] : (item.detail?.in.model?.top ?? []).map(([index]) => overview?.breakdown?.names[index])
   if (current.unpricedModels?.some(({ model }) => models.includes(model))) return { text: t('next.sess.unpriced'), why: t('next.sess.unpriced.hint') }
   if (current.localModelSavings?.byModel.some(({ name }) => models.includes(name))) return { text: t('next.sess.free'), why: t('next.sess.free.hint') }

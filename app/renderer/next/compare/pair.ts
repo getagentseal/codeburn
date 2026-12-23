@@ -39,12 +39,12 @@ export function keepPair(pair: Pair<string>): void {
   try { globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(pair)) } catch { /* storage can be unavailable */ }
 }
 
-/** The chosen two where these days have them, else the ones used the most. */
+/** The chosen two where these days have them, else the ones used the most. Other pages know a model by its name. */
 export function pairOf(models: ModelStats[], chosen: Pair<string> | null): Pair<string> | null {
-  const has = (id: string | undefined) => !!id && models.some(model => model.model === id)
+  const find = (chosen: string | undefined) => (models.find(model => model.model === chosen) ?? models.find(model => chosen && model.name === chosen))?.model
   const next = (not: string | undefined) => models.find(model => model.model !== not)?.model
-  const b = has(chosen?.b) ? chosen!.b : undefined
-  const a = has(chosen?.a) && chosen!.a !== b ? chosen!.a : next(b)
+  const b = find(chosen?.b), first = find(chosen?.a)
+  const a = first && first !== b ? first : next(b)
   const other = b ?? next(a)
   return a && other ? { a, b: other } : null
 }

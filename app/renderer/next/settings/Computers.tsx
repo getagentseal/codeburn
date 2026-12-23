@@ -2,11 +2,12 @@ import { useState } from 'react'
 
 import { usePolled } from '../../hooks/usePolled'
 import { t } from '../../i18n'
-import { formatCount, formatMoney } from '../../lib/format'
+import { formatCount, isEstimatedCost } from '../../lib/format'
 import { codeburn } from '../../lib/ipc'
 import type { CombinedUsage, DeviceScanResult, Identity, Period, Scope, ShareStatus } from '../../lib/types'
 import { Card } from '../overview/Card'
 import { Copy } from '../sessions/Copy'
+import { costText } from '../text'
 import { ScopeRow } from './General'
 import { Ask, Failure, Reading, Row, Unread, useChange } from './parts'
 
@@ -63,7 +64,7 @@ export function ComputersPart({ period, refreshToken, scope, onScopeChange, proj
               name={<span className="cb-cut">{device.name}</span>}
               hint={device.error ? <><span className="cb-alert">{t('next.settings.paired.unread')}</span><span>{device.error}</span></> : undefined}
             >
-              {!device.error && <span className="cb-settings-amount">{formatMoney(device.cost)}<small>{formatCount(device.sessions, 'session')}</small></span>}
+              {!device.error && <span className="cb-settings-amount">{costText(device.cost, isEstimatedCost(device.cost, device.estimatedCostUSD))}<small>{formatCount(device.sessions, 'session')}</small></span>}
               {asked !== device.id && <button type="button" className="cb-link" aria-label={t('next.filter.remove', { name: device.name })} disabled={change.busy} onClick={() => setAsked(device.id)}>{t('next.settings.remove')}</button>}
             </Row>
             {asked === device.id && <Ask text={t('next.settings.paired.ask', { name: device.name })} yes={t('next.settings.remove')} busy={change.busy} onNo={() => setAsked(null)} onYes={() => void remove(device.name)} />}
@@ -71,7 +72,7 @@ export function ComputersPart({ period, refreshToken, scope, onScopeChange, proj
         ))}
         <Failure failed={change.failed} />
         {(paired.length > 0 || scope === 'combined') && <ScopeRow scope={scope} onScopeChange={onScopeChange} projectFiltered={projectFiltered} />}
-        {devices.data && devices.data.combined.reachableCount > 1 && <p className="cb-hint cb-settings-foot">{t('next.settings.paired.sum', { devices: formatCount(devices.data.combined.reachableCount, 'device'), cost: formatMoney(devices.data.combined.cost) })}</p>}
+        {devices.data && devices.data.combined.reachableCount > 1 && <p className="cb-hint cb-settings-foot">{t('next.settings.paired.sum', { devices: formatCount(devices.data.combined.reachableCount, 'device'), cost: costText(devices.data.combined.cost, isEstimatedCost(devices.data.combined.cost, devices.data.perDevice.reduce((sum, device) => sum + (device.estimatedCostUSD ?? 0), 0))) })}</p>}
       </Card>
     </>
   )

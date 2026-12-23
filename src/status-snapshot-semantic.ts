@@ -45,8 +45,10 @@ import { DAILY_CACHE_VERSION } from './daily-cache.js'
 // v16: retryTax says how many prompts were redone, by model and by kind of work.
 // v17: a single day says when each of its sessions was at work.
 // v18: subagents holds those started without a kind, breakdown tells sessions of one id apart, and optimize counts a session once in its total.
-// v20: a finding of optimize carries its id, and the largest saving is always among them.
-export const STATUS_SNAPSHOT_RENDER_VERSION = 20
+// v19: a day's course compares what reading the conversation costs a call, and a session started when its first line was written.
+// v20: claudeConfigs says that the other reports can be limited to one config too, and the time to the first edit leaves out sessions with one time for a whole turn. The overview says which of its buckets and hours hold estimates, and each device how much of its cost is one. Its totals say when their number of sessions is exact.
+// v21: a finding of optimize carries its id, and the largest saving is always among them.
+export const STATUS_SNAPSHOT_RENDER_VERSION = 21
 
 /// The semantic key recorded on every status snapshot. A snapshot whose stored
 /// key differs (an older render revision, or a different daily-cache version)

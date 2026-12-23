@@ -209,9 +209,11 @@ describe('the focus and the keys', () => {
     screen.getByRole('button', { name: 'Try again' }).focus()
     view.rerender(page(false))
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Filter' }))
+    // Nobody was on it: the focus stays where it is.
     view.rerender(page(true))
+    screen.getByRole('button', { name: 'Filter' }).blur()
     view.rerender(page(false))
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Filter' }))
+    expect(document.activeElement).toBe(document.body)
   })
 
   it('stay with the About window: no shortcut turns the page behind it', async () => {

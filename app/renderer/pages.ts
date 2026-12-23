@@ -13,6 +13,8 @@ export type PageView = {
   period: Period
   provider: string
   range: DateRange | null
+  /** The Claude account the reports beside the overview are limited to. */
+  account?: string | null
   overviewKey: string
   disabledProviders: Iterable<string>
 }
@@ -47,9 +49,9 @@ export const PAGES: readonly Page[] = [
   { id: 'today', key: 't', icon: 'calendar-range', account: 'all', next: true, loads: view => [{ key: view.overviewKey }] },
   { id: 'overview', key: '1', icon: 'layout-dashboard', dated: true, account: 'all', computers: true, loads: view => [{ key: view.overviewKey }] },
   {
-    id: 'sessions', key: '2', icon: 'list', group: 'usage', dated: true,
-    loads: ({ period, provider, range }) => [{
-      key: reportMemoKey('sessions', period, provider, range),
+    id: 'sessions', key: '2', icon: 'list', group: 'usage', dated: true, account: 'all',
+    loads: ({ period, provider, range, account }) => [{
+      key: reportMemoKey('sessions', period, provider, range, account ?? ''),
       early: () => codeburn.getSessions(period, provider, undefined, true),
     }],
   },
@@ -70,10 +72,10 @@ export const PAGES: readonly Page[] = [
   },
   {
     id: 'optimize', key: '5', icon: 'sparkles', group: 'insight', dated: true, account: 'part',
-    loads: ({ period, provider, range, overviewKey }) => [{ key: overviewKey }, { key: reportMemoKey('optimize', period, provider, range) }],
+    loads: ({ period, provider, range, account, overviewKey }) => [{ key: overviewKey }, { key: reportMemoKey('optimize', period, provider, range, account ?? '') }],
   },
-  { id: 'compare', key: '7', icon: 'scale', group: 'insight', dated: true, loads: ({ period, provider, range }) => [{ key: reportMemoKey('comparemodels', period, provider, range) }] },
-  { id: 'periods', key: '9', icon: 'calendar-range', group: 'insight', partOf: 'compare', loads: ({ provider }) => [{ key: periodCompareMemoKey(provider) }] },
+  { id: 'compare', key: '7', icon: 'scale', group: 'insight', dated: true, account: 'all', loads: ({ period, provider, range, account }) => [{ key: reportMemoKey('comparemodels', period, provider, range, account ?? '') }] },
+  { id: 'periods', key: '9', icon: 'calendar-range', group: 'insight', account: 'all', partOf: 'compare', loads: ({ provider, account }) => [{ key: periodCompareMemoKey(provider) + (account ?? '') }] },
   {
     id: 'plans', key: '8', icon: 'credit-card', group: 'account',
     loads: ({ period, disabledProviders }) => [{ key: `quota|${[...disabledProviders].sort().join(',')}` }, {

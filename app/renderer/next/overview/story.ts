@@ -1,5 +1,6 @@
+import { estimatedPortion, isEstimatedCost } from '../../lib/format'
 import { localDateKey } from '../../lib/period'
-import type { DailyHistoryEntry, DateRange, OverviewAmount, OverviewBlock, OverviewSplit, OverviewTotals, Period, YieldJsonReport } from '../../lib/types'
+import type { CombinedUsage, DailyHistoryEntry, DateRange, OverviewAmount, OverviewBlock, OverviewSplit, OverviewTotals, MenubarPayload, Period, YieldJsonReport } from '../../lib/types'
 import { dayOf, lastDayOf, shiftDays, shiftMonths } from '../frame/dates'
 import { kindOfWork } from '../names'
 import { ahead, changeText } from '../text'
@@ -7,6 +8,9 @@ import { ahead, changeText } from '../text'
 export type SplitBy = keyof OverviewBlock['splits']
 export type Measure = 'cost' | 'tokens'
 export const SPLITS: readonly SplitBy[] = ['model', 'project', 'tool', 'branch', 'work']
+
+/** What is estimated of the cost a page is about. An older command line tool knows it only of this computer. */
+export const estimatedOf = (data: MenubarPayload, usage?: CombinedUsage) => Math.max(estimatedPortion(data.current), (usage?.perDevice ?? []).reduce((sum, device) => sum + (device.estimatedCostUSD ?? 0), 0))
 
 /** Two amounts closer than this are called about the same. */
 const SAME = 0.03
@@ -67,11 +71,11 @@ export type Part = {
 
 export const rowId = (split: SplitBy, row: { name: string | null; key?: string; project?: string }) => split === 'branch' ? `${row.project ?? ''}\u0000${row.name}` : row.key ?? row.name ?? ''
 
-/** The five costliest get a color and keep it when a filter leaves fewer of them:
+/** The five costliest get a color, after them those without a price, and keep it when a filter leaves fewer of them:
  *  `whole` is the same split without the filter. */
 export function colorsOf(by: SplitBy, split: OverviewSplit, whole?: OverviewSplit): Map<string, string> {
   const colors = new Map<string, string>()
-  const top = (from: OverviewSplit) => from.rows.filter(row => row.name !== null && row.cost > 0).map(row => rowId(by, row))
+  const top = (from: OverviewSplit) => from.rows.filter(row => row.name !== null && (row.cost > 0 || row.tokens)).map(row => rowId(by, row))
   const here = new Set(top(split))
   const free = new Set(Array.from({ length: COLORS }, (_, i) => `var(--series-${i + 1})`))
   top(whole ?? split).slice(0, COLORS).forEach((id, i) => {
@@ -115,6 +119,8 @@ export type Column = {
   unknown?: boolean
   /** Something was used, even if it has no price. */
   used: boolean
+  /** The part of its cost that is an estimate. */
+  estimated?: number
 }
 
 /** One column for each hour, day or week. Hours without use at the ends are left out. */
@@ -132,6 +138,7 @@ export function columnsOf(block: OverviewBlock, by: SplitBy, measure: Measure, p
     column.sum += value
   }
   for (const [index, , cost, tokens] of block.splits.model.cells) if (columns[index] && (cost > 0 || tokens > 0)) columns[index].used = true
+  for (const [index, cost] of block.estimated ?? []) if (columns[index]) columns[index].estimated = cost
   if (bucket !== 'hour') return columns
   const used = columns.filter(column => column.sum > 0).map(column => Number(column.at))
   return columns.filter(column => Number(column.at) >= Math.min(8, ...used) && Number(column.at) <= Math.max(18, ...used))
@@ -153,7 +160,7 @@ export function averageOf(block: OverviewBlock, columns: Column[]): number | nul
 
 // --- what changed ---
 
-export type Move = { id: string; name: string | undefined; before: number; now: number; by: number; isNew?: true }
+export type Move = { id: string; name: string | undefined; before: number; now: number; by: number; guess: boolean; isNew?: true }
 export type Moves = {
   rows: Move[]
   /** The rest, summed. */
@@ -170,7 +177,7 @@ export function movesOf(block: OverviewBlock, by: SplitBy, compared: Compared): 
   const now = (row: { cost: number; recent?: OverviewAmount }) => long ? row.recent?.cost ?? 0 : row.cost
   const all = split.rows.map((row): Move => {
     const before = row.before?.cost ?? 0
-    return { id: rowId(by, row), name: row.name === null ? undefined : by === 'work' ? kindOfWork(row.name) : row.name, before, now: now(row), by: now(row) - before, ...(row.isNew ? { isNew: true } : {}) }
+    return { id: rowId(by, row), name: row.name === null ? undefined : by === 'work' ? kindOfWork(row.name) : row.name, before, now: now(row), by: now(row) - before, guess: isEstimatedCost(row.cost, row.estimated), ...(row.isNew ? { isNew: true } : {}) }
   })
   const tail = split.others
   const moved = all.filter(move => Math.abs(move.by) >= 0.005).sort((a, b) => Math.abs(b.by) - Math.abs(a.by))
@@ -311,7 +318,7 @@ export function promptPrices(block: OverviewBlock): { kind: 'none' } | { kind: '
 
 // --- when ---
 
-export type HourGrid = { hours: number[]; rows: Array<{ day?: string; weekday?: number; cells: number[]; sum: number }>; max: number; best: { from: number; share: number }; missing: boolean }
+export type HourGrid = { hours: number[]; rows: Array<{ day?: string; weekday?: number; cells: number[]; sum: number; /** What of it is an estimate. Null when only the whole is known to hold some. */ guessed: number[] | null }>; max: number; best: { from: number; share: number }; missing: boolean }
 
 /** One row for each day, or the average of each weekday when there are many days. */
 export function hourGrid(block: OverviewBlock): HourGrid | null {
@@ -328,11 +335,13 @@ export function hourGrid(block: OverviewBlock): HourGrid | null {
     const start = firstDay && firstDay > hours.from ? firstDay : hours.from
     for (let day = start; day <= hours.to; day = shiftDays(day, 1)) times[(dayOf(day).getDay() + 6) % 7]++
   }
-  const rows = Array.from({ length: hours.days?.length ?? 7 }, (_, i) => ({ ...(hours.days ? { day: hours.days[i] } : { weekday: i }), cells: span.map(() => 0), sum: 0 }))
-  for (const [row, hour, cost] of hours.cells) {
+  const marked = Boolean(block.estimated) || hours.cells.some(cell => cell[3])
+  const rows = Array.from({ length: hours.days?.length ?? 7 }, (_, i) => ({ ...(hours.days ? { day: hours.days[i] } : { weekday: i }), cells: span.map(() => 0), sum: 0, guessed: marked ? span.map(() => 0) : null }))
+  for (const [row, hour, cost, estimated = 0] of hours.cells) {
     const value = cost / (hours.days ? 1 : Math.max(1, times[row]))
     rows[row].cells[hour - first] += value
     rows[row].sum += value
+    if (rows[row].guessed) rows[row].guessed[hour - first] += estimated * value / cost
   }
   const whole = total + hours.missing
   let best = { from: first, share: 0 }

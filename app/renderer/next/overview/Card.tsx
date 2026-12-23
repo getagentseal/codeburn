@@ -1,9 +1,10 @@
 import type { ReactNode, Ref } from 'react'
 
 import { TipLayer } from '../charts/Tip'
+import { Guess } from '../text'
 
-export function Page({ children, ref }: { children: ReactNode; ref?: Ref<HTMLDivElement> }) {
-  return <div ref={ref} className="cb cb-content"><div className="cb-board">{children}</div><TipLayer /></div>
+export function Page({ children, ref, guess = false }: { children: ReactNode; ref?: Ref<HTMLDivElement>; /** The cost it is about holds estimates. */ guess?: boolean }) {
+  return <Guess value={guess}><div ref={ref} className="cb cb-content"><div className="cb-board">{children}</div><TipLayer /></div></Guess>
 }
 
 export function Card({ title, hint, action, wide, className, children }: {

@@ -184,9 +184,11 @@ describe('medianTimeToFirstEditMs', () => {
     expect(medianTimeToFirstEditMs([project([mk('a', 10), mk('b', 20), mk('c', 30), mk('d', 40)])])).toBe(25_000)
   })
 
-  it('clamps out-of-order timestamps to zero', () => {
-    const s = session('s1', [turn({ timestamp: '2026-05-05T00:01:00.000Z', calls: [edit('2026-05-05T00:00:00.000Z')] })])
-    expect(medianTimeToFirstEditMs([project([s])])).toBe(0)
+  it('leaves out sessions whose times say nothing: all at one moment, or running backward', () => {
+    const at = (id: string, first: string) => session(id, [turn({ timestamp: '2026-05-05T00:01:00.000Z', calls: [edit(first)] })])
+    const same = at('s1', '2026-05-05T00:01:00.000Z'), back = at('s2', '2026-05-05T00:00:00.000Z')
+    expect(medianTimeToFirstEditMs([project([same, back])])).toBeNull()
+    expect(medianTimeToFirstEditMs([project([same, back, at('s3', '2026-05-05T00:01:20.000Z')])])).toBe(20_000)
   })
 
   it('returns null when no session has an edit', () => {

@@ -14,7 +14,7 @@ import { useRoom } from '../Figures'
 import { Icon } from '../icons'
 import { Card, Ghost } from '../overview/Card'
 import { useKept } from '../place'
-import { asOfText, clockText, longDay, percentText } from '../text'
+import { asOfText, clockText, costText, longDay, percentText } from '../text'
 import { pullName } from './chips'
 import { Copy } from './Copy'
 import { Facts, hasRoom, Pulls, pullsOf, Room } from './Facts'
@@ -37,6 +37,8 @@ export type SessionPageProps = {
   unpriced: readonly string[]
   period: Period
   provider: string
+  /** The Claude account the list is limited to. */
+  limit: string | null
   range: DateRange | null
   onBack: () => void
   onOpen: (key: string | null) => void
@@ -63,18 +65,18 @@ function useSteps(row: SessionDrillRow, can: boolean): Steps & { again: () => vo
 }
 
 /** The row with what it was spent on. The plain list doesn't have that, and an older command line tool can't say. */
-function useParts(row: SessionDrillRow, period: Period, provider: string, range: DateRange | null): SessionDrillRow {
+function useParts(row: SessionDrillRow, period: Period, provider: string, limit: string | null, range: DateRange | null): SessionDrillRow {
   const [parts, setParts] = useState<SessionDrillRow | null>(null)
   const known = !!row.contributions
   useEffect(() => {
     if (known) return
     let live = true
-    codeburn.getSessionParts(row.sessionId, period, provider, range ?? undefined).then(
+    codeburn.getSessionParts(row.sessionId, period, provider, range ?? undefined, limit).then(
       found => { if (live) setParts(found.find(one => one.sessionId === row.sessionId && one.provider === row.provider && one.project === row.project && one.account === row.account) ?? null) },
       () => {},
     )
     return () => { live = false }
-  }, [known, row.sessionId, row.provider, row.project, row.account, row.calls, period, provider, range?.from, range?.to])
+  }, [known, row.sessionId, row.provider, row.project, row.account, row.calls, period, provider, limit, range?.from, range?.to])
   return known || !parts ? row : { ...row, contributions: parts.contributions, isSidechain: parts.isSidechain, parentSessionId: parts.parentSessionId }
 }
 
@@ -86,7 +88,7 @@ function startView(reasons: Reason[]): View {
 export function SessionPage(props: SessionPageProps) {
   const { rows, toolName, workName, results, period, provider, range, onBack, onOpen } = props
   const can = hasSessionView(props.row)
-  const row = useParts(props.row, period, provider, range)
+  const row = useParts(props.row, period, provider, props.limit, range)
   const { why, error, reading, again } = useSteps(props.row, can)
   const steps = why && why.turns.length > 0 ? why : null
   const reasons = useMemo(() => why ? reasonsOf(why) : [], [why])
@@ -154,8 +156,8 @@ const few = (names: string[]) => names.length > NAMES ? `${names.slice(0, NAMES)
 
 function Head({ row, filters, toolName, work, results, unpriced, onBack, why, old, reasons, onReplay }: SessionPageProps & { why: SessionWhy | null; /** The steps are from before the last calls. */ old: boolean; reasons: Reason[]; onReplay?: () => void }) {
   const turns = why?.turns ?? [], number = (count: number) => count.toLocaleString(localeTag())
-  const total = why ? why.cost + why.helperCost : row.cost
-  const paid = why && total > 0 ? { text: `${isEstimatedCost(total, row.estimatedCost) ? '~' : ''}${formatMoney(total)}` } : costOf(row, row.cost, unpriced)
+  const total = why ? why.cost + why.helperCost : row.cost, guess = isEstimatedCost(row.cost, row.estimatedCost)
+  const paid = why && total > 0 ? { text: costText(total, isEstimatedCost(total, row.estimatedCost)) } : costOf(row, row.cost, unpriced)
   const prompts = why ? turns.length : ownPrompts(row), calls = why ? why.calls + sum(turns, turn => sum(turn.helpers, helper => helper.requests)) : row.calls
   const worked = workedIn(turns) ?? 0, all = why ? allOf(why) : null
   const tokens = all ? all.input + all.output + all.cacheRead + all.cacheWrite : allTokens(row)
@@ -173,14 +175,14 @@ function Head({ row, filters, toolName, work, results, unpriced, onBack, why, ol
   const notes = [
     why?.goal && `${t(`sessions.why.goal.status.${why.goal.status}`)} ${why.goal.objective} (${[t('sessions.why.goal.active', { duration: formatStepDuration(why.goal.activeMs) }), why.goal.continuations > 0 ? t(`sessions.why.goal.continued.${why.goal.continuations === 1 ? 'one' : 'other'}`, { count: why.goal.continuations }) : ''].filter(Boolean).join(', ')})`,
     why?.backgroundCost !== undefined && t('next.sess.note.background', { amount: formatMoney(why.backgroundCost) }),
-    !old && (listDiffers(row, why) ? t('next.sess.note.list', { amount: formatMoney(row.cost) }) : why && ownPrompts(row) > turns.length && t('next.sess.note.prompts', { count: number(ownPrompts(row)) })),
-    chosen && chosen.cost < row.cost - 0.005 && t('next.sess.note.chosen', { amount: formatMoney(chosen.cost) }),
+    !old && (listDiffers(row, why) ? t('next.sess.note.list', { amount: costText(row.cost, guess) }) : why && ownPrompts(row) > turns.length && t('next.sess.note.prompts', { count: number(ownPrompts(row)) })),
+    chosen && chosen.cost < row.cost - 0.005 && t('next.sess.note.chosen', { amount: costText(chosen.cost, guess) }),
     why?.forkedFrom && t('next.sess.note.forked', { id: why.forkedFrom.slice(0, 8) }),
     why?.copiedItems ? many('copied', why.copiedItems) : '',
     why?.detailsOmitted && t('next.sess.note.omitted'),
   ].filter(Boolean) as string[]
   const figures: Array<[name: string, value: React.ReactNode, under: React.ReactNode]> = [
-    [t('next.sess.col.cost'), paid.text, 'hint' in paid && paid.hint ? paid.hint : prompts > 1 && total > 0 ? t('next.sess.head.each', { amount: `${paid.text.startsWith('~') ? '~' : ''}${formatMoney(total / prompts)}` }) : t('next.sess.head.prices')],
+    [t('next.sess.col.cost'), paid.text, 'hint' in paid && paid.hint ? paid.hint : prompts > 1 && total > 0 ? t('next.sess.head.each', { amount: costText(total / prompts, paid.text.startsWith('~')) }) : t('next.sess.head.prices')],
     [t('next.sess.col.turns'), number(prompts), many('head.calls', calls)],
     [t('next.sess.head.time'), lasted > 0 ? formatDuration(lasted) : t('next.over.unknown'), worked > 0 ? t('next.sess.head.worked', { time: formatDuration(Math.min(worked, lasted > 0 ? lasted : worked)) }) : t('next.sess.head.wall')],
     [t('next.sess.col.tokens'), tokensText(tokens), cache === null ? t('next.sess.head.noCache') : t('next.sess.head.cached', { share: percentText(cache / 100) })],

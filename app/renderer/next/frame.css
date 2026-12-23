@@ -27,6 +27,8 @@
   .next-menus > .cb-button > span { display: none; }
   .cb-bar > .next-title { flex-basis: 170px; }
   .cb-bar:has([data-arrange]) .cb-segments button { padding-inline: 5px; }
+  .cb-bar:has([data-arrange]) > .next-title { flex-basis: 140px; }
+  .cb-bar:has([data-arrange]) > .next-title p { white-space: normal; }
 }
 
 .next-dates-head { display: flex; align-items: center; margin-bottom: 8px; }
@@ -39,6 +41,12 @@
 .win-next > .ct > .cb-notices { flex: none; }
 .win-next > .ct > .cb-notices:has(.cb-notice) { padding: var(--space-14) var(--space-20) var(--space-8); }
 .win-next > .ct > .cb-notices:has(.cb-notice) ~ .body { padding-top: 8px; }
+
+/* Six figures in a row leave little room for words. */
+.cb .cb-figures:has(> :nth-child(6)) .word { font-size: 18px; }
+
+/* What is to know about a list, between its title and the list. */
+.cb .cb-lines { display: grid; gap: var(--space-10); margin-bottom: var(--space-16); }
 
 /* Two groups of the filter in one column. */
 .cb-groups > div > :has(> h3) + div { margin-top: var(--space-14); }

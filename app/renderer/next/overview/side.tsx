@@ -4,7 +4,7 @@ import { ProviderLogo } from '../../components/ProviderLogo'
 import { useOptimizeSnapshot } from '../../hooks/useOptimizeSnapshot'
 import { usePolled } from '../../hooks/usePolled'
 import { localeTag, t } from '../../i18n'
-import { formatCount, formatMoney } from '../../lib/format'
+import { formatCount, formatMoney, isEstimatedCost, toUsd } from '../../lib/format'
 import { codeburn } from '../../lib/ipc'
 import { readDisabledProviders } from '../../lib/providers'
 import { ACT_SLOW_MS } from '../../lib/refreshCadence'
@@ -15,7 +15,7 @@ import { limitName } from '../names'
 import { findingName, findingWhy, guess } from '../optimize/Findings'
 import { chooseAhead } from '../place'
 import { shownText } from '../plans/words'
-import { asOfText, momentText, monthName, pastText, percentText, shortDay } from '../text'
+import { asOfText, costText, momentText, monthName, pastText, percentText, shortDay, useCostText } from '../text'
 import { Card, Ghost } from './Card'
 import type { Ways } from './open'
 import { planCounts, planLooks, type Look, type PlanLook } from './plans'
@@ -159,10 +159,11 @@ export function SavingsCard({ snapshot, localSavings, refreshToken, enabled, way
 
 const COURSE_HEIGHT = 104
 const COURSE_TOP = 96
-const round = (amount: number) => formatMoney(amount, true)
 
-export function MonthCard({ daily, firstDay, period, refreshToken, enabled, whole }: {
+export function MonthCard({ daily, read, firstDay, period, refreshToken, enabled, whole }: {
   daily: DailyHistoryEntry[]
+  /** When these days were read. The ones since then are not known yet, and no zero. */
+  read: string
   firstDay: string | null
   period: Period
   refreshToken: number
@@ -170,10 +171,14 @@ export function MonthCard({ daily, firstDay, period, refreshToken, enabled, whol
   /** Nothing is filtered, so the work can be held against what the plans cost. */
   whole: boolean
 }) {
-  const now = new Date()
-  const course = useMemo(() => monthCourse(daily, firstDay, new Date()), [daily, firstDay])
+  const course = useMemo(() => monthCourse(daily, firstDay, new Date(read)), [daily, firstDay, read])
   const status = usePolled<StatusJson>(() => codeburn.getPlans(period), [period, refreshToken], { enabled: enabled && whole, memoKey: reportMemoKey('plans', period), cadence: { slowMs: ACT_SLOW_MS } })
   const month = monthName(`${course.month}-01`)
+  // What each tool cost this month says how much is estimated, where nothing is filtered.
+  const known = whole ? status.data?.month?.tools : undefined
+  const money = useCostText(), guess = known && isEstimatedCost(status.data!.month.cost, Object.values(known).reduce((sum, tool) => sum + (tool.excludedFromTotal ? 0 : tool.estimated ?? 0), 0))
+  // Models on this computer cost nothing, which is not the same as an unknown price.
+  const used = daily.filter(day => day.date.startsWith(course.month) && day.calls > 0), free = used.some(day => day.savingsUSD > 0)
   const lastMonth = shiftName(course.month)
   const max = Math.max(course.end, course.before?.at(-1) ?? 0, 0.01)
   const x = (day: number) => day / (course.days - 1) * 300
@@ -183,11 +188,11 @@ export function MonthCard({ daily, firstDay, period, refreshToken, enabled, whol
   const gap = course.beforeByNow ? course.soFar / course.beforeByNow - 1 : null
   const last = today === course.days - 1, ahead = !last && course.basis > 0
   const hint = course.soFar < 0.005 ? '' : [
-    t('next.over.month.soFar', { amount: formatMoney(course.soFar) }),
+    t('next.over.month.soFar', { amount: money(course.soFar, guess) }),
     gap === null ? '' : Math.abs(gap) < 0.03 ? t('next.over.month.same', { month: lastMonth }) : gap >= 9 ? t('next.over.month.times', { times: Math.round(gap + 1), month: lastMonth }) : t(gap > 0 ? 'next.over.month.more' : 'next.over.month.less', { share: percentText(Math.abs(gap)), month: lastMonth }),
   ].filter(Boolean).join(' ')
   return (
-    <Card className="fill" title={course.soFar < 0.005 ? t('next.over.month.nothing', { month }) : !ahead ? t('next.over.month.done', { amount: round(course.soFar), month }) : t('next.over.month.title', { amount: round(course.end), month })} hint={hint}>
+    <Card className="fill" title={course.soFar < 0.005 && !free ? t(used.length > 0 ? 'next.over.month.unpriced' : 'next.over.month.nothing', { month }) : !ahead || course.soFar < 0.005 ? t('next.over.month.done', { amount: money(course.soFar, guess, true), month }) : t('next.over.month.title', { amount: money(course.end, guess, true), month })} hint={hint}>
       {(course.soFar >= 0.005 || course.before) && <>
         <div className="cb-course" role="img" aria-label={hint}>
           <svg viewBox={`0 0 300 ${COURSE_HEIGHT}`} preserveAspectRatio="none" aria-hidden="true">
@@ -204,7 +209,7 @@ export function MonthCard({ daily, firstDay, period, refreshToken, enabled, whol
           {ahead && course.soFar >= 0.005 && <li><i className="line" />{t('next.over.month.pace', { count: course.basis })}</li>}
         </ul>
       </>}
-      {whole && <PlanPrice status={status.data} now={now.getTime()} />}
+      {whole && <PlanPrice status={status.data} now={Date.now()} />}
     </Card>
   )
 }
@@ -219,7 +224,8 @@ function PlanPrice({ status, now }: { status: StatusJson | null; now: number }) 
   const plans = Object.values(status?.plans ?? (status?.plan ? { one: status.plan } : {})).filter(plan => plan && plan.id !== 'none' && plan.id !== 'custom' && plan.budget > 0 && Date.parse(plan.periodEnd) > now)
   if (!plans.length) return null
   const price = plans.reduce((sum, plan) => sum + plan.budget, 0), worth = plans.reduce((sum, plan) => sum + plan.spent, 0)
-  return <p className="cb-hint foot">{t(plans.length === 1 ? 'next.over.month.price.one' : 'next.over.month.price.other', { price: shownText(price), count: plans.length, worth: shownText(worth) })}</p>
+  const guess = plans.some(plan => { const tool = status?.month?.tools?.[plan.provider]; return tool && isEstimatedCost(tool.cost, tool.estimated) })
+  return <p className="cb-hint foot">{t(plans.length === 1 ? 'next.over.month.price.one' : 'next.over.month.price.other', { price: shownText(price), count: plans.length, worth: costText(toUsd(worth), guess) })}</p>
 }
 
 // --- all computers ---
@@ -238,7 +244,7 @@ export function ComputersCard({ usage }: { usage: CombinedUsage }) {
               : <>
                   <span className="cb-meter" aria-hidden="true"><i style={{ '--v': `${total > 0 ? device.cost / total * 100 : 0}%` }} /></span>
                   <span className="cb-sub">{formatCount(device.sessions, 'session')}</span>
-                  <b className="cb-r">{formatMoney(device.cost)}</b>
+                  <b className="cb-r">{costText(device.cost, isEstimatedCost(device.cost, device.estimatedCostUSD))}</b>
                 </>}
           </div>
         ))}

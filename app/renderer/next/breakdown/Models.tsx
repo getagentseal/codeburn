@@ -10,7 +10,7 @@ import { Card } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import { KIND_COLORS, kindName, KINDS } from '../kinds'
 import { useKept } from '../place'
-import { percentText } from '../text'
+import { costText, percentText, useCostText } from '../text'
 import { gridOf, kindsOf, tokenRows, type TokenRow } from './rows'
 import { unitText, wholeText } from './words'
 
@@ -20,26 +20,26 @@ const ROWS = 10
 const guess = (row: { cost: number; estimated: number }) => isEstimatedCost(row.cost, row.estimated) ? '~' : ''
 
 /** These tables are made from the session files alone. */
-const withLost = (hint: string | undefined, lost: number) => lost >= 0.005 ? <>{hint}{hint && <br />}{t('next.breakdown.partial.here', { amount: formatMoney(lost) })}</> : hint
+const withLost = (hint: string | undefined, lost: number, money: ReturnType<typeof useCostText>) => lost >= 0.005 ? <>{hint}{hint && <br />}{t('next.breakdown.partial.here', { amount: money(lost) })}</> : hint
 
 export function TokensCard({ models, lost, ways }: { models: BreakdownBlock['models']; lost: number; ways: Ways }) {
-  const [all, setAll] = useKept('tokens.all', false)
+  const [all, setAll] = useKept('tokens.all', false), money = useCostText()
   const rows = tokenRows(models), shown = all || rows.length === ROWS + 1 ? rows : rows.slice(0, ROWS)
   if (!rows.length) return null
-  const kinds = kindsOf(rows)
+  const kinds = kindsOf(rows), some = isEstimatedCost(rows.reduce((sum, row) => sum + row.cost, 0), rows.reduce((sum, row) => sum + row.estimated, 0))
   const prices = rows.some(row => row.parts)
   const count = (n: number, look: string) => <td className={`r ${look}`}>{n > 0 ? formatCompact(n) : <span className="cb-sub">{t('next.breakdown.none')}</span>}</td>
   return (
     <Card
-      title={kinds ? t(`next.breakdown.tokens.${kinds.top}`, { share: percentText(kinds.sums[KINDS.indexOf(kinds.top)]! / kinds.total) }) : t('next.breakdown.tokens.title')} hint={withLost(t('next.breakdown.tokens.hint'), lost)}
+      title={kinds ? t(`next.breakdown.tokens.${kinds.top}`, { share: percentText(kinds.sums[KINDS.indexOf(kinds.top)]! / kinds.total) }) : t('next.breakdown.tokens.title')} hint={withLost(t('next.breakdown.tokens.hint'), lost, money)}
       action={rows.length > 1 && <button type="button" className="cb-link" onClick={() => ways.go('compare')}>{t('next.over.models.compare')}</button>}
     >
       {kinds && (
         <div className="cb-breakdown-kinds">
-          <Split parts={kinds.sums} missing={kinds.missing} big />
+          <Split parts={kinds.sums} missing={kinds.missing} guess={some} big />
           <ul className="cb-legend">
-            {KINDS.map((kind, i) => kinds.sums[i]! >= 0.005 && <li key={kind}><i className="cb-dot" style={{ '--c': KIND_COLORS[kind] }} />{kindName(kind)}<span className="cb-sub">{formatMoney(kinds.sums[i]!)}, {percentText(kinds.sums[i]! / kinds.total)}</span></li>)}
-            {kinds.missing >= 0.005 && <li><i className="cb-dot cb-hatch" style={{ '--c': 'var(--series-rest)' }} />{t('next.sess.kind.unsplit')}<span className="cb-sub">{formatMoney(kinds.missing)}</span></li>}
+            {KINDS.map((kind, i) => kinds.sums[i]! >= 0.005 && <li key={kind}><i className="cb-dot" style={{ '--c': KIND_COLORS[kind] }} />{kindName(kind)}<span className="cb-sub">{costText(kinds.sums[i]!, some)}, {percentText(kinds.sums[i]! / kinds.total)}</span></li>)}
+            {kinds.missing >= 0.005 && <li><i className="cb-dot cb-hatch" style={{ '--c': 'var(--series-rest)' }} />{t('next.sess.kind.unsplit')}<span className="cb-sub">{costText(kinds.missing, some)}</span></li>}
           </ul>
         </div>
       )}
@@ -59,7 +59,7 @@ export function TokensCard({ models, lost, ways }: { models: BreakdownBlock['mod
               <td className="r cb-breakdown-b">{wholeText(row.calls)}</td>
               {count(row.input, 'cb-breakdown-c')}{count(row.cacheWrite, 'cb-breakdown-c')}{count(row.cacheRead, 'cb-breakdown-c')}
               <td className="r cb-breakdown-d">{formatCompact(row.output)}{row.thinking ? <span className="cb-hint cb-breakdown-under">{t('next.breakdown.thinking', { tokens: formatCompact(row.thinking) })}</span> : null}</td>
-              {prices && <td className="cb-breakdown-a">{row.parts && row.cost > 0 && <Split parts={row.parts} />}</td>}
+              {prices && <td className="cb-breakdown-a">{row.parts && row.cost > 0 && <Split parts={row.parts} guess={isEstimatedCost(row.cost, row.estimated)} />}</td>}
               <td className="r"><Paid row={row} ways={ways} /></td>
             </tr>
           ))}
@@ -78,9 +78,9 @@ function Paid({ row, ways }: { row: TokenRow; ways: Ways }) {
 }
 
 /** One bar of what a cost is made of. */
-function Split({ parts, missing = 0, big }: { parts: number[]; missing?: number; big?: boolean }) {
+function Split({ parts, missing = 0, guess, big }: { parts: number[]; missing?: number; guess: boolean; big?: boolean }) {
   const total = parts.reduce((sum, part) => sum + part, missing)
-  const lines = KINDS.flatMap((kind, i): TipLine[] => parts[i]! >= 0.005 ? [{ name: kindName(kind), amount: formatMoney(parts[i]!), color: KIND_COLORS[kind] }] : [])
+  const lines = KINDS.flatMap((kind, i): TipLine[] => parts[i]! >= 0.005 ? [{ name: kindName(kind), amount: costText(parts[i]!, guess), color: KIND_COLORS[kind] }] : [])
   return (
     <span className={big ? 'cb-share big' : 'cb-share'} role="img" aria-label={[t('next.breakdown.made'), ...lines.map(line => `${line.name} ${line.amount}`)].join(', ')} {...tipOn(() => ({ name: t('next.breakdown.made'), lines }))}>
       {KINDS.map((kind, i) => parts[i]! > 0 && <i key={kind} style={{ '--v': `${parts[i]! / total * 100}%`, '--c': KIND_COLORS[kind] }} />)}
@@ -92,7 +92,7 @@ function Split({ parts, missing = 0, big }: { parts: number[]; missing?: number;
 // --- which model did which work ---
 
 export function WorkCard({ work, lost, ways }: { work: BreakdownBlock['work']; lost: number; ways: Ways }) {
-  const box = useRef<HTMLDivElement>(null)
+  const box = useRef<HTMLDivElement>(null), money = useCostText()
   useMarks(box)
   const grid = gridOf(work)
   if (!grid || grid.rows.length * grid.models.length < 2) return null
@@ -101,7 +101,7 @@ export function WorkCard({ work, lost, ways }: { work: BreakdownBlock['work']; l
   const nameOf = (name: string | null) => name ?? t('next.over.other'), workOf = (name: string | null) => name === null ? nameOf(name) : kindOfWork(name)
   const title = top ? t('next.breakdown.work.title', { model: top.model, work: kindOfWork(top.work), amount: unit === 'cost' ? guess(top.cell) + formatMoney(top.cell.cost) : t('next.breakdown.tokens', { tokens: formatCompact(top.cell.tokens) }) }) : t('next.breakdown.work.hint')
   return (
-    <Card title={title} hint={withLost(top ? t('next.breakdown.work.hint') : undefined, lost)}>
+    <Card title={title} hint={withLost(top ? t('next.breakdown.work.hint') : undefined, lost, money)}>
       <div ref={box} className="cb-breakdown-grid" role="group" aria-label={title} style={{ '--n': models.length }} onKeyDown={event => walkMarks(event, models.length)}>
         <span />{models.map(model => <span key={model ?? '\u0000'} className="cb-sub cb-cut" title={nameOf(model)}>{nameOf(model)}</span>)}
         {rows.map((row, i) => [
@@ -114,7 +114,7 @@ export function WorkCard({ work, lost, ways }: { work: BreakdownBlock['work']; l
                 key={`${row.work}${j}`} type="button" data-mark tabIndex={i || j ? -1 : 0} aria-label={`${name}, ${amount}`} aria-disabled={open ? undefined : true} onClick={open} style={{ '--w': value > 0 ? `${Math.round(8 + value / max * 42)}%` : undefined }} className={value > 0 ? undefined : 'none'}
                 {...tipOn(() => ({ name, amount: value > 0 ? amount : undefined, note: value > 0 ? [`${formatCount(cell.calls, 'call')}, ${t('next.breakdown.tokens', { tokens: formatCompact(cell.tokens) })}`, open && t('next.over.itsSessions')].filter(Boolean).join('. ') : amount }))}
               >
-                {value > 0 && (unit === 'cost' ? shortMoney(value) : formatCompact(value))}
+                {value > 0 && (unit === 'cost' ? guess(cell) + shortMoney(value) : formatCompact(value))}
               </button>
             )
           }),
@@ -143,7 +143,7 @@ export function NotesCard({ data, ways }: { data: MenubarPayload; ways: Ways }) 
     }] : []),
     ...(isEstimatedCost(total, estimated) ? [{ id: 'estimated', title: t('next.breakdown.notes.estimated', { amount: formatMoney(estimated) }), text: t('next.breakdown.notes.estimated.text', { share: percentText(estimated / total), tools: listed(guessed) }) }] : []),
     ...(local.length ? [{ id: 'local', title: t('next.breakdown.notes.local', { names: listed(local.map(model => model.name)) }), text: t('next.breakdown.notes.local.text', { amount: formatMoney(local.reduce((sum, model) => sum + model.savingsUSD, 0)) }) }] : []),
-    ...(outside.length ? [{ id: 'outside', title: t('next.breakdown.notes.outside', { names: listed(outside.map(tool => tool.label)) }), text: t('next.breakdown.notes.outside.text', { amount: formatMoney(outside.reduce((sum, tool) => sum + tool.cost, 0)) }) }] : []),
+    ...(outside.length ? [{ id: 'outside', title: t('next.breakdown.notes.outside', { names: listed(outside.map(tool => tool.label)) }), text: t('next.breakdown.notes.outside.text', { amount: costText(outside.reduce((sum, tool) => sum + tool.cost, 0), outside.some(tool => isEstimatedCost(tool.cost, tool.estimatedCostUSD))) }) }] : []),
     ...(models.some(model => model.tool === 'claude') ? [{ id: 'unlogged', title: t('next.breakdown.notes.unlogged'), text: t('next.breakdown.notes.unlogged.text') }] : []),
   ]
   if (!notes.length) return null

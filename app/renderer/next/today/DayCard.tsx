@@ -11,7 +11,7 @@ import { Segments } from '../frame/Segments'
 import { Card } from '../overview/Card'
 import { useKept } from '../place'
 import { resultOf, resultsOf, outcomeOf, type Outcome } from '../sessions/rows'
-import { asOfText, clockText, pastText, percentText } from '../text'
+import { asOfText, clockText, costText, pastText, percentText } from '../text'
 import { hoursOf, lanesOf, missingOf, rowsOf, workedOf, type Shown, type Worked } from './rules'
 import { amountOf, counted, nameOf } from './words'
 
@@ -79,8 +79,9 @@ export function DayCard({ day, shown, onShown, block: read, now, running, active
   if (read === 'failed') return <Card title={t('next.today.yesterday.failed')} hint={t('next.over.plans.again')} action={pick} />
   if (!block) return <Card title={t(`next.today.day.plain.${shown}`)} action={pick}><div className="cb-ghost" role="status" aria-label={t('next.over.loading')}><i /><i /><i /><i /></div></Card>
   const { total, sessions } = block, { missing, agree, whole } = missingOf(block), plain = t(`next.today.day.plain.${shown}`)
+  const guess = isEstimatedCost(total.cost, (block.estimated ?? []).reduce((sum, [, cost]) => sum + cost, 0))
   const apart = Math.abs(missing) <= total.cost * LITTLE || whole ? null
-    : missing > 0 ? t('next.breakdown.partial.here', { amount: formatMoney(missing) }) : t('next.today.day.again', { amount: formatMoney(sessions.cost) })
+    : missing > 0 ? t('next.breakdown.partial.here', { amount: costText(missing, guess) }) : t('next.today.day.again', { amount: costText(sessions.cost, guess) })
   if (!rows.length && !untimed.length) {
     return total.calls > 0 || total.cost > 0 ? <Card title={plain} hint={apart ?? t('next.breakdown.lost')} action={pick} />
       : <Card title={t(shown === 'today' ? 'next.today.nothing' : 'next.today.yesterday.nothing')} action={pick} />
@@ -157,7 +158,7 @@ export function DayCard({ day, shown, onShown, block: read, now, running, active
       </ul>
       {(untimed.length > 0 || sessions.list.length < sessions.count || apart) && (
         <p className="cb-hint cb-below">
-          {[untimed.length > 0 && counted('day.untimed', untimed.length, { amount: formatMoney(untimed.reduce((sum, session) => sum + session.cost, 0)) }), sessions.list.length < sessions.count && t('next.over.sessions.costliest', { count: sessions.list.length }), apart].filter(Boolean).join(' ')}
+          {[untimed.length > 0 && counted('day.untimed', untimed.length, { amount: costText(untimed.reduce((sum, session) => sum + session.cost, 0), untimed.some(session => session.estimated)) }), sessions.list.length < sessions.count && t('next.over.sessions.costliest', { count: sessions.list.length }), apart].filter(Boolean).join(' ')}
         </p>
       )}
       {!results && (

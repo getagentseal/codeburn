@@ -55,6 +55,7 @@ type AlikeProps = {
   names: Pair<string>
   period: Period
   provider: string
+  account: string | null
   range: DateRange | null
   refreshToken: number
   /** Where the names of the sessions are. */
@@ -73,19 +74,19 @@ export function Alike(props: AlikeProps) {
   )
 }
 
-function Groups({ pair, names, period, provider, range, refreshToken, sessions, toolName, ways }: AlikeProps) {
+function Groups({ pair, names, period, provider, account, range, refreshToken, sessions, toolName, ways }: AlikeProps) {
   const [project, setProject] = useKept('alike.project', ''), [category, setCategory] = useKept('alike.work', ''), [size, setSize] = useKept<Size | ''>('alike.size', '')
   const facets = usePolled<CohortFacets>(
-    () => codeburn.getCompareCohortModels(period, provider, range ?? undefined),
-    [period, provider, range?.from, range?.to, refreshToken],
-    { memoKey: reportMemoKey('cohortmodels-v2', period, provider, range) },
+    () => codeburn.getCompareCohortModels(period, provider, range ?? undefined, false, account),
+    [period, provider, account, range?.from, range?.to, refreshToken],
+    { memoKey: reportMemoKey('cohortmodels-v2', period, provider, range, account ?? '') },
   )
   // A project that is gone in these days would find nothing, and nobody could see why.
   const where = facets.data?.projects.some(({ id }) => id === project) ? project : ''
   const report = usePolled<CohortComparisonReport>(
-    () => codeburn.getCompareCohort(period, provider, pair.a, pair.b, range ?? undefined, where ? [where] : undefined, category || undefined),
-    [period, provider, pair.a, pair.b, range?.from, range?.to, where, category, refreshToken],
-    { memoKey: reportMemoKey('cohort-v2', period, provider, range, JSON.stringify([pair.a, pair.b, where, category])) },
+    () => codeburn.getCompareCohort(period, provider, pair.a, pair.b, range ?? undefined, where ? [where] : undefined, category || undefined, false, account),
+    [period, provider, account, pair.a, pair.b, range?.from, range?.to, where, category, refreshToken],
+    { memoKey: reportMemoKey('cohort-v2', period, provider, range, JSON.stringify([pair.a, pair.b, where, category, account])) },
   )
   const { data } = report, error = report.error ?? facets.error
   const sizes = useMemo(() => data && sizesOf([...data.modelA.observations, ...data.modelB.observations]), [data])

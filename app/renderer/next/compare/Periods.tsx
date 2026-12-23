@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { cliErrorDisplay, CliErrorPanel } from '../../components/CliErrorPanel'
-import { usePolled } from '../../hooks/usePolled'
+import { polledMemoSavedAt, usePolled } from '../../hooks/usePolled'
 import { localeTag, t } from '../../i18n'
-import { formatCompact, formatCount, formatMoney, isEstimatedCost, moneyTicks, shortenProjectPath } from '../../lib/format'
+import { formatCompact, formatCount, formatMoney, isEstimatedCost, moneyTicks, sessionCacheHitPercent, shortenProjectPath } from '../../lib/format'
 import { branchFilters, categoryFilters, modelFilters, projectFilters, providerFilters, sessionFilters, type InvestigationFilters } from '../../lib/investigation'
 import { codeburn } from '../../lib/ipc'
 import { localDateKey } from '../../lib/period'
@@ -43,14 +43,15 @@ function percentChange(now: number, before: number): string {
   return by >= 9.995 ? t('next.compare.times', { count: whole(Math.round(now / before)) }) : `${sign(by)}${percentText(Math.abs(by))}`
 }
 
-export function PeriodsView({ tabs, provider, refreshToken, ready, daily, toolName, onInspect }: Omit<CompareProps, 'view'> & { tabs: ReactNode }) {
+export function PeriodsView({ tabs, provider, account, refreshToken, ready, daily, toolName, onInspect, covers, filtered }: Omit<CompareProps, 'view'> & { tabs: ReactNode }) {
   const [choice, setChoice] = useKept('periods', readChoice)
   const { before, now } = choice
   useEffect(() => { keepChoice(choice) }, [choice])
+  const memoKey = periodCompareMemoKey(provider, { rangeA: before, rangeB: now }) + (account ?? '')
   const report = usePolled<PeriodDiffReport>(
-    () => codeburn.getPeriodCompare(before, now, provider),
-    [before.from, before.to, now.from, now.to, provider, refreshToken],
-    { enabled: ready, memoKey: periodCompareMemoKey(provider, { rangeA: before, rangeB: now }) },
+    () => codeburn.getPeriodCompare(before, now, provider, false, account),
+    [before.from, before.to, now.from, now.to, provider, account, refreshToken],
+    { enabled: ready, memoKey },
   )
   const { data, error } = report
   const bar = <div className="cb-compare-bar">{tabs}<Days choice={choice} daily={daily} onChange={setChoice} /></div>
@@ -61,22 +62,22 @@ export function PeriodsView({ tabs, provider, refreshToken, ready, daily, toolNa
       {error ? <CliErrorPanel error={error} subject={t('compare.periodCompare.subject')} /> : <><Ghost label={t('next.over.loading')} /><Ghost wide="three" label={t('next.over.loading')} /><Ghost wide="three" label={t('next.over.loading')} /></>}
     </Page>
   )
-  const basis = basisOf(data), used = data.totals.A.calls + data.totals.B.calls > 0 || data.totals.A.cost + data.totals.B.cost > 0
+  const basis = basisOf(data, localDateKey(new Date(report.lastSuccessAt ?? polledMemoSavedAt(memoKey) ?? Date.now()))), used = data.totals.A.calls + data.totals.B.calls > 0 || data.totals.A.cost + data.totals.B.cost > 0
   const failed = error && <Stale error={error} />
   if (!used) return (
     <Page>
-      <header>{bar}<p className="cb-lead">{t('next.compare.neither')}</p><Notes basis={basis} firstDay={data.firstDay} />{failed}</header>
+      <header>{bar}<p className="cb-lead">{t(filtered ? 'next.compare.neither.filtered' : 'next.compare.neither')}</p>{covers}<Notes basis={basis} firstDay={data.firstDay} />{failed}</header>
     </Page>
   )
   return (
     <Page>
-      <header>{bar}<Figures report={data} basis={basis} /><Notes basis={basis} firstDay={data.firstDay} />{failed}</header>
+      <header>{bar}<Figures report={data} basis={basis} />{covers}<Notes basis={basis} firstDay={data.firstDay} />{failed}</header>
       <Reasons report={data} basis={basis} />
       <div className="cb-halves">
         {data.daily.A.length + data.daily.B.length > 2 && <DayByDay report={data} basis={basis} />}
         <Numbers report={data} basis={basis} />
       </div>
-      <Movers key={`${before.from}${before.to}${now.from}${now.to}${provider}`} report={data} basis={basis} choice={choice} onChoice={setChoice} provider={provider} refreshToken={refreshToken} toolName={toolName} onInspect={onInspect} />
+      <Movers key={`${before.from}${before.to}${now.from}${now.to}${provider}${account ?? ''}`} report={data} basis={basis} choice={choice} onChoice={setChoice} provider={provider} account={account} refreshToken={refreshToken} toolName={toolName} onInspect={onInspect} />
       <Includes report={data} basis={basis} />
     </Page>
   )
@@ -119,7 +120,7 @@ function Notes({ basis, firstDay }: { basis: Basis; firstDay: string | undefined
   const notes = [
     unsure === 'unknown' && firstDay && t('next.compare.note.unknown', { day: plainDay(firstDay), days: both.filter(({ known }) => known === 0).map(({ range }) => spanText(range)).join(', ') }),
     part && firstDay && t('next.compare.note.part', { day: plainDay(firstDay), days: spanText(part.range), count: part.known }),
-    both.some(({ running }) => running) && t('next.compare.note.running'),
+    both.some(({ running }) => running) && (basis.today === localDateKey(new Date()) ? t('next.compare.note.running') : t('next.compare.note.wasRunning', { day: plainDay(basis.today) })),
     before.known !== now.known && before.known > 0 && now.known > 0 && t('next.compare.note.length', { now: formatDays(now.known), before: formatDays(before.known) }),
     overlap && t(overlap.from === overlap.to ? 'next.compare.note.sharedDay' : 'next.compare.note.shared', { days: overlap.from === overlap.to ? plainDay(overlap.from) : rangeText(overlap) }),
     unsure === 'gone' && t('next.compare.note.gone', { amount: formatMoney(gone) }),
@@ -161,21 +162,23 @@ function Figures({ report, basis }: { report: PeriodDiffReport; basis: Basis }) 
     { name: t('next.over.figures.sessions'), value: whole(B.sessions), note: count(B.sessions, A.sessions) },
     { name: t('next.over.figures.calls'), value: whole(B.calls), note: count(B.calls, A.calls) },
     { name: t('next.compare.per100'), value: per.is === null ? t('next.compare.none') : amountText(per.is, guess(B)), note: per.is === null || per.was === null ? '' : from(per.is, per.was, formatMoney, amountText(per.was, guess(A))) },
-    ...(up && rows.length > 1 ? [{ name: t(`next.over.figures.${up.by > 0 ? 'up' : 'down'}.project`), value: names.get(up.key)!, named: true as const, note: t(daily ? 'next.compare.fromPerDay' : 'next.compare.from', { change: moneyChange(up.by), before: formatMoney(up.was ?? 0) }) }] : []),
+    ...(up && rows.length > 1 ? [{ name: t(`next.over.figures.${up.by > 0 ? 'up' : 'down'}.project`), value: names.get(up.key)!, named: true as const, note: t(daily ? 'next.compare.fromPerDay' : 'next.compare.from', { change: moneyChange(up.by, estimated(up.row)), before: amountText(up.was ?? 0, estimated(up.row, 'A')) }) }] : []),
   ]
   return <FigureList figures={figures} />
 }
 
-const moneyChange = (by: number) => Math.abs(by) < 0.005 ? formatMoney(0) : `${sign(by)}${amountText(Math.abs(by))}`
+const moneyChange = (by: number, guess: boolean) => Math.abs(by) < 0.005 ? formatMoney(0) : `${sign(by)}${amountText(Math.abs(by), guess)}`
+/** Whether what a name cost holds estimates, in one period or in either. */
+const estimated = (row: PeriodContribution, ...sides: Array<'A' | 'B'>) => (sides.length ? sides : ['A', 'B'] as const).some(side => isEstimatedCost(row[`cost${side}`], row[`estimated${side}`]))
 
 // --- what made the difference ---
 
 function Reasons({ report, basis }: { report: PeriodDiffReport; basis: Basis }) {
   const parts = stepsOf(basis)
   if (!parts || basis.unsure === 'unknown') return null
-  const { A, B } = report.totals, main = mainReason(parts), sure = holds(basis, parts.is - parts.was), daily = basis.before.known !== basis.now.known
+  const { A, B } = report.totals, some = guess(A) || guess(B), main = mainReason(parts), sure = holds(basis, parts.is - parts.was), daily = basis.before.known !== basis.now.known
   const way = (step: Step) => step.by < 0 ? 'less' as const : 'more' as const
-  const text = (step: Step, amount: number) => step.reason === 'price' ? formatMoney(amount * 100) : few(amount)
+  const text = (step: Step, amount: number) => step.reason === 'price' ? amountText(amount * 100, some) : few(amount)
   const about = (step: Step) => {
     const from = text(step, step.from), to = text(step, step.to), kind = `next.compare.step.${step.reason}${step.reason === 'sessions' && daily ? '.daily' : ''}`
     return from === to ? t(`${kind}.both`, { to }) : t(`${kind}.is`, { from, to })
@@ -187,7 +190,7 @@ function Reasons({ report, basis }: { report: PeriodDiffReport; basis: Basis }) 
       const from = at
       at += step.by
       const name = Math.abs(step.by) < 0.005 ? t(`next.compare.step.${step.reason}.same`) : t(`next.compare.step.${step.reason}.${way(step)}`)
-      return { key: step.reason, from, to: at, amount: moneyChange(step.by), name, sub: about(step), look: step.by < 0 ? 'down' : 'up', tip: () => ({ name, amount: moneyChange(step.by), note: about(step) }) }
+      return { key: step.reason, from, to: at, amount: moneyChange(step.by, some), name, sub: about(step), look: step.by < 0 ? 'down' : 'up', tip: () => ({ name, amount: moneyChange(step.by, some), note: about(step) }) }
     }),
     { key: 'is', from: 0, to: parts.is, amount: amountText(parts.is, guess(B)), name: spanText(basis.now.range), sub: basis.now.running ? t('next.compare.soFar') : daily ? t('next.compare.aDay') : '', look: 'is', tip: () => ({ name: spanText(basis.now.range), amount: amountText(parts.is, guess(B)) }) },
   ]
@@ -207,18 +210,20 @@ const WAS = 'var(--series-4)', IS = 'var(--accent)'
 function DayByDay({ report, basis }: { report: PeriodDiffReport; basis: Basis }) {
   const [look, setLook] = useKept<'total' | 'days'>('look', 'total')
   const { before, now } = basis, { A, B } = report.daily
-  const totals = { was: runningTotal(A, report.firstDay), is: runningTotal(B, report.firstDay) }
+  // How much of one day is estimated is not known, only how much of its period.
+  const some = { A: guess(report.totals.A), B: guess(report.totals.B) }
+  const totals = { was: runningTotal(A, report.firstDay, basis.today), is: runningTotal(B, report.firstDay, basis.today) }
   const own = (days: typeof A, running: Array<number | null>) => days.map((day, i) => running[i] === null ? null : day.cost)
   const values = look === 'total' ? totals : { was: own(A, totals.was), is: own(B, totals.is) }
   const days = Math.max(A.length, B.length), most = Math.max(0, ...values.was.map(value => value ?? 0), ...values.is.map(value => value ?? 0))
   // Weekdays only help when both began on the same one.
   const weekday = days <= 8 && dayOf(before.range.from).getDay() === dayOf(now.range.from).getDay()
-  const over = (days: typeof A, running: Array<number | null>, half: Half) => half.running ? running.map((total, i) => days[i]!.date === localDateKey(new Date()) ? null : total) : running
+  const over = (days: typeof A, running: Array<number | null>, half: Half) => half.running ? running.map((total, i) => days[i]!.date === basis.today ? null : total) : running
   const course = basis.unsure ? null : courseOf(over(A, totals.was, before), over(B, totals.is, now))
   const costliest = [...A, ...B].reduce((top, day) => day.cost > top.cost ? day : top)
-  const title = look === 'days' ? (costliest.cost > 0 ? t('next.over.chart.cost.day', { day: longDay(costliest.date), amount: formatMoney(costliest.cost) }) : t('next.compare.course.days'))
+  const title = look === 'days' ? (costliest.cost > 0 ? t('next.over.chart.cost.day', { day: longDay(costliest.date), amount: amountText(costliest.cost, some[A.includes(costliest) ? 'A' : 'B']) }) : t('next.compare.course.days'))
     : !course ? t('next.compare.course') : course.since === undefined ? t(`next.compare.course.${course.kind}`) : t(`next.compare.course.${course.kind}.since`, { day: longDay(B[course.since]!.date) })
-  const line = (days: typeof A, amounts: Array<number | null>, i: number, color: string) => days[i] ? [{ name: longDay(days[i]!.date), amount: amounts[i] === null || amounts[i] === undefined ? t('next.over.unknown') : formatMoney(amounts[i]!), color }] : []
+  const line = (days: typeof A, amounts: Array<number | null>, i: number, color: string) => days[i] ? [{ name: longDay(days[i]!.date), amount: amounts[i] === null || amounts[i] === undefined ? t('next.over.unknown') : amountText(amounts[i]!, some[days === A ? 'A' : 'B']), color }] : []
   return (
     <Card
       className="fill" title={title} hint={t(look === 'total' ? 'next.compare.course.total.hint' : 'next.compare.course.days.hint')}
@@ -257,7 +262,7 @@ function Changes({ rows, basis }: { rows: Row[]; basis: Basis }) {
 }
 
 const tokensOf = (row: PeriodTotalsRow) => row.inputTokens + row.outputTokens + row.cacheReadTokens + row.cacheWriteTokens
-const cachedOf = (row: PeriodTotalsRow) => { const all = row.inputTokens + row.cacheReadTokens + row.cacheWriteTokens; return all > 0 ? row.cacheReadTokens / all : null }
+const cachedOf = (row: PeriodTotalsRow) => { const percent = sessionCacheHitPercent(row.inputTokens, row.cacheReadTokens, row.cacheWriteTokens); return percent === null ? null : percent / 100 }
 
 /** A total is only held against another one over as many whole days. */
 function rowOf(basis: Basis, key: string, name: string, was: number, is: number, text: (n: number, half: 'A' | 'B') => string): Row {
@@ -272,7 +277,7 @@ function Numbers({ report, basis }: { report: PeriodDiffReport; basis: Basis }) 
     change: was === null || is === null || basis.unsure ? '' : percentChange(is, was),
   })
   const cached = { was: cachedOf(A), is: cachedOf(B) }, points = cached.was === null || cached.is === null ? null : Math.round(cached.is * 100) - Math.round(cached.was * 100)
-  const share = (part: number | null, half: Half) => half.known === 0 ? t('next.over.unknown') : part === null ? t('next.compare.none') : percentText(part)
+  const share = (part: number | null, half: Half, row: PeriodTotalsRow) => part !== null && half.known > 0 ? percentText(part) : t(half.known > 0 && !row.inputTokens ? 'next.compare.none' : 'next.over.unknown')
   // A period of today alone has no whole day yet.
   const days = [basis.before, basis.now].every(half => half.known === 0 || half.perDay !== null)
   const rows: Row[] = [
@@ -282,7 +287,7 @@ function Numbers({ report, basis }: { report: PeriodDiffReport; basis: Basis }) 
     rowOf(basis, 'calls', t('next.over.figures.calls'), A.calls, B.calls, whole),
     rate('per100', t('next.compare.per100'), per100Calls.a, per100Calls.b),
     rowOf(basis, 'tokens', t('next.over.tokens'), tokensOf(A), tokensOf(B), formatCompact),
-    { key: 'cached', name: t('next.over.figures.cached'), was: share(cached.was, basis.before), is: share(cached.is, basis.now), change: points === null || basis.unsure ? '' : points === 0 ? t('next.compare.about') : t(Math.abs(points) === 1 ? 'next.compare.point' : 'next.compare.points', { change: `${sign(points)}${Math.abs(points)}` }) },
+    { key: 'cached', name: t('next.over.figures.cached'), was: share(cached.was, basis.before, A), is: share(cached.is, basis.now, B), change: points === null || basis.unsure ? '' : points === 0 ? t('next.compare.about') : t(Math.abs(points) === 1 ? 'next.compare.point' : 'next.compare.points', { change: `${sign(points)}${Math.abs(points)}` }) },
   ]
   return <Card title={t('next.compare.numbers')} hint={basis.even || basis.unsure === 'unknown' ? undefined : t('next.compare.numbers.uneven')}><Changes rows={rows} basis={basis} /></Card>
 }
@@ -302,7 +307,7 @@ function filtersFor(by: PeriodDimension, row: PeriodContribution): Investigation
   return branchFilters(row.project ?? '', row.name ?? '')
 }
 
-function Movers({ report, basis, choice, onChoice, provider, refreshToken, toolName, onInspect }: { report: PeriodDiffReport; basis: Basis; choice: Choice; onChoice: (choice: Choice) => void; provider: string; refreshToken: number; toolName: (id: string) => string; onInspect: CompareProps['onInspect'] }) {
+function Movers({ report, basis, choice, onChoice, provider, account, refreshToken, toolName, onInspect }: { report: PeriodDiffReport; basis: Basis; choice: Choice; onChoice: (choice: Choice) => void; provider: string; account: string | null; refreshToken: number; toolName: (id: string) => string; onInspect: CompareProps['onInspect'] }) {
   const [picked, setPicked] = useKept<{ by: PeriodDimension; key: string } | null>('mover', null)
   const [all, setAll] = useKept('movers.all', false)
   // A tool that is the only one says nothing, and an older command line tool doesn't send every split.
@@ -319,12 +324,11 @@ function Movers({ report, basis, choice, onChoice, provider, refreshToken, toolN
   const shown = cut ? named.slice(0, SHOWN) : named, others = cut ? named.slice(SHOWN) : []
   const chosen = (picked?.by === by ? named.find(({ key }) => key === picked.key) : undefined) ?? named[0]
   const most = Math.max(...movers.flatMap(({ was, is }) => [was ?? 0, is ?? 0]), 1e-9), at = (amount: number | null) => `${(amount ?? 0) / most * 100}%`
-  const lost = (row: PeriodContribution, side: 'A' | 'B') => isEstimatedCost(row[`cost${side}`], row[`estimated${side}`])
   const total = sum(rows, row => row.costA + row.costB), sure = (!unknown || unknown.row.costA + unknown.row.costB < 0.1 * total)
-  const lead = named[0], title = alone ? t('next.compare.movers.only') : sure && lead && Math.abs(lead.by) >= 0.005 && (view === 'per100Calls' ? !basis.unsure : holds(basis, lead.by)) ? t(`next.compare.movers.${view}.${lead.by > 0 ? 'up' : 'down'}`, { name: unbroken(nameOf(lead.row)), amount: amountText(Math.abs(lead.by)) }) : t('next.over.moves.title')
+  const lead = named[0], title = alone ? t('next.compare.movers.only') : sure && lead && Math.abs(lead.by) >= 0.005 && (view === 'per100Calls' ? !basis.unsure : holds(basis, lead.by)) ? t(`next.compare.movers.${view}.${lead.by > 0 ? 'up' : 'down'}`, { name: unbroken(nameOf(lead.row)), amount: amountText(Math.abs(lead.by), estimated(lead.row)) }) : t('next.over.moves.title')
   const together = (side: 'was' | 'is', half: Half) => view === 'per100Calls' || half.known === 0 ? null : sum(others, mover => mover[side] ?? 0)
   const rest = { was: together('was', basis.before), is: together('is', basis.now) }
-  const change = ({ was, is, by: moved }: Pick<Mover, 'was' | 'is' | 'by'>) => alone ? (was ?? is) === null ? '' : amountText((was ?? is)!) : was === null || is === null ? '' : moneyChange(moved)
+  const change = ({ was, is, by: moved }: Pick<Mover, 'was' | 'is' | 'by'>, guess: boolean) => alone ? (was ?? is) === null ? '' : amountText((was ?? is)!, guess) : was === null || is === null ? '' : moneyChange(moved, guess)
   const picture = ({ was, is }: { was: number | null; is: number | null }, look?: string) => (
     <span className="pic"><span className={['cb-joint', (is ?? 0) < (was ?? 0) && 'down', look].filter(Boolean).join(' ')}>
       {was !== null && is !== null && <i className={look ? 'way cb-hatch' : 'way'} style={{ '--x': at(Math.min(was, is)), '--w': `${Math.abs(is - was) / most * 100}%` }} />}
@@ -339,11 +343,11 @@ function Movers({ report, basis, choice, onChoice, provider, refreshToken, toolN
     return (
       <Row
         key={key} className="cb-row" {...(key ? { type: 'button' as const, 'aria-pressed': chosen?.key === key, onClick: () => setPicked({ by, key }) } : {})}
-        {...tipOn(() => ({ name, amount: change(mover), lines: amounts.map(([half, amount, side, color]) => ({ name: spanText(half.range), amount: amount === null ? t('next.compare.none') : amountText(amount, lost(row, side)), color })), note: key ? t('next.compare.movers.pick') : t(`next.compare.movers.unknown.${by}`) }))}
+        {...tipOn(() => ({ name, amount: change(mover, estimated(row)), lines: amounts.map(([half, amount, side, color]) => ({ name: spanText(half.range), amount: amount === null ? t('next.compare.none') : amountText(amount, estimated(row, side)), color })), note: key ? t('next.compare.movers.pick') : t(`next.compare.movers.unknown.${by}`) }))}
       >
         <span className="cb-named"><span className="cb-cut">{name}</span>{place && <span className="cb-sub cb-cut">{place}</span>}{key && row.costA <= 0 && row.costB > 0 && basis.before.known > 0 && basis.before.range.from < basis.now.range.from && <span className="cb-tag">{t('next.over.moves.new')}</span>}</span>
         {picture(mover, key ? undefined : 'unknown')}
-        <b className="cb-r">{change(mover)}</b>
+        <b className="cb-r">{change(mover, estimated(row))}</b>
       </Row>
     )
   }
@@ -359,7 +363,7 @@ function Movers({ report, basis, choice, onChoice, provider, refreshToken, toolN
           {shown.map(line)}
           {others.length > 0 && (
             <button type="button" className="cb-row" onClick={() => setAll(true)} {...tipOn(() => ({ name: t('next.over.moves.others', { count: others.length }), note: t('next.compare.every', { count: whole(named.length) }) }))}>
-              <span className="cb-link">{t('next.over.moves.others', { count: others.length })}</span>{picture(rest, 'unknown')}<b className="cb-r">{change({ ...rest, by: (rest.is ?? 0) - (rest.was ?? 0) })}</b>
+              <span className="cb-link">{t('next.over.moves.others', { count: others.length })}</span>{picture(rest, 'unknown')}<b className="cb-r">{change({ ...rest, by: (rest.is ?? 0) - (rest.was ?? 0) }, others.some(({ row }) => estimated(row)))}</b>
             </button>
           )}
           {unknown && line(unknown)}
@@ -367,19 +371,19 @@ function Movers({ report, basis, choice, onChoice, provider, refreshToken, toolN
         {all && named.length > SHOWN + 1 && <button type="button" className="cb-link cb-below" onClick={() => setAll(false)}>{t('next.compare.fewer')}</button>}
         <Both basis={basis} />
       </Card>
-      {chosen && <Sessions key={`${by}\0${chosen.key}`} by={by} row={chosen.row} name={nameOf(chosen.row)} basis={basis} unpriced={{ A: report.coverage.unpricedModelsA.length > 0, B: report.coverage.unpricedModelsB.length > 0 }} provider={provider} refreshToken={refreshToken} toolName={toolName} onInspect={onInspect} />}
+      {chosen && <Sessions key={`${by}\0${chosen.key}`} by={by} row={chosen.row} name={nameOf(chosen.row)} basis={basis} unpriced={{ A: report.coverage.unpricedModelsA.length > 0, B: report.coverage.unpricedModelsB.length > 0 }} provider={provider} account={account} refreshToken={refreshToken} toolName={toolName} onInspect={onInspect} />}
     </div>
   )
 }
 
 const LISTED = 6
 
-function Sessions({ by, row, name, basis, unpriced, provider, refreshToken, toolName, onInspect }: { by: PeriodDimension; row: PeriodContribution; name: string; basis: Basis; /** Some calls of that period have no known price. */ unpriced: Record<'A' | 'B', boolean>; provider: string; refreshToken: number; toolName: (id: string) => string; onInspect: CompareProps['onInspect'] }) {
+function Sessions({ by, row, name, basis, unpriced, provider, account, refreshToken, toolName, onInspect }: { by: PeriodDimension; row: PeriodContribution; name: string; basis: Basis; /** Some calls of that period have no known price. */ unpriced: Record<'A' | 'B', boolean>; provider: string; account: string | null; refreshToken: number; toolName: (id: string) => string; onInspect: CompareProps['onInspect'] }) {
   const before = basis.before.range, now = basis.now.range
   const report = usePolled<PeriodSessionDiff>(
-    () => codeburn.getPeriodCompareSessions(before, now, provider, by, row.key),
-    [before.from, before.to, now.from, now.to, provider, by, row.key, refreshToken],
-    { memoKey: reportMemoKey('periodcomparesessions-v2', 'week', provider, before, JSON.stringify([now.from, now.to, by, row.key])) },
+    () => codeburn.getPeriodCompareSessions(before, now, provider, by, row.key, account),
+    [before.from, before.to, now.from, now.to, provider, account, by, row.key, refreshToken],
+    { memoKey: reportMemoKey('periodcomparesessions-v2', 'week', provider, before, JSON.stringify([now.from, now.to, by, row.key, account])) },
   )
   const { data, error } = report
   const list = [...data?.sessions ?? []].sort((x, y) => Math.max(y.costA, y.costB) - Math.max(x.costA, x.costB))

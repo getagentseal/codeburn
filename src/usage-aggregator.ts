@@ -358,7 +358,7 @@ function buildSelector(byId: Map<string, ConfigOption>, selectedId?: string | nu
   const options = [...byId.values()].sort((a, b) => a.label.localeCompare(b.label))
   if (options.length <= 1) return undefined
   const validSelectedId = selectedId && options.some(option => option.id === selectedId) ? selectedId : null
-  return { selectedId: validSelectedId, options }
+  return { selectedId: validSelectedId, options, reports: true }
 }
 
 // Complete option list including configs with NO data in the period (so the
@@ -397,6 +397,13 @@ async function claudeConfigSelector(projects: ProjectSummary[], selectedId?: str
     }
   }
   return buildSelector(byId, selectedId)
+}
+
+/** The sessions of one Claude config, or null for an id that none has. Such an id limits nothing in `status` either. */
+export async function claudeConfigProjects(range: DateRange, sourceId: string): Promise<ProjectSummary[] | null> {
+  const projects = await parseAllSessions(range, 'claude')
+  const id = (await claudeConfigSelector(projects, sourceId))?.selectedId
+  return id ? filterProjectsByClaudeConfigSource(projects, id) : null
 }
 
 /// `d.models` keys by the raw provider id (day-aggregator), same as

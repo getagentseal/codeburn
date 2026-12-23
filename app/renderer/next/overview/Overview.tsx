@@ -5,13 +5,13 @@ import { useOptimizeSnapshot } from '../../hooks/useOptimizeSnapshot'
 import type { Polled } from '../../hooks/usePolled'
 import { sessionCountHelp, sessionCountIsExact } from '../../lib/session-count-label'
 import { localeTag, t } from '../../i18n'
-import { estimatedPortion, formatCompact, formatCount, formatMoney, isEstimatedCost } from '../../lib/format'
+import { formatCompact, formatCount, formatMoney, isEstimatedCost, sessionCacheHitPercent } from '../../lib/format'
 import type { OverviewHeadlineSnapshot } from '../../lib/overviewSnapshot'
 import type { CombinedUsage, DateRange, MenubarPayload, OverviewBlock, Period, Scope } from '../../lib/types'
 import type { TipLine } from '../charts/Tip'
 import { useCheck, type Check } from '../check'
 import { tokenKinds } from '../kinds'
-import { ahead, asOfText, changeText, monthName, pastText, percentText, plainDay, whenText } from '../text'
+import { ahead, asOfText, changeText, monthName, nothingText, pastText, percentText, useCostText, whenText } from '../text'
 import { ChartCard } from './ChartCard'
 import { FigureList, type Figure } from '../Figures'
 import { Card, Ghost, Page } from './Card'
@@ -20,7 +20,7 @@ import { Changes, changesOf, FlowCard, HoursCard, ModelsCard, SessionDots } from
 import { keepLayout, readLayout, type CardId, type Layout } from './layout'
 import type { Ways } from './open'
 import { ComputersCard, MonthCard, PlansCard, SavingsCard, usePlanLooks } from './side'
-import { comparedOf, modelRows, movesOf, reasonOf, shippedOf, trendOf, type Compared, type SplitBy, type Than } from './story'
+import { comparedOf, estimatedOf, modelRows, movesOf, reasonOf, shippedOf, trendOf, type Compared, type SplitBy, type Than } from './story'
 
 const FREE: readonly SplitBy[] = ['project', 'model', 'tool', 'work']
 
@@ -93,11 +93,11 @@ export function OverviewPage({ period, provider, range, overview, whole, headlin
   const cards: Array<{ id: CardId; card: ReactNode }> = []
   const put = (id: CardId, card: ReactNode) => { if (card) cards.push({ id, card }) }
   put('computers', combined && <ComputersCard usage={combined} />)
-  put('chart', !nothing && (block ? <ChartCard key={provider} block={block} whole={whole} daily={data.history.daily} ways={ways} /> : !error && <Card title={t('next.over.old.title')} hint={t('next.over.old.hint')} />))
+  put('chart', !nothing && (block ? <ChartCard key={provider} block={block} whole={whole} daily={data.history.daily} read={data.generated} ways={ways} /> : !error && <Card title={t('next.over.old.title')} hint={t('next.over.old.hint')} />))
   put('plans', plans === null ? <Ghost label={t('next.over.plans.loading')} /> : plans.length > 0 && <PlansCard plans={plans} ways={ways} />)
   if (!nothing || !filtered) {
     put('savings', <SavingsCard snapshot={savings} localSavings={data.current.localModelSavings?.totalUSD ?? 0} refreshToken={refreshToken} enabled={enabled} ways={ways} />)
-    put('month', <MonthCard daily={data.history.daily} firstDay={known ?? data.history.daily[0]?.date ?? null} period={period} refreshToken={refreshToken} enabled={enabled} whole={!filtered && !combined} />)
+    put('month', <MonthCard daily={data.history.daily} read={data.generated} firstDay={known ?? data.history.daily[0]?.date ?? null} period={period} refreshToken={refreshToken} enabled={enabled} whole={!filtered && !combined} />)
   }
   if (block && !nothing && block.total.cost > 0) {
     put('changes', compared && changesOf(block, compared, dims.slice(0, 2)).length > 0 && <Changes block={block} compared={compared} than={thanText(compared.than)} dims={dims.slice(0, 2)} ways={ways} />)
@@ -108,10 +108,10 @@ export function OverviewPage({ period, provider, range, overview, whole, headlin
   }
 
   return (
-    <Page>
+    <Page guess={isEstimatedCost(cost, estimatedOf(data, combined))}>
       <header>
         {nothing
-          ? <p className="cb-lead">{t(reading ? 'next.over.loading' : !known ? 'next.over.nothing.ever' : range && range.to < known ? 'next.over.nothing.before' : filtered ? 'next.over.nothing.filtered' : 'next.over.nothing.period', known ? { day: plainDay(known) } : undefined)}</p>
+          ? <p className="cb-lead">{nothingText(data, range, filtered)}</p>
           : <Figures data={data} block={block} compared={compared} cost={cost} when={whenText(period, range, known)} dims={dims} combined={combined} check={combined || configSource ? null : outcome} />}
       </header>
       {coming || reading
@@ -146,7 +146,7 @@ export function Figures({ data, block, compared, cost, when, dims, combined: com
   /** Only what was used and what came of it. */
   few?: true
 }) {
-  const { current } = data
+  const { current } = data, money = useCostText()
   const combined = computers?.combined
   const total = block?.total ?? {
     sessions: current.sessions, calls: current.calls, cost: current.cost, inputTokens: current.inputTokens, outputTokens: current.outputTokens, cacheReadTokens: current.cacheReadTokens, cacheWriteTokens: current.cacheWriteTokens,
@@ -168,17 +168,18 @@ export function Figures({ data, block, compared, cost, when, dims, combined: com
     return by ? t(Math.abs(by) === 1 ? 'next.over.figures.point' : 'next.over.figures.points', { change: `${by < 0 ? '−' : '+'}${Math.abs(by)}`, before: percentText(then) }) : t('next.over.figures.same', { before: percentText(then) })
   }
   type Side = Pick<typeof total, 'inputTokens' | 'cacheReadTokens' | 'cacheWriteTokens' | 'editTurns' | 'oneShotTurns'>
-  const cached = (side: Side | undefined) => { const all = side ? side.inputTokens + side.cacheReadTokens + side.cacheWriteTokens : 0; return all > 0 ? side!.cacheReadTokens / all : null }
+  const cached = (side: Side | undefined) => { const percent = side ? sessionCacheHitPercent(side.inputTokens, side.cacheReadTokens, side.cacheWriteTokens) : null; return percent === null ? null : percent / 100 }
   const clean = (side: Side | undefined) => side && side.editTurns > 0 ? side.oneShotTurns / side.editTurns : null
   const sessions = combined ? 0 : total.sessions ?? current.sessions
   const calls = combined?.calls ?? total.calls
   const tokens = combined?.totalTokens ?? total.tokens
   const own = combined ? { inputTokens: combined.inputTokens, cacheReadTokens: combined.cacheReadTokens, cacheWriteTokens: combined.cacheCreateTokens, outputTokens: combined.outputTokens, editTurns: 0, oneShotTurns: 0 } : total
-  const partial = !combined && !sessionCountIsExact(current.sessionCountBasis)
+  const partial = !combined && !block?.total.everySession && !sessionCountIsExact(current.sessionCountBasis)
   const each = (n: number, text: (n: number) => string) => sessions > 0 ? t(partial ? 'next.over.figures.eachAtMost' : 'next.over.figures.each', { amount: text(n / sessions) }) : ''
   const rework = combined ? 0 : current.retryTax?.totalUSD ?? 0
   const cache = cached(own), edits = clean(own) ?? (block || combined ? null : current.oneShotRate)
-  const kinds: TipLine[] = tokenKinds().map(({ kind, name, color }) => ({ name, amount: formatCompact(own[`${kind}Tokens`]), color }))
+  // A tool that keeps no record of its cache reads as not recorded, not as zero.
+  const kinds: TipLine[] = tokenKinds().filter(({ kind }) => cache !== null || kind === 'input' || kind === 'output').map(({ kind, name, color }) => ({ name, amount: formatCompact(own[`${kind}Tokens`]), color }))
   const shipped = check?.report && shippedOf(check.report), old = shipped && check!.old ? pastText(check!.at!, Date.now()) : null
   const helpers = combined ? 0 : block?.sessions.helpers ?? 0
   const more = [helpers > 0 && t('next.over.figures.helpers', { sessions: formatCount(helpers, 'session') }), partial && sessionCountHelp()].filter(Boolean).join(' ')
@@ -190,8 +191,8 @@ export function Figures({ data, block, compared, cost, when, dims, combined: com
       const unpriced = !combined && !!current.unpricedModels?.length && !current.localModelSavings?.calls
       return unpriced ? [{ name, value: t('next.sess.unpriced'), note: t('next.over.figures.cost.unknown') }] : []
     }
-    const estimated = estimatedPortion(current), guess = isEstimatedCost(cost, estimated)
-    const value = `${guess ? '~' : ''}${formatMoney(cost)}`
+    const estimated = estimatedOf(data, computers), guess = isEstimatedCost(cost, estimated)
+    const value = money(cost, guess)
     if (computers) return [{ name, value, note: t(computers.perDevice.some(device => device.error) ? 'next.over.figures.cost.answered' : 'next.over.figures.cost.combined') }]
 
     const trend = compared && trendOf(compared.now.cost, compared.before.cost)
@@ -200,20 +201,20 @@ export function Figures({ data, block, compared, cost, when, dims, combined: com
     const top = block && ahead(block.splits.model.rows.filter(row => row.name !== null && row.cost > 0), row => formatMoney(row.cost))
     const share = top ? top.cost / block!.total.cost : 1
     return [
-      { name, value, note: trend ? t(`next.over.figures.cost.${halves ? 'halves.' : ''}${trend.kind}`, { by: by!, than: thanText(compared.than), before: formatMoney(compared.before.cost) }) : when, ...(guess ? { more: t('next.over.figures.cost.estimated', { amount: formatMoney(estimated) }) } : {}) },
-      ...(mover ? [{ name: t(`next.over.figures.${mover.by > 0 ? 'up' : 'down'}.${dims[0]}`), value: mover.name!, named: true as const, note: t('next.over.figures.from', { change: changeText(mover.by), before: halves ? thanText(compared!.than) : formatMoney(mover.before) }) }] : []),
+      { name, value, note: trend ? t(`next.over.figures.cost.${halves ? 'halves.' : ''}${trend.kind}`, { by: by!, than: thanText(compared.than), before: money(compared.before.cost, guess) }) : when, ...(guess ? { more: t('next.over.figures.cost.estimated', { amount: formatMoney(estimated) }) } : {}) },
+      ...(mover ? [{ name: t(`next.over.figures.${mover.by > 0 ? 'up' : 'down'}.${dims[0]}`), value: mover.name!, named: true as const, note: t('next.over.figures.from', { change: changeText(mover.by, mover.guess), before: halves ? thanText(compared!.than) : money(mover.before, mover.guess) }) }] : []),
       ...(top && share < 0.995 ? [{ name: t('next.over.figures.top'), value: top.name!, named: true as const, note: t('next.over.ofCost', { share: percentText(share) }) }] : []),
     ]
   }
   const figures: Figure[] = [
     ...costFigures(),
     // The same session can be on two computers, so nobody knows how many there are.
-    ...(combined ? [] : [{ name: t('next.over.figures.sessions'), value: `${partial ? '≥ ' : ''}${whole(sessions)}`, note: (!partial && from(sessions, before?.sessions, whole)) || (total.cost > 0 ? each(total.cost, formatMoney) : ''), ...(more ? { more } : {}) }]),
+    ...(combined ? [] : [{ name: t('next.over.figures.sessions'), value: `${partial ? '≥ ' : ''}${whole(sessions)}`, note: (!partial && before?.everySession && from(sessions, before.sessions, whole)) || (total.cost > 0 ? each(total.cost, money) : ''), ...(more ? { more } : {}) }]),
     ...(few ? [] : [{ name: t('next.over.figures.calls'), value: whole(calls), note: from(calls, before?.calls, whole) || each(calls, n => whole(Math.round(n))) }]),
     { name: t('next.over.tokens'), value: formatCompact(tokens), note: from(tokens, before?.tokens, formatCompact) || each(tokens, formatCompact), lines: kinds },
-    ...(few ? [] : [{ name: t('next.over.figures.cached'), value: cache === null ? t('next.over.figures.none') : percentText(cache), note: points(cache, cached(before)) }]),
-    ...(combined || few ? [] : [{ name: t('next.over.figures.clean'), value: edits === null ? t('next.over.figures.none') : percentText(edits), note: rework >= 0.005 ? t('next.over.figures.rework', { amount: formatMoney(rework) }) : points(edits, clean(before)) }]),
-    ...(shipped ? [{ name: t('next.over.figures.commits'), value: whole(shipped.commits), note: shipped.perCommit === null ? old ? asOfText(check!.at) : '' : t(old ? 'next.over.figures.perCommit.old' : 'next.over.figures.perCommit', { amount: formatMoney(shipped.perCommit), when: old ?? '' }) }] : []),
+    ...(few ? [] : [{ name: t('next.over.figures.cached'), value: cache === null ? t(own.inputTokens > 0 ? 'next.over.unknown' : 'next.over.figures.none') : percentText(cache), ...(cache === null ? { words: true as const } : {}), note: points(cache, cached(before)) }]),
+    ...(combined || few ? [] : [{ name: t('next.over.figures.clean'), value: edits === null ? t('next.over.figures.none') : percentText(edits), ...(edits === null ? { words: true as const } : {}), note: rework >= 0.005 ? t('next.over.figures.rework', { amount: money(rework) }) : points(edits, clean(before)) }]),
+    ...(shipped ? [{ name: t('next.over.figures.commits'), value: whole(shipped.commits), note: shipped.perCommit === null ? old ? asOfText(check!.at) : '' : t(old ? 'next.over.figures.perCommit.old' : 'next.over.figures.perCommit', { amount: money(shipped.perCommit), when: old ?? '' }) }] : []),
   ]
   return <FigureList figures={figures} />
 }

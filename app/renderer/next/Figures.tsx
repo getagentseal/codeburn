@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef } from 'react'
 
 import { tipOn, type TipLine } from './charts/Tip'
 
-export type Figure = { name: string; value: string; /** The value is a name, which can be too long. */ named?: true; note: string; lines?: TipLine[]; more?: string }
+export type Figure = { name: string; value: string; /** The value is a name, which can be too long. */ named?: true; /** The value is words in place of a number. */ words?: true; note: string; lines?: TipLine[]; more?: string }
 
 /** Fewer figures in a row while a number needs more room than it has, for example in rupiah. */
 export function useRoom() {
@@ -36,7 +36,7 @@ export function FigureList({ figures }: { figures: Figure[] }) {
       {figures.map(figure => (
         <div key={figure.name}>
           <dt>{figure.name}</dt>
-          <dd {...(figure.lines || figure.more ? { tabIndex: 0, 'aria-description': [...(figure.lines ?? []).map(line => `${line.name} ${line.amount}`), figure.more].filter(Boolean).join(', '), ...tipOn(() => ({ name: figure.name, amount: figure.value, lines: figure.lines, note: figure.more })) } : {})}>{figure.named ? <span className="cb-cut">{figure.value}</span> : figure.value}</dd>
+          <dd {...(figure.lines || figure.more ? { tabIndex: 0, 'aria-description': [...(figure.lines ?? []).map(line => `${line.name} ${line.amount}`), figure.more].filter(Boolean).join(', '), ...tipOn(() => ({ name: figure.name, amount: figure.value, lines: figure.lines, note: figure.more })) } : {})}>{figure.named ? <span className="cb-cut">{figure.value}</span> : figure.words ? <span className="word">{figure.value}</span> : figure.value}</dd>
           <dd>{figure.note}</dd>
         </div>
       ))}

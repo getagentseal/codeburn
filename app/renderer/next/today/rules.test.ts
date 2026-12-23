@@ -150,6 +150,7 @@ describe('which plan has room', () => {
     const { rows, best, all } = roomsOf([early, plan('calm', [2, 0.7], [2, 0.5])])
     expect(rows.map(row => [row.plan.id, row.room])).toEqual([['calm', expect.closeTo(0.3)], ['early', null]])
     expect([best!.id, all]).toEqual(['calm', false])
+    expect(roomsOf([early, plan('spent', [2, 1])]).rows.map(row => row.plan.id)).toEqual(['spent', 'early'])
     expect(decidingOf(early)).toBe(early.looks[1])
     expect(decidingOf(plan('a', [1, 1], [3, 0.2]))!.rank).toBe(1)
     expect(decidingOf(plan('a'))).toBeUndefined()

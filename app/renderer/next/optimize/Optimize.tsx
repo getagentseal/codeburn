@@ -1,22 +1,22 @@
-import { useMemo } from 'react'
+import { useMemo, type ReactNode } from 'react'
 
 import { CliErrorPanel } from '../../components/CliErrorPanel'
 import { type Polled, usePolled } from '../../hooks/usePolled'
 import { t } from '../../i18n'
-import { formatMoney, leastMoney } from '../../lib/format'
+import { estimatedPortion, formatMoney, isEstimatedCost, leastMoney } from '../../lib/format'
 import { sessionFilters } from '../../lib/investigation'
 import { codeburn } from '../../lib/ipc'
 import { providerLabel } from '../../lib/providers'
 import { reportMemoKey } from '../../lib/reportMemoKey'
 import { formatStepDuration } from '../../lib/story'
-import type { ActReportJson, DateRange, MenubarPayload, OptimizeJsonReport, Period, Scope, SessionDrillRow } from '../../lib/types'
+import type { ActReportJson, DateRange, MenubarPayload, OptimizeJsonReport, Period, SessionDrillRow } from '../../lib/types'
 import { sessionRowKey } from '../../sections/Sessions'
 import { useCheck } from '../check'
 import { type Figure, FigureList } from '../Figures'
 import { Card, Ghost, Page } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import { nameOf } from '../sessions/rows'
-import { percentText, plainDay } from '../text'
+import { costText, percentText } from '../text'
 import { CheaperCard, FilesCard, FixesCard, ReworkCard } from './cards'
 import { findingName, Findings, guess } from './Findings'
 import { Shipped } from './Shipped'
@@ -33,20 +33,23 @@ export type OptimizeProps = {
   overview: Polled<MenubarPayload>
   refreshToken: number
   ready: boolean
-  configSource: string | null
-  scope: Scope
+  /** The Claude account the report is limited to. */
+  account: string | null
+  covers: ReactNode
+  /** Why there is nothing, when there is nothing. */
+  nothing: string
   ways: Ways
 }
 
 /** The sessions the findings and the check name by their ids. */
 export type SessionWays = { listed: Listed; nameOf: (row: SessionDrillRow) => string; open: (row: SessionDrillRow) => void; reading: boolean; unnamed: string }
 
-export function OptimizePage({ period, provider, range, overview, refreshToken, ready, configSource, scope, ways }: OptimizeProps) {
+export function OptimizePage({ period, provider, range, overview, refreshToken, ready, account, covers, nothing, ways }: OptimizeProps) {
   const { data } = overview
   const found = usePolled<OptimizeJsonReport>(
-    () => range ? codeburn.getOptimizeReport(period, provider, range) : codeburn.getOptimizeReport(period, provider),
-    [period, provider, range?.from, range?.to, refreshToken],
-    { enabled: ready, memoKey: reportMemoKey('optimize', period, provider, range) },
+    () => codeburn.getOptimizeReport(period, provider, range ?? undefined, false, account),
+    [period, provider, account, range?.from, range?.to, refreshToken],
+    { enabled: ready, memoKey: reportMemoKey('optimize', period, provider, range, account ?? '') },
   )
   const report = found.data
   const check = useCheck(period, provider, range)
@@ -64,7 +67,7 @@ export function OptimizePage({ period, provider, range, overview, refreshToken, 
 
   if (!data) return overview.error ? <CliErrorPanel error={overview.error} subject={t('common.subject.usage')} /> : <Page><header><div className="cb-ghost"><i /><i /></div></header><Ghosts /></Page>
 
-  const { current } = data, known = data.overview?.firstDay ?? null
+  const { current } = data
   const fixes = report?.appliedFixes && fixesOf(report.appliedFixes, act.data ?? null)
   const saved = fixes?.length ? act.data?.totals?.realizedCostUSD ?? 0 : 0
   const fixesCard = fixes && <FixesCard fixes={fixes} act={act.data ?? (act.error ? null : undefined)} />
@@ -74,18 +77,18 @@ export function OptimizePage({ period, provider, range, overview, refreshToken, 
     const reading = data.hydration?.complete === false
     return (
       <Page>
-        <header><p className="cb-lead">{t(reading ? 'next.over.loading' : !known ? 'next.over.nothing.ever' : range && range.to < known ? 'next.over.nothing.before' : provider !== 'all' || configSource ? 'next.over.nothing.filtered' : 'next.over.nothing.period', known ? { day: plainDay(known) } : undefined)}</p></header>
+        <header><p className="cb-lead">{nothing}</p>{covers}</header>
         {!reading && !!fixes?.length && fixesCard}
       </Page>
     )
   }
-  const whose = [scope === 'combined' && t('next.optimize.thisComputer'), configSource && t('next.optimize.allAccounts')].filter(Boolean)
-  const figures = figuresOf(report, current, data.overview?.total.editTurns, saved, !!fixes && roughIn(fixes))
+  const guessed = isEstimatedCost(data.overview?.total.cost ?? current.cost, estimatedPortion(current))
+  const figures = figuresOf(guessed, report, current, data.overview?.total.editTurns, saved, !!fixes && roughIn(fixes))
   return (
-    <Page>
+    <Page guess={guessed}>
       <header>
         {figures.length > 0 && <FigureList figures={figures} />}
-        {whose.length > 0 && <p className="cb-hint">{whose.join(' ')}</p>}
+        {covers}
         {list.error && !list.data && <p className="cb-hint" role="status">{t('next.optimize.names.failed', { reason: list.error.message })}</p>}
         {stale && <Stale error={stale} />}
       </header>
@@ -110,12 +113,12 @@ function Ghosts() {
   return <><Ghost label={label} /><Ghost wide="three" label={label} /><Ghost wide="three" label={label} /></>
 }
 
-function figuresOf(report: OptimizeJsonReport | null, { cost, retryTax, workflow, unpricedModels }: MenubarPayload['current'], edits: number | undefined, saved: number, rough: boolean): Figure[] {
+function figuresOf(guessed: boolean, report: OptimizeJsonReport | null, { cost, retryTax, workflow, unpricedModels }: MenubarPayload['current'], edits: number | undefined, saved: number, rough: boolean): Figure[] {
   const top = report && groupsOf(report.findings.filter(finding => finding.estimatedSavingsUSD > 0))[0]?.findings[0]
   const { totalUSD } = retryTax
   return [
     ...(top ? [{ name: t('next.optimize.figures.largest'), value: top.estimatedSavingsUSD < 0.005 ? `<${leastMoney()}` : guess(top.estimatedSavingsUSD), note: findingName(top.id, top.title) }] : []),
-    ...(cost > 0 ? [{ name: t('next.optimize.figures.rework'), value: formatMoney(totalUSD), note: totalUSD > 0 ? t('next.over.ofCost', { share: percentText(totalUSD / cost) }) : edits === 0 ? t('next.optimize.figures.rework.none') : unpricedModels?.length ? t('next.optimize.rework.unpriced') : '' }] : []),
+    ...(cost > 0 ? [{ name: t('next.optimize.figures.rework'), value: costText(totalUSD, guessed), note: totalUSD > 0 ? t('next.over.ofCost', { share: percentText(totalUSD / cost) }) : edits === 0 ? t('next.optimize.figures.rework.none') : unpricedModels?.length ? t('next.optimize.rework.unpriced') : '' }] : []),
     ...(workflow && workflow.correctionRate !== null ? [{ name: t('next.optimize.figures.corrected'), value: workflow.corrections ? percentText(workflow.correctionRate) : '0', note: t(workflow.corrections ? 'next.optimize.figures.corrected.of' : 'next.optimize.figures.corrected.none'), more: t('next.optimize.figures.corrected.how') }] : []),
     ...(workflow && workflow.medianTimeToFirstEditMs !== null ? [{ name: t('next.optimize.figures.first'), value: formatStepDuration(workflow.medianTimeToFirstEditMs), note: t('next.optimize.figures.first.note') }] : []),
     ...(saved >= 0.005 ? [{ name: t('next.optimize.figures.saved'), value: `~${formatMoney(saved)}`, note: t(rough ? 'next.optimize.figures.saved.rough' : 'next.optimize.figures.saved.note') }] : []),

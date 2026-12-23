@@ -32,7 +32,7 @@ function Host() {
   back = to(backState); forward = to(forwardState)
   move = path => act(() => setProject(path))
   return (
-    <Place on nav={nav} project={project}>
+    <Place on nav={nav} filter={project}>
       <div className="ct">
         <header key={nav.section} className="cb-bar"><button onClick={back}>Back</button><input aria-label="search" /></header>
         <div key={`${nav.section}${project}`} className="body"><Board name={nav.section} /></div>
