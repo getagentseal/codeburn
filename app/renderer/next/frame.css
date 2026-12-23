@@ -65,3 +65,6 @@
 
 /* A long name gives way, also in a button. */
 .cb button.cb-named { max-width: 100%; }
+
+/* Work that was taken back is no warning: it has the color of its part in the charts. */
+.cb .cb-came.undone .cb-icon { color: var(--series-2); }

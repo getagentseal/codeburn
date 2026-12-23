@@ -15,7 +15,7 @@
 .cb :is(.cb-today-block > i, .cb-today-kind) { background-color: var(--series-5); }
 .cb :is(.cb-today-block.committed > i, .cb-today-kind.committed) { background-color: var(--fill); }
 .cb :is(.cb-today-block.running > i, .cb-today-kind.running) { background-color: color-mix(in oklab, var(--accent) 22%, var(--tile)); box-shadow: inset 0 0 0 1.5px var(--accent); }
-.cb :is(.cb-today-block.reverted > i, .cb-today-kind.reverted) { background-color: var(--tile); box-shadow: inset 0 0 0 1.5px var(--alert); }
+.cb :is(.cb-today-block.reverted > i, .cb-today-kind.reverted) { background-color: var(--tile); box-shadow: inset 0 0 0 1.5px var(--series-2); }
 .cb :is(.cb-today-block.notShipped > i, .cb-today-kind.notShipped) { background-color: var(--tile); box-shadow: inset 0 0 0 1.5px var(--series-4); }
 .cb :is(.cb-today-block.unclear > i, .cb-today-kind.unclear) { background-color: var(--series-4); }
 .cb .cb-today-block:hover > i { filter: brightness(.94); }
