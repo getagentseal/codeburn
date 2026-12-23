@@ -57,6 +57,7 @@ import {
   isCacheStub,
   isDurableCachedSource,
   loadCache,
+  loadCacheCopyOrigins,
   loadCacheHiddenKeys,
   loadCacheStubs,
   markCacheDirty,
@@ -2533,9 +2534,16 @@ async function scanProjectDirs(
     rememberSweepFingerprint(e.filePath, fp, sweptAt)
     return fp
   })
+  for (const { filePath } of discovered) allDiscoveredFiles.add(filePath)
   // A stub stands in for its entry. One whose file changed loads its member
   // first, so the append or re-parse below runs exactly as on a full load.
   const stubs = cacheStubs(diskCache, 'claude')
+  // Once the session that owns what a fork copied is deleted, the fork owns it,
+  // and only a full read finds it there. A fork can have put its own id on it.
+  const deleted = new Set([...Object.entries(section.files), ...stubs ?? []].flatMap(([path, entry]) =>
+    allDiscoveredFiles.has(path) || isWslUncPath(path) || (isCacheStub(entry) ? entry.hasPr : entry.prLinks?.length) ? [] : [sessionOfPath(path)]))
+  const newOwners = new Set(readOnly || deleted.size === 0 ? [] : [...await loadCacheCopyOrigins(diskCache, 'claude')].flatMap(([path, origins]) =>
+    (origins as string[]).some(id => deleted.has(id) || id === sessionOfPath(path)) ? [path] : []))
   // A subagent file seen for the first time (a synced folder can deliver it
   // after its parent) holds calls the parent's background calls still include.
   const lateSubagentParents = new Set(discovered.flatMap(({ filePath }, i) => {
@@ -2546,21 +2554,20 @@ async function scanProjectDirs(
   if (stubs?.size && !readOnly) {
     await loadCacheStubs(diskCache, 'claude', discovered.flatMap(({ filePath }, i) => {
       const stub = stubs.get(filePath)
-      return stub && fingerprints[i] && (lateSubagentParents.has(filePath) || reconcileFile(fingerprints[i]!, stub).action !== 'unchanged') ? [filePath] : []
+      return stub && fingerprints[i] && (newOwners.has(filePath) || lateSubagentParents.has(filePath) || reconcileFile(fingerprints[i]!, stub).action !== 'unchanged') ? [filePath] : []
     }))
   }
   const servedStubs: string[][][] = []
   const hiddenUnchanged: string[] = []
 
   for (const [i, { filePath, dirName, source }] of discovered.entries()) {
-    allDiscoveredFiles.add(filePath)
     const fp = fingerprints[i]
     if (!fp) continue
 
     const cached = section.files[filePath]
     const stub = cached ? undefined : stubs?.get(filePath)
-    const recount = lateSubagentParents.has(filePath)
-      && (!cached || cached.turns.some(turn => turn.calls.some(call => isBackgroundKey(call.deduplicationKey))))
+    const recount = newOwners.has(filePath) || (lateSubagentParents.has(filePath)
+      && (!cached || cached.turns.some(turn => turn.calls.some(call => isBackgroundKey(call.deduplicationKey)))))
     const action = recount ? { action: 'modified' as const } : reconcileFile(fp, cached ?? stub)
     // Cached, but in no month this range reports on, and unchanged: nothing to
     // parse or serve. A changed one re-parses as if uncached, as it always did.
@@ -2722,6 +2729,7 @@ async function scanProjectDirs(
       ...(Object.keys(parsed.agentSpawnLinks ?? {}).length > 0 ? { agentSpawnLinks: parsed.agentSpawnLinks } : {}),
       ...(parsed.ambiguousSpawnAgentIds?.length ? { ambiguousSpawnAgentIds: parsed.ambiguousSpawnAgentIds } : {}),
       ...(lineage ? { lineage } : {}),
+      ...(parsed.copyOrigin ? { copyOrigin: parsed.copyOrigin } : {}),
     }
     markCacheDirty(diskCache, 'claude', filePath)
   }
@@ -2891,6 +2899,7 @@ async function scanProjectDirs(
               ...(Object.keys(mergedSpawnLinks).length > 0 ? { agentSpawnLinks: mergedSpawnLinks } : {}),
               ...(mergedAmbiguousIds.length > 0 ? { ambiguousSpawnAgentIds: mergedAmbiguousIds } : {}),
               ...(mergedLineage ? { lineage: mergedLineage } : {}),
+              ...(cached.copyOrigin !== undefined ? { copyOrigin: cached.copyOrigin } : {}),
             }
             markCacheDirty(diskCache, 'claude', filePath)
             filesDone++
@@ -2939,7 +2948,8 @@ async function scanProjectDirs(
   }
   parseProgress.finish()
 
-  if (!readOnly) {
+  // Not while files are put off: a fork among them has to be read when its original goes.
+  if (!readOnly && firstPaintDeferredThisRun === 0) {
     for (const cachedPath of Object.keys(section.files)) {
       if (allDiscoveredFiles.has(cachedPath)) continue
       // Keep PR-bearing orphans: their transcript is gone and can never re-parse,
@@ -3912,6 +3922,7 @@ export type ClaudeFileParse = {
   parentSessionId?: string
   agentSpawnLinks?: Record<string, string>
   ambiguousSpawnAgentIds?: string[]
+  copyOrigin?: string[]
 }
 
 /// Derives the SessionLineage for a Claude file from the same fields the
@@ -3946,6 +3957,8 @@ export async function parseClaudeFileFull(
   const deduped = dedupeStreamingMessageIds(entries)
   const background = await claudeBackgroundCalls(filePath, entries, deduped, sessionMeta)
   const resume: Pick<CachedFile, 'openTurn'> = {}
+  const copyOrigin = new Set<string>()
+  for (const entry of deduped) if (entry.sessionId && seenMsgIds.has(getMessageId(entry) ?? '')) copyOrigin.add(entry.sessionId)
   const turns = groupIntoTurns(deduped, seenMsgIds, toolResultMeta, background, resume)
   const cwd = extractCanonicalCwd(entries)
   return {
@@ -3962,6 +3975,7 @@ export async function parseClaudeFileFull(
     ...(sessionMeta.parentSessionId ? { parentSessionId: sessionMeta.parentSessionId } : {}),
     ...(Object.keys(sessionMeta.agentSpawnLinks).length > 0 ? { agentSpawnLinks: sessionMeta.agentSpawnLinks } : {}),
     ...(sessionMeta.ambiguousSpawnAgentIds.length > 0 ? { ambiguousSpawnAgentIds: sessionMeta.ambiguousSpawnAgentIds } : {}),
+    ...(copyOrigin.size > 0 ? { copyOrigin: [...copyOrigin] } : {}),
   }
 }
 

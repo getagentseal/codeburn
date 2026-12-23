@@ -218,6 +218,8 @@ describe.each(VARIANTS)('a message belongs to the session it was written in ($ol
     expect(bySession(await load())).toEqual({ [older]: ['m1'], [newer]: ['f1'] })
   })
 
+  const settle = () => new Promise(resolve => setTimeout(resolve, 15))
+
   // A first start shows the days asked for and reads the older files after that, those a dashboard has saved already included.
   const JUNE: DateRange = { start: new Date('2026-06-12T00:00:00Z'), end: new Date('2026-06-30T00:00:00Z') }
   it.each<[string, { own?: true; text?: string; saved?: true; grown?: true; growing?: true }]>([
@@ -250,6 +252,63 @@ describe.each(VARIANTS)('a message belongs to the session it was written in ($ol
     expect(reads).toEqual([])
   })
 
+  // Claude Code deletes old transcripts itself.
+  const MAY: DateRange = { start: new Date('2026-05-28T00:00:00Z'), end: new Date('2026-05-31T00:00:00Z') }
+  it.each<[string, { own?: true; fork?: string; range?: DateRange; dashboard?: true }]>([
+    ['is deleted', {}],
+    ['is deleted, and the fork has its own id on the copied rows', { own: true }],
+    ['is deleted, and a refresh for the end of the month sees it first', { range: MAY }],
+    ['is deleted, and a refresh for the month before the fork went on sees it first', { range: MAY, fork: '2026-06-20T10:00:01Z' }],
+    ['is deleted, and a dashboard sees it first', { dashboard: true }],
+  ])('until that one %s: then it counts for its fork', async (_what, { own, fork = '2026-05-01T11:30:01Z', range, dashboard }) => {
+    await write(older, ...as(older, ROWS))
+    await settle()
+    await write(newer, ...as(own ? newer : older, ROWS), ...as(newer, [prompt(fork, 'fork'), reply('f1', fork)]))
+    await write('4-other', ...as('4-other', [prompt('2026-05-02T10:00:00Z', 'other'), reply('o1', '2026-05-02T10:00:01Z')]))
+    expect(bySession(await load())).toEqual({ [older]: ['m1'], [newer]: ['f1'], '4-other': ['o1'] })
+    await rm(join(dir, `${older}.jsonl`))
+    if (range) await load(range)
+    if (dashboard) expect((await withColdFirstPaintFloor(new Date('2100-01-01'), () => load(), true)).deferredFiles).toBe(2)
+    const left = await load()
+    expect(bySession(left)).toEqual({ [newer]: ['m1', 'f1'], '4-other': ['o1'] })
+    const byId = (projects: ProjectSummary[]) => projects.map(p => ({ ...p, sessions: [...p.sessions].sort((a, b) => a.sessionId < b.sessionId ? -1 : 1) }))
+    expect(byId(left)).toEqual(byId(await loadFresh()))
+    await rm(join(dir, '4-other.jsonl'))
+    expect(calls(await load())).toEqual(['f1=10', 'm1=10'])
+    expect(reads).toEqual([])
+  })
+
+  it('until that one is deleted, also when the fork grew in between', async () => {
+    await write(older, ...as(older, ROWS))
+    await write(newer, ...as(older, ROWS), ...as(newer, FORKED))
+    await load()
+    await append(newer, ...as(newer, [reply('f2', '2026-05-01T11:40:00Z')]))
+    expect(bySession(await load())).toEqual({ [older]: ['m1'], [newer]: ['f1', 'f2'] })
+    await rm(join(dir, `${older}.jsonl`))
+    expect(bySession(await load())).toEqual({ [newer]: ['m1', 'f1', 'f2'] })
+  })
+
+  it('also when that one is deleted but kept for its pull request', async () => {
+    await write(older, ...as(older, [...ROWS, prLink('2026-05-01T10:00:02Z', 7)]))
+    await write(newer, ...as(older, ROWS), ...as(newer, FORKED))
+    await load()
+    await rm(join(dir, `${older}.jsonl`))
+    for (const _ of [1, 2]) {
+      expect(calls(await load())).toEqual(['f1=10', 'm1=10'])
+      expect(reads).toEqual([])
+    }
+  })
+
+  it('and a session that never had it can go without the fork being read', async () => {
+    await write(older, ...as(older, ROWS))
+    await write(newer, ...as(older, ROWS), ...as(newer, FORKED))
+    await write('4-other', ...as('4-other', [prompt('2026-05-02T10:00:00Z', 'other'), reply('o1', '2026-05-02T10:00:01Z')]))
+    await load()
+    await rm(join(dir, '4-other.jsonl'))
+    expect(bySession(await load())).toEqual({ [older]: ['m1'], [newer]: ['f1'] })
+    expect(reads).toEqual([])
+  })
+
   it('and nothing is read twice when a first start puts nothing off', async () => {
     await write(newer, ...as(newer, ROWS))
     expect((await withColdFirstPaintFloor(JUNE.start, () => load())).deferredFiles).toBe(0)
@@ -260,7 +319,6 @@ describe.each(VARIANTS)('a message belongs to the session it was written in ($ol
   // `third` is a fork of `newer`, which is a fork of `older`.
   const third = '3-third'
   const LAST = [prompt('2026-05-01T12:30:00Z', 'again'), reply('g1', '2026-05-01T12:30:01Z')]
-  const settle = () => new Promise(resolve => setTimeout(resolve, 15))
   it.each([
     ['named its original on the copied rows', older, newer],
     ['put its own id on the copied rows', third, third],

@@ -215,7 +215,8 @@ export type CachedFile = {
   // inferring lineage from directory layout or time adjacency.
   lineage?: import('./types.js').SessionLineage
   // The provider's own record of what this source was copied from (see
-  // Provider.copyOrigin). Opaque here.
+  // Provider.copyOrigin); for Claude Code, the sessions named by the rows it
+  // left to other transcripts. Opaque here.
   copyOrigin?: unknown
   // Local date of the first write refresh that kept this entry after its
   // source file was gone. Absent while the source is still present.
@@ -896,6 +897,7 @@ type IndexRow = {
 const ROW_ALWAYS = 1
 const ROW_PR = 2
 const ROW_DURABLE = 4
+const ROW_COPY = 8
 
 // A cached source that is durable on its own (CachedFile.durable). A file or
 // index row written before that stamp existed falls back to the provider's
@@ -983,7 +985,7 @@ function rowFor(path: string, file: CachedFile): IndexRow {
     fingerprint: file.fingerprint,
     lo,
     hi,
-    flags: (file.failed || file.turns.length === 0 || anchor ? ROW_ALWAYS : 0) | (file.prLinks?.length ? ROW_PR : 0) | (file.durable ? ROW_DURABLE : 0),
+    flags: (file.failed || file.turns.length === 0 || anchor ? ROW_ALWAYS : 0) | (file.prLinks?.length ? ROW_PR : 0) | (file.durable ? ROW_DURABLE : 0) | (file.copyOrigin !== undefined ? ROW_COPY : 0),
     offset: 0,
     length: 0,
   }
@@ -1162,6 +1164,22 @@ export async function loadCacheHiddenKeys(cache: SessionCache, provider: string,
     const name = base.pieces[day]
     if (name) for (const list of (await readKeyLists(state.dir, name, rows)).values()) out.push(list)
   }
+  return out
+}
+
+/** The `copyOrigin` of every file of `provider` that has one, by path. */
+export async function loadCacheCopyOrigins(cache: SessionCache, provider: string): Promise<Map<string, unknown>> {
+  const state = stateOf(cache)
+  const files = cache.providers[provider]?.files ?? {}
+  const base = state.base.get(provider)
+  const byPiece = new Map<string, Array<[string, IndexRow]>>()
+  for (const [path, row] of base?.rows ?? []) if ((row.flags & ROW_COPY) !== 0 && !files[path]) pushTo(byPiece, row.day, [path, row])
+  const out = new Map<string, unknown>()
+  for (const [day, rows] of byPiece) {
+    const name = base!.pieces[day]
+    if (name) for (const [path, file] of await readMembersAt(join(state.dir, name), rows)) out.set(path, file.copyOrigin)
+  }
+  for (const [path, file] of Object.entries(files)) if (file.copyOrigin !== undefined) out.set(path, file.copyOrigin)
   return out
 }
 
