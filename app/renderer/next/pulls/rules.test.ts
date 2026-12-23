@@ -78,7 +78,7 @@ describe('what is known about one', () => {
     const lines = sessionsOf(pullOf({ runList: [run, { ...run, kind: 'subagent' }] }))
     expect(lines.map(line => [line.name, line.cost, line.helpers, line.open])).toEqual([['Review the diff', 4, 0, undefined], ['Review the diff', 4, 0, undefined]])
     // What a helper was asked is no name for its session.
-    expect(sessionsOf(pullOf({ runList: [runOf('a', 4, { kind: 'subagent', description: 'Review the diff' })] }))[0]).not.toHaveProperty('name')
+    expect(sessionsOf(pullOf({ runList: [runOf('a', 4, { kind: 'subagent', description: 'Review the diff' })] }))[0]!.name).toBe('Claude in api')
   })
 
   it('tells what happened in the order it happened', () => {

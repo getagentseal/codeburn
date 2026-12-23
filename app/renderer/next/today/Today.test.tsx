@@ -646,7 +646,7 @@ describe('the clock', () => {
     cleanup()
     await show(null, { overview: polled(null, { error: { kind: 'exit', message: 'code 1' } as never }) })
     expect(figures()).toEqual([])
-    expect(document.querySelector('.cb-today-cards')).toBeNull()
+    expect(document.querySelector('.cb-halves')).toBeNull()
   })
 
   it('waits while numbers are read, and goes on without a chart with an old command line tool', async () => {
@@ -666,7 +666,7 @@ describe('the clock', () => {
 describe('the two columns', () => {
   it('fill in turns, also where a card is missing', async () => {
     const live = '1 session active in the last 10 minutes', past = 'Yesterday: $20.00 in 2 sessions', waiting = '1 pull request last seen open'
-    const columns = () => [...document.querySelector('.cb-today-cards')!.children].map(column => [...column.querySelectorAll('h2')].map(title => title.textContent))
+    const columns = () => [...document.querySelector('.cb-halves')!.children].map(column => [...column.querySelectorAll('h2')].map(title => title.textContent))
     const view = await show()
     expect(columns()).toEqual([[live, waiting], [past]])
     await view.again({ provider: 'claude' })

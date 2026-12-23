@@ -49,7 +49,7 @@ const titles = () => [...document.querySelectorAll('h2')].map(title => title.tex
 const figures = () => Object.fromEntries([...document.querySelectorAll('.cb-figures > div')].map(figure => { const [name, value, note] = [...figure.children].map(part => part.textContent); return [name, [value, note]] }))
 const lanes = () => [...document.querySelectorAll<HTMLElement>('.cb-plans-lane')]
 const lane = (name: RegExp) => lanes().find(row => name.test(row.getAttribute('aria-label') ?? row.textContent!))!
-const tool = (name: string) => screen.getAllByText(name, { selector: '.cb-plans-tool b' })[0].closest<HTMLElement>('.cb-plans-tool')!
+const tool = (name: string) => screen.getAllByText(name, { selector: '.cb-item b' })[0].closest<HTMLElement>('.cb-item')!
 const tip = () => document.querySelector('.cb-tip')!.textContent!
 
 beforeEach(() => {
@@ -83,7 +83,7 @@ describe('the figures', () => {
   it('say how much is used when there is one plan, and what is not known', async () => {
     bridge.getQuota!.mockResolvedValue([plan('codex', 'Plus', [limit('Weekly', 0.2, null)])])
     await show()
-    expect(figures()).toEqual({ Used: ['20%', 'Codex Plus, Weekly'], 'Next reset': ['Not known', 'No plan says when'], 'You pay': ['Not known', 'Set a price below'], 'Work at API prices': ['$124.69', 'Only tools with a plan, December so far'] })
+    expect(figures()).toEqual({ Used: ['20%', 'Codex Plus, Weekly'], 'Next reset': ['Not recorded', 'No plan says when'], 'You pay': ['Price not set', 'Set a price below'], 'Work at API prices': ['$124.69', 'Only tools with a plan, December so far'] })
   })
 
   it('never call an unknown plan fine', async () => {
@@ -428,7 +428,7 @@ describe('the connections', () => {
       none('copilot', 'terminalFailure', { connectable: true, footerLines: ['Sign in to Copilot again.'] }), none('zcode', 'terminalFailure', { footerLines: ['No coding plan on this account.'] }), none('grokbot', 'transientFailure', { rateLimited: true }),
     ])
     await show()
-    const line = (name: string) => [tool(name).querySelector('small')!.textContent, [...tool(name).querySelectorAll('p button')].map(button => button.textContent), !!tool(name).querySelector('small.cb-alert')]
+    const line = (name: string) => [tool(name).querySelector('small > span')!.textContent, [...tool(name).querySelectorAll('small button')].map(button => button.textContent), !!tool(name).querySelector('small > .cb-alert')]
     expect(line('Codex Plus')).toEqual(['Connected, last read 11:56', [], false])
     expect(line('Claude')).toEqual([expect.stringMatching(/^Not checked yet\. macOS may ask/), ['Check now'], false])
     expect(line('Gemini')).toEqual([expect.stringMatching(/^CodeBurn may not read this login/), ['Try again', 'How to sign in'], true])

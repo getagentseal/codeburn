@@ -12,7 +12,7 @@ import { rangeText } from '../frame/dates'
 import { Segments } from '../frame/Segments'
 import { amountText } from '../compare/pair'
 import { useCut } from '../More'
-import { Card, Ghost } from '../overview/Card'
+import { Card, Ghost, GhostLines } from '../overview/Card'
 import { OUTCOME_COLORS } from '../overview/cards'
 import { shippedOf } from '../overview/story'
 import { useKept } from '../place'
@@ -55,7 +55,7 @@ export function Shipped({ check: outcome, block, sessions, lifetime, children: [
         title={t(`next.optimize.ship.${says}${old ? '.old' : ''}`, { amount: money(lost) })}
         hint={old ? lifetime ? t('next.optimize.ship.when') : t('next.optimize.ship.covers', { days: covers }) : drawn ? t(`next.optimize.ship.per.${block!.bucket}`) : t('next.optimize.ship.came')}
       >
-        {drawn ? chart ? <Outcomes {...chart} buckets={buckets} weeks={block!.bucket === 'week'} /> : <div className="cb-ghost" role="status" aria-label={t('next.over.loading')}><i /><i /><i /><i /></div>
+        {drawn ? chart ? <Outcomes {...chart} buckets={buckets} weeks={block!.bucket === 'week'} /> : <GhostLines label={t('next.over.loading')} />
           : <span className="cb-share big" aria-hidden="true">{shipped.parts.map(part => <i key={part.id} className={part.id === 'unclear' ? 'cb-hatch' : undefined} style={{ '--v': `${part.share * 100}%`, '--c': OUTCOME_COLORS[part.id] }} />)}</span>}
         <ul className="cb-legend">
           {shipped.parts.map(part => <li key={part.id}><i className={part.id === 'unclear' ? 'cb-dot cb-hatch' : 'cb-dot'} style={{ '--c': OUTCOME_COLORS[part.id] }} />{t(`next.over.result.${part.id}`)} <span className="cb-sub">{money(part.cost)}, {percentText(part.share)}</span></li>)}
@@ -116,8 +116,8 @@ function Behind({ check: { report, old }, when, sessions }: { check: Answer; whe
     <Card
       title={t(`next.optimize.lost.${id}.${!count ? 'none' : single(count) ? 'one' : 'other'}`, { count: count.toLocaleString(localeTag()) })}
       hint={count > 1 ? t(old ? 'next.optimize.lost.sum.old' : 'next.optimize.lost.sum', { amount: costText(sum(list), isEstimatedCost(sum(list), sum(list.filter(guess)))), when }) : old && t('next.optimize.lost.from', { when })}
+      action={all.length > 0 && <Segments look="small" label={t('next.sess.result.filter')} value={id} onChange={value => { setId(value); setAll(false) }} options={(['all', ...LOST] as const).map(value => ({ value, label: t(value === 'all' ? 'next.optimize.lost.any' : `next.over.result.${value}`) }))} />}
     >
-      {all.length > 0 && <div className="cb-optimize-tabs"><Segments look="small" label={t('next.sess.result.filter')} value={id} onChange={value => { setId(value); setAll(false) }} options={(['all', ...LOST] as const).map(value => ({ value, label: t(value === 'all' ? 'next.optimize.lost.any' : `next.over.result.${value}`) }))} /></div>}
       <div className="cb-list" style={{ '--cols': 'minmax(0, 1fr) max-content' }}>
         {rows.map(result => {
           const { key, detail, row, outcome, cost } = result, day = row && dayKey(row.startedAt), Row = row ? 'button' : 'div', reason = reasonOf(detail)

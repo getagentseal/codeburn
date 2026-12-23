@@ -11,7 +11,7 @@ import { Offer, Since } from '../Checked'
 import { Segments } from '../frame/Segments'
 import { useCut } from '../More'
 import { Again } from '../notices/Trouble'
-import { Card } from '../overview/Card'
+import { Card, GhostLines } from '../overview/Card'
 import { OUTCOME_COLORS } from '../overview/cards'
 import { resultOf, resultsOf, outcomeOf, type Outcome } from '../sessions/rows'
 import { clockText, costText, percentText } from '../text'
@@ -80,7 +80,7 @@ export function DayCard({ day, shown, onShown, block: read, now, running, active
   const pick = onShown && <Segments look="small" label={t('next.today.day.which')} options={[{ value: 'yesterday', label: t('next.dates.yesterday') }, { value: 'today', label: t('next.period.today') }]} value={shown} onChange={onShown} />
   if (read === undefined) return <Card title={t('next.over.old.title')} hint={t('next.over.old.hint')} />
   if (read === 'failed') return <Card title={t('next.today.yesterday.failed')} hint={t('next.over.plans.again')} action={<div className="cb-acts">{pick}<Again /></div>} />
-  if (!block) return <Card title={t(`next.today.day.plain.${shown}`)} action={pick}><div className="cb-ghost" role="status" aria-label={t('next.over.loading')}><i /><i /><i /><i /></div></Card>
+  if (!block) return <Card title={t(`next.today.day.plain.${shown}`)} action={pick}><GhostLines label={t('next.over.loading')} /></Card>
   const { total, sessions } = block, { missing, agree, whole } = missingOf(block), plain = t(`next.today.day.plain.${shown}`)
   const guess = isEstimatedCost(total.cost, (block.estimated ?? []).reduce((sum, [, cost]) => sum + cost, 0))
   const apart = Math.abs(missing) <= total.cost * LITTLE || whole ? null

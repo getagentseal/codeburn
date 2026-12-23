@@ -239,7 +239,7 @@ describe('one name', () => {
     const parts = [...one().querySelectorAll('.cb-breakdown-parts > div')].map(part => [...part.children].map(line => [...line.children].map(cell => cell.textContent).join(' ') || line.textContent))
     expect(parts).toEqual([['Model', 'Opus 5.5 90%', 'Sonnet 5 10%'], ['Kind of work', 'Coding 50%', '3 others 50%'], ['Branch', 'main 90%', 'Not recorded 10%'], ['Work folder', 'api 86%', 'api-2 14%']])
     expect(one().querySelector('[title="~/api-2"]')).not.toBeNull()
-    expect([...one().querySelectorAll('.cb-row')].map(row => row.textContent)).toEqual(['Fix the loginOpus 5.5, Dec 16$30.00', 'Codex in apiSonnet 5$20.00', 'Session without a titleOpus 5.5$5.00'])
+    expect([...one().querySelectorAll('.cb-row')].map(row => row.textContent)).toEqual(['Fix the loginOpus 5.5, Dec 16$30.00', 'Codex in apiSonnet 5$20.00', 'ClaudeOpus 5.5$5.00'])
   })
   it('names a work folder in full when two of them end alike', async () => {
     const breakdown = sampleBreakdown()

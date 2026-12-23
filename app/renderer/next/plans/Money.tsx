@@ -89,7 +89,7 @@ export function BudgetsCard({ status, wide, failed, onSet, onRemove }: { status:
       action={free.length > 0 && !adding && <button type="button" className="cb-link" onClick={() => setAdding(true)}>{t('next.plans.budget.add')}</button>}
     >
       {budgets.length > 0 && (
-        <ul className="cb-plans-pairs">
+        <ul className="cb-split">
           {budgets.map(({ plan, state, last }) => {
             const top = Math.max(plan.budget, plan.spent, plan.projectedMonthEnd), part = (amount: number) => `${amount / top * 100}%`
             const alert = state !== 'fine', words = t(`next.plans.budget.${state}`, { amount: shownText(plan.spent - plan.budget), end: shownText(plan.projectedMonthEnd, true), day: plainDay(last) })

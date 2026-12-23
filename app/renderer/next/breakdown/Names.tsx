@@ -9,6 +9,7 @@ import type { BreakdownPartBy, MenubarPayload, OverviewBlock } from '../../lib/t
 import { sessionRowKey } from '../../sections/Sessions'
 import { useBeside } from '../Beside'
 import { Columns, type ColumnMark } from '../charts/Columns'
+import { GhostLines } from '../overview/Card'
 import { wayTo, type Ways } from '../overview/open'
 import type { Compared } from '../overview/story'
 import { More } from '../More'
@@ -213,14 +214,14 @@ function One({ listing, data, block, compared, than, coming, missing, ways, item
             const where = down.names[projectAt], listed = block.sessions.list.find(session => session[0] === id && block.sessions.tools[session[1]] === tool)
             return (
               <button key={index} type="button" className="cb-row" onClick={() => ways.sessions(sessionFilters({ provider: tool, sessionId: id }), sessionRowKey({ provider: tool, project: place, sessionId: id, account }))}>
-                <span><b className="cb-cut">{title || (where ? unnamedText(id, toolName(tool), where) : t('next.over.sessions.untitled'))}</b><small className="cb-cut">{[by !== 'project' && title && where, by !== 'model' && down.names[modelAt], minutes > 0 && new Date(minutes * 60_000).toLocaleDateString(localeTag(), { day: 'numeric', month: 'short' })].filter(Boolean).join(', ')}</small></span>
+                <span><b className="cb-cut">{title || unnamedText(id, toolName(tool), where)}</b><small className="cb-cut">{[by !== 'project' && title && where, by !== 'model' && down.names[modelAt], minutes > 0 && new Date(minutes * 60_000).toLocaleDateString(localeTag(), { day: 'numeric', month: 'short' })].filter(Boolean).join(', ')}</small></span>
                 <b className="r">{unitText(inside, value, listed ? !!listed[7] : guess)}</b>
               </button>
             )
           })}
         </div>
       )}
-      {!detail && (coming ? <div className="cb-ghost" role="status" aria-label={t('next.over.loading')}><i /><i /><i /></div> : missing && <p className="cb-hint cb-breakdown-missing" role="status">{missing}</p>)}
+      {!detail && (coming ? <GhostLines count={3} label={t('next.over.loading')} /> : missing && <p className="cb-hint cb-breakdown-missing" role="status">{missing}</p>)}
       {(only || sessions) && (
         <p className="cb-breakdown-ways">
           {only && <button type="button" className="cb-link" onClick={only}>{t('next.breakdown.only')}</button>}

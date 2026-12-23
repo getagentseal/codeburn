@@ -1,8 +1,10 @@
 import { localeTag, t } from '../../i18n'
-import { formatMoney, isEstimatedCost } from '../../lib/format'
+import { formatMoney, isEstimatedCost, shortenProjectPath } from '../../lib/format'
 import { sessionFilters, type InvestigationFilters } from '../../lib/investigation'
+import { providerLabel } from '../../lib/providers'
 import type { MenubarPayload, OverviewBlock } from '../../lib/types'
 import { fineMoney } from '../sessions/why'
+import { unnamedText } from '../text'
 
 export type Pulls = NonNullable<MenubarPayload['current']['pullRequests']>
 export type Pull = Pulls['rows'][number]
@@ -92,7 +94,7 @@ export function sessionsOf(pull: Pull): Worked[] {
     const key = known ? `${run.provider}\0${run.project}\0${run.sessionId}` : `${i}`
     const held = found.get(key), helper = run.kind === 'subagent' ? 1 : 0
     if (!held) {
-      const name = run.name ?? (known ? undefined : run.description ?? undefined)
+      const name = run.name ?? (known ? unnamedText(run.sessionId!, providerLabel(run.provider!), shortenProjectPath(run.project!, 1)) : run.description ?? undefined)
       found.set(key, { kind: 'session', at: run.at, ...(name ? { name } : {}), cost: run.costUSD, helpers: known ? helper : 0, reason: run.link, ...(known ? { open: { key, filters: sessionFilters({ provider: run.provider!, sessionId: run.sessionId! }) } } : {}) })
       return
     }

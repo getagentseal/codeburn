@@ -33,7 +33,10 @@ export function Ghost({ wide, label, hint, className }: { wide?: 'two' | 'three'
   return (
     <section className={['cb-tile', wide, className].filter(Boolean).join(' ')} role="status" aria-label={label}>
       {hint && <div className="cb-head"><div><h2>{label}</h2><p className="cb-hint">{hint}</p></div></div>}
-      <div className="cb-ghost"><i /><i /><i /><i /></div>
+      <GhostLines />
     </section>
   )
 }
+
+/** The same for a part of a card, or for the figures above the cards. */
+export const GhostLines = ({ count = 4, label }: { count?: number; label?: string }) => <div className="cb-ghost" role={label && 'status'} aria-label={label}>{Array.from({ length: count }, (_, i) => <i key={i} />)}</div>

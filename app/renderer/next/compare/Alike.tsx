@@ -13,7 +13,7 @@ import type { CohortComparisonReport, CohortFacets, CohortModelReport, CohortObs
 import { sessionRowKey } from '../../sections/Sessions'
 import { kindOfWork } from '../names'
 import { useCut } from '../More'
-import { Card } from '../overview/Card'
+import { Card, GhostLines } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import { percentText, shortDay } from '../text'
 import { Shares } from './charts'
@@ -69,7 +69,7 @@ type AlikeProps = {
 export function Alike(props: AlikeProps) {
   const [open, setOpen] = useKept('alike', false)
   return (
-    <Card className={open ? undefined : 'cb-compare-closed'} title={t('next.compare.alike')} hint={t('next.compare.alike.hint')} action={<button type="button" className="cb-link" aria-expanded={open} onClick={() => setOpen(!open)}>{t(open ? 'next.compare.alike.hide' : 'next.compare.alike.show')}</button>}>
+    <Card title={t('next.compare.alike')} hint={t('next.compare.alike.hint')} action={<button type="button" className="cb-link" aria-expanded={open} onClick={() => setOpen(!open)}>{t(open ? 'next.compare.alike.hide' : 'next.compare.alike.show')}</button>}>
       {open && <Groups {...props} />}
     </Card>
   )
@@ -111,7 +111,7 @@ function Groups({ pair, names, period, provider, account, range, refreshToken, s
     </div>
     {error && (data ? <Stale error={error} className="cb-compare-old" /> : <p className="cb-hint cb-compare-old" role="status">{cliErrorDisplay(error).message}</p>)}
     {data ? <Group data={data} band={only && sizes ? sizes[only] : null} names={names} sessions={sessions} toolName={toolName} places={places} ways={ways} />
-      : !error && <div className="cb-ghost" role="status" aria-label={t('next.over.loading')}><i /><i /><i /><i /></div>}
+      : !error && <GhostLines label={t('next.over.loading')} />}
   </>
 }
 
@@ -161,8 +161,8 @@ function Group({ data, band, names, sessions, toolName, places, ways }: { data: 
   }
   if (total(({ kept }) => kept.length) === 0) return <p className="cb-empty">{t('next.compare.alike.nothing')}</p>
   return <>
-    <h3 className="cb-h">{title}</h3>
-    <div className="cb-compare-alike">
+    <h3 className="cb-h cb-compare-pair">{title}</h3>
+    <div className="cb-split">
       {scale && (
         <div>
           <Shares
@@ -175,7 +175,7 @@ function Group({ data, band, names, sessions, toolName, places, ways }: { data: 
               }),
             }))}
           />
-          <p className="cb-hint">{t('next.compare.alike.chart')}</p>
+          <p className="cb-hint cb-compare-under">{t('next.compare.alike.chart')}</p>
         </div>
       )}
       <div><table className="cb-table cb-compare-both" aria-label={t('next.compare.alike')}>

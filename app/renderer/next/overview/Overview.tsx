@@ -15,7 +15,7 @@ import { tokenKinds } from '../kinds'
 import { ahead, asOfText, helpersText, monthName, nothingText, pastText, percentText, useCostText, whenText } from '../text'
 import { ChartCard } from './ChartCard'
 import { FigureList, type Figure } from '../Figures'
-import { Card, Ghost, Page } from './Card'
+import { Card, Ghost, GhostLines, Page } from './Card'
 import { CardBoard } from './CardBoard'
 import { Changes, changesOf, FlowCard, HoursCard, ModelsCard, SessionDots } from './cards'
 import { keepLayout, readLayout, type CardId, type Layout } from './layout'
@@ -74,7 +74,7 @@ export function OverviewPage({ period, provider, range, overview, whole, headlin
     if (error) return <CliErrorPanel error={error} subject={t('common.subject.usage')} />
     return (
       <Page>
-        <header>{headline ? <FigureList lead figures={[{ name: t('next.over.figures.cost'), value: formatMoney(headline.cost), note: asOfText(headline.capturedAt) }]} /> : <div className="cb-ghost"><i /><i /></div>}</header>
+        <header>{headline ? <FigureList lead figures={[{ name: t('next.over.figures.cost'), value: formatMoney(headline.cost), note: asOfText(headline.capturedAt) }]} /> : <GhostLines count={2} />}</header>
         <Ghosts />
       </Page>
     )

@@ -253,6 +253,11 @@ describe('Segments', () => {
     expect(knob.hidden).toBe(true)
     left.mockRestore(); width.mockRestore()
   })
+
+  it('takes a second line when there are more than five tabs, and only then', () => {
+    const look = (count: number, look?: 'small' | 'tabs') => render(<Segments label="Kind" look={look} options={Array.from({ length: count }, (_, i) => ({ value: `${i}`, label: `Name ${i}` }))} value="0" onChange={() => {}} />).container.firstElementChild!.className
+    expect([look(5, 'tabs'), look(6, 'tabs'), look(6, 'small'), look(6)]).toEqual(['cb-segments tabs', 'cb-segments tabs wrap', 'cb-segments small', 'cb-segments'])
+  })
 })
 
 describe('the menus of projects and tools', () => {
@@ -436,7 +441,7 @@ describe('the sidebar', () => {
 
   it('says whose app it is, with the logo in either width', () => {
     const { container } = show()
-    const brand = container.querySelector('.next-brand')!
+    const brand = container.querySelector('.cb-brand')!
     expect(brand.textContent).toBe('CodeBurn')
     expect(brand.querySelector('img')!.getAttribute('src')).toMatch(/flame/)
   })

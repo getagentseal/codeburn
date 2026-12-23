@@ -446,6 +446,7 @@ describe('rework', () => {
   it('stands by kind of work and by model, and leads to the sessions', async () => {
     await show()
     const rework = card('Redoing edits cost $12.00')
+    expect(rework.querySelector('.cb-head [role=group]')).not.toBeNull()
     expect(table(rework)).toEqual([['Kind of work', 'Redone prompts', 'Cost'], ['Coding', '7 of 32', '$10.00'], ['Debugging', '2 of 8', '$2.00']])
     await press('Coding', rework)
     expect(ways.sessions).toHaveBeenLastCalledWith(expect.objectContaining({ categories: ['coding'] }))

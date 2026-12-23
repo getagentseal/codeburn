@@ -30,7 +30,7 @@ export function One({ pull, id, lines, head, unpriced, ways }: { pull: Pull; id:
         <p className="cb-hint">{head && pull.title && <>{name}<br /></>}{stateSentence(pull)}</p>
         {split?.reviewed && <span className="cb-share big" aria-hidden="true">{PARTS.map(([part, color]) => split[part] > 0 && <i key={part} style={{ '--v': `${split[part] / pull.cost * 100}%`, '--c': color }} />)}</span>}
         <dl className="cb-sums">
-          {split?.reviewed && PARTS.map(([part, color]) => <div key={part}><dt><i className="cb-dot" style={{ '--c': color }} />{t(`next.pulls.split.${part}`)}</dt><dd>{split[part] > 0 ? moneyText(split[part], isGuess(pull)) : <span className="cb-sub">{t(pull.approx ? 'next.pulls.after.unknown' : 'next.pulls.after.nothing')}</span>}</dd></div>)}
+          {split?.reviewed && PARTS.map(([part, color]) => <div key={part}><dt><i className="cb-dot" style={{ '--c': color }} />{t(`next.pulls.split.${part}`)}</dt><dd>{split[part] > 0 ? moneyText(split[part], isGuess(pull)) : <span className="cb-sub">{t(pull.approx ? 'next.over.unknown' : 'next.pulls.after.nothing')}</span>}</dd></div>)}
           <div><dt>{t('next.pulls.one.all', { sessions: formatCount(pull.sessions, 'session') })}</dt><dd>{cost.words ? <span className="cb-sub">{cost.text}</span> : <b>{cost.text}</b>}</dd></div>
         </dl>
         {!cost.words && (!split?.reviewed || pull.approx) && <p className="cb-hint">{t(pull.approx ? split ? 'next.pulls.one.part' : 'next.pulls.one.even' : split ? 'next.pulls.one.unreviewed' : 'next.pulls.one.noSplit')}</p>}

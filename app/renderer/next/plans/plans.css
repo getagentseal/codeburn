@@ -15,8 +15,6 @@
 .cb .cb-plans-time > .first:not(:first-child)::before, .cb .cb-plans-axis::before { content: ''; position: absolute; inset: 0 var(--in) auto; border-top: 1px solid var(--rule); }
 /* Time is quieter than use: a long line is no full plan. */
 .cb .cb-plans-lane .good { background: var(--accent-soft); }
-.cb .cb-ahead .rest { background: var(--series-4); }
-.cb .cb-ahead .open { background: linear-gradient(90deg, var(--series-4) 40%, transparent); }
 .cb .cb-plans-time > .cb-further { grid-column: 1 / -1; padding: 2px var(--in) 8px calc(var(--in) + var(--mark) + var(--space-10)); font-size: 13px; }
 .cb .cb-plans-axis { position: relative; display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; padding: 0 var(--in); }
 .cb .cb-plans-axis > .cb-days { grid-column: 3; }
@@ -31,8 +29,9 @@
 }
 
 /* one limit */
-.cb .cb-plans-one, .cb .cb-plans-one > :first-child { flex: 1 0 auto; display: flex; flex-direction: column; min-width: 0; }
-.cb .cb-plans-one > p:first-child { flex-grow: 0; }
+.cb .cb-plans-one { flex: 1 0 auto; grid-template-rows: 1fr; }
+.cb .cb-plans-one:has(> p) { grid-template-rows: none; align-content: start; }
+.cb .cb-plans-one > div:first-child { display: flex; flex-direction: column; min-width: 0; }
 .cb .cb-plans-course { --h: 150px; }
 .cb .cb-plans-course .faint { fill: none; stroke: var(--c); stroke-width: 1.75; opacity: .35; vector-effect: non-scaling-stroke; }
 .cb .cb-plans-course :is(.ahead, .even) { fill: none; stroke-width: 1.5; stroke-dasharray: 3 4; vector-effect: non-scaling-stroke; }
@@ -43,11 +42,9 @@
 .cb .cb-plans-course .slots > i { position: absolute; inset: 0 auto 0 var(--x); width: var(--w); outline-offset: -2px; }
 .cb .cb-plans-course .slots > i:hover { background: var(--hover); }
 .cb .cb-plans-course .cb-days span { display: block; }
-.cb .cb-plans-before { --h: 84px; margin-top: var(--space-20); padding-top: var(--space-16); border-top: 1px solid var(--rule); }
-@container (min-width: 760px) {
-  .cb .cb-plans-one { flex-direction: row; gap: var(--space-40); }
-  .cb .cb-plans-one > :is(div, div:first-child) { flex: 1 1 0; min-width: 0; }
-  .cb .cb-plans-before { --h: 128px; margin-top: 0; padding-top: 0; border-top: 0; }
+.cb .cb-plans-before { --h: 84px; padding-top: var(--space-16); border-top: 1px solid var(--rule); }
+@container (min-width: 721px) {
+  .cb .cb-plans-before { --h: 128px; padding-top: 0; border-top: 0; }
 }
 
 /* what they did for their price */
@@ -56,13 +53,6 @@
 .cb .cb-plans-worth > li + li { border-top: 1px solid var(--rule); }
 .cb .cb-plans-worth .cb-joint { grid-column: 2 / -1; margin-top: 4px; }
 
-/* lists in two columns where there is room */
-.cb .cb-plans-pairs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--space-40); }
-.cb .cb-plans-pairs > :only-child { grid-column: 1 / -1; }
-.cb .cb-plans-pairs + .cb-plans-pairs { border-top: 1px solid var(--rule); }
-@container (max-width: 720px) {
-  .cb .cb-plans-pairs { grid-template-columns: minmax(0, 1fr); }
-}
 .cb .cb-plans-budget { padding: 8px 0; }
 .cb .cb-plans-budget > p { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; margin-bottom: 7px; }
 .cb .cb-plans-budget > p > b { font-weight: 600; max-width: 100%; }
@@ -70,15 +60,6 @@
 .cb .cb-plans-budget > small { display: block; margin-top: 6px; font-size: 13px; }
 
 /* connections */
-.cb .cb-plans-tool, .cb .cb-plans-tool:is(:first-child, :last-child) { align-items: flex-start; gap: var(--space-12); min-height: 46px; padding: 10px 0; }
-.cb .cb-plans-tool, .cb .cb-plans-tool:first-child { border-top: 1px solid var(--rule); }
-.cb .cb-plans-pairs > .cb-plans-tool:is(:first-child, :nth-child(2)) { border-top: 0; }
-.cb .cb-plans-tool > div:not(.end) { flex: 1 1 0; min-width: 0; }
-.cb .cb-plans-tool p { display: flex; flex-wrap: wrap; gap: 2px 14px; margin-top: 3px; font-size: 13px; }
-.cb .cb-plans-tool small.cb-alert { color: var(--alert); }
-.cb .cb-plans-tool > .end { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 12px; max-width: 46%; font-size: 13px; text-align: right; }
+.cb .cb-plans-ways { display: flex; flex-wrap: wrap; gap: 2px 14px; margin-top: 3px; }
 .cb .cb-plans-price { width: 92px; }
-.cb .cb-plans-login { display: grid; gap: 6px; justify-items: start; margin-top: 8px; }
-@container (max-width: 720px) {
-  .cb .cb-plans-pairs > .cb-plans-tool:nth-child(2) { border-top: 1px solid var(--rule); }
-}
+.cb .cb-plans-login { display: grid; gap: 6px; justify-items: start; padding-bottom: var(--space-8); }

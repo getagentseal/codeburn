@@ -106,5 +106,5 @@ function After({ pull }: { pull: Pull }) {
   const split = splitOf(pull), cost = costText(pull)
   if (cost.words) return <span className="r cb-sub">{cost.text}</span>
   if (split?.reviewed && split.after > 0) return <span className="r">{moneyText(split.after, isGuess(pull))}</span>
-  return <span className="r cb-sub">{t(!split || (split.reviewed && pull.approx) ? 'next.pulls.after.unknown' : split.reviewed ? 'next.pulls.after.nothing' : 'next.pulls.after.unseen')}</span>
+  return <span className="r cb-sub">{t(!split || (split.reviewed && pull.approx) ? 'next.over.unknown' : split.reviewed ? 'next.pulls.after.nothing' : 'next.pulls.after.unseen')}</span>
 }

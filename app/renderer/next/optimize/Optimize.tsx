@@ -13,7 +13,7 @@ import type { ActReportJson, DateRange, MenubarPayload, OptimizeJsonReport, Peri
 import { sessionRowKey } from '../../sections/Sessions'
 import { useCheck } from '../check'
 import { type Figure, FigureList } from '../Figures'
-import { Card, Ghost, Page } from '../overview/Card'
+import { Card, Ghost, GhostLines, Page } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import { nameOf } from '../sessions/rows'
 import { costText, percentText } from '../text'
@@ -65,7 +65,7 @@ export function OptimizePage({ period, provider, range, overview, refreshToken, 
     return { listed: listedIn(list.data), nameOf: row => nameOf(row, toolName), open: row => ways.sessions(sessionFilters(row), sessionRowKey(row)), reading: !list.data && !list.error, unnamed: t(list.data ? 'next.optimize.where.unlisted' : 'next.optimize.where.unread') }
   }, [list.data, list.error, tools, ways])
 
-  if (!data) return overview.error ? <CliErrorPanel error={overview.error} subject={t('common.subject.usage')} /> : <Page><header><div className="cb-ghost"><i /><i /></div></header><Ghosts /></Page>
+  if (!data) return overview.error ? <CliErrorPanel error={overview.error} subject={t('common.subject.usage')} /> : <Page><header><GhostLines count={2} /></header><Ghosts /></Page>
 
   const { current } = data
   const fixes = report?.appliedFixes && fixesOf(report.appliedFixes, act.data ?? null)

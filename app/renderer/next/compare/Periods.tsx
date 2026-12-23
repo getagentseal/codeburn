@@ -21,7 +21,7 @@ import { Icon } from '../icons'
 import { tokenKinds } from '../kinds'
 import { kindOfWork } from '../names'
 import { useCut } from '../More'
-import { Card, Ghost, Page } from '../overview/Card'
+import { Card, Ghost, GhostLines, Page } from '../overview/Card'
 import { longDay, percentText, plainDay, shortDay, weekdayName } from '../text'
 import { Courses, Stairs, type Stair } from './charts'
 import type { CompareProps } from './Compare'
@@ -395,8 +395,8 @@ function Sessions({ by, row, name, basis, unpriced, provider, account, refreshTo
   return (
     <Card className="fill" title={t('next.compare.sessions', { name: unbroken(name) })} hint={data ? t('next.compare.sessions.hint', { now: formatCount(counts.is, 'session'), nowDays: spanText(now), before: formatCount(counts.was, 'session'), beforeDays: spanText(before) }) : undefined}>
       {error && <p className="cb-hint cb-compare-old" role="status">{cliErrorDisplay(error).message}</p>}
-      {!data ? !error && <div className="cb-ghost" role="status" aria-label={t('next.over.loading')}><i /><i /><i /><i /></div> : (
-        <div className="cb-list cb-compare-sessions" style={{ '--cols': 'minmax(0, 1fr) max-content max-content' }}>
+      {!data ? !error && <GhostLines label={t('next.over.loading')} /> : (
+        <div className="cb-list" style={{ '--cols': 'minmax(0, 1fr) max-content max-content' }}>
           <p className="cb-cols"><span>{t('next.compare.sessions.one')}</span><Head look="cb-was" range={before} /><Head look="cb-is" range={now} /></p>
           {list.slice(0, LISTED).map(session => {
             const title = sessionName({ name: session.name ?? session.title, sessionId: session.sessionId, provider: session.provider, place: session.place ?? shortenProjectPath(session.project, 1) }, toolName)
@@ -440,7 +440,7 @@ function Includes({ report, basis }: { report: PeriodDiffReport; basis: Basis })
   const title = unpriced.length ? t(unpriced.length === 1 ? 'next.compare.includes.title.one' : 'next.compare.includes.title.some', { count: unpriced.length }) : gone.length ? t('next.compare.includes.title.gone') : now.priced === 1 && before.priced === 1 ? t('next.compare.includes.title.all') : t('next.compare.includes.title')
   return (
     <Card title={title} hint={t('next.compare.includes.hint')}>
-      <div className="cb-compare-alike">
+      <div className="cb-split">
         <div><Changes rows={rows} basis={basis} /></div>
         <dl className="cb-terms">{facts.map(([name, text], i) => <div key={i}><dt>{name}</dt><dd>{text}</dd></div>)}</dl>
       </div>

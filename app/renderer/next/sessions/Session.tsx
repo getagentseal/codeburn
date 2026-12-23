@@ -146,8 +146,10 @@ export function SessionPage(props: SessionPageProps) {
         <Prompts why={steps} reasons={byTurn} view={view} onView={change} onTurn={choose} replaying={replay.on} box={box} jump={jump} />
       </>}
       {(!can || (why && !steps)) && <Card title={t('next.sess.noSteps')} hint={t(can ? 'next.sess.noSteps.none' : row.isSidechain ? 'next.sess.noSteps.helper' : 'next.sess.noSteps.tool', { tool: toolName(row.provider) })} />}
-      {(room || pulls) && <div className="cb-stack three">{room && <Room why={why} toolName={toolName(row.provider)} />}{pulls && <Pulls row={row} why={why} />}</div>}
-      <Facts row={row} rows={rows} why={why} results={results} workName={workName} onOpen={id => { const parents = rows.filter(one => one.sessionId === id), parent = parents.find(one => one.account === row.account) ?? parents[0]; if (parent) onOpen(sessionRowKey(parent)) }} half={room || pulls} />
+      <div className="cb-halves">
+        <div>{room && <Room why={why} toolName={toolName(row.provider)} />}{pulls && <Pulls row={row} why={why} />}</div>
+        <div><Facts row={row} rows={rows} why={why} results={results} workName={workName} onOpen={id => { const parents = rows.filter(one => one.sessionId === id), parent = parents.find(one => one.account === row.account) ?? parents[0]; if (parent) onOpen(sessionRowKey(parent)) }} /></div>
+      </div>
     </>
   )
 }

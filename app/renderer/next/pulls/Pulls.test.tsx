@@ -73,7 +73,7 @@ describe('the figures', () => {
 
   it('do not turn a review nobody saw into zero', () => {
     show(payload(many([open, pullOf()])))
-    expect(figures()).toContainEqual(['After the first review', "Can't tell", 'No review was seen here'])
+    expect(figures()).toContainEqual(['After the first review', 'Not recorded', 'No review was seen here'])
     expect(figures().map(figure => figure[0])).not.toContain('Review runs')
     expect(text()).not.toContain('$0.00')
   })
@@ -100,7 +100,7 @@ describe('the figures', () => {
 
   it('say when the usual cost is not known', () => {
     show(payload(many([open])))
-    expect(figures().map(figure => figure[1])).toContain("Can't tell")
+    expect(figures().map(figure => figure[1])).toContain('Not recorded')
   })
 
   it('mark an estimate', () => {
@@ -151,7 +151,7 @@ describe('the list', () => {
     show(payload(many([merged, pullOf({ label: 'acme/api#1', url: 'u1', state: 'draft' }), pullOf({ label: 'acme/api#2', url: 'u2', linkEvidence: null, approx: true }), pullOf({ label: 'acme/api#3', url: 'u3', cost: 0 }), pullOf({ label: 'acme/api#4', url: 'u4', cost: 0, savingsUSD: 1, state: 'merged' })])))
     expect(cells().slice(1)).toEqual([
       ['api#1Last seen as a draft', 'No review seen', '$10.00'],
-      ['api#2State not known', "Can't tell", '~$10.00'],
+      ['api#2State not known', 'Not recorded', '~$10.00'],
       ['api#3State not known', 'No price', 'No price'],
       ['api#4Merged', 'Free', 'Free'],
     ])
@@ -174,10 +174,10 @@ describe('the list', () => {
 
   it('marks what an even part makes a guess', () => {
     show(payload(many([{ ...merged, approx: true }, { ...closed, approx: true }])))
-    expect(cells().map(cell => cell.slice(1))).toEqual([['~$10.00', '~$40.00'], ["Can't tell", '~$18.00']])
+    expect(cells().map(cell => cell.slice(1))).toEqual([['~$10.00', '~$40.00'], ['Not recorded', '~$18.00']])
     expect(sums(one())).toEqual([['Building', '~$25.00'], ['Review runs', '~$5.00'], ['After the first review', '~$10.00'], ['In all, 2 sessions', '~$40.00']])
     fireEvent.click(rows()[1]!)
-    expect(sums(one())[2]).toEqual(['After the first review', "Can't tell"])
+    expect(sums(one())[2]).toEqual(['After the first review', 'Not recorded'])
   })
 
   it('has no column for what an older command line tool never sent', () => {
@@ -255,7 +255,7 @@ describe('the chosen one', () => {
     show(payload(many([merged, open, ...[...Array(8)].map((_, i) => mergedAfter(2, 1, i + 30))])))
     expect([...one().querySelectorAll('.cb-pulls-story > li')].map(line => line.textContent)).toEqual([
       'Wednesday, December 16', '09:00Fix the loginOpened it, 1 helper$28.00', '12:00Opened', '14:00Review run by Opus 5.5', '15:00Follow-up round 1',
-      'Thursday, December 17', '09:00Review run by Opus 5.5', '10:00You asked for changes', '10:30Session without a titleRan gh on it$12.00', '11:00Follow-up round 2', '14:00Merged',
+      'Thursday, December 17', '09:00Review run by Opus 5.5', '10:00You asked for changes', '10:30Claude in apiRan gh on it$12.00', '11:00Follow-up round 2', '14:00Merged',
     ])
   })
 
@@ -387,7 +387,7 @@ describe('what is in no pull request', () => {
   it('leads to the costliest of its sessions', () => {
     show()
     const list = within(card(/isn't in a pull request/)).getAllByRole('button')
-    expect(list.map(row => row.textContent)).toEqual(['Claude in siteDec 20$20.00', 'Codex in siteDec 22~$5.00', 'Session without a titleCodex, Dec 22~$5.00'])
+    expect(list.map(row => row.textContent)).toEqual(['Claude in siteDec 20$20.00', 'Codex in siteDec 22~$5.00', 'CodexDec 22~$5.00'])
     fireEvent.click(list[0]!)
     expect(ways.sessions).toHaveBeenLastCalledWith(expect.objectContaining({ sessions: [{ provider: 'claude', sessionId: 's4' }] }), 'claude\0-w-site\0s4')
   })
@@ -396,7 +396,7 @@ describe('what is in no pull request', () => {
     const block = sampleBlock()
     block.total = { ...block.total, cost: 130 }
     show(payload(undefined, { cost: 130 }, block))
-    expect(sums(card(/isn't in a pull request/))[3]).toEqual(["Can't tell, the session files are gone", '$30.00 23%'])
+    expect(sums(card(/isn't in a pull request/))[3]).toEqual(['Not recorded, the session files are gone', '$30.00 23%'])
   })
 
   it('calls nothing gone while sessions are still being read', () => {

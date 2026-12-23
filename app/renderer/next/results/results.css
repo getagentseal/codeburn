@@ -1,6 +1,5 @@
 .cb .cb-results-rows { display: grid; gap: var(--space-16); }
 .cb .cb-results-ask .cb-hint { max-width: 92ch; }
-.cb .cb-below + .cb-meter { margin-top: var(--space-8); }
 .cb .cb-results-strata { display: grid; grid-template-columns: minmax(0, 1fr) 82px; column-gap: var(--space-10); }
 .cb .cb-results-strata.words { grid-template-columns: minmax(0, 1fr) 122px; }
 .cb .cb-results-strata path { fill: var(--c); stroke: var(--tile); stroke-width: 1.5; vector-effect: non-scaling-stroke; transition: opacity var(--time-state); }

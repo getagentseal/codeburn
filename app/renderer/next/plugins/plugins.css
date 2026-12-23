@@ -3,14 +3,12 @@
 .cb .cb-plugins-points { display: grid; gap: var(--space-5); font-size: 13px; color: var(--sub); }
 .cb .cb-plugins-points li { text-wrap: pretty; }
 .cb .cb-plugins-done { margin-bottom: var(--space-10); }
-.cb .cb-plugins-install { margin-bottom: var(--space-20); padding: var(--space-14) var(--space-16); border-radius: var(--radius-group); background: var(--lift); }
+.cb .cb-plugins-install { margin-bottom: var(--space-20); padding: var(--space-12) var(--space-14); border-radius: var(--radius-group); background: var(--lift); }
 /* With no plugin below it the form ends the card. */
 .cb .cb-plugins-install:last-child { margin-bottom: 0; }
 .cb .cb-plugins-install .cb-ask { margin-top: 0; }
 .cb .cb-plugins-install .cb-field { width: 240px; }
 .cb .cb-plugins-details { padding: var(--space-12) var(--space-14); border-radius: var(--radius-group); background: var(--lift); font-size: 13px; }
 .cb .cb-plugins-details p + dl { margin-top: var(--space-8); }
-.cb .cb-plugins-details code { font: 13px/1.5 var(--font-mono); }
 .cb .cb-plugins-details dd > code { display: inline-block; margin-right: var(--space-14); }
 .cb .cb-plugins-details dd > p > code { display: block; }
-.cb .cb-plugins-list > form code { font: 13px/1.5 var(--font-mono); }

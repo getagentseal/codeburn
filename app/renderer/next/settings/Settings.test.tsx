@@ -610,7 +610,8 @@ describe('Computers', () => {
     cleanup()
     mocks.getShareStatus = vi.fn(async () => { throw { kind: 'nonzero', message: 'busy' } })
     await open('Computers')
-    await waitFor(() => expect(line('Sharing')).toBe("SharingCan't tell"))
+    await waitFor(() => expect(line('Sharing')).toBe('Sharing'))
+    expect(card('This computer').textContent).toContain('This could not be read.')
     expect(screen.getByText('codeburn share')).toBeInTheDocument()
     cleanup()
     mocks.getShareStatus = vi.fn(() => new Promise(() => {}))
@@ -784,7 +785,7 @@ describe('Privacy', () => {
   it('says for each way out whether it is open, also when it cannot tell', async () => {
     mocks.syncAutoStatus = vi.fn(async () => { throw new Error('old tool') })
     await open('Privacy')
-    await waitFor(() => expect(line('Team sync')).toContain("Can't tell"))
+    await waitFor(() => expect(line('Team sync')).toContain('This could not be read.'))
     expect(line('Paired computers')).toContain('Computers you paired can read your usage over your network')
     cleanup()
     mocks.syncAutoStatus = vi.fn(async () => SYNC)

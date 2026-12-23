@@ -114,7 +114,7 @@ function Figures({ report, names, workName }: { report: CompareJsonReport; names
     const better = answer?.better
     figures.push(
       {
-        name: t('next.compare.cheaper'), ...word(better),
+        name: t('next.compare.cheaper'), ...(no ? { value: t('next.sess.unpriced') } : word(better)),
         note: no ? t('next.compare.cheaper.unpriced', { model: names[no] }) : !answer ? t('next.compare.cheaper.thin', { count: ENOUGH_SESSIONS })
           : better === 'mixed' ? t('next.compare.cheaper.mixed') : better === 'close' ? closeText(answer.value)
             : t('next.compare.cheaper.by', { by: percentText(1 - Math.min(answer.value.a, answer.value.b) / Math.max(answer.value.a, answer.value.b)) }),
@@ -237,8 +237,8 @@ function All({ report, names }: { report: CompareJsonReport; names: Pair<string>
     ],
   ]
   return (
-    <Card className={open ? undefined : 'cb-compare-closed'} title={t('next.compare.all')} hint={t('next.compare.all.hint')} action={<button type="button" className="cb-link" aria-expanded={open} onClick={() => setOpen(!open)}>{t(open ? 'next.compare.alike.hide' : 'next.compare.alike.show')}</button>}>
-      {open && <div className="cb-compare-alike">{tables.map((rows, i) => (
+    <Card title={t('next.compare.all')} hint={t('next.compare.all.hint')} action={<button type="button" className="cb-link" aria-expanded={open} onClick={() => setOpen(!open)}>{t(open ? 'next.compare.alike.hide' : 'next.compare.alike.show')}</button>}>
+      {open && <div className="cb-split">{tables.map((rows, i) => (
         <div key={i}><table className="cb-table cb-compare-both" aria-label={t('next.compare.all')}>
           <thead><tr><th scope="col">{t('next.compare.all.what')}</th>{SIDES.map(side => <th key={side} scope="col" className="r"><i className="cb-dot round" style={{ '--c': COLORS[side] }} /> <span className="cb-cut">{names[side]}</span></th>)}</tr></thead>
           <tbody>{rows.map(([key, x, y]) => <tr key={key}><td>{t(key)}</td><td className="r">{x}</td><td className="r">{y}</td></tr>)}</tbody>

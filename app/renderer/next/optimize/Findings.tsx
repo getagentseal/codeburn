@@ -6,7 +6,7 @@ import { en } from '../../i18n/catalog'
 import { useBeside } from '../Beside'
 import { Copy } from '../Copy'
 import { More, useCut } from '../More'
-import { Card } from '../overview/Card'
+import { Card, GhostLines } from '../overview/Card'
 import { useKept } from '../place'
 import { Row } from '../settings/parts'
 import { percentText, shortDay } from '../text'
@@ -100,7 +100,7 @@ function Detail({ finding, sessions, head }: { finding: Finding; sessions: Sessi
       {found.length > 0 && <>
         <div className="cb-list" style={{ '--cols': 'minmax(0, 1fr) max-content' }}>
           <p className="cb-cols"><span>{t('next.optimize.where')}</span><span className="r">{t('next.optimize.where.could')}</span></p>
-          {sessions.reading ? <div className="cb-ghost" role="status" aria-label={t('next.over.loading')}><i /><i /></div> : shown.map(({ key, project, sessionId, row, saves }) => {
+          {sessions.reading ? <GhostLines count={2} label={t('next.over.loading')} /> : shown.map(({ key, project, sessionId, row, saves }) => {
             const day = row && dayKey(row.startedAt), Row = row ? 'button' : 'div'
             return (
               <Row key={key} className="cb-row" {...(row ? { type: 'button' as const, onClick: () => sessions.open(row) } : {})}>

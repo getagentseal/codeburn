@@ -28,10 +28,10 @@ export function PrivacyPart({ onOpen }: { onOpen: (part: Part) => void }) {
     <>
       <Card className="half" title={t('next.settings.leaves.title')} hint={t('next.settings.leaves.hint')}>
         <Statistics />
-        <Row name={t('next.settings.paired')} hint={sharing.data ? t(sharing.data.sharing ? 'next.settings.share.on' : 'next.settings.share.off') : sharing.error ? t('next.settings.unknown') : t('next.settings.reading')}>
+        <Row name={t('next.settings.paired')} hint={sharing.data ? t(sharing.data.sharing ? 'next.settings.share.on' : 'next.settings.share.off') : sharing.error ? t('next.settings.unread') : t('next.settings.reading')}>
           <Manage name={t('next.settings.paired')} onClick={() => onOpen('computers')} />
         </Row>
-        <Row name={t('next.settings.at.team')} hint={t(sync === null ? 'next.settings.reading' : sync === 'unknown' ? 'next.settings.unknown' : sync.on ? 'next.settings.leaves.team.on' : 'next.settings.leaves.team.off')}>
+        <Row name={t('next.settings.at.team')} hint={t(sync === null ? 'next.settings.reading' : sync === 'unknown' ? 'next.settings.unread' : sync.on ? 'next.settings.leaves.team.on' : 'next.settings.leaves.team.off')}>
           <Manage name={t('next.settings.at.team')} onClick={() => onOpen('team')} />
         </Row>
       </Card>

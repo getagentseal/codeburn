@@ -144,12 +144,12 @@ export function figuresOf(plans: PlanLook[], { counts, short, first, next }: Sho
       ? { name: t('next.plans.figures.first'), value: momentText(look.at!, now), note: t('next.plans.figures.before', { name, time: longText(look.resets! - look.at!) }) }
       : { name: t(look.at === null ? 'next.over.plans.usedUp' : 'next.plans.figures.until'), value: look.at === null ? percentText(1) : momentText(look.at, now), note: name })
   }
-  if (all) figures.push(next ? { name: t('next.plans.figures.next'), value: momentText(next.look.resets!, now), note: `${next.plan.name}, ${limitName(next.look.name)}` } : { name: t('next.plans.figures.next'), value: t('next.plans.figures.unknown'), note: t('next.plans.figures.noReset') })
+  if (all) figures.push(next ? { name: t('next.plans.figures.next'), value: momentText(next.look.resets!, now), note: `${next.plan.name}, ${limitName(next.look.name)}` } : { name: t('next.plans.figures.next'), value: t('next.over.unknown'), note: t('next.plans.figures.noReset') })
   if (!status || !worth.length) return figures
 
   const paid = worth.filter(row => row.missing !== 'joined'), known = paid.filter(row => row.price), listed = known.filter(row => row.price!.from).length, bare = paid.length - known.length
   figures.push({
-    name: t('next.plans.figures.pay'), value: known.length ? shownText(known.reduce((sum, row) => sum + row.price!.amount, 0)) : t('next.plans.figures.unknown'),
+    name: t('next.plans.figures.pay'), value: known.length ? shownText(known.reduce((sum, row) => sum + row.price!.amount, 0)) : t('next.plans.price.none'),
     note: sentences([
       known.length ? t(known.length === 1 ? 'next.plans.figures.pay.one' : 'next.plans.figures.pay.other', { count: known.length }) : t('next.plans.figures.pay.none'),
       listed ? listed === known.length ? t('next.plans.figures.pay.list') : t('next.plans.figures.pay.some', { count: listed }) : undefined,

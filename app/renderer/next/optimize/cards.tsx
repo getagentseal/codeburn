@@ -31,9 +31,8 @@ export function ReworkCard({ current, ways }: { current: Current; ways: Ways }) 
   const others = rest + rows.slice(shown.length).reduce((sum, row) => sum + row.cost, 0)
   const counted = rows.some(row => row.edits !== undefined), title = t('next.optimize.rework.title', { amount: costText(retryTax.totalUSD, guess) })
   return (
-    <Card title={title} hint={t('next.optimize.rework.hint')}>
-      {both && <div className="cb-optimize-tabs"><Segments look="small" label={t('next.optimize.rework.by')} value={by} onChange={setChosen} options={(['work', 'model'] as const).map(value => ({ value, label: t(`next.over.split.${value}`) }))} /></div>}
-      <table className="cb-table cb-optimize-rework" aria-label={title}>
+    <Card title={title} hint={t('next.optimize.rework.hint')} action={both && <Segments look="small" label={t('next.optimize.rework.by')} value={by} onChange={setChosen} options={(['work', 'model'] as const).map(value => ({ value, label: t(`next.over.split.${value}`) }))} />}>
+      <table className="cb-table" aria-label={title}>
         <thead><tr><th>{t(`next.over.split.${by}`)}</th>{counted && <th className="r">{t('next.optimize.rework.redone')}</th>}<th className="r">{t('next.over.cost')}</th></tr></thead>
         <tbody>
           {shown.map(row => (
@@ -62,7 +61,7 @@ export function FixesCard({ fixes, act }: { fixes: Fix[]; act: ActReportJson | n
   const title = reading || judged || fixes.some(fix => fix.state === 'compared') ? 'title' : fixes.some(fix => ['young', 'waiting', 'pending'].includes(fix.state)) ? 'young' : 'nothing'
   return (
     <Card title={saved >= 0.005 ? t('next.optimize.fixes.saved', { amount: formatMoney(saved) }) : t(`next.optimize.fixes.${title}`)} hint={judged ? t(roughIn(fixes) ? 'next.optimize.fixes.rough' : 'next.optimize.fixes.hint') : undefined}>
-      <div className="cb-list fold cb-optimize-fixes" style={{ '--cols': 'minmax(0, 1fr) minmax(90px, 160px) max-content', '--fold': 'minmax(0, 1fr) max-content' }}>
+      <div className="cb-list fold" style={{ '--cols': 'minmax(0, 1fr) minmax(90px, 160px) max-content', '--fold': 'minmax(0, 1fr) max-content' }}>
         {shown.map(fix => {
           const day = dayKey(fix.at), kind = t(`next.optimize.fixed.${fix.kind}`), named = kind !== `next.optimize.fixed.${fix.kind}`
           return (

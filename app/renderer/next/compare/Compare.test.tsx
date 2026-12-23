@@ -86,7 +86,7 @@ describe('two models', () => {
   it('names no winner on thin, close or mixed work', async () => {
     const only = (...kinds: NonNullable<CompareJsonReport['prompts']>['kinds']) => compareSample({ categories: [], prompts: { ...compareSample().prompts!, kinds } })
     const first = async (report: CompareJsonReport) => { clearPolledMemo(); await models(report); const [figure] = figures(), title = titles()[0]; cleanup(); return [...figure!.slice(1), title] }
-    expect(await first(only(kindOf('coding', costsOf(1, { sessions: 4 }), costsOf(2))))).toEqual(['Can\'t tell', 'No kind of work has 5 sessions on both', 'Too little of the same work to compare what a prompt costs'])
+    expect(await first(only(kindOf('coding', costsOf(1, { sessions: 4 }), costsOf(2))))).toEqual(['Too few to compare', 'No kind of work has 5 sessions on both', 'Too little of the same work to compare what a prompt costs'])
     expect(await first(only(kindOf('coding', costsOf(1), costsOf(1.05))))).toEqual(['Neither', 'Less than 10% apart', 'Both cost about as much in the work they share'])
     expect(await first(only(kindOf('coding', costsOf(1), costsOf(2)), kindOf('docs', costsOf(4), costsOf(2, { prompts: 90 }))))).toEqual(['It varies', 'Each is cheaper for some of it', 'Each is cheaper in some of the work they share'])
     expect(await first(only(kindOf('coding', costsOf(1), costsOf(2)), kindOf('docs', costsOf(4), costsOf(4))))).toEqual(['Neither', 'About the same in most of the work', 'Opus is clearly cheaper in 1 of the 2 kinds of work they share'])
@@ -134,7 +134,7 @@ describe('two models', () => {
   it('never compares the cost of a model without a price', async () => {
     const sample = compareSample(), none = costsOf(null, { prompts: 0, sessions: 0, unpriced: 40 })
     await models({ ...sample, modelB: { ...sample.modelB, cost: 0 }, prompts: { ...sample.prompts!, kinds: sample.prompts!.kinds.map(kind => ({ ...kind, b: none })), sessions: { ...sample.prompts!.sessions, b: { count: 0, list: [] } } } })
-    expect(figures()).toEqual([['Cheaper for the same work', 'Can\'t tell', 'CodeBurn knows no price for Sonnet'], ['Less rework', 'Sonnet', expect.any(String)]])
+    expect(figures()).toEqual([['Cheaper for the same work', 'No price', 'CodeBurn knows no price for Sonnet'], ['Less rework', 'Sonnet', expect.any(String)]])
     expect(titles().slice(0, 3)).toEqual(['Sonnet needs less rework in both kinds of work they share', 'All they did, whatever the work', 'What a prompt cost in each session'])
     expect((screen.getByRole('button', { name: 'Cost per prompt' }) as HTMLButtonElement).disabled).toBe(true)
     expect(card('All they did, whatever the work').textContent).not.toContain('Cost')

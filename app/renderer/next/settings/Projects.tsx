@@ -84,7 +84,7 @@ export function ProjectsPart({ refreshToken, onConfigMutated }: { refreshToken: 
             </Row>
           )
         })}
-        {known && needle && found.length > 0 && <p className="cb-hint cb-settings-foot">{t('settings.projects.countOf', { shown: found.length.toLocaleString(), total: listed.length.toLocaleString() })}</p>}
+        {known && needle && found.length > 0 && <p className="cb-hint cb-below">{t('settings.projects.countOf', { shown: found.length.toLocaleString(), total: listed.length.toLocaleString() })}</p>}
         {known && more}
       </Card>
       {known && <Names projects={projects} filter={filter} busy={change.busy} failure={at === 'names' && <Failure failed={change.failed} />} onSave={exclude => save('names', { ...filter, exclude })} />}

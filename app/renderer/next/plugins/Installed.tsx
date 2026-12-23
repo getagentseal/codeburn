@@ -37,7 +37,6 @@ export function Installed() {
 
   return (
     <Card
-      className="cb-plugins-list"
       title={!plugins ? t('next.plugins.list') : plugins.length === 0 ? t('next.plugins.list.none') : t(plugins.length === 1 ? 'next.plugins.list.one' : 'next.plugins.list.other', { count: plugins.length })}
       hint={t(plugins?.length === 0 ? 'next.plugins.list.none.hint' : 'next.plugins.list.hint')}
       action={!adding && <button type="button" className="cb-link" onClick={() => { setDone(''); setAdding(true) }}>{t('next.plugins.add')}</button>}

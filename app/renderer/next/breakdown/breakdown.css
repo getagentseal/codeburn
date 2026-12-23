@@ -1,9 +1,5 @@
 /* The Breakdown page. A name's list on the left, what is in it on the right. */
 .cb .cb-breakdown-by { margin-block: calc(-1 * var(--space-4)) calc(-1 * var(--space-6)); }
-/* Eleven splits take two lines in a small window, so the line is under the word itself. */
-.cb .cb-breakdown-by .cb-segments { flex-wrap: wrap; overflow: visible; row-gap: var(--space-4); }
-.cb .cb-breakdown-by .cb-segments > i { display: none; }
-.cb .cb-breakdown-by [aria-pressed=true] { box-shadow: inset 0 -1.5px var(--ink); border-radius: 0; }
 .cb .cb-breakdown-areas { height: 240px; }
 /* A short list beside the details leaves room for larger areas. What is chosen must not move them. */
 .cb .cb-beside .cb-breakdown-areas { height: calc(300px + var(--tall)); }

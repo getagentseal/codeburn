@@ -37,7 +37,7 @@ export function Detail({ limit, kept, wide, now }: { limit: Limit; /** Readings 
   return (
     <Card wide={wide} className="fill" title={titleOf(limit, now)} hint={hint}>
       {(current || !look.passed || earlier) && (
-        <div className="cb-plans-one">
+        <div className="cb-split cb-plans-one">
           {current ? <div><CourseChart course={current} alert={look.rank === 1} now={now} /></div> : !look.passed && <p className="cb-hint">{t('next.plans.one.noReset')}</p>}
           {earlier && (
             <div className="cb-plans-before">

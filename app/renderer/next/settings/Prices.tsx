@@ -77,7 +77,7 @@ function Aliases({ refreshToken, picked, onSaved }: { refreshToken: number; pick
         </Row>
       ))}
       {more}
-      <p className="cb-hint cb-settings-foot"><Told text={t('next.settings.alias.local')} /></p>
+      <p className="cb-hint cb-below"><Told text={t('next.settings.alias.local')} /></p>
     </Card>
   )
 }

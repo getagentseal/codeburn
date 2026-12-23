@@ -33,7 +33,7 @@ export function Segments<T extends string>({ label, options, value, onChange, lo
   }, [value, names])
 
   return (
-    <div ref={root} className={look ? `cb-segments ${look}` : 'cb-segments'} role="group" aria-label={label}>
+    <div ref={root} className={['cb-segments', look, look === 'tabs' && options.length > 5 && 'wrap'].filter(Boolean).join(' ')} role="group" aria-label={label}>
       <i ref={knob} hidden />
       {options.map(option => (
         <button key={option.value} type="button" data-t={option.label} aria-pressed={option.value === value} disabled={!!option.off} title={option.off} onClick={() => onChange(option.value)}>{option.label}</button>

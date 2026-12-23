@@ -1,5 +1,4 @@
 .cb .cb-notice p { row-gap: 2px; text-wrap: pretty; }
-.cb .cb-notice code { font: 13px/1.5 var(--font-mono); overflow-wrap: anywhere; }
 .cb .cb-notice-acts { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-4) var(--space-14); padding-right: var(--space-8); }
 .cb .cb-notice-acts:not(:has(+ .cb-square)) { padding-right: var(--space-10); }
 .cb .cb-notice-rest { width: min(520px, calc(100vw - 40px)); }
@@ -8,7 +7,6 @@
 
 .cb.cb-notice-trouble .says { display: grid; gap: var(--space-12); max-width: 76ch; text-wrap: pretty; }
 .cb.cb-notice-trouble .says :is(p, pre) { overflow-wrap: anywhere; }
-.cb.cb-notice-trouble .says p code { font: 13px/1.5 var(--font-mono); }
 .cb.cb-notice-trouble .says .cb-code { align-items: center; }
 .cb.cb-notice-trouble .cb-more .cb-code { align-items: flex-start; }
 .cb.cb-notice-trouble .cb-more pre { max-height: 220px; overflow: auto; }
@@ -23,7 +21,3 @@
 .cb .cb-notice-about ul { display: flex; flex-wrap: wrap; gap: var(--space-6) var(--space-16); }
 
 .cb-notice-toast { position: fixed; right: 24px; bottom: 24px; z-index: var(--layer-toast); max-width: min(460px, calc(100vw - 48px)); pointer-events: none; }
-.cb .cb-toast { display: flex; align-items: flex-start; gap: var(--space-8); overflow-wrap: anywhere; animation: cb-notice-come var(--time-move) var(--ease); }
-.cb .cb-toast .cb-icon { margin-top: 2px; }
-.cb .cb-toast.leaving { opacity: 0; transition: opacity var(--time-move); }
-@keyframes cb-notice-come { from { opacity: 0; transform: translateY(6px); } }

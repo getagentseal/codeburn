@@ -45,7 +45,7 @@ const listText = (list: Used, name = (key: string) => key) => list.length > MOST
   ? [...list.slice(0, MOST).map(([key, count]) => `${name(key)} ${count}`), t('next.sess.fact.others', { count: list.length - MOST })].join(', ')
   : list.map(([key, count]) => `${name(key)} ${count}`).join(', ')
 
-export function Facts({ row, rows, why, results, workName, onOpen, half }: { row: SessionDrillRow; rows: SessionRow[]; why: SessionWhy | null; results: Results | null; workName: (key: string) => string; onOpen: (key: string) => void; half: boolean }) {
+export function Facts({ row, rows, why, results, workName, onOpen }: { row: SessionDrillRow; rows: SessionRow[]; why: SessionWhy | null; results: Results | null; workName: (key: string) => string; onOpen: (key: string) => void }) {
   const split = buildBreakdowns(row), used = why && usedIn(why), found = results && resultOf(results, row)
   const tokens = why ? allOf(why) : { input: row.inputTokens, output: row.outputTokens, cacheRead: row.cacheReadTokens, cacheWrite: row.cacheWriteTokens }
   const typical = row.cost > 0 ? typicalIn(rows, row) : null, times = typical ? row.cost / typical : 0
@@ -85,7 +85,7 @@ export function Facts({ row, rows, why, results, workName, onOpen, half }: { row
     ['parent', row.isSidechain && row.parentSessionId && (rows.some(one => one.sessionId === row.parentSessionId) ? <button type="button" className="cb-link" onClick={() => onOpen(row.parentSessionId!)}>{row.parentSessionId.slice(0, 18)}</button> : <code>{row.parentSessionId.slice(0, 18)}</code>)],
   ]
   return (
-    <Card wide={half ? 'three' : undefined} title={t('next.sess.facts')} hint={part ? t('next.sess.facts.part', { amount: formatMoney(row.cost) }) : hint}>
+    <Card title={t('next.sess.facts')} hint={part ? t('next.sess.facts.part', { amount: formatMoney(row.cost) }) : hint}>
       <dl className="cb-terms">{lines.map(([key, text]) => text && <div key={key}><dt>{names.get(key) ?? t(`next.sess.fact.${key}.name`)}</dt><dd>{text}</dd></div>)}</dl>
     </Card>
   )
