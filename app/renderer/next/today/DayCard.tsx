@@ -1,12 +1,12 @@
 import { useRef, useState, type CSSProperties } from 'react'
 
-import type { YieldOnRequest } from '../../hooks/useYieldOnRequest'
 import { t } from '../../i18n'
 import { formatCount, formatMoney, isEstimatedCost } from '../../lib/format'
 import { sessionFilters, type InvestigationFilters } from '../../lib/investigation'
 import type { OverviewBlock } from '../../lib/types'
 import { tipOn, useMarks, walkMarks } from '../charts/Tip'
 import { useWidth } from '../charts/Columns'
+import type { Check } from '../check'
 import { Segments } from '../frame/Segments'
 import { Card } from '../overview/Card'
 import { resultOf, resultsOf, outcomeOf, type Outcome } from '../sessions/rows'
@@ -49,7 +49,7 @@ export function DayCard({ day, shown, onShown, block: read, now, running, active
   /** Keys of the sessions that are active, and what that means. */
   running: ReadonlySet<string>
   active: string
-  outcome: YieldOnRequest
+  outcome: Check
   toolName: (id: string) => string
   onSession: OnSession
 }) {
@@ -68,6 +68,7 @@ export function DayCard({ day, shown, onShown, block: read, now, running, active
   const results = resultsOf(outcome.report)
   const kindOf = (session: Worked): Kind => running.has(session.key) ? 'running' : outcomeOf(results, { project: session.folder, sessionId: session.id }) ?? 'unchecked'
   const textOf = (kind: Kind) => kind === 'running' ? active : t(kind === 'unchecked' ? 'next.sess.result.unchecked' : `next.over.result.${kind}`)
+  const checked = () => t('next.today.day.checked', { time: pastText(outcome.at!, Date.now()) })
   const drawn = all ? rows : rows.slice(0, PROJECTS)
   const kinds = new Set(drawn.flatMap(row => row.sessions.map(kindOf)))
   const starts = !!block && !block.sessions.course
@@ -149,7 +150,8 @@ export function DayCard({ day, shown, onShown, block: read, now, running, active
       <ul className="cb-legend">
         {KINDS.filter(kind => kinds.has(kind)).map(kind => <li key={kind}><i className={kind === 'unclear' ? 'cb-dot cb-hatch cb-today-kind unclear' : `cb-dot cb-today-kind ${kind}`} />{textOf(kind)}</li>)}
         {now !== undefined && <li className="cb-sub"><i className="cb-today-tick" />{asOfText(now)}</li>}
-        {results && <li className="cb-sub" role="status">{outcome.running ? t('next.over.result.running') : outcome.error ? t('next.over.result.failed') : t('next.today.day.checked', { time: pastText(outcome.at!, Date.now()) })}</li>}
+        {results && (outcome.running || outcome.error) && <li className="cb-sub">{checked()}</li>}
+        {results && <li className="cb-sub" role="status">{outcome.running ? t('next.over.result.running') : outcome.error ? t('next.over.result.failed') : checked()}</li>}
         {results && <li><button type="button" className="cb-link" onClick={outcome.running ? outcome.stop : outcome.request}>{t(outcome.running ? 'next.over.result.stop' : 'next.over.result.again')}</button></li>}
       </ul>
       {(untimed.length > 0 || sessions.list.length < sessions.count || apart) && (

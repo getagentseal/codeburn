@@ -2,7 +2,6 @@ import { useMemo } from 'react'
 
 import { CliErrorPanel } from '../../components/CliErrorPanel'
 import { type Polled, usePolled } from '../../hooks/usePolled'
-import { useYieldOnRequest } from '../../hooks/useYieldOnRequest'
 import { t } from '../../i18n'
 import { formatMoney } from '../../lib/format'
 import { sessionFilters } from '../../lib/investigation'
@@ -12,6 +11,7 @@ import { reportMemoKey } from '../../lib/reportMemoKey'
 import { formatStepDuration } from '../../lib/story'
 import type { ActReportJson, DateRange, MenubarPayload, OptimizeJsonReport, Period, Scope, SessionDrillRow } from '../../lib/types'
 import { sessionRowKey } from '../../sections/Sessions'
+import { useCheck } from '../check'
 import { type Figure, FigureList } from '../Figures'
 import { Card, Ghost, Page } from '../overview/Card'
 import type { Ways } from '../overview/open'
@@ -19,7 +19,7 @@ import { nameOf } from '../sessions/rows'
 import { percentText, plainDay } from '../text'
 import { CheaperCard, FilesCard, FixesCard, ReworkCard } from './cards'
 import { findingName, Findings, guess } from './Findings'
-import { Shipped, useCheck } from './Shipped'
+import { Shipped } from './Shipped'
 import { changedAgain, fixesOf, groupsOf, type Listed, listedIn, roughIn } from './story'
 import './optimize.css'
 import { Stale } from '../notices/Trouble'
@@ -49,12 +49,11 @@ export function OptimizePage({ period, provider, range, overview, refreshToken, 
     { enabled: ready, memoKey: reportMemoKey('optimize', period, provider, range) },
   )
   const report = found.data
-  const outcome = useYieldOnRequest(period, provider, range)
-  const check = useCheck(outcome, period, provider, range, refreshToken)
+  const check = useCheck(period, provider, range)
   const list = usePolled(
     () => range ? codeburn.getSessions(period, provider, range) : codeburn.getSessions(period, provider),
     [period, provider, range?.from, range?.to, refreshToken],
-    { enabled: ready && (!!check || !!report?.findings.some(finding => finding.sessions?.length)), memoKey: reportMemoKey('sessions', period, provider, range) },
+    { enabled: ready && (!!check.report || !!report?.findings.some(finding => finding.sessions?.length)), memoKey: reportMemoKey('sessions', period, provider, range) },
   )
   const act = usePolled<ActReportJson>(() => codeburn.getActReport(), [refreshToken], { enabled: ready && !!report?.appliedFixes?.length, memoKey: 'overview-act', cadence: { slowMs: ACT_SLOW_MS } })
   const tools = data?.overview?.splits.tool.rows
@@ -93,7 +92,7 @@ export function OptimizePage({ period, provider, range, overview, refreshToken, 
       {report ? <Findings report={report} sessions={sessions} />
         : found.error ? <Card className="cb-optimize-alone" title={t('next.optimize.finds.failed')} hint={found.error.message} action={<button type="button" className="cb-button plain" onClick={() => found.refresh()}>{t('next.optimize.again')}</button>} />
           : <Ghost label={t('next.optimize.finds.loading')} />}
-      <Shipped key={reportMemoKey('yield', period, provider, range)} outcome={outcome} check={check} block={data.overview} sessions={sessions} lifetime={period === 'lifetime' && !range} />
+      <Shipped key={reportMemoKey('yield', period, provider, range)} check={check} block={data.overview} sessions={sessions} lifetime={period === 'lifetime' && !range} />
       <div className="cb-halves">
         {current.retryTax.totalUSD >= 0.005 && <ReworkCard current={current} ways={ways} />}
         {fixesCard}

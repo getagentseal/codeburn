@@ -1,12 +1,12 @@
 import { useState } from 'react'
 
 import { ProviderLogo } from '../../components/ProviderLogo'
-import type { YieldOnRequest } from '../../hooks/useYieldOnRequest'
 import { localeTag, t } from '../../i18n'
 import { estimatedPortion, formatCount, formatMoney, isEstimatedCost } from '../../lib/format'
 import { codeburn } from '../../lib/ipc'
 import { localDateKey } from '../../lib/period'
 import type { MenubarPayload } from '../../lib/types'
+import type { Check } from '../check'
 import { Card, Ghost } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import type { PlanLook } from '../overview/plans'
@@ -15,7 +15,7 @@ import { comparedOf, shippedOf, trendOf } from '../overview/story'
 import { idsOf, timeText, titleOf, type Pull } from '../pulls/rules'
 import { stateText } from '../pulls/words'
 import { outcomeOf, resultsOf } from '../sessions/rows'
-import { clockText, longDay, pastText, percentText } from '../text'
+import { asOfText, clockText, longDay, pastText, percentText } from '../text'
 import { openSession, type OnSession } from './DayCard'
 import { dearOf, decidingOf, missingOf, roomsOf, waitingOf, workedOf, type liveOf, type Worked } from './rules'
 import { amountOf, counted, nameOf } from './words'
@@ -118,7 +118,7 @@ export function YesterdayCard({ day, data, failed, outcome, account, toolName, o
   /** Null until it is read. */
   data: MenubarPayload | null
   failed: boolean
-  outcome: YieldOnRequest
+  outcome: Check
   /** The commits are those of all accounts, so with one chosen nothing is said about them. */
   account: boolean
   toolName: (id: string) => string
@@ -154,7 +154,7 @@ export function YesterdayCard({ day, data, failed, outcome, account, toolName, o
         {shipped && !account && (
           <li>
             <b>{shipped.commits.toLocaleString(localeTag())}</b>
-            <div><p>{t('next.over.figures.commits')}</p>{shipped.perCommit !== null && <p>{t('next.over.figures.perCommit', { amount: formatMoney(shipped.perCommit) })}</p>}</div>
+            <div><p>{t('next.over.figures.commits')}</p>{shipped.perCommit !== null && <p>{t('next.over.figures.perCommit', { amount: formatMoney(shipped.perCommit) })}</p>}{outcome.old && <p className="cb-hint">{asOfText(outcome.at)}</p>}</div>
           </li>
         )}
       </ul>

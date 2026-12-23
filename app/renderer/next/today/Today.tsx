@@ -2,13 +2,13 @@ import { Fragment, useEffect, useState, type ReactNode } from 'react'
 
 import { CliErrorPanel } from '../../components/CliErrorPanel'
 import { usePolled, type Polled } from '../../hooks/usePolled'
-import { useYieldOnRequest } from '../../hooks/useYieldOnRequest'
 import { t } from '../../i18n'
 import { codeburn } from '../../lib/ipc'
 import { localDateKey } from '../../lib/period'
 import { ACT_SLOW_MS } from '../../lib/refreshCadence'
 import type { DateRange, MenubarPayload, Period } from '../../lib/types'
 import { pullRequestsMemoKey } from '../../sections/PullRequests'
+import { useCheck } from '../check'
 import { dayOf, shiftDays } from '../frame/dates'
 import { Ghost, Page } from '../overview/Card'
 import type { Ways } from '../overview/open'
@@ -78,7 +78,7 @@ export function TodayPage({ provider, overview, configSource, project, computers
   const pulls = pullsPolled.dataKey === pullsKey ? pullsPolled.data?.current.pullRequests?.rows ?? (pullsPolled.data ? [] : null) : null
 
   const plans = usePlanLooks(new Set(Object.keys(data?.current.providers ?? {})), refreshToken)
-  const outcomes = { today: useYieldOnRequest('today', provider), yesterday: useYieldOnRequest('today', provider, range) }
+  const outcomes = { today: useCheck('today', provider), yesterday: useCheck('today', provider, range) }
 
   if (!data && error) return <CliErrorPanel error={error} subject={t('common.subject.usage')} />
 
@@ -112,7 +112,7 @@ export function TodayPage({ provider, overview, configSource, project, computers
       <header>
         {unread ? <p className="cb-lead">{t('next.today.unread', { day: longDay(day) })}</p> : nothing
           ? <p className="cb-lead">{t(reading ? 'next.over.loading' : !first ? 'next.over.nothing.ever' : filtered ? 'next.over.nothing.filtered' : 'next.today.nothing')}</p>
-          : <Figures data={data} block={block} compared={block ? comparedOf(block, 'today', null) : null} cost={cost} when="" dims={[]} combined={undefined} report={configSource ? null : outcomes.today.report} few />}
+          : <Figures data={data} block={block} compared={block ? comparedOf(block, 'today', null) : null} cost={cost} when="" dims={[]} combined={undefined} check={configSource ? null : outcomes.today} few />}
         {computers && <p className="cb-hint">{t('next.pulls.here')}</p>}
       </header>
       {((!nothing && !unread) || pastUsed) && (

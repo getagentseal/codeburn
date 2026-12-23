@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { cliErrorDisplay } from '../../components/CliErrorPanel'
-import type { YieldOnRequest } from '../../hooks/useYieldOnRequest'
 import { localeTag, t } from '../../i18n'
 import { formatDuration, formatMoney, isEstimatedCost } from '../../lib/format'
 import { contributeRow, filtersActive, type InvestigationFilters } from '../../lib/investigation'
@@ -10,9 +9,10 @@ import { formatStepDuration } from '../../lib/story'
 import type { CliError, DateRange, Period, SessionDrillRow, SessionWhy } from '../../lib/types'
 import { sessionRowKey } from '../../sections/Sessions'
 import { hasSessionView } from '../../sections/SessionView'
+import type { Check } from '../check'
 import { Icon } from '../icons'
 import { Card, Ghost } from '../overview/Card'
-import { clockText, longDay, percentText } from '../text'
+import { asOfText, clockText, longDay, percentText } from '../text'
 import { pullName } from './chips'
 import { Copy } from './Copy'
 import { Facts, hasRoom, Pulls, pullsOf, Room } from './Facts'
@@ -30,7 +30,7 @@ export type SessionPageProps = {
   filters: InvestigationFilters
   toolName: ToolName
   workName: (key: string) => string
-  work: YieldOnRequest
+  work: Check
   results: Results | null
   unpriced: readonly string[]
   period: Period
@@ -183,7 +183,7 @@ function Head({ row, filters, toolName, work, results, unpriced, onBack, why, ol
     [t('next.sess.head.time'), lasted > 0 ? formatDuration(lasted) : t('next.over.unknown'), worked > 0 ? t('next.sess.head.worked', { time: formatDuration(Math.min(worked, lasted > 0 ? lasted : worked)) }) : t('next.sess.head.wall')],
     [t('next.sess.col.tokens'), tokensText(tokens), cache === null ? t('next.sess.head.noCache') : t('next.sess.head.cached', { share: percentText(cache / 100) })],
     [t('next.sess.col.result'), <span className="word">{outcome ? <OutcomeMark outcome={outcome} /> : t('next.sess.result.unchecked')}</span>, result
-      ? result.commitCount > 0 && outcome === 'committed' ? many('head.commits', result.commitCount) : result.state ? t(`next.sess.state.${result.state}`) : result.reason ? t(`next.sess.reason.${result.reason}`) : ''
+      ? <>{result.commitCount > 0 && outcome === 'committed' ? many('head.commits', result.commitCount) : result.state ? t(`next.sess.state.${result.state}`) : result.reason ? t(`next.sess.reason.${result.reason}`) : ''}{work.old && <p>{asOfText(work.at)}</p>}</>
       : <button type="button" className="cb-link" onClick={work.running ? work.stop : work.request}>{t(work.running ? 'next.over.result.stop' : work.error || work.report ? 'next.over.result.again' : 'next.over.result.check')}</button>],
   ]
   const text = () => [

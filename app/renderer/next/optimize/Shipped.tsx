@@ -1,14 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 
-import type { YieldOnRequest } from '../../hooks/useYieldOnRequest'
 import { localeTag, t } from '../../i18n'
 import { formatCount, formatMoney, moneyTicks } from '../../lib/format'
-import { codeburn } from '../../lib/ipc'
 import { localDateKey } from '../../lib/period'
-import { reportMemoKey } from '../../lib/reportMemoKey'
-import type { DateRange, OverviewBlock, Period, SavedYield, SessionYieldJson, YieldJsonReport } from '../../lib/types'
+import type { OverviewBlock, SessionYieldJson, YieldJsonReport } from '../../lib/types'
 import { Columns } from '../charts/Columns'
 import { tipOn } from '../charts/Tip'
+import type { Check } from '../check'
 import { rangeText } from '../frame/dates'
 import { Segments } from '../frame/Segments'
 import { Card, Ghost } from '../overview/Card'
@@ -23,33 +21,11 @@ import { firstOf, LOST, outcomeColumns, resultsIn, sureOf, surenessOf } from './
 const STEP = 6
 const EVIDENCE = { recorded: 'recorded', confirmed: 'confirmed', 'commit-call': 'commitCall', 'edited-files': 'editedFiles', 'time-window': 'timeWindow', family: 'family' } as const
 
-export type Check = {
-  report: YieldJsonReport
-  at: number
-  /** From an earlier run or an earlier day: what it says is not the answer for these days. */
-  old: boolean
-}
+type Answer = { report: YieldJsonReport; at: number; old: boolean }
+const answerOf = ({ report, at, old }: Check): Answer | null => report && { report, at: at!, old }
 
-/** The answer of this run of the app, or what an earlier one kept of the same view. */
-export function useCheck(outcome: YieldOnRequest, period: Period, provider: string, range: DateRange | null, refreshToken: number): Check | null {
-  const [saved, setSaved] = useState<{ view: string; kept: SavedYield | null } | null>(null)
-  const live = outcome.report !== null, view = reportMemoKey('yield', period, provider, range)
-  useEffect(() => {
-    if (live) return
-    let gone = false
-    void Promise.resolve(codeburn.getSavedYield?.(period, provider, range ?? undefined)).catch(() => null).then(kept => { if (!gone) setSaved({ view, kept: kept ?? null }) })
-    return () => { gone = true }
-  }, [live, view, refreshToken])
-  if (outcome.report) {
-    // A check that ran over midnight is about the days up to the one before.
-    const day = localDateKey(new Date(outcome.at!)), ended = localDateKey(new Date(outcome.report.period.end))
-    return { report: outcome.report, at: outcome.at!, old: day !== localDateKey(new Date()) || (ended < day && ended !== range?.to) }
-  }
-  return saved?.view === view && saved.kept ? { report: saved.kept.report, at: Date.parse(saved.kept.at), old: true } : null
-}
-
-export function Shipped({ outcome, check, block, sessions, lifetime }: { outcome: YieldOnRequest; check: Check | null; block: OverviewBlock | undefined; sessions: SessionWays; lifetime: boolean }) {
-  const shipped = check && shippedOf(check.report)
+export function Shipped({ check: outcome, block, sessions, lifetime }: { check: Check; block: OverviewBlock | undefined; sessions: SessionWays; lifetime: boolean }) {
+  const check = answerOf(outcome), shipped = check && shippedOf(check.report)
   const when = check && t('next.sess.at', { day: shortDay(localDateKey(new Date(check.at))), time: clockText(new Date(check.at)) })
   const button = <button type="button" className="cb-button plain" onClick={outcome.running ? outcome.stop : outcome.request}>{t(outcome.running ? 'next.over.result.stop' : check || outcome.error ? 'next.over.result.again' : 'next.over.result.check')}</button>
   const failed = outcome.error && t('next.optimize.ship.failed', { reason: outcome.error.message })
@@ -123,7 +99,7 @@ function reasonOf(detail: SessionYieldJson): string {
   return detail.state === 'unmerged' ? t('next.optimize.lost.unmerged', { commits }) : detail.category === 'reverted' ? t('next.optimize.lost.reverted', { commits }) : commits
 }
 
-function Behind({ check: { report, old }, when, sessions }: { check: Check; when: string; sessions: SessionWays }) {
+function Behind({ check: { report, old }, when, sessions }: { check: Answer; when: string; sessions: SessionWays }) {
   const [id, setId] = useState<'all' | typeof LOST[number]>('all'), [shown, setShown] = useState(STEP)
   if (sessions.reading) return <Ghost label={t('next.over.loading')} />
   const all = resultsIn(report, sessions.listed).filter(result => result.outcome !== 'committed')

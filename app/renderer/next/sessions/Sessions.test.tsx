@@ -11,7 +11,7 @@ import type { SessionDrillRow, YieldJsonReport } from '../../lib/types'
 import { rowSample, whySample } from './sample'
 import { SessionsPage, type SessionsProps } from './Sessions'
 
-const mocks = vi.hoisted(() => ({ getSessions: vi.fn(), getSessionsContributions: vi.fn(), getSessionWhy: vi.fn(), getSessionParts: vi.fn(), getYield: vi.fn(), stopYield: vi.fn(async () => true), openExternal: vi.fn() }))
+const mocks = vi.hoisted(() => ({ getSessions: vi.fn(), getSessionsContributions: vi.fn(), getSessionWhy: vi.fn(), getSessionParts: vi.fn(), getYield: vi.fn(), getSavedYield: vi.fn(async (): Promise<unknown> => null), stopYield: vi.fn(async () => true), openExternal: vi.fn() }))
 vi.mock('../../lib/ipc', async orig => ({ ...await orig<typeof import('../../lib/ipc')>(), codeburn: mocks }))
 
 const NOW = new Date(2026, 11, 22, 12)
@@ -41,7 +41,7 @@ const title = () => document.querySelector('.cb-tile h2')!.textContent
 const names = () => [...document.querySelectorAll('[data-session]')].map(name => name.textContent)
 const line = (name: string) => screen.getByRole('button', { name }).closest('tr')!
 const cells = (name: string) => [...line(name).cells].map(cell => cell.textContent)
-const report = (details: Array<[string, YieldJsonReport['details'][number]['category']]>) => ({ details: details.map(([sessionId, category]) => ({ sessionId, project: '-Users-alex-code-api', category, commitCount: 2, cost: 1 })) }) as unknown as YieldJsonReport
+const report = (details: Array<[string, YieldJsonReport['details'][number]['category']]>) => ({ period: { end: '2026-12-22T12:00:00' }, details: details.map(([sessionId, category]) => ({ sessionId, project: '-Users-alex-code-api', category, commitCount: 2, cost: 1 })) }) as unknown as YieldJsonReport
 
 beforeEach(() => {
   id = 0
@@ -204,6 +204,17 @@ describe('what shipped', () => {
     await check(rows, report([[rows[0]!.sessionId, 'productive']]))
     fireEvent.click(screen.getByRole('button', { name: 'Session 1' }))
     await waitFor(() => expect(document.querySelector('.cb-figures')!.textContent).toContain('ResultShipped2 commits'))
+  })
+  it('is known from an earlier run of the app, with its date', async () => {
+    const rows = [row(), row({ cost: 2 })]
+    mocks.getSavedYield.mockResolvedValueOnce({ at: '2026-12-20T10:12:00', report: { ...report([[rows[0]!.sessionId, 'productive']]), period: { end: '2026-12-20T10:12:00' } } })
+    await show(rows)
+    await waitFor(() => expect(screen.getByRole('columnheader', { name: 'Result' })).toBeInTheDocument())
+    expect(document.querySelector('.cb-tools')!.textContent).toContain('as of Dec 20, 10:12')
+    expect(['Session 1', 'Session 2'].map(name => cells(name).at(-2))).toEqual(['Shipped', 'Not checked'])
+    fireEvent.click(screen.getByRole('button', { name: 'Session 1' }))
+    await waitFor(() => expect(document.querySelector('.cb-figures')!.textContent).toContain('ResultShipped2 commitsas of Dec 20, 10:12'))
+    expect(mocks.getYield).not.toHaveBeenCalled()
   })
 })
 

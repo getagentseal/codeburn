@@ -5,11 +5,11 @@ import { formatCount, formatMoney, isEstimatedCost, moneyTicks } from '../../lib
 import { localDateKey } from '../../lib/period'
 import { sessionFilters } from '../../lib/investigation'
 import type { OverviewBlock, OverviewSession } from '../../lib/types'
-import type { YieldOnRequest } from '../../hooks/useYieldOnRequest'
 import { Dots } from '../charts/Dots'
 import { Hours } from '../charts/Hours'
 import { Stream } from '../charts/Stream'
 import { tipOn } from '../charts/Tip'
+import type { Check } from '../check'
 import { dayOf, shiftDays } from '../frame/dates'
 import { asOfText, changeText, clockText, dayTick, monthMarks, percentText, shortDay } from '../text'
 import { Card } from './Card'
@@ -129,7 +129,7 @@ export function SessionDots({ block, ways }: { block: OverviewBlock; ways: Ways 
 
 // --- where it went, and whether it shipped ---
 
-export function FlowCard({ block, whole, outcome, ways }: { block: OverviewBlock; whole?: OverviewBlock; outcome: YieldOnRequest | null; ways: Ways }) {
+export function FlowCard({ block, whole, outcome, ways }: { block: OverviewBlock; whole?: OverviewBlock; outcome: Check | null; ways: Ways }) {
   const { flow, splits } = block
   const colors = useMemo(() => colorsOf('model', splits.model, whole?.splits.model), [splits.model, whole])
   const stream = useMemo(() => streamOf(flow, name => colors.get(name)), [flow, colors])
@@ -144,7 +144,7 @@ export function FlowCard({ block, whole, outcome, ways }: { block: OverviewBlock
   }
   const committed = shipped?.parts.find(part => part.id === 'committed')
   return (
-    <Card title={committed && shipped!.known >= 0.5 ? t('next.over.flow.committed', { share: percentText(committed.share) }) : t('next.over.flow.title')} hint={t('next.over.flow.hint')}>
+    <Card title={committed && shipped!.known >= 0.5 && !outcome!.old ? t('next.over.flow.committed', { share: percentText(committed.share) }) : t('next.over.flow.title')} hint={t('next.over.flow.hint')}>
       <Stream
         label={t('next.over.flow.title')} stream={stream} titles={titles} nameOf={nameOf} onOpen={stop => way(stop)?.open}
         tipOf={stop => { const open = way(stop); return { name: nameOf(stop), amount: formatMoney(stop.cost), note: [t('next.over.ofCost', { share: percentText(stop.cost / total) }), open && t(open.filters ? 'next.over.only' : 'next.over.itsSessions')].filter(Boolean).join('. ') } }}
@@ -158,7 +158,7 @@ export function FlowCard({ block, whole, outcome, ways }: { block: OverviewBlock
 
 export const OUTCOME_COLORS = { committed: 'var(--accent)', notShipped: 'var(--series-3)', reverted: 'var(--series-2)', unclear: 'var(--series-rest)' }
 
-function Outcome({ outcome, shipped }: { outcome: YieldOnRequest; shipped: ReturnType<typeof shippedOf> }) {
+function Outcome({ outcome, shipped }: { outcome: Check; shipped: ReturnType<typeof shippedOf> }) {
   if (!shipped || !outcome.report) {
     return (
       <div className="cb-ask" role="status">
@@ -174,6 +174,7 @@ function Outcome({ outcome, shipped }: { outcome: YieldOnRequest; shipped: Retur
       <span className="cb-share big" aria-hidden="true">{shipped.parts.map(part => <i key={part.id} className={part.id === 'unclear' ? 'cb-hatch' : undefined} style={{ '--v': `${part.share * 100}%`, '--c': OUTCOME_COLORS[part.id] }} />)}</span>
       <ul className="cb-legend">
         {shipped.parts.map(part => <li key={part.id}><i className={part.id === 'unclear' ? 'cb-dot cb-hatch' : 'cb-dot'} style={{ '--c': OUTCOME_COLORS[part.id] }} />{t(`next.over.result.${part.id}`)}<span className="cb-sub">{formatMoney(part.cost)}, {percentText(part.share)}</span></li>)}
+        {(outcome.running || outcome.error) && <li className="cb-sub">{asOfText(outcome.at)}</li>}
         <li className="cb-sub" role="status">{outcome.running ? t('next.over.result.running') : outcome.error ? t('next.over.result.failed') : asOfText(outcome.at)}</li>
         <li><button type="button" className="cb-link" onClick={outcome.running ? outcome.stop : outcome.request}>{t(outcome.running ? 'next.over.result.stop' : 'next.over.result.again')}</button></li>
       </ul>

@@ -14,7 +14,7 @@ import { closed, open, pullOf } from '../pulls/sample'
 import { at, dayBlock, dayPayload, liveOne, NOW, pastBlock, TODAY, YESTERDAY } from './sample'
 import { TodayPage } from './Today'
 
-const mocks = vi.hoisted(() => ({ getOverview: vi.fn(), getQuota: vi.fn(), getYield: vi.fn(), stopYield: vi.fn(async () => true), openExternal: vi.fn(async () => undefined), getOptimizeSnapshot: vi.fn(async () => null), getActReport: vi.fn(async () => null), getPlans: vi.fn(async () => ({})) }))
+const mocks = vi.hoisted(() => ({ getOverview: vi.fn(), getQuota: vi.fn(), getYield: vi.fn(), getSavedYield: vi.fn(async (_period: string, _provider: string, _range?: unknown): Promise<unknown> => null), stopYield: vi.fn(async () => true), openExternal: vi.fn(async () => undefined), getOptimizeSnapshot: vi.fn(async () => null), getActReport: vi.fn(async () => null), getPlans: vi.fn(async () => ({})) }))
 vi.mock('../../lib/ipc', async orig => ({ ...await orig<typeof import('../../lib/ipc')>(), codeburn: mocks }))
 
 const stored = new Map<string, string>()
@@ -380,6 +380,19 @@ describe('yesterday in short', () => {
     cleanup()
     await show(dayPayload(), { configSource: 'one' })
     expect(card(/^Yesterday/).textContent).not.toContain('Commits')
+  })
+
+  it('knows what an earlier run of the app looked up, and from when it is', async () => {
+    mocks.getSavedYield.mockImplementation(async (_period, _provider, range) => range
+      ? { at: new Date(2026, 11, 22, 9).toISOString(), report: report([{ project: '-w-api', sessionId: 'y1', category: 'productive', commitCount: 4 }], 20) }
+      : { at: new Date(2026, 11, 22, 10, 30).toISOString(), report: report([{ project: '-w-api', sessionId: 's1', category: 'productive', commitCount: 3 }]) })
+    await show()
+    mocks.getSavedYield.mockResolvedValue(null)
+    expect(kindOf(/Fix the login/)).toBe('committed')
+    expect(legend()).toContain('Commits looked for at 10:30')
+    expect(figures().at(-1)).toEqual(['Commits', '3', expect.stringMatching(/ each, as of 10:30$/)])
+    expect([...card(/^Yesterday/).querySelectorAll('li')].at(-1)!.textContent).toMatch(/^4Commits\$[\d.]+ eachas of 09:00$/)
+    expect(mocks.getYield).not.toHaveBeenCalled()
   })
 
   it('names a session whose work was taken back, also when it was a small one', async () => {

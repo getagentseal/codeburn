@@ -1,11 +1,11 @@
 import { ProviderLogo } from '../../components/ProviderLogo'
-import type { YieldOnRequest } from '../../hooks/useYieldOnRequest'
 import { localeTag, t } from '../../i18n'
 import { formatCompact, formatCount, formatMoney, isEstimatedCost } from '../../lib/format'
 import type { IncludedRow } from '../../lib/investigation'
 import { localDateKey } from '../../lib/period'
 import type { CliError, DateRange, Period, SessionRow } from '../../lib/types'
 import { sessionRowKey } from '../../sections/Sessions'
+import type { Check } from '../check'
 import { shiftDays } from '../frame/dates'
 import { Segments } from '../frame/Segments'
 import { Icon, type IconName } from '../icons'
@@ -73,7 +73,7 @@ type Props = {
   accounts: ReadonlyArray<readonly [string, string]>
   account: string
   onAccount: (hash: string) => void
-  work: YieldOnRequest
+  work: Check
   results: Results | null
   counts: ReadonlyMap<Outcome, number>
   outcome: Outcome | null
@@ -182,7 +182,7 @@ function Row({ entry: { row, cost }, today, group, results, unpriced, toolName, 
 }
 
 /** Git is asked only when somebody wants to know, because it can take minutes. */
-function Shipped({ work, known, counts, outcome, onOutcome }: { work: YieldOnRequest; known: boolean; counts: ReadonlyMap<Outcome, number>; outcome: Outcome | null; onOutcome: (outcome: Outcome | null) => void }) {
+function Shipped({ work, known, counts, outcome, onOutcome }: { work: Check; known: boolean; counts: ReadonlyMap<Outcome, number>; outcome: Outcome | null; onOutcome: (outcome: Outcome | null) => void }) {
   if (!known) {
     return (
       <>
@@ -195,6 +195,7 @@ function Shipped({ work, known, counts, outcome, onOutcome }: { work: YieldOnReq
   return (
     <>
       <Segments look="small" label={t('next.sess.result.filter')} options={options} value={outcome ?? 'all'} onChange={value => onOutcome(value === 'all' ? null : value)} />
+      {(work.running || work.error) && <span className="cb-hint">{asOfText(work.at)}</span>}
       <span className="cb-hint" role="status">{work.running ? t('next.over.result.running') : work.error ? t('next.over.result.failed') : asOfText(work.at)}</span>
       <button type="button" className="cb-link" onClick={work.running ? work.stop : work.request}>{t(work.running ? 'next.over.result.stop' : 'next.over.result.again')}</button>
     </>

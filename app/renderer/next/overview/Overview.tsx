@@ -4,13 +4,13 @@ import { CliErrorPanel } from '../../components/CliErrorPanel'
 import { useOptimizeSnapshot } from '../../hooks/useOptimizeSnapshot'
 import type { Polled } from '../../hooks/usePolled'
 import { sessionCountHelp, sessionCountIsExact } from '../../lib/session-count-label'
-import { useYieldOnRequest } from '../../hooks/useYieldOnRequest'
 import { localeTag, t } from '../../i18n'
 import { estimatedPortion, formatCompact, formatCount, formatMoney, isEstimatedCost } from '../../lib/format'
 import type { OverviewHeadlineSnapshot } from '../../lib/overviewSnapshot'
 import type { CombinedUsage, DateRange, MenubarPayload, OverviewBlock, Period, Scope } from '../../lib/types'
 import type { TipLine } from '../charts/Tip'
-import { asOfText, changeText, monthName, percentText, plainDay, whenText } from '../text'
+import { useCheck, type Check } from '../check'
+import { asOfText, changeText, monthName, pastText, percentText, plainDay, whenText } from '../text'
 import { ChartCard } from './ChartCard'
 import { FigureList, type Figure } from '../Figures'
 import { Card, Ghost, Page } from './Card'
@@ -55,7 +55,7 @@ export function OverviewPage({ period, provider, range, overview, whole, headlin
   const onLayout = (next: Layout) => { setLayout(next); setKept(keepLayout(next)) }
   const wanted = (id: CardId) => !layout.hidden.includes(id)
   const plans = usePlanLooks(usedTools, refreshToken, wanted('plans'))
-  const outcome = useYieldOnRequest(period, provider, range)
+  const outcome = useCheck(period, provider, range)
   const savings = useOptimizeSnapshot({ period, provider, range, configSource, scope }, { enabled: enabled && wanted('savings'), refreshToken })
 
   // Numbers kept from an earlier run, or read for the old design, can lack the block. It is asked for once.
@@ -111,7 +111,7 @@ export function OverviewPage({ period, provider, range, overview, whole, headlin
       <header>
         {nothing
           ? <p className="cb-lead">{t(reading ? 'next.over.loading' : !known ? 'next.over.nothing.ever' : range && range.to < known ? 'next.over.nothing.before' : filtered ? 'next.over.nothing.filtered' : 'next.over.nothing.period', known ? { day: plainDay(known) } : undefined)}</p>
-          : <Figures data={data} block={block} compared={compared} cost={cost} when={whenText(period, range, known)} dims={dims} combined={combined} report={combined || configSource ? null : outcome.report} />}
+          : <Figures data={data} block={block} compared={compared} cost={cost} when={whenText(period, range, known)} dims={dims} combined={combined} check={combined || configSource ? null : outcome} />}
       </header>
       {coming || reading
         ? <>{combined && <ComputersCard usage={combined} />}<Ghosts /></>
@@ -132,7 +132,7 @@ export function thanText(than: Than): string {
   return t(`next.over.than.${than.kind}`)
 }
 
-export function Figures({ data, block, compared, cost, when, dims, combined: computers, report, few }: {
+export function Figures({ data, block, compared, cost, when, dims, combined: computers, check, few }: {
   data: MenubarPayload
   block: OverviewBlock | undefined
   compared: Compared | null
@@ -141,7 +141,7 @@ export function Figures({ data, block, compared, cost, when, dims, combined: com
   dims: SplitBy[]
   /** Totals of several computers: nothing beside them is known. */
   combined: CombinedUsage | undefined
-  report: ReturnType<typeof useYieldOnRequest>['report']
+  check: Check | null
   /** Only what was used and what came of it. */
   few?: true
 }) {
@@ -183,7 +183,7 @@ export function Figures({ data, block, compared, cost, when, dims, combined: com
     { name: t('next.over.figures.cacheRead'), amount: formatCompact(own.cacheReadTokens), color: 'var(--series-3)' },
     { name: t('next.over.figures.cacheWrite'), amount: formatCompact(own.cacheWriteTokens), color: 'var(--series-4)' },
   ]
-  const shipped = report && shippedOf(report)
+  const shipped = check?.report && shippedOf(check.report), old = shipped && check!.old ? pastText(check!.at!, Date.now()) : null
   const helpers = combined ? 0 : block?.sessions.helpers ?? 0
   const more = [helpers > 0 && t('next.over.figures.helpers', { sessions: formatCount(helpers, 'session') }), partial && sessionCountHelp()].filter(Boolean).join(' ')
   /** What was used, what changed it the most, and which model did the most of it. */
@@ -217,7 +217,7 @@ export function Figures({ data, block, compared, cost, when, dims, combined: com
     { name: t('next.over.tokens'), value: formatCompact(tokens), note: from(tokens, before?.tokens, formatCompact) || each(tokens, formatCompact), lines: kinds },
     ...(few ? [] : [{ name: t('next.over.figures.cached'), value: cache === null ? t('next.over.figures.none') : percentText(cache), note: points(cache, cached(before)) }]),
     ...(combined || few ? [] : [{ name: t('next.over.figures.clean'), value: edits === null ? t('next.over.figures.none') : percentText(edits), note: rework >= 0.005 ? t('next.over.figures.rework', { amount: formatMoney(rework) }) : points(edits, clean(before)) }]),
-    ...(shipped ? [{ name: t('next.over.figures.commits'), value: whole(shipped.commits), note: shipped.perCommit === null ? '' : t('next.over.figures.perCommit', { amount: formatMoney(shipped.perCommit) }) }] : []),
+    ...(shipped ? [{ name: t('next.over.figures.commits'), value: whole(shipped.commits), note: shipped.perCommit === null ? old ? asOfText(check!.at) : '' : t(old ? 'next.over.figures.perCommit.old' : 'next.over.figures.perCommit', { amount: formatMoney(shipped.perCommit), when: old ?? '' }) }] : []),
   ]
   return <FigureList figures={figures} />
 }

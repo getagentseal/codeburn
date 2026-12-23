@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { YieldOnRequest } from '../../hooks/useYieldOnRequest'
+import type { Check } from '../check'
 import { LOCALES, setCurrentLocale } from '../../i18n'
 import { setActiveCurrency } from '../../lib/format'
 import { EMPTY_FILTERS } from '../../lib/investigation'
@@ -14,7 +14,7 @@ import { SessionPage, type SessionPageProps } from './Session'
 const mocks = vi.hoisted(() => ({ getSessionWhy: vi.fn(), getSessionParts: vi.fn(), openExternal: vi.fn(async () => {}) }))
 vi.mock('../../lib/ipc', async orig => ({ ...await orig<typeof import('../../lib/ipc')>(), codeburn: mocks }))
 
-const work = { report: null, at: null, running: false, error: null, request: vi.fn(), stop: vi.fn() } as unknown as YieldOnRequest
+const work = { report: null, at: null, running: false, error: null, request: vi.fn(), stop: vi.fn(), old: false } as unknown as Check
 const write = vi.fn(async (_text: string) => {})
 let calm = true
 

@@ -11,7 +11,7 @@ import type { MenubarPayload } from '../../lib/types'
 import { OverviewPage, type OverviewProps } from './Overview'
 import { sampleBlock, samplePayload, totals } from './sample'
 
-const mocks = vi.hoisted(() => ({ getQuota: vi.fn(), getOptimizeSnapshot: vi.fn(), getActReport: vi.fn(), getPlans: vi.fn(), getYield: vi.fn(), stopYield: vi.fn(async () => true) }))
+const mocks = vi.hoisted(() => ({ getQuota: vi.fn(), getOptimizeSnapshot: vi.fn(), getActReport: vi.fn(), getPlans: vi.fn(), getYield: vi.fn(), getSavedYield: vi.fn(async (): Promise<unknown> => null), stopYield: vi.fn(async () => true) }))
 vi.mock('../../lib/ipc', async orig => ({ ...await orig<typeof import('../../lib/ipc')>(), codeburn: mocks }))
 
 const stored = new Map<string, string>()
@@ -441,12 +441,26 @@ describe('the cards', () => {
   })
 
   it('look into git only after a click', async () => {
-    mocks.getYield.mockResolvedValue({ summary: { productive: { costUSD: 80 }, reverted: { costUSD: 5 }, abandoned: { costUSD: 10 }, untracked: { costUSD: 5 }, total: { costUSD: 100, sessions: 6 } }, details: [{ commitCount: 4 }] })
+    mocks.getYield.mockResolvedValue({ period: { end: '2026-12-22T12:00:00' }, summary: { productive: { costUSD: 80 }, reverted: { costUSD: 5 }, abandoned: { costUSD: 10 }, untracked: { costUSD: 5 }, total: { costUSD: 100, sessions: 6 } }, details: [{ commitCount: 4 }] })
     await show(samplePayload(sampleBlock()))
     expect(mocks.getYield).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Look for commits' }))
     await waitFor(() => expect(card(/80% of the cost went into work that shipped/)).toBeTruthy())
     expect(document.querySelector('.cb-figures')!.textContent).toContain('Commits4$25.00 each')
+  })
+
+  it('show what an earlier run of the app kept, with its date, and claim nothing about these days', async () => {
+    mocks.getSavedYield.mockResolvedValueOnce({ at: new Date(2026, 11, 20, 10, 12).toISOString(), report: { period: { end: '2026-12-20T10:12:00' }, summary: { productive: { costUSD: 80 }, reverted: { costUSD: 5 }, abandoned: { costUSD: 10 }, untracked: { costUSD: 5 }, total: { costUSD: 100, sessions: 6 } }, details: [{ commitCount: 4 }] } })
+    await show(samplePayload(sampleBlock()))
+    expect(document.querySelector('.cb-figures')!.textContent).toContain('Commits4$25.00 each, as of Dec 20, 10:12')
+    const result = document.querySelector<HTMLElement>('.cb-result')!
+    expect(result.textContent).toContain('Shipped$80.00, 80%')
+    expect(result.textContent).toContain('as of Dec 20, 10:12')
+    expect(document.body.textContent).not.toContain('of the cost went into work that shipped')
+    mocks.getYield.mockRejectedValue(new Error('no git'))
+    fireEvent.click(within(result).getByRole('button', { name: 'Check again' }))
+    await waitFor(() => expect(result.textContent).toContain('The git history could not be read.'))
+    expect(result.textContent).toContain('as of Dec 20, 10:12')
   })
 })
 

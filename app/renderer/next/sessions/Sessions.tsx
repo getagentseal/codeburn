@@ -2,7 +2,6 @@ import { useCallback, useDeferredValue, useLayoutEffect, useMemo, useRef, useSta
 
 import { CliErrorPanel } from '../../components/CliErrorPanel'
 import { usePolled } from '../../hooks/usePolled'
-import { useYieldOnRequest } from '../../hooks/useYieldOnRequest'
 import { t } from '../../i18n'
 import { applyInvestigation, EMPTY_FILTERS, filtersActive, filtersToKey, type InvestigationFilters } from '../../lib/investigation'
 import { codeburn } from '../../lib/ipc'
@@ -10,6 +9,7 @@ import { providerLabel } from '../../lib/providers'
 import { reportMemoKey } from '../../lib/reportMemoKey'
 import type { DateRange, Period, SessionDrillRow, SessionRow } from '../../lib/types'
 import { rowForKey, sessionRowKey } from '../../sections/Sessions'
+import { useCheck } from '../check'
 import { Ghost, Page } from '../overview/Card'
 import { SessionList } from './List'
 import { SessionPage } from './Session'
@@ -72,7 +72,7 @@ export function SessionsPage({ period, provider, range, refreshToken, ready, fil
 
   const labels = tools.map(tool => `${tool.id}\0${tool.label}`).join('\n')
   const toolName = useCallback((id: string) => tools.find(tool => tool.id === id)?.label ?? providerLabel(id), [labels])
-  const work = useYieldOnRequest(period, provider, range)
+  const work = useCheck(period, provider, range)
   const results = useMemo(() => resultsOf(work.report), [work.report])
   const accounts = useMemo(() => [...new Map(rows.flatMap(row => row.identity ? [[row.identity.hash, row.identity.label] as const] : []))], [rows])
   const sort = useMemo(() => readSort(sortedBy), [sortedBy])
