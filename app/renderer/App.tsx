@@ -820,15 +820,12 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
    *  every other drill-through lands on, scoped to the clicked side's range
    *  and filtered to the contribution's own key. Not a union: the range moves,
    *  so any previous selection no longer describes this population. */
-  const inspectContribution = useCallback((range: DateRange, dimension: 'project' | 'model', key: string) => {
-    commitNav({
-      section: 'sessions',
-      range,
-      filters: dimension === 'project' ? projectFilters(key) : modelFilters([key]),
-      sessionId: null,
-      visibleCount: INITIAL_VISIBLE,
-    })
+  const inspectSessions = useCallback((range: DateRange, filters: InvestigationFilters, sessionId?: string) => {
+    commitNav({ section: 'sessions', range, filters, sessionId: sessionId ?? null, visibleCount: INITIAL_VISIBLE })
   }, [commitNav])
+  const inspectContribution = useCallback((range: DateRange, dimension: 'project' | 'model', key: string) => {
+    inspectSessions(range, dimension === 'project' ? projectFilters(key) : modelFilters([key]))
+  }, [inspectSessions])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -1126,7 +1123,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
               ) : section === 'models' ? (
                 <Models period={period} provider={provider} range={customRange} refreshToken={refreshToken} onNavigate={navigate} onInvestigate={investigate} ready={ready} />
               ) : (section === 'compare' || section === 'periods') && next ? (
-                <ComparePage view={section} period={period} provider={provider} range={customRange} refreshToken={refreshToken} ready={ready} onInvestigate={investigate} onInspectContribution={inspectContribution} ways={ways} />
+                <ComparePage view={section} period={period} provider={provider} range={customRange} refreshToken={refreshToken} ready={ready} daily={scope === 'combined' ? [] : overview.data?.history.daily ?? []} toolName={toolName} workName={workName} onInspect={inspectSessions} ways={ways} />
               ) : section === 'compare' ? (
                 <Compare period={period} provider={provider} range={customRange} refreshToken={refreshToken} ready={ready} onInvestigate={investigate} />
               ) : section === 'periods' ? (

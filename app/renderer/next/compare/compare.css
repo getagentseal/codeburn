@@ -1,0 +1,93 @@
+/* The Compare page. What more than one page needs is in system.css. */
+.cb .cb-compare-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px var(--space-16); }
+.cb .cb-compare-pick { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8); min-width: 0; }
+.cb .cb-compare-pick > span:has(select) { display: flex; align-items: center; gap: var(--space-8); min-width: 0; }
+.cb .cb-compare-pick select { max-width: 250px; }
+.cb .cb-compare-pick .cb-button :is(.cb-is, .cb-was) { margin: 0; }
+.cb .cb-compare-old { margin-bottom: 12px; }
+.cb .cb-compare-legend { margin: 0 0 6px; }
+.cb .cb-compare-legend.below { margin: 10px 0 0; }
+.cb .cb-compare-legend :is(.cb-is, .cb-was) { margin: 0; }
+.cb .cb-compare-closed > .cb-head { margin-bottom: 0; }
+
+.cb .cb-compare-duel .cb-row { padding-block: 7px; overflow-wrap: anywhere; }
+.cb .cb-compare-duel .cb-duel { margin: 0 var(--room); }
+.cb .cb-compare-duel .cb-duel u { text-decoration: none; }
+.cb :is(.cb-compare-axis, .cb-compare-lines) { position: relative; grid-column: 2; margin: 0 calc(var(--room) + var(--in)) 0 var(--room); pointer-events: none; }
+.cb .cb-compare-axis { height: 22px; }
+.cb .cb-compare-axis span { position: absolute; left: var(--x); transform: translateX(-50%); font-size: 12px; line-height: 22px; color: var(--sub); white-space: nowrap; }
+.cb .cb-compare-lines i { position: absolute; top: 0; bottom: 0; left: var(--x); width: 1px; background: var(--rule); }
+@container (max-width: 370px) {
+  .cb .cb-compare-duel { grid-template-columns: var(--fold); }
+  .cb .cb-compare-duel .cb-row { row-gap: 3px; }
+  .cb .cb-compare-duel .cb-compare-lines { display: none; }
+  .cb .cb-compare-duel .cb-compare-axis { grid-column: 1; }
+}
+@container (max-width: 480px) {
+  .cb .cb-compare-duel.wide { grid-template-columns: var(--fold); }
+  .cb .cb-compare-duel.wide .cb-row { row-gap: 3px; }
+  .cb .cb-compare-duel.wide .cb-compare-lines { display: none; }
+  .cb .cb-compare-duel.wide .cb-compare-axis { grid-column: 1; }
+}
+
+.cb .cb-compare-both .cb-cut { display: inline-block; max-width: 130px; vertical-align: bottom; }
+.cb .cb-compare-both :is(th, td):first-child { max-width: none; }
+.cb .cb-compare-both td:first-child { white-space: normal; }
+
+.cb .cb-compare-lanes { position: relative; padding-top: 4px; }
+.cb .cb-compare-lanes > .cb-compare-lines { position: absolute; inset: 0 0 24px; margin: 0; }
+.cb .cb-compare-lanes p { position: relative; font-size: 13px; }
+.cb .cb-compare-lanes p b { font-weight: 600; }
+.cb .cb-compare-lanes .middle { position: absolute; top: 4px; bottom: 4px; left: var(--x); width: 1.5px; margin-left: -.75px; background: var(--ink); pointer-events: none; }
+
+.cb .cb-compare-slopes { display: grid; grid-template-columns: minmax(0, 190px) minmax(34%, 1fr) var(--last); column-gap: 10px; row-gap: 10px; font-size: 13px; }
+.cb .cb-compare-slopes > b { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; font-weight: 500; }
+.cb .cb-compare-slopes > b:nth-child(2) { grid-column: 2 / -1; }
+.cb .cb-compare-slopes > div { position: relative; height: var(--h); }
+.cb .cb-compare-slopes > div > span { position: absolute; left: 0; right: 0; transform: translateY(-50%); display: flex; gap: 6px; justify-content: flex-end; line-height: 17px; white-space: nowrap; }
+.cb .cb-compare-slopes > div:nth-last-child(1) > span { justify-content: flex-start; }
+.cb .cb-compare-slopes span b { font-weight: 500; }
+.cb .cb-compare-slopes svg { grid-row: 2; grid-column: 2; width: 100%; height: var(--h); overflow: visible; }
+.cb .cb-compare-slopes path { fill: none; stroke: var(--c); stroke-width: 1.75; vector-effect: non-scaling-stroke; }
+.cb .cb-compare-slopes .rest { stroke: var(--mute); stroke-dasharray: 3 3; }
+.cb .cb-compare-slopes .ends { grid-row: 2; grid-column: 2; pointer-events: none; }
+.cb .cb-compare-slopes .ends i { position: absolute; width: 8px; height: 8px; margin: -4px; border-radius: 50%; background: var(--c); box-shadow: 0 0 0 1.5px var(--tile); }
+.cb .cb-compare-slopes .ends.a i { left: 0; }
+.cb .cb-compare-slopes .ends.b i { right: 0; }
+
+.cb .cb-tools .cb-select { max-width: 230px; }
+.cb .cb-h + .cb-compare-alike { margin-top: 14px; }
+.cb .cb-compare-alike { display: flex; gap: var(--space-28); align-items: flex-start; }
+.cb .cb-compare-alike > * { flex: 1 1 0; min-width: 0; }
+.cb .cb-compare-alike > div > .cb-hint { margin: 4px 0 0 var(--axis, 40px); }
+@container (max-width: 700px) {
+  .cb .cb-compare-alike { flex-direction: column; align-items: stretch; }
+}
+
+.cb .cb-compare-stairs { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); --gap: 10%; }
+.cb .cb-compare-stairs > div > div { position: relative; height: 180px; margin-top: 26px; border-bottom: 1px solid var(--rule); }
+.cb .cb-compare-stairs i { position: absolute; left: var(--gap); right: var(--gap); bottom: var(--low); height: max(2px, var(--size)); border-radius: var(--radius-bar); }
+.cb .cb-compare-stairs .was { background: var(--series-4); }
+.cb .cb-compare-stairs .is { background: var(--accent); }
+.cb .cb-compare-stairs .up { background: var(--accent-soft); }
+.cb .cb-compare-stairs .down { background: var(--series-5); }
+.cb .cb-compare-stairs div > b { position: absolute; left: 0; right: 0; bottom: calc(var(--low) + var(--size) + 4px); text-align: center; font-weight: 600; white-space: nowrap; }
+.cb .cb-compare-stairs s { position: absolute; left: calc(100% - var(--gap)); width: calc(2 * var(--gap)); bottom: var(--end); border-top: 1px dashed var(--mute); }
+.cb .cb-compare-stairs p { padding: 8px 6px 0; text-align: center; line-height: 1.35; text-wrap: balance; }
+.cb .cb-compare-stairs small { display: block; font-size: 13px; color: var(--sub); }
+.cb .cb-compare-stairs [data-mark] { border-radius: var(--radius-control); }
+
+.cb .cb-compare-courses .day { position: absolute; top: 0; bottom: 0; left: var(--x); width: var(--w); border-radius: var(--radius-cell); }
+.cb .cb-compare-courses .day:is(:hover, :focus-visible) { background: var(--hover); }
+.cb .cb-compare-courses .day i { position: absolute; left: 50%; bottom: var(--y); width: 6px; height: 6px; margin: 0 0 -3px -3px; border-radius: 50%; background: var(--c); opacity: 0; }
+.cb .cb-compare-courses .day:is(:hover, :focus-visible) i, .cb .cb-compare-courses .day .last { opacity: 1; }
+.cb .cb-compare-courses .day .last { width: 8px; height: 8px; margin: 0 0 -4px -4px; box-shadow: 0 0 0 1.5px var(--tile); }
+
+.cb .cb-compare-numbers :is(th, td):first-child { max-width: none; white-space: normal; }
+.cb .cb-compare-head { display: inline-flex; justify-content: flex-end; align-items: baseline; text-align: right; line-height: 1.3; vertical-align: bottom; }
+.cb .cb-compare-head > span > span { display: block; white-space: nowrap; }
+.cb .cb-compare-head i { flex: none; }
+.cb .cb-compare-movers .cb-cols .cb-r, .cb .cb-compare-sessions .cb-r { text-align: right; white-space: nowrap; }
+.cb .cb-compare-movers .cb-r { text-align: right; }
+.cb .cb-compare-movers .cb-named > .cb-sub { flex: none; max-width: 40%; }
+.cb .cb-compare-movers .unknown .way { top: 4px; height: 6px; opacity: 1; }

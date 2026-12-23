@@ -13,6 +13,8 @@ export function setActiveCurrency(currency: ActiveCurrency): void {
   activeCurrency = currency
 }
 
+export const activeRate = (): number => activeCurrency.rate
+
 /** Raw-USD input: multiplies by the active FX rate, then prefixes the symbol. */
 export function formatUsd(n: number): string {
   return formatUsdWithCurrency(n, activeCurrency)
