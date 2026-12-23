@@ -10,10 +10,16 @@ import { earlyLoads, isPage, pageForKey, pageLoads, PAGES } from './pages'
 describe('the page list', () => {
   it('gives every page one key, and the keys people know', () => {
     expect(Object.fromEntries(PAGES.map(page => [page.key, page.id]))).toEqual({
-      1: 'overview', 2: 'sessions', 3: 'pullRequests', 4: 'spend', 5: 'optimize', 6: 'models', 7: 'compare', 8: 'plans', 9: 'periods', '.': 'plugins', ',': 'settings',
+      t: 'today', 1: 'overview', 2: 'sessions', 3: 'pullRequests', 4: 'spend', 5: 'optimize', 6: 'models', 7: 'compare', 8: 'plans', 9: 'periods', '.': 'plugins', ',': 'settings',
     })
-    expect(pageForKey('9')).toBe('periods')
-    expect(pageForKey('0')).toBeUndefined()
+    expect(pageForKey('9', false)).toBe('periods')
+    expect(pageForKey('0', true)).toBeUndefined()
+  })
+
+  it('has Today only in the new design', () => {
+    expect(PAGES.filter(page => page.next).map(page => page.id)).toEqual(['today'])
+    expect(pageForKey('t', true)).toBe('today')
+    expect(pageForKey('t', false)).toBeUndefined()
   })
 
   it('knows its pages and nothing else', () => {
@@ -32,7 +38,7 @@ describe('the page list', () => {
   it('says which filters a page follows', () => {
     const having = (field: 'dated' | 'account' | 'computers') => PAGES.filter(page => page[field]).map(page => page.id)
     expect(having('dated')).toEqual(['overview', 'sessions', 'pullRequests', 'spend', 'models', 'optimize', 'compare'])
-    expect(having('account')).toEqual(['overview', 'pullRequests', 'spend', 'optimize'])
+    expect(having('account')).toEqual(['today', 'overview', 'pullRequests', 'spend', 'optimize'])
     expect(having('computers')).toEqual(['overview'])
     expect(PAGES.filter(page => page.account === 'part').map(page => page.id)).toEqual(['spend', 'optimize'])
   })

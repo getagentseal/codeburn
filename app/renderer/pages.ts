@@ -6,7 +6,7 @@ import type { DateRange, Period } from './lib/types'
 import { periodCompareMemoKey } from './sections/PeriodCompare'
 import { pullRequestsMemoKey } from './sections/PullRequests'
 
-export type Section = 'overview' | 'sessions' | 'pullRequests' | 'spend' | 'optimize' | 'models' | 'compare' | 'periods' | 'plans' | 'settings' | 'plugins'
+export type Section = 'today' | 'overview' | 'sessions' | 'pullRequests' | 'spend' | 'optimize' | 'models' | 'compare' | 'periods' | 'plans' | 'settings' | 'plugins'
 
 /** What the page is asked for. `overviewKey` already covers account and devices. */
 export type PageView = {
@@ -36,12 +36,15 @@ export type Page = {
   computers?: true
   /** The page of the new design that shows this one as a view of its own. */
   partOf?: Section
+  /** Only the new design has it. */
+  next?: true
   loads?: (view: PageView) => PageLoad[]
 }
 
 /** Every page, in the order of the sidebar, which is also the order of the early
  *  loads. The keys are the ones the pages have always had. */
 export const PAGES: readonly Page[] = [
+  { id: 'today', key: 't', icon: 'calendar-range', account: 'all', next: true, loads: view => [{ key: view.overviewKey }] },
   { id: 'overview', key: '1', icon: 'layout-dashboard', dated: true, account: 'all', computers: true, loads: view => [{ key: view.overviewKey }] },
   {
     id: 'sessions', key: '2', icon: 'list', group: 'usage', dated: true,
@@ -93,8 +96,9 @@ export function pageOf(id: Section): Page {
   return BY_ID.get(id)!
 }
 
-export function pageForKey(key: string): Section | undefined {
-  return BY_KEY.get(key)?.id
+export function pageForKey(key: string, next: boolean): Section | undefined {
+  const page = BY_KEY.get(key)
+  return page?.next && !next ? undefined : page?.id
 }
 
 export function pageLoads(id: Section, view: PageView): PageLoad[] {

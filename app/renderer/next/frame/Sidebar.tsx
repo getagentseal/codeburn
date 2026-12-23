@@ -10,19 +10,19 @@ import { Icon, type IconName } from '../icons'
 
 /** What happened, what to do about it, the app itself. */
 const GROUPS: Section[][] = [
-  ['overview', 'spend', 'sessions'],
+  ['today', 'overview', 'spend', 'sessions'],
   ['pullRequests', 'optimize', 'compare', 'plans'],
   ['plugins', 'settings'],
 ]
 
 const ICONS: Partial<Record<Section, IconName>> = {
-  overview: 'overview', sessions: 'sessions', spend: 'breakdown', pullRequests: 'pulls', optimize: 'optimize',
+  today: 'calendar', overview: 'overview', sessions: 'sessions', spend: 'breakdown', pullRequests: 'pulls', optimize: 'optimize',
   compare: 'compare', plans: 'plans', plugins: 'plugins', settings: 'settings',
 }
 
 /** The page a view belongs to, and what it is called in the sidebar and above it. */
 const mainPage = (id: Section) => pageOf(id).partOf ?? id
-export const pageName = (id: Section) => t(mainPage(id) === 'spend' ? 'next.nav.breakdown' : `shell.nav.${mainPage(id)}`)
+export const pageName = (id: Section) => t(id === 'today' ? 'next.period.today' : mainPage(id) === 'spend' ? 'next.nav.breakdown' : `shell.nav.${mainPage(id)}`)
 
 const KEYS = new Map(PAGES.map(page => [page.id, page.key]))
 
@@ -48,7 +48,7 @@ export function Sidebar({ active, onNavigate, refreshed, onRefresh }: {
             className={at > 0 && i === 0 ? 'cb-page gap' : 'cb-page'}
             aria-current={id === mainPage(active) ? 'page' : undefined}
             aria-label={pageName(id)}
-            title={`${pageName(id)}${chord(KEYS.get(id)!)}`}
+            title={`${pageName(id)}${chord(KEYS.get(id)!.toUpperCase())}`}
             onClick={() => onNavigate(id)}
           >
             <Icon name={ICONS[id]!} />

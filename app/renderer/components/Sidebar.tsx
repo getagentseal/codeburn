@@ -43,7 +43,7 @@ export function Sidebar({
         {GROUPS.map(group => (
           <div className="grp" key={group ?? 'top'}>
             {group ? <div className="grp-label">{t(`shell.navGroup.${group}`)}</div> : null}
-            {PAGES.filter(page => page.group === group).map(page => {
+            {PAGES.filter(page => page.group === group && !page.next).map(page => {
               const label = t(`shell.nav.${page.id}`)
               return (
                 <div

@@ -35,7 +35,7 @@ function subscribe(listener: () => void): () => void {
   }
 }
 
-const readDesign = (): Design => read(DESIGN_KEY) === 'next' ? 'next' : 'today'
+export const readDesign = (): Design => read(DESIGN_KEY) === 'next' ? 'next' : 'today'
 
 export function useDesign(): Design {
   return useSyncExternalStore(subscribe, readDesign)

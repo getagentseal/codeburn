@@ -133,7 +133,7 @@ function thanText(than: Than): string {
   return t(`next.over.than.${than.kind}`)
 }
 
-function Figures({ data, block, compared, cost, when, dims, combined: computers, report }: {
+export function Figures({ data, block, compared, cost, when, dims, combined: computers, report, few }: {
   data: MenubarPayload
   block: OverviewBlock | undefined
   compared: Compared | null
@@ -143,6 +143,8 @@ function Figures({ data, block, compared, cost, when, dims, combined: computers,
   /** Totals of several computers: nothing beside them is known. */
   combined: CombinedUsage | undefined
   report: ReturnType<typeof useYieldOnRequest>['report']
+  /** Only what was used and what came of it. */
+  few?: true
 }) {
   const { current } = data
   const combined = computers?.combined
@@ -212,10 +214,10 @@ function Figures({ data, block, compared, cost, when, dims, combined: computers,
     ...costFigures(),
     // The same session can be on two computers, so nobody knows how many there are.
     ...(combined ? [] : [{ name: t('next.over.figures.sessions'), value: `${partial ? '≥ ' : ''}${whole(sessions)}`, note: (!partial && from(sessions, before?.sessions, whole)) || (total.cost > 0 ? each(total.cost, formatMoney) : ''), ...(more ? { more } : {}) }]),
-    { name: t('next.over.figures.calls'), value: whole(calls), note: from(calls, before?.calls, whole) || each(calls, n => whole(Math.round(n))) },
+    ...(few ? [] : [{ name: t('next.over.figures.calls'), value: whole(calls), note: from(calls, before?.calls, whole) || each(calls, n => whole(Math.round(n))) }]),
     { name: t('next.over.tokens'), value: formatCompact(tokens), note: from(tokens, before?.tokens, formatCompact) || each(tokens, formatCompact), lines: kinds },
-    { name: t('next.over.figures.cached'), value: cache === null ? t('next.over.figures.none') : percentText(cache), note: points(cache, cached(before)) },
-    ...(combined ? [] : [{ name: t('next.over.figures.clean'), value: edits === null ? t('next.over.figures.none') : percentText(edits), note: rework >= 0.005 ? t('next.over.figures.rework', { amount: formatMoney(rework) }) : points(edits, clean(before)) }]),
+    ...(few ? [] : [{ name: t('next.over.figures.cached'), value: cache === null ? t('next.over.figures.none') : percentText(cache), note: points(cache, cached(before)) }]),
+    ...(combined || few ? [] : [{ name: t('next.over.figures.clean'), value: edits === null ? t('next.over.figures.none') : percentText(edits), note: rework >= 0.005 ? t('next.over.figures.rework', { amount: formatMoney(rework) }) : points(edits, clean(before)) }]),
     ...(shipped ? [{ name: t('next.over.figures.commits'), value: whole(shipped.commits), note: shipped.perCommit === null ? '' : t('next.over.figures.perCommit', { amount: formatMoney(shipped.perCommit) }) }] : []),
   ]
   return <FigureList figures={figures} />

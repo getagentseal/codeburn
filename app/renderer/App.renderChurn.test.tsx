@@ -72,6 +72,9 @@ vi.mock('./sections/Overview', () => ({
 vi.mock('./next/overview/Overview', () => ({
   OverviewPage: () => { churn.state.overviewRenders += 1; return null },
 }))
+vi.mock('./next/today/Today', () => ({
+  TodayPage: () => { churn.state.overviewRenders += 1; return null },
+}))
 
 function resetChurn(): void {
   churn.state.overviewRenders = 0
