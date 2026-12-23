@@ -387,6 +387,13 @@ describe('describeSessions', () => {
   it('cleans titles as the Overview does', () => {
     const name = (title: string) => { const [row] = describe(project(sessionWith(turns(['fix the login']), { title }))); return [row!.title, row!.opening] }
     expect(name('Rotate password=hunter2hunter2 in staging')).toEqual(['Rotate password=•••• in staging', undefined])
+    for (const topic of ['Add secret rotation', 'Token counting is off', 'Fix token validation, then secret Rotation.']) expect(name(topic)[0]).toBe(topic)
+    for (const [title, shown] of [
+      ['Use token abcd1234efgh now', 'Use token •••• now'], ['secret qWeRtYuIoP', 'secret ••••'], ['token rotation9', 'token ••••'],
+      ['token abcdefghijklmnopqrst', 'token ••••'], ['token: rotation', 'token: ••••'], ['the password swordfish', 'the password ••••'],
+      ['secret rotation with password=hunter2hunter2', 'secret rotation with password=••••'],
+      ['token secret: abcd1234efgh', 'token secret: ••••'], ['Secret token abcd1234efgh', 'Secret token ••••'], ['token password hunter2hunter2', 'token password ••••'], ['secret accesstoken: abcd1234efgh', 'secret accesstoken: ••••'],
+    ]) expect(name(title!)[0]).toBe(shown)
     expect(name('Fix \u202Egnp.exe\u202C now')).toEqual(['Fix gnp.exe now', undefined])
     expect(name('\u001b[31m\u001b[0m')).toEqual(['', 'fix the login'])
   })

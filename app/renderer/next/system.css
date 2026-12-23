@@ -627,6 +627,9 @@ button.cb-row:hover { background: var(--lift); }
 .cb-reasons > .cb-more { margin-top: var(--space-8); }
 .cb-reason { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: baseline; padding: 8px 0; border-top: 1px solid var(--rule); }
 .cb-reason > .cb-link { text-align: right; }
+@container (max-width: 460px) {
+  .cb-reason > .cb-link { grid-column: 2; text-align: left; justify-self: start; margin-top: 4px; }
+}
 .cb-reason > b { text-align: right; white-space: nowrap; }
 .cb-reason b b, .cb-reason div > b { font-weight: 500; }
 .cb-more > .cb-reason { grid-template-columns: 66px minmax(0, 1fr) max-content; column-gap: 14px; }

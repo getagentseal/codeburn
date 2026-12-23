@@ -9,8 +9,15 @@ import type { ProjectSummary, SessionSummary } from './types.js'
 /// These turn the text around them, up to the end of the line.
 const TURNS_TEXT = /[\u202A-\u202E\u2066-\u2069]/g
 
+/// "Token counting" and "secret rotation" are topics: a real token or secret is no plain word. A password can be one.
+const TOPIC = /\b([Tt]oken|[Ss]ecret)(\s+)(?=[A-Z]?[a-z]{1,15}(?![^\s.,;:!?)]))/g
+/// `redact` hides nothing that starts with a dot it put there itself.
+const KEEP = '•\0'
+
 /// Control codes go first, or they could split a secret so that it isn't recognised.
-const nameOf = (text: string | undefined): string | undefined => text ? cleanSessionTitle(redact(cutAt(stripAnsi(text).replace(TURNS_TEXT, ''), 1000))) : undefined
+const nameOf = (text: string | undefined): string | undefined => text
+  ? cleanSessionTitle(redact(cutAt(stripAnsi(text).replace(TURNS_TEXT, ''), 1000).replace(TOPIC, `$1$2${KEEP}`)).replaceAll(KEEP, ''))
+  : undefined
 
 /// Cursor's chat records keep each prompt together with its answer, and nothing tells where one ends.
 const holdsAnswers = (session: SessionSummary) => session.turns.some(turn => turn.assistantCalls.some(call => call.provider === 'cursor' && !call.deduplicationKey.startsWith('cursor:host:')))
