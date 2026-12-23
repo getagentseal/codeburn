@@ -280,6 +280,18 @@ describe('App shortcuts', () => {
     expect(mocks.getActReport).not.toHaveBeenCalled()
   })
 
+  it.each(['today', 'next'])('shows the first answer when a project filter was set outside the app while it was on its way (%s)', async design => {
+    localStorage.setItem('codeburn.design', design)
+    mocks.getProjectFilter.mockResolvedValue({ project: ['site'], exclude: [] })
+    let answer = (_: MenubarPayload) => {}
+    mocks.getOverview.mockReturnValueOnce(new Promise(resolve => { answer = resolve }))
+    render(<App />)
+    await waitFor(() => expect(localStorage.getItem('codeburn.projectFiltered')).toBe('1'))
+    await act(async () => { answer(overviewPayload()) })
+    expect((await screen.findAllByText('$12.34')).length).toBeGreaterThan(0)
+    await waitFor(() => expect(document.querySelector('.splash, .cb-first')).toBeNull())
+  })
+
   it('labels a stale source snapshot honestly instead of claiming 29226/29226 files are still indexing', async () => {
     const payload = overviewPayload()
     payload.stale = true
