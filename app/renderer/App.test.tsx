@@ -1304,6 +1304,7 @@ describe('the new design', () => {
   it('offers the main color only here', async () => {
     render(<App />)
     fireEvent.keyDown(document, { key: ',', metaKey: true })
+    fireEvent.click(await screen.findByRole('button', { name: 'Appearance' }))
     expect(await screen.findByRole('group', { name: 'Main color' })).toBeInTheDocument()
     turn('today')
     expect(screen.queryByRole('group', { name: 'Main color' })).toBeNull()

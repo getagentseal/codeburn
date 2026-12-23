@@ -48,7 +48,3 @@
   .cb :is(.cb-page[aria-current], .cb-option[aria-checked=true], .cb-segments [aria-pressed=true]) { outline: 2px solid Highlight; outline-offset: -2px; }
   .cb :is(.cb-button, .cb-chip, .cb-menu, .cb-segments, .cb-tile) { border: 1px solid CanvasText; }
 }
-
-/* The one new control on an old page, until Settings has its new look. */
-.next-accent { container-type: inline-size; padding-bottom: var(--space-16); }
-.next-accent .cb-picker { margin-top: var(--space-16); }

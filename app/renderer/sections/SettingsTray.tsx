@@ -21,11 +21,11 @@ import type { QuotaProvider, TrayPrefs } from '../lib/types'
 
 /** The Windows Settings page that owns launch at login for the Store build. The same value
  *  is the one exception in the main process's external-open guard (app/electron/main.ts). */
-const STARTUP_APPS_SETTINGS_URL = 'ms-settings:startupapps'
+export const STARTUP_APPS_SETTINGS_URL = 'ms-settings:startupapps'
 
 /// The nine presets from the tray app's Theme/ThemeState.swift port
 /// (windows/src/lib/accent.ts). Only the base shade is needed to draw a swatch.
-const ACCENTS: Array<{ id: string; labelKey: string; base: string }> = [
+export const ACCENTS: Array<{ id: string; labelKey: string; base: string }> = [
   { id: 'ember', labelKey: 'settings.tray.accent.ember', base: '#C9521D' },
   { id: 'blue', labelKey: 'settings.tray.accent.blue', base: '#0A84FF' },
   { id: 'purple', labelKey: 'settings.tray.accent.purple', base: '#BF5AF2' },
@@ -37,14 +37,14 @@ const ACCENTS: Array<{ id: string; labelKey: string; base: string }> = [
   { id: 'graphite', labelKey: 'settings.tray.accent.graphite', base: '#98989D' },
 ]
 
-const METRICS = [
+export const METRICS = [
   { value: 'cost', labelKey: 'settings.tray.metric.cost' },
   { value: 'tokens', labelKey: 'settings.tray.metric.tokens' },
   { value: 'totalTokens', labelKey: 'settings.tray.metric.totalTokens' },
   { value: 'iconOnly', labelKey: 'settings.tray.metric.iconOnly' },
 ]
 
-const MENUBAR_PERIODS = [
+export const MENUBAR_PERIODS = [
   { value: 'today', labelKey: 'settings.tray.period.today' },
   { value: 'week', labelKey: 'settings.tray.period.week' },
   { value: 'month', labelKey: 'settings.tray.period.month' },
@@ -53,7 +53,7 @@ const MENUBAR_PERIODS = [
 
 // The cadences are seconds, and the dropdown speaks strings, so they travel as strings and
 // are turned back into numbers on the way to the file.
-const USAGE_CADENCES = [
+export const USAGE_CADENCES = [
   { value: '-1', labelKey: 'settings.tray.cadence.auto' },
   { value: '0', labelKey: 'settings.tray.cadence.manual' },
   { value: '60', labelKey: 'settings.tray.cadence.oneMinute' },
@@ -61,7 +61,7 @@ const USAGE_CADENCES = [
   { value: '900', labelKey: 'settings.tray.cadence.fifteenMinutes' },
 ]
 
-const QUOTA_CADENCES = [
+export const QUOTA_CADENCES = [
   { value: '0', labelKey: 'settings.tray.cadence.manual' },
   { value: '60', labelKey: 'settings.tray.cadence.oneMinute' },
   { value: '120', labelKey: 'settings.tray.cadence.twoMinutes' },
@@ -69,25 +69,25 @@ const QUOTA_CADENCES = [
   { value: '900', labelKey: 'settings.tray.cadence.fifteenMinutes' },
 ]
 
-const TERMINALS = [
+export const TERMINALS = [
   { value: 'windowsTerminal', label: 'Windows Terminal' },
   { value: 'powershell', label: 'Windows PowerShell' },
   { value: 'commandPrompt', label: 'Command Prompt' },
 ]
 
-const DOCK_THEMES = [
+export const DOCK_THEMES = [
   { value: 'graphite', labelKey: 'settings.dock.theme.graphite' },
   { value: 'glass', labelKey: 'settings.dock.theme.glass' },
 ]
 
-const DOCK_GAUGE_SHAPES = [
+export const DOCK_GAUGE_SHAPES = [
   { value: 'circle', labelKey: 'settings.dock.gauge.circle' },
   { value: 'squircle', labelKey: 'settings.dock.gauge.squircle' },
 ]
 
-const SCALE_MIN = 0.6
-const SCALE_MAX = 1.2
-const SCALE_STEP = 0.05
+export const SCALE_MIN = 0.6
+export const SCALE_MAX = 1.2
+export const SCALE_STEP = 0.05
 
 /**
  * One read of the tray app's settings, and one writer per file. Every setter answers with the

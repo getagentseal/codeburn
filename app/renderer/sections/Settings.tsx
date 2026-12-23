@@ -8,7 +8,6 @@ import { Dropdown } from '../components/Dropdown'
 import { Panel } from '../components/Panel'
 import { ProviderLogo } from '../components/ProviderLogo'
 import { PageBar } from '../components/PageBar'
-import { AccentPicker } from '../next/AccentPicker'
 import { useDesign } from '../next/design'
 import type { Section } from '../components/Sidebar'
 import { clearPolledMemo, usePolled } from '../hooks/usePolled'
@@ -54,7 +53,7 @@ function languageOptions(): { value: LocaleChoice; label: string }[] {
 
 type PlanPreset = { id: Exclude<PlanId, 'custom' | 'none'>; label: string; provider: Exclude<PlanProvider, 'all' | 'codex'> }
 
-const PLAN_PRESETS: PlanPreset[] = [
+export const PLAN_PRESETS: PlanPreset[] = [
   { id: 'claude-pro', label: 'Claude Pro', provider: 'claude' },
   { id: 'claude-max', label: 'Claude Max 20x', provider: 'claude' },
   { id: 'claude-max-5x', label: 'Claude Max 5x', provider: 'claude' },
@@ -68,9 +67,9 @@ const PLAN_PRESETS: PlanPreset[] = [
 
 // Claude and Codex subscriptions are detected from the CLI login (see the
 // detected-subscriptions list), so only non-OAuth providers get a manual preset.
-const MANUAL_PLAN_PRESETS = PLAN_PRESETS.filter(preset => preset.provider !== 'claude')
+export const MANUAL_PLAN_PRESETS = PLAN_PRESETS.filter(preset => preset.provider !== 'claude')
 
-const CURRENCIES = [
+export const CURRENCIES = [
   'USD', 'EUR', 'GBP', 'JPY', 'CNY', 'CAD', 'AUD', 'CHF', 'HKD', 'SGD', 'INR', 'NZD', 'SEK', 'NOK', 'DKK',
   'KRW', 'BRL', 'MXN', 'ZAR', 'AED', 'SAR', 'TRY', 'PLN', 'THB', 'IDR', 'MYR', 'PHP', 'RUB', 'ILS', 'CZK',
 ]
@@ -209,7 +208,6 @@ export function Settings({ period, refreshToken = 0, userRefreshToken = 0, onNav
 }
 
 function GeneralPane({ period, refreshToken, claudeConfigs, claudeConfigSource, onConfigMutated, scope = 'local', onScopeChange, projectFiltered = false }: { period: Period; refreshToken: number; claudeConfigs?: ClaudeConfigSelector; claudeConfigSource: string | null; onConfigMutated?: () => void; scope?: Scope; onScopeChange?: (scope: string) => void; projectFiltered?: boolean }) {
-  const design = useDesign()
   const [currencyNonce, setCurrencyNonce] = useState(0)
   const plans = usePolled<StatusJson>(() => codeburn.getPlans(period), [period, refreshToken, currencyNonce], {
     memoKey: reportMemoKey('plans', period),
@@ -282,10 +280,6 @@ function GeneralPane({ period, refreshToken, claudeConfigs, claudeConfigSource, 
               {(['system', 'light', 'dark'] as Theme[]).map(value => <button key={value} className={theme === value ? 'on' : undefined} aria-pressed={theme === value} onClick={() => chooseTheme(value)}>{t(`settings.theme.option.${value}`)}</button>)}
             </span></span></div>
             <div className="about-row"><label className="tx" htmlFor="settings-language">{t('settings.language.label')}<small>{t('settings.language.hint')}</small></label><span className="r"><Dropdown id="settings-language" ariaLabel={t('settings.language.label')} value={languageChoice} options={languageOptions()} onChange={value => { setLanguageChoice(value as LocaleChoice); trackEvent('settings_change', { setting: 'language', value }) }} width={140} /></span></div>
-            {design === 'next' && <>
-              <div className="about-row"><span className="tx">{t('next.accent.label')}<small>{t('next.accent.hint')}</small></span></div>
-              <div className="cb next-accent"><AccentPicker /></div>
-            </>}
           </div>
         )}
         {hasConfigs && (
@@ -530,7 +524,7 @@ function PricingPane({ refreshToken, onConfigMutated }: { refreshToken: number; 
   </section>
 }
 
-function planSummaries(status: StatusJson): JsonPlanSummary[] {
+export function planSummaries(status: StatusJson): JsonPlanSummary[] {
   if (status.plans) return Object.values(status.plans).filter((plan): plan is JsonPlanSummary => Boolean(plan))
   return status.plan ? [status.plan] : []
 }
