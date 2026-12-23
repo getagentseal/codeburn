@@ -7,7 +7,7 @@ import { MONTH_NAMES } from '../draw/numbers.js'
 import { bar, panel } from '../draw/parts.js'
 import type { Area } from '../draw/screen.js'
 import { textWidth } from '../draw/text.js'
-import { amount, atLeast, type Context, roundAmount, WIDTH } from '../panels/context.js'
+import { amount, type Context, roundAmount, WIDTH } from '../panels/context.js'
 import { invitePlans, limitBar, limitNote, planLink, planVerdict, shortNote, usedText, limitTone } from '../panels/plans.js'
 
 const CARDS_LIST = 'plan-cards', LOWEST_CARD = 5, NARROWEST_CARD = 38, LONGEST_BAR = 60
@@ -41,7 +41,8 @@ const limitsOnCard = (plan: PlanView): PlanView['limits'] => plan.limits.filter(
 function monthOf(ctx: Context, plan: PlanView): SplitRow | null {
   // A plan pays for every project, so part of them would say too little about it.
   if (!plan.tool || isPartOfProjects(ctx.data.scope) || ctx.plans.filter(other => other.tool === plan.tool).length > 1) return null
-  return ctx.data.periods.month?.rows.tool.find(row => row.key === plan.tool) ?? null
+  const row = ctx.data.periods.month?.rows.tool.find(row => row.key === plan.tool)
+  return row ? { ...row, atLeast: row.atLeast || ctx.data.reading !== null } : null
 }
 
 function planCard(ctx: Context, area: Area, plan: PlanView, longestName: number): void {
@@ -73,13 +74,13 @@ function worthLine(ctx: Context, area: Area, plan: PlanView, month: SplitRow | n
   if (x + 2 + textWidth(text) > area.x + area.w) return
   const start = x
   x = screen.put(x, area.y, `${pays ? ', ' : ''}${text}`, 'sub')
-  if (month.cost !== null) screen.put(x, area.y, screen.cut(atLeast(ctx, ctx.data.reading !== null) + amount(ctx, month, area.w), area.x + area.w - x), 'gold')
+  if (month.cost !== null) screen.put(x, area.y, screen.cut(amount(ctx, month, area.w), area.x + area.w - x), 'gold')
   if (month.name) screen.click({ x: start, y: area.y, w: area.x + area.w - start, h: 1 }, { do: 'go', page: 'sessions', period: 'month', filter: { tool: month.name } }, `Sessions with ${month.name}`)
 }
 
 function worthPanel(ctx: Context, area: Area): void {
   const { screen, plans, now } = ctx
-  const rows = plans.flatMap(plan => { const month = monthOf(ctx, plan); return month?.cost != null && plan.price !== null ? [{ plan, cost: month.cost, price: plan.price, estimated: month.estimated }] : [] })
+  const rows = plans.flatMap(plan => { const month = monthOf(ctx, plan); return month?.cost != null && plan.price !== null ? [{ plan, cost: month.cost, price: plan.price, estimated: month.estimated, atLeast: month.atLeast }] : [] })
   if (!rows.length) return
   const room = panel(screen, { ...area, h: Math.min(area.h, rows.length + 2) }, 'gold', {
     title: `${MONTH_NAMES[now.getMonth()]}: the work at API prices against what you pay`, note: rows.length < plans.length && area.w >= WIDTH.roomy ? 'only plans with a price of their own' : '',
@@ -89,7 +90,7 @@ function worthPanel(ctx: Context, area: Area): void {
     const y = room.y + i, end = room.x + names + Math.max(0, bars) + 13
     screen.put(room.x, y, screen.cut(row.plan.name, names - 2), 'ink')
     if (bars >= 5) bar(screen, room.x + names, y, bars, row.cost / most)
-    screen.putRight(end, y, atLeast(ctx, ctx.data.reading !== null) + amount(ctx, row, 40), 'gold')
+    screen.putRight(end, y, amount(ctx, row, 40), 'gold')
     screen.put(end + 2, y, screen.cut(`you pay ${roundAmount(ctx, row.price)}`, room.x + room.w - end - 2), 'sub')
   })
 }

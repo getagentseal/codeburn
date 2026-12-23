@@ -384,6 +384,16 @@ describe('plans', () => {
     expect(planViews([{ ...PLANS[0]!, id: 'fine', windows: [{ ...window('Weekly', 60), resetsAt }] }, claude], NOW).map(plan => plan.id)).toEqual(['claude', 'fine'])
   })
 
+  it('mark what their work is worth once, on the card and beside the bar, when a part has no price or is still being read', () => {
+    const month = DATA.periods.month!, rows = { ...month.rows, tool: month.rows.tool.map(row => ({ ...row, atLeast: true })) }
+    for (const reading of [null, { done: 1, total: 2 }]) {
+      const text = lines(draw({ page: 'plans' }, 160, 50, { ...DATA, reading, periods: { ...DATA.periods, month: { ...month, rows } } }))
+      expect(text).toMatch(/pay [$]200, work worth ≥ [$]/)
+      expect(text).toMatch(/≥ [$][\d.,]+ +you pay [$]200/)
+      expect(text).not.toContain('≥ ≥')
+    }
+  })
+
   it('leave out one that nobody uses, but not on their own page', () => {
     const plans = planViews([pools, { id: 'plan:grok', name: 'Dear Plan', tool: 'grok', readAt: null, windows: [], problem: 'limits not read yet', price: 300, isIdle: true }], NOW)
     const text = (page: State['page']): string => lines(frame({ ...initialState(), page }, DATA, { width: 120, height: 34, theme: createTheme('ember', 'full', null), chars: FULL_CHARACTERS, now: NOW, plans, mouse: true }))
