@@ -668,7 +668,7 @@ button.cb-row:hover { background: var(--lift); }
 }
 .cb-halves { display: flex; gap: var(--space-16); }
 .cb-halves:not(:has(> * > *)), .cb-halves > :empty { display: none; }
-.cb-halves > div:not(.cb-tile) { display: flex; flex-direction: column; gap: var(--space-16); }
+.cb-halves > div:not(.cb-tile, :empty) { display: flex; flex-direction: column; gap: var(--space-16); }
 .cb-halves > * { flex: 1 1 0; min-width: 0; }
 @container cb-page (max-width: 860px) {
   .cb-halves { flex-direction: column; }

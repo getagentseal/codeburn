@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
@@ -13,4 +14,11 @@ it('keeps the styles of a page to that page: what others use too is in system.cs
     return selectorsOf(readFileSync(join(__dirname, file), 'utf8')).filter(selector => !selector.includes(own)).map(selector => `${file}: ${selector}`)
   })
   expect(reaching).toEqual([])
+})
+
+it('gives a card the whole width when there is nothing to stand beside it', () => {
+  const style = document.head.appendChild(document.createElement('style'))
+  style.textContent = readFileSync(join(__dirname, 'system.css'), 'utf8').split('\n').filter(line => line.startsWith('.cb-halves')).join('\n')
+  document.body.innerHTML = '<div class="cb"><div class="cb-halves"><div></div><div><section class="cb-tile"></section></div></div></div>'
+  expect([...document.querySelector('.cb-halves')!.children].map(column => getComputedStyle(column).display)).toEqual(['none', 'flex'])
 })
