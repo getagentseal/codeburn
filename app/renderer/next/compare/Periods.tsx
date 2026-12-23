@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { cliErrorDisplay, CliErrorPanel } from '../../components/CliErrorPanel'
 import { polledMemoSavedAt, usePolled } from '../../hooks/usePolled'
 import { localeTag, t } from '../../i18n'
-import { formatCompact, formatCount, formatMoney, isEstimatedCost, moneyTicks, shortenProjectPath } from '../../lib/format'
+import { formatCompact, formatCount, formatMoney, isEstimatedCost, moneyTicks, sessionCacheHitPercent, shortenProjectPath } from '../../lib/format'
 import { branchFilters, categoryFilters, modelFilters, projectFilters, providerFilters, sessionFilters, type InvestigationFilters } from '../../lib/investigation'
 import { codeburn } from '../../lib/ipc'
 import { localDateKey } from '../../lib/period'
@@ -255,7 +255,7 @@ function Changes({ rows, basis }: { rows: Row[]; basis: Basis }) {
 }
 
 const tokensOf = (row: PeriodTotalsRow) => row.inputTokens + row.outputTokens + row.cacheReadTokens + row.cacheWriteTokens
-const cachedOf = (row: PeriodTotalsRow) => { const all = row.inputTokens + row.cacheReadTokens + row.cacheWriteTokens; return all > 0 ? row.cacheReadTokens / all : null }
+const cachedOf = (row: PeriodTotalsRow) => { const percent = sessionCacheHitPercent(row.inputTokens, row.cacheReadTokens, row.cacheWriteTokens); return percent === null ? null : percent / 100 }
 
 /** A total is only held against another one over as many whole days. */
 function rowOf(basis: Basis, key: string, name: string, was: number, is: number, text: (n: number, half: 'A' | 'B') => string): Row {
@@ -270,7 +270,7 @@ function Numbers({ report, basis }: { report: PeriodDiffReport; basis: Basis }) 
     change: was === null || is === null || basis.unsure ? '' : percentChange(is, was),
   })
   const cached = { was: cachedOf(A), is: cachedOf(B) }, points = cached.was === null || cached.is === null ? null : Math.round(cached.is * 100) - Math.round(cached.was * 100)
-  const share = (part: number | null, half: Half) => half.known === 0 ? t('next.over.unknown') : part === null ? t('next.compare.none') : percentText(part)
+  const share = (part: number | null, half: Half, row: PeriodTotalsRow) => part !== null && half.known > 0 ? percentText(part) : t(half.known > 0 && !row.inputTokens ? 'next.compare.none' : 'next.over.unknown')
   // A period of today alone has no whole day yet.
   const days = [basis.before, basis.now].every(half => half.known === 0 || half.perDay !== null)
   const rows: Row[] = [
@@ -280,7 +280,7 @@ function Numbers({ report, basis }: { report: PeriodDiffReport; basis: Basis }) 
     rowOf(basis, 'calls', t('next.over.figures.calls'), A.calls, B.calls, whole),
     rate('per100', t('next.compare.per100'), per100Calls.a, per100Calls.b),
     rowOf(basis, 'tokens', t('next.over.tokens'), tokensOf(A), tokensOf(B), formatCompact),
-    { key: 'cached', name: t('next.over.figures.cached'), was: share(cached.was, basis.before), is: share(cached.is, basis.now), change: points === null || basis.unsure ? '' : points === 0 ? t('next.compare.about') : t(Math.abs(points) === 1 ? 'next.compare.point' : 'next.compare.points', { change: `${sign(points)}${Math.abs(points)}` }) },
+    { key: 'cached', name: t('next.over.figures.cached'), was: share(cached.was, basis.before, A), is: share(cached.is, basis.now, B), change: points === null || basis.unsure ? '' : points === 0 ? t('next.compare.about') : t(Math.abs(points) === 1 ? 'next.compare.point' : 'next.compare.points', { change: `${sign(points)}${Math.abs(points)}` }) },
   ]
   return <Card title={t('next.compare.numbers')} hint={basis.even || basis.unsure === 'unknown' ? undefined : t('next.compare.numbers.uneven')}><Changes rows={rows} basis={basis} /></Card>
 }

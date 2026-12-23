@@ -6,7 +6,7 @@ import type { Polled } from '../../hooks/usePolled'
 import { sessionCountHelp, sessionCountIsExact } from '../../lib/session-count-label'
 import { useYieldOnRequest } from '../../hooks/useYieldOnRequest'
 import { localeTag, t } from '../../i18n'
-import { estimatedPortion, formatCompact, formatCount, formatMoney, isEstimatedCost } from '../../lib/format'
+import { estimatedPortion, formatCompact, formatCount, formatMoney, isEstimatedCost, sessionCacheHitPercent } from '../../lib/format'
 import type { OverviewHeadlineSnapshot } from '../../lib/overviewSnapshot'
 import type { CombinedUsage, DateRange, MenubarPayload, OverviewBlock, Period, Scope } from '../../lib/types'
 import type { TipLine } from '../charts/Tip'
@@ -167,7 +167,7 @@ export function Figures({ data, block, compared, cost, when, dims, combined: com
     return by ? t(Math.abs(by) === 1 ? 'next.over.figures.point' : 'next.over.figures.points', { change: `${by < 0 ? '−' : '+'}${Math.abs(by)}`, before: percentText(then) }) : t('next.over.figures.same', { before: percentText(then) })
   }
   type Side = Pick<typeof total, 'inputTokens' | 'cacheReadTokens' | 'cacheWriteTokens' | 'editTurns' | 'oneShotTurns'>
-  const cached = (side: Side | undefined) => { const all = side ? side.inputTokens + side.cacheReadTokens + side.cacheWriteTokens : 0; return all > 0 ? side!.cacheReadTokens / all : null }
+  const cached = (side: Side | undefined) => { const percent = side ? sessionCacheHitPercent(side.inputTokens, side.cacheReadTokens, side.cacheWriteTokens) : null; return percent === null ? null : percent / 100 }
   const clean = (side: Side | undefined) => side && side.editTurns > 0 ? side.oneShotTurns / side.editTurns : null
   const sessions = combined ? 0 : total.sessions ?? current.sessions
   const calls = combined?.calls ?? total.calls
@@ -180,8 +180,10 @@ export function Figures({ data, block, compared, cost, when, dims, combined: com
   const kinds: TipLine[] = [
     { name: t('next.over.figures.newInput'), amount: formatCompact(own.inputTokens), color: 'var(--series-1)' },
     { name: t('next.over.figures.output'), amount: formatCompact(own.outputTokens), color: 'var(--series-2)' },
-    { name: t('next.over.figures.cacheRead'), amount: formatCompact(own.cacheReadTokens), color: 'var(--series-3)' },
-    { name: t('next.over.figures.cacheWrite'), amount: formatCompact(own.cacheWriteTokens), color: 'var(--series-4)' },
+    ...(cache === null ? [] : [
+      { name: t('next.over.figures.cacheRead'), amount: formatCompact(own.cacheReadTokens), color: 'var(--series-3)' },
+      { name: t('next.over.figures.cacheWrite'), amount: formatCompact(own.cacheWriteTokens), color: 'var(--series-4)' },
+    ]),
   ]
   const shipped = report && shippedOf(report)
   const helpers = combined ? 0 : block?.sessions.helpers ?? 0
@@ -215,7 +217,7 @@ export function Figures({ data, block, compared, cost, when, dims, combined: com
     ...(combined ? [] : [{ name: t('next.over.figures.sessions'), value: `${partial ? '≥ ' : ''}${whole(sessions)}`, note: (!partial && from(sessions, before?.sessions, whole)) || (total.cost > 0 ? each(total.cost, formatMoney) : ''), ...(more ? { more } : {}) }]),
     ...(few ? [] : [{ name: t('next.over.figures.calls'), value: whole(calls), note: from(calls, before?.calls, whole) || each(calls, n => whole(Math.round(n))) }]),
     { name: t('next.over.tokens'), value: formatCompact(tokens), note: from(tokens, before?.tokens, formatCompact) || each(tokens, formatCompact), lines: kinds },
-    ...(few ? [] : [{ name: t('next.over.figures.cached'), value: cache === null ? t('next.over.figures.none') : percentText(cache), note: points(cache, cached(before)) }]),
+    ...(few ? [] : [{ name: t('next.over.figures.cached'), value: cache === null ? t(own.inputTokens > 0 ? 'next.over.unknown' : 'next.over.figures.none') : percentText(cache), note: points(cache, cached(before)) }]),
     ...(combined || few ? [] : [{ name: t('next.over.figures.clean'), value: edits === null ? t('next.over.figures.none') : percentText(edits), note: rework >= 0.005 ? t('next.over.figures.rework', { amount: formatMoney(rework) }) : points(edits, clean(before)) }]),
     ...(shipped ? [{ name: t('next.over.figures.commits'), value: whole(shipped.commits), note: shipped.perCommit === null ? '' : t('next.over.figures.perCommit', { amount: formatMoney(shipped.perCommit) }) }] : []),
   ]

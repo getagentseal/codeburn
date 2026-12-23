@@ -85,6 +85,18 @@ describe('work without a price', () => {
   })
 })
 
+describe('the input from the cache', () => {
+  it('is not recorded, not zero, where the tool says nothing about a cache', async () => {
+    const block = sampleBlock(), bare = { inputTokens: 900, cacheReadTokens: 0, cacheWriteTokens: 0 }
+    const value = () => [...document.querySelectorAll('.cb-figures > div')].map(figure => [...figure.children].map(part => part.textContent)).find(([name]) => name === 'Input from cache')!.slice(1)
+    await show(samplePayload({ ...block, total: { ...block.total, ...bare }, before: { ...block.before!, ...bare } }))
+    expect(value()).toEqual(['Not recorded', ''])
+    cleanup(); clearPolledMemo()
+    await show(samplePayload({ ...block, total: { ...block.total, ...bare, cacheWriteTokens: 100 } }))
+    expect(value()[0]).toBe('0%')
+  })
+})
+
 describe('the first lines', () => {
   it('say what was used, against what, and where the change came from', async () => {
     await show(samplePayload(sampleBlock()))
