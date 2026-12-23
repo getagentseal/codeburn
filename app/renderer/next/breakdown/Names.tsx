@@ -14,7 +14,7 @@ import { useKept } from '../place'
 import { costText, dayName, Guess, longDay, percentText, plainDay, unnamedText, useCostText } from '../text'
 import { Areas, TONES } from './Areas'
 import { areasOf, inOverview, isUse, leadOf, ROWS, seriesOf, sorted, toneOf, type Item, type Listing, type Sort, type SortBy, type Tone } from './rows'
-import { amountOf, nameText, shiftText, unitName, unitText, usesText, wholeText } from './words'
+import { endOf, amountOf, nameText, shiftText, unitName, unitText, usesText, wholeText } from './words'
 
 const PARTS: readonly BreakdownPartBy[] = ['project', 'model', 'work', 'branch', 'folder']
 
@@ -196,7 +196,7 @@ function One({ listing, data, block, compared, than, coming, missing, ways, item
           {parts.map(({ part, top: list, more }) => (
             <div key={part}>
               <h4>{t(`next.breakdown.split.${part}`)}</h4>
-              {list.map(([index, value]) => { const text = nameText(part, down!.names[index] ?? null, project ?? name ?? undefined); return <p key={index} title={text}><span className="cb-cut">{text}</span><span>{percentText(value / detail!.known)}</span></p> })}
+              {list.map(([index, value]) => { const own = down!.names[index] ?? null, text = nameText(part, own, project ?? name ?? undefined), short = part === 'folder' && own ? endOf(own) : undefined; return <p key={index} title={text}><span className="cb-cut">{short && !list.some(([other]) => other !== index && endOf(down!.names[other] ?? '') === short) ? short : text}</span><span>{percentText(value / detail!.known)}</span></p> })}
               {more && <p className="cb-sub"><span className="cb-cut">{t('next.over.moves.others', { count: wholeText(more[0]) })}</span><span>{percentText(more[1] / detail!.known)}</span></p>}
             </div>
           ))}

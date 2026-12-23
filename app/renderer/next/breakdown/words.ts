@@ -11,6 +11,9 @@ export const wholeText = (n: number) => n.toLocaleString(localeTag())
 /** A folder with its home as "~". */
 const folderText = (path: string) => path.replace(/^(\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:[\\/]Users[\\/][^\\/]+)(?=[\\/]|$)/, '~')
 
+/** What a folder itself is called. All temporary folders are one and have no such name. */
+export const endOf = (path: string) => path.startsWith('@') ? undefined : path.split(/[\\/]/).pop() || undefined
+
 export function nameText(by: By, name: string | null, project?: string): string {
   if (name === null) return t('next.over.unknown')
   // Commands keep the id their tool had when they were recorded.
@@ -40,7 +43,7 @@ export function amountOf(by: By, unit: Unit, item: Item, { current, overview }: 
   return { text: formatMoney(0) }
 }
 
-/** "+66%", "14 times", "New", or nothing. */
+/** "+66%", "14×", "New", or nothing. */
 export function shiftText(item: Item): string {
   const change = changeOf(item)
   if (!change) return ''

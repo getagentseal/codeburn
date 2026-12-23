@@ -220,8 +220,21 @@ describe('one name', () => {
     expect(one().textContent).toContain('$70.00 70% of the cost, +75% from $40.00')
     expect(one().textContent).toContain('12 sessions, 300 calls')
     const parts = [...one().querySelectorAll('.cb-breakdown-parts > div')].map(part => [...part.children].map(line => [...line.children].map(cell => cell.textContent).join(' ') || line.textContent))
-    expect(parts).toEqual([['Model', 'Opus 5.5 90%', 'Sonnet 5 10%'], ['Kind of work', 'Coding 50%', '3 others 50%'], ['Branch', 'main 90%', 'Not recorded 10%'], ['Work folder', '~/api 86%', '~/api-2 14%']])
+    expect(parts).toEqual([['Model', 'Opus 5.5 90%', 'Sonnet 5 10%'], ['Kind of work', 'Coding 50%', '3 others 50%'], ['Branch', 'main 90%', 'Not recorded 10%'], ['Work folder', 'api 86%', 'api-2 14%']])
+    expect(one().querySelector('[title="~/api-2"]')).not.toBeNull()
     expect([...one().querySelectorAll('.cb-row')].map(row => row.textContent)).toEqual(['Fix the loginOpus 5.5, Dec 16$30.00', 'Codex in apiSonnet 5$20.00', 'Session without a titleOpus 5.5$5.00'])
+  })
+  it('names a work folder in full when two of them end alike', async () => {
+    const breakdown = sampleBreakdown()
+    breakdown.names = breakdown.names.map(name => name === '/Users/alex/api-2' ? '/Users/alex/old/api' : name)
+    await show(fullAnswer(breakdown))
+    expect(one().querySelector('.cb-breakdown-parts')!.textContent).toContain('~/api86%~/old/api14%')
+  })
+  it('says how many times as much it became', async () => {
+    const breakdown = sampleBreakdown()
+    breakdown.splits.project!.rows[0]!.before = { cost: 3.5 }
+    await show(fullAnswer(breakdown))
+    expect(one().textContent).toContain('$70.00 70% of the cost, 20× from $3.50')
   })
   it('has a column for every day, also for those without use', async () => {
     await show()

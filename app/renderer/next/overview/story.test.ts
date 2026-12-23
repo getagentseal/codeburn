@@ -19,6 +19,8 @@ describe('what a period is held against', () => {
     const day = totals({ from: '2026-12-22' })
     expect(comparedOf(sampleBlock({ total: day, before: totals({ from: '2026-12-21', to: '2026-12-21', until: '14:30' }) }), 'today', null)!.than).toEqual({ kind: 'yesterday', time: '14:30' })
     expect(comparedOf(sampleBlock({ total: day, before: totals({ from: '2026-12-21', to: '2026-12-21' }) }), 'week', { from: '2026-12-22', to: '2026-12-22' })!.than).toEqual({ kind: 'dayBefore' })
+    const after = (cost: number, recent?: number) => comparedOf(sampleBlock({ total: { ...day, cost: 515.82 }, before: totals({ cost }), ...(recent ? { recent: totals({ cost: recent }) } : {}) }), 'today', null)
+    expect([after(1.1), after(5.15), after(5.16)?.before.cost, after(1.1, 100)?.before.cost]).toEqual([null, null, 5.16, 1.1])
   })
 
   it('says when a month is held against a shorter one', () => {

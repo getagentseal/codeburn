@@ -38,10 +38,10 @@ const PRESET_DAYS: Partial<Record<Period, number>> = { week: 7, '30days': 30 }
 
 const daysFrom = (from: string, to: string) => Math.round((dayOf(to).getTime() - dayOf(from).getTime()) / 86_400_000) + 1
 
-/** Null when nothing was used in the time before, or nobody knows. */
+/** Null when next to nothing was used in the time before, or nobody knows. */
 export function comparedOf(block: OverviewBlock, period: Period, range: DateRange | null): Compared | null {
   const { total, recent, before } = block
-  if (!before || before.cost < 0.005) return null
+  if (!before || before.cost < Math.max(0.005, (recent ?? total).cost / 100)) return null
   if (recent) return { now: recent, before, than: { kind: 'halves' } }
   const days = daysFrom(total.from, total.to)
   const than: Than = !range && period === 'month' && days > 1
