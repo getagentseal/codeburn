@@ -538,7 +538,11 @@ import type { DateRange, ProjectSummary } from './types.js'
 // on top of the calls it sums, or hold a forked session's copied calls again.
 // Calls can fall, so copilot is re-derived once (see
 // PENDING_REDERIVE_PROVIDER_VERSIONS).
-export const DAILY_CACHE_VERSION = 112
+// v113: one empty copy of a Claude message no longer drops all background usage
+// of its session, so a day's tokens and cost can rise. claude gets no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry: Claude Code deletes old transcripts,
+// so a day re-derived regardless could fall to the few still on disk.
+export const DAILY_CACHE_VERSION = 113
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at

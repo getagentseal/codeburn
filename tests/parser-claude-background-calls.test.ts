@@ -126,6 +126,59 @@ describe('Claude background calls', () => {
     expect(projects.reduce((sum, p) => sum + p.totalCostUSD, 0)).toBeCloseTo(priced(OPUS, real) + priced(OPUS, FIRST), 10)
   })
 
+  // Auto-compact writes its marker first, then the copies, each with the time of its message.
+  const compactedAt = (timestamp: string, copyOf: string, sentAt: string) => {
+    const copy = JSON.parse(reply(copyOf, sentAt, OPUS, {}))
+    copy.message.usage.cache_creation.ephemeral_1h_input_tokens = 300
+    return [line({ type: 'system', subtype: 'compact_boundary', timestamp }), JSON.stringify(copy)]
+  }
+  const nextDay = [user('2026-12-02T10:00:00.000Z', 'continue'), ...compactedAt('2026-12-02T10:05:00.000Z', 'mx', '2026-12-02T10:00:05.000Z')]
+
+  it('keeps hidden usage saved before a message that is left only as an empty copy', async () => {
+    await write([...oneReply, saved({ [OPUS]: FIRST, [HAIKU]: { in: 5000 } }), ...nextDay])
+    expect(background(await parse())).toBeCloseTo(priced(HAIKU, { in: 5000 }), 10)
+  })
+
+  it('leaves out only the totals saved after such a message, read at once or as the file grows', async () => {
+    const file = join(projectDir, `${SID}.jsonl`)
+    const later = [...nextDay, saved({ [OPUS]: { in: 220, out: 530, read: 295_000, write: 500, write1h: 500 }, [HAIKU]: { in: 8000 } })]
+    await write([...oneReply, saved({ [OPUS]: FIRST, [HAIKU]: { in: 5000 } })])
+    expect(background(await parse())).toBeCloseTo(priced(HAIKU, { in: 5000 }), 10)
+    await appendFile(file, later.join('\n') + '\n')
+    const grown = sessionOf(await parse())
+    await rm(join(root, 'cache'), { recursive: true, force: true })
+    const full = sessionOf(await parse())
+    expect(full.categoryBreakdown.background!.costUSD).toBeCloseTo(priced(HAIKU, { in: 5000 }), 10)
+    expect(grown.categoryBreakdown).toEqual(full.categoryBreakdown)
+    expect(grown.totalCostUSD).toBeCloseTo(full.totalCostUSD, 10)
+    expect((await buildSessionWhy(file)).backgroundCost).toBeCloseTo(priced(HAIKU, { in: 5000 }), 10)
+  })
+
+  it('leaves out a total saved between such a message and its copy, read at once or as the file grows', async () => {
+    const file = join(projectDir, `${SID}.jsonl`)
+    const real = { in: 120, out: 480, read: 294_000, write: 300, write1h: 300 }
+    await write([user('2026-12-01T10:01:00.000Z', 'start', OTHER), reply('mx', '2026-12-01T10:01:05.000Z', OPUS, real, { sessionId: OTHER })], join(projectDir, `${OTHER}.jsonl`))
+    await write([...oneReply, saved({ [OPUS]: { in: 220, out: 530, read: 295_000, write: 500, write1h: 500 } })])
+    await parse()
+    await appendFile(file, compactedAt('2026-12-01T10:05:00.000Z', 'mx', '2026-12-01T10:01:05.000Z').join('\n') + '\n')
+    const grown = await parse()
+    await rm(join(root, 'cache'), { recursive: true, force: true })
+    for (const projects of [grown, await parse()]) {
+      expect(background(projects)).toBe(0)
+      expect(projects.reduce((sum, p) => sum + p.totalCostUSD, 0)).toBeCloseTo(priced(OPUS, real) + priced(OPUS, FIRST), 10)
+    }
+  })
+
+  it.each([
+    ['is followed by a row older than the one before it', (total: string, [, copy]: string[]) => [total, user('2026-12-01T09:58:00.000Z', 'start'), copy!]],
+    ['stands after the copy, before a row the clock was set back for', (total: string, copied: string[]) => [...copied, total, user('2026-12-01T10:00:40.000Z', 'more')]],
+    ['was saved at the time the message was sent', (total: string, copied: string[]) => [total, user('2026-12-01T10:01:05.000Z', 'more'), ...copied]],
+  ])('leaves out a total that %s', async (_why, order) => {
+    const total = saved({ [OPUS]: { ...FIRST, out: 900 } })
+    await write([...oneReply, ...order(total, compactedAt('2026-12-01T10:00:30.000Z', 'mx', '2026-12-01T10:01:05.000Z'))])
+    expect(background(await parse())).toBe(0)
+  })
+
   it('counts a model the transcript never names, web search fees included', async () => {
     const hidden = { in: 90_000, out: 900, search: 3 }
     await write([...oneReply, saved({ [OPUS]: FIRST, [HAIKU]: hidden })])
