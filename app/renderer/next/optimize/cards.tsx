@@ -7,13 +7,14 @@ import type { ActReportJson, MenubarPayload, OptimizeJsonReport } from '../../li
 import { tipOn } from '../charts/Tip'
 import { Segments } from '../frame/Segments'
 import { amountText, keepPair } from '../compare/pair'
+import { useCut } from '../More'
 import { Card } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import { useKept } from '../place'
 import { dayKey } from '../sessions/rows'
 import { costText, Guess, percentText, shortDay } from '../text'
 import { CopyText } from './CopyText'
-import { changedAgain, firstOf, type Fix, reworkOf, type ReworkBy, roughIn } from './story'
+import { changedAgain, type Fix, reworkOf, type ReworkBy, roughIn } from './story'
 
 type Current = MenubarPayload['current']
 
@@ -26,7 +27,7 @@ export function ReworkCard({ current, ways }: { current: Current; ways: Ways }) 
   const [chosen, setChosen] = useKept<ReworkBy>('rework', 'work')
   const by = both ? chosen : 'model'
   const { rows, rest } = reworkOf(retryTax, by)
-  const shown = firstOf(rows, ROWS)
+  const shown = rows.length > ROWS + 1 ? rows.slice(0, ROWS) : rows
   const others = rest + rows.slice(shown.length).reduce((sum, row) => sum + row.cost, 0)
   const counted = rows.some(row => row.edits !== undefined), title = t('next.optimize.rework.title', { amount: costText(retryTax.totalUSD, guess) })
   return (
@@ -39,7 +40,7 @@ export function ReworkCard({ current, ways }: { current: Current; ways: Ways }) 
             <tr key={row.key}>
               <td><button type="button" className="cb-named" onClick={() => ways.sessions(by === 'work' ? categoryFilters(row.key) : modelFilters([row.name]))} {...tipOn(() => ({ name: row.name, amount: costText(row.cost, guess), note: t('next.over.itsSessions') }))}><b className="cb-cut">{row.name}</b></button></td>
               {counted && <td className="r cb-sub">{row.edits === undefined ? '' : t('next.optimize.rework.of', { redone: whole(row.redone ?? 0), all: whole(row.edits) })}</td>}
-              <td className="r">{amountText(row.cost, guess)}</td>
+              <td className="r"><b>{amountText(row.cost, guess)}</b></td>
             </tr>
           ))}
           {others >= 0.005 && <tr><td className="cb-sub">{t('next.over.other')}</td>{counted && <td />}<td className="r">{costText(others, guess)}</td></tr>}
@@ -52,11 +53,11 @@ export function ReworkCard({ current, ways }: { current: Current; ways: Ways }) 
 
 /** `act` is undefined while it is read, and null when it could not be. */
 export function FixesCard({ fixes, act }: { fixes: Fix[]; act: ActReportJson | null | undefined }) {
-  const [all, setAll] = useKept('fixes.all', false)
+  const [shown, more] = useCut('fixes.all', fixes, ROWS)
   const saved = act?.totals?.realizedCostUSD ?? 0
   const most = Math.max(...fixes.map(fix => Math.max(fix.expected, fix.saved ?? 0)))
   if (!fixes.length) return <Card title={t('next.optimize.fixes.none')} hint={t('next.optimize.fixes.none.hint')} />
-  const shown = all ? fixes : firstOf(fixes, ROWS), judged = fixes.some(fix => fix.saved !== null)
+  const judged = fixes.some(fix => fix.saved !== null)
   const reading = act === undefined && fixes.some(fix => fix.state === 'pending')
   const title = reading || judged || fixes.some(fix => fix.state === 'compared') ? 'title' : fixes.some(fix => ['young', 'waiting', 'pending'].includes(fix.state)) ? 'young' : 'nothing'
   return (
@@ -85,7 +86,7 @@ export function FixesCard({ fixes, act }: { fixes: Fix[]; act: ActReportJson | n
           )
         })}
       </div>
-      {shown.length < fixes.length && <p className="cb-hint cb-optimize-rest"><button type="button" className="cb-link" onClick={() => setAll(true)}>{t('next.optimize.more', { count: whole(fixes.length - shown.length) })}</button></p>}
+      {more}
       {judged && <ul className="cb-legend"><li><i className="cb-was" />{t('next.optimize.fixes.expected')}</li><li><i className="cb-is" />{t('next.optimize.fixes.since')}</li></ul>}
       {act === null && <p className="cb-hint cb-below" role="status">{t('next.optimize.fixes.failed')}</p>}
     </Card>
@@ -93,10 +94,8 @@ export function FixesCard({ fixes, act }: { fixes: Fix[]; act: ActReportJson | n
 }
 
 export function FilesCard({ files }: { files: NonNullable<OptimizeJsonReport['topReworkedFiles']> }) {
-  const [all, setAll] = useKept('files.all', false)
-  const again = changedAgain(files), top = again[0]
+  const again = changedAgain(files), top = again[0], [shown, more] = useCut('files.all', again, ROWS)
   if (!top) return null
-  const shown = all ? again : firstOf(again, ROWS)
   const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1)
   const several = new Set(again.map(file => file.project)).size > 1, across = top.sessions > 1
   /** The folder says more than the project for a file outside of it, and its end more than its start. */
@@ -119,7 +118,7 @@ export function FilesCard({ files }: { files: NonNullable<OptimizeJsonReport['to
           ))}
         </tbody>
       </table>
-      {shown.length < again.length && <p className="cb-hint cb-optimize-rest"><button type="button" className="cb-link" onClick={() => setAll(true)}>{t('next.optimize.more', { count: whole(again.length - shown.length) })}</button></p>}
+      {more}
     </Card>
   )
 }

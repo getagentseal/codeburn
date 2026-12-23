@@ -8,8 +8,8 @@ import { tipOn, useMarks, walkMarks } from '../charts/Tip'
 import { useWidth } from '../charts/Columns'
 import type { Check } from '../check'
 import { Segments } from '../frame/Segments'
+import { useCut } from '../More'
 import { Card } from '../overview/Card'
-import { useKept } from '../place'
 import { resultOf, resultsOf, outcomeOf, type Outcome } from '../sessions/rows'
 import { asOfText, clockText, costText, pastText, percentText } from '../text'
 import { elsewhereOf, hoursOf, lanesOf, missingOf, rowsOf, workedOf, type Shown, type Worked } from './rules'
@@ -56,11 +56,11 @@ export function DayCard({ day, shown, onShown, block: read, now, running, active
 }) {
   const axis = useRef<HTMLDivElement>(null), marks = useRef<HTMLDivElement>(null)
   const width = useWidth(axis) || 700
-  const [all, setAll] = useKept('day.all', false)
   useMarks(marks)
 
   const block = typeof read === 'object' ? read : null
   const { rows, untimed } = block ? rowsOf(workedOf(block), block.splits.project.rows) : { rows: [], untimed: [] }
+  const [drawn, more] = useCut('day.all', rows, PROJECTS)
   const hours = hoursOf(day, [...rows.flatMap(row => row.sessions.flatMap(session => session.at)), ...(now === undefined ? [] : [now])])
   const from = hours[0]!, to = hours.at(-1)!
   const X = (at: number) => (at - from) / (to - from) * width
@@ -70,7 +70,6 @@ export function DayCard({ day, shown, onShown, block: read, now, running, active
   const kindOf = (session: Worked): Kind => running.has(session.key) ? 'running' : outcomeOf(results, { project: session.folder, sessionId: session.id }) ?? 'unchecked'
   const textOf = (kind: Kind) => kind === 'running' ? active : t(kind === 'unchecked' ? 'next.sess.result.unchecked' : `next.over.result.${kind}`)
   const checked = () => t('next.today.day.checked', { time: pastText(outcome.at!, Date.now()) })
-  const drawn = all ? rows : rows.slice(0, PROJECTS)
   const kinds = new Set(drawn.flatMap(row => row.sessions.map(kindOf)))
   const starts = !!block && !block.sessions.course
 
@@ -153,7 +152,7 @@ export function DayCard({ day, shown, onShown, block: read, now, running, active
           })}
         </div>
       </div>
-      {rows.length > PROJECTS && <button type="button" className="cb-link cb-below" aria-expanded={all} onClick={() => setAll(!all)}>{all ? t('next.pulls.fewer') : t('next.today.day.all', { count: rows.length })}</button>}
+      {more}
       <ul className="cb-legend">
         {KINDS.filter(kind => kinds.has(kind)).map(kind => <li key={kind}><i className={kind === 'unclear' ? 'cb-dot cb-hatch cb-today-kind unclear' : `cb-dot cb-today-kind ${kind}`} />{textOf(kind)}</li>)}
         {now !== undefined && <li className="cb-sub"><i className="cb-today-tick" />{asOfText(now)}</li>}

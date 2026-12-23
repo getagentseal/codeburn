@@ -1,8 +1,9 @@
-import { useLayoutEffect, useRef, type RefObject } from 'react'
+import { Fragment, useLayoutEffect, type RefObject } from 'react'
 
 import { t } from '../../i18n'
 import { formatStepDuration, offset, storyMarkdown, storyOf } from '../../lib/story'
 import type { SessionWhy, WhyTurn } from '../../lib/types'
+import { useBeside } from '../Beside'
 import { tipOn, type TipText } from '../charts/Tip'
 import { Segments } from '../frame/Segments'
 import { KIND_COLORS, kindName, tokenKinds } from '../kinds'
@@ -62,14 +63,14 @@ export function Prompts({ why, reasons, view, onView, onTurn, replaying, box, ju
 }) {
   const turn = why.turns.find(one => one.i === view.turn) ?? why.turns[0]!
   const worth = view.worth && reasons.size > 0
-  const list = useRef<HTMLDivElement>(null)
+  const [tile, beside] = useBeside()
 
   useLayoutEffect(() => {
     if (box.current) box.current.scrollTop = 0
-    const row = list.current?.querySelector<HTMLElement>('[aria-current]'), room = list.current
-    if (!row || !room) return
-    const top = row.offsetTop - room.offsetTop
-    if (top < room.scrollTop || top + row.offsetHeight > room.scrollTop + room.clientHeight) room.scrollTop = top - room.clientHeight / 3
+    const row = tile.current!.querySelector<HTMLElement>('[aria-current]'), room = tile.current!.querySelector<HTMLElement>('.cb-prompt-list')!
+    if (!row) return
+    const top = row.getBoundingClientRect().top - room.getBoundingClientRect().top
+    if (top < 0 || top + row.offsetHeight > room.clientHeight / (beside ? 1 : 2)) room.scrollTop += top - room.clientHeight / 3
   }, [turn.i])
   useLayoutEffect(() => {
     if (!jump.current) return
@@ -82,26 +83,30 @@ export function Prompts({ why, reasons, view, onView, onTurn, replaying, box, ju
     target?.focus({ preventScroll: true })
   })
 
+  const details = (
+    <div ref={box} className={beside ? 'cb-one cb-detail' : 'cb-in cb-detail'} tabIndex={-1} aria-label={t('next.sess.nthPrompt', { n: turn.i })} role="region">
+      <Detail key={turn.i} turn={turn} why={why} reasons={reasons.get(turn.i) ?? []} view={view} onView={onView} onStep={k => { jump.current = true; onView({ look: 'steps', kind: 'all', query: '', step: String(k) }) }} onHelper={helper => { jump.current = true; onView({ look: 'helpers', helper }) }} />
+    </div>
+  )
   return (
-    <section className="cb-tile cb-prompts" aria-label={t('next.sess.prompts')}>
-      <div ref={list} className="cb-prompt-list">
+    <section ref={tile} className={beside ? 'cb-tile cb-prompts cb-beside long' : 'cb-tile cb-prompts'} aria-label={t('next.sess.prompts')}>
+      <div className="cb-prompt-list">
         <Segments look="small" label={t('next.sess.prompts.which')} value={worth ? 'worth' : 'all'} onChange={value => onView({ worth: value === 'worth' })} options={[
           { value: 'all', label: t('next.sess.prompts.all', { count: why.turns.length }) },
           { value: 'worth', label: t('next.sess.prompts.worth', { count: reasons.size }), off: reasons.size ? undefined : t('next.sess.prompts.noWorth') },
         ]} />
         {why.turns.map(one => {
-          const its = reasons.get(one.i), words = [...new Set(its?.map(reason => reason.word))]
-          return (!worth || its) && (
-            <button key={one.i} type="button" className={`cb-prompt${its ? ' worth' : ''}${replaying && one.i > turn.i ? ' later' : ''}`} aria-current={one.i === turn.i || undefined} onClick={() => onTurn(one.i)}>
+          const its = reasons.get(one.i), words = [...new Set(its?.map(reason => reason.word))], open = one.i === turn.i && !beside
+          return (!worth || its || open) && <Fragment key={one.i}>
+            <button type="button" className={`cb-prompt${its ? ' worth' : ''}${replaying && one.i > turn.i ? ' later' : ''}`} aria-current={one.i === turn.i || undefined} onClick={() => onTurn(one.i)}>
               <i>{one.i}</i><span className="cb-two">{textOf(one)}</span><b>{paidText(one)}</b>
               <small><span>{[timeAt(one), formatStepDuration(one.wallMs)].filter(Boolean).join(', ')}</span><span className="cb-cut">{[...words.slice(0, 2), ...words.length > 2 ? [`+${words.length - 2}`] : [], ...tagsOf(one)].join(', ')}</span></small>
             </button>
-          )
+            {open && details}
+          </Fragment>
         })}
       </div>
-      <div ref={box} className="cb-detail" tabIndex={-1} aria-label={t('next.sess.nthPrompt', { n: turn.i })} role="region">
-        <Detail key={turn.i} turn={turn} why={why} reasons={reasons.get(turn.i) ?? []} view={view} onView={onView} onStep={k => { jump.current = true; onView({ look: 'steps', kind: 'all', query: '', step: String(k) }) }} onHelper={helper => { jump.current = true; onView({ look: 'helpers', helper }) }} />
-      </div>
+      {beside && details}
     </section>
   )
 }
@@ -114,7 +119,7 @@ function Detail({ turn, why, reasons, view, onView, onStep, onHelper }: { turn: 
   return (
     <>
       <p className="cb-sub">{[t(timeAt(turn) ? 'next.sess.prompt.where' : 'next.sess.prompt.of', { n: turn.i, count: why.turns.length, time: timeAt(turn) }), ...tagsOf(turn)].join(', ')}</p>
-      <h3>{textOf(turn)}</h3>
+      <h3 className="cb-h">{textOf(turn)}</h3>
       <p className="cb-facts">
         <span tabIndex={0} {...tipOn(() => paidTip(turn))}><b>{paid}</b>{/\d/.test(paid) && ` ${t('next.sess.fact.cost')}`}</span>
         <span><b>{formatStepDuration(turn.wallMs)}</b> {t('next.sess.fact.time')}</span>

@@ -20,6 +20,7 @@ import { Segments } from '../frame/Segments'
 import { Icon } from '../icons'
 import { tokenKinds } from '../kinds'
 import { kindOfWork } from '../names'
+import { useCut } from '../More'
 import { Card, Ghost, Page } from '../overview/Card'
 import { longDay, percentText, plainDay, shortDay, weekdayName } from '../text'
 import { Courses, Stairs, type Stair } from './charts'
@@ -311,7 +312,6 @@ function filtersFor(by: PeriodDimension, row: PeriodContribution): Investigation
 
 function Movers({ report, basis, choice, onChoice, provider, account, refreshToken, toolName, onInspect }: { report: PeriodDiffReport; basis: Basis; choice: Choice; onChoice: (choice: Choice) => void; provider: string; account: string | null; refreshToken: number; toolName: (id: string) => string; onInspect: CompareProps['onInspect'] }) {
   const [picked, setPicked] = useKept<{ by: PeriodDimension; key: string } | null>('mover', null)
-  const [all, setAll] = useKept('movers.all', false)
   // A tool that is the only one says nothing, and an older command line tool doesn't send every split.
   const lenses = LENSES.filter(({ by }) => (rowsFor(report, by)?.length ?? 0) > 0 && !(by === 'tool' && provider !== 'all'))
   const { by, lens } = lenses.find(entry => entry.lens === choice.lens) ?? lenses[0] ?? LENSES[0]!
@@ -322,13 +322,12 @@ function Movers({ report, basis, choice, onChoice, provider, account, refreshTok
   const places = useMemo(() => placeNames([...new Set([...report.projects.map(row => row.key), ...(report.branches ?? []).flatMap(row => row.project ? [row.project] : [])])], shortenProjectPath), [report])
   const nameOf = (row: PeriodContribution) => !row.key ? t('next.over.unknown') : by === 'project' ? places.get(row.key) ?? row.key : by === 'tool' ? toolName(row.key) : by === 'work' ? kindOfWork(row.name ?? row.key) : row.name ?? row.key
   const named = movers.filter(({ key }) => key), unknown = movers.find(({ key }) => !key)
-  const cut = !all && named.length > SHOWN + 1
-  const shown = cut ? named.slice(0, SHOWN) : named, others = cut ? named.slice(SHOWN) : []
+  const [shown, more, setAll] = useCut('movers.all', named, SHOWN), others = named.slice(shown.length)
   const chosen = (picked?.by === by ? named.find(({ key }) => key === picked.key) : undefined) ?? named[0]
   const most = Math.max(...movers.flatMap(({ was, is }) => [was ?? 0, is ?? 0]), 1e-9), at = (amount: number | null) => `${(amount ?? 0) / most * 100}%`
   const total = sum(rows, row => row.costA + row.costB), sure = (!unknown || unknown.row.costA + unknown.row.costB < 0.1 * total)
   const lead = named[0], title = alone ? t('next.compare.movers.only') : sure && lead && Math.abs(lead.by) >= 0.005 && (view === 'per100Calls' ? !basis.unsure : holds(basis, lead.by)) ? t(`next.compare.movers.${view}.${lead.by > 0 ? 'up' : 'down'}`, { name: unbroken(nameOf(lead.row)), amount: amountText(Math.abs(lead.by), estimated(lead.row)) }) : t('next.over.moves.title')
-  const together = (side: 'was' | 'is', half: Half) => view === 'per100Calls' || half.known === 0 ? null : sum(others, mover => mover[side] ?? 0)
+  const together = (side: 'was' | 'is', half: Half) => half.known === 0 ? null : sum(others, mover => mover[side] ?? 0)
   const rest = { was: together('was', basis.before), is: together('is', basis.now) }
   const change = ({ was, is, by: moved }: Pick<Mover, 'was' | 'is' | 'by'>, guess: boolean) => alone ? (was ?? is) === null ? '' : amountText((was ?? is)!, guess) : was === null || is === null ? '' : moneyChange(moved, guess)
   const picture = ({ was, is }: { was: number | null; is: number | null }, look?: string) => (
@@ -349,7 +348,7 @@ function Movers({ report, basis, choice, onChoice, provider, account, refreshTok
       >
         <span className="cb-named"><span className="cb-cut">{name}</span>{place && <span className="cb-sub cb-cut">{place}</span>}{key && row.costA <= 0 && row.costB > 0 && basis.before.known > 0 && basis.before.range.from < basis.now.range.from && <span className="cb-tag">{t('next.over.moves.new')}</span>}</span>
         {picture(mover, key ? undefined : 'unknown')}
-        <b className="cb-r">{change(mover, estimated(row))}</b>
+        <b className="r">{change(mover, estimated(row))}</b>
       </Row>
     )
   }
@@ -361,16 +360,16 @@ function Movers({ report, basis, choice, onChoice, provider, account, refreshTok
       >
         <div className="cb-tools"><Segments look="tabs" label={t('next.over.chart.by')} options={lenses.map(entry => ({ value: entry.lens, label: t(`next.over.split.${entry.by}`) }))} value={lens} onChange={next => { setAll(false); onChoice({ ...choice, lens: next }) }} /></div>
         <div className="cb-list fold cb-compare-movers" style={{ '--cols': 'minmax(0, 1fr) minmax(70px, 1fr) max-content', '--fold': 'minmax(0, 1fr) max-content' }}>
-          <p className="cb-cols"><span>{t(`next.over.split.${by}`)}</span><span className="pic" /><span className="cb-r">{t(alone ? 'next.over.cost' : 'next.over.moves.change')}</span></p>
+          <p className="cb-cols"><span>{t(`next.over.split.${by}`)}</span><span className="pic" /><span className="r">{t(alone ? 'next.over.cost' : 'next.over.moves.change')}</span></p>
           {shown.map(line)}
-          {others.length > 0 && (
-            <button type="button" className="cb-row" onClick={() => setAll(true)} {...tipOn(() => ({ name: t('next.over.moves.others', { count: others.length }), note: t('next.compare.every', { count: whole(named.length) }) }))}>
-              <span className="cb-link">{t('next.over.moves.others', { count: others.length })}</span>{picture(rest, 'unknown')}<b className="cb-r">{change({ ...rest, by: (rest.is ?? 0) - (rest.was ?? 0) }, others.some(({ row }) => estimated(row)))}</b>
-            </button>
+          {others.length > 0 && view !== 'per100Calls' && (
+            <div className="cb-row">
+              <span className="cb-sub">{t('next.over.moves.others', { count: others.length })}</span>{picture(rest, 'unknown')}<b className="r">{change({ ...rest, by: (rest.is ?? 0) - (rest.was ?? 0) }, others.some(({ row }) => estimated(row)))}</b>
+            </div>
           )}
           {unknown && line(unknown)}
         </div>
-        {all && named.length > SHOWN + 1 && <button type="button" className="cb-link cb-below" onClick={() => setAll(false)}>{t('next.compare.fewer')}</button>}
+        {more}
         <Both basis={basis} />
       </Card>
       {chosen && <Sessions key={`${by}\0${chosen.key}`} by={by} row={chosen.row} name={nameOf(chosen.row)} basis={basis} unpriced={{ A: report.coverage.unpricedModelsA.length > 0, B: report.coverage.unpricedModelsB.length > 0 }} provider={provider} account={account} refreshToken={refreshToken} toolName={toolName} onInspect={onInspect} />}
@@ -404,7 +403,7 @@ function Sessions({ by, row, name, basis, unpriced, provider, account, refreshTo
             return (
               <button key={session.identity} type="button" className="cb-row" onClick={() => onInspect(session.callsB > 0 ? now : before, sessionFilters(session), sessionRowKey(session))}>
                 <span><b className="cb-cut">{title}</b><small className="cb-cut">{[session.place ?? shortenProjectPath(session.project, 1), toolName(session.provider), session.startedAt && shortDay(localDay(session.startedAt))].filter(Boolean).join(', ')}</small></span>
-                <span className="cb-r cb-sub">{amount(session, 'A')}</span><b className="cb-r">{amount(session, 'B')}</b>
+                <span className="r cb-sub">{amount(session, 'A')}</span><b className="r">{amount(session, 'B')}</b>
               </button>
             )
           })}

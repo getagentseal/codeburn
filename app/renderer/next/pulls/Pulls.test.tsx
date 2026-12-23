@@ -262,7 +262,7 @@ describe('the chosen one', () => {
   it('shows the start of a long story first', () => {
     show()
     expect(one().querySelectorAll('.cb-pulls-story > li:not(.day)')).toHaveLength(6)
-    fireEvent.click(screen.getByText('Show all 9 entries'))
+    fireEvent.click(screen.getByText('Show all 9'))
     expect(one().querySelectorAll('.cb-pulls-story > li:not(.day)')).toHaveLength(9)
   })
 

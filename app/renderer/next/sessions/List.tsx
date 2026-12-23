@@ -10,13 +10,15 @@ import type { Check } from '../check'
 import { shiftDays } from '../frame/dates'
 import { Segments } from '../frame/Segments'
 import { Icon, type IconName } from '../icons'
+import { More } from '../More'
 import { Card } from '../overview/Card'
 import { asOfText, clockText, costText, longDay, percentText, plainDay, shortDay, weekdayName, whenText } from '../text'
 import { single } from './why'
 import { allTokens, type Column, COLUMNS, dayKey, firstRows, type Group, GROUPS, groupRows, nameOf, type Outcome, outcomeOf, OUTCOMES, ownPrompts, projectOf, type Results, type RowGroup, type Sort, type ToolName } from './rows'
 import { Stale } from '../notices/Trouble'
 
-const STEP = 120
+const FIRST = 120
+const ALL = Number.MAX_SAFE_INTEGER
 const MODELS = 2
 const ICONS: Record<Outcome, IconName> = { committed: 'done', notShipped: 'closed', reverted: 'reverted', unclear: 'unknown' }
 const LOOKS: Record<Outcome, string> = { committed: ' ok', notShipped: '', reverted: ' undone', unclear: '' }
@@ -100,7 +102,6 @@ export function SessionList(props: Props) {
   const missing = total !== null && total - cost > Math.max(1, total * 0.01) ? total - cost : 0
   const groups = groupRows(entries, group)
   const shown = firstRows(groups, visible)
-  const left = entries.length - shown.reduce((sum, { entries: rows }) => sum + rows.length, 0)
   const columns = COLUMNS.filter(column => column !== 'result' || results !== null)
   const when = whenText(period, range, null)
   const filtered = !!query || part !== null || outcome !== null
@@ -152,12 +153,12 @@ export function SessionList(props: Props) {
           ))}
         </table>
       )}
-      {left > 0 && <p className="cb-further"><button type="button" className="cb-link" onClick={() => onVisible(visible + STEP)}>{left > STEP ? t('next.sess.more', { count: STEP, left: left.toLocaleString(localeTag()) }) : t('next.sess.rest', { count: left })}</button></p>}
+      {entries.length > FIRST && <More count={entries.length} all={visible >= entries.length} onAll={all => onVisible(all ? ALL : FIRST)} />}
     </Card>
   )
 }
 
-const cellClass = (column: Column) => column === 'cost' ? 'r' : column === 'turns' || column === 'cache' ? 'low mid' : column === 'tokens' || column === 'recent' ? 'low' : undefined
+const cellClass = (column: Column) => column === 'cost' ? 'r' : column === 'turns' || column === 'cache' ? 'r low mid' : column === 'tokens' ? 'r low' : column === 'recent' ? 'low' : undefined
 
 function groupName(group: RowGroup, by: Group, today: string, toolName: ToolName): string {
   if (by === 'tool') return toolName(group.key)
@@ -175,7 +176,7 @@ function Row({ id, entry: { row, cost }, today, group, results, unpriced, toolNa
         <span className="cb-session">
           <span className="cb-mark"><ProviderLogo provider={row.provider} /></span>
           <span>
-            <button type="button" className="cb-cut" data-session={id}>{nameOf(row, toolName)}</button>
+            <button type="button" className="cb-named" data-session={id}><b className="cb-cut">{nameOf(row, toolName)}</b></button>
             <span className="cb-hint cb-cut">
               {[group !== 'project' && projectOf(row), modelsText(row.models), helpers > 0 && t(`next.sess.helpers.${helpers === 1 ? 'one' : 'other'}`, { count: helpers })].filter(Boolean).join(', ')}
               {row.retained && <span title={t('next.sess.gone.hint', { day: plainDay(row.retained.since) })}>, {t('next.sess.gone')}</span>}
@@ -184,9 +185,9 @@ function Row({ id, entry: { row, cost }, today, group, results, unpriced, toolNa
         </span>
       </td>
       <td className="low">{startText(row.startedAt, today, group === 'day')}</td>
-      <td className="low mid">{ownPrompts(row).toLocaleString(localeTag())}</td>
-      <td className="low">{formatCompact(allTokens(row))}</td>
-      <td className="low mid">{row.cacheHitPercent == null ? <span className="cb-sub">{t('next.over.unknown')}</span> : percentText(row.cacheHitPercent / 100)}</td>
+      <td className="r low mid">{ownPrompts(row).toLocaleString(localeTag())}</td>
+      <td className="r low">{formatCompact(allTokens(row))}</td>
+      <td className="r low mid">{row.cacheHitPercent == null ? <span className="cb-sub">{t('next.over.unknown')}</span> : percentText(row.cacheHitPercent / 100)}</td>
       {results !== null && <td>{outcome ? <OutcomeMark outcome={outcome} /> : <span className="cb-sub">{t('next.sess.result.unchecked')}</span>}</td>}
       <td className="r">{paid.words ? <span className="cb-sub" title={paid.hint}>{paid.text}</span> : <b>{paid.text}</b>}{row.cost - cost > 0.005 && <span className="cb-hint cb-of">{t('next.sess.ofAll', { amount: costText(row.cost, isEstimatedCost(row.cost, row.estimatedCost)) })}</span>}</td>
     </tr>

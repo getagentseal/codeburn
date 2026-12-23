@@ -17,7 +17,7 @@
 .cb :is(.cb-plans-lane .good, .cb-plans-line.soft) { background: var(--accent-soft); }
 .cb .cb-ahead .rest { background: var(--series-4); }
 .cb .cb-ahead .open { background: linear-gradient(90deg, var(--series-4) 40%, transparent); }
-.cb .cb-plans-more { grid-column: 1 / -1; padding: 2px var(--in) 8px calc(var(--in) + var(--mark) + var(--space-10)); font-size: 13px; }
+.cb .cb-plans-time > .cb-further { grid-column: 1 / -1; padding: 2px var(--in) 8px calc(var(--in) + var(--mark) + var(--space-10)); font-size: 13px; }
 .cb .cb-plans-axis { position: relative; display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; padding: 0 var(--in); }
 .cb .cb-plans-axis > .cb-days { grid-column: 3; }
 .cb .cb-plans-axis > .cb-days span { display: block; }

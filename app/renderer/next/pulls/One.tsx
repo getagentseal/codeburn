@@ -6,9 +6,9 @@ import { prFilters } from '../../lib/investigation'
 import { codeburn } from '../../lib/ipc'
 import { dayOf, rangeText } from '../frame/dates'
 import { Icon } from '../icons'
+import { useCut } from '../More'
 import { kindOfWork } from '../names'
 import type { Ways } from '../overview/open'
-import { useKept } from '../place'
 import { clockText, percentText } from '../text'
 import { costText, isGuess, moneyText, otherWork, splitOf, storyOf, type Happened, type Pull, type Worked } from './rules'
 import { many } from '../sessions/why'
@@ -24,9 +24,9 @@ export function One({ pull, id, lines, head, unpriced, ways }: { pull: Pull; id:
   const cost = costText(pull), split = cost.words ? null : splitOf(pull)
   const github = pull.url.startsWith('https://github.com/'), name = `${id.repo} ${id.number}`.trim()
   return (
-    <div className="cb-pulls-one" role="region" aria-label={pull.title ?? name}>
+    <div className="cb-one cb-pulls-one" role="region" aria-label={pull.title ?? name}>
       <div>
-        {head && <h3 tabIndex={-1}>{pull.title ?? name}</h3>}
+        {head && <h3 className="cb-h" tabIndex={-1}>{pull.title ?? name}</h3>}
         <p className="cb-hint">{head && pull.title && <>{name}<br /></>}{stateSentence(pull)}</p>
         {split?.reviewed && <span className="cb-share big" aria-hidden="true">{PARTS.map(([part, color]) => split[part] > 0 && <i key={part} style={{ '--v': `${split[part] / pull.cost * 100}%`, '--c': color }} />)}</span>}
         <dl className="cb-sums">
@@ -48,8 +48,7 @@ export function One({ pull, id, lines, head, unpriced, ways }: { pull: Pull; id:
 }
 
 function Story({ pull, lines, ways }: { pull: Pull; lines: number; ways: Ways }) {
-  const [all, setAll] = useKept(`pull.${pull.url}.all`, false)
-  const story = storyOf(pull), shown = all ? story : story.slice(0, lines)
+  const story = storyOf(pull), [shown, more] = useCut(`pull.${pull.url}.all`, story, lines)
   if (!story.length) return <div />
   let day: string | null | undefined
   return (
@@ -69,7 +68,7 @@ function Story({ pull, lines, ways }: { pull: Pull; lines: number; ways: Ways })
           )
         })}
       </ol>
-      {story.length > lines && <p><button type="button" className="cb-link" onClick={() => setAll(!all)}>{all ? t('next.pulls.fewer') : t('next.pulls.one.whole', { count: story.length.toLocaleString(localeTag()) })}</button></p>}
+      {more}
     </div>
   )
 }

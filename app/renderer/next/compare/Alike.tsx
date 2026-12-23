@@ -12,6 +12,7 @@ import { reportMemoKey } from '../../lib/reportMemoKey'
 import type { CohortComparisonReport, CohortFacets, CohortModelReport, CohortObservation, CohortStats, ComparePrompts, DateRange, Period } from '../../lib/types'
 import { sessionRowKey } from '../../sections/Sessions'
 import { kindOfWork } from '../names'
+import { useCut } from '../More'
 import { Card } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import { percentText, shortDay } from '../text'
@@ -115,7 +116,6 @@ function Groups({ pair, names, period, provider, account, range, refreshToken, s
 }
 
 function Group({ data, band, names, sessions, toolName, places, ways }: { data: CohortComparisonReport; band: VolumeBand | null; names: Pair<string>; sessions: ComparePrompts['sessions'] | undefined; toolName: (id: string) => string; places: Map<string, string>; ways: Ways }) {
-  const [all, setAll] = useKept('alike.all', false)
   const side = (model: CohortModelReport) => {
     // What a helper did is part of the session that started it, as in the sessions list.
     const { kept, outsideBand, missingMeasure } = applyVolumeBand(model.observations.map(edit => ({ ...edit, ...edit.listed })), band)
@@ -154,6 +154,7 @@ function Group({ data, band, names, sessions, toolName, places, ways }: { data: 
     total(({ missingMeasure }) => missingMeasure) > 0 && t('next.compare.alike.out.tokens', { edits: formatCount(total(({ missingMeasure }) => missingMeasure), 'edit') }),
   ].filter(Boolean)
   const behind = SIDES.flatMap(which => sessionsBehind(both[which].kept).map(row => ({ ...row, side: which }))).sort((x, y) => y.cost - x.cost || y.edits - x.edits)
+  const [shown, more] = useCut('alike.all', behind, SHOWN)
   const named = (row: EditSession) => {
     const found = SIDES.flatMap(which => sessions?.[which].list ?? []).find(session => session.sessionId === row.sessionId && session.provider === row.provider)
     return { name: sessionName(found ?? { sessionId: row.sessionId, provider: row.provider, place: places.get(row.project) ?? shortenProjectPath(row.project, 1) }, toolName), place: found?.place ?? places.get(row.project) ?? shortenProjectPath(row.project, 1) }
@@ -186,18 +187,18 @@ function Group({ data, band, names, sessions, toolName, places, ways }: { data: 
     <details className="cb-more cb-below">
       <summary>{t('next.compare.alike.behind', { sessions: formatCount(behind.length, 'session') })}</summary>
       <div className="cb-list" style={{ '--cols': 'minmax(0, 1fr) fit-content(180px) max-content' }}>
-        {(all ? behind : behind.slice(0, SHOWN)).map(row => {
+        {shown.map(row => {
           const { name, place } = named(row)
           return (
             <button key={`${row.side}\0${row.key}`} type="button" className="cb-row" onClick={() => ways.sessions(sessionFilters(row), row.key)}>
               <span><b className="cb-cut">{name}</b><small className="cb-cut">{t('next.compare.alike.session', { place, day: shortDay(row.day), edits: formatCount(row.edits, 'edit') })}</small></span>
               <span className="cb-named"><i className="cb-dot round" style={{ '--c': COLORS[row.side] }} /><span className="cb-cut">{names[row.side]}</span></span>
-              <b className="cb-r">{row.unpriced === row.edits ? t('next.sess.unpriced') : amountText(row.cost)}</b>
+              <b className="r">{row.unpriced === row.edits ? t('next.sess.unpriced') : amountText(row.cost)}</b>
             </button>
           )
         })}
       </div>
-      {behind.length > SHOWN && <button type="button" className="cb-link" aria-expanded={all} onClick={() => setAll(!all)}>{all ? t('next.compare.fewer') : t('next.compare.every', { count: behind.length.toLocaleString(localeTag()) })}</button>}
+      {more}
     </details>
   </>
 }

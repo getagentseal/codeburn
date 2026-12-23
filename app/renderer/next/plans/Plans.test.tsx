@@ -168,12 +168,12 @@ describe('the time ahead', () => {
     bridge.getLimitHistory = undefined
     await show()
     expect(lanes()).toHaveLength(3)
-    await click(screen.getByText('3 more'))
+    await click(screen.getByText('Show all 6'))
     expect(lanes()).toHaveLength(6)
     await click(lane(/, f,/))
     await click(screen.getByText('Show fewer'))
     expect(lanes().map(row => row.getAttribute('aria-label')!.split(', ')[1])).toEqual(['a', 'b', 'c', 'f'])
-    expect(screen.getByText('2 more')).toBeTruthy()
+    expect(screen.getByText('Show all 6')).toBeTruthy()
   })
 
   it('has words for a plan without limits, one that was not checked and one that failed', async () => {

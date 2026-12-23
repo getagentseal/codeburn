@@ -512,7 +512,7 @@ describe('Projects', () => {
     expect(screen.queryAllByRole('switch')).toHaveLength(0)
     expect(screen.getByText('No project matches that search.')).toBeInTheDocument()
     await user.clear(search)
-    await user.click(screen.getByRole('button', { name: 'Show all 300 projects' }))
+    await user.click(screen.getByRole('button', { name: 'Show all 300' }))
     expect(screen.getAllByRole('switch')).toHaveLength(300)
   })
 })

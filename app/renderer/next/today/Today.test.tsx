@@ -206,7 +206,7 @@ describe('the day hour by hour', () => {
     expect(blocks()).toHaveLength(6)
     // One in five is no news.
     expect(titles()[0]).toBe('Today, hour by hour')
-    fireEvent.click(screen.getByRole('button', { name: 'Show all 9 projects' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 9' }))
     expect(blocks()).toHaveLength(9)
   })
 

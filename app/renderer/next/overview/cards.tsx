@@ -38,7 +38,7 @@ export function Changes({ block, compared, than, dims, ways }: { block: Overview
     <Card title={changesTitle(lists[0].moves)} hint={t('next.over.moves.against', { than })} action={<button type="button" className="cb-link" onClick={compare}>{t('next.over.moves.compare')}</button>}>
       {lists.map(({ by, moves }) => (
         <div key={by} className="cb-list cb-moves" style={{ '--cols': 'minmax(0, 1.15fr) minmax(56px, 1fr) max-content' }}>
-          <p className="cb-cols"><b>{t(`next.over.split.${by}`)}</b><span /><span className="cb-r">{by === lists[0].by ? t('next.over.moves.change') : ''}</span></p>
+          <p className="cb-cols"><span>{t(`next.over.split.${by}`)}</span><span /><span className="r">{by === lists[0].by ? t('next.over.moves.change') : ''}</span></p>
           {[...moves.rows, ...(moves.others ? [moves.others] : [])].map(move => {
             const named = 'id' in move, guess = named ? move.guess : whole
             const name = named ? move.name ?? t('next.over.unknown') : t('next.over.moves.others', { count: move.count })
@@ -52,7 +52,7 @@ export function Changes({ block, compared, than, dims, ways }: { block: Overview
               >
                 <span className="cb-named"><span className="cb-cut">{name}</span>{named && move.isNew && <span className="cb-tag">{t('next.over.moves.new')}</span>}</span>
                 <span className="cb-ways" style={{ '--z': `${zero}%`, '--x': `${move.by > 0 ? zero : zero - width}%`, '--w': `${width}%` }}><i className={move.by < 0 ? 'down' : undefined} /></span>
-                <b className="cb-r">{changeText(move.by, guess)}</b>
+                <b className="r">{changeText(move.by, guess)}</b>
               </Row>
             )
           })}
@@ -218,7 +218,7 @@ export function ModelsCard({ block, whole, unpriced, ways }: { block: OverviewBl
                 <button type="button" className="cb-named" onClick={wayTo('model', row, ways)!.open}><i className="cb-dot" style={{ '--c': colors.get(row.name) ?? 'var(--series-rest)' }} /><b className="cb-cut">{row.name}</b></button>
                 {row.work && <p className="cb-hint cb-named"><span className="cb-cut">{kindOfWork(row.work.name)}</span> <span>{percentText(row.work.share)}</span></p>}
               </td>
-              <td className="r">{guess(row)}{formatMoney(row.cost)}</td>
+              <td className="r"><b>{guess(row)}{formatMoney(row.cost)}</b></td>
               <td className="r">{row.perPrompt === null ? <span className="cb-sub">{t('next.over.models.helper')}</span> : guess(row) + formatMoney(row.perPrompt)}</td>
               <td className="r">{row.firstTry === null ? <span className="cb-sub">{t('next.over.models.noEdits')}</span> : percentText(row.firstTry)}</td>
             </tr>

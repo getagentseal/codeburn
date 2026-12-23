@@ -7,6 +7,7 @@ import { tipOn, useMarks, walkMarks } from '../charts/Tip'
 import { useWidth } from '../charts/Columns'
 import { Segments } from '../frame/Segments'
 import { limitName } from '../names'
+import { More } from '../More'
 import { Card } from '../overview/Card'
 import type { PlanLook } from '../overview/plans'
 import { lookText, plansTitle, REASONS } from '../overview/side'
@@ -72,7 +73,7 @@ export function Timeline({ plans, limits, silent, chosen, onChoose, now }: { pla
                     {...tipOn(() => ({ name: `${plan.name}, ${limitName(look.name)}`, amount: used && t('next.plans.used', { share: used }), note: sentences([words, more, plan.readAt !== undefined && !plan.old && t('next.plans.read', { when: pastText(plan.readAt, now) })]) }))}
                   >
                     <span className="who">{limit.first && name}<small className="cb-cut">{limitName(look.name)}</small></span>
-                    <span className="used">{used && <><span className={`cb-meter${look.rank === 0 ? ' over' : ''}`}><i style={{ '--v': `${look.used * 100}%` }} /></span><b className="cb-r">{used}</b></>}</span>
+                    <span className="used">{used && <><span className={`cb-meter${look.rank === 0 ? ' over' : ''}`}><i style={{ '--v': `${look.used * 100}%` }} /></span><b className="r">{used}</b></>}</span>
                     <span className="lane" style={lines}>
                       <span className="cb-ahead">
                         {lane.good !== undefined && lane.good > 0 && <i className="good" style={{ '--w': `${lane.good * 100}%` }} />}
@@ -86,7 +87,7 @@ export function Timeline({ plans, limits, silent, chosen, onChoose, now }: { pla
                   </button>
                 )
               })}
-              {own.length > LIMITS && <div className="cb-plans-more"><button type="button" className="cb-link" aria-expanded={all} onClick={() => setOpen(before => all ? before.filter(other => other !== key) : [...before, key])}>{all ? t('next.plans.lane.less') : t('next.plans.lane.more', { count: own.length - shown.length })}</button></div>}
+              {own.length > LIMITS && <More count={own.length} all={all} onAll={() => setOpen(before => all ? before.filter(other => other !== key) : [...before, key])} />}
             </Fragment>
           )
         })}

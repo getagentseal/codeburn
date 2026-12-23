@@ -6,12 +6,12 @@ import { localDateKey } from '../../lib/period'
 import type { MenubarPayload } from '../../lib/types'
 import type { Check } from '../check'
 import { limitName } from '../names'
+import { useCut } from '../More'
 import { Card, Ghost } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import type { PlanLook } from '../overview/plans'
 import { lookText, plansTitle, REASONS } from '../overview/side'
 import { comparedOf, shippedOf, trendOf } from '../overview/story'
-import { useKept } from '../place'
 import { idsOf, timeText, type Pull } from '../pulls/rules'
 import { stateText } from '../pulls/words'
 import { outcomeOf, resultsOf } from '../sessions/rows'
@@ -36,7 +36,7 @@ export function LiveCard({ block, sessions, minutes, then, provider, today, tool
   toolName: (id: string) => string
   onSession: OnSession
 }) {
-  const [all, setAll] = useKept('live.all', false)
+  const [shown, more] = useCut('live.all', sessions, LIVE)
   if (!block) return <Card title={t('next.today.live.unknown')} />
   const { tools } = block
   if (tools && provider !== 'all' && !tools.includes(provider)) return <Card title={t('next.today.live.unseen', { tool: toolName(provider) })} />
@@ -50,7 +50,7 @@ export function LiveCard({ block, sessions, minutes, then, provider, today, tool
     <Card title={title} hint={hint}>
       {sessions.length > 0 && (
         <div className="cb-list fold" style={{ '--cols': 'max-content minmax(0, 1fr) minmax(90px, 24%) max-content', '--fold': 'max-content minmax(0, 1fr) max-content', '--pic': '2 / -1' }}>
-          {sessions.slice(0, all ? undefined : LIVE).map(session => {
+          {shown.map(session => {
             const { live, worked } = session
             const dear = then === null ? dearOf(session, today) : null, old = localDateKey(new Date(live.startedAt)) !== today
             // A copied or synced file is younger than what is in it.
@@ -75,7 +75,7 @@ export function LiveCard({ block, sessions, minutes, then, provider, today, tool
           })}
         </div>
       )}
-      {sessions.length > LIVE && <button type="button" className="cb-link cb-below" aria-expanded={all} onClick={() => setAll(!all)}>{all ? t('next.pulls.fewer') : t('next.pulls.all', { count: sessions.length })}</button>}
+      {more}
     </Card>
   )
 }
@@ -99,7 +99,7 @@ export function RoomCard({ plans, ways }: { plans: PlanLook[] | 'failed'; ways: 
                 <b className="cb-cut">{plan.name}</b>
                 <small className={look && look.rank < 2 ? 'alert' : undefined}>{look ? lookText(look, now, plan) : t(plan.waiting ? 'next.over.plans.waiting' : REASONS[plan.reason ?? 'failed'])}</small>
               </div>
-              {look && !look.passed && <div className="cb-r"><b>{room === null ? t('next.plans.used', { share: percentText(look.used) }) : t('next.today.room.spare', { share: percentText(room) })}</b><small>{limitName(look.name)}</small></div>}
+              {look && !look.passed && <div className="r"><b>{room === null ? t('next.plans.used', { share: percentText(look.used) }) : t('next.today.room.spare', { share: percentText(room) })}</b><small>{limitName(look.name)}</small></div>}
             </li>
           )
         })}

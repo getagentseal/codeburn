@@ -347,6 +347,25 @@ describe('each prompt', () => {
     fireEvent.click(document.querySelector('[data-step="5"]')!)
     expect(text('.cb-inside')).toContain('No output')
   })
+  it('stands right under its row where there is no room beside the list, also one that needs no look', async () => {
+    const wide = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(600)
+    await show()
+    const open = () => document.querySelector('.cb-prompt[aria-current]')!
+    expect(open().nextElementSibling!.className).toContain('cb-detail')
+    fireEvent.click(document.querySelectorAll('.cb-prompt')[2]!)
+    expect(document.querySelectorAll('.cb-detail')).toHaveLength(1)
+    expect([open().nextElementSibling!.querySelector('h3')!.textContent, open()]).toEqual([prompt(), document.querySelectorAll('.cb-prompt')[2]])
+    wide.mockRestore()
+  })
+  it('brings a prompt chosen elsewhere into the view of the list', async () => {
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600)
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) { return { top: this.matches('.cb-prompt-list') ? 100 : 1000 } as DOMRect })
+    await show()
+    const list = document.querySelector('.cb-prompt-list')!, before = list.scrollTop
+    fireEvent.click(document.querySelectorAll('.cb-prompt')[3]!)
+    expect(list.scrollTop - before).toBe(900 - 200)
+    vi.restoreAllMocks()
+  })
   it('says how many steps are missing, and where the conversation was shortened', async () => {
     const why = whySample()
     why.turns[0]!.truncatedSteps = 40
@@ -358,8 +377,10 @@ describe('each prompt', () => {
   it('draws a first part of a very long prompt, and always the step that is open', async () => {
     const why = whySample(), long = turnOf(1, why.turns[0]!.ts, 'long', Array.from({ length: 700 }, (_, i) => call(i, i + 1, [1, 1, 1, 1])))
     await show({ ...why, turns: [long], findings: [{ id: 'x', kind: 'slowCall', turn: 1, step: 420, usd: null, share: null, timeMs: 1000, model: 'M', outputTokens: 1 }] })
-    expect([document.querySelectorAll('[data-step]').length, openStep()]).toEqual([421, '420'])
-    press(/^Show 279 more/)
+    expect([document.querySelectorAll('[data-step]').length, openStep()]).toEqual([700, '420'])
+    press('Show fewer')
+    expect([document.querySelectorAll('[data-step]').length, openStep()]).toEqual([300, null])
+    press('Show all 700')
     expect(document.querySelectorAll('[data-step]')).toHaveLength(700)
   })
   it('shows time and size as well, and no size without calls', async () => {

@@ -10,6 +10,7 @@ import type { Check } from '../check'
 import { rangeText } from '../frame/dates'
 import { Segments } from '../frame/Segments'
 import { amountText } from '../compare/pair'
+import { useCut } from '../More'
 import { Card, Ghost } from '../overview/Card'
 import { OUTCOME_COLORS } from '../overview/cards'
 import { shippedOf } from '../overview/story'
@@ -18,9 +19,9 @@ import { dayKey, OUTCOMES, projectOf } from '../sessions/rows'
 import { single } from '../sessions/why'
 import { asOfText, clockText, costText, dayName, Guess, longDay, percentText, plainDay, shortDay, useCostText } from '../text'
 import type { SessionWays } from './Optimize'
-import { firstOf, LOST, outcomeColumns, resultsIn, sureOf, surenessOf, type Result } from './story'
+import { LOST, outcomeColumns, resultsIn, sureOf, surenessOf, type Result } from './story'
 
-const STEP = 6
+const FIRST = 6
 const EVIDENCE = { recorded: 'recorded', confirmed: 'confirmed', 'commit-call': 'commitCall', 'edited-files': 'editedFiles', 'time-window': 'timeWindow', family: 'family' } as const
 
 type Answer = { report: YieldJsonReport; at: number; old: boolean }
@@ -106,17 +107,17 @@ function reasonOf(detail: SessionYieldJson): string {
 }
 
 function Behind({ check: { report, old }, when, sessions }: { check: Answer; when: string; sessions: SessionWays }) {
-  const [id, setId] = useKept<'all' | typeof LOST[number]>('behind', 'all'), [shown, setShown] = useKept('behind.shown', STEP), whole = useContext(Guess)
-  if (sessions.reading) return <Ghost label={t('next.over.loading')} />
+  const [id, setId] = useKept<'all' | typeof LOST[number]>('behind', 'all'), whole = useContext(Guess)
   const all = resultsIn(report, sessions.listed).filter(result => result.outcome !== 'committed')
-  const list = all.filter(result => id === 'all' || result.outcome === id), rows = firstOf(list, shown), count = list.length
+  const list = all.filter(result => id === 'all' || result.outcome === id), [rows, more, setAll] = useCut('behind.all', list, FIRST), count = list.length
+  if (sessions.reading) return <Ghost label={t('next.over.loading')} />
   const guess = ({ row }: Result) => row ? isEstimatedCost(row.cost, row.estimatedCost) : whole, sum = (some: Result[]) => some.reduce((sum, result) => sum + result.cost, 0)
   return (
     <Card
       title={t(`next.optimize.lost.${id}.${!count ? 'none' : single(count) ? 'one' : 'other'}`, { count: count.toLocaleString(localeTag()) })}
       hint={count > 1 ? t(old ? 'next.optimize.lost.sum.old' : 'next.optimize.lost.sum', { amount: costText(sum(list), isEstimatedCost(sum(list), sum(list.filter(guess)))), when }) : old && t('next.optimize.lost.from', { when })}
     >
-      {all.length > 0 && <div className="cb-optimize-tabs"><Segments look="small" label={t('next.sess.result.filter')} value={id} onChange={value => { setId(value); setShown(STEP) }} options={(['all', ...LOST] as const).map(value => ({ value, label: t(value === 'all' ? 'next.optimize.lost.any' : `next.over.result.${value}`) }))} /></div>}
+      {all.length > 0 && <div className="cb-optimize-tabs"><Segments look="small" label={t('next.sess.result.filter')} value={id} onChange={value => { setId(value); setAll(false) }} options={(['all', ...LOST] as const).map(value => ({ value, label: t(value === 'all' ? 'next.optimize.lost.any' : `next.over.result.${value}`) }))} /></div>}
       <div className="cb-list" style={{ '--cols': 'minmax(0, 1fr) max-content' }}>
         {rows.map(result => {
           const { key, detail, row, outcome, cost } = result, day = row && dayKey(row.startedAt), Row = row ? 'button' : 'div', reason = reasonOf(detail)
@@ -135,7 +136,7 @@ function Behind({ check: { report, old }, when, sessions }: { check: Answer; whe
           )
         })}
       </div>
-      {count > rows.length && <p className="cb-hint cb-optimize-rest"><button type="button" className="cb-link" onClick={() => setShown(shown + 5 * STEP)}>{t('next.optimize.more', { count: Math.min(5 * STEP, count - rows.length).toLocaleString(localeTag()) })}</button></p>}
+      {more}
     </Card>
   )
 }

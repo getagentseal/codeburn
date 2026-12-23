@@ -4,9 +4,6 @@ import { sessionRowKey } from '../../sections/Sessions'
 import { kindOfWork } from '../names'
 import { dayKey, type Outcome, OUTCOME_OF, OUTCOMES } from '../sessions/rows'
 
-/** The first `count`, or all of them when only one more would be left out. */
-export const firstOf = <T,>(list: T[], count: number) => list.length > count + 1 ? list.slice(0, count) : list
-
 // --- what could be changed ---
 
 export type Finding = OptimizeJsonReport['findings'][number]
@@ -20,10 +17,10 @@ export function groupsOf(findings: Finding[]): Array<{ id: FindingClass; finding
   return [...groups].map(([id, list]) => ({ id, findings: list }))
 }
 
-/** What saves next to nothing, to stay behind a button. None where one of them is chosen, or where there is nothing else. */
-export function smallOf(findings: Finding[], chosen: string | null): Finding[] {
+/** What saves next to nothing, to stay behind a button. None where there is nothing else. */
+export function smallOf(findings: Finding[]): Finding[] {
   const small = findings.filter(({ estimatedSavingsUSD: saves }) => saves > 0 && formatMoney(saves) === formatMoney(0))
-  return small.length > 1 && small.length < findings.length && !small.some(finding => finding.id === chosen) ? small : []
+  return small.length > 1 && small.length < findings.length ? small : []
 }
 
 export const stepText = ({ fix }: Finding) => fix.type === 'file-content' ? fix.content : fix.text

@@ -317,7 +317,7 @@ describe('two periods', () => {
   it('adds up to what the old page shows', async () => {
     const report = periodSample({ estimated: 50 }, {}, { projects: [partOf('/work/api', 40, 120), partOf('/work/web', 60, 40)] })
     await periods(report)
-    const numbers = rows(card('Both periods in numbers')), movers = [...card('api is up $80.00').querySelectorAll('.cb-list .cb-r')].map(cell => cell.textContent).slice(1)
+    const numbers = rows(card('Both periods in numbers')), movers = [...card('api is up $80.00').querySelectorAll('.cb-list .r')].map(cell => cell.textContent).slice(1)
     cleanup()
     render(<OldPeriods provider="all" />)
     await screen.findByText('What changed, biggest movers')
@@ -382,7 +382,7 @@ describe('two periods', () => {
     expect(document.body.textContent).not.toMatch(/\d%? from|\+\d|New(?! input)/)
     expect(rows(card('Both periods in numbers')).every(row => row[1] === 'Not recorded' && row[3] === '')).toBe(true)
     expect(titles()).not.toContain('From one cost to the other')
-    expect([...card('Where the cost went').querySelectorAll('.cb-list .cb-r')].map(cell => cell.textContent)).toEqual(['Cost', '$120.00', '$40.00'])
+    expect([...card('Where the cost went').querySelectorAll('.cb-list .r')].map(cell => cell.textContent)).toEqual(['Cost', '$120.00', '$40.00'])
   })
   it('has no percentage against days on which nothing was used', async () => {
     await periods(periodSample({ cost: 0, sessions: 0, calls: 0 }))
@@ -463,7 +463,7 @@ describe('two periods', () => {
     await periods(periodSample({}, {}, { projects }))
     const own = card('p0 is up $19.00'), lines = () => [...own.querySelectorAll('.cb-row')].map(line => line.textContent)
     expect(lines()).toEqual(['p0+$19.00', 'p1+$18.00', 'p2+$17.00', 'p3+$16.00', 'p4+$15.00', 'p5+$14.00', '3 others+$36.00', 'Not recorded+$1.00'])
-    press(/3 others/, own)
+    press('Show all 9', own)
     expect([lines().length, lines().at(-1)]).toEqual([10, 'Not recorded+$1.00'])
     press('Show fewer', own)
     expect(lines()).toHaveLength(8)

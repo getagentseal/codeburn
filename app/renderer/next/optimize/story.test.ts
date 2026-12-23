@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { actSample, currentSample, findingOf, reportSample, sessionOf, sessionsSample, yieldSample } from './sample'
-import { changedAgain, firstOf, fixesOf, foundIn, groupsOf, listedIn, outcomeColumns, resultsIn, reworkOf, roughIn, stepText, surenessOf } from './story'
+import { changedAgain, fixesOf, foundIn, groupsOf, listedIn, outcomeColumns, resultsIn, reworkOf, roughIn, stepText, surenessOf } from './story'
 
 describe('findings', () => {
   it('stand in the group of the largest first, and in each the largest first', () => {
@@ -121,9 +121,4 @@ it('files are shown when they were changed more than once', () => {
   expect(changedAgain(reportSample().topReworkedFiles).map(file => file.path)).toEqual(['src/lib/retry.ts', 'README.md'])
   expect(changedAgain([{ path: 'a', sessions: 1, edits: 2 }])).toHaveLength(1)
   expect(changedAgain(undefined)).toEqual([])
-})
-
-it('a list never hides a single row', () => {
-  expect(firstOf([1, 2, 3], 2)).toEqual([1, 2, 3])
-  expect(firstOf([1, 2, 3, 4], 2)).toEqual([1, 2])
 })

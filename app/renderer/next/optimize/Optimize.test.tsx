@@ -78,8 +78,8 @@ describe('the figures', () => {
     mocks.getOptimizeReport.mockResolvedValue(reportSample({ findings: [findingOf('idle-compaction-blocked', { estimatedSavingsUSD: 0, tokensSaved: 0 })] }))
     await show()
     expect(figures()[0][0]).toBe('Spent on rework')
-    expect(document.querySelector('.cb-optimize-finds')!.textContent).toContain('No estimate')
-    expect(document.querySelector('.cb-optimize-amount')).toBeNull()
+    expect(document.querySelector('.cb-beside')!.textContent).toContain('No estimate')
+    expect(document.querySelector('.cb-amount')).toBeNull()
   })
 
   it('leave out rework when nothing has a price, and say what is missing when some has none', async () => {
@@ -129,8 +129,12 @@ describe('the findings', () => {
     await show()
     const names = () => rows(card('5 ways to use less').querySelector<HTMLElement>('.cb-list')!).map(([name]) => name)
     expect(names()).toEqual(['Prompts above the long context price line', 'Sessions that reused little context', 'Connected servers never used'])
-    await press('2 more, under $0.01 each')
+    await press('Show all 5')
     expect(names().slice(3)).toEqual(['Skills never used', 'Slash commands never used'])
+    await press(/^Skills never used/)
+    await press('Show fewer')
+    expect(names()).toHaveLength(3)
+    expect(within(detail()).getByRole('heading').textContent).toBe('Prompts above the long context price line')
   })
 
   it('show the largest first and the one that is chosen', async () => {
@@ -140,6 +144,20 @@ describe('the findings', () => {
     expect(detail().textContent).toContain('~$5.00 possible saving in days like these, 1K tokens')
     expect(detail().textContent).toContain('An estimate from typical sizes and prices, not a measurement.')
     expect(screen.getByRole('button', { name: /Sessions that reused little context/ }).getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('open under their row where there is no room beside the list', async () => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(600)
+    await show()
+    expect(detail()).toBeNull()
+    const row = () => screen.getByRole('button', { name: /^Sessions that reused little context/ })
+    await press(/^Sessions that reused little context/)
+    expect(row().getAttribute('aria-expanded')).toBe('true')
+    expect(row().nextElementSibling!.contains(detail())).toBe(true)
+    expect(detail().querySelector('h3')).toBeNull()
+    await press(/^Sessions that reused little context/)
+    expect(detail()).toBeNull()
+    vi.restoreAllMocks()
   })
 
   it('say when the amount comes from real cost', async () => {
@@ -207,7 +225,7 @@ describe('the findings', () => {
     mocks.getOptimizeReport.mockResolvedValue(reportSample({ findings: [findingOf('cost-outliers', { sessions: many, sessionCount: 9 })] }))
     await show()
     expect(rows(detail())).toHaveLength(6)
-    await press('Show 3 more')
+    await press('Show all 9')
     expect(rows(detail())).toHaveLength(9)
   })
 
