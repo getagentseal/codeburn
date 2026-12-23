@@ -134,9 +134,15 @@ describe('CLI JSON emitters', () => {
       expect(Object.keys(rows[0]!)).toEqual([
         'sessionId', 'title', 'project', 'provider', 'models', 'cost', 'savingsUSD', 'calls', 'turns',
         'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'cacheHitPercent',
-        'startedAt', 'endedAt', 'durationMs', 'estimatedCost', 'isEstimated', 'costBasis',
+        'startedAt', 'endedAt', 'durationMs', 'estimatedCost', 'isEstimated', 'costBasis', 'opening', 'byModel',
       ])
       expect(rows[0]!.costBasis).toEqual({ calculated: 1 })
+      expect(rows.map(row => [row.title, row.opening])).toEqual(Array(2).fill(['', 'implement feature']))
+      for (const row of rows) {
+        const parts = Object.values(row.byModel as Record<string, { cost: number; tokens: number }>)
+        expect(parts.reduce((sum, { cost }) => sum + cost, 0)).toBeCloseTo(row.cost as number, 9)
+        expect(parts.reduce((sum, { tokens }) => sum + tokens, 0)).toBe([row.inputTokens, row.outputTokens, row.cacheReadTokens, row.cacheWriteTokens].reduce<number>((sum, value) => sum + (value as number), 0))
+      }
       expect(rows.every(row => row.provider === 'claude')).toBe(true)
     } finally {
       await rm(home, { recursive: true, force: true })
