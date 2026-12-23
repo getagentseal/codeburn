@@ -1,4 +1,6 @@
 /* Where the parts of the new frame stand. Their look is in system.css. */
+/* However far it is zoomed, nothing stands outside of the window. */
+.win.win-next { min-width: 0; }
 .win-next > .ct > .cb-bar { flex: none; margin: 0 calc(-1 * var(--space-8)); }
 .win-next > .ct > .cb-chips { flex: none; padding-inline: var(--space-20); }
 .win-next > .ct > .body { margin-top: var(--sp-3); }
@@ -45,6 +47,16 @@
 :root[data-platform='darwin'] .next-sidebar, :root[data-platform='darwin'] .win-next .cb-bar { -webkit-app-region: drag; }
 :root[data-platform='darwin'] :is(.next-sidebar, .cb-bar) :is(button, input, .cb-segments), :root[data-platform='darwin'] .cb-menu { -webkit-app-region: no-drag; }
 :root[data-platform='darwin'] .next-sidebar.narrow { padding-top: 34px; }
+
+/* A window this small is a zoomed one: the sidebar leaves the room to the page, as when it is folded. */
+@media (max-width: 700px) {
+  .next-sidebar { width: var(--sidebar-narrow); }
+  .next-sidebar .cb-page { justify-content: center; }
+  .next-sidebar :is(.cb-page span, .next-fold) { display: none; }
+  :root[data-platform='darwin'] .next-sidebar { padding-top: 40px; }
+  .win-next > .ct > .body:has(> .cb-content) { padding-inline: 16px; }
+  .win-next .cb-bar { padding-inline: var(--space-20); }
+}
 
 @media (forced-colors: active) {
   .cb :is(.cb-page[aria-current], .cb-option[aria-checked=true], .cb-segments [aria-pressed=true]) { outline: 2px solid Highlight; outline-offset: -2px; }
