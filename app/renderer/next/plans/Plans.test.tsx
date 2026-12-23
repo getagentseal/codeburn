@@ -75,7 +75,7 @@ describe('the figures', () => {
       'Running short': ['1 of 2', 'Claude Max 5x'],
       'Runs out first': ['Wed 09:00', 'Claude Max 5x, Weekly · Opus, 3 days before it resets'],
       'Next reset': ['14:00', 'Claude Max 5x, 5-hour'],
-      'You pay': ['$100.00', 'A month, for one plan. At US list prices. 1 without a price'],
+      'You pay': ['$100.00', 'Per month, for one plan. At US list prices. 1 without a price'],
       'Work at API prices': ['$489.39', 'Only tools with a plan, December so far'],
     })
   })
@@ -105,7 +105,7 @@ describe('the figures', () => {
     bridge.getQuota!.mockResolvedValue([plan('gemini', 'Google AI Pro', [weekly]), plan('antigravity', 'Google AI Pro', [weekly])])
     bridge.getPlans!.mockResolvedValue(status({}, { gemini: { cost: 12, calls: 1 }, antigravity: { cost: 9, calls: 1 } }))
     await show()
-    expect(figures()['You pay']).toEqual(['$19.99', 'A month, for one plan. At US list prices'])
+    expect(figures()['You pay']).toEqual(['$19.99', 'Per month, for one plan. At US list prices'])
     expect(figures()['Work at API prices'][0]).toBe('$21.00')
     expect(titles()).toContain('Gemini Google AI Pro, Antigravity Google AI Pro did 1.1 times its price in work')
     expect(within(tool('Antigravity Google AI Pro')).getByText('$20 list price')).toBeTruthy()
@@ -182,6 +182,13 @@ describe('the time ahead', () => {
     expect(lanes().map(row => row.textContent)).toEqual(['Codex TeamIt gives no limits', 'ClaudeNot checked yet, see below', expect.stringMatching(/^Gemini.*may not read/), expect.stringMatching(/^Kimi.*could not be read/), expect.stringMatching(/^ZCodeChecking/)])
     expect(document.querySelector('.cb-plans-axis')).toBeNull()
     expect(document.body.textContent).not.toMatch(/\b0%/)
+  })
+
+  it('draws how much is used beside when it resets', async () => {
+    await show()
+    const row = lane(/Opus/)
+    expect(row.querySelector<HTMLElement>('.used .cb-meter i')!.style.getPropertyValue('--v')).toBe('80%')
+    expect(row.querySelector('.used b')!.textContent).toBe('80%')
   })
 
   it('says how old an old reading is, and does not show the percent of a limit that started again', async () => {
@@ -318,7 +325,7 @@ describe('a price', () => {
     fireEvent.change(field('Codex Plus'), { target: { value: '23' } })
     fireEvent.keyDown(field('Codex Plus'), { key: 'Enter' })
     expect(JSON.parse(stored.get('codeburn.planPrices')!)).toEqual({ 'codex|plus': { amount: 23, currency: 'USD' } })
-    expect(figures()['You pay']).toEqual(['$123.00', 'A month, for 2 plans. 1 at US list prices'])
+    expect(figures()['You pay']).toEqual(['$123.00', 'Per month, for 2 plans. 1 at US list prices'])
     expect(titles()).toContain('Both plans did at least their price in work')
     const typed = within(tool('Codex Plus')).getByText('$23 a month')
     expect(document.activeElement).toBe(typed)

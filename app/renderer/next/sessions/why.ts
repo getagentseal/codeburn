@@ -115,10 +115,19 @@ function linesOf(finding: WhyFinding, why: SessionWhy): Pick<Reason, 'title' | '
 export function reasonsOf(why: SessionWhy): Reason[] {
   // The only prompt is always the costliest: that alone is no reason.
   const findings = why.findings.filter(finding => !(finding.kind === 'hotspot' && why.turns.length === 1 && !finding.alt))
-  return findings.map(finding => ({
+  return [...findings.map(finding => ({
     id: finding.id, share: shareOf(finding, why), turn: finding.turn, step: finding.step, amount: finding.usd || null, time: 'timeMs' in finding ? finding.timeMs : undefined,
     guess: 'estimate' in finding, word: t(`next.sess.word.${finding.kind}`), ...linesOf(finding, why),
-  }))
+  })), ...littleCache(why)]
+}
+
+/** What Optimize lists a session for (LOW_CACHE_HIT in src/optimize.ts): neither page may call fine what the other doesn't. */
+export const LITTLE_CACHE = { share: 0.8, calls: 5, tokens: 75_000 }
+
+function littleCache({ calls, tokens }: SessionWhy): Reason[] {
+  const share = (sessionCacheHitPercent(tokens.input, tokens.cacheRead, tokens.cacheWrite) ?? 100) / 100
+  if (calls < LITTLE_CACHE.calls || context(tokens) < LITTLE_CACHE.tokens || share >= LITTLE_CACHE.share) return []
+  return [{ id: 'cache', share: '', amount: null, guess: false, title: t('next.sess.why.cache'), line: t('next.sess.why.cache.line', { share: percentText(share) }), more: [], word: t('next.sess.word.cache') }]
 }
 
 // --- what each prompt took ---

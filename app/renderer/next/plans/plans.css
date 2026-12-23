@@ -1,7 +1,6 @@
-.cb .cb-plans-card > .cb-head:last-child { margin-bottom: 0; }
 
 /* the plans over the next hours or days */
-.cb .cb-plans-time { --cols: minmax(110px, 1.6fr) max-content minmax(110px, 3.2fr) minmax(124px, 1.4fr); }
+.cb .cb-plans-time { --cols: minmax(110px, 2fr) max-content minmax(110px, 2.8fr) minmax(124px, 1.4fr); }
 .cb .cb-plans-lane { position: relative; min-height: 42px; padding-block: 0; }
 .cb .cb-plans-lane > :not(.lane) { padding-block: 5px; min-width: 0; }
 .cb .cb-plans-lane .who { display: grid; grid-template-columns: var(--mark) minmax(0, 1fr); column-gap: var(--space-10); align-items: center; }
@@ -9,9 +8,13 @@
 .cb .cb-plans-lane .who > .cb-mark { grid-row: 1 / span 2; }
 .cb .cb-plans-lane.none .who > .cb-mark { grid-row: 1; }
 .cb .cb-plans-lane.none > .cb-sub { grid-column: 2 / -1; }
+.cb .cb-plans-lane .used { display: grid; grid-template-columns: clamp(48px, 9cqw, 96px) 4ch; gap: 10px; align-items: center; }
+.cb .cb-plans-lane .used .cb-meter { height: 7px; }
 .cb .cb-plans-lane .lane { align-self: stretch; display: grid; align-items: center; background-size: 1px 100%; background-repeat: no-repeat; }
 .cb .cb-plans-lane .says { font-size: 13px; line-height: 1.35; }
 .cb .cb-plans-time > .first:not(:first-child)::before, .cb .cb-plans-axis::before { content: ''; position: absolute; inset: 0 var(--in) auto; border-top: 1px solid var(--rule); }
+/* Time is quieter than use: a long line is no full plan. */
+.cb :is(.cb-plans-lane .good, .cb-plans-line.soft) { background: var(--accent-soft); }
 .cb .cb-ahead .rest { background: var(--series-4); }
 .cb .cb-ahead .open { background: linear-gradient(90deg, var(--series-4) 40%, transparent); }
 .cb .cb-plans-more { grid-column: 1 / -1; padding: 2px var(--in) 8px calc(var(--in) + var(--mark) + var(--space-10)); font-size: 13px; }

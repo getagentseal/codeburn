@@ -1,4 +1,4 @@
-import { useContext } from 'react'
+import { useContext, type ReactNode } from 'react'
 
 import { localeTag, t } from '../../i18n'
 import { formatCount, isEstimatedCost, moneyTicks } from '../../lib/format'
@@ -26,15 +26,16 @@ const EVIDENCE = { recorded: 'recorded', confirmed: 'confirmed', 'commit-call': 
 type Answer = { report: YieldJsonReport; at: number; old: boolean }
 const answerOf = ({ report, at, old }: Check): Answer | null => report && { report, at: at!, old }
 
-export function Shipped({ check: outcome, block, sessions, lifetime }: { check: Check; block: OverviewBlock | undefined; sessions: SessionWays; lifetime: boolean }) {
+/** `children` are the cards below, for each of the two columns: side by side in rows, a short card would stand half empty. */
+export function Shipped({ check: outcome, block, sessions, lifetime, children: [left, right] }: { check: Check; block: OverviewBlock | undefined; sessions: SessionWays; lifetime: boolean; children: [ReactNode, ReactNode] }) {
   const check = answerOf(outcome), shipped = check && shippedOf(check.report), money = useCostText()
   const when = check && t('next.sess.at', { day: shortDay(localDateKey(new Date(check.at))), time: clockText(new Date(check.at)) })
   const button = <button type="button" className="cb-button plain" onClick={outcome.running ? outcome.stop : outcome.request}>{t(outcome.running ? 'next.over.result.stop' : check || outcome.error ? 'next.over.result.again' : 'next.over.result.check')}</button>
   const failed = outcome.error && t('next.optimize.ship.failed', { reason: outcome.error.message })
   if (!check || !shipped) {
     const judged = !!check?.report.details.length
-    const card = <Card className="cb-optimize-alone" title={t('next.over.result.ask')} hint={<span role="status">{outcome.running ? t('next.over.result.running') : failed || t(judged ? 'next.optimize.ship.costless' : check && !check.old ? 'next.over.result.none' : 'next.over.result.why')}</span>} action={button} />
-    return judged ? <div className="cb-halves">{card}<Behind check={check!} when={when!} sessions={sessions} /></div> : card
+    const card = <Card title={t('next.over.result.ask')} hint={<span role="status">{outcome.running ? t('next.over.result.running') : failed || t(judged ? 'next.optimize.ship.costless' : check && !check.old ? 'next.over.result.none' : 'next.over.result.why')}</span>} action={button} />
+    return judged ? <div className="cb-halves"><div>{card}{left}</div><div><Behind check={check!} when={when!} sessions={sessions} />{right}</div></div> : <>{card}<div className="cb-halves"><div>{left}</div><div>{right}</div></div></>
   }
 
   const { report, at, old } = check
@@ -48,7 +49,7 @@ export function Shipped({ check: outcome, block, sessions, lifetime }: { check: 
   const drawn = buckets.length > 0 && (!chart || chart.columns.some(column => column.some(value => value > 0)))
   const shippedSessions = sessions.reading ? 0 : resultsIn(report, sessions.listed).filter(result => result.outcome === 'committed').length
   return (
-    <div className="cb-halves">
+    <div className="cb-halves"><div>
       <Card
         title={t(`next.optimize.ship.${says}${old ? '.old' : ''}`, { amount: money(lost) })}
         hint={old ? lifetime ? t('next.optimize.ship.when', { when: when! }) : t('next.optimize.ship.covers', { when: when!, days: covers }) : drawn ? t(`next.optimize.ship.per.${block!.bucket}`) : t('next.optimize.ship.came')}
@@ -66,8 +67,11 @@ export function Shipped({ check: outcome, block, sessions, lifetime }: { check: 
         </dl>
         <p className="cb-hint cb-below" role="status">{outcome.running ? t('next.over.result.running') : failed || (old ? t('next.optimize.ship.since') : asOfText(at))}</p>
       </Card>
+      {left}
+    </div><div>
       <Behind check={check} when={when!} sessions={sessions} />
-    </div>
+      {right}
+    </div></div>
   )
 }
 

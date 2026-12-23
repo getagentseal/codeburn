@@ -20,14 +20,14 @@
 .cb :is(.cb-today-block.unclear > i, .cb-today-kind.unclear) { background-color: var(--series-4); }
 .cb .cb-today-block:hover > i { filter: brightness(.94); }
 .cb .cb-today-block > span { position: absolute; top: 0; left: var(--x); width: var(--w); padding: 0 8px; font-size: 13px; line-height: var(--tall); text-align: left; color: var(--ink); }
-.cb .cb-today-block.committed > span:not(.after) { color: var(--on-fill); }
+.cb .cb-today-block.committed > span:not(.after, .before) { color: var(--on-fill); }
 .cb .cb-today-block > .after { left: 100%; width: max-content; padding: 0 0 0 7px; }
+.cb .cb-today-block > .before { left: auto; right: 100%; width: max-content; padding: 0 7px 0 0; }
 .cb .cb-today-tick { width: 1.5px; height: 12px; background: var(--sub); }
 
 .cb .cb-today-cards { display: grid; align-items: start; grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr)); gap: var(--space-16); }
 .cb .cb-today-cards > div { display: flex; flex-direction: column; gap: var(--space-16); min-width: 0; }
 .cb .cb-today-cards > :empty { display: none; }
-.cb .cb-today-cards .cb-head:last-child { margin-bottom: 0; }
 .cb .cb-today-cards .pic small { margin-top: 3px; }
 .cb .cb-today-name { min-width: 0; text-align: left; }
 .cb .cb-today-name > * { display: block; }

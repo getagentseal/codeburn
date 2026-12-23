@@ -46,6 +46,8 @@ export const nextToday: SectionCatalog = {
 
     'next.today.room.best': '{name} has the most room',
     'next.today.room.some': '{name} has room to spare',
+    'next.today.room.out': '{name} runs out {when}',
+    'next.today.room.first': '{name} runs out first, {when}',
     'next.today.room.hint': 'What is left over at this pace when a limit starts again',
     'next.today.room.spare': '{share} to spare',
 
@@ -110,12 +112,14 @@ export const nextToday: SectionCatalog = {
 
     'next.today.room.best': '{name} a le plus de marge',
     'next.today.room.some': '{name} a de la marge',
+    'next.today.room.out': '{name} s\'épuise {when}',
+    'next.today.room.first': '{name} s\'épuise en premier, {when}',
     'next.today.room.hint': "Ce qui restera à ce rythme quand une limite repart",
     'next.today.room.spare': '{share} de marge',
 
-    'next.today.yesterday.title': 'Hier : {amount} en {sessions}',
-    'next.today.yesterday.cost': 'Hier : {amount}',
-    'next.today.yesterday.plain': 'Hier : {sessions}',
+    'next.today.yesterday.title': 'Hier\u00a0: {amount} en {sessions}',
+    'next.today.yesterday.cost': 'Hier\u00a0: {amount}',
+    'next.today.yesterday.plain': 'Hier\u00a0: {sessions}',
     'next.today.yesterday.nothing': "Rien d'utilisé hier",
     'next.today.yesterday.failed': "La journée d'hier n'a pas pu être lue",
     'next.today.yesterday.prices': 'Aux prix API',
@@ -174,6 +178,8 @@ export const nextToday: SectionCatalog = {
 
     'next.today.room.best': '最も余裕があるのは{name}',
     'next.today.room.some': '{name}には余裕があります',
+    'next.today.room.out': '{name}は{when}になくなります',
+    'next.today.room.first': '最初になくなるのは{name}、{when}',
     'next.today.room.hint': 'このペースで上限がリセットされるときに残る分',
     'next.today.room.spare': '{share}の余裕',
 
@@ -238,6 +244,8 @@ export const nextToday: SectionCatalog = {
 
     'next.today.room.best': '가장 여유 있는 요금제: {name}',
     'next.today.room.some': '여유 있는 요금제: {name}',
+    'next.today.room.out': '{name} 요금제는 {when}에 소진됩니다',
+    'next.today.room.first': '가장 먼저 소진되는 요금제: {name}, {when}',
     'next.today.room.hint': '이 속도로 한도가 초기화될 때 남는 양',
     'next.today.room.spare': '{share} 여유',
 
@@ -302,6 +310,8 @@ export const nextToday: SectionCatalog = {
 
     'next.today.room.best': '{name} 余量最多',
     'next.today.room.some': '{name} 还有余量',
+    'next.today.room.out': '{name} 将于 {when} 用完',
+    'next.today.room.first': '{name} 最先用完，{when}',
     'next.today.room.hint': '按目前速度，限额重置时还会剩下多少',
     'next.today.room.spare': '余 {share}',
 
@@ -366,6 +376,8 @@ export const nextToday: SectionCatalog = {
 
     'next.today.room.best': '{name} 餘量最多',
     'next.today.room.some': '{name} 還有餘量',
+    'next.today.room.out': '{name} 將於 {when} 用完',
+    'next.today.room.first': '{name} 最先用完，{when}',
     'next.today.room.hint': '按目前速度，限額重置時還會剩下多少',
     'next.today.room.spare': '餘 {share}',
 

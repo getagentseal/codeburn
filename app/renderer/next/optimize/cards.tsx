@@ -55,7 +55,7 @@ export function FixesCard({ fixes, act }: { fixes: Fix[]; act: ActReportJson | n
   const [all, setAll] = useKept('fixes.all', false)
   const saved = act?.totals?.realizedCostUSD ?? 0
   const most = Math.max(...fixes.map(fix => Math.max(fix.expected, fix.saved ?? 0)))
-  if (!fixes.length) return <Card className="cb-optimize-alone" title={t('next.optimize.fixes.none')} hint={t('next.optimize.fixes.none.hint')} />
+  if (!fixes.length) return <Card title={t('next.optimize.fixes.none')} hint={t('next.optimize.fixes.none.hint')} />
   const shown = all ? fixes : firstOf(fixes, ROWS), judged = fixes.some(fix => fix.saved !== null)
   const reading = act === undefined && fixes.some(fix => fix.state === 'pending')
   const title = reading || judged || fixes.some(fix => fix.state === 'compared') ? 'title' : fixes.some(fix => ['young', 'waiting', 'pending'].includes(fix.state)) ? 'young' : 'nothing'

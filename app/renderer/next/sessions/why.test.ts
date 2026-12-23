@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { setCurrentLocale } from '../../i18n'
@@ -9,7 +11,7 @@ import { timeTicks } from './PromptChart'
 import { spentAt } from './Replay'
 import { firstRows, groupRows, nameOf, outcomeOf, ownPrompts, readSort, resultsOf, searchRows, sortRows, sortText, typicalIn } from './rows'
 import { call, helperOf, rowSample, tool, turnOf, whySample } from './sample'
-import { allOf, callsOf, costByAgent, costParts, fineMoney, helperTree, many, reasonsOf, roomOf, rowsOf, sizeOf, standoutsOf, sum, timeOf, timeParts, usedIn, workedIn } from './why'
+import { allOf, callsOf, costByAgent, costParts, fineMoney, helperTree, LITTLE_CACHE, many, reasonsOf, roomOf, rowsOf, sizeOf, standoutsOf, sum, timeOf, timeParts, usedIn, workedIn } from './why'
 
 beforeEach(() => { setCurrentLocale('en'); setActiveCurrency({ code: 'USD', symbol: '$', rate: 1 }) })
 const T = '2026-12-21T10:12:00.000Z'
@@ -165,6 +167,13 @@ describe('the whole session', () => {
 })
 
 describe('reasons', () => {
+  it('name little context reused by the rule Optimize lists sessions by', () => {
+    const of = (calls: number, cacheRead: number, input: number) => reasonsOf({ ...whySample(), findings: [], calls, tokens: { input, output: 9000, cacheRead, cacheWrite: 0 } }).map(reason => [reason.title, reason.line, reason.amount])
+    expect(of(5, 58_000, 42_000)).toEqual([['It reused little of its context', '58% of its own input came from the cache, where the same text costs less.', null]])
+    expect([of(5, 80_000, 20_000), of(4, 58_000, 42_000), of(5, 40_000, 34_000), of(5, 0, 0)]).toEqual([[], [], [], []])
+    const source = readFileSync(join(__dirname, '../../../../src/optimize.ts'), 'utf8'), rule = (name: string) => new RegExp(`const ${name} = ([\\w_]+)`).exec(source)![1]!.replace(/_(?=\d)/g, '')
+    expect([rule('LOW_CACHE_HIT_TARGET_PERCENT'), rule('LOW_CACHE_HIT_MIN_CALLS'), rule(rule('LOW_CACHE_HIT_MIN_INPUT_TOKENS'))].map(Number)).toEqual([LITTLE_CACHE.share * 100, LITTLE_CACHE.calls, LITTLE_CACHE.tokens])
+  })
   const only = (finding: Partial<WhyFinding> & { kind: WhyFinding['kind'] }) => reasonsOf({ ...whySample(), findings: [{ id: 'x', turn: 1, usd: 1, share: 0.5, ...finding } as WhyFinding] })[0]!
   it('say what happened, in the order the tool gave them', () => {
     expect(reasonsOf(whySample()).map(reason => [reason.title, reason.line])).toEqual([

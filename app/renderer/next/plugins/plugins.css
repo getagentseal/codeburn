@@ -1,6 +1,5 @@
 /* Without the menu bar app it stands alone, and half a row would leave a hole. */
 .cb .cb-board > .cb-plugins-teams:first-child { grid-column: 1 / -1; }
-.cb .cb-plugins-list > .cb-head:last-child { margin-bottom: 0; }
 .cb .cb-plugins-points { display: grid; gap: var(--space-5); font-size: 13px; color: var(--sub); }
 .cb .cb-plugins-points li { text-wrap: pretty; }
 .cb .cb-plugins-done { margin-bottom: var(--space-10); }

@@ -131,10 +131,14 @@ describe('which plan has room', () => {
     expect(roomOf(plan('a'))).toBeNull()
   })
 
-  it('puts the most room first, then what nobody can tell, then what runs out', () => {
+  it('puts what runs out first, the soonest on top, then what is used up, then the most room', () => {
     const { rows, best, all } = roomsOf([plan('gone', [0, 1]), plan('out', [1, 1]), plan('unread'), plan('unknown', [3, 0.2]), plan('some', [2, 0.8]), plan('most', [2, 0.3])])
-    expect(rows.map(row => row.plan.id)).toEqual(['most', 'some', 'unknown', 'out', 'gone', 'unread'])
+    expect(rows.map(row => row.plan.id)).toEqual(['out', 'gone', 'most', 'some', 'unknown', 'unread'])
     expect([best!.id, all]).toEqual(['most', false])
+    const late = plan('late', [1, 1]), soon = plan('soon', [1, 1])
+    late.looks[0]!.at = 200; soon.looks[0]!.at = 100
+    expect(roomsOf([late, plan('some', [2, 0.8]), soon]).rows.map(row => row.plan.id)).toEqual(['soon', 'late', 'some'])
+    expect([roomsOf([late, soon]), roomsOf([late, plan('some', [2, 0.8])]), roomsOf([late, plan('gone', [0, 1])]), roomsOf([plan('gone', [0, 1])]), roomsOf([{ ...late, old: true }])].map(({ out, alone }) => [out?.id, alone])).toEqual([['soon', false], ['late', true], ['late', false], [undefined, true], [undefined, true]])
   })
 
   it('says the most only when every plan can be told', () => {

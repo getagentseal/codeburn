@@ -4,13 +4,15 @@ import type { WhyRules } from '../../lib/types'
 import { Card } from '../overview/Card'
 import { percentText } from '../text'
 import { amountOf } from './Prompts'
-import { many, tokensText, type Reason } from './why'
+import { LITTLE_CACHE, many, tokensText, type Reason } from './why'
 
 export const FIRST = 3
 
 /** The biggest reasons for what a session cost, then everything else that stood out. */
 export function Reasons({ reasons, rules, onShow }: { reasons: Reason[]; rules: WhyRules; onShow: (reason: Reason) => void }) {
-  const paid = reasons.filter(reason => reason.amount !== null).slice(0, FIRST), rest = reasons.filter(reason => !paid.includes(reason))
+  const paid = reasons.filter(reason => reason.amount !== null).slice(0, FIRST)
+  // With no cost to name, it heads the card.
+  const head = paid.length ? undefined : reasons.find(reason => reason.id === 'cache'), rest = reasons.filter(reason => reason !== head && !paid.includes(reason))
   const row = (reason: Reason) => (
     <div key={reason.id} className="cb-reason">
       <b>{amountOf(reason)}</b>
@@ -24,6 +26,7 @@ export function Reasons({ reasons, rules, onShow }: { reasons: Reason[]; rules: 
     ['helpers', t('next.sess.rule.helpers', { share: share(rules.helperShare) })],
     ['coordination', t('next.sess.rule.coordination', { share: share(rules.coordinationToolShare), calls: rules.coordinationMinCalls })],
     ['reread', t('next.sess.rule.reread', { share: share(rules.rereadShare), calls: rules.rereadMinCalls })],
+    ['cache', t('next.sess.rule.cache', { share: share(LITTLE_CACHE.share), calls: LITTLE_CACHE.calls, tokens: tokensText(LITTLE_CACHE.tokens) })],
     ['carry', t('next.sess.rule.carry', { tokens: tokensText(rules.carryTokens) })],
     ['prefix', t('next.sess.rule.prefix', { tokens: tokensText(rules.prefixTokens) })],
     ['failed', t('next.sess.rule.failed')],
@@ -32,7 +35,7 @@ export function Reasons({ reasons, rules, onShow }: { reasons: Reason[]; rules: 
     ['prices', t('next.sess.rule.prices')],
   ]
   return (
-    <Card title={t(paid.length ? 'next.sess.why' : 'next.sess.why.none')} hint={paid.length ? many('why.hint', paid.length) : rest.length ? many('why.few', rest.length) : t('next.sess.why.none.hint')} className="cb-reasons">
+    <Card title={head ? head.title : t(paid.length ? 'next.sess.why' : 'next.sess.why.none')} hint={head ? head.line : paid.length ? many('why.hint', paid.length) : rest.length ? many('why.few', rest.length) : t('next.sess.why.none.hint')} className="cb-reasons">
       {paid.map(row)}
       {!paid.length && rest.map(row)}
       {paid.length > 0 && rest.length > 0 && <details className="cb-more"><summary>{many('why.more', rest.length)}</summary>{rest.map(row)}</details>}

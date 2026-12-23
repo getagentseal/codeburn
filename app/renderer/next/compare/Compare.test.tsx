@@ -77,8 +77,8 @@ describe('two models', () => {
     // 200 prompts of coding and 100 of testing on both: (2 × 0.4 + 0.6) / 3 and (2 × 0.8 + 0.3) / 3.
     expect(figures()).toEqual([
       ['Cheaper for the same work', 'Opus', 'A typical prompt costs 26% less'],
-      ['Typical prompt on Opus', '$0.47', 'On the work they share'],
-      ['Typical prompt on Sonnet', '$0.63', 'On the work they share'],
+      ['Same work on Opus', '$0.47', 'What a typical prompt costs'],
+      ['Same work on Sonnet', '$0.63', 'What a typical prompt costs'],
       ['Work they share', '97%', 'of their prompts, in 2 of 3 kinds of work'],
       ['Less rework', 'Sonnet', 'On shared work, 77% against 91% of edits needed none'],
     ])
@@ -89,7 +89,7 @@ describe('two models', () => {
     expect(await first(only(kindOf('coding', costsOf(1, { sessions: 4 }), costsOf(2))))).toEqual(['Can\'t tell', 'No kind of work has 5 sessions on both', 'Too little of the same work to compare what a prompt costs'])
     expect(await first(only(kindOf('coding', costsOf(1), costsOf(1.05))))).toEqual(['Neither', 'Less than 10% apart', 'Both cost about as much in the work they share'])
     expect(await first(only(kindOf('coding', costsOf(1), costsOf(2)), kindOf('docs', costsOf(4), costsOf(2, { prompts: 90 }))))).toEqual(['It varies', 'Each is cheaper for some of it', 'Each is cheaper in some of the work they share'])
-    expect(await first(only(kindOf('coding', costsOf(1), costsOf(2)), kindOf('docs', costsOf(4), costsOf(4))))).toEqual(['Neither', 'About the same in most of the work', 'Opus is cheaper in 1 of the 2 kinds of work they share'])
+    expect(await first(only(kindOf('coding', costsOf(1), costsOf(2)), kindOf('docs', costsOf(4), costsOf(4))))).toEqual(['Neither', 'About the same in most of the work', 'Opus is clearly cheaper in 1 of the 2 kinds of work they share'])
     expect(await first(only(kindOf('coding', costsOf(2), costsOf(1))))).toEqual(['Sonnet', 'A typical prompt costs 50% less', 'Sonnet is cheaper in the one kind of work they share'])
     expect(await first(only(...['coding', 'docs', 'testing'].map(kind => kindOf(kind, costsOf(1), costsOf(2)))))).toEqual(['Opus', 'A typical prompt costs 50% less', 'Opus is cheaper in all 3 kinds of work they share'])
   })
@@ -136,7 +136,7 @@ describe('two models', () => {
     await models({ ...sample, modelB: { ...sample.modelB, cost: 0 }, prompts: { ...sample.prompts!, kinds: sample.prompts!.kinds.map(kind => ({ ...kind, b: none })), sessions: { ...sample.prompts!.sessions, b: { count: 0, list: [] } } } })
     expect(figures()).toEqual([['Cheaper for the same work', 'Can\'t tell', 'CodeBurn knows no price for Sonnet'], ['Less rework', 'Sonnet', expect.any(String)]])
     expect(titles().slice(0, 3)).toEqual(['Sonnet needs less rework in both kinds of work they share', 'All they did, whatever the work', 'What a prompt cost in each session'])
-    expect((screen.getByRole('button', { name: 'Cost a prompt' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Cost per prompt' }) as HTMLButtonElement).disabled).toBe(true)
     expect(card('All they did, whatever the work').textContent).not.toContain('Cost')
     expect(card('What a prompt cost in each session').textContent).toContain('Sonnet No price')
     press('More detail', card('All the numbers'))
@@ -145,8 +145,9 @@ describe('two models', () => {
   it('puts all they did side by side without calling one better', async () => {
     await models()
     const all = card('100 calls cost $10.00 on Opus and $12.50 on Sonnet')
-    expect([...all.querySelectorAll('.cb-row')].map(row => tidy(row.textContent))).toEqual(['Cost of 100 calls$10.00$12.50', 'Cost of an edit$0.30$0.60', 'Edits without rework80%90%', 'Retries for 100 edits1020', 'Input from cache60%80%', 'Tokens written a call1K2K', 'Tools used a prompt34'])
+    expect([...all.querySelectorAll('.cb-row')].map(row => tidy(row.textContent!.replace(row.querySelector('small')?.textContent ?? '', '')))).toEqual(['Cost of 100 calls$10.00$12.50', 'Cost of an edit$0.30$0.60', 'Edits without rework80%90%', 'Retries for 100 edits1020', 'Input from cache60%80%', 'Tokens written per call1K2K', 'Tools used per prompt34'])
     expect(all.querySelector('.best')).toBeNull()
+    expect([...all.querySelectorAll('.cb-row small')].map(hint => hint.textContent)).toEqual(['What a prompt with an edit cost on average', 'Edits that weren\'t done again. It doesn\'t prove that they were right', 'How often work on an edit started over', 'The part of the input that was read from the cache, at a lower price'])
   })
   it('shows what the old page shows', async () => {
     const report = compareSample()
@@ -162,12 +163,12 @@ describe('two models', () => {
     expect(old).toContain('$0.10')
     expect(own[0]).toEqual(['Cost at API prices', '$100.00', '$50.00'])
   })
-  it('has a dot for every session that opens it, and names a typical one', async () => {
+  it('has a dot for every session that opens it, and names the average', async () => {
     await models()
-    const lanes = card('A prompt costs $0.35 in a typical session on Opus, $0.70 on Sonnet'), dots = within(lanes).getAllByRole('button')
+    const lanes = card('On average, a prompt costs $0.71 on Opus, $0.83 on Sonnet'), dots = within(lanes).getAllByRole('button')
     expect(dots).toHaveLength(12)
     expect(dots.filter(dot => dot.tabIndex === 0)).toHaveLength(1)
-    fireEvent.click(within(lanes).getByRole('button', { name: 'Session b5, Sonnet, Dec 15, $1.20 a prompt' }))
+    fireEvent.click(within(lanes).getByRole('button', { name: 'Session b5, Sonnet, Dec 15, $1.20 per prompt' }))
     expect(sessions.mock.calls[0]![1]).toBe('claude\0/work/api\0b5')
   })
   it('says when not every session is drawn', async () => {
@@ -331,13 +332,13 @@ describe('two periods', () => {
     expect(notes()).toBe('One has 7 days, the other 14 days, so averages for a day are compared.')
     expect(figures().map(row => row[2])).toEqual(['$22.86 a day, +129% from $10.00', '2.9 a day, +186% from 1', '357 a day, +257% from 100', '−36% from $10.00', '+$13.14 a day from $4.00'])
     const numbers = rows(card('Both periods in numbers'))
-    expect(numbers.filter(row => row[3]).map(row => [row[0], row[3]])).toEqual([['Cost a day', '+129%'], ['Cost of 100 calls', '−36%'], ['Input from cache', 'about the same']])
+    expect(numbers.filter(row => row[3]).map(row => [row[0], row[3]])).toEqual([['Cost per day', '+129%'], ['Cost of 100 calls', '−36%'], ['Input from cache', 'about the same']])
     expect((screen.getByRole('button', { name: 'Cost' }) as HTMLButtonElement).disabled).toBe(true)
     expect(titles()).toContain('api is up $13.14 a day')
   })
   it('leaves today out of an average day and names no fall while it goes on', async () => {
     await periods(periodSample({ range: ['2026-12-09', '2026-12-15'] }, { range: ['2026-12-16', '2026-12-22'], cost: 60, calls: 400, sessions: 5, days: [9, 9, 9, 9, 9, 9, 6] }))
-    expect(notes()).toBe('Today isn\'t over, so the cost a day leaves it out.')
+    expect(notes()).toBe('Today isn\'t over, so the cost per day leaves it out.')
     expect(figures().map(row => row[2])).toEqual(['$9.00 a day, −37% from $14.29', '10 in the other period', '1,000 in the other period', '+50% from $10.00', '+$5.00 from $40.00'])
     expect(titles()[0]).toBe('From one cost to the other')
     expect(titles()).toContain('What changed')
@@ -351,7 +352,7 @@ describe('two periods', () => {
     vi.setSystemTime(new Date(2026, 11, 23, 9))
     mocks.getPeriodCompare.mockReturnValue(new Promise(() => {}))
     render(<ComparePage {...props({ view: 'periods' })} />)
-    expect([figures(), notes()]).toEqual([before, "December 22 wasn't over when this was read, so the cost a day leaves it out."])
+    expect([figures(), notes()]).toEqual([before, "December 22 wasn't over when this was read, so the cost per day leaves it out."])
   })
   it('holds the running totals together up to yesterday', async () => {
     await periods(periodSample({ range: ['2026-12-09', '2026-12-15'], cost: 70 }, { range: ['2026-12-16', '2026-12-22'], cost: 66, days: [11, 11, 11, 11, 11, 11, 0] }))
@@ -371,7 +372,7 @@ describe('two periods', () => {
   it('has no average for a period of today alone', async () => {
     await periods(periodSample({ range: ['2026-12-21', '2026-12-21'] }, { range: ['2026-12-22', '2026-12-22'], cost: 60 }))
     expect(figure('Cost at API prices')).toEqual(['$60.00', 'so far'])
-    expect(rows(card('Both periods in numbers')).map(row => row[0])).not.toContain('Cost a day')
+    expect(rows(card('Both periods in numbers')).map(row => row[0])).not.toContain('Cost per day')
     expect(titles()).not.toContain('The cost as it added up')
   })
   it('holds nothing against days without a record', async () => {

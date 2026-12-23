@@ -176,6 +176,18 @@ describe('the day hour by hour', () => {
     expect(Math.round(parseFloat(name.style.maxWidth))).toBe(181)
   })
 
+  it('writes it before the block where nothing fits behind it, and never over the name of the one before', async () => {
+    const names = async (first: [number, number]) => {
+      const view = await show(dayPayload(dayBlock({}, { list: [['s1', 0, 0, 0, at(22, first[0]), 44, 1, 0, 0, 'Fix the login'], ['s2', 0, 0, 0, at(22, 11, 30), 20, 1, 0, 0, 'Undo it']], count: 2, course: [{ at: [at(22, first[0]), at(22, first[0], first[1])] }, { at: [at(22, 11, 30), at(22, 11, 50)] }] })))
+      const shown = [...document.querySelectorAll<HTMLElement>('.cb-today-block > span')].map(name => [name.className.replace('cb-cut', '').trim(), name.textContent, Math.round(parseFloat(name.style.maxWidth))])
+      view.unmount(); clearPolledMemo()
+      return shown
+    }
+    expect(await names([9, 20])).toEqual([['after', 'Fix the login', expect.any(Number)]])
+    // The first holds its own name, so all up to it is free.
+    expect(await names([8, 80])).toEqual([['', 'Fix the login', NaN], ['before', 'Undo it', expect.any(Number)]])
+  })
+
   it('stops a check, and says when one failed', async () => {
     mocks.getYield.mockImplementation(never)
     await show()
@@ -338,15 +350,22 @@ describe('what is running now', () => {
 describe('which plan has room', () => {
   const plan = (provider: string, percent: number, planLabel: string) => ({ provider, connection: 'connected', planLabel, footerLines: [], primary: null, details: [{ label: 'Weekly', percent, resetsAt: new Date(2026, 11, 26).toISOString(), windowSeconds: 604_800 }] })
 
-  it('names the one with the most, what is left and what runs out', async () => {
+  it('leads with the one that runs out, then what is left on the others', async () => {
     // Half of the week has passed.
-    mocks.getQuota.mockResolvedValue([plan('claude', 0.9, 'Max'), plan('codex', 0.2, 'Plus')])
+    mocks.getQuota.mockResolvedValue([plan('codex', 0.2, 'Plus'), plan('claude', 0.9, 'Max')])
     await show()
-    const room = card('Codex Plus has the most room')
-    expect([...room.querySelectorAll('li')].map(row => row.textContent)).toEqual([expect.stringMatching(/^Codex PlusResets.*60% to spareWeekly$/), expect.stringMatching(/^Claude MaxRuns out.*90% usedWeekly$/)])
+    const room = card(/^Claude Max runs out (\D* )?\d\d:\d\d$/)
+    expect([...room.querySelectorAll('li')].map(row => row.textContent)).toEqual([expect.stringMatching(/^Claude MaxRuns out.*90% usedWeekly$/), expect.stringMatching(/^Codex PlusResets.*60% to spareWeekly$/)])
     expect(room.querySelectorAll('.alert')).toHaveLength(1)
     fireEvent.click(within(room).getByRole('button', { name: 'See all' }))
     expect(ways.go).toHaveBeenCalledWith('plans')
+  })
+
+  it('names the first of several, how many are used up, and the most room only where none is short', async () => {
+    const titleOf = async (...plans: unknown[]) => { clearPolledMemo(); mocks.getQuota.mockResolvedValue(plans); const view = await show(); const title = [...document.querySelectorAll('.cb-plan')][0]!.closest('.cb-tile')!.querySelector('h2')!.textContent; view.unmount(); return title }
+    expect(await titleOf(plan('codex', 0.8, 'Plus'), plan('claude', 0.9, 'Max'), plan('kimi', 0.1, 'Allegretto'))).toMatch(/^Claude Max runs out first, /)
+    expect(await titleOf(plan('codex', 0.2, 'Plus'), plan('claude', 1, 'Max'))).toBe('1 of 2 plans is used up')
+    expect(await titleOf(plan('codex', 0.2, 'Plus'), plan('claude', 0.4, 'Max'))).toBe('Codex Plus has the most room')
   })
 
   it('shows the limit that keeps a plan from being told', async () => {

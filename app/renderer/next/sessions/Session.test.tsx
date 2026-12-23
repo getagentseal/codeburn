@@ -432,6 +432,14 @@ describe('helpers and the story', () => {
     press('Show the helper')
     expect(document.querySelector('[data-helper="h1"]')).not.toBeNull()
   })
+  it('leads with little context reused where no cost can be named', async () => {
+    const why = whySample()
+    Object.assign(why, { findings: why.findings.filter(finding => finding.usd === null), calls: 9, tokens: { input: 42_000, output: 900, cacheRead: 58_000, cacheWrite: 0 } })
+    await show(why)
+    expect(card('It reused little of its context').textContent).toContain('58% of its own input came from the cache')
+    expect(screen.queryByText('Nothing stood out in its cost')).toBeNull()
+    expect(card('It reused little of its context').querySelectorAll('.cb-reason')).toHaveLength(why.findings.length)
+  })
   it('says how many steps are missing, and nothing else in their place', async () => {
     const why = whySample(), turn = why.turns[2]!
     turn.helpers[0]!.truncatedSteps = turn.helpers[0]!.steps.length; turn.helpers[0]!.steps = []

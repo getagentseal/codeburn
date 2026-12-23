@@ -21,7 +21,7 @@ import { costText, percentText, shortDay } from '../text'
 import { Alike } from './Alike'
 import { Duel, Lanes, Mirror, type DuelRow } from './charts'
 import type { CompareProps } from './Compare'
-import { amountText, answerOf, cheaper, closeText, COLORS, ENOUGH_SESSIONS, guessed, keepPair, mixOf, namesOf, pairOf, perPrompt, priceless, readPair, sharedEdits, sharedPart, sharedPrompts, sessionName, SIDES, steadier, sum, timesScale, typicalSession, unbroken, winsOf, type Pair, type Shared } from './pair'
+import { amountText, answerOf, averagePrompt, cheaper, closeText, COLORS, ENOUGH_SESSIONS, guessed, keepPair, mixOf, namesOf, pairOf, perPrompt, priceless, readPair, sharedEdits, sharedPart, sharedPrompts, sessionName, SIDES, steadier, sum, timesScale, unbroken, winsOf, type Pair, type Shared } from './pair'
 import { Stale } from '../notices/Trouble'
 import { useKept } from '../place'
 
@@ -188,6 +188,9 @@ function Kinds({ report, names, inSessions, workName, ways }: { report: CompareJ
   )
 }
 
+/** The measures whose name alone doesn't say what they are. */
+const EXPLAINED = new Set(['edit', 'clean', 'retries', 'cached'])
+
 /** All they did, by the measures the page always had. What they did differs, so none of it is called better. */
 function Measures({ report, names }: { report: CompareJsonReport; names: Pair<string> }) {
   const told = (label: string) => { const row = [...report.metrics, ...report.workingStyle].find(entry => entry.label === label); return { a: row?.valueA ?? null, b: row?.valueB ?? null } }
@@ -204,7 +207,7 @@ function Measures({ report, names }: { report: CompareJsonReport; names: Pair<st
   const rows: DuelRow[] = each.flatMap(({ key, value, text }) => {
     if (value.a === null || value.b === null) return []
     const texts = { a: text(value.a, 'a'), b: text(value.b, 'b') }, name = t(`next.compare.measure.${key}`)
-    return [{ key, name, at: halfway(value.a, value.b), text: texts, tip: () => ({ name, lines: SIDES.map(side => ({ name: names[side], amount: texts[side], color: COLORS[side] })), note: t(`next.compare.measure.${key}.is`) }) }]
+    return [{ key, name, ...(EXPLAINED.has(key) ? { sub: t(`next.compare.measure.${key}.is`) } : {}), at: halfway(value.a, value.b), text: texts, tip: () => ({ name, lines: SIDES.map(side => ({ name: names[side], amount: texts[side], color: COLORS[side] })) }) }]
   })
   const call = rows.find(row => row.key === 'call')
   return (
@@ -261,13 +264,13 @@ export function halfway(a: number, b: number): Pair<number> {
 function Behind({ prompts, names, toolName, ways }: { prompts: NonNullable<CompareJsonReport['prompts']>; names: Pair<string>; toolName: (id: string) => string; ways: Ways }) {
   const lists = { a: prompts.sessions.a.list, b: prompts.sessions.b.list }
   const scale = useMemo(() => timesScale([...lists.a, ...lists.b].map(perPrompt), activeRate()), [prompts, activeRate()])
-  const middle = { a: typicalSession(lists.a), b: typicalSession(lists.b) }
+  const average = { a: averagePrompt(prompts, 'a'), b: averagePrompt(prompts, 'b') }
   const mix = mixOf(prompts)
-  const title = middle.a !== null && middle.b !== null ? t('next.compare.lanes.typical', { a: unbroken(names.a), costA: amountText(middle.a, guessed(prompts, 'a')), b: unbroken(names.b), costB: amountText(middle.b, guessed(prompts, 'b')) }) : t('next.compare.lanes')
+  const title = average.a !== null && average.b !== null ? t('next.compare.lanes.average', { a: unbroken(names.a), costA: amountText(average.a, guessed(prompts, 'a')), b: unbroken(names.b), costB: amountText(average.b, guessed(prompts, 'b')) }) : t('next.compare.lanes')
   const missing = sum(SIDES, side => prompts.sessions[side].count - lists[side].length)
   const lanes = useMemo(() => scale && SIDES.map(side => ({
-    key: side, name: names[side], color: COLORS[side], middle: middle[side] === null ? null : scale.at(middle[side]!),
-    note: middle[side] === null ? priceless(prompts, side) ? t('next.sess.unpriced') : formatCount(lists[side].length, 'session') : t('next.compare.lanes.note', { sessions: formatCount(lists[side].length, 'session'), amount: amountText(middle[side]!, guessed(prompts, side)) }),
+    key: side, name: names[side], color: COLORS[side], middle: average[side] === null ? null : scale.at(average[side]!),
+    note: average[side] === null ? priceless(prompts, side) ? t('next.sess.unpriced') : formatCount(lists[side].length, 'session') : t('next.compare.lanes.note', { sessions: formatCount(lists[side].length, 'session'), amount: amountText(average[side]!, guessed(prompts, side)) }),
     dots: lists[side].map(session => {
       const name = sessionName(session, toolName), guess = session.estimated >= 0.01 * session.cost && session.estimated > 0, amount = amountText(perPrompt(session), guess), day = shortDay(localDateKey(new Date(session.startedAt)))
       return {

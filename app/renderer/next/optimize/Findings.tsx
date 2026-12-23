@@ -27,7 +27,7 @@ export function Findings({ report, sessions }: { report: OptimizeJsonReport; ses
   const [all, setAll] = useKept('findings.all', false)
   const small = all ? [] : smallOf(findings, chosen), groups = groupsOf(findings.filter(one => !small.includes(one)))
   const finding = findings.find(one => one.id === chosen) ?? groups[0]?.findings[0]
-  if (!finding) return <Card className="cb-optimize-alone" title={t('next.optimize.finds.none')} hint={t('next.optimize.finds.none.hint', { sessions: formatCount(summary.sessions, 'session') })} />
+  if (!finding) return <Card title={t('next.optimize.finds.none')} hint={t('next.optimize.finds.none.hint', { sessions: formatCount(summary.sessions, 'session') })} />
   return (
     <Card title={t(single(findings.length) ? 'next.optimize.finds.one' : 'next.optimize.finds.other', { count: findings.length.toLocaleString(localeTag()) })} hint={findings.length > 1 && t('next.optimize.finds.hint')}>
       <div className="cb-optimize-finds">

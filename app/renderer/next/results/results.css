@@ -1,5 +1,4 @@
 .cb .cb-results-rows { display: grid; gap: var(--space-16); }
-.cb .cb-results-ask .cb-head:last-child { margin-bottom: 0; }
 .cb .cb-results-ask .cb-hint { max-width: 92ch; }
 .cb .cb-below + .cb-meter { margin-top: var(--space-8); }
 .cb .cb-results-strata { display: grid; grid-template-columns: minmax(0, 1fr) 82px; column-gap: var(--space-10); }

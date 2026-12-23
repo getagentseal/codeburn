@@ -34,7 +34,7 @@ export function WorthCard({ rows, wide, older }: { rows: Worth[]; wide?: 'three'
   const idle = names('work'), bare = names('price'), shared = names('shared')
   return (
     <Card
-      wide={wide} className="cb-plans-card" title={older && !shown.length ? t('next.plans.worth.old') : worthTitle(rows)}
+      wide={wide} title={older && !shown.length ? t('next.plans.worth.old') : worthTitle(rows)}
       hint={older && !shown.length ? t('next.over.old.hint') : shown.length ? days.length === 1 ? t('next.plans.worth.since', { day: plainDay(days[0]) }) : t('next.plans.worth.renewed') : undefined}
     >
       {shown.length > 0 && (
@@ -84,7 +84,7 @@ export function BudgetsCard({ status, wide, onSet, onRemove }: { status: StatusJ
   const budgets = budgetsOf(status), free = freeTools(status)
   return (
     <Card
-      wide={wide} className="cb-plans-card" title={budgetTitle(budgets)} hint={t('next.plans.budget.hint')}
+      wide={wide} title={budgetTitle(budgets)} hint={t('next.plans.budget.hint')}
       action={free.length > 0 && !adding && <button type="button" className="cb-link" onClick={() => setAdding(true)}>{t('next.plans.budget.add')}</button>}
     >
       {budgets.length > 0 && (

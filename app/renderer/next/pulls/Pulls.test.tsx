@@ -124,6 +124,12 @@ describe('the figures', () => {
 })
 
 describe('the list', () => {
+  it('counts the work around the first one with it only where that is said', () => {
+    show(payload(many([{ ...merged, carriedUSD: 30 }, open])))
+    expect(screen.getByRole('heading', { level: 2, name: 'api #12 and the work around it cost the most, $40.00' })).toBeTruthy()
+    expect(text()).toContain('$30.00 is from work in the same sessions that never named it')
+  })
+
   it('says what each one is, what came after its review, and what it cost', () => {
     show()
     expect(screen.getByRole('heading', { level: 2, name: 'api #12 cost the most, $40.00' })).toBeTruthy()

@@ -33,7 +33,7 @@ const card = (title: string | RegExp) => screen.getByText(title, { selector: 'h2
 const figures = () => [...document.querySelectorAll('.cb-figures > div')].map(figure => [...figure.children].map(part => part.textContent))
 const rows = (of: HTMLElement) => [...of.querySelectorAll<HTMLElement>('.cb-row')].map(row => [...row.querySelectorAll('b, small, .r, .cb-link')].filter(part => !part.querySelector('b, small')).map(part => part.textContent))
 const table = (of: HTMLElement) => [...of.querySelectorAll('tr')].map(row => [...row.children].map(cell => cell.textContent))
-const behind = () => document.querySelectorAll<HTMLElement>('.cb-halves .cb-tile')[1]
+const behind = () => document.querySelector<HTMLElement>('.cb-halves > :last-child > .cb-tile')!
 const detail = () => document.querySelector<HTMLElement>('.cb-optimize-detail')!
 
 beforeEach(() => {

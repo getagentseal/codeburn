@@ -15,7 +15,7 @@ import { useKept } from '../place'
 import { idsOf, timeText, type Pull } from '../pulls/rules'
 import { stateText } from '../pulls/words'
 import { outcomeOf, resultsOf } from '../sessions/rows'
-import { ahead, asOfText, clockText, costText, helpersText, longDay, pastText, percentText } from '../text'
+import { ahead, asOfText, clockText, costText, helpersText, longDay, momentText, pastText, percentText } from '../text'
 import { openSession, type OnSession } from './DayCard'
 import { dearOf, decidingOf, missingOf, roomsOf, waitingOf, workedOf, type liveOf, type Worked } from './rules'
 import { amountOf, counted, nameOf } from './words'
@@ -86,9 +86,9 @@ export function RoomCard({ plans, ways }: { plans: PlanLook[] | 'failed'; ways: 
   const now = Date.now()
   const all = <button type="button" className="cb-link" onClick={() => ways.go('plans')}>{t('next.over.seeAll')}</button>
   if (plans === 'failed') return <Card title={t('next.over.plans.failed')} hint={t('next.over.plans.again')} action={all} />
-  const { rows, best, all: told } = roomsOf(plans)
+  const { rows, out, alone, best, all: told } = roomsOf(plans), short = rows.some(({ plan }) => (decidingOf(plan)?.rank ?? 3) < 2)
   return (
-    <Card title={best ? t(`next.today.room.${told ? 'best' : 'some'}`, { name: best.name }) : plansTitle(plans)} hint={rows.some(({ room }) => room !== null) && t('next.today.room.hint')} action={all}>
+    <Card title={out ? t(`next.today.room.${alone ? 'out' : 'first'}`, { name: out.name, when: momentText(decidingOf(out)!.at!, now) }) : best && !short ? t(`next.today.room.${told ? 'best' : 'some'}`, { name: best.name }) : plansTitle(plans)} hint={rows.some(({ room }) => room !== null) && t('next.today.room.hint')} action={all}>
       <ul>
         {rows.map(({ plan, room }) => {
           const look = decidingOf(plan)

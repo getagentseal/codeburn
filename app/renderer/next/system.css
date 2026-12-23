@@ -194,6 +194,7 @@
 .cb-tile { background: var(--tile); border-radius: var(--radius-tile); padding: var(--space-20) var(--space-22) var(--space-22); box-shadow: var(--shadow-tile); }
 .cb-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 16px; margin-bottom: var(--space-16); }
 .cb-head :is(h2, h3), .cb-h { font-size: 16px; font-weight: 600; line-height: 1.3; letter-spacing: -.012em; text-wrap: balance; }
+.cb-tile > .cb-head:last-child { margin-bottom: 0; }
 .cb-head .cb-hint { margin-top: 3px; }
 .cb-head > :first-child { flex: 1 1 150px; }
 .cb-tip { width: max-content; min-width: 150px; max-width: min(280px, calc(100vw - 16px)); padding: 7px 10px; border-radius: var(--radius-control); background: var(--tile); box-shadow: inset 0 0 0 1px var(--edge), var(--shadow-tip); font-size: 13px; }
@@ -575,7 +576,7 @@ button.cb-row:hover { background: var(--lift); }
 .cb-plan b { font-weight: 500; }
 .cb-plan small { display: block; font-size: 13px; line-height: 1.35; color: var(--sub); }
 .cb-plan .alert { color: var(--alert); font-weight: 500; }
-.cb-plan .limit { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) fit-content(50%); gap: 10px; align-items: center; }
+.cb-plan .limit { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) 40%; gap: 10px; align-items: center; }
 .cb-plan .limit small { font-size: 12px; }
 .cb-saving { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 14px; }
 .cb-saving > li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; padding: 9px 0; border-top: 1px solid var(--rule); }
@@ -587,7 +588,8 @@ button.cb-row:hover { background: var(--lift); }
 .cb-named > .cb-cut { min-width: 0; }
 .cb-by { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; font-size: 13px; color: var(--sub); }
 .cb-halves { display: flex; gap: var(--space-16); }
-.cb-halves:empty { display: none; }
+.cb-halves:not(:has(> * > *)), .cb-halves > :empty { display: none; }
+.cb-halves > div:not(.cb-tile) { display: flex; flex-direction: column; gap: var(--space-16); }
 .cb-halves > * { flex: 1 1 0; min-width: 0; }
 @container cb-page (max-width: 860px) {
   .cb-halves { flex-direction: column; }

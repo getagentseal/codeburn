@@ -7,7 +7,7 @@ import { Icon, type IconName } from '../icons'
 import type { Ways } from '../overview/open'
 import { useKept } from '../place'
 import { One } from './One'
-import { addsUp, costText, idsOf, isGuess, moneyText, splitOf, stateOf, STATES, type Pull, type Pulls, type State } from './rules'
+import { addsUp, costText, idsOf, isGuess, moneyText, otherWork, splitOf, stateOf, STATES, type Pull, type Pulls, type State } from './rules'
 import { roundsText, stateText } from './words'
 
 /** Beside the chosen one there is room for more. */
@@ -66,7 +66,7 @@ export function PullList({ pulls, chosen, onChoose, unpriced, ways }: {
     <section ref={box} className={`cb-tile cb-pulls-main${beside ? ' beside' : ''}${all ? ' long' : ''}`}>
       <div>
         <div className="cb-head">
-          <h2>{most ? t('next.pulls.list.top', { name, amount }) : t('next.pulls.list.title')}</h2>
+          <h2>{most ? t(otherWork(top) > 0 ? 'next.pulls.list.top.around' : 'next.pulls.list.top', { name, amount }) : t('next.pulls.list.title')}</h2>
           {kinds.length > 1 && (
             <Segments
               look="small" label={t('next.pulls.show')} value={state} onChange={setWanted}

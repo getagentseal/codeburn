@@ -7,7 +7,7 @@ import type { CohortObservation } from '../../lib/types'
 import { sessionsBehind, sizesOf } from './Alike'
 import { spaced, swarm } from './charts'
 import { halfway } from './Models'
-import { answerOf, cheaper, closeText, guessed, keepPair, middleOf, mixOf, namesOf, pairOf, priceless, readPair, sharedEdits, sharedPart, sharedPrompts, sessionName, steadier, timesScale, typicalSession, unbroken, winsOf, type Shared } from './pair'
+import { answerOf, averagePrompt, cheaper, closeText, guessed, keepPair, mixOf, namesOf, pairOf, priceless, readPair, sharedEdits, sharedPart, sharedPrompts, sessionName, steadier, timesScale, unbroken, winsOf, type Shared } from './pair'
 import { costsOf, editsOf, kindOf, modelOf, sessionOf } from './sample'
 
 beforeEach(() => { localStorage.clear(); setCurrentLocale('en'); setActiveCurrency({ code: 'USD', symbol: '$', rate: 1 }) })
@@ -98,11 +98,10 @@ describe('the same kind of work', () => {
 })
 
 describe('one session at a time', () => {
-  it('finds the middle', () => { expect([middleOf([]), middleOf([3]), middleOf([9, 1, 2]), middleOf([4, 1, 2, 10])]).toEqual([null, 3, 2, 3]) })
-  it('names a typical session from five on, by the cost of a prompt', () => {
-    const list = [1, 2, 3, 4, 50].map((cost, i) => sessionOf(String(i), cost, { prompts: 10 }))
-    expect(typicalSession(list)).toBeCloseTo(0.3)
-    expect(typicalSession(list.slice(1))).toBeNull()
+  it('has the average of all prompts from five sessions on', () => {
+    const kinds = [kindOf('coding', costsOf(1, { prompts: 90, cost: 45 }), costsOf(1)), kindOf('docs', costsOf(1, { prompts: 10, cost: 15 }), costsOf(1))]
+    const of = (count: number) => averagePrompt({ kinds, sessions: { a: { count, list: [] }, b: { count: 0, list: [] } }, unplaced: 0 }, 'a')
+    expect([of(5), of(4)]).toEqual([0.6, null])
   })
   it('is called by its name, else by where it ran', () => {
     expect(sessionName(sessionOf('1', 1), id => id)).toBe('Session 1')

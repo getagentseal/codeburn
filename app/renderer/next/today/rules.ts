@@ -128,8 +128,8 @@ export function dearOf({ live, worked }: { live: LiveSession; worked?: Worked },
 // --- which plan has room ---
 
 const ROOMY = 0.1
-/** By rank: lasts, can't be told, runs out, used up. */
-const PLACES = { 2: 0, 3: 1, 1: 2, 0: 3 }
+/** By rank: runs out, used up, lasts, can't be told. */
+const PLACES = { 1: 0, 0: 1, 2: 2, 3: 3 }
 
 /** What is left when its tightest limit starts again. Null where that can't be told or it runs out before. */
 export function roomOf(plan: PlanLook): number | null {
@@ -141,12 +141,15 @@ export function decidingOf({ looks }: PlanLook): PlanLook['looks'][number] | und
   return looks[0] && looks[0].rank < 2 ? looks[0] : looks.filter(look => look.rank === 3).sort((a, b) => b.used - a.used)[0] ?? looks[0]
 }
 
-/** The most room first, then what can't be told, then what runs out. `best` is only one of those that can be told, unless they are `all`. */
-export function roomsOf(plans: PlanLook[]): { rows: Array<{ plan: PlanLook; room: number | null }>; best: PlanLook | null; all: boolean } {
+/** What needs a look comes first, the soonest on top, then the most room. `out` is the one that runs out first, `alone` when no other does and none is used up.
+ *  `best` is only one of those that can be told, unless they are `all`. */
+export function roomsOf(plans: PlanLook[]): { rows: Array<{ plan: PlanLook; room: number | null }>; out: PlanLook | null; alone: boolean; best: PlanLook | null; all: boolean } {
   const place = (plan: PlanLook) => { const look = decidingOf(plan); return look ? PLACES[look.rank] : 4 }
-  const rows = plans.map(plan => ({ plan, room: roomOf(plan) })).sort((a, b) => place(a.plan) - place(b.plan) || (b.room ?? 0) - (a.room ?? 0))
-  const top = ahead(rows, one => one.room === null ? '' : percentText(one.room))
-  return { rows, best: plans.length > 1 && top && (top.room ?? 0) > ROOMY ? top.plan : null, all: plans.every(plan => plan.looks.length > 0 && decidingOf(plan)!.rank !== 3) }
+  const when = (plan: PlanLook) => decidingOf(plan)?.at ?? Infinity
+  const rows = plans.map(plan => ({ plan, room: roomOf(plan) })).sort((a, b) => place(a.plan) - place(b.plan) || (place(a.plan) < 2 ? when(a.plan) - when(b.plan) : (b.room ?? 0) - (a.room ?? 0)))
+  const short = rows.filter(({ plan }) => place(plan) < 2), first = short[0]?.plan
+  const top = ahead(rows.slice(short.length), one => one.room === null ? '' : percentText(one.room))
+  return { rows, out: first && !first.old && decidingOf(first)!.rank === 1 ? first : null, alone: short.length === 1, best: plans.length > 1 && top && (top.room ?? 0) > ROOMY ? top.plan : null, all: plans.every(plan => plan.looks.length > 0 && decidingOf(plan)!.rank !== 3) }
 }
 
 // --- what waits ---

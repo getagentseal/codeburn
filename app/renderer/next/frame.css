@@ -8,8 +8,17 @@
 .win-next > .ct > .body:has(> .cb-content) { margin: 0 calc(-1 * var(--sp-2)); padding: 24px 28px 28px; background: none; border-radius: 0; }
 
 .next-sidebar { box-sizing: border-box; flex: none; padding-top: 6px; overflow: hidden auto; transition: width var(--time-move) var(--ease); }
-.next-fold { display: flex; justify-content: flex-end; margin-bottom: 16px; }
+.next-fold { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; row-gap: 14px; margin-bottom: 14px; }
 .next-sidebar.narrow .next-fold { justify-content: center; }
+.next-brand { display: flex; align-items: center; gap: 9px; padding-left: 10px; font-size: 15px; }
+.next-brand b { font-weight: 600; }
+.next-brand img { height: 20px; }
+.next-sidebar.narrow .next-brand { padding: 0; }
+.next-sidebar.narrow .next-brand b { display: none; }
+/* Beside the window buttons there is no room for it. */
+:root[data-platform='darwin'] .next-fold { justify-content: flex-end; }
+:root[data-platform='darwin'] .next-brand { order: 1; flex-basis: 100%; }
+:root[data-platform='darwin'] .next-sidebar.narrow .next-brand { justify-content: center; }
 .next-sidebar .cb-page { flex: none; }
 .next-sidebar .next-refresh { margin-top: 0; }
 .next-sidebar .next-refresh .cb-cut::first-letter { text-transform: uppercase; }

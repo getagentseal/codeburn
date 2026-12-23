@@ -127,20 +127,14 @@ export const guessed = ({ kinds }: ComparePrompts, side: Side) => isEstimatedCos
 
 // --- one session at a time ---
 
-export function middleOf(values: number[]): number | null {
-  const sorted = [...values].sort((x, y) => x - y), half = sorted.length >> 1
-  if (!sorted.length) return null
-  return sorted.length % 2 ? sorted[half]! : (sorted[half - 1]! + sorted[half]!) / 2
-}
-
 /** Its title or first prompt, else where it ran. */
 export const sessionName = (session: Pick<PromptSession, 'name' | 'sessionId' | 'provider' | 'place'>, toolName: (id: string) => string) => session.name || unnamedText(session.sessionId, toolName(session.provider), session.place)
 
 export const perPrompt = (session: PromptSession) => session.cost / session.prompts
 
-/** What a prompt costs in the middle one of the sessions. */
-export function typicalSession(list: PromptSession[]): number | null {
-  return list.length < ENOUGH_SESSIONS ? null : middleOf(list.map(perPrompt))
+/** What a prompt cost on average, whatever the work: the number the Overview has too. */
+export function averagePrompt({ kinds, sessions }: ComparePrompts, side: Side): number | null {
+  return sessions[side].count < ENOUGH_SESSIONS ? null : sum(kinds, kind => kind[side].cost) / sum(kinds, kind => kind[side].prompts)
 }
 
 // --- what they were used for ---

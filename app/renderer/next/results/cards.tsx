@@ -7,7 +7,7 @@ import type { Section } from '../../pages'
 import { axisWidth, Columns, Grid, lettersOf, useWidth } from '../charts/Columns'
 import { tipOn, useMarks, walkMarks } from '../charts/Tip'
 import { Card } from '../overview/Card'
-import type { Worth } from '../plans/rules'
+import { wonOf, type Worth } from '../plans/rules'
 import { inRow, sentences, shownText } from '../plans/words'
 import { addsUp, moneyText, type Pulls } from '../pulls/rules'
 import { costText, monthName } from '../text'
@@ -108,7 +108,9 @@ export function PlansCard({ months, did, worth, why, filtered, now, go }: { mont
     ? t(`next.results.plans.${did.says}.${who.length ? 'one' : did.rows.length < did.of ? 'some' : 'all'}`, { name: inRow(who), count: whole(did.rows.length), all: whole(did.of), amount: costText(toUsd(Math.abs(did.work - did.price)), did.guess) })
     : latest!.cost > 0 ? t('next.results.plans.work', { amount: workedText(latest!), month }) : t('next.results.plans.months')
   const hint = did ? t(did.renewed ? 'next.results.plans.renewed' : 'next.results.plans.sofar', { work: costText(toUsd(did.work), did.guess), price: shownText(did.price), month }) : why
+  const { won } = wonOf(did?.rows ?? [])
   const foot = sentences([
+    !!did && did.rows.length > 1 && won > 0 && won < did.rows.length && t(won === 1 ? 'next.plans.worth.some.one' : 'next.plans.worth.some.other', { count: won, all: did.rows.length }),
     !!did && work.length > 1 && t('next.results.plans.past'),
     !!did && work.length > 1 && did.rows.length <= NAMES && t('next.results.plans.tools', { names: inRow(did.rows.flatMap(row => [row.name, ...row.also ?? []])) }),
     bare && t('next.results.plans.bare', { names: bare }), idle && t('next.plans.worth.idle', { names: idle }), shared && t('next.plans.worth.shared', { names: shared }),

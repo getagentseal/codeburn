@@ -93,17 +93,18 @@ export function OptimizePage({ period, provider, range, overview, refreshToken, 
         {stale && <Stale error={stale} />}
       </header>
       {report ? <Findings report={report} sessions={sessions} />
-        : found.error ? <Card className="cb-optimize-alone" title={t('next.optimize.finds.failed')} hint={found.error.message} action={<button type="button" className="cb-button plain" onClick={() => found.refresh()}>{t('next.optimize.again')}</button>} />
+        : found.error ? <Card title={t('next.optimize.finds.failed')} hint={found.error.message} action={<button type="button" className="cb-button plain" onClick={() => found.refresh()}>{t('next.optimize.again')}</button>} />
           : <Ghost label={t('next.optimize.finds.loading')} />}
-      <Shipped key={reportMemoKey('yield', period, provider, range)} check={check} block={data.overview} sessions={sessions} lifetime={period === 'lifetime' && !range} />
-      <div className="cb-halves">
-        {current.retryTax.totalUSD >= 0.005 && <ReworkCard current={current} ways={ways} />}
-        {fixesCard}
-      </div>
-      <div className="cb-halves">
-        {changedAgain(files).length > 0 && <FilesCard files={files} />}
-        {current.routingWaste.totalSavingsUSD >= 0.005 && <CheaperCard routing={current.routingWaste} ways={ways} />}
-      </div>
+      <Shipped key={reportMemoKey('yield', period, provider, range)} check={check} block={data.overview} sessions={sessions} lifetime={period === 'lifetime' && !range}>
+        <>
+          {current.retryTax.totalUSD >= 0.005 && <ReworkCard current={current} ways={ways} />}
+          {changedAgain(files).length > 0 && <FilesCard files={files} />}
+        </>
+        <>
+          {fixesCard}
+          {current.routingWaste.totalSavingsUSD >= 0.005 && <CheaperCard routing={current.routingWaste} ways={ways} />}
+        </>
+      </Shipped>
     </Page>
   )
 }

@@ -397,6 +397,13 @@ describe('the sidebar', () => {
     expect(screen.getByRole('button', { name: 'Breakdown' })).toHaveAttribute('aria-current', 'page')
   })
 
+  it('says whose app it is, with the logo in either width', () => {
+    const { container } = show()
+    const brand = container.querySelector('.next-brand')!
+    expect(brand.textContent).toBe('CodeBurn')
+    expect(brand.querySelector('img')!.getAttribute('src')).toMatch(/flame/)
+  })
+
   it('says how old the numbers are and refreshes them', () => {
     const { onRefresh } = show()
     fireEvent.click(screen.getByRole('button', { name: 'Refresh, refreshed 5s ago' }))

@@ -1,4 +1,3 @@
-.cb .cb-optimize-alone > .cb-head { margin-bottom: 0; }
 .cb .cb-optimize-finds { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: var(--space-22); }
 .cb .cb-optimize-finds > .cb-list { align-self: start; align-content: start; }
 .cb .cb-optimize-group { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }

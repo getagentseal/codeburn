@@ -99,12 +99,12 @@ export function PlansPage({ period, refreshToken = 0, userRefreshToken = 0, onCo
       <div className={motionClass('body', 'section-fade')}>
         <Page>
           {figures.length > 0 && <header><FigureList figures={figures} />{amounts.error && status && <Stale error={amounts.error} />}</header>}
-          {reading ? <Ghost label={t('next.over.plans.loading')} /> : !quota ? <Card className="cb-plans-card" title={t('next.over.plans.failed')} hint={t('next.over.plans.again')} action={failed} />
+          {reading ? <Ghost label={t('next.over.plans.loading')} /> : !quota ? <Card title={t('next.over.plans.failed')} hint={t('next.over.plans.again')} action={failed} />
             : plans.length > 0 && <Timeline plans={plans} limits={limits} silent={worth.filter(row => row.added).map(row => row.name)} chosen={limit?.key} onChoose={setChosen} now={now} />}
           {limit && <Detail key={limit.key} limit={limit} kept={history !== null} wide={beside(paid && !few)} now={now} />}
           {paid && <WorthCard rows={worth} wide={beside(few || limit)} older={older} />}
           {status ? <BudgetsCard status={status} wide={beside(few)} onSet={setBudget} onRemove={remove} />
-            : amounts.error ? <Card className="cb-plans-card" title={t('next.plans.money.failed')} hint={amounts.error.message} action={<button type="button" className="cb-link" onClick={amounts.refresh}>{t('next.plans.again')}</button>} /> : <Ghost label={t('next.plans.money.loading')} />}
+            : amounts.error ? <Card title={t('next.plans.money.failed')} hint={amounts.error.message} action={<button type="button" className="cb-link" onClick={amounts.refresh}>{t('next.plans.again')}</button>} /> : <Ghost label={t('next.plans.money.loading')} />}
           {quota && !reading && (
             <Connections
               plans={plans} rest={restOf(plans).filter(tool => !disabled.includes(tool)).flatMap(tool => quota.find(row => row.provider === tool) ?? [])} off={disabled}

@@ -80,7 +80,7 @@ describe('the figures', () => {
       ['A merged pull request', '$5.00', 'On average in December'],
       ['Merged pull requests', '2', 'December so far, 0 in November'],
       ['Work your plans did', '$364.70', 'At API prices, December so far'],
-      ['What those plans cost', '$100.00', 'A month, for 1 of 2 plans'],
+      ['What those plans cost', '$100.00', 'Per month, for 1 of 2 plans'],
     ])
     expect(text()).toContain('All tools and projects on this computer')
   })
@@ -432,11 +432,19 @@ describe('the plans', () => {
     expect(go).toHaveBeenCalledWith('plans')
   })
 
+  it('say how many of them did it when not all did', async () => {
+    stored.set('codeburn.planPrices', JSON.stringify({ 'codex|plus': { amount: 200, currency: 'USD' } }))
+    await show()
+    expect(titles().at(-1)).toMatch(/^Together, your plans did .* more work than they cost$/)
+    expect(own().textContent).toContain('One of 2 plans did at least its price in work so far')
+  })
+
   it('say the same as the Plans page', async () => {
     stored.set('codeburn.planPrices', JSON.stringify({ 'codex|plus': { amount: 20, currency: 'USD' } }))
     await show()
     const work = figures().find(([name]) => name === 'Work your plans did')!, cost = figures().find(([name]) => name === 'What those plans cost')!
-    expect([titles().at(-1), work[1], cost]).toEqual(['Your plans did $369.39 more work than they cost', '$489.39', ['What those plans cost', '$120.00', 'A month, for 2 plans']])
+    expect([titles().at(-1), work[1], cost]).toEqual(['Together, your plans did $369.39 more work than they cost', '$489.39', ['What those plans cost', '$120.00', 'Per month, for 2 plans']])
+    expect(own().textContent).not.toContain('did at least')
     cleanup()
     const asked = bridge.getPlans!.mock.calls[0]
     bridge.getPlans!.mockClear()

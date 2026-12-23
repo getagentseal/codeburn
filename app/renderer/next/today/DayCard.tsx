@@ -111,6 +111,7 @@ export function DayCard({ day, shown, onShown, block: read, now, running, active
               return { from: at, to: Math.max(at + LEAST, X(session.at.at(-1)!)) }
             })
             const lanes = lanesOf(spots, GAP), count = Math.max(...lanes) + 1, tall = tallOf(count)
+            const sides: Array<'inside' | 'after' | 'before' | undefined> = []
             return (
               <div key={row.project ?? ''} className="cb-today-project">
                 <div><b className={row.project ? 'cb-cut' : undefined}>{row.project ?? t('next.over.unknown')}</b><small>{row.cost > 0 ? `${isEstimatedCost(row.cost, row.estimated) ? '~' : ''}${formatMoney(row.cost)}` : ''}</small></div>
@@ -132,14 +133,17 @@ export function DayCard({ day, shown, onShown, block: read, now, running, active
                     // The longest stretch holds the name, or the free space behind the block does.
                     const stretches = Array.from({ length: session.at.length / 2 }, (_, n) => ({ x: (X(session.at[2 * n]!) - spot.from) / wide, w: pauses ? (X(session.at[2 * n + 1]!) - X(session.at[2 * n]!)) / wide : 1 }))
                     const longest = stretches.reduce((a, b) => b.w > a.w ? b : a)
-                    const inside = longest.w * wide >= NAME && kind !== 'unclear'
+                    const last = spots.findLastIndex((_, other) => other < i && lanes[other] === lanes[i])
+                    // Behind the one before it may stand that one's name.
+                    const ahead = sides[last] === 'after' ? 0 : spot.from - (last < 0 ? 0 : spots[last]!.to) - 2 * GAP
+                    const side = sides[i] = count > 3 ? undefined : longest.w * wide >= NAME && kind !== 'unclear' ? 'inside' : room >= NAME ? 'after' : ahead >= NAME ? 'before' : undefined
                     return (
                       <button
                         key={session.key} type="button" data-mark tabIndex={-1} className={`cb-today-block ${kind}`} aria-label={[row.project, name, amount, note].filter(Boolean).join(', ')} onClick={() => openSession(day, session, onSession)}
                         style={{ '--x': share(spot.from / width), '--w': share(wide / width), '--lane': lanes[i] }} {...tipOn(() => ({ name, amount, note }))}
                       >
                         {stretches.map((stretch, n) => <i key={n} className={kind === 'unclear' ? 'cb-hatch' : undefined} style={{ '--x': share(stretch.x), '--w': share(stretch.w) }} />)}
-                        {count <= 3 && (inside || room >= NAME) && <span className={inside ? 'cb-cut' : 'cb-cut after'} style={(inside ? { '--x': share(longest.x), '--w': share(longest.w) } : { maxWidth: room }) as CSSProperties}>{name}</span>}
+                        {side && <span className={side === 'inside' ? 'cb-cut' : `cb-cut ${side}`} style={(side === 'inside' ? { '--x': share(longest.x), '--w': share(longest.w) } : { maxWidth: side === 'after' ? room : ahead }) as CSSProperties}>{name}</span>}
                       </button>
                     )
                   })}

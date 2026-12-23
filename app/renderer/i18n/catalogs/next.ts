@@ -88,7 +88,7 @@ export const next: SectionCatalog = {
     'next.filter.computers': 'Ordinateurs',
     'next.filter.thisComputer': 'Cet ordinateur',
     'next.filter.allComputers': 'Tous les ordinateurs',
-    'next.filter.computersLocked': 'Les ordinateurs associés envoient le total de tous leurs projets : seul celui-ci peut être affiché tant que les projets sont filtrés',
+    'next.filter.computersLocked': 'Les ordinateurs associés envoient le total de tous leurs projets\u00a0: seul celui-ci peut être affiché tant que les projets sont filtrés',
     'next.accent.label': 'Couleur principale',
     'next.accent.hint': 'Pour les graphiques, les boutons et les liens',
     'next.accent.blue': 'Bleu',
