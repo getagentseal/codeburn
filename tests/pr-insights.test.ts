@@ -3,7 +3,7 @@ import { appendFile, mkdtemp, mkdir, writeFile, rm } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
 
-import { parseAllSessions, clearSessionCache } from '../src/parser.js'
+import { parseAllSessions, clearSessionCache, filterProjectsByDateRange } from '../src/parser.js'
 import { loadPricing } from '../src/models.js'
 import { nameRuns } from '../src/session-name.js'
 import { buildPrAttribution, foldedSessionRows } from '../src/sessions-report.js'
@@ -11,6 +11,7 @@ import { buildMenubarPayloadForRange } from '../src/usage-aggregator.js'
 import { buildSessionWhy } from '../src/session-why.js'
 import { createHead, ghPrCommands, isCommit, isPush, namedPr, prNumbersIn, prTitles, pushes, readsCode, rounds } from '../src/pr-signals.js'
 import { BASH_COMMAND_CAP, type ProjectSummary } from '../src/types.js'
+import { medianTimeToFirstEditMs } from '../src/workflow-insights.js'
 
 // One orchestrator session in the shape Claude Code writes it: pr-link entries,
 // Agent spawns with their results, subagent transcripts whose first user line is
@@ -230,6 +231,15 @@ describe('local PR signals', () => {
   it('leaves a run alone that no listed session holds', () => {
     const { rows } = buildPrAttribution(projects)
     expect(nameRuns(rows, [])).toEqual(rows)
+  })
+
+  it('counts the first edit from its prompt also when the period starts in between', async () => {
+    const at = (time: string) => `2026-10-12T${time}:00.000Z`, day = (from: string, to: string) => ({ start: new Date(at(from)), end: new Date(at(to)) })
+    await writeFile(join(configDir, 'projects', 'prins-proj', 'late.jsonl'), user(at('11:50'), 'fix the bug') + asst(at('11:55'), []) + asst(at('12:05'), []) + asst(at('12:10'), [{ name: 'Edit', input: { file_path: `${CWD}/a.ts`, old_string: 'a', new_string: 'b' } }]))
+    clearSessionCache()
+    const cut = await parseAllSessions(day('12:00', '13:00'), 'all'), whole = await parseAllSessions(day('11:00', '13:00'), 'all')
+    expect([cut, filterProjectsByDateRange(filterProjectsByDateRange(whole, day('11:52', '13:00')), day('12:00', '13:00'))].map(projects => medianTimeToFirstEditMs(projects, true))).toEqual([20 * 60_000, 20 * 60_000])
+    expect(cut[0]!.sessions[0]!.turns[0]!.timestamp).toBe(at('12:05'))
   })
 
   it('says how long the first edit took, from the start and from its own prompt', async () => {

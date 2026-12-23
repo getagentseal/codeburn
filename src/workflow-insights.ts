@@ -72,16 +72,20 @@ function callHasEditTools(tools: string[]): boolean {
   return tools.some(t => EDIT_TOOLS.has(t))
 }
 
+// What a tool sends while the work on a prompt goes on.
+const SENT_BY_TOOL = /^\s*(<task-notification|<system-reminder|Stop hook feedback|This session is being continued)/i
+
 /// Per-session ms from the session's first turn to the first assistant call
 /// that used an edit-family tool. Returns null for sessions that never edited,
 /// so those are excluded from the median rather than counted as zero.
 /// `sincePrompt` counts from the prompt that led to it instead: not the earlier
-/// questions, the waiting for the person, or a start the period cuts off.
+/// questions or the waiting for the person. Null where that prompt isn't known.
 export function sessionTimeToFirstEditMs(session: ProjectSummary['sessions'][number], sincePrompt = false): number | null {
   const startMs = Date.parse(session.turns[0]?.timestamp ?? '')
   if (Number.isNaN(startMs)) return null
+  let fromMs = sincePrompt ? NaN : startMs
   for (const turn of session.turns) {
-    const fromMs = !sincePrompt ? startMs : turn.userMessage.trim() ? Date.parse(turn.timestamp) : NaN
+    if (sincePrompt && !SENT_BY_TOOL.test(turn.userMessage)) fromMs = turn.userMessage.trim() ? Date.parse(turn.promptedAt ?? turn.timestamp) : NaN
     for (const call of turn.assistantCalls) {
       if (!callHasEditTools(call.tools)) continue
       const editMs = Date.parse(call.timestamp)

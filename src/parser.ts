@@ -4298,7 +4298,7 @@ function classifiedTurnSlicedToRange(turn: ClassifiedTurn, dateRange: DateRange)
   const inRangeCalls = callsInRange(turn.assistantCalls, dateRange)
   if (!inRangeCalls) return null
   if (inRangeCalls.length === turn.assistantCalls.length) return turn
-  return { ...turn, assistantCalls: inRangeCalls, timestamp: inRangeCalls[0]!.timestamp }
+  return { ...turn, assistantCalls: inRangeCalls, timestamp: inRangeCalls[0]!.timestamp, promptedAt: turn.promptedAt ?? turn.timestamp }
 }
 
 // Predicate variant of classifiedTurnSlicedToRange for filters that select
@@ -4311,7 +4311,7 @@ function classifiedTurnSlicedToCalls(turn: ClassifiedTurn, keep: (call: ParsedAp
   const kept = turn.assistantCalls.filter(keep)
   if (kept.length === 0) return null
   if (kept.length === turn.assistantCalls.length) return turn
-  return { ...turn, assistantCalls: kept, timestamp: kept[0]!.timestamp }
+  return { ...turn, assistantCalls: kept, timestamp: kept[0]!.timestamp, promptedAt: turn.promptedAt ?? turn.timestamp }
 }
 
 // Day-set variant of classifiedTurnSlicedToRange for the menubar/history day
@@ -4324,7 +4324,7 @@ function classifiedTurnSlicedToDays(turn: ClassifiedTurn, days: Set<string>): Cl
   })
   if (inRangeCalls.length === 0) return null
   if (inRangeCalls.length === turn.assistantCalls.length) return turn
-  return { ...turn, assistantCalls: inRangeCalls, timestamp: inRangeCalls[0]!.timestamp }
+  return { ...turn, assistantCalls: inRangeCalls, timestamp: inRangeCalls[0]!.timestamp, promptedAt: turn.promptedAt ?? turn.timestamp }
 }
 
 // A failed source is re-read at most this often while its fingerprint holds.
