@@ -1,12 +1,10 @@
-/// The larger boxes: keys, one session, one plan, and the fixes made earlier.
+/// The larger boxes: keys, one plan, and the fixes made earlier.
 
 import type { PlanView } from '../data/plans.js'
-import type { SessionView } from '../data/period.js'
 import { fixedPanel } from '../pages/optimize.js'
 import { type Context, isSmall, roundAmount } from '../panels/context.js'
 import { limitBar, limitNote, usedText } from '../panels/plans.js'
-import { sessionDetails } from '../panels/sessions.js'
-import { box, centered, CLOSE, coverPage } from './box.js'
+import { box, centered, coverPage } from './box.js'
 
 const KEYS: Array<[keys: string, does: string]> = [
   ['Click', 'open anything'], ['Wheel', 'scroll the panel under the mouse'], ['Shift + drag', 'select text'], ['Arrows, 1-6', 'time'], ['d', 'one day, the arrows change it'], ['i s e l o c', 'the pages'], ['Tab', 'next panel'],
@@ -29,12 +27,6 @@ export function helpBox({ screen }: Context): void {
     screen.put(x, y, key, 'orange', { bold: true })
     screen.put(x + KEY_ROOM, y, screen.cut(does, width - KEY_ROOM - 1), 'ink')
   })
-}
-
-export function sessionBox(ctx: Context, session: SessionView): void {
-  const { screen, data } = ctx, prompts = data.insights[session.id]?.prompts.length ?? 0
-  const area = centered(screen, Math.min(screen.width - 4, 74), Math.min(screen.height - 2, 18 + Math.min(prompts, 14)))
-  sessionDetails(ctx, box(screen, area, 'pink', { title: `${screen.chars.back} Back`, open: { ...CLOSE, tip: 'Back' } }), session)
 }
 
 export function planBox(ctx: Context, plan: PlanView): void {

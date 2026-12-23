@@ -34,6 +34,8 @@ export const SESSIONS: Session[] = [
   { id: 'd', title: 'Fix the login redirect', project: 'atlas', model: 'local-model', tool: 'opencode', start: at(18, 14), cost: 0, prompts: 2 },
 ]
 
+const stored = (date: string, cost: number): MenubarPayload['history']['daily'][number] => ({ date, cost, savingsUSD: 0, calls: Math.round(cost * 30), inputTokens: 1_000, outputTokens: 2_000, cacheReadTokens: 90_000, cacheWriteTokens: 7_000, topModels: [] })
+
 export function payload({ buckets = [...Array(24).keys()], models, sessions = SESSIONS, before = 7, unpriced = [], hydration, projects, unplaced = 0 }: Made = {}): MenubarPayload {
   const flat = (cost: number, hour: number): number[] => buckets.map((_, i) => i === hour ? cost : 0)
   const byModel = models ?? { 'Opus 4.8': flat(6.4, Math.min(9, buckets.length - 1)), 'GPT-5.5': flat(2.1, Math.min(11, buckets.length - 1)), 'Sonnet 5': flat(1.5, Math.min(13, buckets.length - 1)) }
@@ -70,7 +72,7 @@ export function payload({ buckets = [...Array(24).keys()], models, sessions = SE
       tools: usage(['Bash', 'Read', 'Edit', 'Write', 'WebSearch']), mcpServers: usage(['browser', 'issue-tracker-with-a-long-name']), skills: [{ name: 'review', turns: 4, cost: 1 }], subagents: [{ name: 'explorer', calls: 9, cost: 1.1 }],
       workflow: { corrections: 3, correctionRate: 0.06, medianTimeToFirstEditMs: 240_000 }, topReworkedFiles: [{ path: 'src/map.ts', edits: 7, sessions: 2 }], identities: [{ label: 'ada', cost: total }], pricingCoverage: 0.98,
     },
-    history: { daily: [{ date: '2026-03-17', cost: 8 }, { date: '2026-03-18', cost: total }] },
+    history: { daily: [stored('2026-03-17', 8), stored('2026-03-18', total)] },
     liveSessions: { windowSeconds: 300, sessions: [{ id: 'a', provider: 'claude', project: 'atlas', branch: 'feat/map-view', model: 'Opus 4.8', contextTokens: 120_000, contextWindow: 200_000, startedAt: at(18, 9, 12).toISOString(), lastActivityAt: NOW.toISOString(), idleSeconds: 4 }] },
     overview: block, ...(hydration ? { hydration: { complete: false, ...hydration } } : {}),
   } as unknown as MenubarPayload
@@ -95,7 +97,7 @@ export function fullData(change: Partial<Data> = {}): Data {
     ...emptyData(), plans: PLANS, live: payload().liveSessions!.sessions,
     periods: { today: view('today'), week: { ...days, id: 'week' }, '30days': days, month: { ...days, id: 'month' }, all: { ...days, id: 'all' }, lifetime: { ...days, id: 'lifetime' } },
     details: { today: report, week: report, '30days': report, month: report, all: report, lifetime: report },
-    shell: { today: [{ name: 'npm', calls: 80 }, { name: 'git', calls: 41 }] }, daily: new Map([['2026-03-17', 8]]), yesterday: { day: '2026-03-17', costs: Array.from({ length: 24 }, (_, hour) => hour / 10) },
+    shell: { today: [{ name: 'npm', calls: 80 }, { name: 'git', calls: 41 }] }, daily: new Map(DAYS.map((day, i) => [day, { cost: i % 7 * 31.5 + i % 3, calls: i % 7 * 90, tokens: { sum: i % 7 * 100_000, kinds: { input: i % 7 * 1_000, output: i % 7 * 2_000, read: i % 7 * 90_000, written: i % 7 * 7_000 } } }])), yesterday: { day: '2026-03-17', costs: Array.from({ length: 24 }, (_, hour) => hour / 10) },
     computer: { cores: [0.9, 0.4, 0.2, 0.1, 0, 0, 0.5, 0.3], memory: { used: 11e9, total: 16e9 }, agents: { names: ['claude'], cores: 0.4, memory: 1.2e9 } },
     findings: {
       summary: { healthScore: 64, healthGrade: 'C', findingCount: 2, potentialSavingsCostUSD: 41.2 },
@@ -111,7 +113,11 @@ export function fullData(change: Partial<Data> = {}): Data {
       metrics: [{ section: '', label: 'One-shot rate', valueA: 81, valueB: 77, formatFn: 'percent', winner: 'a' }, { section: '', label: 'Cost / edit', valueA: 2.4, valueB: null, formatFn: 'cost', winner: 'none' }, { section: '', label: 'Self-correction', valueA: 1, valueB: 2, formatFn: 'percent', winner: 'a' }],
       categories: [{ category: 'coding', turnsA: 9, editTurnsA: 9, oneShotRateA: 80, turnsB: 9, editTurnsB: 9, oneShotRateB: 85, winner: 'b' }], workingStyle: [{ label: 'Delegation rate', valueA: 7, valueB: 3, formatFn: 'percent' }],
     } },
-    insights: { a: { parts: { input: 0.1, output: 2, read: 1.8, written: 2.5 }, prompts: Array.from({ length: 12 }, (_, i) => ({ at: at(18, 9, 12 + i), text: `Step ${i} of the map view`, cost: 0.5 })) } },
+    insights: { a: {
+      parts: { input: 0.1, output: 2, read: 1.8, written: 2.5 }, tokens: { input: 12_000, output: 24_000, read: 1_800_000, written: 144_000 }, models: [{ name: 'Opus 4.8', cost: 5.9 }, { name: 'Haiku 4.5', cost: 0.5 }], helpers: { count: 3, cost: 1.75 },
+      notes: [{ text: 'Prompt 4 cost 6 times a usual one', cost: 2.2, estimated: false }, { text: 'Its first call already held 48.0K tokens', cost: 0.9, estimated: true }, { text: 'Prompt 2 waited 9 min', cost: null, estimated: false }],
+      prompts: Array.from({ length: 12 }, (_, i) => ({ at: at(18, 9, 12 + i), text: `Step ${i} of the map view`, cost: 0.5, minutes: i, calls: i + 2, helperCost: i === 3 ? 1.75 : 0 })),
+    } },
     ...change,
   }
 }

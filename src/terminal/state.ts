@@ -13,8 +13,8 @@ export const dayPeriod = (day: string): DayId => `day:${day}`
 export const dayOf = (period: PeriodId): string | null => period.startsWith('day:') ? period.slice(4) : null
 export const SPLITS = ['project', 'model', 'tool', 'work', 'branch'] as const
 export type SplitId = typeof SPLITS[number]
-export type BreakdownTab = SplitId | 'actions' | 'other'
-export const BREAKDOWN_TABS: readonly BreakdownTab[] = [...SPLITS, 'actions', 'other']
+export type BreakdownTab = SplitId | 'day' | 'actions' | 'other'
+export const BREAKDOWN_TABS: readonly BreakdownTab[] = [...SPLITS, 'day', 'actions', 'other']
 
 /// What the Overview shows below its figures, in its order. Each can be hidden.
 export const PANELS = ['chart', 'plans', 'project', 'model', 'work', 'tool', 'sessions', 'tools', 'shell', 'servers', 'skills'] as const

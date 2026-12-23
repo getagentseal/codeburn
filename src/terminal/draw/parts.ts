@@ -32,14 +32,14 @@ export function panel(screen: Screen, area: Area, tone: Tone, options: PanelOpti
   screen.put(x, bottom, frame.bottomLeft + frame.across.repeat(Math.max(0, w - 2)) + frame.bottomRight, tone, line)
 
   let at = x + 2
-  const label = (from: number, row: number, text: string, color: Tone, style: Style, open?: Link): number => {
-    const padded = ` ${text} `
+  const tabs = options.tabs ?? [], isTight = tabs.reduce((sum, tab) => sum + textWidth(tab.label) + 2, 0) > w - 4
+  const label = (from: number, row: number, text: string, color: Tone, style: Style, open?: Link, padded = ` ${text} `): number => {
     if (open) screen.click({ x: from, y: row, w: textWidth(padded), h: 1 }, open.action, open.tip)
     return screen.put(from, row, padded, color, style)
   }
-  for (const tab of options.tabs ?? []) {
-    if (at + textWidth(tab.label) + 2 > end) break
-    at = label(at, y, tab.label, tab.active ? tone : 'sub', { bold: tab.active, underline: tab.active && screen.coarse }, tab.active ? undefined : { action: tab.action, tip: `Show ${tab.label.toLowerCase()}` })
+  for (const tab of tabs) {
+    if (at + textWidth(tab.label) + (isTight ? 1 : 2) > end) break
+    at = label(at, y, tab.label, tab.active ? tone : 'sub', { bold: tab.active, underline: tab.active && screen.coarse }, tab.active ? undefined : { action: tab.action, tip: `Show ${tab.label.toLowerCase()}` }, isTight ? `${tab.label} ` : undefined)
   }
   if (options.title) at = label(at, y, screen.cut(options.title, w - 6), tone, { bold: true }, options.open)
   if (options.note && textWidth(options.note) + 4 <= end - at) label(end - 2 - textWidth(options.note) - 1, y, options.note, options.noteTone ?? 'sub', {}, options.noteOpen)

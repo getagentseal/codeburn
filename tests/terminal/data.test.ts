@@ -4,8 +4,10 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { getConfigDir } from '../../src/config.js'
+import type { SessionWhy, WhyFinding } from '../../src/session-why.js'
 import { agentsFrom, coreLoads, usedFromVmStat } from '../../src/terminal/data/computer.js'
 import { type Data, emptyData, EVERYTHING, type Need, needs, periodNeed, type Scope } from '../../src/terminal/data/data.js'
+import { insightOf } from '../../src/terminal/data/insight.js'
 import { inBucket, periodView, withSessionDetails } from '../../src/terminal/data/period.js'
 import { limitView, modelOf, newerPlans, type PlanReading, planViews, readPlansFrom, windowSeconds, withToolsInUse } from '../../src/terminal/data/plans.js'
 import { Server } from '../../src/terminal/data/server.js'
@@ -13,6 +15,35 @@ import { Store } from '../../src/terminal/data/store.js'
 import { saveChoices, savedChoices } from '../../src/terminal/io/colors.js'
 import { initialState, type State } from '../../src/terminal/state.js'
 import { at, fullData, NOW, payload, PLANS } from './fixture.js'
+
+describe('what stood out in a session', () => {
+  const said = (...findings: Array<Record<string, unknown>>): Array<[string, number | null, boolean]> => {
+    const nothing = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, webSearch: 0 }, all = findings.map(finding => ({ id: '', usd: 1, share: 0.4, turn: 3, ...finding })) as unknown as WhyFinding[]
+    return insightOf({ parts: nothing, tokens: nothing, models: [], helperCount: 0, helperCost: 0, turns: [], findings: all } as unknown as SessionWhy).notes.map(note => [note.text, note.cost, note.estimated])
+  }
+
+  it('is said in few words, with what is estimated marked as such', () => {
+    expect(said({ kind: 'helpers', direct: 2, nested: 1, loose: 0 })).toEqual([['Prompt 3 started 3 helpers', 1, false]])
+    expect(said({ kind: 'hotspot', usd: 6, median: 1 })).toEqual([['Prompt 3 cost 6 times a usual one', 6, false]])
+    expect(said({ kind: 'hotspot', usd: 1.5, median: 1 })).toEqual([['Prompt 3 is 40% of all of it', 1.5, false]])
+    expect(said({ kind: 'reread', avgTokens: 140_000 })).toEqual([['Read its own past again, 140.0K tokens in each call', 1, false]])
+    expect(said({ kind: 'failed', tool: 'Bash', userStopped: false, afterCalls: 4 })).toEqual([['Bash failed, 4 calls until it worked', 1, false]])
+    expect(said({ kind: 'failed', tool: 'Bash', userStopped: false, afterCalls: null, usd: null })).toEqual([['Bash failed', null, false]])
+    expect(said({ kind: 'failed', tool: 'Edit', userStopped: true, afterCalls: null, usd: null })).toEqual([['You stopped Edit', null, false]])
+    expect(said({ kind: 'carry', estimate: true, source: 'tool', tool: 'Read', tokens: 25_000, calls: 30 })).toEqual([['One Read result of 25.0K tokens stayed for 30 calls', 1, true]])
+    expect(said({ kind: 'prefix', estimate: true, tokens: 48_000 })).toEqual([['Its first call already held 48.0K tokens', 1, true]])
+    expect(said({ kind: 'idle', usd: null, timeMs: 720_000, endedBy: 'helper' })).toEqual([['Prompt 3 waited 12 min for its helpers', null, false]])
+    expect(said({ kind: 'slowCall', usd: null, timeMs: 180_000 })).toEqual([['Prompt 3 had one answer that took 3 min', null, false]])
+  })
+
+  it('starts with the dearest, and says once what is the same for many prompts', () => {
+    const large = (turn: number, usd: number): Record<string, unknown> => ({ kind: 'coordination', turn, usd, model: 'Opus 5.5' })
+    expect(said({ kind: 'idle', usd: null, timeMs: 720_000, endedBy: 'prompt' }, { kind: 'hotspot', usd: 4, median: 1 }, large(3, 2), large(5, 3))).toEqual([
+      ['2 prompts used Opus 5.5 mostly to run tools', 5, false], ['Prompt 3 cost 4 times a usual one', 4, false], ['Prompt 3 waited 12 min', null, false],
+    ])
+    expect(said(large(7, 2))).toEqual([['Prompt 7 used Opus 5.5 mostly to run tools', 2, false]])
+  })
+})
 
 describe('a period', () => {
   it('counts a session and its helpers once', () => {

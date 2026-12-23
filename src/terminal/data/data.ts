@@ -10,22 +10,20 @@ import type { SessionWhy } from '../../session-why.js'
 import { createMoney, dateOf, dayKey, type Money } from '../draw/numbers.js'
 import { dayOf, dayPeriod, type PeriodId, type State } from '../state.js'
 import type { ComputerView } from './computer.js'
-import { type PeriodView, periodView, type SessionDetailRow, type SessionView, type Usage, withSessionDetails } from './period.js'
+import { type Insight, insightOf } from './insight.js'
+import { type PeriodView, periodView, type SessionDetailRow, type SessionView, type Tokens, type Usage, withSessionDetails } from './period.js'
 import type { PlanReading } from './plans.js'
 
-export type Insight = {
-  /// What each kind of token cost.
-  parts: { input: number; output: number; read: number; written: number }
-  prompts: Array<{ at: Date; text: string; cost: number }>
-}
+export type DayUse = { cost: number; tokens: Tokens; calls: number }
+const dayUse = ({ cost, calls, inputTokens: input, outputTokens: output, cacheReadTokens: read, cacheWriteTokens: written }: MenubarPayload['history']['daily'][number]): DayUse => ({ cost, calls, tokens: { sum: input + output + read + written, kinds: { input, output, read, written } } })
 
 export type Data = {
   money: Money
   periods: Partial<Record<PeriodId, PeriodView>>
   details: Partial<Record<PeriodId, SessionDetailRow[]>>
   shell: Partial<Record<PeriodId, Usage[]>>
-  /// Cost of each stored day, whatever period is on screen.
-  daily: ReadonlyMap<string, number>
+  /// Each stored day, whatever period is on screen.
+  daily: ReadonlyMap<string, DayUse>
   /// Cost of each hour of the day before `today`.
   yesterday: { day: string; costs: number[] } | null
   /// Null until CodeBurn has looked for running sessions.
@@ -121,7 +119,7 @@ function takePeriod(period: PeriodId, data: Data, answer: unknown, now: Date): P
   return {
     money: createMoney({ symbol: currency.symbol, rate: currency.rate, digits: getFractionDigits(currency.code) }),
     periods: { ...data.periods, [period]: details ? withSessionDetails(view, details) : view },
-    daily: new Map(payload.history.daily.map(day => [day.date, day.cost])),
+    daily: new Map(payload.history.daily.map(day => [day.date, dayUse(day)])),
     firstDay: payload.overview!.firstDay ?? data.firstDay,
     readAt: { ...data.readAt, [period]: now },
     empty: payload.overview!.firstDay === null && view.calls === 0 && !isPart(data.scope),
@@ -187,13 +185,7 @@ const pairNeed = (left: string, right: string, scope: Scope): Need => ({
 /// A session that just had an answer will have another one soon.
 const insightNeed = ({ id, start, end }: SessionView, now: Date): Need => ({
   key: `insight:${id}`, maxAge: now.getTime() - (end ?? start).getTime() < STILL_AT_WORK ? INSIGHT_AGE : Infinity, alone: true, args: ['sessions', '--id', id, '--why', '--format', 'json'],
-  take: (data, answer) => {
-    const { parts, turns } = answer as SessionWhy
-    return { insights: { ...data.insights, [id]: {
-      parts: { input: parts.input, output: parts.output, read: parts.cacheRead, written: parts.cacheWrite },
-      prompts: turns.map(turn => ({ at: new Date(turn.ts), text: turn.prompt.kind === 'system' ? 'Started by the tool itself' : turn.prompt.text.replace(/\s+/g, ' ').trim(), cost: turn.cost })),
-    } } }
-  },
+  take: (data, answer) => ({ insights: { ...data.insights, [id]: insightOf(answer as SessionWhy) } }),
 })
 
 /// The two models with the most edits say the most about each other.

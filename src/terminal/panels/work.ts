@@ -15,29 +15,29 @@ type Measure = {
   unit: string
   /// The payload stops after this many.
   cut?: number
-  rows: (ctx: Context, period: PeriodView) => Array<{ name: string; value: number; text: string }> | null
+  rows: (ctx: Context, period: PeriodView) => Row[] | null
 }
+type Row = { name: string; value: number; text: string; times?: string }
 
-const calls = (rows: Array<{ name: string; calls: number }>): Array<{ name: string; value: number; text: string }> => rows.map(row => ({ name: row.name, value: row.calls, text: count(row.calls) }))
-const costs = (ctx: Context, rows: Array<{ name: string; cost: number }>): Array<{ name: string; value: number; text: string }> =>
-  rows.filter(row => row.cost > 0).map(row => ({ name: row.name, value: row.cost, text: ctx.data.money.short(row.cost) }))
+const calls = (rows: Array<{ name: string; calls: number }>): Row[] => rows.map(row => ({ name: row.name, value: row.calls, text: count(row.calls) }))
+const costs = (ctx: Context, rows: Array<{ name: string; cost: number; calls?: number }>): Row[] =>
+  rows.map(row => ({ name: row.name, value: row.cost, text: ctx.data.money.short(row.cost), times: row.calls === undefined ? undefined : `${count(row.calls)}x` }))
 
 const MEASURES = {
   tools: { title: 'Agent tools', tone: 'teal', unit: 'calls', cut: 10, rows: (_, period) => calls(period.tools) },
   shell: { title: 'Shell commands', tone: 'amber', unit: 'calls', rows: ctx => { const rows = ctx.data.shell[shownPeriodId(ctx)]; return rows ? calls(rows) : null } },
   servers: { title: 'MCP servers', tone: 'pink', unit: 'calls', cut: 10, rows: (_, period) => calls(period.servers) },
-  skills: { title: 'Skills and agents', tone: 'violet', unit: 'times', rows: (_, period) => calls(period.skills) },
+  skills: { title: 'Skills and agents', tone: 'violet', unit: 'cost', rows: (ctx, period) => costs(ctx, period.skills) },
   tokens: {
     title: 'Tokens', tone: 'blue', unit: 'all tools', rows: (ctx, { tokens, tokensAtLeast: least }) => [['Read again', tokens.read], ['Kept for reuse', tokens.written], ['New input', tokens.input], ['Answers', tokens.output]]
       .map(([name, value]) => ({ name: name as string, value: value as number, text: least && !value ? '?' : atLeast(ctx, least) + compact(value as number) })),
   },
-  helpers: { title: 'Helpers', tone: 'violet', unit: 'cost', rows: (ctx, period) => costs(ctx, period.helpers) },
-  accounts: { title: 'Claude accounts', tone: 'green', unit: 'cost', rows: (ctx, period) => costs(ctx, period.accounts) },
+  accounts: { title: 'Claude accounts', tone: 'green', unit: 'cost', rows: (ctx, period) => costs(ctx, period.accounts.filter(account => account.cost > 0)) },
 } satisfies Record<string, Measure>
 
 export type MeasureId = keyof typeof MEASURES
 export const ACTION_MEASURES = ['tools', 'shell', 'servers', 'skills'] satisfies MeasureId[]
-export const OTHER_MEASURES: MeasureId[] = ['tokens', 'helpers', 'accounts']
+export const OTHER_MEASURES: MeasureId[] = ['tokens', 'accounts']
 
 export const measureTitle = (id: MeasureId): string => MEASURES[id].title
 
@@ -49,9 +49,10 @@ export function measurePanel(ctx: Context, area: Area, id: MeasureId, open?: { a
   const room = panel(screen, area, measure.tone, { title: measure.title, open, note: rows?.length ? (!open && measure.cut && rows.length >= measure.cut ? `first ${measure.cut}, ` : '') + measure.unit : '' })
   if (!rows) { waiting(ctx, room, id === 'shell' && period ? `shell:${period.id}` : `period:${state.period}`); return }
   const most = Math.max(...rows.map(row => row.value), 0)
-  if (!most) { screen.put(room.x, room.y, 'None used', 'sub'); return }
+  if (!rows.length || (!most && !rows.some(row => row.times))) { screen.put(room.x, room.y, 'None used', 'sub'); return }
   list(screen, room, rows, {
-    id: scroll, more: open, scroll: state.scroll[scroll] ?? 0, nameRoom: 8, columns: [{ text: row => row.text, tone: measure.unit === 'cost' ? 'gold' : 'ink' }], name: row => row.name, bar: row => row.value / most,
+    id: scroll, more: open, scroll: state.scroll[scroll] ?? 0, nameRoom: 8, name: row => row.name, bar: row => most ? row.value / most : 0,
+    columns: [{ text: row => row.times ?? '', leaves: 1 }, { text: row => row.text, tone: measure.unit === 'cost' ? 'gold' : 'ink' }],
   })
 }
 

@@ -85,7 +85,7 @@ export function sessionDetails(ctx: Context, area: Area, session: SessionView): 
   if (data.failures[`insight:${session.id}`] && y < end) screen.put(area.x, y, screen.cut('Its prompts could not be read', area.w), 'mute')
 }
 
-function costFigure(ctx: Context, area: Area, session: SessionView): number {
+export function costFigure(ctx: Context, area: Area, session: SessionView): number {
   const { screen, data } = ctx
   if (area.h < 1) return area.y
   if (session.cost !== null && !session.estimated && !session.atLeast && !screen.chars.plain && area.h >= FIGURE_HEIGHT + 3) {

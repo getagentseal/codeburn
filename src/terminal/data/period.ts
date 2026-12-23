@@ -96,8 +96,8 @@ export type PeriodView = {
   toolsFound: Array<{ key: string; name: string }>
   tools: Usage[]
   servers: Usage[]
-  skills: Usage[]
-  helpers: Array<{ name: string; cost: number }>
+  /// The skills and the helpers that were used, the dearest first.
+  skills: Array<Usage & { cost: number }>
   accounts: Array<{ name: string; cost: number }>
   workflow: { corrections: number; correctionRate: number | null; firstEditMinutes: number | null; reworked: { file: string; edits: number } | null; priced: number | null }
 }
@@ -323,8 +323,7 @@ export function periodView(id: PeriodId, payload: MenubarPayload): PeriodView | 
     toolsFound: current.providerDetails.map(({ id, label }) => ({ key: id, name: label })),
     tools: current.tools,
     servers: current.mcpServers,
-    skills: [...current.skills.map(skill => ({ name: skill.name, calls: skill.turns })), ...current.subagents].sort((a, b) => b.calls - a.calls),
-    helpers: current.subagents,
+    skills: [...current.skills.map(({ name, turns, cost }) => ({ name, calls: turns, cost })), ...current.subagents.map(({ name, calls, cost }) => ({ name, calls, cost }))].sort((a, b) => b.cost - a.cost || b.calls - a.calls),
     accounts: (current.identities ?? []).map(account => ({ name: account.label, cost: account.cost })),
     workflow: {
       corrections: current.workflow.corrections,

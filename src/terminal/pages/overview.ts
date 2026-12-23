@@ -76,8 +76,10 @@ function figures(ctx: Context, area: Area): void {
     label: 'Calls', valueTone: 'blue', value: period ? count(period.calls) : '...',
     note: period && tall ? `${compact(input)} in, ${compact(output)} out` : '', open: { action: { do: 'go', page: 'breakdown', tab: 'model' }, tip: 'Open Breakdown, by model' },
   })
+  const each = period?.sessions && tall ? `${amount(ctx, { cost: period.cost / period.sessions, estimated: period.estimated || period.atLeast || period.sessionsAtLeast }, 0)} each` : ''
   tile(screen, at(2), 'pink', {
-    label: 'Sessions', valueTone: 'pink', value: period ? atLeast(ctx, period.sessionsAtLeast) + count(period.sessions) : '...', open: { action: { do: 'go', page: 'sessions' }, tip: 'Open Sessions' },
+    label: 'Sessions', valueTone: 'pink', value: period ? atLeast(ctx, period.sessionsAtLeast) + count(period.sessions) : '...',
+    note: textWidth(each) + 6 <= other ? each : '', open: { action: { do: 'go', page: 'sessions' }, tip: 'Open Sessions' },
   })
   tile(screen, at(3), 'teal', {
     label: narrow ? 'Cached' : 'From cache', valueTone: 'teal', value: period ? asked ? percent(read / asked) : '?' : '...',

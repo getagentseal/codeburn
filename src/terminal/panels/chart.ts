@@ -16,6 +16,8 @@ const DAY_STARTS = 8, DAY_ENDS = 18
 /// A strip: when it was busy is worth a glance, not half the window.
 export const CHART_HEIGHT = 6
 const WIDEST_BAR = 9
+/// So few days have room for the exact amount under each.
+const FEW_DAYS = 9
 /// Names under every so many bars, so that they stand evenly. Under single days a week apart, when not under each.
 const LABEL_STEPS = { day: [1, 2, 7, 14, 28], other: [1, 2, 3, 4, 6, 8, 12, 16, 24] }
 
@@ -65,17 +67,20 @@ function barChart(ctx: Context, area: Area, period: PeriodView, tabs: PanelOptio
   let each = 1, bars = barsOf(buckets, each, sizeOf)
   // Fewer bars cost more each, and a longer amount on the axis leaves less room for them, so only trying tells.
   while (bars.length > 1 && bars.length * 2 - 1 > room.w - axisFor(bars)) bars = barsOf(buckets, ++each, sizeOf)
-  const most = mostOf(bars), axis = axisFor(bars), start = room.x + axis, height = Math.max(1, room.h - 1)
+  const amounts = period.unit === 'day' && bars.length > 1 && bars.length <= FEW_DAYS && room.h >= 4 ? bars.map(({ size }) => size > 0 ? short(size) : inTokens ? '0' : roundAmount(ctx, 0)) : [], isExact = amounts.length > 0 && Math.max(...amounts.map(textWidth)) < Math.floor((room.w + 1) / bars.length)
+  const most = mostOf(bars), axis = isExact ? 0 : axisFor(bars), start = room.x + axis, feet = isExact ? 2 : 1, height = Math.max(1, room.h - feet)
   const step = Math.max(2, Math.min(WIDEST_BAR + 1, Math.floor((room.w - axis + 1) / bars.length))), width = step - 1
-  const pointed = state.mouse && !state.overlay && contains({ x: start, y: room.y, w: step * bars.length, h: height + 1 }, state.mouse.x, state.mouse.y) ? bars[Math.floor((state.mouse.x - start) / step)] : undefined
+  const pointed = state.mouse && !state.overlay && contains({ x: start, y: room.y, w: step * bars.length, h: height + feet }, state.mouse.x, state.mouse.y) ? bars[Math.floor((state.mouse.x - start) / step)] : undefined
   const title = each > 1 ? `Every ${each} ${period.unit}s` : UNIT_TITLES[period.unit]
   panel(screen, area, 'blue', {
     ...(tabs ? { tabs: [{ ...tabs[0]!, label: title }, ...tabs.slice(1)] } : { title }),
     note: pointed ? `${barName(period, pointed)} ${pointed.size > 0 ? (area.w < 48 ? short : full)(pointed.size) : 'nothing'}` : '', noteTone: 'ink',
     foot: (inTokens ? period.unplacedTokens >= 1 : period.unplaced >= 0.005) ? `${short(inTokens ? period.unplacedTokens : period.unplaced)} at an unknown hour` : '',
   })
-  screen.putRight(start - 1, room.y, axisText(most), 'mute')
-  if (height > 1) screen.putRight(start - 1, room.y + height - 1, inTokens ? '0' : roundAmount(ctx, 0), 'mute')
+  if (!isExact) {
+    screen.putRight(start - 1, room.y, axisText(most), 'mute')
+    if (height > 1) screen.putRight(start - 1, room.y + height - 1, inTokens ? '0' : roundAmount(ctx, 0), 'mute')
+  }
 
   bars.forEach((bar, i) => {
     const x = start + i * step, filled = bar.size > 0 ? Math.max(1, Math.round(bar.size / most * height * 8)) : 0
@@ -84,15 +89,17 @@ function barChart(ctx: Context, area: Area, period: PeriodView, tabs: PanelOptio
       if (part > 0) screen.put(x, y, screen.chars.eighths[part]!.repeat(width), bar === pointed ? 'ink' : 'orange')
       else if (row === 0) screen.put(x, y, screen.chars.floor.repeat(width), 'track')
     }
+    if (isExact) screen.put(x, room.y + height, amounts[i]!, bar.size > 0 ? inTokens ? 'ink' : 'gold' : 'mute')
     // A day opens as a time of its own, an hour as a list of its sessions. Nothing longer is a link.
     const day = typeof bar.first === 'string' && period.unit === 'day' ? dayBeside(data, bar.first, 0) : null
-    if (bar.size > 0 && each === 1 && (day || period.unit === 'hour')) screen.click({ x, y: room.y, w: width, h: height + 1 }, day ? { do: 'go', page: 'overview', period: day } : { do: 'go', page: 'sessions', period: period.id, bucket: bar.first }, `${day ? 'Open' : 'Sessions,'} ${barName(period, bar)}`, { glow: 'none' })
+    if (bar.size > 0 && each === 1 && (day || period.unit === 'hour')) screen.click({ x, y: room.y, w: width, h: height + feet }, day ? { do: 'go', page: 'overview', period: day } : { do: 'go', page: 'sessions', period: period.id, bucket: bar.first }, `${day ? 'Open' : 'Sessions,'} ${barName(period, bar)}`, { glow: 'none' })
   })
-  if (room.h > 1) barLabels(ctx, period, bars, { x: start, y: room.y + height, w: room.x + room.w - start, h: 1 }, step, width)
+  if (room.h > 1) barLabels(ctx, period, bars, { x: start, y: room.y + height + feet - 1, w: room.x + room.w - start, h: 1 }, step, width)
 }
 
 function barLabels(ctx: Context, period: PeriodView, bars: Bar[], area: Area, step: number, width: number): void {
-  const labels = bars.map(({ first }) => typeof first === 'number' ? String(first).padStart(2, '0') : period.buckets.length <= 9 && period.unit === 'day' ? weekday(dateOf(first)) : dayMonth(dateOf(first)))
+  const days = period.buckets.length <= FEW_DAYS && period.unit === 'day' ? bars.map(({ first }) => `${weekday(dateOf(String(first)))} ${dateOf(String(first)).getDate()}`) : null
+  const labels = days && Math.max(...days.map(textWidth)) < step ? days : bars.map(({ first }) => typeof first === 'number' ? String(first).padStart(2, '0') : days ? weekday(dateOf(first)) : dayMonth(dateOf(first)))
   const room = Math.max(...labels.map(textWidth)) + 1, steps = period.unit === 'day' && bars.length === period.buckets.length ? LABEL_STEPS.day : LABEL_STEPS.other, each = steps.find(count => count * step >= room) ?? bars.length
   labels.forEach((text, i) => {
     const x = area.x + i * step + (period.unit === 'hour' ? Math.max(0, Math.floor((width - 2) / 2)) : 0)
@@ -122,7 +129,7 @@ function running(ctx: Context, period: PeriodView): Running | null {
   const steps = period.id === 'month' ? new Date(start.getFullYear(), start.getMonth() + 1, 0).getDate() : days
   const from = period.id === 'month' ? lastMonth : new Date(start.getFullYear(), start.getMonth(), start.getDate() - days)
   const daysBefore = period.id === 'month' ? new Date(start.getFullYear(), start.getMonth(), 0).getDate() : days
-  const before = Array.from({ length: Math.min(steps, daysBefore) }, (_, i) => ctx.data.daily.get(dayKey(new Date(from.getFullYear(), from.getMonth(), from.getDate() + i))) ?? 0)
+  const before = Array.from({ length: Math.min(steps, daysBefore) }, (_, i) => ctx.data.daily.get(dayKey(new Date(from.getFullYear(), from.getMonth(), from.getDate() + i)))?.cost ?? 0)
   return { now: summed(period.buckets.map(bucket => bucket.cost)), before: summed(before), steps, first: 0, from: dayMonth(start) }
 }
 

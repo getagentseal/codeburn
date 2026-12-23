@@ -75,7 +75,7 @@ export function findAnything(ctx: Context, text: string, room: number): Found[] 
     return [...longest].map(([name, period]) => ({ name, kind: split, action: { do: 'go', page: 'sessions', period, filter: { [split]: name } } }))
   }
   // Without a number every day of a month would fit.
-  const days = !/\d/.test(text) ? [] : [...data.daily].reverse().flatMap(([day, cost]): Found[] => {
+  const days = !/\d/.test(text) ? [] : [...data.daily].reverse().flatMap(([day, { cost }]): Found[] => {
     const period = dayBeside(data, day, 0)
     return period && period !== 'today' && cost > 0 ? [{ name: nameOfPeriod(ctx, period), kind: 'time', says: data.money.short(cost), action: showPeriod(ctx.state, period) }] : []
   })

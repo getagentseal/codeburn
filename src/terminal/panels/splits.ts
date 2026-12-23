@@ -20,6 +20,8 @@ export const splitRowId = (split: SplitId, row: SplitRow): string => `${split}:$
 export const canFilter = (split: SplitId, row: SplitRow): split is Filterable => isFilterable(split) && row.name !== null && row.key !== null
 
 const TREND_COLUMNS = 10
+/// From here a panel has room to say how often a kind of work was right first time.
+const FIRST_TIME_FROM = 40, FIRST_TIME = 'right first time'
 
 /// The bars of the chart, squeezed into ten characters.
 export function trendText(trend: number[] | null, eighths: string): string {
@@ -61,7 +63,8 @@ export type SplitOptions = {
 
 export function splitPanel(given: Context, area: Area, split: SplitId, options: SplitOptions = {}): { bar: number } {
   const { screen, state } = given, period = shownPeriod(given), picking = options.chosen !== undefined
-  const { rows, ctx } = period ? splitRowsOf(given, period, split) : { rows: [], ctx: given }, inTokens = byTokens(ctx), note = options.note ?? (byTokens(given) && !inTokens && rows.length ? 'cost' : '')
+  const { rows, ctx } = period ? splitRowsOf(given, period, split) : { rows: [], ctx: given }, inTokens = byTokens(ctx), isRated = split === 'work' && area.w >= FIRST_TIME_FROM && rows.length > 0
+  const note = options.note ?? (byTokens(given) && !inTokens && rows.length ? 'cost' : isRated ? FIRST_TIME : '')
   const more = { action: { do: 'go', page: 'breakdown', tab: split } as const, tip: `Open ${SPLIT_TITLES[split].toLowerCase()}` }
   const room = panel(screen, area, SPLIT_TONES[split], options.tabs ? { tabs: options.tabs, note } : { note, title: SPLIT_TITLES[split], open: more })
   if (!period) { waiting(ctx, room, `period:${state.period}`); return { bar: 0 } }
@@ -75,7 +78,9 @@ export function splitPanel(given: Context, area: Area, split: SplitId, options: 
     // Each cost is rounded on its own, so all of it can be a hair less than the total.
     { text: row => { const size = sizeOf(ctx, row); return size === null || !all ? '?' : percent(all - size < 0.005 ? 1 : size / all) }, leaves: 1, head: 'share' },
   ]
+  const firstTime = (row: SplitRow): string => { const share = period.work.get(row.name ?? '')?.firstTime; return share == null ? '' : percent(share) }
   const columns: Array<Column<SplitRow>> = [
+    ...(isRated ? [{ text: firstTime, leaves: heads ? 4 : undefined, head: 'first time' }] : []),
     ...(heads ? details : []),
     { text: row => sizeText(ctx, row, room.w), tone: row => sizeTone(ctx, row), head: ctx.state.unit },
   ]
@@ -106,6 +111,6 @@ export function splitFacts(period: PeriodView, split: SplitId, row: SplitRow, co
   if (model?.cached != null) facts.push([percent(model.cached), 'from cache'])
   if (work) facts.push([count(work.prompts), 'prompts'])
   const firstTime = model?.firstTime ?? work?.firstTime
-  if (firstTime != null) facts.push([percent(firstTime), 'right first time'])
+  if (firstTime != null) facts.push([percent(firstTime), FIRST_TIME])
   return facts
 }

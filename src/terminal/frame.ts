@@ -9,7 +9,8 @@ import { type Area, type Characters, type Click, contains, Screen } from './draw
 import { textWidth } from './draw/text.js'
 import type { Theme } from './draw/theme.js'
 import { findBox } from './overlays/find.js'
-import { fixedBox, goneBox, helpBox, planBox, sessionBox } from './overlays/boxes.js'
+import { fixedBox, goneBox, helpBox, planBox } from './overlays/boxes.js'
+import { sessionBox } from './overlays/session.js'
 import { menuBox } from './overlays/menu.js'
 import { breakdownPage } from './pages/breakdown.js'
 import { comparePage } from './pages/compare.js'
@@ -19,11 +20,12 @@ import { overviewPage } from './pages/overview.js'
 import { plansPage } from './pages/plans.js'
 import { sessionsPage } from './pages/sessions.js'
 import { lowPage, narrowPage } from './pages/small.js'
+import { welcomePage } from './pages/welcome.js'
 import { type Context, HEIGHT, isSmall, nameOfPeriod, onlyTool, sessionByKey, WIDTH } from './panels/context.js'
 import { headline, needsHeadline } from './panels/headline.js'
 import { runningSessions } from './panels/live.js'
 import { pageWheel } from './panels/long.js'
-import { invitePlans, READ_LIMITS } from './panels/plans.js'
+import { READ_LIMITS } from './panels/plans.js'
 import { type Action, canGoBack, dayOf, hasPeriod, initialState, otherUnit, type PageId, type PeriodId, PERIODS, type State, UNIT_PAGES } from './state.js'
 import { TABS } from './tabs.js'
 
@@ -50,12 +52,12 @@ export function frame(given: State, data: Data, view: View): Screen {
 
   let hidden = 0
   if (small && !data.empty && width < WIDTH.small) narrowPage(ctx, body)
-  else if (small) hidden = data.empty ? nothingPage(ctx, body) : lowPage(ctx, body)
+  else if (small) hidden = data.empty ? welcomePage(ctx, body) : lowPage(ctx, body)
   else {
     topBar(ctx)
     const line = height >= 30 ? 2 : 1, isSaid = needsHeadline(ctx), top = isSaid ? line + 1 : line, page = { x: 0, y: top, w: width, h: height - 1 - top }
     if (isSaid) headline(ctx, { ...body, y: line, h: 1 })
-    if (data.empty && state.page !== 'plans') nothingPage(ctx, page)
+    if (data.empty && state.page !== 'plans') welcomePage(ctx, page)
     else PAGES[state.page](ctx, page)
   }
 
@@ -202,12 +204,4 @@ function overlay(ctx: Context): void {
     case 'plan': { const plan = plans.find(other => other.id === open.id); return plan ? planBox(ctx, plan) : goneBox(ctx) }
     case 'session': { const session = sessionByKey(ctx, open.key); return session ? sessionBox(ctx, session) : goneBox(ctx) }
   }
-}
-
-function nothingPage(ctx: Context, area: Area): number {
-  const { screen, plans } = ctx, room = panel(screen, { ...area, h: Math.min(8, area.h) }, 'orange', { title: 'Welcome' })
-  screen.put(room.x, room.y, screen.cut('Use a coding tool once, then come back.', room.w), 'ink')
-  if (room.h > 1) screen.put(room.x, room.y + 1, screen.cut('Looked for yours and not found? See codeburn doctor.', room.w), 'sub')
-  if (!plans.length && room.h > 4) invitePlans(ctx, { ...room, y: room.y + 3, h: room.h - 3 })
-  return 0
 }

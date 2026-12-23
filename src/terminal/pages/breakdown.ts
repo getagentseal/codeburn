@@ -12,8 +12,9 @@ import { sessionPanel, tokenFigure } from '../panels/sessions.js'
 import { canFilter, changeText, type Fact, isFilterable, SPLIT_TONES, splitFacts, splitPanel, splitRowId, splitRowName, splitRowsOf } from '../panels/splits.js'
 import { ACTION_MEASURES, measurePanel, measureRows, OTHER_MEASURES, WORKFLOW_ROWS, workflowPanel } from '../panels/work.js'
 import { type BreakdownTab, BREAKDOWN_TABS, type SplitId } from '../state.js'
+import { dayPage } from './days.js'
 
-const TAB_LABELS: Record<BreakdownTab, string> = { project: 'Project', model: 'Model', tool: 'Tool', work: 'Activity', branch: 'Branch', actions: 'Actions', other: 'Other' }
+const TAB_LABELS: Record<BreakdownTab, string> = { project: 'Project', model: 'Model', tool: 'Tool', work: 'Activity', branch: 'Branch', day: 'Day', actions: 'Actions', other: 'Other' }
 const LOWEST_LIST = 6, MOST_ROWS = 10
 
 export function breakdownPage(ctx: Context, area: Area): void {
@@ -24,7 +25,13 @@ export function breakdownPage(ctx: Context, area: Area): void {
     return
   }
   if (state.tab === 'actions' || state.tab === 'other') { measures(ctx, area, state.tab); return }
-  const split = state.tab, tabs = tabsOf(state.tab, area.w), { rows, ctx: sized } = period ? splitRowsOf(ctx, period, split) : { rows: [], ctx }
+  const tabs = tabsOf(state.tab, area.w)
+  if (state.tab === 'day') {
+    if (period) dayPage(ctx, area, period, tabs)
+    else waiting(ctx, panel(screen, area, 'blue', { tabs }), `period:${state.period}`)
+    return
+  }
+  const split = state.tab, { rows, ctx: sized } = period ? splitRowsOf(ctx, period, split) : { rows: [], ctx }
   const chosen = rows.find(row => splitRowId(split, row) === state.pick) ?? rows[0], side = area.w >= WIDTH.roomy, needed = rows.length + 3
   const own = period && chosen ? sessionsOf(ctx, period, split, chosen) : null, isListed = side && own !== null && area.h >= 5 + LOWEST_LIST
   const table: Area = side
@@ -62,10 +69,11 @@ function tabsOf(active: BreakdownTab, width: number): Array<{ label: string; act
 
 function measures(ctx: Context, area: Area, tab: 'actions' | 'other'): void {
   const { screen } = ctx, ids = tab === 'actions' ? [...ACTION_MEASURES, 'workflow' as const] : OTHER_MEASURES
+  const tabs = tabsOf(tab, area.w), pad = tabs.reduce((sum, { label }) => sum + textWidth(label) + 2, 0) > area.w - 4 ? '' : ' '
   let x = area.x + 2
-  for (const { label, active, action } of tabsOf(tab, area.w)) {
-    if (!active) screen.click({ x, y: area.y, w: textWidth(label) + 2, h: 1 }, action, `Show ${label.toLowerCase()}`)
-    x = screen.put(x, area.y, ` ${label} `, active ? 'teal' : 'sub', { bold: active, underline: active && screen.coarse })
+  for (const { label, active, action } of tabs) {
+    if (!active) screen.click({ x, y: area.y, w: textWidth(pad + label) + 1, h: 1 }, action, `Show ${label.toLowerCase()}`)
+    x = screen.put(x, area.y, `${pad}${label} `, active ? 'teal' : 'sub', { bold: active, underline: active && screen.coarse })
   }
   const linesWith = (most: number): Line[] => linesOf(ids.map(id => ({
     rows: id === 'workflow' ? WORKFLOW_ROWS : Math.min(most, measureRows(ctx, id)),
