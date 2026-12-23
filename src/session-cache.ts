@@ -188,11 +188,13 @@ export type CachedFile = {
   // not re-fetched again until the next day.
   retryableFailures?: number
   // Rich-session-capture, Claude session-level.
-  // `title` is the LAST `ai-title` entry's text; `prLinks` accumulates every
+  // `title` is the LAST `custom-title` entry's text, marked by `customTitle`, else
+  // the last `ai-title`'s; `prLinks` accumulates every
   // `pr-link` entry's URL. `isSidechain` is true when any entry is a sidechain:
   // parentUuid references an intra-file entry uuid, not another session id, so it
   // cannot link sessions — only the boolean marker is reliable. All optional.
   title?: string
+  customTitle?: true
   prLinks?: string[]
   isSidechain?: boolean
   // Subagent-attribution linkage (Claude only). On a SIDECHAIN file,
@@ -458,7 +460,8 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // empty-copy-v1: a copy of a message written without its usage is dropped.
   // one-owner-v1: a message two transcripts hold is saved under one of them only,
   // and a prompt read before its reply starts its own turn.
-  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1-recorded-commits-v1-printed-commits-v1-long-commands-v1-git-own-options-v1-result-flags-edit-paths-v1-recorded-effort-v1-background-calls-v1-empty-copy-v1-one-owner-v1',
+  // custom-title-v1: the name Claude shows for a session is its title.
+  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1-recorded-commits-v1-printed-commits-v1-long-commands-v1-git-own-options-v1-result-flags-edit-paths-v1-recorded-effort-v1-background-calls-v1-empty-copy-v1-one-owner-v1-custom-title-v1',
   // reported-cost-v1: a request's recorded `cost` is kept through the cache
   // instead of being re-priced from tokens on every read.
   cline: 'worktree-project-grouping-v1-reported-cost-v1',
@@ -1525,6 +1528,7 @@ function validateCachedFile(f: unknown): f is CachedFile {
     && isOptionalString(o['canonicalProjectName'])
     && isStringArray(o['mcpInventory'])
     && isOptionalString(o['title'])
+    && isOptionalBool(o['customTitle'])
     && (o['prLinks'] === undefined || isStringArray(o['prLinks']))
     && isOptionalBool(o['isSidechain'])
     && isOptionalString(o['agentType'])
