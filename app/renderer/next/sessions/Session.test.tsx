@@ -21,7 +21,7 @@ let calm = true
 async function show(why: SessionWhy | null = whySample(), over: Partial<SessionPageProps> = {}) {
   if (why) mocks.getSessionWhy.mockResolvedValue(why)
   const row = over.row ?? rowSample()
-  const props: SessionPageProps = { row, rows: [row], filters: EMPTY_FILTERS, toolName: id => id === 'claude' ? 'Claude' : id, workName: key => key[0]!.toUpperCase() + key.slice(1), work, results: null, unpriced: [], period: 'week', provider: 'all', range: null, onBack: vi.fn(), onOpen: vi.fn(), ...over }
+  const props: SessionPageProps = { row, rows: [row], filters: EMPTY_FILTERS, toolName: id => id === 'claude' ? 'Claude' : id, workName: key => key[0]!.toUpperCase() + key.slice(1), work, results: null, unpriced: [], period: 'week', provider: 'all', limit: null, range: null, onBack: vi.fn(), onOpen: vi.fn(), ...over }
   const view = render(<SessionPage {...props} />)
   await act(async () => { await Promise.resolve(); await Promise.resolve() })
   return { ...view, props, again: (next: Partial<SessionPageProps>) => view.rerender(<SessionPage {...props} {...next} />) }
@@ -458,7 +458,7 @@ describe('the rest', () => {
     const full = rowSample(), bare = { ...full, contributions: undefined } as SessionDrillRow
     mocks.getSessionParts.mockResolvedValue([full])
     await show(whySample(), { row: bare })
-    expect(mocks.getSessionParts).toHaveBeenCalledWith(full.sessionId, 'week', 'all', undefined)
+    expect(mocks.getSessionParts).toHaveBeenCalledWith(full.sessionId, 'week', 'all', undefined, null)
     expect(facts().Work).toBe('Debugging $0.84 (60%), Coding $0.56 (40%)')
     cleanup()
     mocks.getSessionParts.mockRejectedValue({ kind: 'nonzero', message: 'unknown option' })

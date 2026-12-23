@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, type ReactNode } from 'react'
 
 import { CliErrorPanel } from '../../components/CliErrorPanel'
 import { type Polled, usePolled } from '../../hooks/usePolled'
@@ -34,6 +34,9 @@ export type OptimizeProps = {
   refreshToken: number
   ready: boolean
   configSource: string | null
+  /** The account the report itself is limited to. An older tool can't. */
+  account: string | null
+  covers: ReactNode
   scope: Scope
   ways: Ways
 }
@@ -41,12 +44,12 @@ export type OptimizeProps = {
 /** The sessions the findings and the check name by their ids. */
 export type SessionWays = { listed: Listed; nameOf: (row: SessionDrillRow) => string; open: (row: SessionDrillRow) => void; reading: boolean; unnamed: string }
 
-export function OptimizePage({ period, provider, range, overview, refreshToken, ready, configSource, scope, ways }: OptimizeProps) {
+export function OptimizePage({ period, provider, range, overview, refreshToken, ready, configSource, account, covers, scope, ways }: OptimizeProps) {
   const { data } = overview
   const found = usePolled<OptimizeJsonReport>(
-    () => range ? codeburn.getOptimizeReport(period, provider, range) : codeburn.getOptimizeReport(period, provider),
-    [period, provider, range?.from, range?.to, refreshToken],
-    { enabled: ready, memoKey: reportMemoKey('optimize', period, provider, range) },
+    () => codeburn.getOptimizeReport(period, provider, range ?? undefined, false, account),
+    [period, provider, account, range?.from, range?.to, refreshToken],
+    { enabled: ready, memoKey: reportMemoKey('optimize', period, provider, range, account ?? '') },
   )
   const report = found.data
   const outcome = useYieldOnRequest(period, provider, range)
@@ -80,13 +83,13 @@ export function OptimizePage({ period, provider, range, overview, refreshToken, 
       </Page>
     )
   }
-  const whose = [scope === 'combined' && t('next.optimize.thisComputer'), configSource && t('next.optimize.allAccounts')].filter(Boolean)
   const figures = figuresOf(report, current, data.overview?.total.editTurns, saved, !!fixes && roughIn(fixes))
   return (
     <Page>
       <header>
         {figures.length > 0 && <FigureList figures={figures} />}
-        {whose.length > 0 && <p className="cb-hint">{whose.join(' ')}</p>}
+        {scope === 'combined' && <p className="cb-hint">{t('next.optimize.thisComputer')}</p>}
+        {covers}
         {list.error && !list.data && <p className="cb-hint" role="status">{t('next.optimize.names.failed', { reason: list.error.message })}</p>}
         {stale && <Stale error={stale} />}
       </header>

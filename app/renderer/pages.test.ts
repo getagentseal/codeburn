@@ -38,7 +38,7 @@ describe('the page list', () => {
   it('says which filters a page follows', () => {
     const having = (field: 'dated' | 'account' | 'computers') => PAGES.filter(page => page[field]).map(page => page.id)
     expect(having('dated')).toEqual(['overview', 'sessions', 'pullRequests', 'spend', 'models', 'optimize', 'compare'])
-    expect(having('account')).toEqual(['today', 'overview', 'pullRequests', 'spend', 'models', 'optimize'])
+    expect(having('account')).toEqual(['today', 'overview', 'sessions', 'pullRequests', 'spend', 'models', 'optimize', 'compare', 'periods'])
     expect(having('computers')).toEqual(['overview'])
     expect(PAGES.filter(page => page.account === 'part').map(page => page.id)).toEqual(['optimize'])
   })

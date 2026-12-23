@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react'
+
 import { ProviderLogo } from '../../components/ProviderLogo'
 import type { YieldOnRequest } from '../../hooks/useYieldOnRequest'
 import { localeTag, t } from '../../i18n'
@@ -66,6 +68,7 @@ type Props = {
   error: CliError | null
   reading: boolean
   total: number | null
+  covers: ReactNode
   /** Only a part of each session is counted. */
   part: { full: number; unsplit: number } | null
   query: string
@@ -82,7 +85,7 @@ type Props = {
 }
 
 export function SessionList(props: Props) {
-  const { entries, period, range, group, onGroup, sort, onSort, visible, onVisible, toolName, unpriced, error, reading, total, part, query, onClear, accounts, account, onAccount, work, results, counts, outcome, onOutcome, onOpen } = props
+  const { entries, period, range, group, onGroup, sort, onSort, visible, onVisible, toolName, unpriced, error, reading, total, covers, part, query, onClear, accounts, account, onAccount, work, results, counts, outcome, onOutcome, onOpen } = props
   const today = localDateKey(new Date())
   const cost = entries.reduce((sum, entry) => sum + entry.cost, 0)
   const tokens = entries.reduce((sum, { row }) => sum + allTokens(row), 0)
@@ -108,6 +111,7 @@ export function SessionList(props: Props) {
       title={entries.length === 0 ? nothing : filtered ? t(`next.sess.title.found.${single(entries.length) ? 'one' : 'other'}`, sum) : t('next.sess.title', { ...sum, when })} hint={hint}
       action={entries.length > 0 && <Segments look="small" label={t('next.sess.group')} options={GROUPS.map(value => ({ value, label: t(`next.sess.group.${value}`) }))} value={group} onChange={onGroup} />}
     >
+      {covers}
       {error && <Stale error={error} />}
       {entries.length === 0 && onClear && <p><button type="button" className="cb-link" onClick={onClear}>{t(query ? 'next.sess.clear.search' : 'next.sess.clear.chosen')}</button></p>}
       {(entries.length > 0 || account) && (

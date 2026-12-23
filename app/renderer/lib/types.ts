@@ -154,6 +154,8 @@ export type ClaudeConfigOption = {
 export type ClaudeConfigSelector = {
   selectedId: string | null
   options: ClaudeConfigOption[]
+  /** The sessions, compare and optimize reports can be limited to one as well. An older tool can't. */
+  reports?: true
 }
 
 export type HydrationState = {
@@ -1642,24 +1644,24 @@ export interface CodeburnBridge {
    *  that predate the direct-download update link. */
   readonly arch?: string
   getModels(period: Period, provider: string, byTask: boolean, range?: DateRange, background?: boolean): Promise<ModelReportRow[]>
-  getSessions(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<SessionRow[]>
+  getSessions(period: Period, provider: string, range?: DateRange, background?: boolean, configSource?: string | null): Promise<SessionRow[]>
   /** Session rows with per-turn contribution segments (`sessions --contributions`).
    *  Same population and filtering semantics as getSessions; additive fields only. */
-  getSessionsContributions(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<SessionDrillRow[]>
+  getSessionsContributions(period: Period, provider: string, range?: DateRange, background?: boolean, configSource?: string | null): Promise<SessionDrillRow[]>
   /** One Claude Code session's cost diagnosis, read on demand (`sessions --id <id> --why`). */
   /** The contributions report of one session. Empty when it isn't in these days; an older command line tool refuses it. */
-  getSessionParts(id: string, period: Period, provider: string, range?: DateRange): Promise<SessionDrillRow[]>
+  getSessionParts(id: string, period: Period, provider: string, range?: DateRange, configSource?: string | null): Promise<SessionDrillRow[]>
   getSessionWhy(id: string): Promise<SessionWhy>
-  getCompareModels(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<ModelStats[]>
-  getCompare(period: Period, provider: string, modelA: string, modelB: string, range?: DateRange): Promise<CompareJsonReport>
+  getCompareModels(period: Period, provider: string, range?: DateRange, background?: boolean, configSource?: string | null): Promise<ModelStats[]>
+  getCompare(period: Period, provider: string, modelA: string, modelB: string, range?: DateRange, configSource?: string | null): Promise<CompareJsonReport>
   /** Cohort mode facets: models, canonical projects, activity categories. */
-  getCompareCohortModels(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<CohortFacets>
+  getCompareCohortModels(period: Period, provider: string, range?: DateRange, background?: boolean, configSource?: string | null): Promise<CohortFacets>
   /** Cohort mode report; projects contains exact ids from CohortFacets. */
-  getCompareCohort(period: Period, provider: string, modelA: string, modelB: string, range?: DateRange, projects?: string[], category?: string, background?: boolean): Promise<CohortComparisonReport>
+  getCompareCohort(period: Period, provider: string, modelA: string, modelB: string, range?: DateRange, projects?: string[], category?: string, background?: boolean, configSource?: string | null): Promise<CohortComparisonReport>
   /** Compare periods (B minus A). Both ranges are required local YYYY-MM-DD keys. */
-  getPeriodCompare(rangeA: DateRange, rangeB: DateRange, provider: string, background?: boolean): Promise<PeriodDiffReport>
+  getPeriodCompare(rangeA: DateRange, rangeB: DateRange, provider: string, background?: boolean, configSource?: string | null): Promise<PeriodDiffReport>
   /** Sessions behind one project/model contribution, joined across A and B. */
-  getPeriodCompareSessions(rangeA: DateRange, rangeB: DateRange, provider: string, dimension: PeriodDimension, key: string): Promise<PeriodSessionDiff>
+  getPeriodCompareSessions(rangeA: DateRange, rangeB: DateRange, provider: string, dimension: PeriodDimension, key: string, configSource?: string | null): Promise<PeriodSessionDiff>
   getYield(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<YieldJsonReport>
   /** End the running `getYield` process, if any. */
   stopYield(): Promise<void>
@@ -1670,7 +1672,7 @@ export interface CodeburnBridge {
   getSpendFlow(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<SpendFlow>
   /** Spend per canonical project × branch (`spend --format branch-json`). */
   getBranchSpend(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<BranchSpendReport>
-  getOptimizeReport(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<OptimizeJsonReport>
+  getOptimizeReport(period: Period, provider: string, range?: DateRange, background?: boolean, configSource?: string | null): Promise<OptimizeJsonReport>
   /** The once-a-day optimize scan for this query scope, cached on disk.
    *  `maxAgeMs` 0 forces a recompute. Optional so an older preload degrades to
    *  no coach figures rather than throwing. */

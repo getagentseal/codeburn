@@ -25,18 +25,18 @@ import { Stale } from '../notices/Trouble'
 
 const whole = (n: number) => n.toLocaleString(localeTag())
 
-export function ModelsView({ tabs, period, provider, range, refreshToken, ready, toolName, workName, ways }: Omit<CompareProps, 'view'> & { tabs: ReactNode }) {
+export function ModelsView({ tabs, period, provider, account, range, refreshToken, ready, toolName, workName, covers, ways }: Omit<CompareProps, 'view'> & { tabs: ReactNode }) {
   const models = usePolled<ModelStats[]>(
-    () => range ? codeburn.getCompareModels(period, provider, range) : codeburn.getCompareModels(period, provider),
-    [period, provider, range?.from, range?.to, refreshToken],
-    { enabled: ready, memoKey: reportMemoKey('comparemodels', period, provider, range) },
+    () => codeburn.getCompareModels(period, provider, range ?? undefined, false, account),
+    [period, provider, account, range?.from, range?.to, refreshToken],
+    { enabled: ready, memoKey: reportMemoKey('comparemodels', period, provider, range, account ?? '') },
   )
   const [chosen, setChosen] = useState(readPair)
   const list = models.data ?? [], pair = pairOf(list, chosen)
   const report = usePolled<CompareJsonReport>(
-    () => range ? codeburn.getCompare(period, provider, pair!.a, pair!.b, range) : codeburn.getCompare(period, provider, pair!.a, pair!.b),
-    [period, provider, pair?.a, pair?.b, range?.from, range?.to, refreshToken],
-    { enabled: ready && !!pair, memoKey: reportMemoKey('compare-v2', period, provider, range, `${pair?.a}|${pair?.b}`) },
+    () => codeburn.getCompare(period, provider, pair!.a, pair!.b, range ?? undefined, account),
+    [period, provider, account, pair?.a, pair?.b, range?.from, range?.to, refreshToken],
+    { enabled: ready && !!pair, memoKey: reportMemoKey('compare-v2', period, provider, range, `${pair?.a}|${pair?.b}|${account ?? ''}`) },
   )
   // One event for each pair that was on screen.
   const told = useRef('')
@@ -66,7 +66,7 @@ export function ModelsView({ tabs, period, provider, range, refreshToken, ready,
   )
   if (!pair || !report.data) return (
     <Page>
-      <header>{bar}<p className="cb-lead">{list.length ? t('next.compare.one', { model: label.get(list[0]!.model)! }) : t('next.compare.noModels')}</p></header>
+      <header>{bar}<p className="cb-lead">{list.length ? t('next.compare.one', { model: label.get(list[0]!.model)! }) : t('next.compare.noModels')}</p>{covers}</header>
     </Page>
   )
   const names = { a: label.get(pair.a)!, b: label.get(pair.b)! }
@@ -77,6 +77,7 @@ export function ModelsView({ tabs, period, provider, range, refreshToken, ready,
       <header>
         {bar}
         <Figures report={report.data} names={names} workName={workName} />
+        {covers}
         {error && <Stale error={error} />}
       </header>
       <div className="cb-halves">
@@ -84,7 +85,7 @@ export function ModelsView({ tabs, period, provider, range, refreshToken, ready,
         <Measures report={report.data} names={names} />
       </div>
       {report.data.prompts && <Behind prompts={report.data.prompts} names={names} toolName={toolName} ways={ways} />}
-      <Alike key={`${pair.a}\0${pair.b}`} pair={pair} names={names} period={period} provider={provider} range={range} refreshToken={refreshToken} sessions={report.data.prompts?.sessions} toolName={toolName} ways={ways} />
+      <Alike key={`${pair.a}\0${pair.b}`} pair={pair} names={names} period={period} provider={provider} account={account} range={range} refreshToken={refreshToken} sessions={report.data.prompts?.sessions} toolName={toolName} ways={ways} />
       <All report={report.data} names={names} />
     </Page>
   )

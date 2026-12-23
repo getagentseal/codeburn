@@ -48,6 +48,7 @@ import { useRefreshedLabel, type Refreshed } from './lib/refreshed'
 import { readDesign, useAccentColors, useDesign } from './next/design'
 import { BreakdownPage } from './next/breakdown/Breakdown'
 import { ComparePage } from './next/compare/Compare'
+import { Covers } from './next/Covers'
 import { HistoryContext, ViewBar } from './next/frame/Bar'
 import { pageName, Sidebar as NextSidebar } from './next/frame/Sidebar'
 import { Notices } from './next/notices/Notices'
@@ -190,8 +191,9 @@ export function selectedReportMemoKeys(
   range: DateRange | null,
   activeOverviewKey: string,
   disabledProviders: Iterable<string> = readDisabledProviders(),
+  account: string | null = null,
 ): string[] {
-  return pageLoads(section, { period, provider, range, overviewKey: activeOverviewKey, disabledProviders }).map(load => load.key)
+  return pageLoads(section, { period, provider, range, account, overviewKey: activeOverviewKey, disabledProviders }).map(load => load.key)
 }
 
 // Prefetch pacing: wait a short idle after the first paint, then warm one
@@ -993,6 +995,11 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   const knownAccounts = useRef(claudeConfigs)
   if (overview.data && scope === 'local') knownAccounts.current = claudeConfigs
   const page = pageOf(section)
+  // An older tool can't limit the reports beside the overview to one account.
+  const reportAccount = next && knownAccounts.current?.reports ? claudeConfigSource : null
+  // Whether it can is not known before its first answer.
+  const reportsReady = ready && (!claudeConfigSource || overview.data !== null || overview.error !== null)
+  const covers = <Covers page={section} account={claudeConfigSource !== null} limited={reportAccount !== null} />
   const providerOptions = [
     { value: 'all', label: t('shell.provider.all') },
     ...visibleProviderEntries.map(entry => ({ value: entry.id, label: entry.label, muted: entry.idle })),
@@ -1007,7 +1014,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     ? `${customRange ? rangeLabel(customRange) : PERIOD_LABELS[period]} · ${t('shell.scope.combined')}`
     : `${customRange ? rangeLabel(customRange) : PERIOD_LABELS[period]} · ${activeProviderLabel}${activeConfigLabel ? ` · ${activeConfigLabel}` : ''}${transientProject ? ` · ${transientProject.label ?? shortenProjectPath(transientProject.path, 2)}` : ''}`
   const refreshing = usePolledInFlight() || overview.switching || (!!headlineSnapshot && overview.loading)
-  const pageReportKeys = selectedReportMemoKeys(section, period, provider, customRange, activeOverviewKey)
+  const pageReportKeys = selectedReportMemoKeys(section, period, provider, customRange, activeOverviewKey, undefined, reportAccount)
   // The new sidebar always says how old the numbers are, also on Settings and Plugins, which have none.
   // Its Breakdown has a report of its own, and stands on the overview's numbers until that one is here.
   const breakdownKey = reportMemoKey('breakdown', period, provider, customRange, claudeConfigSource ?? '')
@@ -1136,9 +1143,9 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
                 <OverviewContent period={period} provider={provider} range={customRange} overview={overview} onNavigate={navigate} onInvestigate={investigate} ready={ready} scope={scope} configSource={claudeConfigSource} refreshToken={refreshToken} headlineSnapshot={headlineSnapshot} />
               ) : section === 'sessions' && next ? (
                 <SessionsPage
-                  period={period} provider={provider} range={customRange} refreshToken={refreshToken} ready={ready} filters={filters} onFilters={onFilters} query={query} onQuery={setQuery}
+                  period={period} provider={provider} account={reportAccount} covers={covers} range={customRange} refreshToken={refreshToken} ready={reportsReady} filters={filters} onFilters={onFilters} query={query} onQuery={setQuery}
                   open={openSessionId} onOpen={key => commitNav({ sessionId: key })} onGone={dropSession} sort={nav.sort} onSort={sort => commitNav({ sort, visibleCount: INITIAL_VISIBLE })} visible={nav.visibleCount} onVisible={count => commitNav({ visibleCount: count })}
-                  tools={visibleProviderEntries} workName={workName} unpriced={(overview.data?.current.unpricedModels ?? []).map(model => model.model)} total={scope === 'local' && !claudeConfigSource ? overview.data?.overview?.total.cost ?? null : null} reading={overview.data?.hydration?.complete === false}
+                  tools={visibleProviderEntries} workName={workName} unpriced={(overview.data?.current.unpricedModels ?? []).map(model => model.model)} total={scope === 'local' && claudeConfigSource === reportAccount ? overview.data?.overview?.total.cost ?? null : null} reading={overview.data?.hydration?.complete === false}
                 />
               ) : section === 'sessions' ? (
                 // A new sort or a changed selection reorders the whole list, so
@@ -1155,13 +1162,13 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
               ) : section === 'spend' ? (
                 <SpendContent period={period} provider={provider} range={customRange} overview={overview} refreshToken={refreshToken} ready={ready} onInvestigate={investigate} />
               ) : section === 'optimize' && next ? (
-                <OptimizePage period={period} provider={provider} range={customRange} overview={overview} refreshToken={refreshToken} ready={ready} configSource={claudeConfigSource} scope={scope} ways={ways} />
+                <OptimizePage period={period} provider={provider} range={customRange} overview={overview} refreshToken={refreshToken} ready={reportsReady} configSource={claudeConfigSource} account={reportAccount} covers={covers} scope={scope} ways={ways} />
               ) : section === 'optimize' ? (
                 <OptimizeContent period={period} provider={provider} range={customRange} overview={overview} refreshToken={refreshToken} ready={ready} configSource={claudeConfigSource} scope={scope} />
               ) : section === 'models' ? (
                 <Models period={period} provider={provider} range={customRange} refreshToken={refreshToken} onNavigate={navigate} onInvestigate={investigate} ready={ready} />
               ) : (section === 'compare' || section === 'periods') && next ? (
-                <ComparePage view={section} period={period} provider={provider} range={customRange} refreshToken={refreshToken} ready={ready} daily={scope === 'combined' ? [] : overview.data?.history.daily ?? []} toolName={toolName} workName={workName} onInspect={inspectSessions} ways={ways} />
+                <ComparePage view={section} period={period} provider={provider} account={reportAccount} covers={covers} range={customRange} refreshToken={refreshToken} ready={reportsReady} daily={scope === 'combined' ? [] : overview.data?.history.daily ?? []} toolName={toolName} workName={workName} onInspect={inspectSessions} ways={ways} />
               ) : section === 'compare' ? (
                 <Compare period={period} provider={provider} range={customRange} refreshToken={refreshToken} ready={ready} onInvestigate={investigate} />
               ) : section === 'periods' ? (

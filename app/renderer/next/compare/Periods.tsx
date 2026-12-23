@@ -40,14 +40,14 @@ function percentChange(now: number, before: number): string {
   return by >= 9.995 ? t('next.compare.times', { count: whole(Math.round(now / before)) }) : `${sign(by)}${percentText(Math.abs(by))}`
 }
 
-export function PeriodsView({ tabs, provider, refreshToken, ready, daily, toolName, onInspect }: Omit<CompareProps, 'view'> & { tabs: ReactNode }) {
+export function PeriodsView({ tabs, provider, account, refreshToken, ready, daily, toolName, onInspect, covers }: Omit<CompareProps, 'view'> & { tabs: ReactNode }) {
   const [choice, setChoice] = useState(readChoice)
   const { before, now } = choice
   useEffect(() => { keepChoice(choice) }, [choice])
   const report = usePolled<PeriodDiffReport>(
-    () => codeburn.getPeriodCompare(before, now, provider),
-    [before.from, before.to, now.from, now.to, provider, refreshToken],
-    { enabled: ready, memoKey: periodCompareMemoKey(provider, { rangeA: before, rangeB: now }) },
+    () => codeburn.getPeriodCompare(before, now, provider, false, account),
+    [before.from, before.to, now.from, now.to, provider, account, refreshToken],
+    { enabled: ready, memoKey: periodCompareMemoKey(provider, { rangeA: before, rangeB: now }) + (account ?? '') },
   )
   const { data, error } = report
   const bar = <div className="cb-compare-bar">{tabs}<Days choice={choice} daily={daily} onChange={setChoice} /></div>
@@ -62,18 +62,18 @@ export function PeriodsView({ tabs, provider, refreshToken, ready, daily, toolNa
   const failed = error && <Stale error={error} />
   if (!used) return (
     <Page>
-      <header>{bar}<p className="cb-lead">{t('next.compare.neither')}</p><Notes basis={basis} firstDay={data.firstDay} />{failed}</header>
+      <header>{bar}<p className="cb-lead">{t('next.compare.neither')}</p>{covers}<Notes basis={basis} firstDay={data.firstDay} />{failed}</header>
     </Page>
   )
   return (
     <Page>
-      <header>{bar}<Figures report={data} basis={basis} /><Notes basis={basis} firstDay={data.firstDay} />{failed}</header>
+      <header>{bar}<Figures report={data} basis={basis} />{covers}<Notes basis={basis} firstDay={data.firstDay} />{failed}</header>
       <Reasons report={data} basis={basis} />
       <div className="cb-halves">
         {data.daily.A.length + data.daily.B.length > 2 && <DayByDay report={data} basis={basis} />}
         <Numbers report={data} basis={basis} />
       </div>
-      <Movers key={`${before.from}${before.to}${now.from}${now.to}${provider}`} report={data} basis={basis} choice={choice} onChoice={setChoice} provider={provider} refreshToken={refreshToken} toolName={toolName} onInspect={onInspect} />
+      <Movers key={`${before.from}${before.to}${now.from}${now.to}${provider}${account ?? ''}`} report={data} basis={basis} choice={choice} onChoice={setChoice} provider={provider} account={account} refreshToken={refreshToken} toolName={toolName} onInspect={onInspect} />
       <Includes report={data} basis={basis} />
     </Page>
   )
@@ -299,7 +299,7 @@ function filtersFor(by: PeriodDimension, row: PeriodContribution): Investigation
   return branchFilters(row.project ?? '', row.name ?? '')
 }
 
-function Movers({ report, basis, choice, onChoice, provider, refreshToken, toolName, onInspect }: { report: PeriodDiffReport; basis: Basis; choice: Choice; onChoice: (choice: Choice) => void; provider: string; refreshToken: number; toolName: (id: string) => string; onInspect: CompareProps['onInspect'] }) {
+function Movers({ report, basis, choice, onChoice, provider, account, refreshToken, toolName, onInspect }: { report: PeriodDiffReport; basis: Basis; choice: Choice; onChoice: (choice: Choice) => void; provider: string; account: string | null; refreshToken: number; toolName: (id: string) => string; onInspect: CompareProps['onInspect'] }) {
   const [picked, setPicked] = useState<{ by: PeriodDimension; key: string } | null>(null)
   const [all, setAll] = useState(false)
   // A tool that is the only one says nothing, and an older command line tool doesn't send every split.
@@ -364,19 +364,19 @@ function Movers({ report, basis, choice, onChoice, provider, refreshToken, toolN
         {all && named.length > SHOWN + 1 && <button type="button" className="cb-link cb-below" onClick={() => setAll(false)}>{t('next.compare.fewer')}</button>}
         <Both basis={basis} />
       </Card>
-      {chosen && <Sessions key={`${by}\0${chosen.key}`} by={by} row={chosen.row} name={nameOf(chosen.row)} basis={basis} unpriced={{ A: report.coverage.unpricedModelsA.length > 0, B: report.coverage.unpricedModelsB.length > 0 }} provider={provider} refreshToken={refreshToken} toolName={toolName} onInspect={onInspect} />}
+      {chosen && <Sessions key={`${by}\0${chosen.key}`} by={by} row={chosen.row} name={nameOf(chosen.row)} basis={basis} unpriced={{ A: report.coverage.unpricedModelsA.length > 0, B: report.coverage.unpricedModelsB.length > 0 }} provider={provider} account={account} refreshToken={refreshToken} toolName={toolName} onInspect={onInspect} />}
     </div>
   )
 }
 
 const LISTED = 6
 
-function Sessions({ by, row, name, basis, unpriced, provider, refreshToken, toolName, onInspect }: { by: PeriodDimension; row: PeriodContribution; name: string; basis: Basis; /** Some calls of that period have no known price. */ unpriced: Record<'A' | 'B', boolean>; provider: string; refreshToken: number; toolName: (id: string) => string; onInspect: CompareProps['onInspect'] }) {
+function Sessions({ by, row, name, basis, unpriced, provider, account, refreshToken, toolName, onInspect }: { by: PeriodDimension; row: PeriodContribution; name: string; basis: Basis; /** Some calls of that period have no known price. */ unpriced: Record<'A' | 'B', boolean>; provider: string; account: string | null; refreshToken: number; toolName: (id: string) => string; onInspect: CompareProps['onInspect'] }) {
   const before = basis.before.range, now = basis.now.range
   const report = usePolled<PeriodSessionDiff>(
-    () => codeburn.getPeriodCompareSessions(before, now, provider, by, row.key),
-    [before.from, before.to, now.from, now.to, provider, by, row.key, refreshToken],
-    { memoKey: reportMemoKey('periodcomparesessions-v2', 'week', provider, before, JSON.stringify([now.from, now.to, by, row.key])) },
+    () => codeburn.getPeriodCompareSessions(before, now, provider, by, row.key, account),
+    [before.from, before.to, now.from, now.to, provider, account, by, row.key, refreshToken],
+    { memoKey: reportMemoKey('periodcomparesessions-v2', 'week', provider, before, JSON.stringify([now.from, now.to, by, row.key, account])) },
   )
   const { data, error } = report
   const list = [...data?.sessions ?? []].sort((x, y) => Math.max(y.costA, y.costB) - Math.max(x.costA, x.costB))

@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { App, overviewMemoKey, refreshedLabel, selectedReportMemoKeys, topCategoryByModel, usageSnapshotProps } from './App'
+import { periodSample } from './next/compare/sample'
+import { currentSample } from './next/optimize/sample'
 import { sampleBlock, samplePayload } from './next/overview/sample'
 import { dayBlock, dayPayload, NOW } from './next/today/sample'
 import { sanitizeProps } from '../electron/telemetry'
@@ -38,6 +40,7 @@ const mocks = vi.hoisted(() => ({
   getCompareModels: vi.fn(),
   getCompare: vi.fn(),
   getPeriodCompare: vi.fn(),
+  getPeriodCompareSessions: vi.fn(() => new Promise(() => {})),
   getQuota: vi.fn(),
   watchLimits: vi.fn(async (_disabled: string[]) => undefined),
   getPlans: vi.fn(),
@@ -1270,13 +1273,13 @@ describe('the new design', () => {
   })
 
   it.each([
-    ['2', 'Sessions', [], ['Tool', 'Project']],
+    ['2', 'Sessions', ['Default Claude'], ['Tool', 'Claude account', 'Project']],
     ['3', 'Pull Requests', ['Default Claude'], ['Tool', 'Claude account', 'Project']],
     ['4', 'Breakdown', ['Default Claude'], ['Tool', 'Claude account', 'Project']],
     ['5', 'Optimize', ['Default Claude'], ['Tool', 'Claude account', 'Project']],
     ['6', 'Breakdown', ['Default Claude'], ['Tool', 'Claude account', 'Project']],
-    ['7', 'Compare', [], ['Tool', 'Project']],
-    ['9', 'Compare', [], ['Tool', 'Project']],
+    ['7', 'Compare', ['Default Claude'], ['Tool', 'Claude account', 'Project']],
+    ['9', 'Compare', ['Default Claude'], ['Tool', 'Claude account', 'Project']],
   ])('shows on the page behind ⌘%s only the filters it follows', async (key, title, chip, groups) => {
     localStorage.setItem('codeburn.claudeConfigSource', CONFIG_A)
     mocks.getOverview.mockResolvedValue(withConfigs(overviewPayload()))
@@ -1288,6 +1291,31 @@ describe('the new design', () => {
     filterMenu()
     expect(screen.getAllByRole('radiogroup').map(group => group.getAttribute('aria-label'))).toEqual(groups)
     expect(screen.queryAllByText(/still show all accounts/)).toHaveLength(key === '5' ? 1 : 0)
+  })
+
+  it.each([
+    ['2', 'This page covers all accounts.', '', () => mocks.getSessions, 4],
+    ['5', 'Findings, fixes, files and commits cover all accounts.', 'Fixes, commits and some findings cover all accounts.', () => mocks.getOptimizeReport, 4],
+    ['7', 'This page covers all accounts.', '', () => mocks.getCompareModels, 4],
+    ['9', 'This page covers all accounts.', '', () => mocks.getPeriodCompare, 4],
+  ] as const)('limits the report of ⌘%s to the chosen account, and says so when an older tool cannot', async (key, old, now, report, at) => {
+    localStorage.setItem('codeburn.claudeConfigSource', CONFIG_A)
+    const data = withConfigs(samplePayload(sampleBlock(), currentSample()))
+    mocks.getCompareModels.mockResolvedValue([])
+    mocks.getPeriodCompare.mockResolvedValue(periodSample())
+    const said = () => [...document.querySelectorAll('.cb-hint')].map(hint => hint.textContent).filter(text => text?.endsWith('all accounts.')).join()
+    for (const reports of [undefined, true] as const) {
+      mocks.getOverview.mockResolvedValue({ ...data, claudeConfigs: { ...data.claudeConfigs!, reports } })
+      render(<App />)
+      await waitFor(() => expect(chips()).toEqual(['Default Claude']))
+      await waitFor(() => expect(document.querySelector('.cb-figures')).not.toBeNull())
+      fireEvent.keyDown(document, { key, metaKey: true })
+      await waitFor(() => expect(report()).toHaveBeenCalled())
+      expect(new Set(report().mock.calls.map(call => call[at]))).toEqual(new Set([reports ? CONFIG_A : null]))
+      await waitFor(() => expect(said()).toBe(reports ? now : old))
+      cleanup(); __resetPolledMemo(); report().mockClear()
+      localStorage.setItem('codeburn.navState.v1', JSON.stringify({ section: 'overview', period: '30days', provider: 'all', filters: EMPTY_FILTERS, sessionId: null, sort: 'cost', visibleCount: INITIAL_VISIBLE }))
+    }
   })
 
   it('keeps the accounts on offer while the numbers of the chosen one load, and never shows an id', async () => {

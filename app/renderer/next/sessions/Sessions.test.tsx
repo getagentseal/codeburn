@@ -28,7 +28,7 @@ function Host({ start = {}, seen }: { start?: Partial<SessionsProps>; seen?: (op
   const [filters, setFilters] = useState<InvestigationFilters>(start.filters ?? EMPTY_FILTERS), [query, setQuery] = useState(start.query ?? ''), [open, setOpen] = useState<string | null>(start.open ?? null), [sort, setSort] = useState(start.sort ?? 'cost'), [visible, setVisible] = useState(start.visible ?? 60)
   const last = useRef<string | null>(null)
   if (open) last.current = open
-  const props: SessionsProps = { period: 'week', provider: 'all', range: null, refreshToken: 0, ready: true, tools: TOOLS, workName: key => key === 'debugging' ? 'Debugging' : key, unpriced: [], total: null, reading: false, ...start, filters, onFilters: setFilters, query, onQuery: setQuery, open, onOpen: key => { seen?.(key); setOpen(key) }, onGone: () => { gone(); setOpen(null) }, sort, onSort: setSort, visible, onVisible: setVisible }
+  const props: SessionsProps = { period: 'week', provider: 'all', account: null, covers: null, range: null, refreshToken: 0, ready: true, tools: TOOLS, workName: key => key === 'debugging' ? 'Debugging' : key, unpriced: [], total: null, reading: false, ...start, filters, onFilters: setFilters, query, onQuery: setQuery, open, onOpen: key => { seen?.(key); setOpen(key) }, onGone: () => { gone(); setOpen(null) }, sort, onSort: setSort, visible, onVisible: setVisible }
   return <><input aria-label="bar" onChange={event => { setQuery(event.target.value); setOpen(null) }} /><button type="button" onClick={() => setOpen(last.current)}>forward</button><div className="body"><SessionsPage {...props} /></div></>
 }
 async function show(rows: SessionDrillRow[] | null, start: Partial<SessionsProps> = {}, seen?: (open: string | null) => void) {
@@ -139,7 +139,7 @@ describe('the list', () => {
   })
   it('asks for a chosen day that lies outside the days of the page', async () => {
     await show([rowSample()], { filters: { ...EMPTY_FILTERS, days: ['2026-11-02'] }, range: { from: '2026-12-01', to: '2026-12-05' } })
-    expect(mocks.getSessionsContributions).toHaveBeenCalledWith('week', 'all', { from: '2026-11-02', to: '2026-12-05' })
+    expect(mocks.getSessionsContributions).toHaveBeenCalledWith('week', 'all', { from: '2026-11-02', to: '2026-12-05' }, false, null)
   })
   it('lets someone choose one of their accounts', async () => {
     const identity = (hash: string) => ({ hash, label: `${hash}@example.com` }) as SessionDrillRow['identity']

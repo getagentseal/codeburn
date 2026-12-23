@@ -16,7 +16,7 @@ vi.mock('../../lib/ipc', async orig => ({ ...await orig<typeof import('../../lib
 
 const TOOLS: Record<string, string> = { claude: 'Claude', codex: 'Codex' }, WORK: Record<string, string> = { coding: 'Coding', testing: 'Testing', docs: 'Docs' }
 const go = vi.fn(), sessions = vi.fn(), onInspect = vi.fn()
-const props = (over: Partial<CompareProps> = {}): CompareProps => ({ view: 'compare', period: 'month', provider: 'all', range: null, refreshToken: 0, ready: true, daily: [], toolName: id => TOOLS[id] ?? id, workName: key => WORK[key] ?? key, onInspect, ways: { go, sessions, day: vi.fn() }, ...over })
+const props = (over: Partial<CompareProps> = {}): CompareProps => ({ view: 'compare', period: 'month', provider: 'all', account: null, covers: null, range: null, refreshToken: 0, ready: true, daily: [], toolName: id => TOOLS[id] ?? id, workName: key => WORK[key] ?? key, onInspect, ways: { go, sessions, day: vi.fn() }, ...over })
 const tidy = (text: string | null | undefined) => (text ?? '').replaceAll('\u2011', '-').replaceAll('\u00a0', ' ')
 const figures = () => [...document.querySelectorAll('.cb-figures > div')].map(figure => [...figure.children].map(part => tidy(part.textContent)))
 const figure = (name: string) => figures().find(([own]) => own === name)?.slice(1)
@@ -186,11 +186,11 @@ describe('two models', () => {
   it('asks for the chosen days, remembers the two and tells of a pair once', async () => {
     const range = { from: '2026-12-01', to: '2026-12-05' }
     const { rerender } = await models(compareSample(), { range })
-    expect(mocks.getCompare.mock.calls).toEqual([['month', 'all', 'claude-opus', 'claude-sonnet', range]])
+    expect(mocks.getCompare.mock.calls).toEqual([['month', 'all', 'claude-opus', 'claude-sonnet', range, null]])
     press('Swap the models')
-    await waitFor(() => expect(mocks.getCompare).toHaveBeenLastCalledWith('month', 'all', 'claude-sonnet', 'claude-opus', range))
+    await waitFor(() => expect(mocks.getCompare).toHaveBeenLastCalledWith('month', 'all', 'claude-sonnet', 'claude-opus', range, null))
     fireEvent.change(screen.getByLabelText('Second model'), { target: { value: 'claude-haiku' } })
-    await waitFor(() => expect(mocks.getCompare).toHaveBeenLastCalledWith('month', 'all', 'claude-sonnet', 'claude-haiku', range))
+    await waitFor(() => expect(mocks.getCompare).toHaveBeenLastCalledWith('month', 'all', 'claude-sonnet', 'claude-haiku', range, null))
     await waitFor(() => expect(mocks.telemetryTrack).toHaveBeenCalledTimes(3))
     mocks.getCompare.mockResolvedValue(compareSample({ modelA: modelOf('Sonnet', { totalTurns: 777 }) }))
     rerender(<ComparePage {...props({ range, refreshToken: 1 })} />)
@@ -261,12 +261,12 @@ describe('edits that are alike', () => {
   }
   it('is read only when it is opened, for the chosen project and kind of work', async () => {
     const own = await open()
-    expect(mocks.getCompareCohort).toHaveBeenLastCalledWith('month', 'all', 'claude-opus', 'claude-sonnet', undefined, undefined, undefined)
+    expect(mocks.getCompareCohort).toHaveBeenLastCalledWith('month', 'all', 'claude-opus', 'claude-sonnet', undefined, undefined, undefined, false, null)
     expect(own.querySelector('h3')!.textContent).toBe('On these edits Opus costs less, $1.00 against $2.00')
     expect(own.textContent).toContain('Left out because several models worked on them: 2 edits ($3.00).')
     fireEvent.change(within(own).getByLabelText('Project'), { target: { value: '/work/api' } })
     fireEvent.change(within(own).getByLabelText('Kind of work'), { target: { value: 'coding' } })
-    await waitFor(() => expect(mocks.getCompareCohort).toHaveBeenLastCalledWith('month', 'all', 'claude-opus', 'claude-sonnet', undefined, ['/work/api'], 'coding'))
+    await waitFor(() => expect(mocks.getCompareCohort).toHaveBeenLastCalledWith('month', 'all', 'claude-opus', 'claude-sonnet', undefined, ['/work/api'], 'coding', false, null))
   })
   it('counts one size anew and says too little is too little', async () => {
     const own = await open()
@@ -441,7 +441,7 @@ describe('two periods', () => {
     await periods()
     press(/^web/, card('api is up $80.00'))
     const A = { from: '2026-12-08', to: '2026-12-14' }, B = { from: '2026-12-15', to: '2026-12-21' }
-    await waitFor(() => expect(mocks.getPeriodCompareSessions).toHaveBeenLastCalledWith(A, B, 'all', 'project', '/work/web'))
+    await waitFor(() => expect(mocks.getPeriodCompareSessions).toHaveBeenLastCalledWith(A, B, 'all', 'project', '/work/web', null))
     const own = card('The costliest sessions behind web')
     await waitFor(() => expect([...own.querySelectorAll('.cb-row')].map(line => line.textContent)).toEqual(['Fix loginweb, Claude, Dec 9$5.00', 'Old titleweb, Claude, Dec 9~$2.00', 'Claude in webweb, Claude, Dec 9$0.00']))
     expect(own.querySelector('.cb-hint')!.textContent).toBe('2 sessions from Dec 15 to Dec 21, 1 session from Dec 8 to Dec 14')
@@ -457,7 +457,7 @@ describe('two periods', () => {
   })
   it.each([['models', 'model', 'Opus', /model/], ['tools', 'tool', 'claude', /provider/], ['work', 'work', 'coding', /categor/], ['branches', 'branch', '/work/api feat', /branch.*feat/]])('asks by %s', async (lens, by, key, chip) => {
     await periods(periodSample(), {}, { lens })
-    await waitFor(() => expect(mocks.getPeriodCompareSessions).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), 'all', by, key))
+    await waitFor(() => expect(mocks.getPeriodCompareSessions).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), 'all', by, key, null))
     press('All from Dec 15 to Dec 21')
     expect(JSON.stringify(onInspect.mock.calls[0]![1])).toMatch(chip)
   })

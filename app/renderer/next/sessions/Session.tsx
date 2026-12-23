@@ -35,6 +35,8 @@ export type SessionPageProps = {
   unpriced: readonly string[]
   period: Period
   provider: string
+  /** The Claude account the list is limited to. */
+  limit: string | null
   range: DateRange | null
   onBack: () => void
   onOpen: (key: string | null) => void
@@ -61,18 +63,18 @@ function useSteps(row: SessionDrillRow, can: boolean): Steps & { again: () => vo
 }
 
 /** The row with what it was spent on. The plain list doesn't have that, and an older command line tool can't say. */
-function useParts(row: SessionDrillRow, period: Period, provider: string, range: DateRange | null): SessionDrillRow {
+function useParts(row: SessionDrillRow, period: Period, provider: string, limit: string | null, range: DateRange | null): SessionDrillRow {
   const [parts, setParts] = useState<SessionDrillRow | null>(null)
   const known = !!row.contributions
   useEffect(() => {
     if (known) return
     let live = true
-    codeburn.getSessionParts(row.sessionId, period, provider, range ?? undefined).then(
+    codeburn.getSessionParts(row.sessionId, period, provider, range ?? undefined, limit).then(
       found => { if (live) setParts(found.find(one => one.sessionId === row.sessionId && one.provider === row.provider && one.project === row.project && one.account === row.account) ?? null) },
       () => {},
     )
     return () => { live = false }
-  }, [known, row.sessionId, row.provider, row.project, row.account, row.calls, period, provider, range?.from, range?.to])
+  }, [known, row.sessionId, row.provider, row.project, row.account, row.calls, period, provider, limit, range?.from, range?.to])
   return known || !parts ? row : { ...row, contributions: parts.contributions, isSidechain: parts.isSidechain, parentSessionId: parts.parentSessionId }
 }
 
@@ -84,7 +86,7 @@ function startView(reasons: Reason[]): View {
 export function SessionPage(props: SessionPageProps) {
   const { rows, toolName, workName, results, period, provider, range, onBack, onOpen } = props
   const can = hasSessionView(props.row)
-  const row = useParts(props.row, period, provider, range)
+  const row = useParts(props.row, period, provider, props.limit, range)
   const { why, error, reading, again } = useSteps(props.row, can)
   const steps = why && why.turns.length > 0 ? why : null
   const reasons = useMemo(() => why ? reasonsOf(why) : [], [why])
