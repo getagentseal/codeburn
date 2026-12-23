@@ -1,4 +1,4 @@
-import { lstat, mkdir, rename, rm, writeFile } from 'fs/promises'
+import { lstat, mkdir, open, rename, rm } from 'fs/promises'
 import { dirname, join } from 'path'
 import { randomUUID } from 'crypto'
 import type { ActionPlan, ActionRecord, FileChange } from './types.js'
@@ -71,11 +71,18 @@ export async function runAction(plan: ActionPlan, actionsDir: string = defaultAc
             await rm(pc.movedTo, { recursive: true, force: true })
             await rename(pc.path, pc.movedTo)
           }
+          done.push(i)
         } else {
           await mkdir(dirname(pc.path), { recursive: true })
-          await writeFile(pc.path, pc.content)
+          const file = await open(pc.path, 'w')
+          // Opening emptied the file, so from here a failed write needs a rollback.
+          done.push(i)
+          try {
+            await file.writeFile(pc.content)
+          } finally {
+            await file.close()
+          }
         }
-        done.push(i)
       }
       // Hash after ALL mutations so overlapping changes carry the final state.
       // Directories get '' (no content hash); drift detection skips them.
@@ -97,7 +104,13 @@ export async function runAction(plan: ActionPlan, actionsDir: string = defaultAc
       await appendRecord(actionsDir, record)
       return record
     } catch (err) {
-      for (const i of done.reverse()) await revertChange(actionsDir, changes[i]!)
+      let restored = true
+      for (const i of done.reverse()) {
+        await revertChange(actionsDir, changes[i]!).catch(() => { restored = false })
+      }
+      if (!restored) {
+        throw new Error(`${(err as Error).message}. Not everything could be put back. The backups are kept in ${backupDir}`, { cause: err })
+      }
       await rm(backupDir, { recursive: true, force: true })
       throw err
     }
