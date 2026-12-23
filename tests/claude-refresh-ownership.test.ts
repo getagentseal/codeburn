@@ -231,6 +231,28 @@ describe.each(VARIANTS)('a message belongs to the session it was written in ($ol
     expect(bySession(await load())).toEqual({ [older]: ['m1'], [newer]: ['f1'], other: ['o1'] })
   })
 
+  // A dashboard's paint puts off old sessions that are saved already, too.
+  const lateMay: DateRange = { start: new Date('2026-05-28T00:00:00Z'), end: new Date('2026-05-31T00:00:00Z') }
+  it.each([
+    ['its own id', newer, false, undefined],
+    ['the id of the old session', older, false, undefined],
+    ['its own id, and the old session grew', newer, true, undefined],
+    ['its own id, and only the end of the month is shown', newer, false, lateMay],
+  ])('also when a dashboard puts off an old session that is saved already and the fork has %s on the copied rows', async (_what, id, grew, range) => {
+    const at = (name: string, iso: string) => utimes(join(dir, `${name}.jsonl`), new Date(iso), new Date(iso))
+    const more = grew ? [prompt('2026-05-01T11:00:00Z', 'two'), reply('m2', '2026-05-01T11:00:01Z')] : []
+    await write(older, ...as(older, ROWS))
+    await write('other', ...as('other', [prompt('2026-04-01T10:00:00Z', 'other'), reply('o1', '2026-04-01T10:00:01Z')]))
+    await at(older, '2026-05-20T00:00:00Z')
+    await at('other', '2026-04-01T10:00:01Z')
+    expect((await withColdFirstPaintFloor(new Date('2026-05-10T00:00:00Z'), () => load())).deferredFiles).toBe(1)
+    await append(older, ...as(older, more))
+    await at(older, '2026-05-20T00:00:00Z')
+    await write(newer, ...as(id, [...ROWS, ...more]), ...as(newer, FORKED))
+    expect((await withColdFirstPaintFloor(new Date('2026-06-10T00:00:00Z'), () => load(range), true, true)).deferredFiles).toBe(2)
+    expect(calls(await load())).toEqual(['f1=10', 'm1=10', ...grew ? ['m2=10'] : [], 'o1=10'])
+  })
+
   it('and a fork nothing was said in is no session', async () => {
     await write(newer, ...as(older, ROWS))
     await write(older, ...as(older, ROWS))

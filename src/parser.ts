@@ -2532,6 +2532,7 @@ async function scanProjectDirs(
   const servedStubs: string[][][] = []
   const hiddenUnchanged: string[] = []
   const putOff = new Map<string, typeof changedFiles>()
+  const savedPutOff: Array<{ cached: CachedFile }> = []
 
   for (const [i, { filePath, dirName, source }] of discovered.entries()) {
     allDiscoveredFiles.add(filePath)
@@ -2550,8 +2551,11 @@ async function scanProjectDirs(
       hiddenUnchanged.push(filePath)
       continue
     } else if (!readOnly && deferToBackgroundFill(filePath, fp, cached ?? stub)) {
+      const append = action.action === 'appended' ? { cached: cached!, readFromOffset: action.readFromOffset } : undefined
       const of = sessionOfPath(filePath)
-      putOff.set(of, [...putOff.get(of) ?? [], { filePath, info: { dirName, fp, source } }])
+      if (action.action !== 'unchanged') putOff.set(of, [...putOff.get(of) ?? [], { filePath, info: { dirName, fp, source }, append }])
+      else if (stub) servedStubs.push(stub.keys)
+      else savedPutOff.push({ cached: cached! })
       continue
     } else if (stub && (readOnly || action.action === 'unchanged')) {
       if (readOnly && action.action !== 'unchanged') readOnlyServedStale = true
@@ -2585,6 +2589,7 @@ async function scanProjectDirs(
     }
     if (original !== undefined) putOff.delete(original)
   }
+  for (const { append } of [...putOff.values()].flat()) if (append) savedPutOff.push(append)
 
   const wslHomesForOrphans = refreshWslHomesForOrphans(Object.keys(section.files), allDiscoveredFiles)
 
@@ -2618,8 +2623,9 @@ async function scanProjectDirs(
     unchangedFiles.push({ filePath, dirName, cached })
   }
 
-  // Pre-seed dedup set from cached (unchanged) files
-  for (const { cached } of unchangedFiles) {
+  // Pre-seed dedup set from cached (unchanged) files, those put off included:
+  // they keep what they hold, so a fork read now must not claim it.
+  for (const { cached } of [...unchangedFiles, ...savedPutOff]) {
     for (const turn of cached.turns) {
       for (const call of turn.calls) {
         seenMsgIds.add(call.deduplicationKey)
