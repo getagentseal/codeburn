@@ -18,7 +18,10 @@ const COLORS: Record<typeof KINDS[number], string> = { input: 'var(--series-1)',
 const kindName = (kind: typeof KINDS[number]) => t({ input: 'next.over.figures.newInput', output: 'next.over.figures.output', cacheRead: 'next.over.figures.cacheRead', cacheWrite: 'next.over.figures.cacheWrite', web: 'next.sess.kind.webSearch' }[kind])
 const guess = (row: { cost: number; estimated: number }) => isEstimatedCost(row.cost, row.estimated) ? '~' : ''
 
-export function TokensCard({ models, ways }: { models: BreakdownBlock['models']; ways: Ways }) {
+/** These tables are made from the session files alone. */
+const withLost = (hint: string | undefined, lost: number) => lost >= 0.005 ? <>{hint}{hint && <br />}{t('next.breakdown.partial.here', { amount: formatMoney(lost) })}</> : hint
+
+export function TokensCard({ models, lost, ways }: { models: BreakdownBlock['models']; lost: number; ways: Ways }) {
   const [all, setAll] = useState(false)
   const rows = tokenRows(models), shown = all || rows.length === ROWS + 1 ? rows : rows.slice(0, ROWS)
   if (!rows.length) return null
@@ -27,7 +30,7 @@ export function TokensCard({ models, ways }: { models: BreakdownBlock['models'];
   const count = (n: number, look: string) => <td className={`r ${look}`}>{n > 0 ? formatCompact(n) : <span className="cb-sub">{t('next.breakdown.none')}</span>}</td>
   return (
     <Card
-      title={kinds ? t(`next.breakdown.tokens.${kinds.top}`, { share: percentText(kinds.sums[KINDS.indexOf(kinds.top)]! / kinds.total) }) : t('next.breakdown.tokens.title')} hint={t('next.breakdown.tokens.hint')}
+      title={kinds ? t(`next.breakdown.tokens.${kinds.top}`, { share: percentText(kinds.sums[KINDS.indexOf(kinds.top)]! / kinds.total) }) : t('next.breakdown.tokens.title')} hint={withLost(t('next.breakdown.tokens.hint'), lost)}
       action={rows.length > 1 && <button type="button" className="cb-link" onClick={() => ways.go('compare')}>{t('next.over.models.compare')}</button>}
     >
       {kinds && (
@@ -87,7 +90,7 @@ function Split({ parts, missing = 0, big }: { parts: number[]; missing?: number;
 
 // --- which model did which work ---
 
-export function WorkCard({ work, ways }: { work: BreakdownBlock['work']; ways: Ways }) {
+export function WorkCard({ work, lost, ways }: { work: BreakdownBlock['work']; lost: number; ways: Ways }) {
   const box = useRef<HTMLDivElement>(null)
   useMarks(box)
   const grid = gridOf(work)
@@ -97,7 +100,7 @@ export function WorkCard({ work, ways }: { work: BreakdownBlock['work']; ways: W
   const nameOf = (name: string | null) => name ?? t('next.over.other')
   const title = top ? t('next.breakdown.work.title', { model: top.model, work: top.work, amount: unit === 'cost' ? guess(top.cell) + formatMoney(top.cell.cost) : t('next.breakdown.tokens', { tokens: formatCompact(top.cell.tokens) }) }) : t('next.breakdown.work.hint')
   return (
-    <Card title={title} hint={top ? t('next.breakdown.work.hint') : undefined}>
+    <Card title={title} hint={withLost(top ? t('next.breakdown.work.hint') : undefined, lost)}>
       <div ref={box} className="cb-breakdown-grid" role="group" aria-label={title} style={{ '--n': models.length }} onKeyDown={event => walkMarks(event, models.length)}>
         <span />{models.map(model => <span key={model ?? '\u0000'} className="cb-sub cb-cut" title={nameOf(model)}>{nameOf(model)}</span>)}
         {rows.map((row, i) => [

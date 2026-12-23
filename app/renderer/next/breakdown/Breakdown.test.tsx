@@ -333,6 +333,15 @@ describe('the models', () => {
     await show(fullAnswer(sampleBreakdown({ models: [sampleModel('Opus 5.5', 60), sampleModel('Llama', 0, { saved: 2 }), sampleModel('Gateway', 0, { unpriced: true }), sampleModel('Flat', 0)] })))
     expect(rows('.cb-breakdown-tokens').map(row => row.at(-1))).toEqual(['$60.00', 'Free', 'Set a price', '$0.00'])
   })
+  it('say what they leave out because its session files are gone, and only then', async () => {
+    const left = '$40.00 of the cost comes from sessions whose files are gone, so it is left out here.', said = () => [...document.querySelectorAll('.cb-tile')].filter(tile => tile.textContent!.includes(left)).map(tile => tile.querySelector('table, .cb-breakdown-grid')!.className)
+    await show()
+    expect(document.body.textContent).not.toContain('left out here')
+    cleanup(); clearPolledMemo()
+    const { models, work } = sampleBreakdown()
+    await show(fullAnswer(sampleBreakdown({ models: models.filter(row => row.name === 'Opus 5.5'), work: work.filter(row => row.name === 'Opus 5.5') })))
+    expect(said()).toEqual(['cb-table cb-breakdown-tokens', 'cb-breakdown-grid'])
+  })
   it('say that a part can not be split', async () => {
     await show(fullAnswer(sampleBreakdown({ models: [sampleModel('Opus 5.5', 95), sampleModel('Haiku 4.5', 5, { parts: undefined })] })))
     expect(document.querySelector('.cb-breakdown-kinds .cb-legend')!.textContent).toContain('$5.00')
