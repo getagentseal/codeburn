@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 
 import { isBehavioralTurn } from './behavioral-weight.js'
 import { linearPercentile } from './compare-cohorts.js'
-import { findUnpricedModels, isExpectedFreeModel, modelRowKey } from './models.js'
+import { hasNoPrice, isExpectedFreeModel, modelRowKey } from './models.js'
 import { isHelper } from './overview-block.js'
 import { mergeProjectSplits } from './parser.js'
 import { sessionName } from './session-name.js'
@@ -50,8 +50,6 @@ function costsOf(held: Held | undefined): PromptCosts {
     unpriced: held?.unpriced ?? 0,
   }
 }
-
-const hasNoPrice = ({ model, costUSD }: ParsedApiCall): boolean => !(costUSD > 0) && findUnpricedModels([{ model, calls: 1, cost: 0 }]).length > 0
 
 /// The start a helper's side file names. A start that never gave an answer is named nowhere else.
 function startInFile(path: string | undefined): string | undefined {

@@ -1794,6 +1794,9 @@ export function findUnpricedModels(
     || (a.model < b.model ? -1 : a.model > b.model ? 1 : 0))
 }
 
+/// Whether a call cost nothing because nobody knows its price. A free local model has one, zero.
+export const hasNoPrice = ({ model, costUSD }: { model: string; costUSD: number }): boolean => !(costUSD > 0) && findUnpricedModels([{ model, calls: 1, cost: 0 }]).length > 0
+
 function shouldWarnAboutUnknownModel(name: string): boolean {
   if (!name || name === '<synthetic>') return false
   if (warnedUnknownModels.has(name)) return false
