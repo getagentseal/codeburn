@@ -43,8 +43,12 @@ export type LiveSession = {
   idleSeconds: number
 }
 
+/// The tools whose files show that a session is live. Nothing is known about the others.
+export const LIVE_TOOLS = ['claude', 'kimicode']
+
 export type LiveSessionsBlock = {
   windowSeconds: number
+  tools: string[]
   sessions: LiveSession[]
 }
 
@@ -90,7 +94,7 @@ export function buildLiveSessions(
       idleSeconds: Math.max(0, Math.round((nowMs - activityOf(input)) / 1000)),
     }))
     .sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt))
-  return { windowSeconds, sessions }
+  return { windowSeconds, tools: LIVE_TOOLS, sessions }
 }
 
 async function readTail(filePath: string, maxBytes: number): Promise<string> {

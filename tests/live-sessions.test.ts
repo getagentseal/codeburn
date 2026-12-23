@@ -33,6 +33,10 @@ describe('buildLiveSessions', () => {
     expect(block.windowSeconds).toBe(LIVE_WINDOW_SECONDS)
   })
 
+  it('says which tools it can see, also when none of them runs', () => {
+    expect(buildLiveSessions([], NOW, LIVE_WINDOW_SECONDS)).toEqual({ windowSeconds: LIVE_WINDOW_SECONDS, tools: ['claude', 'kimicode'], sessions: [] })
+  })
+
   it('counts a session idle for minutes as still live, at ten minutes wide', () => {
     expect(LIVE_WINDOW_SECONDS).toBe(600)
     // A session waiting on the user for five minutes is still open, not gone.
