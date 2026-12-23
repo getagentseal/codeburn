@@ -2739,7 +2739,8 @@ async function scanProjectDirs(
       filesParsedFromSource++
       // Marked here, not after the re-parse: an unreadable file `continue`s out
       // below, and the deletion would otherwise live only in memory.
-      if (!append) noteCacheReplacement(diskCache, 'claude', filePath, section.files[filePath])
+      // What a first start took early loses only copies, which their owner keeps.
+      if (!append && section.files[filePath]?.fingerprint.sizeBytes !== -1) noteCacheReplacement(diskCache, 'claude', filePath, section.files[filePath])
       delete section.files[filePath]
       markCacheDirty(diskCache, 'claude', filePath)
 

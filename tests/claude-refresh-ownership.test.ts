@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { existsSync } from 'fs'
 import { appendFile, mkdir, mkdtemp, rm, utimes, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { basename, join } from 'path'
@@ -248,6 +249,7 @@ describe.each(VARIANTS)('a message belongs to the session it was written in ($ol
     expect([bySession(paint.result), paint.deferredFiles, isSessionHydrationComplete()]).toEqual([{ [newer]: ['f1'] }, 2, false])
     if (growing) await append(newer, ...as(newer, [reply('f2', '2026-06-20T10:00:02Z')]))
     expect(bySession(await load())).toEqual({ [older]: grown ? ['m1', 'm2'] : ['m1'], [newer]: growing ? ['f1', 'f2'] : ['f1'], other: ['o1'] })
+    expect(existsSync(join(root, 'cache', 'history-rescue'))).toBe(false)
     await load()
     expect(reads).toEqual([])
   })
