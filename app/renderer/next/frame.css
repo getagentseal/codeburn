@@ -19,7 +19,7 @@
 .cb-bar > .next-title { flex: 1 1 210px; }
 .next-menus { display: flex; flex: none; gap: 12px; }
 .next-only-icon { padding-inline: 6px; }
-.next-search { flex: 1 1 110px; max-width: 230px; }
+.next-search { flex: 1 1 110px; max-width: 230px; text-overflow: ellipsis; }
 .win-next > .ct { container: next-main / inline-size; }
 @container next-main (max-width: 1010px) {
   .cb-bar:has(.next-search) .next-menus > .cb-button { padding-inline: 6px; }
@@ -27,9 +27,10 @@
 }
 @container next-main (max-width: 890px) {
   .cb-bar .cb-segments button { padding-inline: 7px; }
+  .cb-bar:has(.next-search) .cb-segments button { padding-inline: 5px; }
   .next-menus > .cb-button { padding-inline: 6px; }
   .next-menus > .cb-button > span { display: none; }
-  .cb-bar > .next-title { flex: 2 1 140px; }
+  .cb-bar > .next-title { flex-basis: 140px; }
   .cb-bar > .next-title p { white-space: normal; }
 }
 @container next-main (max-width: 760px) {
