@@ -3,6 +3,7 @@ import stripAnsi from 'strip-ansi'
 import { cleanSessionTitle } from './granular-history.js'
 import { typedText } from './opening-prompt.js'
 import { cursorChatNames } from './providers/cursor.js'
+import { sessionBillableOutput } from './session-output.js'
 import { cutAt, redact } from './session-why.js'
 import type { SessionRow } from './sessions-report.js'
 import type { ProjectSummary, SessionSummary } from './types.js'
@@ -42,13 +43,19 @@ function lookUpChats(chats: SessionSummary[]): void {
   if (names) for (const { sessionId, lastTimestamp } of due) lookedUp.set(sessionId, { at: lastTimestamp, name: names.get(sessionId) })
 }
 
-/// What a list needs to name a session: its title, or the opening prompt of one without. `rows` must be the exact
-/// `aggregateSessions(projects)` output.
+function modelShares(session: SessionSummary): SessionRow['byModel'] {
+  const output = sessionBillableOutput(session).byModel
+  return Object.fromEntries(Object.entries(session.modelBreakdown).map(([model, { costUSD, tokens }]) =>
+    [model, { cost: costUSD, tokens: tokens.inputTokens + (output[model] ?? 0) + tokens.cacheReadInputTokens + tokens.cacheCreationInputTokens }]))
+}
+
+/// What a list needs to name a session: its title, or the opening prompt of one without; and what each of its models
+/// cost. `rows` must be the exact `aggregateSessions(projects)` output.
 export function describeSessions(rows: SessionRow[], projects: ProjectSummary[]): SessionRow[] {
   const sessions = projects.flatMap(project => project.sessions)
   lookUpChats(sessions.filter(session => !session.title && holdsAnswers(session)))
   return rows.map((row, i) => {
     const session = sessions[i]!, title = nameOf(row.title || chatName(session)), opening = title ? undefined : openingOf(session)
-    return { ...row, title: title ?? '', ...(opening ? { opening } : {}) }
+    return { ...row, title: title ?? '', ...(opening ? { opening } : {}), byModel: modelShares(session) }
   })
 }

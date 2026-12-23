@@ -2,8 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { cursorChatNames } from '../src/providers/cursor.js'
 import { describeSessions } from '../src/session-name.js'
-import { aggregateSessions } from '../src/sessions-report.js'
+import { aggregateSessions, foldSubagentRows } from '../src/sessions-report.js'
 import type { ProjectSummary, SessionSummary } from '../src/types.js'
+import { type WorkUnit, type WorkUnitResolution, workUnitSessionKey } from '../src/work-units.js'
 
 vi.mock('../src/providers/cursor.js', async original => ({ ...await original<typeof import('../src/providers/cursor.js')>(), cursorChatNames: vi.fn() }))
 const chatNames = vi.mocked(cursorChatNames)
@@ -21,6 +22,19 @@ function names(...sessions: SessionSummary[]): Array<[string, string | undefined
   return describeSessions(aggregateSessions(projects), projects).map(row => [row.title, row.opening])
 }
 const cursor = { provider: 'cursor', key: 'cursor:bubble:1' }
+
+it('says what each model of a session cost, helpers included', () => {
+  const tokens = { inputTokens: 5, outputTokens: 10, cacheReadInputTokens: 20, cacheCreationInputTokens: 30, cachedInputTokens: 0, reasoningTokens: 0, webSearchRequests: 0 }
+  const one = (id: string, models: Record<string, number>, lineage?: object) => ({ ...session(id, []), totalCostUSD: Object.values(models).reduce((a, b) => a + b), lineage, modelBreakdown: Object.fromEntries(Object.entries(models).map(([name, costUSD]) => [name, { calls: 1, costUSD, savingsUSD: 0, tokens }])) }) as unknown as SessionSummary
+  const projects = [{ project: 'app', projectPath: '/w/app', sessions: [one('root', { Opus: 3, Haiku: 1 }), one('helper', { Haiku: 0.5 })] }] as unknown as ProjectSummary[]
+  const rows = describeSessions(aggregateSessions(projects), projects)
+  expect(rows.map(row => row.byModel)).toEqual([{ Opus: { cost: 3, tokens: 65 }, Haiku: { cost: 1, tokens: 65 } }, { Haiku: { cost: 0.5, tokens: 65 } }])
+  const unit = { workUnitId: 'u', rootSessionId: 'root', childSessionIds: ['helper'] } as unknown as WorkUnit
+  const [folded] = foldSubagentRows(rows, { units: [unit], bySession: new Map(rows.map(row => [workUnitSessionKey(row.provider, row.sessionId), 'u'])) } as WorkUnitResolution)
+  expect(folded).toMatchObject({ cost: 4.5, byModel: { Opus: { cost: 3, tokens: 65 }, Haiku: { cost: 1.5, tokens: 130 } } })
+  // The table has no use for it.
+  expect(aggregateSessions(projects)[0]).not.toHaveProperty('byModel')
+})
 
 describe('names in the list of sessions', () => {
   it('names every session, however cheap, by its title or else by the first prompt somebody typed', () => {

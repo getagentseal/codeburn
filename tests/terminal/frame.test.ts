@@ -203,17 +203,18 @@ describe('what the numbers cover', () => {
   })
 
   it('gives a model only what is its own in a session with several', () => {
-    const own = DATA.periods.today!, sessionList = own.sessionList.map(session => session.id === 'c' ? { ...session, model: 'Opus 4.8', models: ['Opus 4.8', 'Sonnet 5'] } : session)
-    const text = lines(draw({ page: 'breakdown', tab: 'model', pick: 'model:Sonnet 5:' }, 160, 45, { ...DATA, periods: { ...DATA.periods, today: { ...own, sessionList } } }))
-    // Its only session had another model too, so nobody can say where its cost belongs.
-    expect(text).toMatch(/Sonnet 5 ─[^]*1 session/)
-    expect(text).not.toMatch(/▆ +atlas +[$]1[.]50/)
-    expect(lines(draw({ page: 'breakdown', tab: 'model', pick: 'model:Opus 4.8:' }, 160, 45))).toMatch(/atlas +[$]6[.]40/)
+    const own = DATA.periods.today!, sessionList = own.sessionList.map(session => session.id === 'c' ? { ...session, model: 'Opus 4.8', models: ['Opus 4.8', 'Sonnet 5'], cost: 3.5, byModel: { 'Opus 4.8': { cost: 2, tokens: 900 }, 'Sonnet 5': { cost: 1.5, tokens: 100 } } } : session)
+    const page = (tab: 'model' | 'project', pick: string): string => lines(draw({ page: 'breakdown', tab, pick }, 160, 45, { ...DATA, periods: { ...DATA.periods, today: { ...own, sessionList, rows: { ...own.rows, project: own.rows.project.map(row => ({ ...row, cost: 9.9 })) } } } }))
+    expect(page('model', 'model:Sonnet 5:')).toMatch(/Sonnet 5 ─[^]*1 session[^]*▆ +atlas +[$]1[.]50/)
+    expect(page('model', 'model:Sonnet 5:')).toMatch(/Sessions of Sonnet 5 .*its part of each[^]*13:30 +[$]1[.]50/)
+    expect(page('project', 'project:atlas:')).toMatch(/Opus 4[.]8 +[$]8[.]40[^]*Sonnet 5 +[$]1[.]50/)
+    expect(page('project', 'project:atlas:')).not.toContain('In no session here')
   })
 
   it('names what no session accounts for, and adds nothing up to more than the row', () => {
-    const own = DATA.periods.today!, project = (cost: number): string => lines(draw({ page: 'breakdown', tab: 'project', pick: 'project:atlas:' }, 160, 45, { ...DATA, periods: { ...DATA.periods, today: { ...own, rows: { ...own.rows, project: own.rows.project.map(row => row.name === 'atlas' ? { ...row, cost } : row) } } } }))
-    expect(project(10)).toMatch(/Opus 4[.]8 +[$]6[.]40[^]*Sonnet 5 +[$]1[.]50[^]*The rest +[$]2[.]10/)
+    const own = DATA.periods.today!, project = (cost: number, unpriced = own.unpriced): string => lines(draw({ page: 'breakdown', tab: 'project', pick: 'project:atlas:' }, 160, 45, { ...DATA, periods: { ...DATA.periods, today: { ...own, unpriced, rows: { ...own.rows, project: own.rows.project.map(row => row.name === 'atlas' ? { ...row, cost } : row) } } } }))
+    expect(project(10)).toMatch(/Opus 4[.]8 +[$]6[.]40[^]*Sonnet 5 +[$]1[.]50[^]*In no session here +[$]2[.]10/)
+    expect(project(10, new Set(['local-model']))).toMatch(/Sonnet 5 +[$]1[.]50[^]*local-model +no price[^]*In no session here/)
     expect(project(5)).not.toMatch(/Opus 4[.]8 +[$]6[.]40/)
   })
 

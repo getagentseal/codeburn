@@ -44,6 +44,8 @@ export type SessionView = {
   /// The one that cost the most, and all of them once the session report is read.
   model: string | null
   models: string[] | null
+  /// What each of them had of the cost and of the tokens, once the session report is read.
+  byModel: Record<string, { cost: number; tokens: number }> | null
   start: Date
   end: Date | null
   minutes: number | null
@@ -164,7 +166,7 @@ function bucketsOf(block: OverviewBlock): Bucket[] {
   return buckets
 }
 
-export type SessionDetailRow = Pick<SessionRow, 'sessionId' | 'project' | 'provider' | 'models' | 'title' | 'opening' | 'cost' | 'isEstimated' | 'turns' | 'subagents' | 'startedAt' | 'endedAt' | 'durationMs' | 'cacheHitPercent' | 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens'>
+export type SessionDetailRow = Pick<SessionRow, 'sessionId' | 'project' | 'provider' | 'models' | 'byModel' | 'title' | 'opening' | 'cost' | 'isEstimated' | 'turns' | 'subagents' | 'startedAt' | 'endedAt' | 'durationMs' | 'cacheHitPercent' | 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens'>
 
 function sessionViews(block: OverviewBlock, unpriced: ReadonlySet<string>): SessionView[] {
   const { sessions } = block
@@ -179,6 +181,7 @@ function sessionViews(block: OverviewBlock, unpriced: ReadonlySet<string>): Sess
     project: sessions.projects[project] ?? null,
     model: sessions.models[model] ?? null,
     models: null,
+    byModel: null,
     start: new Date(startMinute * 60_000),
     end: null,
     minutes: null,
@@ -202,7 +205,7 @@ export function withSessionDetails(period: PeriodView, details: SessionDetailRow
     key: sessionKey(row.sessionId, row.project), id: row.sessionId, folder: row.project, title: null,
     tool: period.rows.tool.find(tool => tool.key === row.provider)?.name ?? row.provider, toolKey: row.provider,
     project: folders.get(row.project) ?? period.rows.project.find(project => project.key === row.project)?.name ?? row.project.split(/[\\/]/).filter(Boolean).at(-1) ?? null,
-    model: row.models.find(model => model !== FAILED_REQUEST) ?? null, models: null, start: new Date(row.startedAt), end: null, minutes: null,
+    model: row.models.find(model => model !== FAILED_REQUEST) ?? null, models: null, byModel: null, start: new Date(row.startedAt), end: null, minutes: null,
     cost: row.cost === 0 && row.models.some(model => period.unpriced.has(model)) ? null : row.cost, tokens: null, estimated: row.isEstimated,
     prompts: row.turns - (row.subagents ?? []).reduce((sum, helper) => sum + helper.turns, 0), cacheHit: null,
   }))
@@ -213,6 +216,7 @@ export function withSessionDetails(period: PeriodView, details: SessionDetailRow
     return {
       ...session,
       models: row.models.filter(model => model !== FAILED_REQUEST),
+      byModel: row.byModel ?? null,
       tokens: measured(counted(kindsOf(row)), session.cost),
       atLeast: session.cost !== null && row.models.some(model => period.unpriced.has(model)),
       title: (row.title || row.opening) ?? session.title,

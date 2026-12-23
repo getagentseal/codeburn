@@ -21,6 +21,8 @@ export type SessionRow = {
   project: string
   provider: string
   models: string[]
+  /// What each of `models` had of `cost` and of all tokens, only in the JSON list.
+  byModel?: Record<string, { cost: number; tokens: number }>
   cost: number
   /// Portion of `cost` from calls flagged `isEstimated`; `isEstimated` is
   /// `isEstimatedCost(cost, estimatedCost)`, the marker rule every view shares.
@@ -398,6 +400,10 @@ function groupWorkUnitRows<T extends SessionRow>(rows: T[], resolution: WorkUnit
     for (const member of [root, ...children]) {
       for (const model of member.models) if (!models.includes(model)) models.push(model)
     }
+    const byModel = Object.fromEntries(models.map(model => {
+      const parts = members.flatMap(member => member.byModel?.[model] ?? [])
+      return [model, { cost: parts.reduce((total, part) => total + part.cost, 0), tokens: parts.reduce((total, part) => total + part.tokens, 0) }]
+    }))
     const cost = sum(member => member.cost)
     const estimatedCost = sum(member => member.estimatedCost)
     const inputTokens = sum(member => member.inputTokens)
@@ -418,6 +424,7 @@ function groupWorkUnitRows<T extends SessionRow>(rows: T[], resolution: WorkUnit
         ...root,
         ...(foldedEffort ? { effort: foldedEffort } : { effort: undefined }),
         models,
+        ...(root.byModel ? { byModel } : {}),
         cost,
         estimatedCost,
         isEstimated: isEstimatedCost(cost, estimatedCost, sessionCostLabel(cost)),

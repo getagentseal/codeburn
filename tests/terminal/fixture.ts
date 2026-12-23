@@ -88,7 +88,7 @@ const model = (name: string, cost: number): NonNullable<Data['models']>[number] 
 
 /// Everything read: what a window looks like after a minute.
 export function fullData(change: Partial<Data> = {}): Data {
-  const report = SESSIONS.map(session => ({ sessionId: session.id!, project: session.project!, provider: session.tool ?? 'claude', cost: session.cost, isEstimated: false, turns: session.prompts!, startedAt: session.start!.toISOString(), models: [session.model!], title: session.title ?? '', endedAt: new Date(session.start!.getTime() + 40 * 60_000).toISOString(), durationMs: 40 * 60_000, cacheHitPercent: 91, inputTokens: session.prompts! * 1_000, outputTokens: session.prompts! * 2_000, cacheReadTokens: session.prompts! * 150_000, cacheWriteTokens: session.prompts! * 12_000 }))
+  const report = SESSIONS.map(session => ({ sessionId: session.id!, project: session.project!, provider: session.tool ?? 'claude', cost: session.cost, isEstimated: false, turns: session.prompts!, startedAt: session.start!.toISOString(), models: [session.model!], byModel: { [session.model!]: { cost: session.cost, tokens: session.prompts! * 165_000 } }, title: session.title ?? '', endedAt: new Date(session.start!.getTime() + 40 * 60_000).toISOString(), durationMs: 40 * 60_000, cacheHitPercent: 91, inputTokens: session.prompts! * 1_000, outputTokens: session.prompts! * 2_000, cacheReadTokens: session.prompts! * 150_000, cacheWriteTokens: session.prompts! * 12_000 }))
   const view = (id: PeriodId, made?: Made) => withSessionDetails(periodView(id, payload(made))!, report)
   const days = view('30days', { buckets: DAYS, models: { 'Opus 4.8': DAYS.map((_, i) => i % 7 * 31.5), 'GPT-5.5': DAYS.map((_, i) => i % 3) } })
   return {

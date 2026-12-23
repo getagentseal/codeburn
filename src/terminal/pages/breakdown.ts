@@ -5,7 +5,7 @@ import { compact, countOrCompact } from '../draw/numbers.js'
 import { bar, chip, figure, FIGURE_HEIGHT, figureWidth, list, panel, type PanelOptions } from '../draw/parts.js'
 import type { Area } from '../draw/screen.js'
 import { textWidth } from '../draw/text.js'
-import { makerTone } from '../draw/theme.js'
+import { makerTone, type Tone } from '../draw/theme.js'
 import { amount, atLeast, byTokens, type Context, fullSize, knowsModels, sessionName, shownPeriod, sizeOf, sizeText, sizeTone, waiting, WIDTH, worksWith } from '../panels/context.js'
 import { drawLines, heightOf, type Line, linesOf, longPage } from '../panels/long.js'
 import { sessionPanel, tokenFigure } from '../panels/sessions.js'
@@ -36,17 +36,23 @@ export function breakdownPage(ctx: Context, area: Area): void {
   rowDetails(sized, side ? { ...area, x: area.x + table.w, w: area.w - table.w } : { ...area, y: area.y + table.h, h: area.h - table.h }, period, split, chosen, isListed)
 }
 
+/// A session as far as one of its models goes.
+function partOfModel(session: SessionView, model: string, { unpriced }: PeriodView): SessionView {
+  const part = session.byModel?.[model]
+  return part ? { ...session, cost: part.cost === 0 && unpriced.has(model) ? null : part.cost, tokens: part.tokens ? { sum: part.tokens, kinds: null } : null, atLeast: false } : session
+}
+
 /// The sessions behind a row, the largest first. Null where a session does not say what it belongs to.
 function sessionsOf(ctx: Context, period: PeriodView, split: SplitId, row: SplitRow): SessionView[] | null {
   if (!isFilterable(split)) return null
-  return period.sessionList.filter(session => split === 'model' ? worksWith(session, row.name!) : session[split] === row.name).sort((a, b) => (sizeOf(ctx, b) ?? -1) - (sizeOf(ctx, a) ?? -1))
+  return (split === 'model' ? period.sessionList.filter(session => worksWith(session, row.name!)).map(session => partOfModel(session, row.name!, period)) : period.sessionList.filter(session => session[split] === row.name)).sort((a, b) => (sizeOf(ctx, b) ?? -1) - (sizeOf(ctx, a) ?? -1))
 }
 
 const allSessions = (split: SplitId, row: SplitRow): PanelOptions['open'] => canFilter(split, row) ? { action: { do: 'go', page: 'sessions', filter: { [split]: row.name! } }, tip: `Sessions of ${splitRowName(row)}` } : undefined
 
 function rowSessions(ctx: Context, area: Area, period: PeriodView, split: SplitId, row: SplitRow, own: SessionView[]): void {
   const title = `Sessions of ${splitRowName(row)}`, open = allSessions(split, row)
-  if (split !== 'model' || knowsModels(ctx, period)) sessionPanel(ctx, area, { title, open, id: TOP_LIST, rows: own, isOneProject: split === 'project' })
+  if (split !== 'model' || knowsModels(ctx, period)) sessionPanel(ctx, area, { title, open, id: TOP_LIST, rows: own, isOneProject: split === 'project', note: split === 'model' && own.some(({ models }) => models!.length > 1) ? 'its part of each' : '' })
   else waiting(ctx, panel(ctx.screen, area, 'pink', { title, open }), `details:${period.id}`)
 }
 
@@ -96,7 +102,7 @@ function rowDetails(ctx: Context, area: Area, period: PeriodView, split: SplitId
   if (!own || y >= end) return
   if (!known) { waiting(ctx, { ...room, y, h: end - y }, `details:${period.id}`); return }
   const size = sizeOf(ctx, row)
-  if (room.h >= 14 && size !== null) y = madeOf(ctx, { ...room, y, h: end - y }, size, own, split === 'model' ? 'project' : 'model')
+  if (room.h >= 14 && size !== null) y = madeOf(ctx, { ...room, y, h: end - y }, size, own, split === 'model' ? 'project' : 'model', period.unpriced)
   if (isListed) return
   if (y < end - 1 && room.h >= 14 && own.length) screen.put(room.x, y++, inTokens ? 'Largest sessions' : 'Most expensive sessions', SPLIT_TONES[split], { bold: true })
   sessionRows(ctx, { ...room, y, h: end - y }, own)
@@ -116,20 +122,30 @@ function factLines({ screen }: Context, area: Area, facts: Fact[]): number {
 
 const MADE_OF = 5
 
-/// Which models a project used, or which projects a model worked for. Only a session with one model can say so: one with
-/// several has one cost for all of them, which is in the rest, as is the cost of sessions whose files are gone.
-function madeOf(ctx: Context, area: Area, total: number, sessions: SessionView[], by: 'project' | 'model'): number {
+/// Which models a project used, or which projects a model worked for.
+function madeOf(ctx: Context, area: Area, total: number, sessions: SessionView[], by: 'project' | 'model', unpriced: ReadonlySet<string>): number {
   const { screen, data } = ctx, inTokens = byTokens(ctx), least = inTokens ? 1 : 0.005, sums = new Map<string, number>()
-  for (const session of sessions) { const size = sizeOf(ctx, session); if (session.models?.length === 1 && size) { const name = session[by] ?? 'Not recorded'; sums.set(name, (sums.get(name) ?? 0) + size) } }
-  const named = [...sums].sort((a, b) => b[1] - a[1]).slice(0, MADE_OF - 1), rest = total - named.reduce((sum, [, size]) => sum + size, 0)
+  const add = (name: string, size: number): void => { sums.set(name, (sums.get(name) ?? 0) + size) }
+  for (const session of sessions) {
+    if (by === 'project') add(session.project ?? 'Not recorded', sizeOf(ctx, session) ?? 0)
+    else for (const [model, { cost, tokens }] of Object.entries(session.byModel ?? {})) add(model, inTokens ? tokens : cost)
+  }
+  const isUnpriced = (name: string): boolean => !inTokens && by === 'model' && unpriced.has(name)
+  const all = [...sums].filter(([name, size]) => size >= least || isUnpriced(name)).sort((a, b) => b[1] - a[1]), known = all.reduce((sum, [, size]) => sum + size, 0), missing = total - known
   // A stored day can know less than its sessions, when those were priced again later.
-  if (!named.length || rest <= -least) return area.y
-  const rows = rest >= least ? [...named, ['The rest', rest] as const] : named, most = Math.max(...rows.map(([, size]) => size))
-  rows.forEach(([name, size], i) => {
-    const text = inTokens ? compact(size) : data.money.fit(size, 11)
-    bar(screen, area.x, area.y + i, 10, size / most)
-    screen.put(area.x + 12, area.y + i, screen.cut(name, area.w - 14 - textWidth(text)), i === named.length ? 'sub' : by === 'model' ? makerTone(name) : 'ink')
-    screen.putRight(area.x + area.w, area.y + i, text, inTokens ? 'ink' : 'gold')
+  if (!all.length || missing <= -least) return area.y
+  const shown = all.slice(0, all.length > MADE_OF ? MADE_OF - 1 : MADE_OF), others = all.length - shown.length
+  const rows: Array<{ name: string; size: number; tone: Tone; tip?: string }> = [
+    ...shown.map(([name, size]) => ({ name, size, tone: by === 'model' ? makerTone(name) : 'ink' as const })),
+    ...(others ? [{ name: `${others} more`, size: known - shown.reduce((sum, [, size]) => sum + size, 0), tone: 'sub' as const }] : []),
+    ...(missing >= least ? [{ name: 'In no session here', size: missing, tone: 'sub' as const, tip: `The files of these sessions are gone, so only their ${inTokens ? 'tokens are' : 'cost is'} known` }] : []),
+  ], most = Math.max(...rows.map(({ size }) => size))
+  rows.slice(0, area.h).forEach(({ name, size, tone, tip }, i) => {
+    const text = size < least && isUnpriced(name) ? 'no price' : inTokens ? compact(size) : data.money.fit(size, 11), y = area.y + i
+    bar(screen, area.x, y, 10, size / most)
+    screen.put(area.x + 12, y, screen.cut(name, area.w - 14 - textWidth(text)), tone)
+    screen.putRight(area.x + area.w, y, text, text === 'no price' ? 'sub' : inTokens ? 'ink' : 'gold')
+    screen.click({ x: area.x, y, w: area.w, h: 1 }, null, tip ?? name)
   })
   return area.y + rows.length + 1
 }
