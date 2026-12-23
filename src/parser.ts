@@ -103,7 +103,7 @@ import { BASH_COMMAND_CAP, FILE_PATH_CAP } from './types.js'
 import { classifyTurn, BASH_TOOLS, EDIT_TOOLS } from './classifier.js'
 import { extractBashCommands, gitSubcommand, printedIds, resultCommitIds, runsGitCommit } from './bash-utils.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
-import { inferSessionProvider } from './session-output.js'
+import { helperKinds, inferSessionProvider } from './session-output.js'
 
 /// An undiscovered WSL path is ambiguous: its distro may be stopped, or the
 /// transcript may have been deleted while the distro stayed live. Refresh the
@@ -2263,7 +2263,7 @@ function buildSessionSummary(
         bashBreakdown[cmd] = bashBreakdown[cmd] ?? { calls: 0 }
         bashBreakdown[cmd].calls++
       }
-      for (const sat of call.subagentTypes) {
+      for (const sat of helperKinds(call)) {
         subagentBreakdown[sat] = subagentBreakdown[sat] ?? { calls: 0, costUSD: 0, savingsUSD: 0 }
         subagentBreakdown[sat].calls++
         subagentBreakdown[sat].costUSD += call.costUSD

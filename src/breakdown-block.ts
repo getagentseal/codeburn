@@ -1,9 +1,10 @@
 import type { AuditRow } from './audit-report.js'
-import { behavioralCallWeight, isBehavioralTurn } from './behavioral-weight.js'
+import { behavioralCallWeight } from './behavioral-weight.js'
 import { findUnpricedModels } from './models.js'
 import type { ModelReportRow } from './models-report.js'
 import { folderOf, idsOf, round, workLabel, type Call, type OverviewAmount, type OverviewInput, type OverviewRow, type OverviewTotals, type Row, type SplitName, type Splits, type Sum } from './overview-block.js'
 import { sessionName } from './session-name.js'
+import { helperKinds, sessionTool } from './session-output.js'
 import type { SessionSummary } from './types.js'
 
 /// What is in every name of every split: the Breakdown page of the desktop app. The amounts of a split come from
@@ -48,8 +49,8 @@ export type BreakdownRow = OverviewRow & BreakdownDetail
 /// `cost` is that of the prompts a skill was used in, or of the work of a helper's own sessions.
 export type BreakdownUseRow = BreakdownDetail & { name: string; uses: number; cost?: number }
 /// [id, tool, project as the session list knows it, project and model by index in `names` or -1, start in minutes
-/// since 1970, cost, name]
-export type BreakdownSession = [string, string, string, number, number, number, number, string?]
+/// since 1970, cost, name, account where another one has a session of the same id]
+export type BreakdownSession = [string, string, string, number, number, number, number, string?, string?]
 export type BreakdownModel = {
   tool: string
   toolName: string
@@ -115,9 +116,14 @@ export function buildBreakdown(input: OverviewInput, reports: BreakdownReports, 
     if (at === undefined) indexes.set(name, at = names.push(name) - 1)
     return at
   }
-  // A session whose folder changed has a row for each of its projects, and stays one session.
-  const place = new Map<string, number>()
-  input.sessions.forEach((row, i) => { for (const { sessionId } of [row, ...row.subagents ?? []]) if (!place.has(sessionId)) place.set(sessionId, i) })
+  // A copy of a session in another project or account keeps its id. One whose folder changed stays one session.
+  const identityOf = (session: SessionSummary): string => [sessionTool(session), session.source?.id, session.projectSplit?.primaryProject ?? session.project, session.sessionId].join('\0')
+  const place = new Map<string, number>(), places = new Map<SessionSummary, number>()
+  const listed = (row: (typeof input.sessions)[number]): string => [row.provider, row.project, row.sessionId].join('\0'), copies = new Map<string, number>()
+  input.sessions.forEach((row, i) => {
+    copies.set(listed(row), (copies.get(listed(row)) ?? 0) + 1)
+    for (const { session } of [row, ...(row.subagents ?? []) as typeof input.sessions]) place.set(identityOf(session), i)
+  })
 
   const put = (into: Held, parts: readonly PartBy[], group: Pick<Group, 'at' | 'session' | 'name' | 'calls'>, by: Tally): void => {
     into.cost += by.cost
@@ -133,12 +139,15 @@ export function buildBreakdown(input: OverviewInput, reports: BreakdownReports, 
     }
   }
   const partsOf = (call: Call): Record<PartBy, string> => ({ project: call.project?.name ?? '', folder: folderOf(call.project, call.folder), branch: call.branch ?? '', model: call.model, work: workLabel(call.category) })
-  const sessionOf = (call: Call): number => place.get(call.session.sessionId) ?? -1
+  const sessionOf = ({ session }: Call): number => {
+    let at = places.get(session)
+    if (at === undefined) places.set(session, at = place.get(identityOf(session)) ?? -1)
+    return at
+  }
 
   const groups = new Map<string, Group>()
   const uses = Object.fromEntries(BREAKDOWN_USES.map(by => [by, new Map<string, Held>()])) as Record<UseBy, Map<string, Held>>
   const prompts = new Map<string, number>(), helpers = new Map<string, number>(), started = new Set<SessionSummary>()
-  let turn: Call['turn'] | null = null
   for (const call of calls) {
     if (call.tool === input.excludedTool) continue
     const at = bucketOf(call), session = sessionOf(call), weight = behavioralCallWeight(call.source)
@@ -157,24 +166,24 @@ export function buildBreakdown(input: OverviewInput, reports: BreakdownReports, 
     }
     for (const name of call.source.tools ?? []) if (!name.startsWith('mcp__') && !name.startsWith('lang:')) use('command', name, 1)
     for (const name of call.source.mcpTools ?? []) use('server', name.split('__')[1] ?? name, 1)
-    for (const name of call.source.subagentTypes ?? []) use('helper', name, 1)
+    for (const name of helperKinds(call.source)) use('helper', name, 1)
     const skill = call.turn.subCategory
     if (skill) {
-      if (call.turn !== turn) use('skill', skill, isBehavioralTurn(call.turn) ? 1 : 0)
+      // One prompt is one use, on the day the skill was called.
+      use('skill', skill, weight > 0 && call.turn.assistantCalls.find(one => one.skills?.includes(skill)) === call.source ? 1 : 0)
       prompts.set(skill, (prompts.get(skill) ?? 0) + call.cost)
     }
     const helper = call.session.agentType ?? (call.source.provider === 'omp' ? call.session.agentName : undefined)
     // OMP keeps a helper's own session and not the call that started it.
-    if (helper && !call.session.agentType && !started.has(call.session)) use('helper', helper, 1)
+    if (helper) use('helper', helper, !call.session.agentType && !started.has(call.session) ? 1 : 0)
     started.add(call.session)
     if (helper) helpers.set(helper, (helpers.get(helper) ?? 0) + call.cost)
-    turn = call.turn
   }
 
   const known = Object.fromEntries(BREAKDOWN_SPLITS.map(by => [by, new Map<string, Held>()])) as Record<SplitBy, Map<string, Held>>
-  const live = tally()
+  const live = tally(), empty: Group[] = []
   for (const group of groups.values()) {
-    if (!group.cost && !group.tokens) continue
+    if (!group.cost && !group.tokens) { empty.push(group); continue }
     live.cost += group.cost
     live.tokens += group.tokens
     for (const by of BREAKDOWN_SPLITS) {
@@ -186,16 +195,20 @@ export function buildBreakdown(input: OverviewInput, reports: BreakdownReports, 
       put(own, PARTS[by], group, group)
     }
   }
+  // A call without cost and tokens gets no row of its own, and counts in the rows there are.
+  for (const group of empty) for (const by of BREAKDOWN_SPLITS) { const own = known[by].get(group.ids[by]); if (own) put(own, PARTS[by], group, group) }
 
   const sessions: BreakdownSession[] = [], packed = new Map<number, number>()
   const sessionAt = (index: number): number => {
     let at = packed.get(index)
     if (at !== undefined) return at
-    const row = input.sessions[index]!, own = row.summary.sessions.find(session => session.sessionId === row.sessionId)
-    const model = Object.entries(own?.modelBreakdown ?? {}).sort(([, a], [, b]) => b.costUSD - a.costUSD)[0]?.[0] ?? row.models[0]
+    const row = input.sessions[index]!, own = row.session
+    const model = Object.entries(own.modelBreakdown).sort(([, a], [, b]) => b.costUSD - a.costUSD)[0]?.[0] ?? row.models[0]
     const name = sessionName(row.title, own)
     const session: BreakdownSession = [row.sessionId, row.provider, row.project, nameAt(input.period.liveProject(row.summary)?.name ?? ''), nameAt(model ?? ''), Math.floor((Date.parse(row.startedAt) || 0) / 60_000), round(row.cost)]
-    if (name) session.push(name)
+    const twin = copies.get(listed(row))! > 1
+    if (name || twin) session.push(name ?? '')
+    if (twin && own.source) session.push(own.source.id)
     at = sessions.push(session) - 1
     packed.set(index, at)
     return at
@@ -239,8 +252,9 @@ export function buildBreakdown(input: OverviewInput, reports: BreakdownReports, 
     return { rows: out.rows as BreakdownRow[], ...(others ? { others } : {}) }
   }
   const useRows = (by: UseBy): BreakdownBlock['uses'][UseBy] => {
-    const all = [...uses[by]].filter(([, own]) => own.uses > 0).sort((a, b) => b[1].uses - a[1].uses || a[0].localeCompare(b[0]))
-    const costs = by === 'skill' ? prompts : by === 'helper' ? helpers : null, rest = all.slice(MAX_ROWS)
+    const costs = by === 'skill' ? prompts : by === 'helper' ? helpers : null
+    // One that was started the day before still costs something today.
+    const all = [...uses[by]].filter(([name, own]) => own.uses > 0 || (costs?.get(name) ?? 0) > 0).sort((a, b) => b[1].uses - a[1].uses || a[0].localeCompare(b[0])), rest = all.slice(MAX_ROWS)
     return {
       rows: all.slice(0, MAX_ROWS).map(([name, own]) => ({ name, uses: own.uses, ...(costs?.has(name) ? { cost: round(costs.get(name)!) } : {}), ...detail(own, 'uses') })),
       ...(rest.length ? { others: { count: rest.length, uses: rest.reduce((a, [, own]) => a + own.uses, 0) } } : {}),

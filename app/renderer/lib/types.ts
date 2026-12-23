@@ -281,8 +281,8 @@ export type BreakdownRow = OverviewSplit['rows'][number] & BreakdownDetail
 /** `cost` is that of the prompts a skill was used in, or of the work of a helper's own sessions. */
 export type BreakdownUseRow = BreakdownDetail & { name: string; uses: number; cost?: number }
 /** [id, tool, project as the session list knows it, project and model by index in `names` or -1, start in minutes
- *  since 1970, cost, name] */
-export type BreakdownSession = [string, string, string, number, number, number, number, string?]
+ *  since 1970, cost, name, account where another one has a session of the same id] */
+export type BreakdownSession = [string, string, string, number, number, number, number, string?, string?]
 export type BreakdownModel = {
   tool: string; toolName: string; name: string; calls: number
   input: number; output: number; cacheWrite: number; cacheRead: number
@@ -881,6 +881,8 @@ export type SessionRow = {
   branches?: string[]
   // The project as the Overview names it. Older CLIs omit it.
   place?: { key: string; name: string }
+  // The account it ran under, only where another account has a session of the same id.
+  account?: string
   project: string
   provider: string
   models: string[]

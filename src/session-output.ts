@@ -1,6 +1,6 @@
 import { billableOutputTokens, modelRowKey, ownValue } from './models.js'
 import { toolOf } from './tools.js'
-import type { CostBasis, SessionSummary } from './types.js'
+import type { CostBasis, ParsedApiCall, SessionSummary } from './types.js'
 
 type UsageLike = {
   outputTokens?: number
@@ -105,6 +105,13 @@ export function inferSessionProvider(session: SessionSummary): string {
 /** The tool a session is listed under. */
 export function sessionTool(session: SessionSummary): string {
   return toolOf(inferSessionProvider(session))
+}
+
+/** The kinds of the helpers a call started. Claude Code runs one started without a kind as general-purpose. */
+export function helperKinds(call: Pick<ParsedApiCall, 'provider' | 'tools' | 'subagentTypes'>): string[] {
+  const kinds = call.subagentTypes ?? []
+  const starts = call.provider === 'claude' ? (call.tools ?? []).filter(tool => tool === 'Agent' || tool === 'Task').length : 0
+  return starts > kinds.length ? [...kinds, ...Array<string>(starts - kinds.length).fill('general-purpose')] : kinds
 }
 
 /** Per-call displayed output. Missing usage/fields are 0 so aggregate-only and stub calls cannot crash. */

@@ -128,6 +128,17 @@ describe('the split', () => {
     by('Helper')
     expect(title()).toBe('Runs by helper')
     expect(rows().map(row => row[3])).toEqual(['$2.00', ''])
+    expect(one().textContent).not.toContain('No start of it')
+  })
+  it('has a helper that only worked in these days, and says that it was not started in them', async () => {
+    const some = sampleBreakdown()
+    some.uses.helper.rows[1] = { name: 'Plan', uses: 0, cost: 7.5, sessions: 1, calls: 0, known: 0, over: [], in: {}, top: [] }
+    await show(fullAnswer(some))
+    by('Helper')
+    expect(rows()[1]).toEqual(['Plan', '', '1', '$7.50', '', '0'])
+    fireEvent.click(screen.getByRole('button', { name: 'Plan' }))
+    expect(one().textContent).toContain('0 runs')
+    expect(one().textContent).toContain('Its own work cost $7.50. No start of it is recorded here, only its cost.')
   })
   it('gives no change where there is nothing to compare with', async () => {
     await show(fullAnswer(sampleBreakdown(), {}, sampleBlock({ before: null })))
@@ -287,6 +298,13 @@ describe('the ways on', () => {
     await show()
     fireEvent.click(screen.getByText('Fix the login'))
     expect(ways.sessions).toHaveBeenCalledWith(sessionFilters({ provider: 'claude', sessionId: 's1' }), 'claude\u0000-w-api\u0000s1')
+  })
+  it('open the session of the account it is of, where two have one with the same id', async () => {
+    const some = sampleBreakdown()
+    some.sessions[1] = ['s1', 'claude', '-w-api', 5, 1, 0, 20, '', 'claude-config:2']
+    await show(fullAnswer(some))
+    fireEvent.click(screen.getByText('Claude in api'))
+    expect(ways.sessions).toHaveBeenCalledWith(sessionFilters({ provider: 'claude', sessionId: 's1' }), 'claude\u0000-w-api\u0000s1\u0000claude-config:2')
   })
   it('compare models, set a price, and open a part of the grid', async () => {
     const some = sampleBreakdown()

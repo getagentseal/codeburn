@@ -22,6 +22,8 @@ export type SessionRow = {
   branches?: string[]
   /// The project as the Overview names and joins it, only in the JSON list.
   place?: { key: string; name: string }
+  /// The account it ran under, only in the JSON list and only where another one has a session of the same id.
+  account?: string
   project: string
   provider: string
   models: string[]
@@ -455,16 +457,16 @@ export function foldSubagentRows<T extends SessionRow>(rows: T[], resolution: Wo
 }
 
 /// Every session in `projects` with its subagents folded in as in the default
-/// sessions list, each row tagged with the project summary it came from. Ranked
+/// sessions list, each row tagged with the project and session summary it came from. Ranked
 /// lists (top sessions) use this so a parent's cost includes its subagents and
 /// a folded subagent never shows as its own row.
-export function foldedSessionRows(projects: ProjectSummary[]): Array<SessionRow & { summary: ProjectSummary }> {
+export function foldedSessionRows(projects: ProjectSummary[]): Array<SessionRow & { summary: ProjectSummary; session: SessionSummary }> {
   const resolution = resolveWorkUnits(projects.flatMap(summary => summary.sessions.map(session => ({
     sessionId: session.sessionId,
     provider: sessionTool(session),
     lineage: session.lineage,
   }))))
-  return foldSubagentRows(projects.flatMap(summary => aggregateSessions([summary]).map(row => ({ ...row, summary }))), resolution)
+  return foldSubagentRows(projects.flatMap(summary => aggregateSessions([summary]).map((row, i) => ({ ...row, summary, session: summary.sessions[i]! }))), resolution)
 }
 
 /// The `sessions --by-work-unit` table: one row per multi-session work unit

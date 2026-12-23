@@ -8,6 +8,7 @@ import { contributeRow, filtersActive, type InvestigationFilters } from '../../l
 import { codeburn, normalizeCliError } from '../../lib/ipc'
 import { formatStepDuration } from '../../lib/story'
 import type { CliError, DateRange, Period, SessionDrillRow, SessionWhy } from '../../lib/types'
+import { sessionRowKey } from '../../sections/Sessions'
 import { hasSessionView } from '../../sections/SessionView'
 import { Icon } from '../icons'
 import { Card, Ghost } from '../overview/Card'
@@ -67,11 +68,11 @@ function useParts(row: SessionDrillRow, period: Period, provider: string, range:
     if (known) return
     let live = true
     codeburn.getSessionParts(row.sessionId, period, provider, range ?? undefined).then(
-      found => { if (live) setParts(found.find(one => one.sessionId === row.sessionId && one.provider === row.provider && one.project === row.project) ?? null) },
+      found => { if (live) setParts(found.find(one => one.sessionId === row.sessionId && one.provider === row.provider && one.project === row.project && one.account === row.account) ?? null) },
       () => {},
     )
     return () => { live = false }
-  }, [known, row.sessionId, row.provider, row.project, row.calls, period, provider, range?.from, range?.to])
+  }, [known, row.sessionId, row.provider, row.project, row.account, row.calls, period, provider, range?.from, range?.to])
   return known || !parts ? row : { ...row, contributions: parts.contributions, isSidechain: parts.isSidechain, parentSessionId: parts.parentSessionId }
 }
 
@@ -141,7 +142,7 @@ export function SessionPage(props: SessionPageProps) {
       </>}
       {(!can || (why && !steps)) && <Card title={t('next.sess.noSteps')} hint={t(can ? 'next.sess.noSteps.none' : row.isSidechain ? 'next.sess.noSteps.helper' : 'next.sess.noSteps.tool', { tool: toolName(row.provider) })} />}
       {(room || pulls) && <div className="cb-stack three">{room && <Room why={why} toolName={toolName(row.provider)} />}{pulls && <Pulls row={row} why={why} />}</div>}
-      <Facts row={row} rows={rows} why={why} results={results} workName={workName} onOpen={id => { const parent = rows.find(one => one.sessionId === id); if (parent) onOpen(`${parent.provider}\0${parent.project}\0${parent.sessionId}`) }} half={room || pulls} />
+      <Facts row={row} rows={rows} why={why} results={results} workName={workName} onOpen={id => { const parents = rows.filter(one => one.sessionId === id), parent = parents.find(one => one.account === row.account) ?? parents[0]; if (parent) onOpen(sessionRowKey(parent)) }} half={room || pulls} />
     </>
   )
 }

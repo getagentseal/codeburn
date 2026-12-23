@@ -374,6 +374,13 @@ describe('describeSessions', () => {
     expect(silent).not.toHaveProperty('opening')
   })
 
+  it('says the account of a session only where another one has its id', () => {
+    const source = (id: string) => ({ id, label: id, path: `/${id}`, kind: 'claude-config' as const }), one = (sessionId: string, account: string) => sessionWith(turns(['fix the login']), { sessionId, source: source(account) })
+    const rows = describe(project(one('a', 'home'), one('a', 'work'), one('b', 'work')), { ...project({ ...one('b', 'home'), project: 'site' }), project: 'site', projectPath: '/w/site' })
+    expect(rows.map(row => [row.sessionId, row.account])).toEqual([['a', 'home'], ['a', 'work'], ['b', undefined], ['b', undefined]])
+    expect(rows[2]).not.toHaveProperty('account')
+  })
+
   it('names no Cursor chat by a prompt that is stored together with its answer', () => {
     const chat = (deduplicationKey: string, over: Partial<SessionSummary> = {}) => sessionWith([turn({ timestamp: at, userMessage: 'fix the login Done, the tests pass', assistantCalls: [call({ costUSD: 1, timestamp: at, provider: 'cursor', deduplicationKey })] })], over)
     const rows = describe(project(chat('cursor:bubble:1', { openingPrompt: 'fix the login Done, the tests pass' })), project(chat('cursor:host:1:0')))

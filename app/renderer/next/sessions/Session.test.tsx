@@ -483,7 +483,17 @@ describe('the rest', () => {
     await show(whySample(), { row: full, rows: [full, { ...rowSample(), sessionId: 'parent-1', provider: 'claude', project: '/p' }], onOpen })
     press('parent-1')
     expect(onOpen).toHaveBeenCalledWith('claude\0/p\0parent-1')
+    cleanup()
+    await show(whySample(), { row: { ...full, account: 'home' }, rows: [full, ...['work', 'home'].map(account => ({ ...rowSample(), sessionId: 'parent-1', provider: 'claude', project: '/p', account }))], onOpen })
+    press('parent-1')
+    expect(onOpen).toHaveBeenLastCalledWith('claude\0/p\0parent-1\0home')
     expect(props.onOpen).not.toHaveBeenCalled()
+  })
+  it('takes the parts of the same account only', async () => {
+    const full = { ...rowSample(), account: 'home' }
+    mocks.getSessionParts.mockResolvedValue([{ ...full, account: 'work' }])
+    await show(whySample(), { row: { ...full, contributions: undefined } as SessionDrillRow })
+    expect(facts()).not.toHaveProperty('Work')
   })
   it('takes the parts of the same tool only', async () => {
     const full = rowSample()
