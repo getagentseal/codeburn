@@ -420,10 +420,12 @@ describe('the Overview block', () => {
 
   it('holds six months against their own halves, however long the calendar makes them', () => {
     const days = Array.from({ length: 220 }, (_, i) => day(shiftDay('2026-05-17', i), 10))
-    const long = (from: string) => build(period(from, '2026-12-22', days.filter(d => d.date >= from)), null, { firstDay: from })
+    const long = (from: string) => build({ ...period(from, '2026-12-22', days.filter(d => d.date >= from)), listedSessions: 7 }, null, { firstDay: from })
     expect(long('2026-06-01')).toMatchObject({ before: { from: '2026-06-22', to: '2026-09-21', cost: 920 }, recent: { from: '2026-09-22', to: '2026-12-22', cost: 920 } })
     expect(long('2026-06-24')).toMatchObject({ before: { from: '2026-06-24', to: '2026-09-22', cost: 910 }, recent: { from: '2026-09-23', cost: 910 } })
     expect(long('2026-06-01').before).not.toHaveProperty('sessions')
+    // The sessions list was counted for the whole, not for either half.
+    expect([long('2026-06-01').total, long('2026-06-01').before, long('2026-06-01').recent].map(part => part?.listedSessions)).toEqual([7, undefined, undefined])
     expect(long('2026-06-26')).toMatchObject({ before: null })
     expect(long('2026-06-26')).not.toHaveProperty('recent')
   })

@@ -283,10 +283,8 @@ describe('status --overview --breakdown', () => {
     const { payload, block } = await ask({ range: rangeOfDays(ago(1), ago(1)), label: '' })
     expect(payload.current).toMatchObject({ sessions: 5, listedSessions: 2 })
     expect(block).toMatchObject({ total: { sessions: 5, listedSessions: 2, everySession: true }, before: { sessions: 3, listedSessions: 1, everySession: true }, sessions: { count: 2, helpers: 3 } })
-    // Halves of a long period don't say how many sessions they had.
     const long = (await ask({ range: rangeOfDays(ago(200), ago(0)), label: '' })).block
     expect(long.total).toMatchObject({ sessions: 9, listedSessions: 4 })
-    expect(long.before ?? {}).not.toHaveProperty('listedSessions')
   })
 
   // The files are read in the order of their names.
