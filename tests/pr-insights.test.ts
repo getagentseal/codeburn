@@ -381,6 +381,7 @@ describe('pr-signals command reading', () => {
     ['one that is closed with what follows', `git commit -m "$(cat <<'EOF'\nfix: x\nEOF)" && ${NEXT}`],
     ['one closed after tabs, before one that is not', `cat > a <<-EOF\n\tgh pr merge 13\n\tEOF\n${NEXT}\ncat > b <<EOF\nx\nEOF`],
     ['a shell that reads it', `bash <<'EOF'\n${NEXT}\nEOF`],
+    ['one that ends in what the shell fills in', `cat > a.md <<EOF\n$(date)\nEOF\n${NEXT}`],
     ['a shell right before it', `bash<<EOF\n${NEXT}\nEOF`],
     ...['"/bin/bash"', "docker exec -i c 'sh'", '"$SHELL" -s', '$SHELL', '"C:\\Program Files\\Git\\bin\\bash.exe"', 'bash.exe', 'pwsh -', 'fish', 'su - dev', 'sudo -s', 'wsl'].map(shell => [shell, `${shell} <<'EOF'\n${NEXT}\nEOF`]),
     ['a shell with options that reads it', `cd app && sudo /bin/bash -euo pipefail -s <<EOF 2>&1 | tail -3\n${NEXT}\nEOF`],

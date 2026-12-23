@@ -169,7 +169,7 @@ function read(cmd: string, inText = false): { ran: string; asks: string } {
     if (typeof part === 'string') return part
     const inner = runs(part.by) ? read(part.text) : part.filled ? read(part.text, true) : undefined
     if (inner) asks.push(inner.asks)
-    return inner?.ran ?? ''
+    return inner ? `${inner.ran}\n` : ''
   }).join('')
   return { ran, asks: asks.join('\n') }
 }
