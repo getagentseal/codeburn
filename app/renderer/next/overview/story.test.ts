@@ -220,13 +220,27 @@ describe('where the month ends', () => {
   const daily = (from: number, to: number, month: string, cost: number) => Array.from({ length: to - from + 1 }, (_, i) => ({ date: `${month}-${String(from + i).padStart(2, '0')}`, cost })) as DailyHistoryEntry[]
   const now = new Date(2026, 11, 22, 12)
 
-  it('adds the median of the last seven used days for each day left', () => {
-    const course = monthCourse([...daily(1, 30, '2026-11', 2), ...daily(1, 21, '2026-12', 4), { date: '2026-12-22', cost: 400 } as DailyHistoryEntry], '2026-06-01', now)
-    expect([course.soFar, course.end, course.beforeByNow, course.before!.at(-1)]).toEqual([484, 484 + 9 * 4, 44, 60])
+  it('adds the average of the last seven days for each day left, those without use included', () => {
+    const course = monthCourse([...daily(1, 30, '2026-11', 2), ...daily(1, 19, '2026-12', 4), ...daily(22, 22, '2026-12', 8)], '2026-06-01', now)
+    expect([course.soFar, course.end, course.beforeByNow, course.before!.at(-1)]).toEqual([84, 84 + 9 * 24 / 7, 44, 60])
+  })
+
+  it('follows both quiet days after busy ones and busy days after quiet ones', () => {
+    const end = (before: number, since: number, from: number) => monthCourse([...daily(1, from - 1, '2026-12', before), ...daily(from, 22, '2026-12', since)], '2026-06-01', now)
+    expect([end(100, 7, 16).soFar, end(100, 7, 16).end]).toEqual([1549, 1549 + 9 * 7])
+    expect(end(7, 100, 20).soFar).toBe(433)
+    expect(end(7, 100, 20).end).toBeCloseTo(433 + 9 * 328 / 7)
+  })
+
+  it('gives no amount where a single day decides it, except when there is little left to decide', () => {
+    const course = (day: number) => monthCourse([...daily(1, day - 1, '2026-12', 4), ...daily(day, day, '2026-12', 400)], '2026-06-01', new Date(2026, 11, day, 12))
+    expect(course(22)).toMatchObject({ uneven: true, basis: 0, soFar: 484, end: 484 })
+    expect(course(30)).toMatchObject({ uneven: false, basis: 7 })
+    expect(course(31)).toMatchObject({ uneven: false, end: 520 })
   })
 
   it('draws no forecast from one or two days, and says on how many it rests', () => {
-    const course = (days: number) => monthCourse(daily(23 - days, 22, '2026-12', 4), '2026-12-01', now)
+    const course = (days: number) => monthCourse(daily(23 - days, 22, '2026-12', 4), `2026-12-${23 - days}`, now)
     expect([1, 2, 3, 9].map(days => course(days).basis)).toEqual([0, 0, 3, 7])
     expect([course(2).end, course(3).end]).toEqual([8, 12 + 9 * 4])
   })

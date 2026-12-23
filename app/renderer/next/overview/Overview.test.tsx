@@ -469,9 +469,19 @@ describe('what is said about the whole', () => {
     const data = samplePayload(sampleBlock({ firstDay: '2026-12-22', before: null })), lines = () => document.querySelector('.cb-course')!.closest('.cb-tile')!
     data.history.daily = data.history.daily.slice(-1)
     const view = await show(data)
-    expect(lines().textContent).not.toMatch(/course|pace/i)
+    expect(lines().textContent).not.toMatch(/course|average/i)
     view.again({ overview: polled(samplePayload(sampleBlock())) })
-    expect(lines().textContent).toMatch(/On course for.*At the pace of the last 7 active days/)
+    expect(lines().textContent).toMatch(/On course for.*At the average of the last 7 days/)
+  })
+
+  it('says that it cannot tell where the month ends when one day outweighs the others', async () => {
+    const data = samplePayload(sampleBlock())
+    data.history.daily.at(-1)!.cost = 400
+    await show(data)
+    const lines = document.querySelector('.cb-course')!.closest('.cb-tile')!
+    expect(lines.querySelector('h2, h3')!.textContent).toBe('$484 in December')
+    expect(lines.textContent).toContain('The last days differ too much to tell where it ends')
+    expect(lines.querySelector('.ahead')).toBeNull()
   })
 
   it('counts what nobody recorded, and says nothing when that is much', async () => {

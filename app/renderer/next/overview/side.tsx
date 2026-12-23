@@ -211,6 +211,7 @@ export function MonthCard({ daily, read, firstDay, period, refreshToken, enabled
           <li><i className="cb-dot" style={{ '--c': 'var(--accent)' }} />{month}</li>
           {course.before && <li><i className="cb-dot" style={{ '--c': 'var(--series-4)' }} />{lastMonth}</li>}
           {ahead && course.soFar >= 0.005 && <li><i className="line" />{t('next.over.month.pace', { count: course.basis })}</li>}
+          {course.uneven && <li className="cb-sub">{t('next.over.month.uneven')}</li>}
         </ul>
       </>}
       {whole && plans && status.data?.month && <PlanWork plans={plans} status={status.data} />}
