@@ -398,7 +398,7 @@ function totals(period: OverviewPeriod, liveDays: DailyEntry[], input: OverviewI
   }
 }
 
-const isHelper = (session: SessionSummary): boolean => Boolean(session.isSidechain || session.agentName || session.lineage?.role === 'child')
+export const isHelper = (session: SessionSummary): boolean => Boolean(session.isSidechain || session.agentName || session.lineage?.role === 'child')
 
 /// What a prompt costs on each model: a turn counts for the model that answered it first. Helpers get no prompts of their own.
 function perModel(period: OverviewPeriod): OverviewBlock['models'] {

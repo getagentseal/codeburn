@@ -978,6 +978,8 @@ export type WhyPrWork = {
 // ————— src/compare-stats.ts —————
 export type ModelStats = {
   model: string
+  /** As other reports write it. An older tool sends only the id. */
+  name?: string
   calls: number
   cost: number
   outputTokens: number
@@ -1017,6 +1019,26 @@ export type WorkingStyleRow = {
   valueB: number | null
   formatFn: ComparisonRow['formatFn']
 }
+/** What the priced prompts of one model cost. Half of them cost less than `typical`, a quarter less than `low`. */
+export type PromptCosts = {
+  prompts: number
+  sessions: number
+  cost: number
+  /** The part of the cost that is an estimate. */
+  estimated: number
+  low: number | null
+  typical: number | null
+  high: number | null
+  /** Prompts nobody knows a price for, in none of the numbers above. */
+  unpriced: number
+}
+export type PromptSession = { sessionId: string; provider: string; project: string; place: string; name?: string; startedAt: string; prompts: number; cost: number; estimated: number }
+/** Mirrors src/compare-prompts.ts. */
+export type ComparePrompts = {
+  kinds: Array<{ category: string; name: string; a: PromptCosts; b: PromptCosts }>
+  /** The newest 600 of `count`. */
+  sessions: Record<'a' | 'b', { count: number; list: PromptSession[] }>
+}
 export type CompareJsonReport = {
   period: { label: string; provider: string }
   modelA: ModelStats
@@ -1024,6 +1046,8 @@ export type CompareJsonReport = {
   metrics: ComparisonRow[]
   categories: CategoryComparison[]
   workingStyle: WorkingStyleRow[]
+  /** Missing from an older tool. */
+  prompts?: ComparePrompts
 }
 
 // ————— src/compare-cohorts.ts (compare --format cohort-json) —————
@@ -1137,6 +1161,13 @@ export type PeriodContribution = {
   status: 'new' | 'gone' | 'up' | 'down' | 'flat'
   callsA: number
   callsB: number
+  /** The part of each cost that is an estimate, where there is one. */
+  estimatedA?: number
+  estimatedB?: number
+  /** What to call it where the key is no name: a tool, a branch, a kind of work. */
+  name?: string
+  /** Branches only: the project the branch is in. */
+  project?: string
 }
 
 export type PeriodTotalsRow = {
@@ -1182,6 +1213,10 @@ export type PeriodDiffReport = {
   totals: PeriodTotalsDiff
   projects: PeriodContribution[]
   models: PeriodContribution[]
+  /** From the single calls; the row with an empty key is what no call says. An older tool sends none of them. */
+  tools?: PeriodContribution[]
+  branches?: PeriodContribution[]
+  work?: PeriodContribution[]
   normalized: {
     perDay: NormalizedMetric
     per100Calls: NormalizedMetric
@@ -1196,10 +1231,14 @@ export type PeriodDiffReport = {
     pricingCoverageB: number | null
   }
   history?: PeriodHistoryBasis
+  /** First day CodeBurn knows anything about. */
+  firstDay?: string
 }
 
+export type PeriodDimension = 'project' | 'model' | 'tool' | 'branch' | 'work'
+
 export type PeriodSessionDiff = {
-  dimension: 'project' | 'model'
+  dimension: PeriodDimension
   key: string
   provider: string
   rangeA: PeriodRangeInfo
@@ -1210,11 +1249,17 @@ export type PeriodSessionDiff = {
     sessionId: string
     project: string
     title?: string
+    /** Its title or first prompt without secrets, the folder it ran in and when it began. An older tool sends none of them. */
+    name?: string
+    place?: string
+    startedAt?: string
     costA: number
     costB: number
     diff: number
     callsA: number
     callsB: number
+    estimatedA?: number
+    estimatedB?: number
   }>
 }
 
@@ -1495,8 +1540,8 @@ export interface CodeburnBridge {
   /** The contributions report of one session. Empty when it isn't in these days; an older command line tool refuses it. */
   getSessionParts(id: string, period: Period, provider: string, range?: DateRange): Promise<SessionDrillRow[]>
   getSessionWhy(id: string): Promise<SessionWhy>
-  getCompareModels(period: Period, provider: string, background?: boolean): Promise<ModelStats[]>
-  getCompare(period: Period, provider: string, modelA: string, modelB: string): Promise<CompareJsonReport>
+  getCompareModels(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<ModelStats[]>
+  getCompare(period: Period, provider: string, modelA: string, modelB: string, range?: DateRange): Promise<CompareJsonReport>
   /** Cohort mode facets: models, canonical projects, activity categories. */
   getCompareCohortModels(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<CohortFacets>
   /** Cohort mode report; projects contains exact ids from CohortFacets. */
@@ -1504,7 +1549,7 @@ export interface CodeburnBridge {
   /** Compare periods (B minus A). Both ranges are required local YYYY-MM-DD keys. */
   getPeriodCompare(rangeA: DateRange, rangeB: DateRange, provider: string, background?: boolean): Promise<PeriodDiffReport>
   /** Sessions behind one project/model contribution, joined across A and B. */
-  getPeriodCompareSessions(rangeA: DateRange, rangeB: DateRange, provider: string, dimension: 'project' | 'model', key: string): Promise<PeriodSessionDiff>
+  getPeriodCompareSessions(rangeA: DateRange, rangeB: DateRange, provider: string, dimension: PeriodDimension, key: string): Promise<PeriodSessionDiff>
   getYield(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<YieldJsonReport>
   /** End the running `getYield` process, if any. */
   stopYield(): Promise<void>

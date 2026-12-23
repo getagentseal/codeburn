@@ -26,7 +26,7 @@ import type { AppliedFix } from './act/types.js'
 import { aggregateModelEfficiency } from './model-efficiency.js'
 import { advancePayloadClock, buildPayloadProjects, buildPeriodData, buildMenubarPayloadForRange, buildDurablePeriod, getDailyCacheConfigHash, projectPlaces, SERVE_HYDRATION_ENV, type DurablePeriod } from './usage-aggregator.js'
 import { aggregateProjectsIntoDays, dateKeyInTz } from './day-aggregator.js'
-import { buildPeriodDiffReport, defaultSevenDayRanges, diffSessions, dayKeyToRange, historyBasis, localRangeInfo } from './period-diff.js'
+import { buildPeriodDiffReport, defaultSevenDayRanges, DIFF_DIMENSIONS, diffSessions, dayKeyToRange, firstKnownDay, historyBasis, localRangeInfo } from './period-diff.js'
 import { loadStatusSnapshot, saveStatusSnapshot } from './session-cache.js'
 import { renderDashboard } from './dashboard.js'
 import { renderOverview } from './overview.js'
@@ -2825,6 +2825,7 @@ program
     }
     if (opts.format === 'json') {
       const { aggregateModelStats, buildCompareJson, findModelStat, projectSessionIds, renderCompareJson, scanSelfCorrections } = await import('./compare-stats.js')
+      const { comparePrompts, withNames } = await import('./compare-prompts.js')
       const parsed = await parseAllSessions(range, opts.provider)
       await reportUnmatchedProjectPatterns(parsed, opts.project, opts.exclude, () => cachedProjectIdentitiesForRange(range))
       await reportExcludedGatewayCost(range, opts.provider)
@@ -2843,7 +2844,7 @@ program
       }
 
       if (!opts.modelA && !opts.modelB) {
-        process.stdout.write(JSON.stringify(models, null, 2) + '\n')
+        process.stdout.write(JSON.stringify(withNames(models), null, 2) + '\n')
         return
       }
       if (!opts.modelA || !opts.modelB) {
@@ -2860,7 +2861,7 @@ program
         process.stderr.write(`codeburn compare: model not found: "${opts.modelB}".\n`)
         process.exit(1)
       }
-      process.stdout.write(renderCompareJson(buildCompareJson(projects, modelA, modelB, label, opts.provider)) + '\n')
+      process.stdout.write(renderCompareJson({ ...buildCompareJson(projects, modelA, modelB, label, opts.provider), prompts: comparePrompts(projects, modelA.model, modelB.model) }) + '\n')
       return
     }
     if (opts.modelA || opts.modelB) {
@@ -2881,8 +2882,8 @@ program
   .option('--to-b <date>', 'Analyzed period B end (YYYY-MM-DD)')
   .option('--provider <provider>', 'Filter by provider (e.g. claude, codex, grok)', 'all')
   .option('--format <format>', 'Output format: json, sessions', 'json')
-  .option('--dimension <dimension>', 'Drill-down dimension for --format sessions: project, model')
-  .option('--key <key>', 'Canonical contribution key for --format sessions (project path or model id from the report)')
+  .option('--dimension <dimension>', 'Drill-down dimension for --format sessions: project, model, tool, branch, work')
+  .option('--key <key>', 'Canonical contribution key for --format sessions (the key of a row in the report)')
   .option('--project <name>', 'Show only projects matching name (repeatable)', collect, [])
   .option('--exclude <name>', 'Exclude projects matching name (repeatable)', collect, [])
   .option('--no-with-history', 'Skip the durable daily-history cross-check (aggregate-only carried days)')
@@ -2919,8 +2920,8 @@ program
 
     if (opts.format === 'sessions') {
       const dimension = opts.dimension
-      if (dimension !== 'project' && dimension !== 'model') {
-        process.stderr.write('codeburn compare-periods: --dimension must be "project" or "model" for --format sessions.\n')
+      if (!DIFF_DIMENSIONS.includes(dimension)) {
+        process.stderr.write(`codeburn compare-periods: --dimension must be one of ${DIFF_DIMENSIONS.join(', ')} for --format sessions.\n`)
         process.exit(1)
       }
       if (!opts.key) {
@@ -2962,6 +2963,7 @@ program
     // missing from a transcript-based report. Best-effort: an unavailable
     // daily cache degrades to the report's explicit "detail only" basis note.
     let history
+    let firstDay: string | undefined
     if (opts.withHistory) {
       try {
         const { ensureCacheHydrated } = await import('./daily-cache.js')
@@ -2982,6 +2984,7 @@ program
           aggregateProjectsIntoDays(projectsA),
           aggregateProjectsIntoDays(projectsB),
         )
+        firstDay = firstKnownDay(cache, projectsA, projectsB)
       } catch (err) {
         process.stderr.write(`codeburn compare-periods: daily history check skipped (${err instanceof Error ? err.message : String(err)}).\n`)
       }
@@ -2994,6 +2997,8 @@ program
       projectsA,
       projectsB,
       history,
+      firstDay,
+      toolNames: new Map((await getAllProviders()).map(tool => [tool.name, tool.displayName])),
     })
     process.stdout.write(JSON.stringify(report, null, 2) + '\n')
   })

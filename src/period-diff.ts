@@ -1,9 +1,12 @@
 import { getDaysInRange, type DailyCache, type DailyEntry } from './daily-cache.js'
 import { aggregateProjectsIntoDays } from './day-aggregator.js'
-import type { DateRange, ProjectSummary } from './types.js'
+import { CATEGORY_LABELS, type DateRange, type ParsedApiCall, type ProjectSummary, type SessionSummary, type TaskCategory } from './types.js'
+import { behavioralCallWeight } from './behavioral-weight.js'
+import { FIRST_POSSIBLE_DAY } from './overview-block.js'
 import { buildPeriodData, canonicalSessionCountKey } from './usage-aggregator.js'
+import { sessionName } from './session-name.js'
 import { inferSessionProvider, sessionTool } from './session-output.js'
-import { readersOf } from './tools.js'
+import { readersOf, toolOf } from './tools.js'
 import { spendProjectIdentity } from './spend-flow.js'
 
 /// Period-vs-period difference engine (Compare periods). Pure functions only:
@@ -41,6 +44,13 @@ export type Contribution = {
   status: ContributionStatus
   callsA: number
   callsB: number
+  /// The part of each cost that is an estimate, where there is one.
+  estimatedA?: number
+  estimatedB?: number
+  /// What to call it where the key is no name: a tool, a branch, a kind of work.
+  name?: string
+  /// Branches only: the project the branch is in.
+  project?: string
 }
 
 export type PeriodTotals = {
@@ -135,13 +145,23 @@ export type PeriodDiffReport = {
   projects: Contribution[]
   /// Separate lens: the same global difference seen per model.
   models: Contribution[]
+  /// Three more lenses, from the single calls. The row with an empty key is what no call says: a call without a
+  /// branch, or cost a session holds beyond its calls.
+  tools: Contribution[]
+  branches: Contribution[]
+  work: Contribution[]
   normalized: NormalizedView
   /// Cost per local calendar day for each side, in range order and zero-filled
   /// so both series can be drawn day-index against day-index.
   daily: { A: DayCost[]; B: DayCost[] }
   coverage: CoverageBlock
   history?: HistoryBasis
+  /// First day CodeBurn knows anything about. Missing when nobody could tell.
+  firstDay?: string
 }
+
+export type DiffDimension = 'project' | 'model' | 'tool' | 'branch' | 'work'
+export const DIFF_DIMENSIONS: readonly DiffDimension[] = ['project', 'model', 'tool', 'branch', 'work']
 
 export type SessionDiffRow = {
   /// `provider\0projectPath\0sessionId` — the canonical session identity. A
@@ -151,11 +171,18 @@ export type SessionDiffRow = {
   sessionId: string
   project: string
   title?: string
+  /// Its title, else the first prompt somebody typed, without secrets.
+  name?: string
+  /// The folder it ran in.
+  place?: string
+  startedAt?: string
   costA: number
   costB: number
   diff: number
   callsA: number
   callsB: number
+  estimatedA?: number
+  estimatedB?: number
 }
 
 const EPSILON = 1e-9
@@ -248,9 +275,28 @@ function byMovement(a: Contribution, b: Contribution): number {
   return a.key.localeCompare(b.key)
 }
 
-function contribution(key: string, costA: number, costB: number, callsA: number, callsB: number): Contribution {
-  const diff = costB - costA
-  return { key, costA, costB, diff, pct: pct(diff, costA), status: statusOf(costA, costB), callsA, callsB }
+type Sum = { cost: number; calls: number; estimated: number }
+type Sums = Map<string, Sum>
+
+function addTo(sums: Sums, key: string, more: Sum): void {
+  const sum = sums.get(key) ?? { cost: 0, calls: 0, estimated: 0 }
+  sum.cost += more.cost
+  sum.calls += more.calls
+  sum.estimated += more.estimated
+  sums.set(key, sum)
+}
+
+function contributions(a: Sums, b: Sums, namesOf?: (key: string) => Pick<Contribution, 'name' | 'project'>): Contribution[] {
+  const none: Sum = { cost: 0, calls: 0, estimated: 0 }
+  return [...new Set([...a.keys(), ...b.keys()])].flatMap(key => {
+    const was = a.get(key) ?? none, is = b.get(key) ?? none
+    if (Math.abs(was.cost) < EPSILON && Math.abs(is.cost) < EPSILON) return []
+    const diff = is.cost - was.cost
+    return [{
+      key, costA: was.cost, costB: is.cost, diff, pct: pct(diff, was.cost), status: statusOf(was.cost, is.cost), callsA: was.calls, callsB: is.calls,
+      ...(was.estimated > EPSILON ? { estimatedA: was.estimated } : {}), ...(is.estimated > EPSILON ? { estimatedB: is.estimated } : {}), ...namesOf?.(key),
+    }]
+  }).sort(byMovement)
 }
 
 function totalsOf(projects: ProjectSummary[], label: string): { totals: PeriodTotals; unpriced: Array<{ model: string; calls: number }>; pricingCoverage: number | null } {
@@ -327,60 +373,64 @@ function normalizedView(totalsA: PeriodTotals, totalsB: PeriodTotals, rangeA: Pe
 }
 
 function projectContributions(projectsA: ProjectSummary[], projectsB: ProjectSummary[]): Contribution[] {
-  const fold = (projects: ProjectSummary[]) => {
-    const totals = new Map<string, { cost: number; calls: number }>()
-    for (const project of projects) {
-      const { id } = spendProjectIdentity(project)
-      const value = totals.get(id) ?? { cost: 0, calls: 0 }
-      value.cost += project.totalCostUSD
-      value.calls += project.totalApiCalls
-      totals.set(id, value)
-    }
-    return totals
+  const fold = (projects: ProjectSummary[]): Sums => {
+    const sums: Sums = new Map()
+    for (const project of projects) addTo(sums, spendProjectIdentity(project).id, { cost: project.totalCostUSD, calls: project.totalApiCalls, estimated: project.totalEstimatedCostUSD ?? 0 })
+    return sums
   }
-  const costsA = fold(projectsA)
-  const costsB = fold(projectsB)
-  const keys = new Set([...costsA.keys(), ...costsB.keys()])
-  const rows: Contribution[] = []
-  for (const key of keys) {
-    const a = costsA.get(key)
-    const b = costsB.get(key)
-    const costA = a?.cost ?? 0
-    const costB = b?.cost ?? 0
-    if (Math.abs(costA) < EPSILON && Math.abs(costB) < EPSILON) continue
-    rows.push(contribution(key, costA, costB, a?.calls ?? 0, b?.calls ?? 0))
-  }
-  return rows.sort(byMovement)
+  return contributions(fold(projectsA), fold(projectsB))
 }
 
 function modelContributions(projectsA: ProjectSummary[], projectsB: ProjectSummary[]): Contribution[] {
-  const fold = (projects: ProjectSummary[]): Map<string, { cost: number; calls: number }> => {
-    const map = new Map<string, { cost: number; calls: number }>()
-    for (const p of projects) {
-      for (const sess of p.sessions) {
-        for (const [model, d] of Object.entries(sess.modelBreakdown)) {
-          const acc = map.get(model) ?? { cost: 0, calls: 0 }
-          acc.cost += d.costUSD
-          acc.calls += d.calls
-          map.set(model, acc)
-        }
-      }
+  const fold = (projects: ProjectSummary[]): Sums => {
+    const sums: Sums = new Map()
+    for (const project of projects) for (const session of project.sessions) {
+      for (const [model, d] of Object.entries(session.modelBreakdown)) addTo(sums, model, { cost: d.costUSD, calls: d.calls, estimated: d.estimatedCostUSD ?? 0 })
     }
-    return map
+    return sums
   }
-  const costsA = fold(projectsA)
-  const costsB = fold(projectsB)
-  const keys = new Set([...costsA.keys(), ...costsB.keys()])
-  const rows: Contribution[] = []
-  for (const key of keys) {
-    const a = costsA.get(key)
-    const b = costsB.get(key)
-    const costA = a?.cost ?? 0
-    const costB = b?.cost ?? 0
-    if (Math.abs(costA) < EPSILON && Math.abs(costB) < EPSILON) continue
-    rows.push(contribution(key, costA, costB, a?.calls ?? 0, b?.calls ?? 0))
+  return contributions(fold(projectsA), fold(projectsB))
+}
+
+type CallDimension = Exclude<DiffDimension, 'project' | 'model'>
+
+/// Every call of a session with its key in each lens. A branch stays until a turn names another one, and no
+/// branch name holds a space.
+function* keyedCalls(session: SessionSummary, projectId: string): Generator<{ call: ParsedApiCall; keys: Record<CallDimension, string> }> {
+  let branch = ''
+  for (const turn of session.turns) {
+    if (turn.gitBranch) branch = `${turn.gitBranch} ${projectId}`
+    for (const call of turn.assistantCalls) yield { call, keys: { tool: toolOf(call.provider), branch, work: turn.category } }
   }
-  return rows.sort(byMovement)
+}
+
+const sumOf = (call: ParsedApiCall): Sum => ({ cost: call.costUSD, calls: behavioralCallWeight(call), estimated: call.isEstimated ? call.estimatedCostUSD ?? call.costUSD : 0 })
+
+function callContributions(projectsA: ProjectSummary[], projectsB: ProjectSummary[], toolNames?: ReadonlyMap<string, string>): Record<CallDimension, Contribution[]> {
+  const fold = (projects: ProjectSummary[]): Record<CallDimension, Sums> => {
+    const sums: Record<CallDimension, Sums> = { tool: new Map(), branch: new Map(), work: new Map() }
+    const add = (keys: Record<CallDimension, string>, more: Sum): void => { for (const dimension of ['tool', 'branch', 'work'] as const) addTo(sums[dimension], keys[dimension], more) }
+    for (const project of projects) {
+      const { id } = spendProjectIdentity(project)
+      const rest: Sum = { cost: project.totalCostUSD, calls: project.totalApiCalls, estimated: project.totalEstimatedCostUSD ?? 0 }
+      for (const session of project.sessions) for (const { call, keys } of keyedCalls(session, id)) {
+        const own = sumOf(call)
+        add(keys, own)
+        rest.cost -= own.cost
+        rest.calls -= own.calls
+        rest.estimated -= own.estimated
+      }
+      add({ tool: '', branch: '', work: '' }, rest)
+    }
+    return sums
+  }
+  const a = fold(projectsA), b = fold(projectsB)
+  return {
+    tool: contributions(a.tool, b.tool, key => key ? { name: toolNames?.get(key) ?? key } : {}),
+    // Behind the first space is the project.
+    branch: contributions(a.branch, b.branch, key => key ? { name: key.slice(0, key.indexOf(' ')), project: key.slice(key.indexOf(' ') + 1) } : {}),
+    work: contributions(a.work, b.work, key => key ? { name: CATEGORY_LABELS[key as TaskCategory] ?? key } : {}),
+  }
 }
 
 /// Cross-check the session-detail totals against the durable daily history
@@ -438,6 +488,14 @@ export function historyBasis(
   }
 }
 
+/// The first day with any use. The daily history holds whole days only, so today comes from the sessions. While files
+/// are still being read, the days before them would look empty, so nobody can tell.
+export function firstKnownDay({ days, complete }: Pick<DailyCache, 'days' | 'complete'>, ...read: ProjectSummary[][]): string | undefined {
+  if (!complete) return undefined
+  const used = [days, ...read.map(projects => aggregateProjectsIntoDays(projects))].flat().filter(day => day.date >= FIRST_POSSIBLE_DAY && (day.cost > 0 || day.calls > 0))
+  return used.map(day => day.date).sort()[0]
+}
+
 // getDaysInRange is imported at the top of this module.
 function emptyHistoryBasis(): HistoryBasis {
   return {
@@ -470,6 +528,8 @@ export function buildPeriodDiffReport(args: {
   projectsA: ProjectSummary[]
   projectsB: ProjectSummary[]
   history?: HistoryBasis
+  firstDay?: string
+  toolNames?: ReadonlyMap<string, string>
 }): PeriodDiffReport {
   const infoA = rangeInfo(args.rangeA)
   const infoB = rangeInfo(args.rangeB)
@@ -479,6 +539,7 @@ export function buildPeriodDiffReport(args: {
   const sideB = totalsOf(args.projectsB, labelB)
   const totalsA = sideA.totals
   const totalsB = sideB.totals
+  const byCall = callContributions(args.projectsA, args.projectsB, args.toolNames)
   return {
     schema: 1,
     provider: args.provider,
@@ -489,6 +550,9 @@ export function buildPeriodDiffReport(args: {
     totals: diffTotals(totalsA, totalsB),
     projects: projectContributions(args.projectsA, args.projectsB),
     models: modelContributions(args.projectsA, args.projectsB),
+    tools: byCall.tool,
+    branches: byCall.branch,
+    work: byCall.work,
     normalized: normalizedView(totalsA, totalsB, infoA, infoB),
     daily: { A: dailySeries(args.rangeA, args.projectsA), B: dailySeries(args.rangeB, args.projectsB) },
     coverage: {
@@ -498,6 +562,7 @@ export function buildPeriodDiffReport(args: {
       pricingCoverageB: sideB.pricingCoverage,
     },
     history: args.history ?? emptyHistoryBasis(),
+    ...(args.firstDay ? { firstDay: args.firstDay } : {}),
   }
 }
 
@@ -508,10 +573,10 @@ export function buildPeriodDiffReport(args: {
 export function diffSessions(
   projectsA: ProjectSummary[],
   projectsB: ProjectSummary[],
-  dimension: 'project' | 'model',
+  dimension: DiffDimension,
   key: string,
 ): SessionDiffRow[] {
-  type Acc = { provider: string; sessionId: string; project: string; title?: string; costA: number; costB: number; callsA: number; callsB: number }
+  type Acc = { provider: string; sessionId: string; project: string; title?: string; name?: string; place: string; startedAt?: string; costA: number; costB: number; callsA: number; callsB: number; estimatedA: number; estimatedB: number }
   const accs = new Map<string, Acc>()
   // A session split across projects names its primary slice per range, so the
   // canonical key can differ between A and B: join those sessions on the id.
@@ -531,28 +596,35 @@ export function diffSessions(
         const modelEntry = dimension === 'model' ? session.modelBreakdown[key] : undefined
         if (dimension === 'model' && !modelEntry) continue
         if (dimension === 'project' && spendProjectIdentity(project).id !== key) continue
-        const cost = dimension === 'model' ? modelEntry!.costUSD : session.totalCostUSD
-        const calls = dimension === 'model' ? modelEntry!.calls : session.apiCalls
+        let own: Sum = modelEntry ? { cost: modelEntry.costUSD, calls: modelEntry.calls, estimated: modelEntry.estimatedCostUSD ?? 0 }
+          : { cost: session.totalCostUSD, calls: session.apiCalls, estimated: session.totalEstimatedCostUSD ?? 0 }
+        if (dimension !== 'project' && dimension !== 'model') {
+          const sums: Sums = new Map()
+          for (const { call, keys } of keyedCalls(session, spendProjectIdentity(project).id)) addTo(sums, keys[dimension], sumOf(call))
+          if (!sums.has(key)) continue
+          own = sums.get(key)!
+        }
         const splitId = `${inferSessionProvider(session)}\0${session.sessionId}`
         const identity = splitIds.has(splitId) ? `${splitId}\0split` : canonicalSessionCountKey(session, project.projectPath)
         const acc = accs.get(identity) ?? {
           provider: sessionTool(session),
           sessionId: session.sessionId,
           project: project.project,
+          place: spendProjectIdentity(project).label,
           title: session.title,
           costA: 0,
           costB: 0,
           callsA: 0,
           callsB: 0,
+          estimatedA: 0,
+          estimatedB: 0,
         }
-        if (side === 'A') {
-          acc.costA += cost
-          acc.callsA += calls
-        } else {
-          acc.costB += cost
-          acc.callsB += calls
-        }
+        acc[`cost${side}`] += own.cost
+        acc[`calls${side}`] += own.calls
+        acc[`estimated${side}`] += own.estimated
         if (!acc.title && session.title) acc.title = session.title
+        acc.name ??= sessionName(session.title, session)
+        if (session.firstTimestamp && !(acc.startedAt && acc.startedAt <= session.firstTimestamp)) acc.startedAt = session.firstTimestamp
         accs.set(identity, acc)
       }
     }
@@ -569,11 +641,16 @@ export function diffSessions(
       sessionId: acc.sessionId,
       project: acc.project,
       ...(acc.title ? { title: acc.title } : {}),
+      ...(acc.name ? { name: acc.name } : {}),
+      place: acc.place,
+      ...(acc.startedAt ? { startedAt: acc.startedAt } : {}),
       costA: acc.costA,
       costB: acc.costB,
       diff: acc.costB - acc.costA,
       callsA: acc.callsA,
       callsB: acc.callsB,
+      ...(acc.estimatedA > EPSILON ? { estimatedA: acc.estimatedA } : {}),
+      ...(acc.estimatedB > EPSILON ? { estimatedB: acc.estimatedB } : {}),
     })
   }
   return rows.sort(byMovementLikeSessions)
