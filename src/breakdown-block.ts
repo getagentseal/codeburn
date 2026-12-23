@@ -4,7 +4,8 @@ import { findUnpricedModels } from './models.js'
 import type { ModelReportRow } from './models-report.js'
 import { folderOf, idsOf, round, workLabel, type Call, type OverviewAmount, type OverviewInput, type OverviewRow, type OverviewTotals, type Row, type SplitName, type Splits, type Sum } from './overview-block.js'
 import { sessionName } from './session-name.js'
-import { helperKinds, sessionTool } from './session-output.js'
+import { helperKinds } from './session-output.js'
+import { rowFinder } from './sessions-report.js'
 import type { SessionSummary } from './types.js'
 
 /// What is in every name of every split: the Breakdown page of the desktop app. The amounts of a split come from
@@ -116,14 +117,9 @@ export function buildBreakdown(input: OverviewInput, reports: BreakdownReports, 
     if (at === undefined) indexes.set(name, at = names.push(name) - 1)
     return at
   }
-  // A copy of a session in another project or account keeps its id. One whose folder changed stays one session.
-  const identityOf = (session: SessionSummary): string => [sessionTool(session), session.source?.id, session.projectSplit?.primaryProject ?? session.project, session.sessionId].join('\0')
-  const place = new Map<string, number>(), places = new Map<SessionSummary, number>()
+  const rowOfSession = rowFinder(input.sessions), places = new Map<SessionSummary, number>()
   const listed = (row: (typeof input.sessions)[number]): string => [row.provider, row.project, row.sessionId].join('\0'), copies = new Map<string, number>()
-  input.sessions.forEach((row, i) => {
-    copies.set(listed(row), (copies.get(listed(row)) ?? 0) + 1)
-    for (const { session } of [row, ...(row.subagents ?? []) as typeof input.sessions]) place.set(identityOf(session), i)
-  })
+  for (const row of input.sessions) copies.set(listed(row), (copies.get(listed(row)) ?? 0) + 1)
 
   const put = (into: Held, parts: readonly PartBy[], group: Pick<Group, 'at' | 'session' | 'name' | 'calls'>, by: Tally): void => {
     into.cost += by.cost
@@ -141,7 +137,7 @@ export function buildBreakdown(input: OverviewInput, reports: BreakdownReports, 
   const partsOf = (call: Call): Record<PartBy, string> => ({ project: call.project?.name ?? '', folder: folderOf(call.project, call.folder), branch: call.branch ?? '', model: call.model, work: workLabel(call.category) })
   const sessionOf = ({ session }: Call): number => {
     let at = places.get(session)
-    if (at === undefined) places.set(session, at = place.get(identityOf(session)) ?? -1)
+    if (at === undefined) places.set(session, at = rowOfSession(session))
     return at
   }
 

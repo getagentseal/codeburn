@@ -117,8 +117,9 @@ function Groups({ pair, names, period, provider, account, range, refreshToken, s
 function Group({ data, band, names, sessions, toolName, places, ways }: { data: CohortComparisonReport; band: VolumeBand | null; names: Pair<string>; sessions: ComparePrompts['sessions'] | undefined; toolName: (id: string) => string; places: Map<string, string>; ways: Ways }) {
   const [all, setAll] = useKept('alike.all', false)
   const side = (model: CohortModelReport) => {
-    const { kept, outsideBand, missingMeasure } = applyVolumeBand(model.observations, band)
-    return { model, kept, outsideBand, missingMeasure, stats: band ? computeBandCohortStats(model.model, kept) : model.stats }
+    // What a helper did is part of the session that started it, as in the sessions list.
+    const { kept, outsideBand, missingMeasure } = applyVolumeBand(model.observations.map(edit => ({ ...edit, ...edit.listed })), band)
+    return { model, kept, outsideBand, missingMeasure, stats: { ...(band ? computeBandCohortStats(model.model, kept) : model.stats), distinctSessionCount: sessionsBehind(kept).length } }
   }
   const both = { a: side(data.modelA), b: side(data.modelB) }, list = SIDES.map(which => both[which])
   const { a, b } = both, enough = list.every(({ stats }) => stats.distinctSessionCount >= ENOUGH_SESSIONS && stats.costMedian !== null)

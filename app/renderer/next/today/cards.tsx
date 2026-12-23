@@ -15,7 +15,7 @@ import { useKept } from '../place'
 import { idsOf, timeText, titleOf, type Pull } from '../pulls/rules'
 import { stateText } from '../pulls/words'
 import { outcomeOf, resultsOf } from '../sessions/rows'
-import { ahead, asOfText, clockText, costText, longDay, pastText, percentText } from '../text'
+import { ahead, asOfText, clockText, costText, helpersText, longDay, pastText, percentText } from '../text'
 import { openSession, type OnSession } from './DayCard'
 import { dearOf, decidingOf, missingOf, roomsOf, waitingOf, workedOf, type liveOf, type Worked } from './rules'
 import { amountOf, counted, nameOf } from './words'
@@ -126,7 +126,7 @@ export function YesterdayCard({ day, data, failed, outcome, account, toolName, o
 }) {
   if (!data) return failed ? <Card title={t('next.today.yesterday.failed')} hint={t('next.over.plans.again')} /> : <Ghost label={t('next.over.loading')} />
   const { overview: block, current } = data
-  const cost = block?.total.cost ?? current.cost, count = block?.total.sessions ?? current.sessions, calls = block?.total.calls ?? current.calls
+  const cost = block?.total.cost ?? current.cost, count = block?.total.listedSessions ?? block?.total.sessions ?? current.sessions, helpers = block?.total.listedSessions === undefined ? 0 : block.sessions.helpers, calls = block?.total.calls ?? current.calls
   if (calls === 0 && cost <= 0) return <Card title={t('next.today.yesterday.nothing')} hint={longDay(day)} />
 
   const compared = block ? comparedOf(block, 'today', { from: day, to: day }) : null, guess = isEstimatedCost(cost, estimatedPortion(current))
@@ -147,7 +147,7 @@ export function YesterdayCard({ day, data, failed, outcome, account, toolName, o
     </li>
   )
   return (
-    <Card title={cost > 0 ? t('next.today.yesterday.title', { amount: costText(cost, guess), sessions: formatCount(count, 'session') }) : t('next.today.yesterday.plain', { sessions: formatCount(count, 'session') })} hint={than || (cost > 0 && t('next.today.yesterday.prices'))}>
+    <Card title={cost > 0 && count === 0 ? t('next.today.yesterday.cost', { amount: costText(cost, guess) }) : cost > 0 ? t('next.today.yesterday.title', { amount: costText(cost, guess), sessions: formatCount(count, 'session') }) : t('next.today.yesterday.plain', { sessions: formatCount(count, 'session') })} hint={<>{than || (cost > 0 && t('next.today.yesterday.prices'))}{helpers > 0 && <><br />{helpersText(helpers)}</>}</>}>
       <ul className="cb-saving">
         {top.map((session, i) => line(session, partOf(session, i === 0)))}
         {worked.filter(session => !top.includes(session) && became(session) === 'reverted').slice(0, UNDONE).map(session => line(session, ''))}

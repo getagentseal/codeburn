@@ -308,7 +308,22 @@ describe('the first lines', () => {
     expect(figures()).toContain('Sessions6$16.67 a session')
   })
 
-  it('explain that subagents count as sessions of their own', async () => {
+  it('count the sessions the way the sessions list does, and name the helpers beside them', async () => {
+    const block = sampleBlock({ total: totals({ sessions: 46, listedSessions: 4 }), before: totals({ cost: 80, sessions: 5, listedSessions: 5 }) }), sessions = { ...block.sessions, helpers: 42 }
+    await show(samplePayload({ ...block, sessions }))
+    expect(figures()).toContain('Sessions4−20% from 542 helpers')
+    expect(screen.getByText('Sessions', { selector: 'dt' }).nextElementSibling!.getAttribute('aria-description')).toBeNull()
+    cleanup(); clearPolledMemo()
+    await show(samplePayload({ ...block, before: null, sessions: { ...sessions, helpers: 1 } }))
+    expect(figures()).toContain('Sessions4$25.00 a session1 helper')
+    expect(figures()).toContain('$25.00 a session')
+    cleanup(); clearPolledMemo()
+    // The files of all of them are gone.
+    await show(samplePayload({ ...block, total: totals({ sessions: 46, listedSessions: 0, everySession: undefined }) }, { sessionCountBasis: 'partial' }))
+    expect(figures()).toContain('SessionsNot recordedModel calls')
+  })
+
+  it('explain that subagents count as sessions of their own with an older command line tool', async () => {
     const block = sampleBlock()
     await show(samplePayload({ ...block, sessions: { ...block.sessions, helpers: 2 } }))
     const figure = screen.getByText('Sessions', { selector: 'dt' }).nextElementSibling as HTMLElement

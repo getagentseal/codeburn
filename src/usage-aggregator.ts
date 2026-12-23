@@ -1413,6 +1413,8 @@ export function buildPayloadProjects(
   sessionCountCacheDays: DailyEntry[] | null = cacheDays,
   /// Filled with the row each identity (or cached slug) ended up in.
   placed?: Map<string, { key: string; name: string }>,
+  /// The row of the sessions list a session is in.
+  rowOf?: (session: SessionSummary) => number,
 ): PayloadProject[] {
   // Money still comes from the complete day set. Only rows actually eligible
   // for cache-only accounting can make the corresponding project count partial.
@@ -1720,6 +1722,7 @@ export function buildPayloadProjects(
       calls: members.reduce((sum, m) => sum + m.calls, 0),
       sessions,
       sessionCountBasis,
+      ...(rowOf ? { listedSessions: new Set(members.flatMap(m => m.acc.sessions).map(rowOf)).size } : {}),
       // Capped: the temporary row can hold thousands, and this rides every poll.
       ...(members.length > 1 ? { checkouts: members.slice(0, MAX_CHECKOUTS).map(m => ({ id: m.acc.id, cost: m.cost, ...(byFolderName.has(m) ? { matchedByFolderName: true } : {}) })), checkoutCount: members.length } : {}),
       ...(details.length ? { sessionDetails: details } : {}),
@@ -1876,7 +1879,8 @@ async function overviewBlock(o: {
   return buildOverviewBlock({
     firstUse: o.settled && firstUse,
     untraced: await o.untraced(rangeOfDays(earlier?.from ?? from, to)),
-    period: named(o.period, placeNow), before: before && named(before, placeThen), ...(week ? { week: named(week, placeThen) } : {}), sessions: o.sessions,
+    period: { ...named(o.period, placeNow), listedSessions: o.sessions.length },
+    before: before && { ...named(before, placeThen), listedSessions: foldedSessionRows(mergeProjectSplits(before.projects)).length }, ...(week ? { week: named(week, placeThen) } : {}), sessions: o.sessions,
     firstDay: o.firstDay, projectFilter: o.projectFilter, excludedTool: o.excludedTool, toolNames: o.toolNames,
     ...(o.breakdown ? { breakdown: o.breakdown } : {}),
   })
@@ -2153,6 +2157,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   const retryTax = { ...buildRetryTax(effMap.values()), byWork: reworkByWork(scanProjects) }
 
   const sessionRows = foldedSessionRows(mergeProjectSplits(scanProjects))
+  currentData.listedSessions = sessionRows.length
   currentData.topSessions = sessionRows.map(row => ({
     project: friendlyProject(row.summary),
     cost: row.cost,

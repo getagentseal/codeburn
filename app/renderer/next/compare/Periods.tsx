@@ -159,7 +159,7 @@ function Figures({ report, basis }: { report: PeriodDiffReport; basis: Basis }) 
   const up = movers.find(({ by }) => by > 0 === (daily ? now.cost / now.known >= before.cost / before.known : B.cost >= A.cost)) ?? movers[0]
   const figures: Figure[] = [
     { name: t('next.over.figures.cost'), value: B.cost <= 0 && B.calls > 0 && !B.savingsUSD ? t('next.sess.unpriced') : costs.now, note: cost(), ...(guess(B) ? { more: t('next.over.figures.cost.estimated', { amount: formatMoney(B.estimatedCostUSD) }) } : {}) },
-    { name: t('next.over.figures.sessions'), value: whole(B.sessions), note: count(B.sessions, A.sessions) },
+    { name: t('next.over.figures.sessions'), value: whole(now.sessions), note: count(now.sessions, before.sessions) },
     { name: t('next.over.figures.calls'), value: whole(B.calls), note: count(B.calls, A.calls) },
     { name: t('next.compare.per100'), value: per.is === null ? t('next.compare.none') : amountText(per.is, guess(B)), note: per.is === null || per.was === null ? '' : from(per.is, per.was, formatMoney, amountText(per.was, guess(A))) },
     ...(up && rows.length > 1 ? [{ name: t(`next.over.figures.${up.by > 0 ? 'up' : 'down'}.project`), value: names.get(up.key)!, named: true as const, note: t(daily ? 'next.compare.fromPerDay' : 'next.compare.from', { change: moneyChange(up.by, estimated(up.row)), before: amountText(up.was ?? 0, estimated(up.row, 'A')) }) }] : []),
@@ -283,7 +283,7 @@ function Numbers({ report, basis }: { report: PeriodDiffReport; basis: Basis }) 
   const rows: Row[] = [
     rowOf(basis, 'cost', t('next.over.figures.cost'), A.cost, B.cost, money),
     ...(days ? [rate('day', t('next.compare.perDay.name'), basis.before.perDay, basis.now.perDay)] : []),
-    rowOf(basis, 'sessions', t('next.over.figures.sessions'), A.sessions, B.sessions, whole),
+    rowOf(basis, 'sessions', t('next.over.figures.sessions'), basis.before.sessions, basis.now.sessions, whole),
     rowOf(basis, 'calls', t('next.over.figures.calls'), A.calls, B.calls, whole),
     rate('per100', t('next.compare.per100'), per100Calls.a, per100Calls.b),
     rowOf(basis, 'tokens', t('next.over.tokens'), tokensOf(A), tokensOf(B), formatCompact),
@@ -386,7 +386,7 @@ function Sessions({ by, row, name, basis, unpriced, provider, account, refreshTo
     { memoKey: reportMemoKey('periodcomparesessions-v2', 'week', provider, before, JSON.stringify([now.from, now.to, by, row.key, account])) },
   )
   const { data, error } = report
-  const list = [...data?.sessions ?? []].sort((x, y) => Math.max(y.costA, y.costB) - Math.max(x.costA, x.costB))
+  const list = [...data?.listed ?? data?.sessions ?? []].sort((x, y) => Math.max(y.costA, y.costB) - Math.max(x.costA, x.costB))
   const counts = { was: list.filter(session => session.callsA > 0).length, is: list.filter(session => session.callsB > 0).length }
   const open = (half: Half) => onInspect(half.range, filtersFor(by, row))
   const amount = (session: typeof list[number], side: 'A' | 'B') => session[`cost${side}`] > 0 ? amountText(session[`cost${side}`], isEstimatedCost(session[`cost${side}`], session[`estimated${side}`]))

@@ -127,6 +127,8 @@ export type DeviceSummary = {
   cacheCreateTokens: number
   cacheReadTokens: number
   totalTokens: number
+  // Without those that helpers ran. An older tool doesn't say.
+  listedSessions?: number
   // The part of `cost` that is an estimate. Absent when nothing is, and from an older command line tool.
   estimatedCostUSD?: number
 }
@@ -234,7 +236,9 @@ export type OverviewTotals = {
   tokens: number
   calls: number
   sessions?: number
-  // The sessions that are still there hold every call of every day, so `sessions` is exact.
+  // Those that still exist as the sessions list shows them, a helper as part of the one that started it. An older tool doesn't say.
+  listedSessions?: number
+  // The sessions that are still there hold every call of every day, so both counts are exact.
   everySession?: true
   inputTokens: number
   cacheReadTokens: number
@@ -368,6 +372,8 @@ export type MenubarPayload = {
     cost: number
     calls: number
     sessions: number
+    /** The rows of the sessions list: a helper is part of the session that started it. An older tool doesn't say. */
+    listedSessions?: number
     sessionCountBasis?: 'identity' | 'partial'
     oneShotRate: number | null
     inputTokens: number
@@ -1180,6 +1186,8 @@ export type CohortObservation = {
   sessionId: string
   provider: string
   project: string
+  /** The session a helper worked for. An older tool doesn't say. */
+  listed?: { project: string; sessionId: string }
   timestamp: string
   category: string
   model: string
@@ -1329,6 +1337,8 @@ export type PeriodDiffReport = {
   overlapDays: number
   durationDeltaDays: number
   totals: PeriodTotalsDiff
+  /** The rows of the sessions list in each period. An older tool doesn't say. */
+  listedSessions?: { A: number; B: number }
   projects: PeriodContribution[]
   models: PeriodContribution[]
   /** From the single calls; the row with an empty key is what no call says. An older tool sends none of them. */
@@ -1379,6 +1389,8 @@ export type PeriodSessionDiff = {
     estimatedA?: number
     estimatedB?: number
   }>
+  /** The same with what helpers did in the row of the session that started them. An older tool doesn't send it. */
+  listed?: PeriodSessionDiff['sessions']
 }
 
 // ————— src/models.ts + src/audit-report.ts (audit --format json) —————
@@ -1589,7 +1601,7 @@ export type TrayPrefs = {
 
 export type ProjectFilter = { project: string[]; exclude: string[] }
 
-export type ProjectRow = { name: string; path: string; cost: number; sessions: number; checkouts?: Array<{ path: string; cost: number; matchedByFolderName?: boolean }>; checkoutCount?: number; temporary?: boolean }
+export type ProjectRow = { name: string; path: string; cost: number; sessions: number; listedSessions?: number; sessionCountBasis?: 'identity' | 'partial'; checkouts?: Array<{ path: string; cost: number; matchedByFolderName?: boolean }>; checkoutCount?: number; temporary?: boolean }
 
 export type ProjectsReport = { projects: ProjectRow[]; overview?: { cost: number; estimatedCost?: number } }
 

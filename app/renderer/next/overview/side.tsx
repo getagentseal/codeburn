@@ -243,7 +243,7 @@ export function ComputersCard({ usage }: { usage: CombinedUsage }) {
               ? <span className="cb-sub" style={{ gridColumn: 'span 3' }}>{t('next.over.computers.away')}</span>
               : <>
                   <span className="cb-meter" aria-hidden="true"><i style={{ '--v': `${total > 0 ? device.cost / total * 100 : 0}%` }} /></span>
-                  <span className="cb-sub">{formatCount(device.sessions, 'session')}</span>
+                  <span className="cb-sub">{formatCount(device.listedSessions ?? device.sessions, 'session')}</span>
                   <b className="cb-r">{costText(device.cost, isEstimatedCost(device.cost, device.estimatedCostUSD))}</b>
                 </>}
           </div>

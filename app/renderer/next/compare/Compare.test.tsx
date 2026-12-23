@@ -288,6 +288,16 @@ describe('edits that are alike', () => {
     press('Show all 12', own)
     expect(list()).toHaveLength(12)
   })
+  it('counts what helpers edited in the session that started them, and opens that one', async () => {
+    const report = cohort()
+    report.modelA.observations.slice(1, 4).forEach(edit => { edit.listed = { project: '/work/app', sessionId: 'a0' } })
+    Object.assign(report.modelA.observations[0]!, { project: '/work/app' })
+    const own = await open(report)
+    expect(rows(own)[1]).toEqual(['Sessions they are from', '3', '6'])
+    expect(own.querySelector('h3')!.textContent).toBe('Too few sessions to say which costs less: 3 sessions and 6 sessions')
+    fireEvent.click(own.querySelector('.cb-list .cb-row')!)
+    expect(sessions.mock.calls[0]![1]).toBe('claude\0/work/app\0a0')
+  })
   it('says when no edit matches', async () => { expect((await open({ ...cohort(), modelA: side('Opus', [], null, 0), modelB: side('Sonnet', [], null, 0) })).textContent).toContain('No edits match.') })
 })
 
@@ -451,6 +461,15 @@ describe('two periods', () => {
     expect([lines().length, lines().at(-1)]).toEqual([10, 'Not recorded+$1.00'])
     press('Show fewer', own)
     expect(lines()).toHaveLength(8)
+  })
+  it('counts and lists the sessions as the sessions list does', async () => {
+    const session = { identity: 'x', provider: 'claude', sessionId: 's1', project: '/work/api', name: 'Fix login', place: 'api', startedAt: '2026-12-09T10:00:00', costA: 5, costB: 9, diff: 4, callsA: 3, callsB: 3 }
+    mocks.getPeriodCompareSessions.mockResolvedValue({ sessions: [session, { ...session, identity: 'y', name: 'Helper' }], listed: [session] })
+    await periods(periodSample({ sessions: 30 }, { sessions: 90 }, { listedSessions: { A: 10, B: 8 } }))
+    expect(figures()[1]).toEqual(['Sessions', '8', '−20% from 10'])
+    expect(titles()[0]).toBe('Longer sessions raised the cost the most')
+    expect(rows(card('Both periods in numbers')).find(([name]) => name === 'Sessions')).toEqual(['Sessions', '10', '8', '−20%'])
+    await waitFor(() => expect([...card('The costliest sessions behind api').querySelectorAll('.cb-row')]).toHaveLength(1))
   })
   it('asks for the sessions behind the one that is chosen, and opens them for their period', async () => {
     const session = { identity: 'claude\0/work/web\0s1', provider: 'claude', sessionId: 's1', project: '/work/web', name: 'Fix login', place: 'web', startedAt: '2026-12-09T10:00:00', costA: 5, costB: 0, diff: -5, callsA: 3, callsB: 0 }

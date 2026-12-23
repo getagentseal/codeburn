@@ -271,6 +271,23 @@ describe('status --overview --breakdown', () => {
     expect(down.splits.project!.rows[0]).toMatchObject({ sessions: 1, calls: 6, top: [[0, 6 * CALL]] })
   })
 
+  it('says how many sessions the session list has, now and before, where helpers are part of the session that started them', async () => {
+    const work = { uses: [{ name: 'Agent', input: { subagent_type: 'Explore' } }] }
+    await live('old', [{ at: at(ago(3), '10:00') }])
+    await live('a', [{ at: at(ago(2), '10:00'), ...work }])
+    for (const id of ['h1', 'h2']) await live(id, [{ at: at(ago(2), '10:01') }], { helper: { of: 'a', type: 'Explore' } })
+    await live('b', [{ at: at(ago(1), '10:00'), ...work }])
+    await live('c', [{ at: at(ago(1), '11:00') }], { project: 'site' })
+    for (const id of ['h3', 'h4', 'h5']) await live(id, [{ at: at(ago(1), '10:01') }], { helper: { of: 'b', type: 'Explore' } })
+    const { payload, block } = await ask({ range: rangeOfDays(ago(1), ago(1)), label: '' })
+    expect(payload.current).toMatchObject({ sessions: 5, listedSessions: 2 })
+    expect(block).toMatchObject({ total: { sessions: 5, listedSessions: 2, everySession: true }, before: { sessions: 3, listedSessions: 1, everySession: true }, sessions: { count: 2, helpers: 3 } })
+    // Halves of a long period don't say how many sessions they had.
+    const long = (await ask({ range: rangeOfDays(ago(200), ago(0)), label: '' })).block
+    expect(long.total).toMatchObject({ sessions: 9, listedSessions: 4 })
+    expect(long.before ?? {}).not.toHaveProperty('listedSessions')
+  })
+
   it('has a helper started without a kind under the kind it ran as, as the list of ten does', async () => {
     await live('a', [{ at: at(ago(1), '10:00'), uses: [{ name: 'Task', input: { prompt: 'look' } }, { name: 'Agent', input: { subagent_type: 'Explore' } }, { name: 'Agent' }] }])
     await live('h1', [{ at: at(ago(1), '10:01'), calls: 2 }], { helper: { of: 'a', type: 'general-purpose' } })

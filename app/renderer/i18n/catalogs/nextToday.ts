@@ -48,6 +48,7 @@ export const nextToday: SectionCatalog = {
     'next.today.room.spare': '{share} to spare',
 
     'next.today.yesterday.title': 'Yesterday: {amount} in {sessions}',
+    'next.today.yesterday.cost': 'Yesterday: {amount}',
     'next.today.yesterday.plain': 'Yesterday: {sessions}',
     'next.today.yesterday.nothing': 'Nothing used yesterday',
     'next.today.yesterday.failed': "Yesterday couldn't be read",
@@ -109,6 +110,7 @@ export const nextToday: SectionCatalog = {
     'next.today.room.spare': '{share} de marge',
 
     'next.today.yesterday.title': 'Hier : {amount} en {sessions}',
+    'next.today.yesterday.cost': 'Hier : {amount}',
     'next.today.yesterday.plain': 'Hier : {sessions}',
     'next.today.yesterday.nothing': "Rien d'utilisé hier",
     'next.today.yesterday.failed': "La journée d'hier n'a pas pu être lue",
@@ -170,6 +172,7 @@ export const nextToday: SectionCatalog = {
     'next.today.room.spare': '{share}の余裕',
 
     'next.today.yesterday.title': '昨日：{sessions}で{amount}',
+    'next.today.yesterday.cost': '昨日：{amount}',
     'next.today.yesterday.plain': '昨日：{sessions}',
     'next.today.yesterday.nothing': '昨日は使用がありません',
     'next.today.yesterday.failed': '昨日のデータを読み取れませんでした',
@@ -231,6 +234,7 @@ export const nextToday: SectionCatalog = {
     'next.today.room.spare': '{share} 여유',
 
     'next.today.yesterday.title': '어제: {sessions}, {amount}',
+    'next.today.yesterday.cost': '어제: {amount}',
     'next.today.yesterday.plain': '어제: {sessions}',
     'next.today.yesterday.nothing': '어제는 사용한 것이 없습니다',
     'next.today.yesterday.failed': '어제 데이터를 읽지 못했습니다',
@@ -292,6 +296,7 @@ export const nextToday: SectionCatalog = {
     'next.today.room.spare': '余 {share}',
 
     'next.today.yesterday.title': '昨天：{sessions}，{amount}',
+    'next.today.yesterday.cost': '昨天：{amount}',
     'next.today.yesterday.plain': '昨天：{sessions}',
     'next.today.yesterday.nothing': '昨天没有使用',
     'next.today.yesterday.failed': '无法读取昨天的数据',
@@ -353,6 +358,7 @@ export const nextToday: SectionCatalog = {
     'next.today.room.spare': '餘 {share}',
 
     'next.today.yesterday.title': '昨天：{sessions}，{amount}',
+    'next.today.yesterday.cost': '昨天：{amount}',
     'next.today.yesterday.plain': '昨天：{sessions}',
     'next.today.yesterday.nothing': '昨天沒有使用',
     'next.today.yesterday.failed': '無法讀取昨天的資料',

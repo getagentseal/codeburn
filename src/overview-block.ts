@@ -71,7 +71,9 @@ export type OverviewTotals = {
   tokens: number
   calls: number
   sessions?: number
-  /// The sessions that are still there hold every call of every day, so `sessions` is exact.
+  /// Those of `sessions` that still exist, as the session list shows them: a helper is part of the one that started it.
+  listedSessions?: number
+  /// The sessions that are still there hold every call of every day, so both counts are exact.
   everySession?: true
   inputTokens: number
   cacheReadTokens: number
@@ -126,6 +128,7 @@ export type OverviewPeriod = {
   projects: ProjectSummary[]
   /// Missing for a part of a period: its sessions were never counted on their own.
   sessions?: number
+  listedSessions?: number
   dayProject: (key: string, stats: ProjectDayStats) => { key: string; name: string } | undefined
   liveProject: (project: ProjectSummary) => { key: string; name: string } | undefined
   /// The folder of a stored day's entry, as the sessions that ran in it call it.
@@ -432,6 +435,7 @@ function totals(period: OverviewPeriod, liveDays: DailyEntry[], calls: Call[], i
     cost: sum(period.days, 'cost'),
     tokens: rich.reduce((a, day) => a + dayTokens(day), 0),
     calls: sum(period.days, 'calls'),
+    ...(period.listedSessions === undefined ? {} : { listedSessions: period.listedSessions }),
     ...(period.sessions === undefined ? {} : { sessions: period.sessions, ...(everySession(period, calls) ? { everySession: true } : {}) }),
     inputTokens: sum(rich, 'inputTokens'),
     cacheReadTokens: sum(rich, 'cacheReadTokens'),
@@ -609,7 +613,7 @@ export function buildOverviewBlock(input: OverviewInput): OverviewBlock {
 
   const part = (whole: OverviewPeriod, a: string, b: string): OverviewPeriod => {
     const inside = (day: string): boolean => day >= a && day <= b
-    return { ...whole, range: rangeOfDays(a, b), days: whole.days.filter(day => inside(day.date)), sessions: undefined }
+    return { ...whole, range: rangeOfDays(a, b), days: whole.days.filter(day => inside(day.date)), sessions: undefined, listedSessions: undefined }
   }
   const held = (other: OverviewPeriod, field: 'before' | 'recent'): OverviewTotals => {
     const days = input.projectFilter ? aggregateProjectsIntoDays(other.projects).filter(day => other.days.some(own => own.date === day.date)) : []

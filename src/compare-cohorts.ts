@@ -26,6 +26,8 @@ import { isBehavioralCall } from './behavioral-weight.js'
 import { callBillableOutputTokens, sessionTool } from './session-output.js'
 import { isExpectedFreeModel, modelRowKey } from './models.js'
 import { aggregateModelStats, findModelStat, type ModelStats } from './compare-stats.js'
+import { mergeProjectSplits } from './parser.js'
+import { foldedSessionRows, rowFinder } from './sessions-report.js'
 import { spendProjectIdentity } from './spend-flow.js'
 
 // The CLI's cohort branch resolves these through this one dynamic import; both
@@ -54,6 +56,8 @@ export type CohortObservation = {
    *  drill-through resolves an observation to exactly one session row. */
   provider: string
   project: string
+  /** The row of the sessions list a helper's work is in: that of the session that started it. */
+  listed?: { project: string; sessionId: string }
   timestamp: string
   category: TaskCategory
   /** The single behavioral model of the turn (canonical id). */
@@ -129,8 +133,10 @@ export function extractCohortObservations(
     return obs
   }
 
+  const rows = foldedSessionRows(mergeProjectSplits(selection.projects)), find = rowFinder(rows)
   for (const project of selection.projects) {
     for (const session of project.sessions) {
+      const row = rows[find(session)]
       for (const turn of session.turns) {
         if (!turn.hasEdits) continue
         if (selection.category && turn.category !== selection.category) continue
@@ -188,6 +194,7 @@ export function extractCohortObservations(
           sessionId: session.sessionId,
           provider: sessionTool(session),
           project: session.project || project.project,
+          ...(row && row.sessionId !== session.sessionId ? { listed: { project: row.project, sessionId: row.sessionId } } : {}),
           timestamp: turn.timestamp,
           category: turn.category,
           model,

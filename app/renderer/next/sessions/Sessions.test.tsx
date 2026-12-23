@@ -103,14 +103,6 @@ describe('the list', () => {
     await show([row({ cost: 90 }), row({ title: 'Fix login', cost: 4 })], { total: 100, query: 'login' })
     expect(document.querySelector('.cb-tile .cb-hint')!.textContent).not.toContain('$96.00')
   })
-  it('says how many more sessions the Overview counts because helpers ran them', async () => {
-    const subagents = [row({ title: 'Child' }), row({ title: 'Child 2' })] as SessionDrillRow['subagents']
-    await show([row({ subagents }), row({ title: 'Fix login' })], { total: 2 })
-    expect(document.querySelector('.cb-tile .cb-hint')!.textContent).toContain('The Overview also counts 2 sessions that helpers ran for these.')
-    cleanup(); clearPolledMemo()
-    await show([row({ title: 'Fix login', subagents }), row()], { total: 2, query: 'login' })
-    expect(document.querySelector('.cb-tile .cb-hint')!.textContent).not.toContain('Overview')
-  })
   it('shows more on request and says how many are left', async () => {
     await show(Array.from({ length: 200 }, () => row()), { visible: 60 })
     expect(names()).toHaveLength(60)

@@ -370,6 +370,18 @@ describe('yesterday in short', () => {
     expect(onSession).toHaveBeenCalledWith(YESTERDAY, expect.anything(), 'claude\0-w-api\0y1')
   })
 
+  it('counts its sessions as the sessions list does', async () => {
+    const past = (listedSessions: number, helpers: number) => pastPayload(pastBlock({ total: totals({ from: YESTERDAY, to: YESTERDAY, cost: 20, sessions: 9, listedSessions, calls: 30, tokens: 300_000 }) }, { helpers }))
+    answer(past(2, 7))
+    await show()
+    const hint = card('Yesterday: $20.00 in 2 sessions').querySelector('.cb-hint')!
+    expect([...hint.childNodes].map(part => part.textContent)).toEqual(['100% more than the day before ($10.00)', '', '7 helpers'])
+    cleanup(); clearPolledMemo()
+    answer(past(0, 0))
+    await show()
+    expect(card('Yesterday: $20.00')).toBeTruthy()
+  })
+
   it('marks an estimate, and holds no unknown price against the day before', async () => {
     const block = pastBlock(), data = pastPayload(block)
     answer({ ...data, current: { ...data.current, providerDetails: [{ id: 'claude', label: 'Claude', cost: 20, estimatedCostUSD: 5 }] } })

@@ -31,6 +31,9 @@ export function useCostText() {
   return (amount: number, guess = whole, rounded = false) => costText(amount, guess, rounded)
 }
 
+/** "40 helpers". */
+export const helpersText = (count: number) => t(`next.sess.helpers.${count === 1 ? 'one' : 'other'}`, { count: count.toLocaleString(localeTag()) })
+
 /** "+$12.00" or "−$12.00". */
 export function changeText(amount: number, guess = false): string {
   return `${amount < 0 ? '−' : '+'}${costText(amount, guess)}`

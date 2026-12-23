@@ -37,7 +37,7 @@ const OK = { ok: true, stdout: '', stderr: '', code: 0 }
 const NO = { ok: false, stdout: '', stderr: 'config.json is locked', code: 1 }
 const usage = (id: string, name: string, cost: number, sessions: number, extra = {}) => ({ id, name, local: id === 'local', cost, sessions, calls: 1, inputTokens: 1, outputTokens: 1, cacheCreateTokens: 0, cacheReadTokens: 0, totalTokens: 2, ...extra })
 const DEVICES: CombinedUsage = {
-  perDevice: [usage('local', 'alex-macbook', 120.1, 10), usage('mini', 'studio-mini', 41.2, 34), usage('attic', 'attic-box', 0, 0, { error: 'no answer from 192.0.2.7' })],
+  perDevice: [usage('local', 'alex-macbook', 120.1, 10), usage('mini', 'studio-mini', 41.2, 34, { listedSessions: 9 }), usage('attic', 'attic-box', 0, 0, { error: 'no answer from 192.0.2.7' })],
   combined: { cost: 161.3, calls: 2, sessions: 44, inputTokens: 2, outputTokens: 2, cacheCreateTokens: 0, cacheReadTokens: 0, totalTokens: 4, deviceCount: 3, reachableCount: 2 },
 }
 const STATUS: StatusJson = {
@@ -422,6 +422,14 @@ describe('Projects', () => {
     expect(amounts.filter(text => !text.startsWith('~') && !text.startsWith('$0.00'))).toEqual([])
   })
 
+  it('counts the sessions of a project as the sessions list does, and says when files are gone', async () => {
+    const counts = [{ listedSessions: 1, sessionCountBasis: 'identity' }, { listedSessions: 3, sessionCountBasis: 'partial' }, { listedSessions: 0, sessionCountBasis: 'partial' }]
+    mocks.getUnfilteredProjects = vi.fn(async () => ({ projects: counts.map((count, i) => ({ name: `p${i}`, path: `/code/p${i}`, cost: 3 - i, sessions: 40, ...count })) }))
+    await open('Projects')
+    await screen.findAllByRole('switch')
+    expect([...document.querySelectorAll('.cb-settings-amount small')].map(count => count.textContent)).toEqual(['1 session', 'At least 3 sessions', 'Session count unavailable'])
+  })
+
   it('hides every checkout of a project at once, and has the other pages read again', async () => {
     const both = { name: 'app', path: '/code/app', cost: 9, sessions: 2, checkouts: [{ name: 'app', path: '/code/app' }, { name: 'app-2', path: '/code/app-2' }] }
     mocks.getUnfilteredProjects = vi.fn(async () => ({ projects: [both] }))
@@ -585,7 +593,7 @@ describe('Computers', () => {
     expect(line('spare')).toBe('spareFingerprint 7F:2A:…:C4')
     expect(within(card('Found nearby')).queryByText('studio-mini')).toBeNull()
     expect(screen.getByRole('heading', { name: '2 paired computers' })).toBeInTheDocument()
-    expect(line('studio-mini')).toContain('$41.2034 sessions')
+    expect(line('studio-mini')).toContain('$41.209 sessions')
     expect(line('attic-box')).toContain("Can't be reached right nowno answer from 192.0.2.7")
     expect(line('attic-box')).not.toContain('$')
     expect(screen.getByText('Together $161.30 on 2 devices, at API prices')).toBeInTheDocument()
