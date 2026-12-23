@@ -65,6 +65,16 @@ describe('the list', () => {
     expect([...document.querySelectorAll('.cb-over')].map(head => head.textContent)).toEqual(['Today1 session, $3.00', 'Yesterday2 sessions, $7.00', 'Friday, December 181 session, $0.50'])
     expect(names()).toEqual(['Session 3', 'Session 2', 'Session 1', 'Session 4'])
   })
+  it('says that a day holds all a session cost since, when one ran on', async () => {
+    const said = 'A session that ran over several days is under the first one, with all of its cost.'
+    await show([row({ cost: 3, startedAt: at(22), endedAt: at(22, 10) }), row({ cost: 5, startedAt: at(21), endedAt: at(22, 9) })])
+    expect(document.body.textContent).toContain(said)
+    fireEvent.click(screen.getByRole('button', { name: 'By tool' }))
+    expect(document.body.textContent).not.toContain(said)
+    cleanup(); clearPolledMemo()
+    await show([row({ startedAt: at(22), endedAt: at(22, 10) }), row({ startedAt: at(21), endedAt: at(21, 10) })])
+    expect(document.body.textContent).not.toContain(said)
+  })
   it('groups by tool and project, or not at all', async () => {
     await show([row({ provider: 'codex' }), row({ cost: 4, place: { key: 'web', name: 'web' } }), row({ cost: 2 })])
     const heads = () => [...document.querySelectorAll('.cb-over b')].map(head => head.textContent)

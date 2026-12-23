@@ -109,6 +109,7 @@ export function SessionList(props: Props) {
   const hint = entries.length === 0 ? '' : [
     part && part.full - cost > 0.005 ? t('next.sess.hint.part', { amount: costText(part.full, guessed) }) : t('next.sess.hint.tokens', { tokens: formatCompact(tokens) }),
     guessed && t('next.sess.hint.estimated'),
+    group === 'day' && groups.length > 1 && !part && entries.some(({ row }) => (dayKey(row.endedAt) ?? '') > (dayKey(row.startedAt) ?? '')) && t('next.sess.hint.days'),
     part && part.unsplit > 0 && t(`next.sess.hint.unsplit.${single(part.unsplit) ? 'one' : 'other'}`, { sessions: formatCount(part.unsplit, 'session') }),
     missing > 0 && t('next.sess.hint.more', { amount: costText(missing, guessed) }),
   ].filter(Boolean).join(' ')
