@@ -1929,6 +1929,26 @@ function claudeCallsOf(entry: JournalEntry, toolResultMeta?: Map<string, ToolRes
   return calls
 }
 
+/// The saved totals written before any message of `copies` was sent. An empty copy
+/// is written later than its message but keeps its time, and a total carries no
+/// time, so only the next row's time can show that the total is older.
+function totalsSavedBefore(rows: JournalEntry[], copies: JournalEntry[]): Set<JournalEntry> {
+  const sent = copies.map(copy => copy.timestamp ?? '').sort()[0]!
+  const before = new Set<JournalEntry>()
+  let undated: JournalEntry[] = []
+  let latest = ''
+  for (const row of rows) {
+    if (row.savedTotal) undated.push(row)
+    if (!row.timestamp) continue
+    if (row.timestamp >= latest) {
+      latest = row.timestamp
+      if (latest < sent) for (const total of undated) before.add(total)
+    }
+    undated = []
+  }
+  return before
+}
+
 /// The calls a session's `cost-state` rows show it made beyond its transcripts.
 /// Every subagent transcript is read here because the totals include them.
 /// `entries` are the deduplicated `rows` the calls are keyed by.
@@ -1955,11 +1975,13 @@ export async function claudeBackgroundCalls(
     if (!subagentEntries) return none
     for (const entry of dedupeStreamingMessageIds(subagentEntries)) subagentCalls.push(...claudeCallsOf(entry))
   }
-  // The total may include a message whose only copy here is an empty one. Another
-  // session's file may hold and count it, so the rest of the total is left out.
+  // A message whose only copy here is an empty one may be held, and counted, in
+  // another session's file, so a total that may include it is left out.
   const held = new Set([...entries.map(getMessageId), ...subagentCalls.map(call => call.deduplicationKey)])
-  if (rows.some(row => isEmptyUsageCopy(row) && !held.has(getMessageId(row)))) return none
-  const hidden = backgroundCalls(sessionId, entries, entries.map(entry => claudeCallsOf(entry)), subagentCalls)
+  const copies = rows.filter(row => isEmptyUsageCopy(row) && !held.has(getMessageId(row)))
+  const usable = copies.length > 0 ? totalsSavedBefore(rows, copies) : undefined
+  const counted = usable ? entries.map(entry => entry.savedTotal && !usable.has(entry) ? { ...entry, savedTotal: undefined } : entry) : entries
+  const hidden = backgroundCalls(sessionId, counted, entries.map(entry => claudeCallsOf(entry)), subagentCalls)
   return new Map([...hidden].map(([entry, calls]) => [entry, calls.map(applyLocalModelSavings)]))
 }
 
@@ -2712,8 +2734,7 @@ async function scanProjectDirs(
           const tracker = { lastCompleteLineOffset: append.readFromOffset }
           const toolResultMeta = new Map<string, ToolResultMeta>()
           const sessionMeta = emptySessionMeta()
-          const newEntries = (await parseClaudeEntries(filePath, tracker, append.readFromOffset, { toolResultMeta, sessionMeta }))
-            ?.filter(entry => !isEmptyUsageCopy(entry)) ?? null
+          const newEntries = await parseClaudeEntries(filePath, tracker, append.readFromOffset, { toolResultMeta, sessionMeta })
           const cached = append.cached
 
           // Straddle guard: a streamed assistant message id that first appeared in
@@ -2736,10 +2757,11 @@ async function scanProjectDirs(
           const appendedCalls = new Set(newEntries?.flatMap(e => e.type === 'assistant'
             ? normalizeContentBlocks((e.message as AssistantMessageContent | undefined)?.content).flatMap(b => b.type === 'tool_use' ? [(b as ToolUseBlock).id] : [])
             : []))
-          // A saved running total is compared with the whole transcript, never a tail.
+          // A saved running total is compared with the whole transcript, never a tail,
+          // and an empty copy can rule out a total before it.
           const straddles = newEntries !== null && (newEntries.some(e => {
             const id = getMessageId(e)
-            return e.savedTotal !== undefined || (id !== null && cachedIds.has(id))
+            return e.savedTotal !== undefined || isEmptyUsageCopy(e) || (id !== null && cachedIds.has(id))
           }) || [...toolResultMeta].some(([id, m]) => (m.commits || m.isError || m.interrupted || (m.printed && tailAwaitsPrinted)) && !appendedCalls.has(id)))
           if (!straddles) {
             const resume = { openTurn: cached.openTurn }
