@@ -129,6 +129,10 @@ describe('the keys', () => {
     expect(window.press(ENTER).state.overlay).toEqual({ kind: 'session', key: chosen })
   })
 
+  it('open the session whose details stand beside the list, before any row was chosen', () => {
+    expect(new Window({ page: 'sessions' }, 160, 50).press(ENTER).state.overlay).toEqual({ kind: 'session', key: 'd atlas' })
+  })
+
   it('tell the two parts of a session apart that worked in two folders', () => {
     const today = periodView('today', payload({ sessions: [{ id: 'a', title: 'One', project: 'atlas', model: 'Opus 4.8', start: at(18, 12), cost: 1 }, { id: 'a', title: 'Two', project: 'harbor', model: 'Opus 4.8', start: at(18, 11), cost: 9 }] }))!
     const window = new Window({ page: 'sessions' }, 120, 34, fullData({ periods: { today } })).press(DOWN, ENTER)

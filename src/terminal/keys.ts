@@ -200,8 +200,8 @@ function nextList(state: State, screen: Screen, step: number): Action | null {
 const intoView = ({ top, last, page }: Wheel, from: number, end: number): number => Math.max(0, Math.min(last, from, Math.max(top, end - page)))
 
 function openRow(state: State, screen: Screen): Action | null {
-  const click = clickAt(screen, state)
-  if (!click?.row) return null
+  const at = clickAt(screen, state), click = at?.row ? at : state.page === 'sessions' ? screen.clicks.find(({ row }) => row?.chosen) : undefined
+  if (!click) return null
   // Its details already stand beside the list. A box brings its prompts within reach of the keys.
   if (click.action?.do === 'pick' && state.page === 'sessions') return { do: 'open', overlay: { kind: 'session', key: click.action.id } }
   return click.action
