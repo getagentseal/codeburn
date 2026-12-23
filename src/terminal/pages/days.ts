@@ -37,7 +37,7 @@ function usedRows(ctx: Context, period: PeriodView): Array<Row & { cost: number 
 
 export function dayPage(ctx: Context, area: Area, period: PeriodView, tabs: PanelOptions['tabs']): void {
   const { screen, state, data } = ctx, rows = dayRows(ctx, period), side = area.w >= WIDTH.roomy, id = (row: Row): string => `day:${row.id}`
-  const chosen = rows.find(row => id(row) === state.pick) ?? rows[0], most = Math.max(...rows.map(row => sizeOf(ctx, row) ?? 0), 0.01), all = rows.reduce((sum, row) => sum + (sizeOf(ctx, row) ?? 0), 0)
+  const chosen = rows.find(row => id(row) === state.pick) ?? rows[0], most = Math.max(...rows.map(row => sizeOf(ctx, row) ?? 0), 0.01), all = byTokens(ctx) && rows.some(row => !row.tokens) ? 0 : rows.reduce((sum, row) => sum + (sizeOf(ctx, row) ?? 0), 0)
   const table: Area = side ? { ...area, w: Math.floor(area.w * 0.6) } : { ...area, h: Math.max(LOWEST_LIST, Math.floor(area.h * 0.55)) }
   const room = panel(screen, table, 'blue', { tabs, note: byTokens(ctx) ? '' : atLeast(ctx, period.atLeast) + data.money.full(period.cost) })
   const details: Array<Column<Row>> = [

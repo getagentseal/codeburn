@@ -686,7 +686,8 @@ describe('what each day cost', () => {
     expect(text).toMatch(/Mon 16 Mar +[?] +[?]/)
     const today = DATA.periods.today!, hours = { ...today, buckets: today.buckets.map(bucket => bucket.id === 9 ? { ...bucket, tokens: 0 } : bucket) }
     expect(lines(draw({ page: 'breakdown', tab: 'day', unit: 'tokens' }, 160, 50, { ...DATA, periods: { ...DATA.periods, today: hours } }))).toMatch(/09:00 +[?] +[?]/)
-    expect(text).toMatch(/Sun 15 Mar .* \d+% +[\d.]+K/)
+    // Without them nobody knows what all the days are together.
+    expect(text).toMatch(/Sun 15 Mar .*K +[?] +[\d.]+K/)
   })
 
   it('is not $0 where only a model without a price was used', () => {
