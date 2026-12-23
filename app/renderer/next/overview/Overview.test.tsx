@@ -6,8 +6,12 @@ import type { Polled } from '../../hooks/usePolled'
 import { clearPolledMemo } from '../../hooks/usePolled'
 import { LOCALES, setCurrentLocale } from '../../i18n'
 import { setActiveCurrency } from '../../lib/format'
+import { EMPTY_FILTERS } from '../../lib/investigation'
 import { localDateKey } from '../../lib/period'
 import type { MenubarPayload } from '../../lib/types'
+import { Findings } from '../optimize/Findings'
+import { findingOf, reportSample } from '../optimize/sample'
+import { Place } from '../place'
 import { OverviewPage, type OverviewProps } from './Overview'
 import { sampleBlock, samplePayload, totals } from './sample'
 
@@ -357,9 +361,28 @@ describe('what is said about the whole', () => {
 describe('the cards', () => {
   it('put the largest savings first', async () => {
     await show(samplePayload(sampleBlock()))
-    await waitFor(() => expect(card(/Up to \$12\.00 could be saved/)).toBeTruthy())
-    expect([...document.querySelectorAll('.cb-saving li')].map(li => li.textContent)).toEqual(['$8.00Large oneBecause.', '$3.00Middle one', '$1.00Small one'])
+    await waitFor(() => expect(card(/^Largest possible saving: ~\$8\.00$/)).toBeTruthy())
+    expect([...document.querySelectorAll('.cb-saving li')].map(li => li.textContent)).toEqual(['~$8.00Large oneBecause.', '~$3.00Middle one', '~$1.00Small one'])
     expect(document.body.textContent).toContain('3 of 4 ways to spend less, as of 12:00')
+  })
+
+  it('name a saving in the words and the currency of Optimize, and lead to it there', async () => {
+    setCurrentLocale('fr')
+    setActiveCurrency({ code: 'JPY', symbol: '¥', rate: 150 })
+    const findings = [findingOf('unused-mcp', { title: '2 MCP servers never used', estimatedSavingsUSD: 1 }), findingOf('cost-outliers', { title: '3 sessions cost over 2x', estimatedSavingsUSD: 8 })]
+    mocks.getOptimizeSnapshot.mockResolvedValue({ scope: 'week', computedAt: NOW.toISOString(), appVersion: 'x', optimize: { findingCount: 2, savingsUSD: 9, topFindings: findings.map(({ id, title, estimatedSavingsUSD }) => ({ id, title, impact: 'low', savingsUSD: estimatedSavingsUSD, explanation: 'They cost $4.00 each.' })) } })
+    const view = await show(samplePayload(sampleBlock()))
+    const saving = await waitFor(() => card(/^Plus grande économie possible/)), row = saving.querySelector('li')!
+    expect(saving.textContent).not.toMatch(/\$|MCP servers|sessions cost/)
+    fireEvent.click(within(saving).getByRole('button', { name: 'Voir comment' }))
+    expect(ways.go).toHaveBeenCalledWith('optimize')
+    const name = row.querySelector('p')!.textContent!, amount = row.querySelector('b')!.textContent!
+    view.unmount()
+    // Not the first one there, so it is opened by what was pressed.
+    const report = reportSample({ findings: [findingOf('unused-skills', { estimatedSavingsUSD: 20 }), ...findings] })
+    render(<Place on nav={{ section: 'optimize', period: 'week', provider: 'all', range: null, filters: EMPTY_FILTERS, sessionId: null, sort: '', visibleCount: 0 }} project=""><Findings report={report} sessions={{ listed: () => undefined, nameOf: () => '', open: () => {}, reading: false, unnamed: '' }} /></Place>)
+    expect(document.querySelector('[aria-pressed="true"]')!.textContent).toContain(name)
+    expect(document.querySelector('[aria-pressed="true"] > .r')!.textContent).toBe(amount)
   })
 
   it('open a tool and a project as a filter and everything else as its sessions', async () => {

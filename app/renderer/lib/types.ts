@@ -168,6 +168,8 @@ export type OptimizeBlock = {
   findingCount: number
   savingsUSD: number
   topFindings: Array<{
+    /** What the finding is, in every language the same. Older command line tools don't send it. */
+    id?: string
     title: string
     impact: 'high' | 'medium' | 'low'
     savingsUSD: number

@@ -9,8 +9,10 @@ import { codeburn } from '../../lib/ipc'
 import { readDisabledProviders } from '../../lib/providers'
 import { ACT_SLOW_MS } from '../../lib/refreshCadence'
 import { reportMemoKey } from '../../lib/reportMemoKey'
-import type { ActReportJson, CombinedUsage, DailyHistoryEntry, LimitCourse, Period, QuotaProvider, StatusJson } from '../../lib/types'
+import type { ActReportJson, CombinedUsage, DailyHistoryEntry, LimitCourse, OptimizeBlock, Period, QuotaProvider, StatusJson } from '../../lib/types'
 import { useStableQuota } from '../../sections/Plans'
+import { findingName, findingWhy, guess } from '../optimize/Findings'
+import { chooseAhead } from '../place'
 import { asOfText, momentText, monthName, pastText, percentText, shortDay } from '../text'
 import { Card, Ghost } from './Card'
 import type { Ways } from './open'
@@ -112,6 +114,8 @@ function shortened(text: string): string {
   return kept
 }
 
+const why = ({ id, explanation = '' }: OptimizeBlock['topFindings'][number]) => findingWhy(id, shortened(explanation))
+
 export function SavingsCard({ snapshot, localSavings, refreshToken, enabled, ways }: {
   snapshot: ReturnType<typeof useOptimizeSnapshot>
   /** What models on this computer kept off the bill. */
@@ -128,17 +132,17 @@ export function SavingsCard({ snapshot, localSavings, refreshToken, enabled, way
   const top = [...found?.topFindings ?? []].sort((a, b) => b.savingsUSD - a.savingsUSD).slice(0, WAYS)
   const more = found && found.findingCount > top.length
   // What a finding saves is not always known.
-  const free = !!found && found.savingsUSD < 0.005 && top.length > 0
+  const free = top.length > 0 && top[0]!.savingsUSD < 0.005
   const hint = !found ? '' : [more ? t('next.over.save.some', { shown: top.length, all: found.findingCount }) : top.length && !free ? t('next.over.save.all') : '', asOfText(data?.computedAt)].filter(Boolean).join(', ')
   return (
     <Card
-      className="fill" title={!found ? t(error ? 'next.over.save.failed' : 'next.over.save.unknown') : found.savingsUSD >= 0.005 ? t('next.over.save.title', { amount: formatMoney(found.savingsUSD) }) : t(free ? 'next.over.save.all' : 'next.over.save.none')} hint={hint}
-      action={<button type="button" className="cb-link" onClick={() => ways.go('optimize')}>{t('next.over.save.how')}</button>}
+      className="fill" title={!found ? t(error ? 'next.over.save.failed' : 'next.over.save.unknown') : !top.length ? t('next.over.save.none') : free ? t('next.over.save.all') : t('next.over.save.title', { amount: guess(top[0]!.savingsUSD) })} hint={hint}
+      action={<button type="button" className="cb-link" onClick={() => { if (top[0]?.id) chooseAhead('finding', top[0].id); ways.go('optimize') }}>{t('next.over.save.how')}</button>}
     >
       {top.length > 0 && (
         <ul className="cb-saving">
           {top.map((finding, i) => (
-            <li key={i}><b>{finding.savingsUSD >= 0.005 ? formatMoney(finding.savingsUSD) : ''}</b><div><p>{finding.title}</p>{finding.explanation && <p>{shortened(finding.explanation)}</p>}</div></li>
+            <li key={i}><b>{finding.savingsUSD >= 0.005 ? guess(finding.savingsUSD) : ''}</b><div><p>{findingName(finding.id, finding.title)}</p>{why(finding) && <p>{why(finding)}</p>}</div></li>
           ))}
         </ul>
       )}

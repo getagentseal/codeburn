@@ -537,6 +537,7 @@ export type MenubarPayload = {
     findingCount: number
     savingsUSD: number
     topFindings: Array<{
+      id?: string
       title: string
       impact: 'high' | 'medium' | 'low'
       savingsUSD: number
@@ -681,7 +682,12 @@ function buildOptimize(optimize: OptimizeResult | null): MenubarPayload['optimiz
     return { findingCount: 0, savingsUSD: 0, topFindings: [] }
   }
   const { findings, costRate } = optimize
-  const topFindings = findings.slice(0, TOP_FINDINGS_LIMIT).map(f => ({
+  const sent = findings.slice(0, TOP_FINDINGS_LIMIT)
+  // They come by urgency, and the app names the largest one.
+  const largest = findings.reduce((most, f) => findingUSD(f, costRate) > findingUSD(most, costRate) ? f : most)
+  if (!sent.includes(largest)) sent[sent.length - 1] = largest
+  const topFindings = sent.map(f => ({
+    id: f.id,
     title: f.title,
     impact: f.impact,
     savingsUSD: findingUSD(f, costRate),
