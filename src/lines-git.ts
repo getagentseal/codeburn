@@ -128,7 +128,7 @@ class Objects {
   private running = 0
   private readonly waiting: Array<() => void> = []
   /** Of every commit blame named: when it was written, and when it became this commit. */
-  private readonly times = new Map<string, { wrote: number; made: number; author: string }>()
+  private readonly times = new Map<string, { wrote: number; made: number; author: string; copied: boolean }>()
 
   constructor(repo: string, private readonly deadline: number, sha256: boolean) {
     if (open.size === 0) for (const signal of SIGNALS) process.once(signal, leave)
@@ -203,7 +203,7 @@ class Objects {
   }
 
   /** The lines each commit added, by its own change; `<commit> <base>` compares with `base` instead. Merges have none. */
-  async patches(commits: readonly string[]): Promise<Map<string, Patch>> {
+  async patches(commits: readonly string[], options: readonly string[] = []): Promise<Map<string, Patch>> {
     const patches = new Map<string, Patch>()
     let files = new Map<string, Range[]>()
     let hash = createHash('sha1')
@@ -216,7 +216,7 @@ class Objects {
     let born: string[] = []
     const finish = () => { if (sha) patches.set(sha, { files, wrote: files, hash: hash.digest('hex'), born: gone ? born : [] }) }
     if (commits.length === 0) return patches
-    await this.read([...DIFF, '--stdin', '--root'], line => {
+    await this.read([...DIFF, ...options, '--stdin', '--root'], line => {
       if (left > 0) {
         if (line[0] === '\\') return
         left--
@@ -298,17 +298,17 @@ class Objects {
   async blame(commit: string, path: string, until: string | null, wanted: { has(sha: string): boolean }): Promise<Piece[]> {
     const pieces: Piece[] = []
     let head: [string, number, number, number] | null = null
-    let of = { wrote: 0, made: 0, author: '' }
+    let of = { wrote: 0, made: 0, author: '', copied: false }
     await this.read(['blame', '--incremental', '-w', '--no-textconv', commit, ...(until ? [`^${until}`] : []), '--', asArgument(path)], line => {
       const found = /^([0-9a-f]{40,64}) (\d+) (\d+) (\d+)$/.exec(line)
       if (found) head = [found[1]!, Number(found[2]), Number(found[3]), Number(found[4])]
-      else if (head && line.startsWith('author-mail ')) this.times.set(head[0], of = { wrote: 0, made: 0, author: line.slice(12) })
+      else if (head && line.startsWith('author-mail ')) this.times.set(head[0], of = { wrote: 0, made: 0, author: line.slice(12), copied: false })
       else if (line.startsWith('author-time ')) of.wrote = Number(line.slice(12))
       // Somebody else's commit, copied: it was not written here before that.
-      else if (line.startsWith('committer-mail ') && line.slice(15) !== of.author) of.author = ''
+      else if (line.startsWith('committer-mail ')) of.copied = line.slice(15) !== of.author
       else if (line.startsWith('committer-time ')) {
         of.made = Number(line.slice(15))
-        if (!of.author) of.wrote = of.made
+        if (of.copied) of.wrote = of.made
       }
       else if (head && line.startsWith('filename ')) {
         if (wanted.has(head[0])) pieces.push({ sha: head[0], path: unquoted(line.slice(9)), line: head[1], at: head[2], count: head[3] })
@@ -321,7 +321,8 @@ class Objects {
   /** Whether main had a line before the branch wrote it, so that the branch has it from there. */
   hadFirst(main: string, branch: string): boolean {
     const [there, here] = [this.times.get(main), this.times.get(branch)]
-    return !!there && !!here && there.made < here.wrote
+    // An amended commit keeps its first date, but can have taken in what somebody else wrote since.
+    return !!there && !!here && there.made < (there.author === here.author ? here.wrote : here.made)
   }
 
   /** Every commit after `since` up to `commit`, with the paths it changed against all of its parents. */
@@ -494,8 +495,9 @@ async function readObjects(git: Objects, repo: string, tips: ReadonlyArray<{ sha
     else carried.set(key, { carrier: commit.carrier, members: [commit] })
   }
   const credited = new Set([...carried.values()].flatMap(({ members }) => members.map(member => member.sha)))
-  const latest = (members: readonly RepoCommit[]) => members.reduce((last, { at }) => Math.max(last, at), 0)
-  const groups = [...carried.values()].sort((a, b) => b.members.length - a.members.length || latest(b.members) - latest(a.members))
+  // Where two hold the same lines the first one keeps them: the one that began first, and of an amended or rebased branch the fuller, newer one.
+  const groups = [...carried.values()].map(group => ({ ...group, times: group.members.map(({ at }) => at).sort((a, b) => a - b) }))
+    .sort((a, b) => a.times[0]! - b.times[0]! || b.times.length - a.times.length || b.times.at(-1)! - a.times.at(-1)!)
   const plans = await Promise.all(groups.map(async ({ carrier }) => ({ carrier, found: await linksOf(git, carrier, patches) })))
   let unclear = commits.length - known.length
   const idle: string[] = []
@@ -906,27 +908,28 @@ async function returnedOf(git: Objects, heads: readonly string[], before: string
     const [sha = '', parent = ''] = line.split(' ')
     return [sha, parent] as const
   }))
+  const undoes = reverts.filter(({ undone }) => parents.get(undone))
+  // `-R` turns a change and its prefixes around, so that it adds what the commit took away.
+  const [backs, takens] = await Promise.all([git.patches([...new Set(undoes.map(({ sha }) => sha))]), git.patches([...new Set(undoes.map(({ undone }) => `${undone} ${parents.get(undone)}`))], ['-R', '--src-prefix=b/', '--dst-prefix=a/'])])
+  const files = undoes.flatMap(({ sha, undone }) => {
+    const [back, taken] = [backs.get(sha), takens.get(undone)]
+    return back && back.hash === taken?.hash ? [...back.files].filter(([path]) => isWritten(path)).map(([path, ranges]) => ({ sha, path, parent: parents.get(undone)!, lines: pairs(ranges, taken.files.get(path) ?? []) ?? [] })) : []
+  })
   const known = new Set(wanted)
-  const exact = await Promise.all(reverts.map(async ({ sha, undone }) => {
-    const parent = parents.get(undone)
-    if (!parent) return null
-    const [back, gone] = await Promise.all([[sha], [`${parent} ${undone}`]].map(commit => git.patches(commit)))
-    const [put, taken] = [back!.get(sha), gone!.get(parent)]
-    return put && put.hash === taken?.hash ? { sha, parent, files: [...put.files].map(([path, ranges]) => ({ path, lines: pairs(ranges, taken.files.get(path) ?? []) ?? [] })) } : null
-  }))
+  const older = await Promise.all(files.map(({ parent, path }) => git.blame(parent, path, before, { has: () => true }).catch(error => {
+    if (error instanceof TimeUp) throw error
+    return []
+  })))
   // The oldest first: a later one can undo it.
-  for (const { sha, parent, files } of exact.flatMap(revert => revert ?? [])) await Promise.all(files.filter(({ path }) => isWritten(path)).map(async ({ path, lines }) => {
-    const there = new Rows(await git.blame(parent, path, before, { has: () => true }).catch(error => {
-      if (error instanceof TimeUp) throw error
-      return []
-    }))
+  for (const [index, { sha, path, lines }] of files.entries()) {
+    const there = new Rows(older[index])
     for (const { a, b, count } of lines) there.shared(b, count, (piece, start, shared) => {
       const [line, to] = [a + start - b, { sha: piece.sha, path: piece.path, line: piece.line + start - piece.at }]
       if (!known.has(piece.sha)) return void joins.undone.push({ sha, path, line, count: shared })
       joins.links.push({ key: `${sha}\0${path}`, link: { at: line, count: shared, to } })
       known.add(sha)
     })
-  }))
+  }
   return joins
 }
 

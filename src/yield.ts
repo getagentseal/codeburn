@@ -751,12 +751,28 @@ function pathSetKey(paths: string[]): string {
   return paths.filter(Boolean).sort().join('\n')
 }
 
+/** Some file with this many changed lines makes a patch comparable without the lines around it. */
+const LONG_ENOUGH = 10
+
+/** Whether `--numstat` output has a file with that many. */
+const isLong = (numstat: string): boolean => numstat.split('\n').some(line => {
+  const [added, removed] = line.split('\t').map(Number)
+  return added! + removed! >= LONG_ENOUGH
+})
+
+/** Those of the commits whose patch is long enough. */
+function longPatches(cwd: string, shas: readonly string[]): string[] {
+  if (shas.length === 0) return []
+  return listGit(['log', '--numstat', '--no-ext-diff', '--no-textconv', '--format=%x1e%H', '--no-walk=unsorted', '--stdin'], cwd, shas.filter(isObjectId).join('\n') + '\n')
+    .split('\x1e').flatMap(record => isLong(record) ? [record.slice(0, record.indexOf('\n'))] : [])
+}
+
 /**
  * `<sha> -> <patch-id>` for the given commits, in their order; each commit's is
  * read once per run and never saved, since git attributes in files no
  * fingerprint covers (the work tree's `.gitattributes`) change how a patch reads.
  */
-function patchIds(cwd: string, shas: string[], listings: Listings, how: readonly string[]): Map<string, string> {
+function patchIds(cwd: string, shas: string[], listings: Listings, how: readonly string[] = []): Map<string, string> {
   const key = (sha: string) => ['patch-id', ...how, sha].join('\0')
   const missing = [...new Set(shas.filter(sha => !readsOf(listings).has(`${cwd}\0${key(sha)}`)))]
   const ids = new Map<string, string>()
@@ -779,8 +795,9 @@ function patchIds(cwd: string, shas: string[], listings: Listings, how: readonly
  * created after that tip (squash of the whole branch). A tree match against an
  * OLDER main commit never counts: restoring an earlier state is not shipping.
  * Only main commits near the report window are read, which bounds the work.
- * `closely` also finds a change whose surroundings main had changed before, and
- * a pull request stacked on one that shipped before it.
+ * `closely` also finds a change whose surroundings main had changed before, if
+ * it is long enough not to be the same by chance, and a pull request stacked on
+ * one that shipped before it.
  */
 function findShippedOffMain(
   cwd: string,
@@ -792,7 +809,6 @@ function findShippedOffMain(
   chainTips: ReadonlyMap<string, readonly string[]> = new Map(),
   closely = false,
 ): Map<string, Carrier> {
-  const how = closely ? ['-U0'] : []
   const shipped = new Map<string, Carrier>()
   if (mainRefs.length === 0) return shipped
   const window = [
@@ -867,13 +883,20 @@ function findShippedOffMain(
   const pending = isPartialClone(cwd, listings) ? [] : unshipped.filter(commit => candidates(commit).length > 0)
   if (pending.length > 0) {
     const twins = [...new Set(pending.flatMap(candidates))]
-    const mainByPatch = new Map<string, string[]>()
-    for (const [sha, patchId] of patchIds(cwd, twins, listings, how)) mainByPatch.set(patchId, [...(mainByPatch.get(patchId) ?? []), sha])
     const committedAt = new Map(pending.map(c => [c.sha, c.committedAt]))
-    for (const [sha, patchId] of patchIds(cwd, pending.map(c => c.sha), listings, how)) {
-      // Like the tree rules: re-applying a patch already on main is not shipping.
-      const mains = (mainByPatch.get(patchId) ?? []).filter(main => mainCommittedAt.get(main)! >= committedAt.get(sha)!)
-      if (mains.length > 0) shipped.set(sha, { mains, tip: sha, sameTree: false, base: null })
+    const pair = (from: string[], to: string[], how?: readonly string[]) => {
+      const mainByPatch = new Map<string, string[]>()
+      for (const [sha, patchId] of patchIds(cwd, to, listings, how)) mainByPatch.set(patchId, [...(mainByPatch.get(patchId) ?? []), sha])
+      for (const [sha, patchId] of patchIds(cwd, from, listings, how)) {
+        // Like the tree rules: re-applying a patch already on main is not shipping.
+        const mains = (mainByPatch.get(patchId) ?? []).filter(main => mainCommittedAt.get(main)! >= committedAt.get(sha)!)
+        if (mains.length > 0) shipped.set(sha, { mains, tip: sha, sameTree: false, base: null })
+      }
+    }
+    pair(pending.map(c => c.sha), twins)
+    if (closely) {
+      const left = longPatches(cwd, pending.filter(c => !shipped.has(c.sha)).map(c => c.sha))
+      if (left.length > 0) pair(left, longPatches(cwd, twins), ['-U0'])
     }
   }
 
@@ -943,9 +966,13 @@ function findShippedOffMain(
     const paths = pathSetKey(listGitOnce(['diff', '--no-renames', '--name-only', base, tip], cwd, listings).split('\n'))
     const twins = (mainByPaths.get(paths) ?? []).filter(sha => mainCommittedAt.get(sha)! >= tipAt).slice(0, MAX_COPY_CANDIDATES)
     if (twins.length === 0) return undefined
-    const combined = once(listings, cwd, ['combined', ...how, base, tip].join('\0'), () =>
-      patchIdsOfOutput(['diff', ...how, '--no-color', '--no-ext-diff', '--no-textconv', base, tip], cwd).split(' ')[0]!)
-    const mains = combined ? [...patchIds(cwd, twins, listings, how)].filter(([, patchId]) => patchId === combined).map(([sha]) => sha) : []
+    const same = (how: readonly string[] = []) => {
+      const combined = once(listings, cwd, ['combined', ...how, base, tip].join('\0'), () =>
+        patchIdsOfOutput(['diff', ...how, '--no-color', '--no-ext-diff', '--no-textconv', base, tip], cwd).split(' ')[0]!)
+      return combined ? [...patchIds(cwd, twins, listings, how)].filter(([, patchId]) => patchId === combined).map(([sha]) => sha) : []
+    }
+    let mains = same()
+    if (closely && mains.length === 0 && isLong(listGit(['diff', '--numstat', '--no-ext-diff', '--no-textconv', base, tip], cwd))) mains = same(['-U0'])
     return mains.length > 0 ? { carrier: { mains, tip: tipOf.get(tip) ?? tip, sameTree: false, base }, paths } : undefined
   }
   const tips = new Map<string, string[]>()
@@ -982,7 +1009,8 @@ function findShippedOffMain(
       for (const under of new Set([...part].flatMap(sha => shipped.get(sha)?.tip ?? []))) {
         if (under === tip || !part.has(under) || tried.has(`${under} ${tip}`)) continue
         tried.add(`${under} ${tip}`)
-        if (ship(tip, members, under)) more = true
+        const above = new Set(listGitOnce(['rev-list', tip, `^${under}`], cwd, listings).split('\n'))
+        if (ship(tip, members.filter(sha => above.has(sha)), under)) more = true
       }
     }
   }
