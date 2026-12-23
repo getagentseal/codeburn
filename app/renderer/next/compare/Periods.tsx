@@ -35,11 +35,13 @@ const few = (n: number) => n.toLocaleString(localeTag(), { maximumFractionDigits
 const spanText = (range: DateRange) => range.from === range.to ? shortDay(range.from) : rangeText(range)
 const sign = (by: number) => by < 0 ? '−' : '+'
 
+const alike = (now: number, before: number) => Math.abs(now / before - 1) < 0.01
+
 /** "+25%", or nothing where there is nothing to hold it against. */
 function percentChange(now: number, before: number): string {
   if (before <= 0) return ''
   const by = now / before - 1
-  if (Math.abs(by) < 0.005) return t(now === before ? 'next.compare.same' : 'next.compare.about')
+  if (alike(now, before)) return t(now === before ? 'next.compare.same' : 'next.compare.about')
   return by >= 9.995 ? t('next.compare.times', { count: whole(Math.round(now / before)) }) : `${sign(by)}${percentText(Math.abs(by))}`
 }
 
@@ -140,7 +142,7 @@ function Figures({ report, basis }: { report: PeriodDiffReport; basis: Basis }) 
   const costs = { now: amountText(B.cost, guess(B)), before: amountText(A.cost, guess(A)) }
   /** Against the other period, or only what it had where no fair difference can be named. */
   const from = (is: number, was: number, text: (n: number) => string, was2 = text(was)) => {
-    const change = unsure ? '' : percentChange(is, was)
+    const change = unsure || alike(is, was) ? '' : percentChange(is, was)
     return change ? t('next.compare.from', { change, before: was2 }) : unsure === 'unknown' ? '' : t('next.compare.other', { before: was2 })
   }
   const cost = () => {

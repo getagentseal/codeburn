@@ -159,7 +159,7 @@ export function Figures({ data, block, compared, cost, when, dims, combined: com
   const from = (now: number, then: number | undefined, text: (n: number) => string) => {
     if (!then) return ''
     const by = now / then - 1
-    if (Math.abs(by) < 0.005) return t(text(now) === text(then) ? 'next.over.figures.same' : 'next.over.figures.about')
+    if (Math.abs(by) < 0.01) return t(text(now) === text(then) ? 'next.over.figures.same' : 'next.over.figures.about')
     return t('next.over.figures.from', { change: `${by < 0 ? '−' : '+'}${percentText(Math.abs(by))}`, before: text(then) })
   }
   const points = (now: number | null, then: number | null) => {

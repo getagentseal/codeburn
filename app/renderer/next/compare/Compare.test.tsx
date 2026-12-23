@@ -308,6 +308,11 @@ describe('two periods', () => {
     expect(notes()).toBe('')
     expect(titles()).toEqual(['More sessions raised the cost the most', 'Above the other period from start to end', 'Both periods in numbers', 'api is up $80.00', 'The costliest sessions behind api', 'Every call in both periods has a known price'])
   })
+  it('calls a change of less than one percent about the same', async () => {
+    await periods(periodSample({ calls: 1000 }, { calls: 1007 }))
+    expect(figures()[2]).toEqual(['Model calls', '1,007', '1,000 in the other period'])
+    expect(rows(card('Both periods in numbers')).find(row => row[0] === 'Model calls')).toEqual(['Model calls', '1,000', '1,007', 'about the same'])
+  })
   it('adds up to what the old page shows', async () => {
     const report = periodSample({ estimated: 50 }, {}, { projects: [partOf('/work/api', 40, 120), partOf('/work/web', 60, 40)] })
     await periods(report)

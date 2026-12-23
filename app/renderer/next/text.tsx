@@ -8,8 +8,9 @@ import { dayOf, rangeText, shiftDays } from './frame/dates'
 
 /** Whole percent. A part of something is never rounded to nothing or to all of it. */
 export function percentText(share: number): string {
+  if (share > 1e-9 && share < 0.01) return t('next.over.underOne')
   const whole = Math.round(share * 100)
-  const shown = share > 0 && share < 1 ? Math.min(99, Math.max(1, whole)) : whole
+  const shown = share < 1 ? Math.min(99, whole) : whole
   return (shown / 100).toLocaleString(localeTag(), { style: 'percent' })
 }
 

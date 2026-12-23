@@ -290,8 +290,8 @@ describe('the first lines', () => {
   })
 
   it('never round a change to nothing left or to no change', async () => {
-    await show(samplePayload(sampleBlock({ total: totals({ sessions: 1004, calls: 3 }), before: totals({ sessions: 1000, calls: 1000, cost: 80 }) }), { sessions: 1004 }))
-    expect(figures()).toContain('Sessions1,004About the same as before')
+    await show(samplePayload(sampleBlock({ total: totals({ sessions: 1008, calls: 3 }), before: totals({ sessions: 1000, calls: 1000, cost: 80 }) }), { sessions: 1008 }))
+    expect(figures()).toContain('Sessions1,008About the same as before')
     expect(figures()).not.toContain('100%')
   })
 
