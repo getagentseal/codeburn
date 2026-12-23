@@ -89,7 +89,7 @@ describe('host device flow', () => {
         name: 'MacBook',
         local: false,
         payload: {
-          current: { cost: 3, estimatedCostUSD: 1, calls: 4, sessions: 2, inputTokens: 20, outputTokens: 30 },
+          current: { cost: 3, estimatedCostUSD: 1, calls: 4, sessions: 2, listedSessions: 1, inputTokens: 20, outputTokens: 30 },
           history: { daily: [{ cacheWriteTokens: 2, cacheReadTokens: 8 }] },
         },
       },
@@ -120,6 +120,7 @@ describe('host device flow', () => {
         estimatedCostUSD: 1,
         calls: 4,
         sessions: 2,
+        listedSessions: 1,
         inputTokens: 20,
         outputTokens: 30,
         cacheCreateTokens: 2,

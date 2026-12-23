@@ -1,8 +1,8 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useLayoutEffect, useRef, type ReactNode } from 'react'
 
 import { tipOn, type TipLine } from './charts/Tip'
 
-export type Figure = { name: string; value: string; /** The value is a name, which can be too long. */ named?: true; /** The value is words in place of a number. */ words?: true; note: string; lines?: TipLine[]; more?: string }
+export type Figure = { name: string; value: string; /** The value is a name, which can be too long. */ named?: true; /** The value is words in place of a number. */ words?: true; note: ReactNode; lines?: TipLine[]; more?: string }
 
 /** Fewer figures in a row while a number needs more room than it has, for example in rupiah. */
 export function useRoom() {

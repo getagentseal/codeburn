@@ -3,6 +3,7 @@ import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { clearPolledMemo, usePolled } from '../../hooks/usePolled'
 import { t } from '../../i18n'
 import { formatCount, isEstimatedCost, shortenProjectPath, toUsd } from '../../lib/format'
+import { formatSessionCount } from '../../lib/session-count-label'
 import { codeburn } from '../../lib/ipc'
 import { projectHidePattern, projectNamedBy, projectPattern, projectVisible } from '../../lib/projectMatch'
 import { reportMemoKey } from '../../lib/reportMemoKey'
@@ -78,7 +79,7 @@ export function ProjectsPart({ refreshToken, onConfigMutated }: { refreshToken: 
           const name = project.temporary ? t('shell.project.temporary') : project.checkouts ? project.name : names.get(project.path || project.name)
           return (
             <Row key={path} off={!visible} name={<span className="cb-cut">{name}</span>} hint={<span className="cb-cut">{path}</span>}>
-              <span className="cb-settings-amount">{costText(toUsd(project.cost), guess)}<small>{formatCount(project.sessions, 'session')}</small></span>
+              <span className="cb-settings-amount">{costText(toUsd(project.cost), guess)}<small>{project.listedSessions === undefined ? formatCount(project.sessions, 'session') : formatSessionCount(project.listedSessions, project.sessionCountBasis)}</small></span>
               <Switch label={t('settings.projects.showAriaLabel', { pattern: path })} on={visible} disabled={change.busy} onChange={next => void show(project, next)} />
             </Row>
           )

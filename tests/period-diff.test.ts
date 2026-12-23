@@ -121,6 +121,20 @@ describe('buildPeriodDiffReport — acceptance fixture', () => {
     expect(diffSessions([], [one, two], 'project', 'app')).toEqual([])
   })
 
+  it('counts and lists sessions as the session list does, with what helpers did in the session that started them', () => {
+    const helper = (sessionId: string, model: string, costUSD: number, firstTimestamp: string) => ({ ...makeSession({ sessionId, model, costUSD, calls: 2, firstTimestamp }), lineage: { role: 'child', evidence: 'provider-recorded', parentSessionId: 'main' } } as SessionSummary)
+    const main = (costUSD: number) => ({ ...makeSession({ sessionId: 'main', model: 'model-x', costUSD, calls: 1, firstTimestamp: '2026-03-03T10:00:00.000Z' }), title: 'The search' })
+    const projectsA = [makeProject('/work/app', [main(10), helper('h1', 'model-y', 4, '2026-03-03T10:05:00.000Z')])]
+    const projectsB = [makeProject('/work/app', [helper('h2', 'model-y', 5, '2026-03-09T10:05:00.000Z'), main(20), helper('h3', 'model-y', 6, '2026-03-09T10:06:00.000Z')]), makeProject('/work/site', [makeSession({ sessionId: 'other', costUSD: 1, calls: 1 })])]
+    const report = buildPeriodDiffReport({ provider: 'all', rangeA: RANGE_A, rangeB: RANGE_B, projectsA, projectsB })
+    expect(report.totals).toMatchObject({ A: { sessions: 2 }, B: { sessions: 4 } })
+    expect(report.listedSessions).toEqual({ A: 1, B: 2 })
+    expect(diffSessions(projectsA, projectsB, 'project', '/work/app')).toHaveLength(4)
+    expect(diffSessions(projectsA, projectsB, 'project', '/work/app', true)).toMatchObject([{ sessionId: 'main', title: 'The search', costA: 14, costB: 31, callsA: 3, callsB: 5, startedAt: '2026-03-03T10:00:00.000Z' }])
+    // Also where only its helpers used the model.
+    expect(diffSessions(projectsA, projectsB, 'model', 'model-y', true)).toMatchObject([{ sessionId: 'main', name: 'The search', costA: 4, costB: 11 }])
+  })
+
   it('adds multiple summaries of the same canonical project instead of overwriting', () => {
     const one = makeProject('/work/app', [makeSession({ sessionId: 'one', costUSD: 3, calls: 1 })])
     const two = makeProject('/work/app', [makeSession({ sessionId: 'two', costUSD: 5, calls: 1 })])

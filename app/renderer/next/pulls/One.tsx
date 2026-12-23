@@ -10,7 +10,7 @@ import { kindOfWork } from '../names'
 import type { Ways } from '../overview/open'
 import { useKept } from '../place'
 import { clockText, percentText } from '../text'
-import { costText, isGuess, moneyText, otherWork, splitOf, storyOf, titleOf, type Happened, type Pull, type Worked } from './rules'
+import { costText, isGuess, moneyText, otherWork, splitOf, storyOf, type Happened, type Pull, type Worked } from './rules'
 import { many } from '../sessions/why'
 import { counted, dayKeyOf, stateSentence } from './words'
 
@@ -21,13 +21,12 @@ const NO_PROMPTS = 'Legacy estimate (no per-turn detail)'
 
 /** What one pull request cost, in which sessions, and what happened when. */
 export function One({ pull, id, lines, head, unpriced, ways }: { pull: Pull; id: { repo: string; number: string }; /** How much of the story is there at first. */ lines: number; /** Not needed right under its row. */ head: boolean; unpriced: readonly string[]; ways: Ways }) {
-  const name = titleOf(pull), cost = costText(pull), split = cost.words ? null : splitOf(pull)
+  const cost = costText(pull), split = cost.words ? null : splitOf(pull)
   const github = pull.url.startsWith('https://github.com/')
   return (
     <div className="cb-pulls-one" role="region" aria-label={`${id.repo} ${id.number}`.trim()}>
       <div>
         {head && <h3 tabIndex={-1}>{id.repo} {id.number}</h3>}
-        {head && name && <p className="cb-two" dir="auto">{name}</p>}
         <p className="cb-hint">{stateSentence(pull)}</p>
         {split?.reviewed && <span className="cb-share big" aria-hidden="true">{PARTS.map(([part, color]) => split[part] > 0 && <i key={part} style={{ '--v': `${split[part] / pull.cost * 100}%`, '--c': color }} />)}</span>}
         <dl className="cb-sums">

@@ -48,7 +48,7 @@ export function WorthCard({ rows, wide, older }: { rows: Worth[]; wide?: 'three'
                 <span className="cb-mark"><ProviderLogo provider={id} /></span>
                 <div><b className="cb-cut">{name}</b><small>{sentences([priceText(price), days.length > 1 && t('next.plans.worth.from', { day: shortDay(work!.since) })])}</small></div>
                 <b className="cb-r">{workText(work!)}</b>
-                <b className="cb-r">{cost !== null && t('next.plans.worth.multiple', { times: timesText(work!.cost, price!.amount) })}</b>
+                <b className="cb-r">{cost !== null && (work!.cost / price!.amount < 0.1 ? t('next.plans.worth.little', { times: timesText(1, 10) }) : t('next.plans.worth.multiple', { times: timesText(work!.cost, price!.amount) }))}</b>
                 <span
                   data-mark role="img" tabIndex={i ? -1 : 0} className={cost !== null && at < cost ? 'cb-joint down' : 'cb-joint'} aria-label={[name, ...lines.map(line => `${line.name} ${line.amount}`)].join(', ')}
                   {...tipOn(() => ({ name, lines, note: price?.from && priceText(price) }))}

@@ -17,8 +17,9 @@ const shared = (a: number, b: number, count = 10): Shared => ({ category: `${a}$
 
 describe('which two', () => {
   const models = ['x', 'y', 'z'].map(id => modelOf(id, { model: id }))
-  it('starts with the two used the most', () => {
+  it('starts with the two used for the most edits', () => {
     expect(pairOf(models, null)).toEqual({ a: 'x', b: 'y' })
+    expect(pairOf([modelOf('bill', { model: 'bill', cost: 900, totalTurns: 4000, editTurns: 0 }), ...models], null)).toEqual({ a: 'x', b: 'y' })
     expect(pairOf(models.slice(0, 1), null)).toBeNull()
     expect(pairOf([], null)).toBeNull()
   })

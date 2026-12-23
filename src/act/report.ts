@@ -28,6 +28,7 @@ import {
   type McpServerCoverage,
   type WasteFinding,
 } from '../optimize.js'
+import { isTemporaryProjectPath } from '../git-origin.js'
 import { parseAllSessions } from '../parser.js'
 import { computeYield, YIELD_RULES_VERSION, type YieldSummary } from '../yield.js'
 import { defaultActionsDir, readRecords, shortId } from './journal.js'
@@ -546,6 +547,7 @@ function buildAppliedFixes(active: ActionRecord[], rows: ActReportRow[], now: Da
       appliedAt: rec.at,
       ageDays: ageDays(rec.at, now),
       undoCommand: `codeburn act undo ${shortId(rec.id)}`,
+      ...(rec.changes?.length && rec.changes.every(change => isTemporaryProjectPath(change.path)) ? { temporary: true as const } : {}),
     }
     // No row means too young to measure; a row that is not a measured token
     // row (not-measurable, not yet in effect, reverted by the user, or a

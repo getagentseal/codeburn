@@ -46,6 +46,5 @@ export function shiftText(item: Item): string {
   if (!change) return ''
   if (change.kind !== 'by') return t(`next.breakdown.change.${change.kind}`)
   if (change.by >= 9) return t('next.breakdown.change.times', { by: wholeText(Math.round(change.by + 1)) })
-  // Less than half a percent is not one percent.
-  return Math.round(change.by * 100) === 0 ? percentText(0) : `${change.by < 0 ? '−' : '+'}${percentText(Math.abs(change.by))}`
+  return Math.abs(change.by) < 0.01 ? percentText(Math.abs(change.by)) : `${change.by < 0 ? '−' : '+'}${percentText(Math.abs(change.by))}`
 }

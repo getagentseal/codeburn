@@ -469,6 +469,14 @@ export function foldedSessionRows(projects: ProjectSummary[]): Array<SessionRow 
   return foldSubagentRows(projects.flatMap(summary => aggregateSessions([summary]).map((row, i) => ({ ...row, summary, session: summary.sessions[i]! }))), resolution)
 }
 
+/// Which of those rows a session is in, -1 for none. One that worked in several folders is there once. A copy in
+/// another project or account keeps its id and has a row of its own, one whose folder changed stays one session.
+export function rowFinder(rows: ReturnType<typeof foldedSessionRows>): (session: SessionSummary) => number {
+  const identityOf = (session: SessionSummary): string => [sessionTool(session), session.source?.id, session.projectSplit?.primaryProject ?? session.project, session.sessionId].join('\0')
+  const place = new Map(rows.flatMap((row, i) => [row, ...(row.subagents ?? []) as typeof rows].map(({ session }): [string, number] => [identityOf(session), i])))
+  return session => place.get(identityOf(session)) ?? -1
+}
+
 /// The `sessions --by-work-unit` table: one row per multi-session work unit
 /// (root's title/project, cost/calls/savings/turns summed over root+children,
 /// child count in the Children column), its children indented beneath, and

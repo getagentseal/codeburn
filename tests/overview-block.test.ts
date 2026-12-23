@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { shiftDay } from '../src/cli-date.js'
-import type { DailyEntry } from '../src/daily-cache.js'
+import { CARRIED_MODEL_NAME, type DailyEntry } from '../src/daily-cache.js'
 import { apart, buildOverviewBlock, daysBefore, rangeOfDays, type OverviewBlock, type OverviewInput, type OverviewPeriod, type OverviewSplit } from '../src/overview-block.js'
 import { foldedSessionRows } from '../src/sessions-report.js'
 import type { ClassifiedTurn, ProjectSummary, SessionSummary, TaskCategory } from '../src/types.js'
@@ -237,6 +237,12 @@ describe('the Overview block', () => {
     expect(block.splits.model.rows.map(row => [row.name, row.cost, row.before?.cost])).toEqual([['Opus 4.8', 4, 2], ['GPT-5.5', 0, 7]])
   })
 
+  it('has no model of that name for what a stored day holds without one', () => {
+    const block = build(period('2026-12-20', '2026-12-21', [day('2026-12-20', 9, { tokens: 90, models: { 'Opus 4.8': { cost: 2, tokens: 20 }, [CARRIED_MODEL_NAME]: { cost: 7, tokens: 70 } } })]))
+    expectWhole(block)
+    expect(block.splits.model.rows.map(row => [row.name, row.cost, row.tokens])).toEqual([['Opus 4.8', 2, 20], [null, 7, 70]])
+  })
+
   it('folds a long tail, in the rows and in the chart', () => {
     const projects = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`p${String(i).padStart(3, '0')}`, 100 - i])), total = 5050
     const block = build(period('2026-12-20', '2026-12-21', [day('2026-12-20', total + 5, { projects })]), period('2026-12-18', '2026-12-19', [day('2026-12-18', total, { projects })]))
@@ -364,6 +370,9 @@ describe('the Overview block', () => {
     const { sessions } = build(period('2026-12-20', '2026-12-21', [day('2026-12-20', 14)], [project('app', [main, helper, session([{ calls: [{ at, cost: 7 }] }], { id: 'other' })])]))
     const row = sessions.list.find(([id]) => id === 'main')!
     expect(sessions.models[row[3]]).toBe('Haiku 5.5')
+    const unanswered = session([{ calls: [{ at: local('2026-12-10', '09:00'), cost: 0, model: '<synthetic>' }] }])
+    const list = build(period('2026-12-10', '2026-12-10', [day('2026-12-10', 1)], [project('app', [unanswered])])).sessions
+    expect([list.models, list.list[0]![3]]).toEqual([[], -1])
     expect([row[5], row[6], row[7]]).toEqual([7, 2, 1])
     expect(sessions.half).toBe(1)
   })

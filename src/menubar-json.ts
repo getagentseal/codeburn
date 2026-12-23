@@ -21,6 +21,8 @@ export type PeriodData = {
   costBasis?: CostBasisShares
   calls: number
   sessions: number
+  /// As many rows as the sessions list has: a helper is part of the session that started it. Of those that still exist.
+  listedSessions?: number
   /// How `sessions` was derived. `identity` is exact unique source ids with no
   /// unknown-cache contribution; `partial` is a lower bound. Omitted on older
   /// PeriodData producers.
@@ -60,13 +62,13 @@ export type PeriodData = {
   unpricedModels?: Array<{ model: string; calls: number; tokens: number }>
   /// `path` and `calls` are set by the durable builder; `checkouts` lists the
   /// clones and worktrees folded into a repository row, when there are several.
-  projects?: Array<{ id?: string; name: string; path?: string; calls?: number; temporary?: boolean; checkouts?: ProjectCheckout[]; checkoutCount?: number; cost: number; savingsUSD: number; sessions: number; sessionCountBasis?: SessionCountBasis; sessionDetails?: Array<{ cost: number; savingsUSD: number; calls: number; inputTokens: number; outputTokens: number; date: string; models: Array<{ name: string; cost: number; savingsUSD: number }>; sessionId?: string; provider?: string }> }>
+  projects?: Array<{ id?: string; name: string; path?: string; calls?: number; temporary?: boolean; checkouts?: ProjectCheckout[]; checkoutCount?: number; cost: number; savingsUSD: number; sessions: number; listedSessions?: number; sessionCountBasis?: SessionCountBasis; sessionDetails?: Array<{ cost: number; savingsUSD: number; calls: number; inputTokens: number; outputTokens: number; date: string; models: Array<{ name: string; cost: number; savingsUSD: number }>; sessionId?: string; provider?: string }> }>
   modelEfficiency?: Array<{ name: string; costPerEdit: number | null; oneShotRate: number | null }>
   topSessions?: Array<{ project: string; cost: number; savingsUSD: number; calls: number; date: string; sessionId?: string; provider?: string; projectKey?: string }>
   /// Workflow-intelligence rollups (issue: workflow intelligence). Optional so
   /// the day-aggregator PeriodData path (which has no per-turn data) can omit
   /// them; the fresh-parse payload path always sets them.
-  workflow?: { corrections: number; correctionRate: number | null; medianTimeToFirstEditMs: number | null }
+  workflow?: { corrections: number; correctionRate: number | null; medianTimeToFirstEditMs: number | null; medianPromptToFirstEditMs?: number | null }
   /// Files most reworked by edit-family calls, relative to project root, ranked
   /// by distinct sessions then edits. Full (top 15) list; the payload basenames
   /// and trims it.
@@ -220,6 +222,8 @@ export type DeviceSummary = {
   cacheCreateTokens: number
   cacheReadTokens: number
   totalTokens: number
+  /// Without those that helpers ran. Absent from a device whose tool predates it.
+  listedSessions?: number
   /// Portion of `cost` priced from estimated tokens. Absent when nothing is.
   estimatedCostUSD?: number
 }
@@ -322,6 +326,9 @@ export type MenubarPayload = {
     cost: number
     calls: number
     sessions: number
+    /// Add-only. The rows of the sessions list, where a helper is part of the session that started it. Of those that
+    /// still exist, so exact only when `sessionCountBasis` is `identity`.
+    listedSessions?: number
     /// How `sessions` was derived. Omitted on older producers.
     sessionCountBasis?: SessionCountBasis
     oneShotRate: number | null
@@ -473,6 +480,9 @@ export type MenubarPayload = {
       corrections: number
       correctionRate: number | null
       medianTimeToFirstEditMs: number | null
+      /// From the prompt that led to the first edit, not from the start of the
+      /// session. Absent when no session has one.
+      medianPromptToFirstEditMs?: number
       unansweredSessions?: number
     }
     /// Files most reworked by edit-family calls (top 8). Path is basename-only
@@ -783,6 +793,7 @@ function buildWorkflow(workflow: PeriodData['workflow']): MenubarPayload['curren
     corrections: workflow?.corrections ?? 0,
     correctionRate: workflow?.correctionRate ?? null,
     medianTimeToFirstEditMs: workflow?.medianTimeToFirstEditMs ?? null,
+    ...(workflow?.medianPromptToFirstEditMs != null ? { medianPromptToFirstEditMs: workflow.medianPromptToFirstEditMs } : {}),
   }
 }
 
@@ -849,6 +860,7 @@ export function buildMenubarPayload(
       cost: current.cost,
       calls: current.calls,
       sessions: current.sessions,
+      ...(current.listedSessions === undefined ? {} : { listedSessions: current.listedSessions }),
       ...(current.sessionCountBasis ? { sessionCountBasis: current.sessionCountBasis } : {}),
       oneShotRate: aggregateOneShotRate(current.categories),
       inputTokens: current.inputTokens,

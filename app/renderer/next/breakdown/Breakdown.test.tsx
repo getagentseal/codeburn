@@ -365,6 +365,12 @@ describe('the models', () => {
     const { models, work } = sampleBreakdown()
     await show(fullAnswer(sampleBreakdown({ models: models.filter(row => row.name === 'Opus 5.5'), work: work.filter(row => row.name === 'Opus 5.5') })))
     expect(said()).toEqual(['cb-table cb-breakdown-tokens', 'cb-breakdown-grid'])
+    // The amount the Overview names, where the others cost more by now than on their day.
+    cleanup(); clearPolledMemo()
+    const answer = fullAnswer(sampleBreakdown({ models: models.filter(row => row.name === 'Opus 5.5'), work: work.filter(row => row.name === 'Opus 5.5') }))
+    answer.overview!.flow = { ...answer.overview!.flow, missing: 43 }
+    await show(answer)
+    expect(document.body.textContent!.match(/\$43\.00 of the cost comes from sessions whose files are gone/g)).toHaveLength(2)
   })
   it('say that a part can not be split', async () => {
     await show(fullAnswer(sampleBreakdown({ models: [sampleModel('Opus 5.5', 95), sampleModel('Haiku 4.5', 5, { parts: undefined })] })))

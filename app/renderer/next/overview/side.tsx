@@ -211,6 +211,7 @@ export function MonthCard({ daily, read, firstDay, period, refreshToken, enabled
           <li><i className="cb-dot" style={{ '--c': 'var(--accent)' }} />{month}</li>
           {course.before && <li><i className="cb-dot" style={{ '--c': 'var(--series-4)' }} />{lastMonth}</li>}
           {ahead && course.soFar >= 0.005 && <li><i className="line" />{t('next.over.month.pace', { count: course.basis })}</li>}
+          {course.uneven && <li className="cb-sub">{t('next.over.month.uneven')}</li>}
         </ul>
       </>}
       {whole && plans && status.data?.month && <PlanWork plans={plans} status={status.data} />}
@@ -243,7 +244,7 @@ export function ComputersCard({ usage }: { usage: CombinedUsage }) {
               ? <span className="cb-sub" style={{ gridColumn: 'span 3' }}>{t('next.over.computers.away')}</span>
               : <>
                   <span className="cb-meter" aria-hidden="true"><i style={{ '--v': `${total > 0 ? device.cost / total * 100 : 0}%` }} /></span>
-                  <span className="cb-sub">{formatCount(device.sessions, 'session')}</span>
+                  <span className="cb-sub">{formatCount(device.listedSessions ?? device.sessions, 'session')}</span>
                   <b className="cb-r">{costText(device.cost, isEstimatedCost(device.cost, device.estimatedCostUSD))}</b>
                 </>}
           </div>

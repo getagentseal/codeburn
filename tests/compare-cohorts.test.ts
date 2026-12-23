@@ -145,6 +145,13 @@ describe('percentile convention (pinned)', () => {
 // ————— Observation extraction —————
 
 describe('extractCohortObservations', () => {
+  it('says in which row of the session list the work of a helper is', () => {
+    const app = makeProject('main', [makeTurn('model-a', 1)], 'app'), helper = makeProject('helper', [makeTurn('model-a', 2)], 'site')
+    helper.sessions[0]!.lineage = { role: 'child', evidence: 'provider-recorded', parentSessionId: 'main' }
+    const edits = extractCohortObservations({ projects: [app, helper] }).perModel.get('model-a')!
+    expect(edits.map(({ project, sessionId, listed }) => [project, sessionId, listed])).toEqual([['app', 'main', undefined], ['site', 'helper', { project: 'app', sessionId: 'main' }]])
+  })
+
   it('retains supplementary spend and tokens without giving it behavioral ownership', () => {
     const turn = makeTurn('opus-4-6', 1, { inputTokens: 100 })
     turn.assistantCalls.push({

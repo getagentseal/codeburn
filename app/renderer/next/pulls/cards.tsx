@@ -7,9 +7,9 @@ import { Dots } from '../charts/Dots'
 import { Card } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import { localDateKey } from '../../lib/period'
-import { percentText, shortDay } from '../text'
+import { percentText, shortDay, unnamedText } from '../text'
 import { PARTS } from './One'
-import { costText, idsOf, looseOf, moneyText, roundGroups, roundsOf, sumsOf, timeLine, timeText, titleOf, tookOf, type Pull, type Pulls, type Rest } from './rules'
+import { costText, idsOf, looseOf, moneyText, roundGroups, roundsOf, sumsOf, timeLine, timeText, tookOf, type Pull, type Pulls, type Rest } from './rules'
 import { counted, roundsText } from './words'
 
 /** Each merged pull request: how long it was open, and what it cost. */
@@ -24,7 +24,7 @@ export function TimeCard({ pulls: { rows }, onOpen }: { pulls: Pulls; onOpen: (u
   const dots = seen.map(({ pull, ms }) => {
     const id = idOf(pull), name = `${id.repo} ${id.number}`.trim(), amount = costText(pull).text
     const note = [t('next.pulls.time.after', { took: timeText(ms) }), roundsText(pull)].filter(Boolean).join(', ')
-    return { key: pull.url, x: line.at(ms), cost: pull.cost, big: back(pull), label: `${name}, ${amount}, ${note}`, onOpen: () => onOpen(pull.url), tip: () => ({ name, amount, note: [titleOf(pull), note].filter(Boolean).join('. ') }) }
+    return { key: pull.url, x: line.at(ms), cost: pull.cost, big: back(pull), label: `${name}, ${amount}, ${note}`, onOpen: () => onOpen(pull.url), tip: () => ({ name, amount, note }) }
   })
   const kinds = [true, false].filter(kind => seen.some(({ pull }) => back(pull) === kind))
   return (
@@ -93,7 +93,7 @@ export function RestCard({ pulls, rest, guess, here, block, when, ways }: { pull
             <p className="cb-cols"><span>{t('next.pulls.rest.top')}</span><span className="r">{t('next.over.cost')}</span></p>
             {top.map(session => (
               <button key={session.key} type="button" className="cb-row" onClick={() => ways.sessions(session.filters, session.key)}>
-                <span><b className="cb-cut" dir="auto">{session.name ?? (session.project ? t('next.sess.unnamed', { tool: providerLabel(session.tool), project: session.project }) : t('next.over.sessions.untitled'))}</b><small className="cb-cut">{[session.name && session.project, (session.name || !session.project) && providerLabel(session.tool), shortDay(localDateKey(new Date(session.at)))].filter(Boolean).join(', ')}</small></span>
+                <span><b className="cb-cut" dir="auto">{session.name ?? (session.project ? unnamedText(session.id, providerLabel(session.tool), session.project) : t('next.over.sessions.untitled'))}</b><small className="cb-cut">{[session.name && session.project, (session.name || !session.project) && providerLabel(session.tool), shortDay(localDateKey(new Date(session.at)))].filter(Boolean).join(', ')}</small></span>
                 <b className="r">{moneyText(session.cost, session.estimated)}</b>
               </button>
             ))}

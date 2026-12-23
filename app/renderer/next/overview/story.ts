@@ -17,6 +17,8 @@ const SAME = 0.03
 /** With more than this missing, nothing is said about the whole. */
 const MISSING = 0.1
 export const mostlyKnown = (missing: number, total: number) => missing <= total * MISSING
+/** What the sessions whose files are gone cost. One that is still here can cost more today than on its day, so their sum alone leaves too little. */
+export const goneCost = (block: OverviewBlock, known: number) => Math.max(0, block.flow.missing, block.total.cost - known)
 const COLORS = 5
 
 // --- what is compared with what ---
@@ -354,19 +356,13 @@ export function hourGrid(block: OverviewBlock): HourGrid | null {
 
 // --- this month ---
 
-export type MonthCourse = { month: string; days: number; now: number[]; before: number[] | null; soFar: number; end: number; beforeByNow: number | null; /** How many used days the forecast rests on. Too few make none. */ basis: number }
-
-function median(values: number[]): number {
-  if (!values.length) return 0
-  const sorted = [...values].sort((a, b) => a - b)
-  const middle = Math.floor(sorted.length / 2)
-  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2
-}
+export type MonthCourse = { month: string; days: number; now: number[]; before: number[] | null; soFar: number; end: number; beforeByNow: number | null; /** How many days the forecast rests on. Too few make none, and neither do uneven ones. */ basis: number; /** The last days differ so much that the end could be anything. */ uneven: boolean }
 
 const PACE_DAYS = 7
 const FEWEST_PACE_DAYS = 3
+const MISS = 1 / 3
 
-/** Where this month ends if its remaining days cost the median of the last seven used ones. */
+/** Where this month ends if its remaining days cost the average of the last seven. */
 export function monthCourse(daily: DailyHistoryEntry[], firstDay: string | null, now: Date): MonthCourse {
   const today = localDateKey(now), month = today.slice(0, 7), before = shiftMonths(month, -1)
   const costs = new Map(daily.map(day => [day.date, day.cost]))
@@ -380,11 +376,16 @@ export function monthCourse(daily: DailyHistoryEntry[], firstDay: string | null,
   // A month recorded only in part is no measure.
   const other = firstDay && firstDay <= `${before}-01` ? running(before, lastDayOf(before)) : null
   const known = other && other.at(-1)! > 0 ? other : null
-  const basis = Math.min(PACE_DAYS, daily.length)
+  const first = firstDay ?? daily[0]?.date ?? today, left = days - now.getDate()
+  const recent = Array.from({ length: PACE_DAYS }, (_, i) => shiftDays(today, -i)).filter(day => day >= first).map(day => costs.get(day) ?? 0)
+  const count = recent.length, enough = count >= FEWEST_PACE_DAYS, average = recent.reduce((a, cost) => a + cost, 0) / count
+  const end = soFar + average * left
+  // How far the days left usually end up from that average, by how much the last ones differ.
+  const spread = Math.sqrt(recent.reduce((a, cost) => a + (cost - average) ** 2, 0) / (count - 1))
+  const uneven = enough && spread * Math.sqrt(left * (1 + left / count)) > end * MISS
+  const basis = enough && !uneven ? count : 0
   return {
-    month, days, now: own, before: known, soFar,
-    end: soFar + (basis < FEWEST_PACE_DAYS ? 0 : median(daily.slice(-PACE_DAYS).map(day => day.cost)) * Math.max(0, days - now.getDate())),
-    basis: basis < FEWEST_PACE_DAYS ? 0 : basis,
+    month, days, now: own, before: known, soFar, end: basis ? end : soFar, basis, uneven,
     beforeByNow: known ? known[Math.min(own.length, known.length) - 1] : null,
   }
 }

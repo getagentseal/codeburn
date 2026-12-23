@@ -58,7 +58,7 @@ export function yieldSample(over: Partial<YieldJsonReport> = {}): YieldJsonRepor
 }
 
 export const currentSample = (over: Partial<MenubarPayload['current']> = {}): Partial<MenubarPayload['current']> => ({
-  workflow: { corrections: 3, correctionRate: 0.06, medianTimeToFirstEditMs: 103_000 },
+  workflow: { corrections: 3, correctionRate: 0.06, medianTimeToFirstEditMs: 13_000_000, medianPromptToFirstEditMs: 103_000 },
   retryTax: {
     totalUSD: 12, retries: 9, editTurns: 9,
     byModel: [{ name: 'Opus 5.5', taxUSD: 9, retries: 6, retriesPerEdit: 0.1, editTurns: 30, retriedTurns: 6 }, { name: 'Sonnet 5', taxUSD: 2, retries: 3, retriesPerEdit: 0.3, editTurns: 10, retriedTurns: 3 }],

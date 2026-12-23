@@ -172,6 +172,16 @@ describe('medianTimeToFirstEditMs', () => {
     expect(medianTimeToFirstEditMs([project([s])])).toBe(30_000)
   })
 
+  it('can measure from the prompt that led to it, past earlier questions and waiting', () => {
+    const asked = turn({ timestamp: '2026-05-05T00:00:00.000Z', calls: [call({ tools: ['Read'], timestamp: '2026-05-05T00:00:10.000Z' })] })
+    const s = session('s1', [asked, turn({ userMessage: 'now change it', timestamp: '2026-05-05T03:00:00.000Z', calls: [edit('2026-05-05T03:02:00.000Z')] })])
+    expect(medianTimeToFirstEditMs([project([s])])).toBe(3 * 3_600_000 + 120_000)
+    expect(medianTimeToFirstEditMs([project([s])], true)).toBe(120_000)
+    // Without its prompt nobody knows when the work on it began.
+    const cut = session('s2', [asked, turn({ userMessage: '', timestamp: '2026-05-05T03:00:00.000Z', calls: [edit('2026-05-05T03:02:00.000Z')] })])
+    expect(medianTimeToFirstEditMs([project([cut])], true)).toBeNull()
+  })
+
   it('excludes sessions with no edits (not counted as zero)', () => {
     const withEdit = session('s1', [turn({ timestamp: '2026-05-05T00:00:00.000Z', calls: [edit('2026-05-05T00:00:20.000Z')] })])
     const noEdit = session('s2', [turn({ timestamp: '2026-05-05T00:00:00.000Z', calls: [call({ tools: ['Read'], timestamp: '2026-05-05T00:05:00.000Z' })] })])

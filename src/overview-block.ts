@@ -1,5 +1,5 @@
 import { parseDateRangeFlags, shiftDay } from './cli-date.js'
-import { toDateString, type DailyEntry, type ProjectDayStats } from './daily-cache.js'
+import { CARRIED_MODEL_NAME, toDateString, type DailyEntry, type ProjectDayStats } from './daily-cache.js'
 import { aggregateProjectsIntoDays } from './day-aggregator.js'
 import { isBehavioralTurn } from './behavioral-weight.js'
 import { buildBreakdown, type BreakdownBlock, type BreakdownReports } from './breakdown-block.js'
@@ -71,7 +71,9 @@ export type OverviewTotals = {
   tokens: number
   calls: number
   sessions?: number
-  /// The sessions that are still there hold every call of every day, so `sessions` is exact.
+  /// Those of `sessions` that still exist, as the session list shows them: a helper is part of the one that started it.
+  listedSessions?: number
+  /// The sessions that are still there hold every call of every day, so both counts are exact.
   everySession?: true
   inputTokens: number
   cacheReadTokens: number
@@ -126,6 +128,7 @@ export type OverviewPeriod = {
   projects: ProjectSummary[]
   /// Missing for a part of a period: its sessions were never counted on their own.
   sessions?: number
+  listedSessions?: number
   dayProject: (key: string, stats: ProjectDayStats) => { key: string; name: string } | undefined
   liveProject: (project: ProjectSummary) => { key: string; name: string } | undefined
   /// The folder of a stored day's entry, as the sessions that ran in it call it.
@@ -356,7 +359,8 @@ function splitUp(period: OverviewPeriod, calls: Call[], liveDays: DailyEntry[], 
     const at = bucketOf(day.date), rich = detail ? detail.get(day.date) : day
     sums[at]!.cost += day.cost
     sums[at]!.tokens += rich ? dayTokens(rich) : 0
-    for (const [raw, m] of Object.entries(rich?.models ?? {})) splits.model.add(modelRowKey(raw), modelRowKey(raw), at, m.cost, dayTokens(m))
+    // What a day holds without a model is the row without a name.
+    for (const [raw, m] of Object.entries(rich?.models ?? {})) if (raw !== CARRIED_MODEL_NAME) splits.model.add(modelRowKey(raw), modelRowKey(raw), at, m.cost, dayTokens(m))
     const work = known.get(day.date)!, stored = Object.entries(day.categories).map(([raw, c]): [string, number] => [raw, c.cost])
     if (day.date !== next) late = new Map()
     next = shiftDay(day.date, 1)
@@ -432,6 +436,7 @@ function totals(period: OverviewPeriod, liveDays: DailyEntry[], calls: Call[], i
     cost: sum(period.days, 'cost'),
     tokens: rich.reduce((a, day) => a + dayTokens(day), 0),
     calls: sum(period.days, 'calls'),
+    ...(period.listedSessions === undefined ? {} : { listedSessions: period.listedSessions }),
     ...(period.sessions === undefined ? {} : { sessions: period.sessions, ...(everySession(period, calls) ? { everySession: true } : {}) }),
     inputTokens: sum(rich, 'inputTokens'),
     cacheReadTokens: sum(rich, 'cacheReadTokens'),
@@ -563,6 +568,12 @@ function callCost(session: SessionSummary): [number, number] | undefined {
   return own.length < 4 * FEW_CALLS ? undefined : [middle(own.slice(0, FEW_CALLS)), middle(own.slice(-FEW_CALLS))]
 }
 
+/// The model most of a session's cost went to. What Claude Code writes in place of an answer is none.
+export function mainModel(session: SessionSummary | undefined, models: string[]): string | undefined {
+  const real = (name: string): boolean => name !== '<synthetic>'
+  return Object.entries(session?.modelBreakdown ?? {}).filter(([name]) => real(name)).sort(([, a], [, b]) => b.costUSD - a.costUSD)[0]?.[0] ?? models.find(real)
+}
+
 function sessionsOf(input: OverviewInput, one: boolean): OverviewBlock['sessions'] {
   const rows = [...input.sessions].sort((a, b) => b.cost - a.cost || b.startedAt.localeCompare(a.startedAt))
   const cost = rows.reduce((a, row) => a + row.cost, 0)
@@ -572,7 +583,7 @@ function sessionsOf(input: OverviewInput, one: boolean): OverviewBlock['sessions
   const at = (names: string[], name: string | null | undefined): number => name == null ? -1 : names.includes(name) ? names.indexOf(name) : names.push(name) - 1
   const list = rows.slice(0, MAX_SESSIONS).map((row, i): OverviewSession => {
     const own = row.summary.sessions.find(session => session.sessionId === row.sessionId)
-    const model = Object.entries(own?.modelBreakdown ?? {}).sort(([, a], [, b]) => b.costUSD - a.costUSD)[0]?.[0] ?? row.models[0]
+    const model = mainModel(own, row.models)
     const title = i < TITLED_SESSIONS ? sessionName(row.title, own) : undefined
     const packed: OverviewSession = [
       row.sessionId, at(tools, row.provider), at(projects, input.period.liveProject(row.summary)?.name), at(models, model),
@@ -609,7 +620,7 @@ export function buildOverviewBlock(input: OverviewInput): OverviewBlock {
 
   const part = (whole: OverviewPeriod, a: string, b: string): OverviewPeriod => {
     const inside = (day: string): boolean => day >= a && day <= b
-    return { ...whole, range: rangeOfDays(a, b), days: whole.days.filter(day => inside(day.date)), sessions: undefined }
+    return { ...whole, range: rangeOfDays(a, b), days: whole.days.filter(day => inside(day.date)), sessions: undefined, listedSessions: undefined }
   }
   const held = (other: OverviewPeriod, field: 'before' | 'recent'): OverviewTotals => {
     const days = input.projectFilter ? aggregateProjectsIntoDays(other.projects).filter(day => other.days.some(own => own.date === day.date)) : []

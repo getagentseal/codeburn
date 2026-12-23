@@ -20,7 +20,7 @@ import { keepPair } from '../compare/pair'
 import { Card } from './Card'
 import { nameOf } from './ChartCard'
 import { wayTo, type Ways } from './open'
-import { colorsOf, hourGrid, modelRows, mostlyKnown, movesOf, promptPrices, rowId, shippedOf, streamOf, type Compared, type Moves, type SplitBy, type Stop } from './story'
+import { colorsOf, goneCost, hourGrid, modelRows, mostlyKnown, movesOf, promptPrices, rowId, shippedOf, streamOf, type Compared, type Moves, type SplitBy, type Stop } from './story'
 
 // --- what changed ---
 
@@ -102,7 +102,7 @@ export function SessionDots({ block, ways }: { block: OverviewBlock; ways: Ways 
   const dots = list.map((session, i) => {
     const [id, , , model, minutes, cost, prompts, estimated, folder, title] = session
     const project = sessions.projects[session[2]], begun = new Date(minutes * MINUTE)
-    const tool = sessions.tools[session[1]], name = sessionName({ title, tool, project }, providerLabel)
+    const tool = sessions.tools[session[1]], name = sessionName({ title, id, tool, project }, providerLabel)
     const open = () => ways.sessions(sessionFilters({ provider: tool, sessionId: id }), `${tool}\u0000${sessions.folders[folder]}\u0000${id}`)
     const amount = money(cost, !!estimated)
     return {
@@ -113,7 +113,7 @@ export function SessionDots({ block, ways }: { block: OverviewBlock; ways: Ways 
   const top = Math.max(0, ...list.map((session: OverviewSession) => session[5]))
   const border = half > 0 && half < list.length && list[half - 1][5] > list[half][5] ? (list[half - 1][5] + list[half][5]) / 2 : null
   const numbers = (n: number) => formatCount(n, 'session')
-  const missing = Math.max(0, total.cost - sessions.cost)
+  const missing = goneCost(block, sessions.cost)
   const share = list.slice(0, half).reduce((sum, session) => sum + session[5], 0) / Math.max(total.cost, sessions.cost)
   const known = mostlyKnown(missing, total.cost), halved = known && share < 0.55
   const parts = { few: half.toLocaleString(localeTag()), all: numbers(count), share: percentText(share) }

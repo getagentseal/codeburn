@@ -8,6 +8,7 @@ import { setCurrentLocale } from '../../i18n'
 import { setActiveCurrency } from '../../lib/format'
 import { EMPTY_FILTERS, type InvestigationFilters } from '../../lib/investigation'
 import type { SessionDrillRow, YieldJsonReport } from '../../lib/types'
+import { sessionRowKey } from '../../sections/Sessions'
 import { Place } from '../place'
 import { rowSample, whySample } from './sample'
 import { SessionsPage, type SessionsProps } from './Sessions'
@@ -64,6 +65,16 @@ describe('the list', () => {
     expect([...document.querySelectorAll('.cb-over')].map(head => head.textContent)).toEqual(['Today1 session, $3.00', 'Yesterday2 sessions, $7.00', 'Friday, December 181 session, $0.50'])
     expect(names()).toEqual(['Session 3', 'Session 2', 'Session 1', 'Session 4'])
   })
+  it('says that a day holds all a session cost since, when one ran on', async () => {
+    const said = 'A session that ran over several days is under the first one, with all of its cost.'
+    await show([row({ cost: 3, startedAt: at(22), endedAt: at(22, 10) }), row({ cost: 5, startedAt: at(21), endedAt: at(22, 9) })])
+    expect(document.body.textContent).toContain(said)
+    fireEvent.click(screen.getByRole('button', { name: 'By tool' }))
+    expect(document.body.textContent).not.toContain(said)
+    cleanup(); clearPolledMemo()
+    await show([row({ startedAt: at(22), endedAt: at(22, 10) }), row({ startedAt: at(21), endedAt: at(21, 10) })])
+    expect(document.body.textContent).not.toContain(said)
+  })
   it('groups by tool and project, or not at all', async () => {
     await show([row({ provider: 'codex' }), row({ cost: 4, place: { key: 'web', name: 'web' } }), row({ cost: 2 })])
     const heads = () => [...document.querySelectorAll('.cb-over b')].map(head => head.textContent)
@@ -93,6 +104,11 @@ describe('the list', () => {
     expect(document.querySelectorAll('.cb-over')[1]!.textContent).toContain('Without a date')
     expect([...document.querySelectorAll('.cb-over .cb-sub')].map(sum => sum.textContent)).toEqual(['3 sessions, ~$1.00', '1 session, $0.00'])
   })
+  it('names no model for what Claude Code wrote in place of an answer', async () => {
+    await show([row({ models: ['Opus 5.5', '<synthetic>'] }), row({ models: ['<synthetic>'] })])
+    expect(line('Session 1').textContent).toContain('Opus 5.5')
+    expect(document.body.textContent).not.toContain('synthetic')
+  })
   it('says when the Overview counts more than the sessions add up to', async () => {
     await show([row({ cost: 90 })], { total: 100 })
     expect(document.body.textContent).toContain('$10.00')
@@ -102,14 +118,6 @@ describe('the list', () => {
     cleanup(); clearPolledMemo()
     await show([row({ cost: 90 }), row({ title: 'Fix login', cost: 4 })], { total: 100, query: 'login' })
     expect(document.querySelector('.cb-tile .cb-hint')!.textContent).not.toContain('$96.00')
-  })
-  it('says how many more sessions the Overview counts because helpers ran them', async () => {
-    const subagents = [row({ title: 'Child' }), row({ title: 'Child 2' })] as SessionDrillRow['subagents']
-    await show([row({ subagents }), row({ title: 'Fix login' })], { total: 2 })
-    expect(document.querySelector('.cb-tile .cb-hint')!.textContent).toContain('The Overview also counts 2 sessions that helpers ran for these.')
-    cleanup(); clearPolledMemo()
-    await show([row({ title: 'Fix login', subagents }), row()], { total: 2, query: 'login' })
-    expect(document.querySelector('.cb-tile .cb-hint')!.textContent).not.toContain('Overview')
   })
   it('shows more on request and says how many are left', async () => {
     await show(Array.from({ length: 200 }, () => row()), { visible: 60 })
@@ -273,6 +281,29 @@ describe('opening', () => {
     fireEvent.change(field, { target: { value: 's' } })
     await waitFor(() => expect(names()).toHaveLength(2))
     expect([document.activeElement, scroller.scrollTop]).toEqual([field, 0])
+  })
+  it('keeps rows of one id apart, in the list and when one is opened', async () => {
+    const twins = [1, 2, 3].map(cost => row({ sessionId: 'import', title: `Day ${cost}`, cost, startedAt: at(21, cost) }))
+    const wrong = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await show([...twins, row({ sessionId: 'import', title: 'Day 4', cost: 4, startedAt: at(21, 3) })], {})
+    expect(names()).toEqual(['Day 4', 'Day 3', 'Day 2', 'Day 1'])
+    expect(new Set([...document.querySelectorAll<HTMLElement>('[data-session]')].map(name => name.dataset.session)).size).toBe(4)
+    expect(wrong).not.toHaveBeenCalled()
+    wrong.mockRestore()
+    fireEvent.click(line('Day 1'))
+    expect(await screen.findByRole('heading', { level: 2, name: 'Day 1' })).toBeInTheDocument()
+    cleanup(); clearPolledMemo()
+    // The same row when a newer one came before it.
+    await show(twins, { open: `${sessionRowKey(twins[0]!)}\0${twins[2]!.startedAt}` })
+    expect(await screen.findByRole('heading', { level: 2, name: 'Day 3' })).toBeInTheDocument()
+    cleanup(); clearPolledMemo()
+    // A link from another page knows only what they share.
+    await show(twins, { open: sessionRowKey(twins[0]!) })
+    expect(await screen.findByRole('heading', { level: 2, name: 'Day 1' })).toBeInTheDocument()
+  })
+  it('calls a helper whose session is not there a helper', async () => {
+    await show([row({ sessionId: 'agent-a1', title: '', place: { key: 'k', name: 'shop' } }), row({ title: '', cost: 0.5, place: { key: 'k', name: 'shop' } })])
+    expect(names()).toEqual(['Helper in shop', 'Claude in shop'])
   })
   it('opens the session of a helper by the key of the helper, and leaves a key that is gone', async () => {
     const child = row({ title: 'Child' }), parent = row({ title: 'Parent', subagents: [child] as SessionDrillRow['subagents'] })

@@ -39,13 +39,20 @@ const GH_PR_RE = new RegExp(String.raw`${AT_CMD}gh\s+pr\s+([a-z-]+)([^|;&\n]*)`,
 const PR_ARG_VERBS = new Set(['view', 'diff', 'checkout', 'checks', 'merge', 'review', 'edit', 'comment', 'close', 'reopen', 'ready'])
 const READ_VERBS = new Set(['view', 'diff', 'checkout', 'review'])
 const PR_URL_RE = /github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/
+// Searching a file for a PR's address does nothing to the PR.
+const ASKS_GITHUB_RE = new RegExp(String.raw`${AT_CMD}(?:gh|curl)\s`)
 const API_PR_RE = /\/pulls?\/(\d+)\b/g
+
+// A here-document's body is text being written (a test, a page), not a command
+// that ran; one the cache cut off has no end. The rest of its first line runs.
+const HEREDOC_RE = /((?<!<)<<(?!<)-?[ \t]*(['"]?)([\w-]+)\2[^\n]*)[\s\S]*?(?:\n[ \t]*\3[ \t]*(?=\n|$)|$)/g
+const ran = (cmd: string): string => cmd.includes('<<') && cmd.includes('\n') ? cmd.replace(HEREDOC_RE, '$1') : cmd
 
 const unquote = (s: string): string => s.replace(/"[^"]*"|'[^']*'/g, ' ')
 
 export const isPush = (cmd: string): boolean => pushes(cmd).length > 0
-export const isCommit = (cmd: string): boolean => cmd.includes('commit') && COMMIT_RE.test(cmd)
-export const readsCode = (cmd: string): boolean => (cmd.includes('diff') && GIT_DIFF_RE.test(cmd)) || ghPrCommands(cmd).some(c => READ_VERBS.has(c.verb))
+export const isCommit = (cmd: string): boolean => cmd.includes('commit') && COMMIT_RE.test(ran(cmd))
+export const readsCode = (cmd: string): boolean => (cmd.includes('diff') && GIT_DIFF_RE.test(ran(cmd))) || ghPrCommands(cmd).some(c => READ_VERBS.has(c.verb))
 
 /// Each `git push` in a command line with the branches it names (the refspec
 /// destination, `HEAD:fix/x` -> `fix/x`); [] for a bare `git push`. A branch
@@ -53,7 +60,7 @@ export const readsCode = (cmd: string): boolean => (cmd.includes('diff') && GIT_
 export function pushes(cmd: string): string[][] {
   const out: string[][] = []
   if (!cmd.includes('push')) return out
-  for (const m of cmd.matchAll(PUSH_RE)) {
+  for (const m of ran(cmd).matchAll(PUSH_RE)) {
     const tokens = unquote(m[1]!).trim().split(/\s+/).filter(t => t && !/[<>]/.test(t))
     if (tokens.some(t => t === '--delete' || t === '-d')) continue
     const [, ...refspecs] = tokens.filter(t => !t.startsWith('-'))
@@ -72,7 +79,7 @@ export type GhPrCommand = { verb: string; number?: number; repo?: string; args: 
 export function ghPrCommands(cmd: string): GhPrCommand[] {
   const out: GhPrCommand[] = []
   if (!cmd.includes('gh pr')) return out
-  for (const m of cmd.matchAll(GH_PR_RE)) {
+  for (const m of ran(cmd).matchAll(GH_PR_RE)) {
     const args = unquote(m[2]!)
     const url = PR_URL_RE.exec(args)
     const num = PR_ARG_VERBS.has(m[1]!) ? /(?:^|\s)#?(\d{1,6})(?=\s|$)/.exec(args) : null
@@ -89,13 +96,13 @@ export function createHead(args: string): string | undefined {
   return head && !head.startsWith('-') && !head.startsWith('$') ? head : undefined
 }
 
-/// PR numbers a command names: `gh pr <verb> N`, a PR URL, or an API path.
+/// PR numbers a command names: `gh pr <verb> N`, a PR URL or an API path it asks GitHub for.
 export function prNumbersIn(cmd: string): Set<number> {
   const out = new Set<number>()
   for (const c of ghPrCommands(cmd)) if (c.number !== undefined) out.add(c.number)
-  if (!cmd.includes('/pull')) return out
-  for (const m of cmd.matchAll(API_PR_RE)) out.add(Number(m[1]))
-  for (const m of cmd.matchAll(new RegExp(PR_URL_RE.source, 'g'))) out.add(Number(m[3]))
+  if (!cmd.includes('/pull') || !ASKS_GITHUB_RE.test(ran(cmd))) return out
+  for (const m of ran(cmd).matchAll(API_PR_RE)) out.add(Number(m[1]))
+  for (const m of ran(cmd).matchAll(new RegExp(PR_URL_RE.source, 'g'))) out.add(Number(m[3]))
   return out
 }
 

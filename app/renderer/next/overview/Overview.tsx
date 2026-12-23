@@ -11,7 +11,7 @@ import type { CombinedUsage, DateRange, MenubarPayload, OverviewBlock, Period, S
 import type { TipLine } from '../charts/Tip'
 import { useCheck, type Check } from '../check'
 import { tokenKinds } from '../kinds'
-import { ahead, asOfText, changeText, monthName, nothingText, pastText, percentText, useCostText, whenText } from '../text'
+import { ahead, asOfText, changeText, helpersText, monthName, nothingText, pastText, percentText, useCostText, whenText } from '../text'
 import { ChartCard } from './ChartCard'
 import { FigureList, type Figure } from '../Figures'
 import { Card, Ghost, Page } from './Card'
@@ -159,7 +159,7 @@ export function Figures({ data, block, compared, cost, when, dims, combined: com
   const from = (now: number, then: number | undefined, text: (n: number) => string) => {
     if (!then) return ''
     const by = now / then - 1
-    if (Math.abs(by) < 0.005) return t(text(now) === text(then) ? 'next.over.figures.same' : 'next.over.figures.about')
+    if (Math.abs(by) < 0.01) return t(text(now) === text(then) ? 'next.over.figures.same' : 'next.over.figures.about')
     return t('next.over.figures.from', { change: `${by < 0 ? '−' : '+'}${percentText(Math.abs(by))}`, before: text(then) })
   }
   const points = (now: number | null, then: number | null) => {
@@ -170,7 +170,8 @@ export function Figures({ data, block, compared, cost, when, dims, combined: com
   type Side = Pick<typeof total, 'inputTokens' | 'cacheReadTokens' | 'cacheWriteTokens' | 'editTurns' | 'oneShotTurns'>
   const cached = (side: Side | undefined) => { const percent = side ? sessionCacheHitPercent(side.inputTokens, side.cacheReadTokens, side.cacheWriteTokens) : null; return percent === null ? null : percent / 100 }
   const clean = (side: Side | undefined) => side && side.editTurns > 0 ? side.oneShotTurns / side.editTurns : null
-  const sessions = combined ? 0 : total.sessions ?? current.sessions
+  // An older command line tool counts the sessions of helpers as well, and says so in the tip.
+  const listed = block?.total.listedSessions, sessions = combined ? 0 : listed ?? total.sessions ?? current.sessions
   const calls = combined?.calls ?? total.calls
   const tokens = combined?.totalTokens ?? total.tokens
   const own = combined ? { inputTokens: combined.inputTokens, cacheReadTokens: combined.cacheReadTokens, cacheWriteTokens: combined.cacheCreateTokens, outputTokens: combined.outputTokens, editTurns: 0, oneShotTurns: 0 } : total
@@ -182,7 +183,11 @@ export function Figures({ data, block, compared, cost, when, dims, combined: com
   const kinds: TipLine[] = tokenKinds().filter(({ kind }) => cache !== null || kind === 'input' || kind === 'output').map(({ kind, name, color }) => ({ name, amount: formatCompact(own[`${kind}Tokens`]), color }))
   const shipped = check?.report && shippedOf(check.report), old = shipped && check!.old ? pastText(check!.at!, Date.now()) : null
   const helpers = combined ? 0 : block?.sessions.helpers ?? 0
-  const more = [helpers > 0 && t('next.over.figures.helpers', { sessions: formatCount(helpers, 'session') }), partial && sessionCountHelp()].filter(Boolean).join(' ')
+  const more = [listed === undefined && helpers > 0 && t('next.over.figures.helpers', { sessions: formatCount(helpers, 'session') }), partial && sessionCountHelp()].filter(Boolean).join(' ')
+  const perSession = (!partial && before?.everySession && from(sessions, listed === undefined ? before.sessions : before.listedSessions, whole)) || (total.cost > 0 ? each(total.cost, money) : '')
+  const sessionsText = sessions || !partial
+    ? { value: `${partial ? '≥ ' : ''}${whole(sessions)}`, note: listed !== undefined && helpers > 0 ? <>{perSession}<br />{helpersText(helpers)}</> : perSession }
+    : { value: t('next.over.unknown'), words: true as const, note: '' }
   /** What was used, what changed it the most, and which model did the most of it. */
   const costFigures = (): Figure[] => {
     const name = t('next.over.figures.cost')
@@ -209,7 +214,7 @@ export function Figures({ data, block, compared, cost, when, dims, combined: com
   const figures: Figure[] = [
     ...costFigures(),
     // The same session can be on two computers, so nobody knows how many there are.
-    ...(combined ? [] : [{ name: t('next.over.figures.sessions'), value: `${partial ? '≥ ' : ''}${whole(sessions)}`, note: (!partial && before?.everySession && from(sessions, before.sessions, whole)) || (total.cost > 0 ? each(total.cost, money) : ''), ...(more ? { more } : {}) }]),
+    ...(combined ? [] : [{ name: t('next.over.figures.sessions'), ...sessionsText, ...(more ? { more } : {}) }]),
     ...(few ? [] : [{ name: t('next.over.figures.calls'), value: whole(calls), note: from(calls, before?.calls, whole) || each(calls, n => whole(Math.round(n))) }]),
     { name: t('next.over.tokens'), value: formatCompact(tokens), note: from(tokens, before?.tokens, formatCompact) || each(tokens, formatCompact), lines: kinds },
     ...(few ? [] : [{ name: t('next.over.figures.cached'), value: cache === null ? t(own.inputTokens > 0 ? 'next.over.unknown' : 'next.over.figures.none') : percentText(cache), ...(cache === null ? { words: true as const } : {}), note: points(cache, cached(before)) }]),
