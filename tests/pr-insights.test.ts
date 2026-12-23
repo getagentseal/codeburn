@@ -297,7 +297,7 @@ describe('pr-signals command reading', () => {
   it('takes no command and no PR from a file that a command writes', () => {
     const script = ["cat > a.test.ts <<'E'", "bash('gh pr close 11')", 'then gh pr merge 11, git push origin fix/y, git commit, git diff', "const url = 'https://github.com/o/r/pull/11'", 'E'].join('\n')
     const cutOff = (cmd: string) => cmd.padEnd(BASH_COMMAND_CAP, 'x\n').slice(0, BASH_COMMAND_CAP)
-    for (const cmd of [script, script.replaceAll('\n', '\r\n'), cutOff(script.slice(0, -2)), cutOff(`cat > a <<A - <<'E'\nx\nA\n${script.slice(script.indexOf('\n') + 1, -2)}`)]) {
+    for (const cmd of [script, script.replaceAll('\n', '\r\n'), cutOff(script.slice(0, -2)), cutOff(`note "$(${script.slice(0, -2)}`), cutOff(`cat > a <<A - <<'E'\nx\nA\n${script.slice(script.indexOf('\n') + 1, -2)}`)]) {
       expect([...prNumbersIn(cmd)]).toEqual([])
       expect([ghPrCommands(cmd), pushes(cmd), isCommit(cmd), readsCode(cmd)]).toEqual([[], [], false, false])
     }
@@ -334,7 +334,9 @@ describe('pr-signals command reading', () => {
     "echo $'it\\'s'; gh api repos/o/r/pulls/12; echo $'x'",
     'cat > a.md <<EOF\nIt\'s "$(gh api repos/o/r/pulls/12 --jq .state)"\nEOF',
     "echo 'gh api repos/o/r/pulls/12' | sh",
+    "echo $'it\\'s'; gh api repos/o/r/pulls/12; echo $'it\\'s'",
     'echo repos/o/r/pulls/12 | xargs gh api',
+    `bash -c "$(echo 'gh api repos/o/r/pulls/12')"`,
     "awk 'x' f 'not closed\ngh api repos/o/r/pulls/12",
   ])('has the pull request a command works on: %s', cmd => {
     expect([...prNumbersIn(cmd)]).toEqual([12])
@@ -379,6 +381,8 @@ describe('pr-signals command reading', () => {
     ['one that is closed with what follows', `git commit -m "$(cat <<'EOF'\nfix: x\nEOF)" && ${NEXT}`],
     ['one closed after tabs, before one that is not', `cat > a <<-EOF\n\tgh pr merge 13\n\tEOF\n${NEXT}\ncat > b <<EOF\nx\nEOF`],
     ['a shell that reads it', `bash <<'EOF'\n${NEXT}\nEOF`],
+    ['a shell right before it', `bash<<EOF\n${NEXT}\nEOF`],
+    ...['"/bin/bash"', "docker exec -i c 'sh'", '"$SHELL" -s', '$SHELL', '"C:\\Program Files\\Git\\bin\\bash.exe"', 'bash.exe', 'pwsh -', 'fish', 'su - dev', 'sudo -s', 'wsl'].map(shell => [shell, `${shell} <<'EOF'\n${NEXT}\nEOF`]),
     ['a shell with options that reads it', `cd app && sudo /bin/bash -euo pipefail -s <<EOF 2>&1 | tail -3\n${NEXT}\nEOF`],
     ['a shell it is piped into', `cat <<'EOF' | bash -s -- --now\n${NEXT}\nEOF`],
     ['a shell on another machine', `ssh -T box 'bash -s' <<'EOF'\ncat > a <<'E'\ngh pr merge 13\nE\n${NEXT}\nEOF`],
@@ -412,6 +416,7 @@ describe('pr-signals command reading', () => {
     ['its own end word further in', `cat > t.sh <<'EOF'\n  EOF\ngh pr merge 13\nEOF`],
     ['an end that is further in', `cat > t.sh <<'EOF'\n  gh pr merge 13\n  EOF`],
     ['a line that only starts with its end word', `cat > t.sh <<'EOF'\nEOF)\ngh pr merge 13\nEOF`],
+    ['a quoted word, that the shell fills nothing in', `cat > t.sh <<'EOF'\necho $(gh pr merge 13)\nEOF`],
     ['a command in it that the shell fills in', `cat > t.md <<EOF\n$(date)\ngh pr merge 13\nEOF`],
     ['a file named like the end of a shell', `cat > h <<'EOF'\ngh pr merge 13\nEOF\nbash x.sh`],
   ])('takes no command from a here-document with %s', (_what, cmd) => {

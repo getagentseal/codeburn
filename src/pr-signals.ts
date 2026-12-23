@@ -47,7 +47,9 @@ const API_PR_RE = /\/pulls?\/(\d+)\b/g
 /// Its output goes `into` the next one of a pipe, or fills in a part of the one it is `within`.
 type Command = { raw: string; plain: string; into?: Command; within?: Command; shell?: boolean; fed?: boolean }
 
-const SHELL_RE = /(?:^|[\s/])(?:(?:ba|z|da|k)?sh|ssh|eval|source)(?=\s|$)|^\s*\.\s/
+const SHELL = String.raw`(?:(?:(?:ba|z|da|k|c|fi|pw)?sh|ssh|su|wsl)(?:\.exe)?|\$\{?SHELL\}?)`
+const SHELL_RE = new RegExp(String.raw`(?:^|[\s/])(?:${SHELL}|eval|source|sudo\s+-[is])(?=\s|$)|^\s*\.\s`)
+const QUOTED_SHELL_RE = new RegExp(String.raw`(["'])(?:[^"'\n]*[\\/])?${SHELL}\1`)
 const FEEDS_RE = /(?:^|\s)(?:xargs|parallel|while)\s/
 const LEAD_RE = /^\s*(?:(?:if|then|elif|else|do|while|until|time|nohup|exec|sudo|command|env|!|\{|\w+=\S*)\s+)*/
 // Searching for a PR's address or writing it down does nothing to the PR. A git command can only ask for its ref.
@@ -63,7 +65,7 @@ function endOf(cmd: string, from: number, word: string, tabs: boolean, inside: b
   let loose: [number, number] | undefined
   for (let at = from; at < cmd.length;) {
     const stop = cmd.indexOf('\n', at), next = stop < 0 ? cmd.length : stop + 1
-    const line = cmd.slice(at, stop < 0 ? undefined : stop).replace(/\r$/, ''), text = tabs ? line.replace(/^\t+/, '') : line
+    const line = cmd.slice(at, stop < 0 ? undefined : stop), text = tabs ? line.replace(/^\t+/, '') : line
     if (text === word) return [at, next]
     if (inside && text.startsWith(`${word})`)) return [at, at + line.length - text.length + word.length]
     if (line.trim() === word) loose ??= [at, next]
@@ -90,8 +92,8 @@ function read(cmd: string, inText = false): { ran: string; asks: string } {
       open.pop()
       at = top!.around
       if (c === '"') plain = ''
-    } else if (c === '`' || two === '$(' || (!quoted && (c === '(' || two === '<(' || two === '>('))) {
-      take = c === '`' || c === '(' ? 1 : 2
+    } else if (c === '`' || two === '$(' || (!quoted && c === '(')) {
+      take = two === '$(' ? 2 : 1
       if (!inText || top) { at.raw += ' '; at.plain += c === '(' ? c : ' ' }
       open.push({ end: c === '`' ? c : ')', around: at, sum: top?.sum || (c === '(' && cmd[i - 1] === '(') })
       at = start(at)
@@ -115,10 +117,10 @@ function read(cmd: string, inText = false): { ran: string; asks: string } {
       continue
     } else if (two === '<<' && !top?.sum) {
       HEREDOC_RE.lastIndex = i
-      const m = cmd[i + 2] === '<' ? null : HEREDOC_RE.exec(cmd)
+      const m = HEREDOC_RE.exec(cmd)
       if (m) waiting.push({ by: at, word: m[3] ?? m[5]!, tabs: !!m[1], filled: !m[2] && !m[4] })
-      take = m?.[0].length ?? 3
-      plain = m ? '<< ' : '<<<'
+      take = m?.[0].length ?? 2
+      plain = ' <<'
     } else if (c === '\n' || c === ';' || c === '|' || (c === '&' && !/[<>]/.test(cmd[i - 1] ?? '') && cmd[i + 1] !== '>')) {
       if (two === '|&') take = 2
       kept.push(cmd.slice(i, i + take))
@@ -146,7 +148,7 @@ function read(cmd: string, inText = false): { ran: string; asks: string } {
 
   for (const one of [...commands].reverse()) {
     one.fed = !!one.into && (one.into.shell || one.into.fed || FEEDS_RE.test(one.into.plain))
-    one.shell = SHELL_RE.test(one.plain) || one.into?.shell
+    one.shell = SHELL_RE.test(one.plain) || QUOTED_SHELL_RE.test(one.raw) || one.into?.shell
   }
   for (const one of commands) one.shell ||= one.within?.shell
   const asks = commands.flatMap(one => {
