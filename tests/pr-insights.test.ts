@@ -300,6 +300,38 @@ describe('pr-signals command reading', () => {
     expect(isCommit("git commit -F - <<'E'\nfix: x\nE")).toBe(true)
   })
 
+  it.each([
+    'git fetch origin refs/pull/12/head:pr-12',
+    'git merge refs/pull/12/head',
+    'git log refs/pull/12/head | grep fix',
+    '/opt/homebrew/bin/gh api repos/o/r/pulls/12',
+    'gh.exe api repos/o/r/pulls/12',
+    'curl.exe -s https://api.github.com/repos/o/r/pulls/12',
+    '"$GH" api repos/o/r/pulls/12',
+    'hub checkout https://github.com/o/r/pull/12',
+    'wget -qO- https://github.com/o/r/pull/12.diff',
+    'open https://github.com/o/r/pull/12',
+    './scripts/review-pr.sh https://github.com/o/r/pull/12',
+    'echo "$(gh api repos/o/r/pulls/12)"',
+    `grep -c 'a"b' x; gh api repos/o/r/pulls/12`,
+  ])('has the pull request a command works on: %s', cmd => {
+    expect([...prNumbersIn(cmd)]).toEqual([12])
+  })
+
+  it.each([
+    'grep "o/r/pull/12" log; gh auth status',
+    'gh auth status && rg -n "a|github.com/o/r/pull/12" src',
+    'curl -s x.dev | grep -E "say \\"|/pull/12"',
+    'git log --oneline --grep "o/r/pull/12"; curl x.dev',
+    'git -C app grep -n /pull/12; gh auth status',
+    'git commit -m "Follows https://github.com/o/r/pull/12; see there" && gh pr create --fill',
+    'echo "https://github.com/o/r/pull/12" >> notes; gh auth status',
+    `sed -i 's|x|https://github.com/o/r/pull/12|' CHANGELOG.md && gh auth status`,
+    "gh auth status; cat > a.md <<'E'\nhttps://github.com/o/r/pull/12\nE",
+  ])('has none for a command that only looks for its address or writes it down: %s', cmd => {
+    expect([...prNumbersIn(cmd)]).toEqual([])
+  })
+
   const NEXT = 'git push origin fix/x\ngh pr merge 12 --squash'
   it.each([
     ['a shift', `size=$((1 << 20))\n${NEXT}`],
