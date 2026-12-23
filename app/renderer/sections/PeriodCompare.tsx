@@ -28,9 +28,9 @@ type View = 'raw' | 'perDay' | 'per100Calls'
 
 type Persisted = { preset: 'last7' | 'custom'; rangeA: DateRange; rangeB: DateRange; lens: Lens; view: View }
 
-const STORAGE_KEY = 'codeburn.periodCompare.v1'
+export const STORAGE_KEY = 'codeburn.periodCompare.v1'
 
-function readPersisted(): Persisted | null {
+export function readPersisted(): Persisted | null {
   try {
     const raw = globalThis.localStorage?.getItem(STORAGE_KEY)
     if (!raw) return null
@@ -46,7 +46,7 @@ function readPersisted(): Persisted | null {
   } catch { return null }
 }
 
-function persist(state: Persisted): void {
+export function persist(state: Persisted): void {
   try { globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(state)) } catch { /* storage can be unavailable */ }
 }
 

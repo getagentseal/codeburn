@@ -815,16 +815,18 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
     // One session's cost diagnosis. Reads that transcript's content on demand;
     // never routed through serve (its output memo would hold the text).
     'codeburn:getSessionWhy': run((id: string) => ['sessions', '--id', vToken(id), '--why', '--format', 'json']),
-    'codeburn:getCompareModels': run((period: string, provider: string) => [
+    'codeburn:getCompareModels': run((period: string, provider: string, range?: DateRange) => [
       'compare', '--format', 'json', '--period', vPeriod(period),
       ...providerArgs(vProvider(provider)),
       ...projectArgs(),
-    ], 2),
-    'codeburn:getCompare': run((period: string, provider: string, modelA: string, modelB: string) => [
+      ...rangeArgs(vRange(range)),
+    ], 3),
+    'codeburn:getCompare': run((period: string, provider: string, modelA: string, modelB: string, range?: DateRange) => [
       'compare', '--format', 'json', '--period', vPeriod(period),
       ...providerArgs(vProvider(provider)),
       ...projectArgs(),
       '--model-a', vToken(modelA), '--model-b', vToken(modelB),
+      ...rangeArgs(vRange(range)),
     ]),
     // Compare periods (B minus A). Both ranges are REQUIRED local YYYY-MM-DD
     // key pairs; the renderer computes the 7v7 default so argv stays explicit.
@@ -836,7 +838,7 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
       ...projectArgs(),
     ], 3),
     'codeburn:getPeriodCompareSessions': run((rangeA: DateRange, rangeB: DateRange, provider: string, dimension: string, key: string) => {
-      if (dimension !== 'project' && dimension !== 'model') throw new CliError('bad-args', 'invalid drill-down dimension')
+      if (!['project', 'model', 'tool', 'branch', 'work'].includes(dimension)) throw new CliError('bad-args', 'invalid drill-down dimension')
       return [
         'compare-periods', '--format', 'sessions',
         '--from-a', vRequiredRange(rangeA, 'A').from, '--to-a', vRequiredRange(rangeA, 'A').to,

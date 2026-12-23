@@ -5,13 +5,14 @@ import {
   countLocalDays,
   defaultSevenDayRanges,
   diffSessions,
+  firstKnownDay,
   historyBasis,
   localRangeInfo,
   overlapDays,
   rangeInfo,
 } from '../src/period-diff.js'
 import type { DailyCache, DailyEntry } from '../src/daily-cache.js'
-import type { ProjectSummary, SessionSummary } from '../src/types.js'
+import type { ClassifiedTurn, ParsedApiCall, ProjectSummary, SessionSummary } from '../src/types.js'
 
 // Minimal but arithmetically consistent session/project fixtures: the same
 // fields buildPeriodData, the session-count key, and the model lens read.
@@ -403,5 +404,74 @@ describe('overlap helper', () => {
   it('handles disjoint and identical ranges', () => {
     expect(overlapDays({ from: '2026-03-01', to: '2026-03-07' }, { from: '2026-03-09', to: '2026-03-15' })).toBe(0)
     expect(overlapDays(RANGE_A, RANGE_A)).toBe(7)
+  })
+})
+
+describe('lenses from the single calls', () => {
+  const call = (costUSD: number, extra: Partial<ParsedApiCall> = {}): ParsedApiCall => ({ provider: 'claude', model: 'test-model', costUSD, timestamp: '2026-03-03T10:00:00Z', deduplicationKey: '', usage: {}, tools: [], bashCommands: [], skills: [], mcpTools: [], ...extra } as unknown as ParsedApiCall)
+  const turn = (category: string, calls: ParsedApiCall[], gitBranch?: string): ClassifiedTurn => ({ timestamp: '2026-03-03T10:00:00Z', category, userMessage: '', assistantCalls: calls, ...(gitBranch ? { gitBranch } : {}) } as ClassifiedTurn)
+  const withTurns = (spec: SessionSpec, ...turns: ClassifiedTurn[]): SessionSummary => ({ ...makeSession(spec), turns })
+  const projectsA = [makeProject('/work/x', [withTurns({ sessionId: 'x1', costUSD: 10, calls: 4 },
+    turn('coding', [call(1)]), turn('coding', [call(2), call(1, { supplementaryAccounting: true })], 'main'), turn('testing', [call(3)]), turn('testing', [call(2)], 'fix/a'))])]
+  const projectsB = [
+    makeProject('/work/x', [withTurns({ sessionId: 'x1', costUSD: 5, calls: 1 }, turn('coding', [call(5)], 'main'))]),
+    makeProject('/work/y', [withTurns({ sessionId: 'y1', provider: 'cursor', costUSD: 6, calls: 1 }, turn('feature', [call(6, { provider: 'cursor' })], 'main'))]),
+  ]
+  const report = buildPeriodDiffReport({ provider: 'all', rangeA: RANGE_A, rangeB: RANGE_B, projectsA, projectsB, toolNames: new Map([['claude', 'Claude']]), firstDay: '2026-03-01' })
+  const short = (rows: typeof report.tools) => rows.map(({ key, name, costA, costB, callsA, callsB }) => [key, name, costA, costB, callsA, callsB])
+
+  it('adds up to the totals of both periods, with what no call says in a row of its own', () => {
+    for (const rows of [report.projects, report.models, report.tools, report.branches, report.work]) {
+      expect(rows.reduce((sum, row) => sum + row.costA, 0)).toBeCloseTo(report.totals.A.cost, 9)
+      expect(rows.reduce((sum, row) => sum + row.costB, 0)).toBeCloseTo(report.totals.B.cost, 9)
+      expect(rows.reduce((sum, row) => sum + row.callsA, 0)).toBe(report.totals.A.calls)
+    }
+    // The session holds $10.00, its calls $9.00.
+    expect(short(report.work)).toEqual([['feature', 'Feature Dev', 0, 6, 0, 1], ['testing', 'Testing', 5, 0, 2, 0], ['coding', 'Coding', 4, 5, 2, 1], ['', undefined, 1, 0, 0, 0]])
+    expect(short(report.tools)).toEqual([['grok', 'grok', 0, 6, 0, 1], ['claude', 'Claude', 9, 5, 4, 1], ['', undefined, 1, 0, 0, 0]])
+  })
+
+  it('carries a branch on until a turn names another, and keeps the same name in two projects apart', () => {
+    expect(short(report.branches)).toEqual([
+      ['main /work/y', 'main', 0, 6, 0, 1], ['', undefined, 2, 0, 1, 0], ['fix/a /work/x', 'fix/a', 2, 0, 1, 0], ['main /work/x', 'main', 6, 5, 2, 1],
+    ])
+    expect(report.branches.map(row => row.project)).toEqual(['/work/y', undefined, '/work/x', '/work/x'])
+  })
+
+  it('finds the sessions behind each, with only the part that counts there', () => {
+    const drill = (dimension: 'tool' | 'branch' | 'work', key: string) => diffSessions(projectsA, projectsB, dimension, key).map(row => [row.sessionId, row.costA, row.costB, row.callsA, row.callsB])
+    expect(drill('work', 'testing')).toEqual([['x1', 5, 0, 2, 0]])
+    expect(drill('branch', 'main /work/x')).toEqual([['x1', 6, 5, 2, 1]])
+    expect(drill('tool', 'grok')).toEqual([['y1', 0, 6, 0, 1]])
+    expect(drill('tool', 'codex')).toEqual([])
+  })
+
+  it('says which part of a cost is an estimate, in every lens', () => {
+    const guess = (costUSD: number) => call(costUSD, { isEstimated: true })
+    const session = { ...withTurns({ sessionId: 'x1', costUSD: 4, calls: 2 }, turn('coding', [guess(3), call(1, { isEstimated: true, estimatedCostUSD: 0.25 })], 'main')), totalEstimatedCostUSD: 3.25 }
+    session.modelBreakdown = { M: { ...session.modelBreakdown['test-model'], calls: 2, costUSD: 4, estimatedCostUSD: 3.25 } } as unknown as SessionSummary['modelBreakdown']
+    const guessed = { ...makeProject('/work/x', [session]), totalEstimatedCostUSD: 3.25 }
+    const report = buildPeriodDiffReport({ provider: 'all', rangeA: RANGE_A, rangeB: RANGE_B, projectsA: [], projectsB: [guessed] })
+    for (const rows of [report.projects, report.models, report.tools, report.branches, report.work]) {
+      expect(rows).toMatchObject([{ costB: 4, estimatedB: 3.25 }])
+      expect(rows[0]).not.toHaveProperty('estimatedA')
+    }
+    for (const [dimension, key] of [['project', '/work/x'], ['model', 'M'], ['work', 'coding']] as const) expect(diffSessions([], [guessed], dimension, key)).toMatchObject([{ costB: 4, estimatedB: 3.25 }])
+  })
+
+  it('names a session without its secrets, and says where and when it began', () => {
+    const rows = diffSessions([makeProject('/work/x', [{ ...makeSession({ sessionId: 'x1', costUSD: 1, calls: 1, firstTimestamp: '2026-03-04T10:00:00.000Z' }), title: 'Rotate password=hunter2hunter2' }])],
+      [makeProject('/work/x', [makeSession({ sessionId: 'x1', costUSD: 1, calls: 1, firstTimestamp: '2026-03-10T10:00:00.000Z' })])], 'project', '/work/x')
+    expect(rows).toMatchObject([{ name: 'Rotate password=••••', place: 'x', startedAt: '2026-03-04T10:00:00.000Z' }])
+  })
+
+  it('knows the first day of use, also when it is today', () => {
+    expect(report.firstDay).toBe('2026-03-01')
+    const day = (date: string, cost: number, calls = 0) => ({ date, cost, calls }) as DailyEntry
+    expect(firstKnownDay({ days: [day('1970-01-01', 5), day('2026-02-01', 0), day('2026-02-03', 0, 2), day('2026-02-04', 1)], complete: true })).toBe('2026-02-03')
+    expect(firstKnownDay({ days: [], complete: true }, [], projectsA)).toBe('2026-03-03')
+    expect(firstKnownDay({ days: [], complete: true }, [])).toBeUndefined()
+    // Files are still being read.
+    expect(firstKnownDay({ days: [day('2026-02-04', 1)], complete: false }, projectsA)).toBeUndefined()
   })
 })

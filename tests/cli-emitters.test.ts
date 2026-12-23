@@ -74,6 +74,7 @@ describe('CLI JSON emitters', () => {
       const models = JSON.parse(listResult.stdout) as Array<{ model: string; selfCorrections: number }>
       expect(models.map(model => model.model)).toEqual(expect.arrayContaining(['claude-sonnet-4-5', 'claude-opus-4-5']))
       expect(models.every(model => typeof model.selfCorrections === 'number')).toBe(true)
+      expect(models).toContainEqual(expect.objectContaining({ model: 'claude-sonnet-4-5', name: 'Sonnet 4.5' }))
 
       const fullResult = runCli([
         'compare', '--format', 'json', '--period', 'all', '--provider', 'claude',
@@ -81,7 +82,7 @@ describe('CLI JSON emitters', () => {
       ], home)
       expect(fullResult.status, fullResult.stderr).toBe(0)
       const report = JSON.parse(fullResult.stdout)
-      expect(Object.keys(report)).toEqual(['period', 'modelA', 'modelB', 'metrics', 'categories', 'workingStyle'])
+      expect(Object.keys(report)).toEqual(['period', 'modelA', 'modelB', 'metrics', 'categories', 'workingStyle', 'prompts'])
       expect(report.period.provider).toBe('claude')
       expect(report.modelA.model).toBe('claude-sonnet-4-5')
       expect(report.modelB.model).toBe('claude-opus-4-5')

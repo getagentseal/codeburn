@@ -8,6 +8,7 @@ import { behavioralCallWeight, isBehavioralCall } from './behavioral-weight.js'
 import { modelRowKey } from './models.js'
 import { callBillableOutputTokens } from './session-output.js'
 import { sessionCacheHitPercent } from './sessions-report.js'
+import type { ComparePrompts } from './compare-prompts.js'
 
 const PLANNING_TOOLS = new Set(['TaskCreate', 'TaskUpdate', 'TodoWrite', 'EnterPlanMode', 'ExitPlanMode'])
 
@@ -133,6 +134,7 @@ export type CompareJsonReport = {
   metrics: ComparisonRow[]
   categories: CategoryComparison[]
   workingStyle: WorkingStyleRow[]
+  prompts?: ComparePrompts
 }
 
 type MetricDef = {

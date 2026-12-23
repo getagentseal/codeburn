@@ -101,6 +101,9 @@ describe('codeburn compare-periods (CLI)', () => {
       expect(report.projects[0].key.endsWith('work') || report.projects[0].key.includes('work')).toBe(true)
       expect(lensSum(report.projects)).toBeCloseTo(report.totals.diff.cost, 10)
       expect(lensSum(report.models)).toBeCloseTo(report.totals.diff.cost, 10)
+      for (const rows of [report.tools, report.branches, report.work]) expect(lensSum(rows)).toBeCloseTo(report.totals.diff.cost, 10)
+      expect(report.tools).toMatchObject([{ key: 'claude', name: 'Claude' }])
+      expect(report.firstDay).toBe('2026-04-16')
 
       // The boundary-straddling session must be visible in the drill-down
       // with a cost on BOTH sides, joined into one canonical row.
@@ -114,6 +117,12 @@ describe('codeburn compare-periods (CLI)', () => {
       expect(straddle).toBeDefined()
       expect(straddle.costA).toBeGreaterThan(0)
       expect(straddle.costB).toBeGreaterThan(0)
+      const work = runCli(['compare-periods', '--format', 'sessions', '--dimension', 'work', '--key', report.work[0].key, ...ARGS_A], home)
+      expect(JSON.parse(work.stdout)).toMatchObject({ dimension: 'work', key: report.work[0].key })
+      expect(JSON.parse(work.stdout).sessions.length).toBeGreaterThan(0)
+      const wrong = runCli(['compare-periods', '--format', 'sessions', '--dimension', 'day', '--key', 'x', ...ARGS_A], home)
+      expect(wrong.status).toBe(1)
+      expect(wrong.stderr).toContain('--dimension must be one of project, model, tool, branch, work')
       // Same-session drill rows must not duplicate the straddler.
       expect(sessions.sessions.filter((s: { sessionId: string }) => s.sessionId === 'straddle')).toHaveLength(1)
     } finally {
