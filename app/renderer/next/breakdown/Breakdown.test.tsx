@@ -128,6 +128,17 @@ describe('the split', () => {
     by('Helper')
     expect(title()).toBe('Runs by helper')
     expect(rows().map(row => row[3])).toEqual(['$2.00', ''])
+    expect(one().textContent).not.toContain('No start of it')
+  })
+  it('has a helper that only worked in these days, and says that it was not started in them', async () => {
+    const some = sampleBreakdown()
+    some.uses.helper.rows[1] = { name: 'Plan', uses: 0, cost: 7.5, sessions: 1, calls: 0, known: 0, over: [], in: {}, top: [] }
+    await show(fullAnswer(some))
+    by('Helper')
+    expect(rows()[1]).toEqual(['Plan', '', '1', '$7.50', '', '0'])
+    fireEvent.click(screen.getByRole('button', { name: 'Plan' }))
+    expect(one().textContent).toContain('0 runs')
+    expect(one().textContent).toContain('Its own work cost $7.50. No start of it is recorded here, only its cost.')
   })
   it('gives no change where there is nothing to compare with', async () => {
     await show(fullAnswer(sampleBreakdown(), {}, sampleBlock({ before: null })))
@@ -288,6 +299,13 @@ describe('the ways on', () => {
     fireEvent.click(screen.getByText('Fix the login'))
     expect(ways.sessions).toHaveBeenCalledWith(sessionFilters({ provider: 'claude', sessionId: 's1' }), 'claude\u0000-w-api\u0000s1')
   })
+  it('open the session of the account it is of, where two have one with the same id', async () => {
+    const some = sampleBreakdown()
+    some.sessions[1] = ['s1', 'claude', '-w-api', 5, 1, 0, 20, '', 'claude-config:2']
+    await show(fullAnswer(some))
+    fireEvent.click(screen.getByText('Claude in api'))
+    expect(ways.sessions).toHaveBeenCalledWith(sessionFilters({ provider: 'claude', sessionId: 's1' }), 'claude\u0000-w-api\u0000s1\u0000claude-config:2')
+  })
   it('compare models, set a price, and open a part of the grid', async () => {
     const some = sampleBreakdown()
     some.models.push(sampleModel('Gateway', 0, { unpriced: true }))
@@ -314,6 +332,15 @@ describe('the models', () => {
   it('tell a free model from one without a price', async () => {
     await show(fullAnswer(sampleBreakdown({ models: [sampleModel('Opus 5.5', 60), sampleModel('Llama', 0, { saved: 2 }), sampleModel('Gateway', 0, { unpriced: true }), sampleModel('Flat', 0)] })))
     expect(rows('.cb-breakdown-tokens').map(row => row.at(-1))).toEqual(['$60.00', 'Free', 'Set a price', '$0.00'])
+  })
+  it('say what they leave out because its session files are gone, and only then', async () => {
+    const left = '$40.00 of the cost comes from sessions whose files are gone, so it is left out here.', said = () => [...document.querySelectorAll('.cb-tile')].filter(tile => tile.textContent!.includes(left)).map(tile => tile.querySelector('table, .cb-breakdown-grid')!.className)
+    await show()
+    expect(document.body.textContent).not.toContain('left out here')
+    cleanup(); clearPolledMemo()
+    const { models, work } = sampleBreakdown()
+    await show(fullAnswer(sampleBreakdown({ models: models.filter(row => row.name === 'Opus 5.5'), work: work.filter(row => row.name === 'Opus 5.5') })))
+    expect(said()).toEqual(['cb-table cb-breakdown-tokens', 'cb-breakdown-grid'])
   })
   it('say that a part can not be split', async () => {
     await show(fullAnswer(sampleBreakdown({ models: [sampleModel('Opus 5.5', 95), sampleModel('Haiku 4.5', 5, { parts: undefined })] })))

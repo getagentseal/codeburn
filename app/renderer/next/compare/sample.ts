@@ -26,6 +26,7 @@ export function compareSample(over: Partial<CompareJsonReport> = {}): CompareJso
     prompts: {
       kinds: [kindOf('coding', costsOf(0.4), costsOf(0.8)), kindOf('testing', costsOf(0.6, { prompts: 50 }), costsOf(0.3, { prompts: 50 })), kindOf('docs', costsOf(0.1, { prompts: 4, sessions: 4 }), costsOf(0.2, { prompts: 6, sessions: 2 }))],
       sessions: { a: { count: 6, list: list('a', 1) }, b: { count: 6, list: list('b', 2) } },
+      unplaced: 0,
     },
     ...over,
   }

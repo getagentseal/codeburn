@@ -381,6 +381,11 @@ describe('buildMenubarPayload', () => {
     expect(payload.optimize.topFindings[0].title).toBe('F0')
     expect(payload.optimize.topFindings[0].savingsUSD).toBeCloseTo(1000 * 0.00002)
     expect(payload.optimize.savingsUSD).toBeCloseTo(15 * 1000 * 0.00002)
+
+    // Two findings in one session that cost less than they say together.
+    const twice = findings.slice(0, 2).map(finding => ({ ...finding, savingsUSD: 2, sessions: [{ project: 'app', sessionId: 's1', usd: 2, cost: 3 }] }))
+    const both = buildMenubarPayload(emptyPeriod('Today'), [], { ...optimize, findings: twice }).optimize
+    expect([both.savingsUSD, ...both.topFindings.map(finding => finding.savingsUSD)]).toEqual([3, 2, 2])
   })
 
   it('keeps the sentences of an explanation and drops the sessions it lists by folder and id', () => {

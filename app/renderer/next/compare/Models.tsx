@@ -178,6 +178,7 @@ function Kinds({ report, names, workName, ways }: { report: CompareJsonReport; n
         </table>
       )}
       {unpriced > 0 && <p className="cb-hint cb-below">{t('next.compare.kinds.unpriced', { prompts: formatCount(unpriced, 'prompt') })}</p>}
+      {by === 'cost' && prompts!.unplaced >= 0.005 && <p className="cb-hint cb-below">{t('next.compare.kinds.unplaced', { amount: formatMoney(prompts!.unplaced) })}</p>}
     </Card>
   )
 }

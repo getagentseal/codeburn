@@ -106,6 +106,18 @@ describe('two models', () => {
     press(/^Coding, Opus/, kinds)
     expect(JSON.stringify(sessions.mock.calls[0]![0])).toMatch(/Opus.*Sonnet.*coding|coding.*Opus.*Sonnet/)
   })
+  it('says that a prompt costs what its helpers cost as well, and how much of theirs is left out', async () => {
+    await models()
+    const name = 'Each is cheaper in some of the work they share', left = 'are not counted: no record says which prompt started them.'
+    expect(card(name).textContent).toContain('What a typical prompt costs, helpers it started included')
+    expect(card(name).textContent).not.toContain(left)
+    cleanup()
+    clearPolledMemo()
+    await models(compareSample({ prompts: { ...compareSample().prompts!, unplaced: 2.25 } }))
+    expect(card(name).textContent).toContain(`Helpers that cost $2.25 ${left}`)
+    press('Edits without rework')
+    expect(card('Sonnet needs less rework in both kinds of work they share').textContent).not.toContain(left)
+  })
   it('compares rework in points, from 20 edits on both', async () => {
     await models()
     press('Edits without rework')
@@ -120,7 +132,7 @@ describe('two models', () => {
   })
   it('never compares the cost of a model without a price', async () => {
     const sample = compareSample(), none = costsOf(null, { prompts: 0, sessions: 0, unpriced: 40 })
-    await models({ ...sample, modelB: { ...sample.modelB, cost: 0 }, prompts: { kinds: sample.prompts!.kinds.map(kind => ({ ...kind, b: none })), sessions: { ...sample.prompts!.sessions, b: { count: 0, list: [] } } } })
+    await models({ ...sample, modelB: { ...sample.modelB, cost: 0 }, prompts: { ...sample.prompts!, kinds: sample.prompts!.kinds.map(kind => ({ ...kind, b: none })), sessions: { ...sample.prompts!.sessions, b: { count: 0, list: [] } } } })
     expect(figures()).toEqual([['Cheaper for the same work', 'Can\'t tell', 'CodeBurn knows no price for Sonnet'], ['Less rework', 'Sonnet', expect.any(String)]])
     expect(titles().slice(0, 3)).toEqual(['Sonnet needs less rework in both kinds of work they share', 'All they did, whatever the work', 'What a prompt cost in each session'])
     expect((screen.getByRole('button', { name: 'Cost a prompt' }) as HTMLButtonElement).disabled).toBe(true)

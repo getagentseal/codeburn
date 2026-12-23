@@ -6,7 +6,7 @@ import { render, renderToString } from 'ink'
 import stripAnsi from 'strip-ansi'
 import { describe, it, expect, onTestFinished, vi } from 'vitest'
 
-import { FindingPanel, DAILY_ACTIVITY_PAGE_SIZE, INTERACTIVE_RENDER_OPTIONS, dailyActivityFooter, getDailyActivityPageSize, getDailyActivityRows, getDashboardMaxWidth, getDashboardScanRange, getLayout, getRefreshIntervalMs, InteractiveDashboard, pageHistoryCursor, scrollHistoryCursor, selectDashboardPeriodProjects, shortProject, showEmptyState } from '../src/dashboard.js'
+import { FindingPanel, OptimizeView, DAILY_ACTIVITY_PAGE_SIZE, INTERACTIVE_RENDER_OPTIONS, dailyActivityFooter, getDailyActivityPageSize, getDailyActivityRows, getDashboardMaxWidth, getDashboardScanRange, getLayout, getRefreshIntervalMs, InteractiveDashboard, pageHistoryCursor, scrollHistoryCursor, selectDashboardPeriodProjects, shortProject, showEmptyState } from '../src/dashboard.js'
 import { getDateRange } from '../src/cli-date.js'
 import { formatCost } from '../src/format.js'
 import { classHeaderLine } from '../src/optimize.js'
@@ -876,6 +876,13 @@ describe('FindingPanel', () => {
   it('drops the figure from a group header only when the group has none', () => {
     expect(classHeaderLine('nudge', { tokensSaved: 1000, savingsUSD: 0.01, count: 1 }, 0.00001)).toBe('Habits · ~1.0K tokens (~$0.010) · 1 finding')
     expect(classHeaderLine('nudge', { tokensSaved: 0, savingsUSD: 0, count: 1 }, 0.00001)).toBe('Habits · 1 finding')
+  })
+
+  it('counts a session two findings name once in the total', () => {
+    const finding = (id: 'cost-outliers' | 'context-heavy-sessions') => ({ id, title: id, explanation: 'why', impact: 'low' as const, tokensSaved: 1000, savingsUSD: 2, sessions: [{ project: 'app', sessionId: 's1', usd: 2, cost: 3 }], fix: { type: 'paste' as const, destination: 'manual' as const, label: 'do', text: 'x' } })
+    const view = stripAnsi(renderToString(React.createElement(OptimizeView, { findings: [finding('cost-outliers'), finding('context-heavy-sessions')], costRate: 0.00001, projects: [], label: 'Today', width: 90, healthScore: 0, healthGrade: 'F', cursor: 0 })))
+    expect(view).toContain('Savings: ~2.0K tokens (~$3.00,')
+    expect(view.match(/Savings: ~1.0K tokens \(~\$2.00\)/g)).toHaveLength(2)
   })
 
   it('shows the savings figure only when the finding has one', () => {

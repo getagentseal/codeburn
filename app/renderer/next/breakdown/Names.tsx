@@ -6,6 +6,7 @@ import { formatCompact, formatCount, formatMoney, moneyTicks } from '../../lib/f
 import { projectFilters, sessionFilters } from '../../lib/investigation'
 import { localDateKey } from '../../lib/period'
 import type { BreakdownPartBy, MenubarPayload, OverviewBlock } from '../../lib/types'
+import { sessionRowKey } from '../../sections/Sessions'
 import { Columns, type ColumnMark } from '../charts/Columns'
 import { wayTo, type Ways } from '../overview/open'
 import type { Compared } from '../overview/story'
@@ -168,6 +169,7 @@ function One({ listing, data, block, compared, than, coming, missing, ways, item
   const notes = [
     item.estimated !== undefined && amount.text.startsWith('~') && t('next.over.figures.cost.estimated', { amount: formatMoney(item.estimated) }),
     item.cost !== undefined && (by === 'skill' || by === 'helper') && t(`next.breakdown.one.${by}`, { amount: formatMoney(item.cost) }),
+    isUse(by) && item.value === 0 && t('next.breakdown.noStart'),
     name === null && (by === 'branch' || by === 'account') && t(`next.breakdown.unknown.${by}`),
     gone && t('next.breakdown.gone'),
     detail && partial(listing, item) && t(detail.known > 0 ? 'next.breakdown.partial' : 'next.breakdown.lost', { amount: formatMoney(item.cost! - detail.known) }),
@@ -202,11 +204,11 @@ function One({ listing, data, block, compared, than, coming, missing, ways, item
         <div className="cb-list" style={{ '--cols': 'minmax(0, 1fr) max-content' }}>
           <p className="cb-cols"><b>{t(detail.sessions > detail.top.length ? `next.breakdown.sessions.${inside}` : 'next.over.figures.sessions')}</b><span className="r">{inside === 'tokens' ? t('next.over.tokens') : unitName(by, unit)}</span></p>
           {detail.top.map(([index, value]) => {
-            const [id, tool, place, projectAt, modelAt, minutes, , title] = down.sessions[index]!
+            const [id, tool, place, projectAt, modelAt, minutes, , title, account] = down.sessions[index]!
             const where = down.names[projectAt]
             return (
-              <button key={index} type="button" className="cb-row" onClick={() => ways.sessions(sessionFilters({ provider: tool, sessionId: id }), `${tool}\u0000${place}\u0000${id}`)}>
-                <span><b className="cb-cut">{title ?? (where ? t('next.sess.unnamed', { tool: toolName(tool), project: where }) : t('next.over.sessions.untitled'))}</b><small className="cb-cut">{[by !== 'project' && title && where, by !== 'model' && down.names[modelAt], minutes > 0 && new Date(minutes * 60_000).toLocaleDateString(localeTag(), { day: 'numeric', month: 'short' })].filter(Boolean).join(', ')}</small></span>
+              <button key={index} type="button" className="cb-row" onClick={() => ways.sessions(sessionFilters({ provider: tool, sessionId: id }), sessionRowKey({ provider: tool, project: place, sessionId: id, account }))}>
+                <span><b className="cb-cut">{title || (where ? t('next.sess.unnamed', { tool: toolName(tool), project: where }) : t('next.over.sessions.untitled'))}</b><small className="cb-cut">{[by !== 'project' && title && where, by !== 'model' && down.names[modelAt], minutes > 0 && new Date(minutes * 60_000).toLocaleDateString(localeTag(), { day: 'numeric', month: 'short' })].filter(Boolean).join(', ')}</small></span>
                 <span className="r">{unitText(inside, value)}</span>
               </button>
             )

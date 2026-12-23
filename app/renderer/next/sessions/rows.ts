@@ -2,8 +2,7 @@ import { t } from '../../i18n'
 import { shortenProjectPath } from '../../lib/format'
 import type { IncludedRow } from '../../lib/investigation'
 import { localDateKey } from '../../lib/period'
-import type { SessionDrillRow, SessionRow, YieldCategory, YieldJsonReport } from '../../lib/types'
-import { sessionRowKey } from '../../sections/Sessions'
+import type { SessionRow, YieldCategory, YieldJsonReport } from '../../lib/types'
 
 // --- what became of the work ---
 
@@ -44,11 +43,6 @@ export const ownPrompts = (row: SessionRow) => row.turns - (row.subagents ?? [])
 export function dayKey(iso: string): string | null {
   const when = new Date(iso)
   return Number.isNaN(when.getTime()) ? null : localDateKey(when)
-}
-
-/** The row a saved key opens: itself, or the session a helper belongs to. */
-export function rowForKey(rows: SessionDrillRow[], key: string): SessionDrillRow | undefined {
-  return rows.find(row => sessionRowKey(row) === key) ?? rows.find(row => row.subagents?.some(child => sessionRowKey(child) === key))
 }
 
 /** The middle cost of the project's sessions. Under five it says nothing. */

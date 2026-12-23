@@ -41,11 +41,13 @@ export function sessionName(title: string | undefined, session: SessionSummary |
 /// project as the Overview calls it. `rows` must be the exact `aggregateSessions(projects)` output.
 export function describeSessions(rows: SessionRow[], projects: ProjectSummary[], placeOf: (project: ProjectSummary) => SessionRow['place']): SessionRow[] {
   const sessions = projects.flatMap(project => { const place = placeOf(project); return project.sessions.map(session => ({ session, place })) })
+  const idOf = (row: SessionRow) => [row.provider, row.project, row.sessionId].join('\0'), copies = new Map<string, number>()
+  for (const row of rows) copies.set(idOf(row), (copies.get(idOf(row)) ?? 0) + 1)
   return rows.map((row, i) => {
     const { session, place } = sessions[i]!
     const title = nameOf(row.title), opening = title ? undefined : openingOf(session)
     const branches = [...new Set(session.turns.flatMap(turn => turn.gitBranch ? [turn.gitBranch] : []))]
-    return { ...row, title: title ?? '', ...(opening ? { opening } : {}), ...(branches.length ? { branches } : {}), ...(place ? { place } : {}) }
+    return { ...row, title: title ?? '', ...(opening ? { opening } : {}), ...(branches.length ? { branches } : {}), ...(place ? { place } : {}), ...(copies.get(idOf(row))! > 1 && session.source ? { account: session.source.id } : {}) }
   })
 }
 

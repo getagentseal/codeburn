@@ -77,6 +77,7 @@ export function BreakdownPage({ view, period, provider, range, overview, configS
   const compared = comparedOf(block, period, range), when = whenText(period, range, firstDay), than = compared ? thanText(compared.than) : ''
   const listing = by && listOf(by, data, compared)
   const down = block.breakdown
+  const known = down?.models.reduce((sum, row) => sum + row.cost, 0) ?? 0, lost = known < total.cost * 0.995 ? total.cost - known : 0
   return (
     <Page>
       <header><Figures data={data} compared={compared} than={than} when={when} project={project} />{status}</header>
@@ -88,8 +89,8 @@ export function BreakdownPage({ view, period, provider, range, overview, configS
       )}
       {listing ? <Names key={by} listing={listing} data={data} block={block} compared={compared} than={than} when={when} ways={ways} coming={coming} missing={error && t(/unknown option/.test(error.message) ? 'next.breakdown.old' : 'next.breakdown.failed', { reason: error.message })} /> : by && <Ghost label={t('next.over.loading')} />}
       {down ? <>
-        <TokensCard models={down.models} ways={ways} />
-        <div className="cb-halves"><WorkCard work={down.work} ways={ways} /><NotesCard data={data} ways={ways} /></div>
+        <TokensCard models={down.models} lost={lost} ways={ways} />
+        <div className="cb-halves"><WorkCard work={down.work} lost={lost} ways={ways} /><NotesCard data={data} ways={ways} /></div>
       </> : coming ? <Ghost label={t('next.over.loading')} /> : <NotesCard data={data} ways={ways} />}
     </Page>
   )

@@ -12,7 +12,7 @@ import { costsOf, editsOf, kindOf, modelOf, sessionOf } from './sample'
 
 beforeEach(() => { localStorage.clear(); setCurrentLocale('en'); setActiveCurrency({ code: 'USD', symbol: '$', rate: 1 }) })
 
-const prompts = (...kinds: Array<ReturnType<typeof kindOf>>) => ({ kinds, sessions: { a: { count: 0, list: [] }, b: { count: 0, list: [] } } })
+const prompts = (...kinds: Array<ReturnType<typeof kindOf>>) => ({ kinds, sessions: { a: { count: 0, list: [] }, b: { count: 0, list: [] } }, unplaced: 0 })
 const shared = (a: number, b: number, count = 10): Shared => ({ category: `${a}${b}`, name: '', value: { a, b }, count: { a: count, b: count }, better: cheaper(a, b) })
 
 describe('which two', () => {

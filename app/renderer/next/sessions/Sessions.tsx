@@ -9,11 +9,11 @@ import { codeburn } from '../../lib/ipc'
 import { providerLabel } from '../../lib/providers'
 import { reportMemoKey } from '../../lib/reportMemoKey'
 import type { DateRange, Period, SessionDrillRow, SessionRow } from '../../lib/types'
-import { sessionRowKey } from '../../sections/Sessions'
+import { rowForKey, sessionRowKey } from '../../sections/Sessions'
 import { Ghost, Page } from '../overview/Card'
 import { SessionList } from './List'
 import { SessionPage } from './Session'
-import { type Group, outcomeOf, type Outcome, readSort, resultsOf, rowForKey, searchRows, sortRows, sortText } from './rows'
+import { type Group, outcomeOf, type Outcome, readSort, resultsOf, searchRows, sortRows, sortText } from './rows'
 
 export type SessionsProps = {
   period: Period

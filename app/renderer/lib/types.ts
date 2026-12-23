@@ -288,8 +288,8 @@ export type BreakdownRow = OverviewSplit['rows'][number] & BreakdownDetail
 /** `cost` is that of the prompts a skill was used in, or of the work of a helper's own sessions. */
 export type BreakdownUseRow = BreakdownDetail & { name: string; uses: number; cost?: number }
 /** [id, tool, project as the session list knows it, project and model by index in `names` or -1, start in minutes
- *  since 1970, cost, name] */
-export type BreakdownSession = [string, string, string, number, number, number, number, string?]
+ *  since 1970, cost, name, account where another one has a session of the same id] */
+export type BreakdownSession = [string, string, string, number, number, number, number, string?, string?]
 export type BreakdownModel = {
   tool: string; toolName: string; name: string; calls: number
   input: number; output: number; cacheWrite: number; cacheRead: number
@@ -703,8 +703,8 @@ export type StatusJson = {
   currency: string
   today: { cost: number; savings: number; calls: number }
   /** `tools`: what each tool's work cost at API prices, in the shown currency, and how much of that is an
-   *  estimate. Absent from older command line tools. */
-  month: { cost: number; savings: number; calls: number; tools?: Record<string, { cost: number; calls: number; estimated?: number }> }
+   *  estimate. One marked `excludedFromTotal` is not in `cost`. Absent from older command line tools. */
+  month: { cost: number; savings: number; calls: number; tools?: Record<string, { cost: number; calls: number; estimated?: number; excludedFromTotal?: true }> }
   localModelSavings?: { today: number; month: number; callsToday: number; callsMonth: number }
   plan?: JsonPlanSummary
   plans?: Partial<Record<PlanProvider, JsonPlanSummary>>
@@ -906,6 +906,8 @@ export type SessionRow = {
   branches?: string[]
   // The project as the Overview names it. Older CLIs omit it.
   place?: { key: string; name: string }
+  // The account it ran under, only where another account has a session of the same id.
+  account?: string
   project: string
   provider: string
   models: string[]
@@ -1142,6 +1144,8 @@ export type ComparePrompts = {
   kinds: Array<{ category: string; name: string; a: PromptCosts; b: PromptCosts }>
   /** The newest 600 of `count`. */
   sessions: Record<'a' | 'b', { count: number; list: PromptSession[] }>
+  /** What helpers cost whose prompt nobody recorded, in none of the numbers above. */
+  unplaced: number
 }
 export type CompareJsonReport = {
   period: { label: string; provider: string }

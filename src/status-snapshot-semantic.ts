@@ -44,7 +44,8 @@ import { DAILY_CACHE_VERSION } from './daily-cache.js'
 // v15: pullRequests rows carry closedAt, and their runs the session they are in.
 // v16: retryTax says how many prompts were redone, by model and by kind of work.
 // v17: a single day says when each of its sessions was at work.
-export const STATUS_SNAPSHOT_RENDER_VERSION = 17
+// v18: subagents holds those started without a kind, breakdown tells sessions of one id apart, and optimize counts a session once in its total.
+export const STATUS_SNAPSHOT_RENDER_VERSION = 18
 
 /// The semantic key recorded on every status snapshot. A snapshot whose stored
 /// key differs (an older render revision, or a different daily-cache version)
