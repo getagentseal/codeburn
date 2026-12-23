@@ -129,10 +129,10 @@ export function SessionPage(props: SessionPageProps) {
   const room = !!why && hasRoom(why), pulls = pullsOf(row, why).length > 0 || !!why?.prWork?.reviewRuns.length
   return (
     <>
-      <Head {...props} row={row} why={why} old={!!error || reading} reasons={reasons} onReplay={steps && !replay.on ? replay.start : undefined} />
+      <Head {...props} row={row} why={why} old={!!error || reading} waiting={reading && !why} reasons={reasons} onReplay={steps && !replay.on ? replay.start : undefined} />
       {replay.bar}
       {error && why && <Card title={t('next.sess.unread')} hint={t('next.sess.note.old')}><p className="cb-foot"><button type="button" className="cb-button" disabled={reading} onClick={again}>{t('next.sess.unread.again')}</button></p></Card>}
-      {reading && !why && <Ghost label={t('next.sess.reading')} />}
+      {reading && !why && <Ghost label={t('next.sess.reading')} hint={t('next.sess.reading.hint')} />}
       {error && !why && (
         <Card title={t('next.sess.unread')} hint={told ? told.title : t('next.sess.unread.hint')}>
           <p>{told ? told.message : <code>{error.message}</code>}</p>
@@ -154,7 +154,7 @@ export function SessionPage(props: SessionPageProps) {
 const NAMES = 3
 const few = (names: string[]) => names.length > NAMES ? `${names.slice(0, NAMES).join(', ')} +${names.length - NAMES}` : names.join(', ')
 
-function Head({ row, filters, toolName, work, results, unpriced, period, range, onBack, why, old, reasons, onReplay }: SessionPageProps & { why: SessionWhy | null; /** The steps are from before the last calls. */ old: boolean; reasons: Reason[]; onReplay?: () => void }) {
+function Head({ row, filters, toolName, work, results, unpriced, period, range, onBack, why, old, waiting, reasons, onReplay }: SessionPageProps & { why: SessionWhy | null; /** The steps are from before the last calls. */ old: boolean; /** The steps are still to come. */ waiting: boolean; reasons: Reason[]; onReplay?: () => void }) {
   const turns = why?.turns ?? [], number = (count: number) => count.toLocaleString(localeTag())
   const total = why ? why.cost + why.helperCost : row.cost, guess = isEstimatedCost(row.cost, row.estimatedCost)
   const paid = why && total > 0 ? { text: costText(total, isEstimatedCost(total, row.estimatedCost)) } : costOf(row, row.cost, unpriced)
@@ -165,7 +165,8 @@ function Head({ row, filters, toolName, work, results, unpriced, period, range, 
   const whole = why && dayKey(why.startedAt) !== null ? why : row, lasted = whole === row ? row.durationMs : Date.parse(whole.endedAt) - Date.parse(whole.startedAt)
   const start = dayKey(whole.startedAt), from = new Date(whole.startedAt), to = new Date(whole.endedAt), cache = cacheOf(row, why)
   const pulls = pullsOf(row, why)
-  const partly = !old && listDiffers(row, why) && total > row.cost && (range !== null || period !== 'lifetime') && t('next.sess.head.ofIt', { amount: costText(row.cost, guess), when: whenText(period, range, null) })
+  const someDays = range !== null || period !== 'lifetime'
+  const partly = !old && listDiffers(row, why) && total > row.cost && someDays && t('next.sess.head.ofIt', { amount: costText(row.cost, guess), when: whenText(period, range, null) })
   const each = prompts > 1 && total > 0 && t('next.sess.head.each', { amount: costText(total / prompts, paid.text.startsWith('~')) })
   const line = [
     projectOf(row), toolName(row.provider), few(row.models),
@@ -184,7 +185,7 @@ function Head({ row, filters, toolName, work, results, unpriced, period, range, 
     why?.detailsOmitted && t('next.sess.note.omitted'),
   ].filter(Boolean) as string[]
   const figures: Array<[name: string, value: React.ReactNode, under: React.ReactNode, asText?: string | false]> = [
-    [t('next.sess.col.cost'), paid.text, 'hint' in paid && paid.hint ? paid.hint : partly ? <>{partly}{each && <p>{each}</p>}</> : each || t('next.sess.head.prices'), partly && [partly, each].filter(Boolean).join(', ')],
+    [t('next.sess.col.cost'), paid.text, 'hint' in paid && paid.hint ? paid.hint : waiting && someDays ? t('next.sess.head.waiting', { when: whenText(period, range, null) }) : partly ? <>{partly}{each && <p>{each}</p>}</> : each || t('next.sess.head.prices'), partly && [partly, each].filter(Boolean).join(', ')],
     [t('next.sess.col.turns'), number(prompts), many('head.calls', calls)],
     [t('next.sess.head.time'), lasted > 0 ? formatDuration(lasted) : t('next.over.unknown'), worked > 0 ? t('next.sess.head.worked', { time: formatDuration(Math.min(worked, lasted > 0 ? lasted : worked)) }) : t('next.sess.head.wall')],
     [t('next.sess.col.tokens'), tokensText(tokens), cache === null ? t('next.sess.head.noCache') : t('next.sess.head.cached', { share: percentText(cache / 100) })],

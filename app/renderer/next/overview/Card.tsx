@@ -29,9 +29,10 @@ export function Card({ title, hint, action, wide, className, children }: {
 }
 
 /** Stands where a card will be while its numbers are read. */
-export function Ghost({ wide, label, className }: { wide?: 'two' | 'three' | 'four'; label: string; className?: string }) {
+export function Ghost({ wide, label, hint, className }: { wide?: 'two' | 'three' | 'four'; label: string; /** Where it can take long: the label is there to read, with this below it. */ hint?: string; className?: string }) {
   return (
     <section className={['cb-tile', wide, className].filter(Boolean).join(' ')} role="status" aria-label={label}>
+      {hint && <div className="cb-head"><div><h2>{label}</h2><p className="cb-hint">{hint}</p></div></div>}
       <div className="cb-ghost"><i /><i /><i /><i /></div>
     </section>
   )
