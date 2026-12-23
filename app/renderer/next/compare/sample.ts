@@ -1,7 +1,8 @@
 import type { CategoryComparison, CompareJsonReport, ComparePrompts, ModelStats, PeriodContribution, PeriodDiffReport, PromptCosts, PromptSession } from '../../lib/types'
 
-export const modelOf = (model: string, over: Partial<ModelStats> = {}): ModelStats => ({
-  model, name: model, calls: 1000, cost: 100, outputTokens: 2_000_000, inputTokens: 1_000_000, cacheReadTokens: 8_000_000, cacheWriteTokens: 1_000_000, totalTurns: 200, editTurns: 100, oneShotTurns: 80, retries: 20, selfCorrections: 4, editCost: 60,
+/** As the list of models has it. */
+export const modelOf = (name: string, over: Partial<ModelStats> = {}): ModelStats => ({
+  model: `claude-${name.toLowerCase()}`, name, calls: 1000, cost: 100, outputTokens: 2_000_000, inputTokens: 1_000_000, cacheReadTokens: 8_000_000, cacheWriteTokens: 1_000_000, totalTurns: 200, editTurns: 100, oneShotTurns: 80, retries: 20, selfCorrections: 4, editCost: 60,
   firstSeen: '2026-12-01T09:00:00', lastSeen: '2026-12-22T09:00:00', ...over,
 })
 
@@ -13,9 +14,11 @@ export const editsOf = (category: string, a: [edits: number, clean: number | nul
 
 /** Opus costs less in coding, more in testing, and both did too little docs. */
 export function compareSample(over: Partial<CompareJsonReport> = {}): CompareJsonReport {
+  // The comparison itself sends only the ids.
+  const idOnly = ({ name: _name, ...model }: ModelStats) => model
   const list = (side: string, cost: number) => Array.from({ length: 6 }, (_, i) => sessionOf(`${side}${i}`, cost * (i + 1)))
   return {
-    period: { label: 'Month', provider: 'all' }, modelA: modelOf('Opus'), modelB: modelOf('Sonnet', { cost: 50, calls: 400 }),
+    period: { label: 'Month', provider: 'all' }, modelA: idOnly(modelOf('Opus')), modelB: idOnly(modelOf('Sonnet', { cost: 50, calls: 400 })),
     metrics: [
       { section: 'Performance', label: 'One-shot rate', valueA: 80, valueB: 90, formatFn: 'percent', winner: 'b' }, { section: 'Performance', label: 'Retry rate', valueA: 0.2, valueB: 0.1, formatFn: 'decimal', winner: 'b' },
       { section: 'Efficiency', label: 'Cost / call', valueA: 0.1, valueB: 0.125, formatFn: 'cost', winner: 'a' }, { section: 'Efficiency', label: 'Cost / edit', valueA: 0.6, valueB: 0.3, formatFn: 'cost', winner: 'b' },

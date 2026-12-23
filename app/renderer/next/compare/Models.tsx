@@ -70,6 +70,8 @@ export function ModelsView({ tabs, period, provider, range, refreshToken, ready,
     </Page>
   )
   const names = { a: label.get(pair.a)!, b: label.get(pair.b)! }
+  // Sessions carry the short name, also where two versions share it. The comparison sends only ids.
+  const inSessions = [...new Set(SIDES.map(side => list.find(model => model.model === pair[side])!.name ?? pair[side]))]
   return (
     <Page>
       <header>
@@ -78,7 +80,7 @@ export function ModelsView({ tabs, period, provider, range, refreshToken, ready,
         {error && <Stale error={error} />}
       </header>
       <div className="cb-halves">
-        <Kinds report={report.data} names={names} workName={workName} ways={ways} />
+        <Kinds report={report.data} names={names} inSessions={inSessions} workName={workName} ways={ways} />
         <Measures report={report.data} names={names} />
       </div>
       {report.data.prompts && <Behind prompts={report.data.prompts} names={names} toolName={toolName} ways={ways} />}
@@ -125,7 +127,7 @@ function Figures({ report, names, workName }: { report: CompareJsonReport; names
 const Legend = ({ names }: { names: Pair<string> }) => <ul className="cb-legend cb-compare-legend">{SIDES.map(side => <li key={side}><i className="cb-dot round" style={{ '--c': COLORS[side] }} /><span className="cb-cut">{names[side]}</span></li>)}</ul>
 
 /** The same kind of work side by side, by what a prompt costs or by how many edits needed no rework. */
-function Kinds({ report, names, workName, ways }: { report: CompareJsonReport; names: Pair<string>; workName: (key: string) => string; ways: Ways }) {
+function Kinds({ report, names, inSessions, workName, ways }: { report: CompareJsonReport; names: Pair<string>; inSessions: string[]; workName: (key: string) => string; ways: Ways }) {
   const { prompts, categories } = report
   const [asked, setAsked] = useState<'cost' | 'edits'>('cost')
   const no = prompts && SIDES.find(which => priceless(prompts, which))
@@ -157,7 +159,7 @@ function Kinds({ report, names, workName, ways }: { report: CompareJsonReport; n
           amount: text(row, which), color: COLORS[which],
         })),
       }),
-      onOpen: () => ways.sessions(unionFilters(categoryFilters(row.category), modelFilters([...new Set([report.modelA, report.modelB].map(model => model.name ?? model.model))]))),
+      onOpen: () => ways.sessions(unionFilters(categoryFilters(row.category), modelFilters(inSessions))),
     }
   })
   return (

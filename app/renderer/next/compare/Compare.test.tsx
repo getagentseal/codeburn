@@ -104,7 +104,8 @@ describe('two models', () => {
     expect([...kinds.querySelectorAll('.best')].map(best => best.textContent)).toEqual(['$0.40', '$0.30'])
     expect(kinds.textContent).toContain('Under 5 sessions on one of them: Docs.')
     press(/^Coding, Opus/, kinds)
-    expect(JSON.stringify(sessions.mock.calls[0]![0])).toMatch(/Opus.*Sonnet.*coding|coding.*Opus.*Sonnet/)
+    // By the names the sessions carry, which the comparison itself doesn't send.
+    expect(sessions.mock.calls[0]![0]).toMatchObject({ models: ['Opus', 'Sonnet'], categories: ['coding'] })
   })
   it('says that a prompt costs what its helpers cost as well, and how much of theirs is left out', async () => {
     await models()
@@ -185,22 +186,22 @@ describe('two models', () => {
   it('asks for the chosen days, remembers the two and tells of a pair once', async () => {
     const range = { from: '2026-12-01', to: '2026-12-05' }
     const { rerender } = await models(compareSample(), { range })
-    expect(mocks.getCompare.mock.calls).toEqual([['month', 'all', 'Opus', 'Sonnet', range]])
+    expect(mocks.getCompare.mock.calls).toEqual([['month', 'all', 'claude-opus', 'claude-sonnet', range]])
     press('Swap the models')
-    await waitFor(() => expect(mocks.getCompare).toHaveBeenLastCalledWith('month', 'all', 'Sonnet', 'Opus', range))
-    fireEvent.change(screen.getByLabelText('Second model'), { target: { value: 'Haiku' } })
-    await waitFor(() => expect(mocks.getCompare).toHaveBeenLastCalledWith('month', 'all', 'Sonnet', 'Haiku', range))
+    await waitFor(() => expect(mocks.getCompare).toHaveBeenLastCalledWith('month', 'all', 'claude-sonnet', 'claude-opus', range))
+    fireEvent.change(screen.getByLabelText('Second model'), { target: { value: 'claude-haiku' } })
+    await waitFor(() => expect(mocks.getCompare).toHaveBeenLastCalledWith('month', 'all', 'claude-sonnet', 'claude-haiku', range))
     await waitFor(() => expect(mocks.telemetryTrack).toHaveBeenCalledTimes(3))
     mocks.getCompare.mockResolvedValue(compareSample({ modelA: modelOf('Sonnet', { totalTurns: 777 }) }))
     rerender(<ComparePage {...props({ range, refreshToken: 1 })} />)
     press('More detail', card('All the numbers'))
     await screen.findByText('777')
-    expect(mocks.telemetryTrack.mock.calls.at(-1)).toEqual(['compare_view', { modelA: 'Sonnet', modelB: 'Haiku' }])
+    expect(mocks.telemetryTrack.mock.calls.at(-1)).toEqual(['compare_view', { modelA: 'claude-sonnet', modelB: 'claude-haiku' }])
     expect(mocks.telemetryTrack).toHaveBeenCalledTimes(3)
     cleanup(); clearPolledMemo()
     await models()
-    expect((screen.getByLabelText('First model') as HTMLSelectElement).value).toBe('Sonnet')
-    expect((screen.getByLabelText('Second model') as HTMLSelectElement).value).toBe('Haiku')
+    expect((screen.getByLabelText('First model') as HTMLSelectElement).value).toBe('claude-sonnet')
+    expect((screen.getByLabelText('Second model') as HTMLSelectElement).value).toBe('claude-haiku')
     expect(within(screen.getByLabelText('Second model')).getByRole('option', { name: 'Sonnet, 400 calls' })).toHaveProperty('disabled', true)
   })
   it('says when there are not two', async () => {
@@ -212,7 +213,7 @@ describe('two models', () => {
     expect(mocks.getCompare).not.toHaveBeenCalled()
   })
   it('works with an older command line tool, which sends no prompts', async () => {
-    await models(compareSample({ prompts: undefined }), {}, [modelOf('opus-id', { name: undefined }), modelOf('sonnet-id', { name: undefined })])
+    await models(compareSample({ prompts: undefined }), {}, [modelOf('', { model: 'opus-id', name: undefined }), modelOf('', { model: 'sonnet-id', name: undefined })])
     expect(document.body.textContent).toContain('Update the command line tool to see what a prompt costs here.')
     expect(figures().map(([name]) => name)).toEqual(['Less rework'])
     expect(titles()).toEqual(['sonnet-id needs less rework in both kinds of work they share', '100 calls cost $10.00 on opus-id and $12.50 on sonnet-id', 'Compare only edits that are alike', 'All the numbers'])
@@ -260,12 +261,12 @@ describe('edits that are alike', () => {
   }
   it('is read only when it is opened, for the chosen project and kind of work', async () => {
     const own = await open()
-    expect(mocks.getCompareCohort).toHaveBeenLastCalledWith('month', 'all', 'Opus', 'Sonnet', undefined, undefined, undefined)
+    expect(mocks.getCompareCohort).toHaveBeenLastCalledWith('month', 'all', 'claude-opus', 'claude-sonnet', undefined, undefined, undefined)
     expect(own.querySelector('h3')!.textContent).toBe('On these edits Opus costs less, $1.00 against $2.00')
     expect(own.textContent).toContain('Left out because several models worked on them: 2 edits ($3.00).')
     fireEvent.change(within(own).getByLabelText('Project'), { target: { value: '/work/api' } })
     fireEvent.change(within(own).getByLabelText('Kind of work'), { target: { value: 'coding' } })
-    await waitFor(() => expect(mocks.getCompareCohort).toHaveBeenLastCalledWith('month', 'all', 'Opus', 'Sonnet', undefined, ['/work/api'], 'coding'))
+    await waitFor(() => expect(mocks.getCompareCohort).toHaveBeenLastCalledWith('month', 'all', 'claude-opus', 'claude-sonnet', undefined, ['/work/api'], 'coding'))
   })
   it('counts one size anew and says too little is too little', async () => {
     const own = await open()
