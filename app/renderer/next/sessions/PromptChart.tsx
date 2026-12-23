@@ -1,6 +1,6 @@
 import { t } from '../../i18n'
 import { tightTicks } from '../../lib/chartAxis'
-import { formatMoney, moneyTicks } from '../../lib/format'
+import { moneyTicks } from '../../lib/format'
 import { formatStepDuration } from '../../lib/story'
 import type { SessionWhy } from '../../lib/types'
 import { Columns, type Tick } from '../charts/Columns'
@@ -8,7 +8,7 @@ import { Segments } from '../frame/Segments'
 import { Card } from '../overview/Card'
 import { useKept } from '../place'
 import { paidTip, textOf } from './Prompts'
-import { costParts, paidText, sizeOf, sum, timeParts, tokensText } from './why'
+import { costParts, fineMoney, paidText, sizeOf, sum, timeParts, tokensText } from './why'
 
 const VIEWS = ['cost', 'time', 'size'] as const
 type Shown = typeof VIEWS[number]
@@ -31,7 +31,7 @@ export function PromptChart({ why, flagged, turn, replaying, onTurn }: { why: Se
   const view = views.includes(chosen) ? chosen : views[0]!
   const parts = view === 'cost' ? costParts(turns) : view === 'time' ? timeParts(turns) : [{ name: t('next.sess.chart.size'), color: 'var(--series-2)', hatched: false, values: sizes.map(size => size ?? 0) }]
   const sums = turns.map((one, i) => view === 'cost' ? one.cost + one.helperCost : view === 'time' ? one.wallMs : sizes[i] ?? 0)
-  const amount = (value: number) => view === 'cost' ? formatMoney(value) : view === 'time' ? formatStepDuration(value) : t('next.sess.tokens', { tokens: tokensText(value) })
+  const amount = (value: number) => view === 'cost' ? fineMoney(value) : view === 'time' ? formatStepDuration(value) : t('next.sess.tokens', { tokens: tokensText(value) })
   const text = (i: number) => view === 'size' && sizes[i] === null ? t('next.over.unknown') : view === 'cost' ? paidText(turns[i]!) : amount(sums[i]!)
   const top = Math.max(...sums)
   const ticks = view === 'cost' ? moneyTicks(top) : view === 'time' ? timeTicks(top) : tightTicks(top).map(at => ({ at, text: tokensText(at) }))

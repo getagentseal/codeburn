@@ -407,6 +407,15 @@ function fullEntry(line: Buffer): JournalEntry | null {
   try { return JSON.parse(line.toString('utf-8')) as JournalEntry } catch { return null }
 }
 
+// Claude Code can keep a copy of every request beside the session itself. They
+// are most of a long transcript, and nothing here reads them.
+const isRequestCopy = (head: string): boolean => head.startsWith('{"type":"api-request-')
+// The scanner finds nothing to price in tool output, and reads a large one byte by byte.
+const onlyResults = (e: JournalEntry): boolean => {
+  const content = (e.message as { content?: unknown } | undefined)?.content
+  return e.type === 'user' && Array.isArray(content) && content.every(b => b?.type === 'tool_result')
+}
+
 const ms = (ts: unknown) => (typeof ts === 'string' ? Date.parse(ts) : NaN)
 
 function blockText(content: unknown): string {
@@ -436,15 +445,16 @@ async function readTranscript(filePath: string): Promise<Read> {
   const toolMeta = new Map<string, ToolResultMeta>()
   const sessionMeta = emptySessionMeta()
   const r: Read = { calls: [], background: [], turns: [], msgs: new Map(), results: new Map(), inputs: [], durations: [], compactions: [], pastes: new Map(), systemTs: new Set(), title: '', cwd: '', spawnLinks: {}, spawnIds: [], handBacks: new Map() }
-  for await (const line of readSessionLines(filePath, undefined, { largeLineAsBuffer: true })) {
-    const parsed = parseJsonlLine(line)
+  for await (const line of readSessionLines(filePath, isRequestCopy, { largeLineAsBuffer: true })) {
+    // The parser's large-line scanner keeps only the fields it prices; the
+    // content view needs the whole entry (tool output) when it fits.
+    const whole = Buffer.isBuffer(line) && line.length <= MAX_CONTENT_LINE_BYTES ? fullEntry(line) : null
+    const parsed = whole && onlyResults(whole) ? { ...whole, message: undefined, toolUseResult: undefined } : parseJsonlLine(line)
     if (!parsed) continue
     collectToolResultMeta(parsed, toolMeta)
     collectSessionMeta(parsed, sessionMeta)
     compacted.push(compactEntry(parsed))
-    // The parser's large-line scanner keeps only the fields it prices; the
-    // content view needs the whole entry (tool output) when it fits.
-    const e = Buffer.isBuffer(line) && line.length <= MAX_CONTENT_LINE_BYTES ? fullEntry(line) ?? parsed : parsed
+    const e = whole ?? parsed
     const ts = ms(e.timestamp)
     if (typeof e.cwd === 'string' && e.cwd) r.cwd = e.cwd
     if (e.type === 'queue-operation') {

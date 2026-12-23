@@ -12,7 +12,7 @@ import { percentText, plainDay, shortDay } from '../text'
 import { pullName } from './chips'
 import { Copy } from './Copy'
 import { projectOf, resultOf, type Results, typicalIn } from './rows'
-import { allOf, cacheOf, fineMoney, listDiffers, many, roomOf, sum, tokensText, type Used, usedIn } from './why'
+import { allOf, cacheOf, fineMoney, helperName, listDiffers, many, roomOf, sum, tokensText, type Used, usedIn } from './why'
 
 /** What the tools that say what fills a conversation call its parts. */
 const ROOM_COLORS: Record<string, string> = { conversation: 'var(--series-1)', summarized_conversation: 'var(--series-2)', system_prompt: 'var(--series-4)', tools: 'var(--series-5)', mcp: 'var(--series-5)', rules: 'var(--series-3)', skills: 'var(--series-3)', subagents: 'var(--series-2)' }
@@ -59,6 +59,9 @@ export function Facts({ row, rows, why, results, workName, onOpen, half }: { row
   const part = listDiffers(row, why), models = why && (part || !split.models.length) ? modelsOf(why) : split.models
   const cache = cacheOf(row, why)
   const helpers = [...row.subagents ?? []].sort((a, b) => b.cost - a.cost), sent = why ? why.turns.flatMap(turn => turn.helpers) : []
+  const told = new Map(sent.map(helper => [helper.id, helperName(helper)]))
+  const nameOf = (helper: SessionRow) => helper.title || helper.opening || told.get(helper.sessionId) || ''
+  const named = helpers.filter(helper => helper.cost > 0 && nameOf(helper)), nameless = helpers.filter(helper => !nameOf(helper))
   const lines: Array<[key: string, text: ReactNode]> = [
     ['work', split.categories.map(entry => paid > 0 ? `${workName(entry.key)} ${t('next.sess.stood.cost', { amount: amount(entry.cost), share: percentText(entry.cost / paid) })}` : workName(entry.key)).join(', ')],
     ['input', t('next.sess.tokens', { tokens: tokensText(tokens.input) })],
@@ -69,7 +72,7 @@ export function Facts({ row, rows, why, results, workName, onOpen, half }: { row
     ['models', money(models) || (row.models.length > 1 && row.models.join(', '))],
     ['branches', money(split.branches)],
     ['days', split.days.length > 1 && money([...split.days].sort((a, b) => a.key < b.key ? -1 : 1).map(entry => ({ label: shortDay(entry.key), cost: entry.cost })))],
-    ['helpers', helpers.length > 0 ? money(helpers.map(helper => ({ label: helper.title || helper.opening || helper.sessionId.slice(0, 8), cost: helper.cost })), HELPERS_SHOWN) || many('helpers', helpers.length) : why && sent.length > 0 && many('fact.helpers.sum', sent.length, { amount: amount(why.helperCost) })],
+    ['helpers', helpers.length > 0 ? (named.length > 0 ? money([...named, ...nameless].map(helper => ({ label: nameOf(helper), cost: helper.cost })), Math.min(HELPERS_SHOWN, named.length)) : helpers[0]!.cost > 0 && many('fact.helpers.sum', helpers.length, { amount: amount(sum(helpers, helper => helper.cost)) })) || many('helpers', helpers.length) : why && sent.length > 0 && many('fact.helpers.sum', sent.length, { amount: amount(why.helperCost) })],
     ['skills', used && listText(used.skills)],
     ['servers', used && listText(used.servers)],
     ['firstEdit', used?.firstEdit != null && t('next.sess.fact.after', { time: formatStepDuration(used.firstEdit) })],

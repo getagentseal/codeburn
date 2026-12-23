@@ -5,7 +5,7 @@ import { dateKey } from './day-aggregator.js'
 import { spendProjectIdentity } from './spend-flow.js'
 import type { ProjectSummary, SessionSummary } from './types.js'
 import { callBillableOutputTokens, sessionTool, modelBreakdownKey } from './session-output.js'
-import { foldSubagentRows } from './sessions-report.js'
+import { foldSubagentRows, resolveSubagentAttribution } from './sessions-report.js'
 import type { SessionRow } from './sessions-report.js'
 import type { WorkUnitResolution } from './work-units.js'
 
@@ -104,9 +104,11 @@ function prsKey(prs: string[]): string {
 /// aggregateByBranch rule). Turns that carry nothing at all (no cost, calls,
 /// savings, or tokens) are skipped, matching the by-PR attribution's empty-turn
 /// rule; a tokens-only turn is kept so the token partition stays complete.
-export function buildSessionContributions(session: SessionSummary): SessionContributions {
+/// `helperPrs` are the PRs a subagent's spend counts for in the by-PR report:
+/// those its parent was on when it was started, or the one its task names.
+export function buildSessionContributions(session: SessionSummary, helperPrs?: string[]): SessionContributions {
   const segments: ContributionSegment[] = []
-  let currentPrs: string[] | null = session.prRefsAtRangeStart?.length ? session.prRefsAtRangeStart : null
+  let currentPrs: string[] | null = session.prRefsAtRangeStart?.length ? session.prRefsAtRangeStart : helperPrs ?? null
   let sawTurnRefs = false
   let currentBranch: string | null = null
 
@@ -178,12 +180,14 @@ export function withContributions(rows: SessionRow[], projects: ProjectSummary[]
       drillSessions.set(key, drillSessions.has(key) ? null : { session, projectId })
     }
   }
+  const helperPrs = new Map<string, string[]>()
+  for (const helpers of resolveSubagentAttribution(projects, false).values()) for (const { fold, prSet } of helpers) if (prSet?.length) helperPrs.set(fold.session.sessionId, prSet)
   return rows.map(row => {
     const found = drillSessions.get(keyFor(row.provider, row.project, row.sessionId))
     const drill: SessionDrillRow = { ...row, projectId: found?.projectId }
     if (found) {
       const { session } = found
-      drill.contributions = buildSessionContributions(session)
+      drill.contributions = buildSessionContributions(session, helperPrs.get(session.sessionId))
       if (session.parentSessionId) drill.parentSessionId = session.parentSessionId
       if (session.agentId) drill.agentId = session.agentId
       if (session.isSidechain) drill.isSidechain = true
