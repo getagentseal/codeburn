@@ -52,7 +52,7 @@ const SERVE_MAX_RSS_BYTES = (() => {
 // every request would thrash the cache. Track the RSS at the last clear and
 // require meaningful growth before clearing again — clear once per growth
 // plateau, but still clear on real unbounded growth.
-const SERVE_RSS_CLEAR_MARGIN_BYTES = 256 * 1024 * 1024
+const SERVE_MEMORY_GROWTH_BYTES = 256 * 1024 * 1024
 let lastClearRss = 0
 
 // V8 aborts the whole child when the old space fills, and that happens long
@@ -97,7 +97,7 @@ export function serveMemoryPressure(
   maxRss: number = SERVE_MAX_RSS_BYTES,
 ): 'heap' | 'rss' | null {
   if (reading.usedHeap > reading.heapLimit * heapFraction) return 'heap'
-  if (reading.rss > maxRss && reading.rss > lastRssClear + SERVE_RSS_CLEAR_MARGIN_BYTES) return 'rss'
+  if (reading.rss > maxRss && reading.rss > lastRssClear + SERVE_MEMORY_GROWTH_BYTES) return 'rss'
   return null
 }
 
@@ -401,6 +401,26 @@ function readServeOption(args: string[], name: string): string | undefined {
 /// do not, so their children keep the full cold parse until those UIs can label
 /// a partial payload. Unset means "answer only with complete data".
 export const SERVE_PROGRESSIVE_ENV = 'CODEBURN_SERVE_PROGRESSIVE'
+
+/// The Swift menubar requests complete answers, so it never enters the
+/// progressive first-paint or background-fill paths that schedule a collection.
+/// Settle its first burst too, then only a substantially larger one. Compare
+/// heap at the same point (after deriving an answer, before collection) so
+/// repeatedly allocating the same scratch space cannot start a timer per poll.
+export function createMenubarSettler(
+  schedule: () => void,
+  heapUsed = () => getHeapStatistics().used_heap_size,
+): (args: string[]) => void {
+  let nextHeap = 0
+  return args => {
+    if (process.env[SERVE_PROGRESSIVE_ENV] === '1') return
+    if (args[0] !== 'status' || readServeOption(args, '--format') !== 'menubar-json') return
+    const used = heapUsed()
+    if (used < nextHeap) return
+    nextHeap = used + SERVE_MEMORY_GROWTH_BYTES
+    schedule()
+  }
+}
 
 /// The range start a cold first paint of this request may be floored to, or
 /// null when the request must not be answered partially (#1110).
@@ -861,10 +881,13 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
   /// Pass over the heap again a minute from now, and keep passing while each
   /// one is still handing pages back. Queued, so a collection cannot land
   /// inside a request; unref'd, so it cannot hold this child open past its app.
+  let settling = false
   const scheduleSettlingCollection = (pass = 0): void => {
-    if (pass >= RELEASE_SETTLE_PASSES) return
+    if (settling || pass >= RELEASE_SETTLE_PASSES) return
+    settling = true
     const timer = setTimeout(() => {
       queue = queue.then(async () => {
+        settling = false
         const before = process.memoryUsage().rss
         await collectGarbage()
         if (before - process.memoryUsage().rss >= RELEASE_SETTLE_MIN_GAIN_BYTES) scheduleSettlingCollection(pass + 1)
@@ -872,6 +895,8 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
     }, RELEASE_SETTLE_MS)
     timer.unref?.()
   }
+
+  const settleMenubar = createMenubarSettler(scheduleSettlingCollection)
 
   // The other half of the first paint: the same request, unfloored. It is an
   // ordinary parse, so what it writes to the session and daily caches is
@@ -1040,6 +1065,7 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
           }
           write({ id: request.id, ok: true, output, generation, usage: serveUsage() })
           if (deferredFiles > 0) scheduleBackgroundFill(request.args)
+          else settleMenubar(request.args)
         }
         else write({ id: request.id, ok: false, error: `exit ${code}`, output })
       } catch (err) {

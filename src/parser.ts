@@ -5895,7 +5895,16 @@ function cachePut(key: string, data: ProjectSummary[], parseStartedAt: number) {
   sessionMemoPublications++
   const now = Date.now()
   for (const [k, v] of sessionCache) {
-    if (now - v.createdAt > CACHE_TTL_MS) sessionCache.delete(k)
+    if (now - v.createdAt > CACHE_TTL_MS) {
+      sessionCache.delete(k)
+      continue
+    }
+    // Each poll through "now" gets a new key. Keeping invalid results pins
+    // a full ProjectSummary tree per refresh until the TTL or ten-entry cap.
+    // Check the old range itself, since a write in just the extension can
+    // leave the original result reusable.
+    if (!putMeta || v.sig !== putMeta.sig || v.startMs !== putMeta.startMs || v.endMs === undefined) continue
+    if (parseReuseValidator?.(v.validatedFrom, { startMs: v.startMs, endMs: v.endMs }) === 'dirty') sessionCache.delete(k)
   }
   if (sessionCache.size >= MAX_CACHE_ENTRIES) {
     const oldest = [...sessionCache.entries()].sort((a, b) => a[1].createdAt - b[1].createdAt)[0]
