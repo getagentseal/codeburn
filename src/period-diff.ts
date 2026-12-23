@@ -616,7 +616,7 @@ export function diffSessions(
         }
         const row = rows[find(session)], shown = row?.session ?? session, place = row?.summary ?? project
         const splitId = `${inferSessionProvider(shown)}\0${shown.sessionId}`
-        const identity = splitIds.has(splitId) ? `${splitId}\0split` : canonicalSessionCountKey(shown, place.projectPath)
+        const identity = (splitIds.has(splitId) ? `${splitId}\0split` : canonicalSessionCountKey(shown, place.projectPath)) + (listed ? `\0${shown.source?.id ?? ''}` : '')
         const acc = accs.get(identity) ?? {
           provider: sessionTool(shown),
           sessionId: shown.sessionId,
