@@ -22,6 +22,8 @@ export const nextToday: SectionCatalog = {
     'next.today.day.untimed.one': '{count} session has no time recorded and is not drawn ({amount}).',
     'next.today.day.untimed.other': '{count} sessions have no time recorded and are not drawn ({amount}).',
     'next.today.day.again': 'Counted again now, these sessions add up to {amount}.',
+    'next.today.day.also.one': 'These sessions also worked in {project}, for {amount}.',
+    'next.today.day.also.other': 'These sessions also worked in {count} other projects, for {amount}.',
 
     'next.today.live.title.one': '{count} session active in the last {minutes} minutes',
     'next.today.live.title.other': '{count} sessions active in the last {minutes} minutes',
@@ -84,6 +86,8 @@ export const nextToday: SectionCatalog = {
     'next.today.day.untimed.one': "{count} session n'a pas d'heure enregistrée et n'est pas dessinée ({amount}).",
     'next.today.day.untimed.other': "{count} sessions n'ont pas d'heure enregistrée et ne sont pas dessinées ({amount}).",
     'next.today.day.again': 'Recomptées maintenant, ces sessions totalisent {amount}.',
+    'next.today.day.also.one': 'Ces sessions ont aussi travaillé dans {project}, pour {amount}.',
+    'next.today.day.also.other': 'Ces sessions ont aussi travaillé dans {count} autres projets, pour {amount}.',
 
     'next.today.live.title.one': '{count} session active ces {minutes} dernières minutes',
     'next.today.live.title.other': '{count} sessions actives ces {minutes} dernières minutes',
@@ -146,6 +150,8 @@ export const nextToday: SectionCatalog = {
     'next.today.day.untimed.one': '時刻の記録がない{count}件のセッションは描かれていません（{amount}）。',
     'next.today.day.untimed.other': '時刻の記録がない{count}件のセッションは描かれていません（{amount}）。',
     'next.today.day.again': '今あらためて数えると、これらのセッションの合計は{amount}です。',
+    'next.today.day.also.one': 'これらのセッションは{project}でも作業しました（{amount}）。',
+    'next.today.day.also.other': 'これらのセッションはほかの{count}件のプロジェクトでも作業しました（{amount}）。',
 
     'next.today.live.title.one': 'この{minutes}分間に動いたセッションは{count}件',
     'next.today.live.title.other': 'この{minutes}分間に動いたセッションは{count}件',
@@ -208,6 +214,8 @@ export const nextToday: SectionCatalog = {
     'next.today.day.untimed.one': '시각이 기록되지 않은 세션 {count}개는 그리지 않았습니다({amount}).',
     'next.today.day.untimed.other': '시각이 기록되지 않은 세션 {count}개는 그리지 않았습니다({amount}).',
     'next.today.day.again': '지금 다시 계산하면 이 세션들의 합계는 {amount}입니다.',
+    'next.today.day.also.one': '이 세션들은 {project}에서도 작업했습니다({amount}).',
+    'next.today.day.also.other': '이 세션들은 다른 프로젝트 {count}개에서도 작업했습니다({amount}).',
 
     'next.today.live.title.one': '지난 {minutes}분 동안 활동한 세션 {count}개',
     'next.today.live.title.other': '지난 {minutes}분 동안 활동한 세션 {count}개',
@@ -270,6 +278,8 @@ export const nextToday: SectionCatalog = {
     'next.today.day.untimed.one': '{count} 个会话没有记录时间，未画出（{amount}）。',
     'next.today.day.untimed.other': '{count} 个会话没有记录时间，未画出（{amount}）。',
     'next.today.day.again': '现在重新计算，这些会话合计 {amount}。',
+    'next.today.day.also.one': '这些会话还在 {project} 中工作过（{amount}）。',
+    'next.today.day.also.other': '这些会话还在另外 {count} 个项目中工作过（{amount}）。',
 
     'next.today.live.title.one': '最近 {minutes} 分钟内有 {count} 个会话在活动',
     'next.today.live.title.other': '最近 {minutes} 分钟内有 {count} 个会话在活动',
@@ -332,6 +342,8 @@ export const nextToday: SectionCatalog = {
     'next.today.day.untimed.one': '{count} 個工作階段沒有記錄時間，未畫出（{amount}）。',
     'next.today.day.untimed.other': '{count} 個工作階段沒有記錄時間，未畫出（{amount}）。',
     'next.today.day.again': '現在重新計算，這些工作階段合計 {amount}。',
+    'next.today.day.also.one': '這些工作階段也在 {project} 中工作過（{amount}）。',
+    'next.today.day.also.other': '這些工作階段也在另外 {count} 個專案中工作過（{amount}）。',
 
     'next.today.live.title.one': '最近 {minutes} 分鐘內有 {count} 個工作階段在活動',
     'next.today.live.title.other': '最近 {minutes} 分鐘內有 {count} 個工作階段在活動',

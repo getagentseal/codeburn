@@ -14,7 +14,7 @@ type Sessions = OverviewBlock['sessions']
 /** $44 in three sessions, two of them in api, against $22 by noon the day before. */
 export function dayBlock(over: Partial<OverviewBlock> = {}, sessions: Partial<Sessions> = {}): OverviewBlock {
   const base = sampleBlock()
-  return sampleBlock({
+  const block = sampleBlock({
     bucket: 'hour', buckets: Array.from({ length: 13 }, (_, hour) => hour),
     total: totals({ from: TODAY, to: TODAY, cost: 44, sessions: 3, calls: 60, tokens: 600_000 }), before: totals({ from: YESTERDAY, to: YESTERDAY, until: '12:00', cost: 22, sessions: 2, calls: 30, tokens: 300_000 }),
     splits: { ...base.splits, model: { rows: [{ name: 'Opus 5.5', cost: 36 }, { name: 'Sonnet 5', cost: 8 }], cells: [] } },
@@ -24,8 +24,17 @@ export function dayBlock(over: Partial<OverviewBlock> = {}, sessions: Partial<Se
       course: [{ at: [at(22, 9), at(22, 9, 40), at(22, 10, 30), at(22, 11)], call: [0.1, 0.2] }, { at: [at(22, 10), at(22, 10, 20)] }, { at: [at(22, 11, 30), at(22, 11, 55)], call: [0.1, 0.12] }],
       ...sessions,
     },
-    ...over,
   })
+  return { ...block, splits: { ...block.splits, project: projectsOf(block.sessions) }, ...over }
+}
+
+/** Every session worked in the project where it began. */
+function projectsOf({ list, projects }: Sessions): OverviewBlock['splits']['project'] {
+  const names = [...new Set(list.map(row => projects[row[2]] ?? null))]
+  return { rows: names.map(name => {
+    const own = list.filter(row => (projects[row[2]] ?? null) === name), cost = (rows: typeof own) => rows.reduce((sum, row) => sum + row[5], 0)
+    return { name, key: `/w/${name}`, cost: cost(own), ...(own.some(row => row[7]) ? { estimated: cost(own.filter(row => row[7])) } : {}) }
+  }).sort((a, b) => b.cost - a.cost), cells: [] }
 }
 
 /** $20 in two sessions, against $10 on the day before. */

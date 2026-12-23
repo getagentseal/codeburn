@@ -8,7 +8,7 @@ import { clearPolledMemo } from '../../hooks/usePolled'
 import { LOCALES, setCurrentLocale } from '../../i18n'
 import { RefreshCadenceContext } from '../../lib/refreshCadence'
 import { setActiveCurrency } from '../../lib/format'
-import type { DateRange, MenubarPayload } from '../../lib/types'
+import type { DateRange, MenubarPayload, OverviewBlock } from '../../lib/types'
 import { OverviewPage } from '../overview/Overview'
 import { totals } from '../overview/sample'
 import { closed, open, pullOf } from '../pulls/sample'
@@ -209,12 +209,23 @@ describe('the day hour by hour', () => {
     await show(dayPayload(dayBlock({}, { list })))
     expect(titles()[0]).toBe("All of today's cost was in api")
     cleanup()
-    await show(dayPayload(dayBlock({}, { list, count: 4 })))
-    expect(titles()[0]).toBe("api took 100% of today's cost")
-    cleanup()
     // A tenth of the cost and more is in none of the sessions.
     await show(dayPayload(dayBlock({ total: totals({ from: TODAY, cost: 60 }) }, { list })))
     expect(titles()[0]).toBe('Today, hour by hour')
+  })
+
+  it('says what each project cost as the Breakdown does, also where sessions of one worked in others', async () => {
+    const list = dayBlock().sessions.list.map(row => [row[0], row[1], 0, ...row.slice(3)] as never), { splits } = dayBlock()
+    const day = (others: Array<[string, number]>, more?: OverviewBlock['splits']['project']['others']) => {
+      cleanup()
+      return show(dayPayload(dayBlock({ splits: { ...splits, project: { rows: [['api', 40] as const, ...others].map(([name, cost]) => ({ name, cost })), ...(more ? { others: more } : {}), cells: [] } } }, { list })))
+    }
+    await day([['docs', 4]])
+    expect(titles()[0]).toBe("api took 91% of today's cost")
+    expect(document.querySelector('.cb-today-project > :first-child')!.textContent).toBe('api$40.00')
+    expect(card(/took/).textContent).toContain('These sessions also worked in docs, for $4.00.')
+    await day([['docs', 2.5], ['site', 1]], { count: 2, cost: 0.5 })
+    expect(card(/took/).textContent).toContain('These sessions also worked in 4 other projects, for $4.00.')
   })
 
   it('leaves out shares when the files of its sessions are gone, and says how much is missing', async () => {

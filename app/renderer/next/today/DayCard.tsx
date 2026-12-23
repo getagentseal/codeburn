@@ -12,7 +12,7 @@ import { Card } from '../overview/Card'
 import { useKept } from '../place'
 import { resultOf, resultsOf, outcomeOf, type Outcome } from '../sessions/rows'
 import { asOfText, clockText, costText, pastText, percentText } from '../text'
-import { hoursOf, lanesOf, missingOf, rowsOf, workedOf, type Shown, type Worked } from './rules'
+import { elsewhereOf, hoursOf, lanesOf, missingOf, rowsOf, workedOf, type Shown, type Worked } from './rules'
 import { amountOf, counted, nameOf } from './words'
 
 export type OnSession = (day: string, filters: InvestigationFilters, sessionId: string) => void
@@ -60,7 +60,7 @@ export function DayCard({ day, shown, onShown, block: read, now, running, active
   useMarks(marks)
 
   const block = typeof read === 'object' ? read : null
-  const { rows, untimed } = block ? rowsOf(workedOf(block)) : { rows: [], untimed: [] }
+  const { rows, untimed } = block ? rowsOf(workedOf(block), block.splits.project.rows) : { rows: [], untimed: [] }
   const hours = hoursOf(day, [...rows.flatMap(row => row.sessions.flatMap(session => session.at)), ...(now === undefined ? [] : [now])])
   const from = hours[0]!, to = hours.at(-1)!
   const X = (at: number) => (at - from) / (to - from) * width
@@ -87,11 +87,12 @@ export function DayCard({ day, shown, onShown, block: read, now, running, active
       : <Card title={t(shown === 'today' ? 'next.today.nothing' : 'next.today.yesterday.nothing')} action={pick} />
   }
 
-  const top = rows[0]
-  const only = whole && rows.length === 1 && !untimed.length && sessions.list.length === sessions.count
-  const title = agree && top?.project && top.cost >= total.cost * MOST
-    ? t(`next.today.day.${only ? 'only' : 'most'}.${shown}`, { project: top.project, share: percentText(top.cost / Math.max(total.cost, sessions.cost)) })
+  const top = block.splits.project.rows[0], elsewhere = elsewhereOf(block)
+  const only = block.splits.project.rows.length === 1 && !block.splits.project.others && total.cost - top!.cost < 0.01
+  const title = agree && top?.name && top.cost >= total.cost * MOST
+    ? t(`next.today.day.${only ? 'only' : 'most'}.${shown}`, { project: top.name, share: percentText(top.cost / total.cost) })
     : plain
+  const also = !apart && elsewhere.cost > total.cost * LITTLE && counted('day.also', elsewhere.count, { project: elsewhere.name ?? '', amount: costText(elsewhere.cost, guess) })
 
   return (
     <Card title={title} hint={t(starts ? 'next.today.day.starts' : 'next.today.day.hint')} action={pick}>
@@ -156,9 +157,9 @@ export function DayCard({ day, shown, onShown, block: read, now, running, active
         {results && <li className="cb-sub" role="status">{outcome.running ? t('next.over.result.running') : outcome.error ? t('next.over.result.failed') : checked()}</li>}
         {results && <li><button type="button" className="cb-link" onClick={outcome.running ? outcome.stop : outcome.request}>{t(outcome.running ? 'next.over.result.stop' : 'next.over.result.again')}</button></li>}
       </ul>
-      {(untimed.length > 0 || sessions.list.length < sessions.count || apart) && (
+      {(untimed.length > 0 || sessions.list.length < sessions.count || apart || also) && (
         <p className="cb-hint cb-below">
-          {[untimed.length > 0 && counted('day.untimed', untimed.length, { amount: costText(untimed.reduce((sum, session) => sum + session.cost, 0), untimed.some(session => session.estimated)) }), sessions.list.length < sessions.count && t('next.over.sessions.costliest', { count: sessions.list.length }), apart].filter(Boolean).join(' ')}
+          {[untimed.length > 0 && counted('day.untimed', untimed.length, { amount: costText(untimed.reduce((sum, session) => sum + session.cost, 0), untimed.some(session => session.estimated)) }), sessions.list.length < sessions.count && t('next.over.sessions.costliest', { count: sessions.list.length }), apart, also].filter(Boolean).join(' ')}
         </p>
       )}
       {!results && (
