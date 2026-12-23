@@ -354,11 +354,11 @@ export function hourGrid(block: OverviewBlock): HourGrid | null {
 
 // --- this month ---
 
-export type MonthCourse = { month: string; days: number; now: number[]; before: number[] | null; soFar: number; end: number; beforeByNow: number | null; /** How many days the forecast rests on. Too few make none, and neither do uneven ones. */ basis: number; /** One day more or less like the costliest would move the end by a lot. */ uneven: boolean }
+export type MonthCourse = { month: string; days: number; now: number[]; before: number[] | null; soFar: number; end: number; beforeByNow: number | null; /** How many days the forecast rests on. Too few make none, and neither do uneven ones. */ basis: number; /** The last days differ so much that the end could be anything. */ uneven: boolean }
 
 const PACE_DAYS = 7
 const FEWEST_PACE_DAYS = 3
-const HOLDS = 0.75
+const MISS = 1 / 3
 
 /** Where this month ends if its remaining days cost the average of the last seven. */
 export function monthCourse(daily: DailyHistoryEntry[], firstDay: string | null, now: Date): MonthCourse {
@@ -376,10 +376,12 @@ export function monthCourse(daily: DailyHistoryEntry[], firstDay: string | null,
   const known = other && other.at(-1)! > 0 ? other : null
   const first = firstDay ?? daily[0]?.date ?? today, left = days - now.getDate()
   const recent = Array.from({ length: PACE_DAYS }, (_, i) => shiftDays(today, -i)).filter(day => day >= first).map(day => costs.get(day) ?? 0)
-  const sum = recent.reduce((a, cost) => a + cost, 0), enough = recent.length >= FEWEST_PACE_DAYS
-  const end = soFar + sum / recent.length * left
-  const uneven = enough && soFar + (sum - Math.max(...recent)) / (recent.length - 1) * left < end * HOLDS
-  const basis = enough && !uneven ? recent.length : 0
+  const count = recent.length, enough = count >= FEWEST_PACE_DAYS, average = recent.reduce((a, cost) => a + cost, 0) / count
+  const end = soFar + average * left
+  // How far the days left usually end up from that average, by how much the last ones differ.
+  const spread = Math.sqrt(recent.reduce((a, cost) => a + (cost - average) ** 2, 0) / (count - 1))
+  const uneven = enough && spread * Math.sqrt(left * (1 + left / count)) > end * MISS
+  const basis = enough && !uneven ? count : 0
   return {
     month, days, now: own, before: known, soFar, end: basis ? end : soFar, basis, uneven,
     beforeByNow: known ? known[Math.min(own.length, known.length) - 1] : null,

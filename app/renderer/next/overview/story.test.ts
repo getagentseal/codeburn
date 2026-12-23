@@ -232,7 +232,8 @@ describe('where the month ends', () => {
     expect(end(7, 100, 20).end).toBeCloseTo(433 + 9 * 328 / 7)
   })
 
-  it('gives no amount where a single day decides it, except when there is little left to decide', () => {
+  it('gives no amount where one or two days are nothing like the others, except when there is little left to decide', () => {
+    expect(monthCourse([...daily(1, 20, '2026-12', 4), ...daily(21, 21, '2026-12', 400), ...daily(22, 22, '2026-12', 600)], '2026-06-01', now)).toMatchObject({ uneven: true, basis: 0, end: 1080 })
     const course = (day: number) => monthCourse([...daily(1, day - 1, '2026-12', 4), ...daily(day, day, '2026-12', 400)], '2026-06-01', new Date(2026, 11, day, 12))
     expect(course(22)).toMatchObject({ uneven: true, basis: 0, soFar: 484, end: 484 })
     expect(course(30)).toMatchObject({ uneven: false, basis: 7 })
