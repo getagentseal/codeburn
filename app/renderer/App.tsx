@@ -48,7 +48,7 @@ import { useRefreshedLabel, type Refreshed } from './lib/refreshed'
 import { readDesign, useAccentColors, useDesign } from './next/design'
 import { BreakdownPage } from './next/breakdown/Breakdown'
 import { ComparePage } from './next/compare/Compare'
-import { Covers } from './next/Covers'
+import { coversOf } from './next/Covers'
 import { HistoryContext, ViewBar } from './next/frame/Bar'
 import { pageName, Sidebar as NextSidebar } from './next/frame/Sidebar'
 import { Notices } from './next/notices/Notices'
@@ -999,7 +999,8 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   const reportAccount = next && knownAccounts.current?.reports ? claudeConfigSource : null
   // Whether it can is not known before its first answer.
   const reportsReady = ready && (!claudeConfigSource || overview.data !== null || overview.error !== null)
-  const covers = <Covers page={section} account={claudeConfigSource !== null} limited={reportAccount !== null} />
+  const allComputers = requestedScope === 'combined' && !projectFiltered && !transientProject
+  const covers = coversOf(section, { computers: allComputers, account: claudeConfigSource !== null, limited: reportAccount !== null })
   const providerOptions = [
     { value: 'all', label: t('shell.provider.all') },
     ...visibleProviderEntries.map(entry => ({ value: entry.id, label: entry.label, muted: entry.idle })),
@@ -1101,7 +1102,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
                   provider, providerOptions, onProvider: onProviderSelect,
                   ...(page.account ? { accounts: knownAccounts.current, account: claudeConfigSource, onAccount: onConfigSelect, accountInPart: page.account === 'part' } : {}),
                   project: transientProject, onProject: codeburn.setTransientProject && !codeburn.ideScope ? selectProject : undefined,
-                  ...(page.computers ? { scope, scopeLocked: projectFiltered || transientProject !== null, onScope: onScopeChange } : {}),
+                  scope: allComputers ? 'combined' : 'local', scopeLocked: projectFiltered || transientProject !== null, onScope: onScopeChange, scopeElsewhere: !page.computers,
                   host: codeburn.ideScope ? <IdeScopePicker scope={codeburn.ideScope} /> : undefined,
                 }}
               />
@@ -1154,15 +1155,15 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
                 // was when that position was committed.
                 <Sessions period={period} provider={provider} range={customRange} refreshToken={refreshToken} detectedProviders={visibleProviderEntries} onProviderChange={onProviderSelect} ready={ready} filters={filters} onFiltersChange={next => commitNav({ filters: next, visibleCount: INITIAL_VISIBLE })} openSessionId={openSessionId} onSessionOpen={key => commitNav({ sessionId: key })} onSessionClose={() => commitNav({ sessionId: null })} sort={nav.sort as SessionSort} onSortChange={value => commitNav({ sort: value, visibleCount: INITIAL_VISIBLE })} visibleCount={nav.visibleCount} onVisibleCountChange={value => commitNav({ visibleCount: value })} />
               ) : section === 'pullRequests' && next ? (
-                <PullsPage overview={polledOverview} period={period} provider={provider} range={customRange} account={claudeConfigSource} onAccount={onConfigSelect} ways={ways} />
+                <PullsPage covers={covers} overview={polledOverview} period={period} provider={provider} range={customRange} account={claudeConfigSource} onAccount={onConfigSelect} ways={ways} />
               ) : section === 'pullRequests' ? (
                 <PullRequestsContent overview={polledOverview} period={period} provider={provider} range={customRange} onInvestigate={investigate} />
               ) : (section === 'spend' || section === 'models') && next ? (
-                <BreakdownPage view={section} period={period} provider={provider} range={customRange} overview={overview} configSource={claudeConfigSource} project={!!transientProject} refreshToken={refreshToken} ready={ready} ways={ways} />
+                <BreakdownPage covers={covers} view={section} period={period} provider={provider} range={customRange} overview={overview} configSource={claudeConfigSource} project={!!transientProject} refreshToken={refreshToken} ready={ready} ways={ways} />
               ) : section === 'spend' ? (
                 <SpendContent period={period} provider={provider} range={customRange} overview={overview} refreshToken={refreshToken} ready={ready} onInvestigate={investigate} />
               ) : section === 'optimize' && next ? (
-                <OptimizePage period={period} provider={provider} range={customRange} overview={overview} refreshToken={refreshToken} ready={reportsReady} configSource={claudeConfigSource} account={reportAccount} covers={covers} scope={scope} ways={ways} />
+                <OptimizePage period={period} provider={provider} range={customRange} overview={overview} refreshToken={refreshToken} ready={reportsReady} configSource={claudeConfigSource} account={reportAccount} covers={covers} ways={ways} />
               ) : section === 'optimize' ? (
                 <OptimizeContent period={period} provider={provider} range={customRange} overview={overview} refreshToken={refreshToken} ready={ready} configSource={claudeConfigSource} scope={scope} />
               ) : section === 'models' ? (

@@ -26,7 +26,7 @@ async function show(answer: MenubarPayload | object | null = fullAnswer(), over:
   if (answer === null) mocks.getBreakdown.mockReturnValue(new Promise(() => {}))
   else if ('current' in answer) mocks.getBreakdown.mockResolvedValue(answer)
   else mocks.getBreakdown.mockRejectedValue(answer)
-  const props: BreakdownProps = { view: 'spend', period: 'week', provider: 'all', range: null, overview: polled(shortAnswer()), configSource: null, project: false, ready: true, refreshToken: 0, ways, ...over }
+  const props: BreakdownProps = { view: 'spend', period: 'week', provider: 'all', range: null, overview: polled(shortAnswer()), configSource: null, project: false, covers: null, ready: true, refreshToken: 0, ways, ...over }
   const view = render(<BreakdownPage {...props} />)
   await act(async () => { await Promise.resolve() })
   return { ...view, again: async (next: Partial<BreakdownProps>) => { view.rerender(<BreakdownPage {...props} {...next} />); await act(async () => { await Promise.resolve() }) } }

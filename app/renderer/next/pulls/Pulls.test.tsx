@@ -24,7 +24,7 @@ const many = (rows: Pull[]) => samplePulls({ rows, attributedCost: rows.reduce((
 
 let width = 0
 function show(data: MenubarPayload | null = payload(), over: Partial<PullsProps> = {}) {
-  const props: PullsProps = { overview: polled(data), period: 'week', provider: 'all', range: null, account: null, onAccount, ways, ...over }
+  const props: PullsProps = { overview: polled(data), period: 'week', provider: 'all', range: null, account: null, onAccount, covers: null, ways, ...over }
   const view = render(<PullsPage {...props} />)
   return { ...view, again: (next: Partial<PullsProps>) => view.rerender(<PullsPage {...props} {...next} />) }
 }
@@ -124,8 +124,8 @@ describe('the figures', () => {
   })
 
   it('say that only this computer is counted when several are shown', () => {
-    show({ ...payload(), combined: { perDevice: [], combined: {} } } as unknown as MenubarPayload)
-    expect(text()).toContain('Only the sessions on this computer are counted here.')
+    show({ ...payload(), combined: { perDevice: [], combined: {} } } as unknown as MenubarPayload, { covers: <p>One computer</p> })
+    expect(document.querySelector('header .cb-pulls-roomy + p, header .cb-figures + p, header div + p')!.textContent).toBe('One computer')
     expect(text()).toContain('Cost on this computer$100.00')
     expect(text()).not.toContain('Cost on the Overview')
   })

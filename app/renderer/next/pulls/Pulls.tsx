@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { CliErrorPanel } from '../../components/CliErrorPanel'
 import type { Polled } from '../../hooks/usePolled'
@@ -26,10 +26,11 @@ export type PullsProps = {
   /** The chosen Claude account. */
   account: string | null
   onAccount: (id: string) => void
+  covers: ReactNode
   ways: Ways
 }
 
-export function PullsPage({ overview, period, provider, range, account, onAccount, ways }: PullsProps) {
+export function PullsPage({ overview, period, provider, range, account, onAccount, covers, ways }: PullsProps) {
   const { data, error } = overview
   const [chosen, setChosen] = useState<{ url: string; from?: 'chart' } | null>(null)
 
@@ -59,7 +60,7 @@ export function PullsPage({ overview, period, provider, range, account, onAccoun
 
   const pulls = data.current.pullRequests, when = whenText(period, range, data.overview?.firstDay ?? null)
   const failed = error && <Stale error={error} />
-  if (!pulls?.rows.length) return <Page ref={page}>{failed && <header>{failed}</header>}<None data={data} period={period} range={range} when={when} /></Page>
+  if (!pulls?.rows.length) return <Page ref={page}>{(covers || failed) && <header>{covers}{failed}</header>}<None data={data} period={period} range={range} when={when} /></Page>
 
   // While sessions are still being read, what is missing isn't gone.
   const rest = data.hydration?.complete === false ? null : restOf(pulls, data.current.cost, data.overview)
@@ -69,7 +70,7 @@ export function PullsPage({ overview, period, provider, range, account, onAccoun
     <Page ref={page}>
       <header>
         <Figures pulls={pulls} total={data.overview?.total.cost ?? data.current.cost} when={when} />
-        {data.combined && <p className="cb-hint">{t('next.pulls.here')}</p>}
+        {covers}
         {failed}
       </header>
       <PullList pulls={pulls} chosen={chosen} onChoose={url => setChosen(url === null ? null : { url })} unpriced={unpriced} ways={ways} />

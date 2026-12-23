@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 
 import { CliErrorPanel } from '../../components/CliErrorPanel'
 import { usePolled, type Polled } from '../../hooks/usePolled'
@@ -31,6 +31,7 @@ export type BreakdownProps = {
   configSource: string | null
   /** The page shows one project. */
   project: boolean
+  covers: ReactNode
   ready: boolean
   refreshToken: number
   ways: Ways
@@ -38,7 +39,7 @@ export type BreakdownProps = {
 
 const FIRST = { spend: 'project', models: 'model' } as const
 
-export function BreakdownPage({ view, period, provider, range, overview, configSource, project, ready, refreshToken, ways }: BreakdownProps) {
+export function BreakdownPage({ view, period, provider, range, overview, configSource, project, covers, ready, refreshToken, ways }: BreakdownProps) {
   const [shown, setShown] = useState<{ view: typeof view; by: By }>({ view, by: FIRST[view] })
   if (shown.view !== view) setShown({ view, by: FIRST[view] })
 
@@ -68,7 +69,7 @@ export function BreakdownPage({ view, period, provider, range, overview, configS
   if (total.calls === 0 && total.cost <= 0) {
     const filtered = project || provider !== 'all' || !!configSource
     const why = data.hydration?.complete === false ? 'loading' : !firstDay ? 'nothing.ever' : range && range.to < firstDay ? 'nothing.before' : filtered ? 'nothing.filtered' : 'nothing.period'
-    return <Page><header><p className="cb-lead">{t(`next.over.${why}`, firstDay ? { day: plainDay(firstDay) } : undefined)}</p>{status}</header>{why === 'loading' && <Ghosts />}</Page>
+    return <Page><header><p className="cb-lead">{t(`next.over.${why}`, firstDay ? { day: plainDay(firstDay) } : undefined)}</p>{covers}{status}</header>{why === 'loading' && <Ghosts />}</Page>
   }
 
   const coming = !full && !error
@@ -80,7 +81,7 @@ export function BreakdownPage({ view, period, provider, range, overview, configS
   const known = down?.models.reduce((sum, row) => sum + row.cost, 0) ?? 0, lost = known < total.cost * 0.995 ? total.cost - known : 0
   return (
     <Page>
-      <header><Figures data={data} compared={compared} than={than} when={when} project={project} />{status}</header>
+      <header><Figures data={data} compared={compared} than={than} when={when} project={project} />{covers}{status}</header>
       {by && (
         <div className="cb-by cb-breakdown-by">
           <span aria-hidden="true">{t('next.over.chart.by')}</span>

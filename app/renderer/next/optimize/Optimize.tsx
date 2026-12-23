@@ -10,7 +10,7 @@ import { codeburn } from '../../lib/ipc'
 import { providerLabel } from '../../lib/providers'
 import { reportMemoKey } from '../../lib/reportMemoKey'
 import { formatStepDuration } from '../../lib/story'
-import type { ActReportJson, DateRange, MenubarPayload, OptimizeJsonReport, Period, Scope, SessionDrillRow } from '../../lib/types'
+import type { ActReportJson, DateRange, MenubarPayload, OptimizeJsonReport, Period, SessionDrillRow } from '../../lib/types'
 import { sessionRowKey } from '../../sections/Sessions'
 import { type Figure, FigureList } from '../Figures'
 import { Card, Ghost, Page } from '../overview/Card'
@@ -37,14 +37,13 @@ export type OptimizeProps = {
   /** The account the report itself is limited to. An older tool can't. */
   account: string | null
   covers: ReactNode
-  scope: Scope
   ways: Ways
 }
 
 /** The sessions the findings and the check name by their ids. */
 export type SessionWays = { listed: Listed; nameOf: (row: SessionDrillRow) => string; open: (row: SessionDrillRow) => void; reading: boolean; unnamed: string }
 
-export function OptimizePage({ period, provider, range, overview, refreshToken, ready, configSource, account, covers, scope, ways }: OptimizeProps) {
+export function OptimizePage({ period, provider, range, overview, refreshToken, ready, configSource, account, covers, ways }: OptimizeProps) {
   const { data } = overview
   const found = usePolled<OptimizeJsonReport>(
     () => codeburn.getOptimizeReport(period, provider, range ?? undefined, false, account),
@@ -78,7 +77,7 @@ export function OptimizePage({ period, provider, range, overview, refreshToken, 
     const reading = data.hydration?.complete === false
     return (
       <Page>
-        <header><p className="cb-lead">{t(reading ? 'next.over.loading' : !known ? 'next.over.nothing.ever' : range && range.to < known ? 'next.over.nothing.before' : provider !== 'all' || configSource ? 'next.over.nothing.filtered' : 'next.over.nothing.period', known ? { day: plainDay(known) } : undefined)}</p></header>
+        <header><p className="cb-lead">{t(reading ? 'next.over.loading' : !known ? 'next.over.nothing.ever' : range && range.to < known ? 'next.over.nothing.before' : provider !== 'all' || configSource ? 'next.over.nothing.filtered' : 'next.over.nothing.period', known ? { day: plainDay(known) } : undefined)}</p>{covers}</header>
         {!reading && !!fixes?.length && fixesCard}
       </Page>
     )
@@ -88,7 +87,6 @@ export function OptimizePage({ period, provider, range, overview, refreshToken, 
     <Page>
       <header>
         {figures.length > 0 && <FigureList figures={figures} />}
-        {scope === 'combined' && <p className="cb-hint">{t('next.optimize.thisComputer')}</p>}
         {covers}
         {list.error && !list.data && <p className="cb-hint" role="status">{t('next.optimize.names.failed', { reason: list.error.message })}</p>}
         {stale && <Stale error={stale} />}

@@ -22,7 +22,7 @@ const polled = (data: MenubarPayload | null, over: Partial<Polled<MenubarPayload
 const settle = () => act(async () => { for (let i = 0; i < 8; i++) await Promise.resolve() })
 
 async function show(overview: MenubarPayload | null = payload(), over: Partial<OptimizeProps> = {}) {
-  const props: OptimizeProps = { period: 'week', provider: 'all', range: null, overview: polled(overview), refreshToken: 0, ready: true, configSource: null, account: null, covers: null, scope: 'local', ways, ...over }
+  const props: OptimizeProps = { period: 'week', provider: 'all', range: null, overview: polled(overview), refreshToken: 0, ready: true, configSource: null, account: null, covers: null, ways, ...over }
   const view = render(<OptimizePage {...props} />)
   await settle()
   return { ...view, again: async (next: Partial<OptimizeProps>) => { view.rerender(<OptimizePage {...props} {...next} />); await settle() } }
@@ -557,8 +557,8 @@ describe('the page', () => {
   })
 
   it('says whose numbers these are', async () => {
-    await show(payload(), { scope: 'combined' })
-    expect(document.querySelector('header')!.textContent).toContain('This page is about this computer only.')
+    await show(payload(), { covers: <p>One account</p> })
+    expect(document.querySelector('header .cb-figures + p')!.textContent).toBe('One account')
   })
 
   it('has words for a period without usage', async () => {

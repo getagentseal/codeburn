@@ -1318,6 +1318,34 @@ describe('the new design', () => {
     }
   })
 
+  it('says on every page that only knows this computer that the others are missing, and keeps the choice in sight', async () => {
+    localStorage.setItem('codeburn.scope', 'combined')
+    mocks.getOverview.mockResolvedValue(samplePayload(sampleBlock(), currentSample()))
+    mocks.getBreakdown.mockResolvedValue(samplePayload(sampleBlock(), currentSample()))
+    mocks.getCompareModels.mockResolvedValue([])
+    mocks.getPeriodCompare.mockResolvedValue(periodSample())
+    const said = () => screen.queryAllByText('Only the sessions on this computer are counted here.').length
+    render(<App />)
+    await waitFor(() => expect(document.querySelector('.cb-figures')).not.toBeNull())
+    expect([chips(), said()]).toEqual([['All computers'], 0])
+    fireEvent.keyDown(document, { key: 't', metaKey: true })
+    expect(await screen.findByRole('heading', { level: 1, name: 'Today' })).toBeInTheDocument()
+    expect(chips()).toEqual(['All computers'])
+    for (const key of ['2', '3', '4', '5', '6', '7', '9']) {
+      fireEvent.keyDown(document, { key, metaKey: true })
+      await waitFor(() => expect([key, said()]).toEqual([key, 1]))
+      expect(chips()).toEqual(['All computers'])
+    }
+    filterMenu()
+    const here = screen.getByRole('radio', { name: 'This computer' })
+    here.focus()
+    fireEvent.click(here)
+    expect([chips(), said(), document.activeElement]).toEqual([[], 0, here])
+    filterMenu()
+    filterMenu()
+    expect(screen.queryByRole('radio', { name: 'This computer' })).toBeNull()
+  })
+
   it('keeps the accounts on offer while the numbers of the chosen one load, and never shows an id', async () => {
     mocks.getOverview.mockResolvedValue(withConfigs(overviewPayload()))
     render(<App />)
