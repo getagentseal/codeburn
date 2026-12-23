@@ -103,7 +103,7 @@ function Table({ listing, data, block, compared, coming, rows, chosen, onChoose,
     return amount.why ? <span className="cb-sub" title={amount.why}>{amount.text}</span> : <b>{amount.text}</b>
   }
   return (
-    <table className="cb-table cb-breakdown-table">
+    <table className="cb-table cb-breakdown-table" aria-label={t('next.breakdown.title.plain', { what: unitName(by, unit), by: t(`next.breakdown.by.${by}`) })}>
       <thead>
         <tr>
           <th aria-sort={sorting('name')}><button type="button" onClick={() => onSort('name')}>{t(`next.breakdown.split.${by}`)}</button></th>

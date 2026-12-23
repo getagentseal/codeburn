@@ -249,7 +249,7 @@ type Row = { key: string; name: string; was: string; is: string; change: string 
 
 function Changes({ rows, basis }: { rows: Row[]; basis: Basis }) {
   return (
-    <table className="cb-table cb-compare-numbers">
+    <table className="cb-table cb-compare-numbers" aria-label={t('next.compare.numbers')}>
       <thead><tr><th scope="col">{t('next.compare.all.what')}</th><th scope="col" className="r"><Head look="cb-was" range={basis.before.range} /></th><th scope="col" className="r"><Head look="cb-is" range={basis.now.range} /></th><th scope="col" className="r">{t('next.over.moves.change')}</th></tr></thead>
       <tbody>{rows.map(row => <tr key={row.key}><td>{row.name}</td><td className="r cb-sub">{row.was}</td><td className="r"><b>{row.is}</b></td><td className="r cb-sub">{row.change}</td></tr>)}</tbody>
     </table>

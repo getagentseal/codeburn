@@ -43,7 +43,7 @@ export function TokensCard({ models, lost, ways }: { models: BreakdownBlock['mod
           </ul>
         </div>
       )}
-      <table className="cb-table cb-breakdown-tokens">
+      <table className="cb-table cb-breakdown-tokens" aria-label={t('next.breakdown.tokens.title')}>
         <thead>
           <tr>
             <th>{t('next.over.split.model')}</th><th className="r cb-breakdown-b">{t('next.over.figures.calls')}</th>

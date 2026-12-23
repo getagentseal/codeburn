@@ -122,7 +122,7 @@ export function SessionList(props: Props) {
         </div>
       )}
       {entries.length > 0 && (
-        <table className="cb-table">
+        <table className="cb-table" aria-label={t('next.over.figures.sessions')}>
           <thead>
             <tr>
               {columns.map(column => (

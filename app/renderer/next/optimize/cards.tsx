@@ -26,11 +26,11 @@ export function ReworkCard({ current, ways }: { current: Current; ways: Ways }) 
   const { rows, rest } = reworkOf(retryTax, by)
   const shown = firstOf(rows, ROWS)
   const others = rest + rows.slice(shown.length).reduce((sum, row) => sum + row.cost, 0)
-  const counted = rows.some(row => row.edits !== undefined)
+  const counted = rows.some(row => row.edits !== undefined), title = t('next.optimize.rework.title', { amount: formatMoney(retryTax.totalUSD) })
   return (
-    <Card title={t('next.optimize.rework.title', { amount: formatMoney(retryTax.totalUSD) })} hint={t('next.optimize.rework.hint')}>
+    <Card title={title} hint={t('next.optimize.rework.hint')}>
       {both && <div className="cb-optimize-tabs"><Segments look="small" label={t('next.optimize.rework.by')} value={by} onChange={setChosen} options={(['work', 'model'] as const).map(value => ({ value, label: t(`next.over.split.${value}`) }))} /></div>}
-      <table className="cb-table cb-optimize-rework">
+      <table className="cb-table cb-optimize-rework" aria-label={title}>
         <thead><tr><th>{t(`next.over.split.${by}`)}</th>{counted && <th className="r">{t('next.optimize.rework.redone')}</th>}<th className="r">{t('next.over.cost')}</th></tr></thead>
         <tbody>
           {shown.map(row => (
@@ -98,7 +98,7 @@ export function FilesCard({ files }: { files: NonNullable<OptimizeJsonReport['to
   const placeOf = ({ path, project }: typeof top) => [several && project, path.includes('/') && path.slice(0, path.lastIndexOf('/'))].filter(Boolean).join(', ')
   return (
     <Card title={top.sessions > 1 && top.sessions > (again[1]?.sessions ?? 0) ? t('next.optimize.files.top', { name: nameOf(top.path), sessions: formatCount(top.sessions, 'session') }) : t('next.optimize.files.title')} hint={t('next.optimize.files.hint')}>
-      <table className="cb-table">
+      <table className="cb-table" aria-label={t('next.optimize.files.title')}>
         <thead><tr><th>{t('next.optimize.files.file')}</th><th className="r">{t('next.optimize.files.sessions')}</th><th className="r">{t('next.optimize.files.edits')}</th></tr></thead>
         <tbody>
           {shown.map((file, i) => (

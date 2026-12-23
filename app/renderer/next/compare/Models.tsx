@@ -174,7 +174,7 @@ function Kinds({ report, names, workName, ways }: { report: CompareJsonReport; n
       </>}
       {rows.length > 0 && thin.length > 0 && <p className="cb-hint cb-below">{t(`next.compare.kinds.${by}.few`, { kinds: thin.map(kind => kind.name).join(', ') })}</p>}
       {rows.length === 0 && thin.length > 0 && (
-        <table className="cb-table cb-compare-both">
+        <table className="cb-table cb-compare-both" aria-label={title}>
           <thead><tr><th scope="col">{t('next.over.split.work')}</th>{SIDES.map(which => <th key={which} scope="col" className="r"><i className="cb-dot round" style={{ '--c': COLORS[which] }} /> <span className="cb-cut">{names[which]}</span></th>)}</tr></thead>
           <tbody>{thin.sort((x, y) => Math.min(y.a, y.b) - Math.min(x.a, x.b) || y.a + y.b - x.a - x.b).slice(0, 6).map(kind => <tr key={kind.category}><td>{kind.name}</td>{SIDES.map(which => <td key={which} className="r">{formatCount(kind[which], by === 'cost' ? 'session' : 'edit')}</td>)}</tr>)}</tbody>
         </table>
@@ -233,7 +233,7 @@ function All({ report, names }: { report: CompareJsonReport; names: Pair<string>
   return (
     <Card className={open ? undefined : 'cb-compare-closed'} title={t('next.compare.all')} hint={t('next.compare.all.hint')} action={<button type="button" className="cb-link" aria-expanded={open} onClick={() => setOpen(!open)}>{t(open ? 'next.compare.alike.hide' : 'next.compare.alike.show')}</button>}>
       {open && <div className="cb-compare-alike">{tables.map((rows, i) => (
-        <div key={i}><table className="cb-table cb-compare-both">
+        <div key={i}><table className="cb-table cb-compare-both" aria-label={t('next.compare.all')}>
           <thead><tr><th scope="col">{t('next.compare.all.what')}</th>{SIDES.map(side => <th key={side} scope="col" className="r"><i className="cb-dot round" style={{ '--c': COLORS[side] }} /> <span className="cb-cut">{names[side]}</span></th>)}</tr></thead>
           <tbody>{rows.map(([key, x, y]) => <tr key={key}><td>{t(key)}</td><td className="r">{x}</td><td className="r">{y}</td></tr>)}</tbody>
         </table></div>

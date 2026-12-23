@@ -175,7 +175,7 @@ function Group({ data, band, names, sessions, toolName, places, ways }: { data: 
           <p className="cb-hint">{t('next.compare.alike.chart')}</p>
         </div>
       )}
-      <div><table className="cb-table cb-compare-both">
+      <div><table className="cb-table cb-compare-both" aria-label={t('next.compare.alike')}>
         <thead><tr><th scope="col">{t('next.compare.alike.one')}</th>{SIDES.map(which => <th key={which} scope="col" className="r"><i className="cb-dot round" style={{ '--c': COLORS[which] }} /> <span className="cb-cut">{names[which]}</span></th>)}</tr></thead>
         <tbody>{rows.map(([key, of]) => <tr key={key}><td>{t(`next.compare.alike.${key}`)}</td>{SIDES.map(which => <td key={which} className="r">{of(both[which].stats)}</td>)}</tr>)}</tbody>
       </table></div>

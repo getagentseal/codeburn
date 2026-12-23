@@ -202,7 +202,7 @@ export function ModelsCard({ block, whole, unpriced, ways }: { block: OverviewBl
           : t('next.over.models.apart', { high: prices.high, low: prices.low, times: prices.times.toLocaleString(localeTag(), { maximumFractionDigits: 1, minimumFractionDigits: prices.times < 10 ? 1 : 0 }) })
   return (
     <Card title={title} hint={t('next.over.models.hint')} action={rows.length > 1 && <button type="button" className="cb-link" onClick={() => ways.go('compare')}>{t('next.over.models.compare')}</button>}>
-      <table className="cb-table cb-models">
+      <table className="cb-table cb-models" aria-label={t('next.over.models.title')}>
         <thead><tr><th>{t('next.over.split.model')}</th><th className="r">{t('next.over.cost')}</th><th className="r">{t('next.over.models.prompt')}</th><th className="r">{t('next.over.models.firstTry')}</th></tr></thead>
         <tbody>
           {rows.slice(0, MODELS).map(row => (

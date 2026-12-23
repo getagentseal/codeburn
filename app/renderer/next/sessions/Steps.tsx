@@ -98,7 +98,7 @@ function Call({ step, last }: { step: ModelStep; last: boolean }) {
         {step.failure ? t('next.sess.call.failed', { model: step.model, time, reason: t(`next.sess.call.reason.${step.failure === 'API error' ? 'error' : step.failure}`) }) : asked > 0 ? many('call.asked', asked, { model: step.model, time }) : t(step.answer || last ? 'next.sess.call.answer' : 'next.sess.call.none', { model: step.model, time })}
         {share !== null && ` ${t('next.sess.call.cache', { share: percentText(share) })}`}
       </p>
-      <table className="cb-paid">
+      <table className="cb-paid" aria-label={t('next.sess.paid')}>
         <thead><tr><th>{t('next.sess.paid')}</th><th>{t('next.sess.col.tokens')}</th><th>{t('next.sess.col.cost')}</th></tr></thead>
         <tbody>
           {rows.map(row => <tr key={row.name}><td><i className="cb-dot" style={{ '--c': row.color }} /> {row.name}{row.hint && <small className="cb-sub"> {row.hint}</small>}</td><td>{row.tokens === null ? '' : tokensText(row.tokens)}</td><td>{known ? fineMoney(row.cost) : ''}</td></tr>)}
