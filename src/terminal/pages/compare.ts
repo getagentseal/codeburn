@@ -39,7 +39,7 @@ export function comparePage(ctx: Context, area: Area): void {
     return
   }
   const [left, right] = pair, key = pairKey(left.model, right.model), report = data.comparisons[key], results = state.compareTab === 'results'
-  const lines = report ? results ? resultLines(ctx, report) : habitLines(ctx, left, right, report) : []
+  const lines = report ? results ? resultLines(ctx, report, Math.min(left.editTurns, right.editTurns) < FEW_EDITS) : habitLines(ctx, left, right, report) : []
   const airy = lines.length * 2 + 7 <= box.h, step = airy ? 2 : 1, above = airy ? 4 : 2
   const room = panel(screen, { ...box, h: Math.min(box.h, Math.max(8, above + lines.length * step + 3)) }, 'purple', {
     note: box.w >= WIDTH.paired ? 'click a name to change it' : '',
@@ -79,15 +79,16 @@ const winner = (side: string): Row['better'] => side === 'a' || side === 'b' ? s
 const metricRow = (ctx: Context, metric: ComparisonRow): Row =>
   ({ name: METRIC_NAMES[metric.label] ?? metric.label, left: metric.valueA, right: metric.valueB, format: format(ctx, metric.formatFn), better: winner(metric.winner), ...(metric.formatFn === 'percent' ? { most: ALL } : {}) })
 
+const FROM_EDITS = ['One-shot rate', 'Retry rate', 'Cost / edit']
 const ABOUT_HABITS = ['Self-correction', 'Output tok / call']
 const categoryName = (category: string): string => category in CATEGORY_LABELS ? CATEGORY_LABELS[category as TaskCategory] : category
 
-function resultLines(ctx: Context, report: CompareJsonReport): Line[] {
+function resultLines(ctx: Context, report: CompareJsonReport, fewEdits: boolean): Line[] {
   const work = report.categories.filter(category => category.editTurnsA && category.editTurnsB)
     .map((category): Row => ({ name: categoryName(category.category), left: category.oneShotRateA, right: category.oneShotRateB, format: percents, most: ALL,
       better: Math.min(category.editTurnsA, category.editTurnsB) < FEW_EDITS ? null : winner(category.winner), edits: { a: category.editTurnsA, b: category.editTurnsB },
     }))
-  return [...report.metrics.filter(metric => !ABOUT_HABITS.includes(metric.label)).map(metric => metricRow(ctx, metric)), ...(work.length ? ['Right first time, by work', ...work] : [])]
+  return [...report.metrics.filter(metric => !ABOUT_HABITS.includes(metric.label)).map((metric): Row => ({ ...metricRow(ctx, metric), ...(fewEdits && FROM_EDITS.includes(metric.label) ? { better: null } : {}) })), ...(work.length ? ['Right first time, by work', ...work] : [])]
 }
 
 const DAY = 86_400_000

@@ -406,8 +406,9 @@ describe('session cost diagnosis: content', () => {
     expect(redact('postgres://app:pa55w0rd@db.internal:5432/main')).toBe('postgres://app:••••@db.internal:5432/main')
   })
 
-  it('leaves a plain word after "secret" or "token", which no real one is', () => {
+  it('leaves a topic after "secret" or "token", and hides every other word there', () => {
     for (const text of ['Add webhook secret rotation UI', 'Token counting.', '(API token management)', 'Fix authorization middleware', 'Password validation', 'the password strength, again']) expect(redact(text)).toBe(text)
+    for (const text of ['Authorization: Bearer mysecrettoken', '--token supersecret', 'gh auth login --with-token abcdefghijkl', 'api_key abcdefghijkl', 'X-Api-Key letmeinplease', 'secret Letmeinplease!', 'token rotationsecret']) expect(redact(text), text).toMatch(/ ••••$/)
     const masked: Array<[string, string]> = [
       ['secret hunter2hunter2', 'secret ••••'], ['token ABCDEFGHIJ', 'token ••••'], ['token aBcDeFgHiJ', 'token ••••'], ['Bearer abcdefghijklmnopq', 'Bearer ••••'], ['token header.payload.signature', 'token ••••'],
       ['password letmeinplease', 'password ••••'], ['Password Validation123', 'Password ••••'], ['secret=rotation', 'secret=••••'], ['token: counting', 'token: ••••'], ['secret rotation token abcd1234efgh', 'secret rotation token ••••'],

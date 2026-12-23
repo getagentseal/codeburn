@@ -186,7 +186,7 @@ export class App {
     })
     this.isLent = false
     this.painter.forget()
-    this.store.forget(FINDINGS_KEY)
+    this.stores.forget(FINDINGS_KEY)
     this.refresh()
     this.draw()
   }

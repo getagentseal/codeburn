@@ -1,7 +1,7 @@
 /// Breakdown, Day: every day of a period with its exact cost, or every hour of one day, and what was done in it.
 
 import { dayBeside } from '../data/data.js'
-import { inBucket, type PeriodView, type Tokens } from '../data/period.js'
+import { inBucket, type PeriodView, type Tokens, unpricedSessions } from '../data/period.js'
 import { count, dateOf, percent } from '../draw/numbers.js'
 import { type Column, list, panel, type PanelOptions } from '../draw/parts.js'
 import type { Area } from '../draw/screen.js'
@@ -11,24 +11,28 @@ import { kindColumns } from '../panels/splits.js'
 import type { Action, BucketId } from '../state.js'
 
 /// `id` is null for what lies before the first day CodeBurn keeps by itself.
-type Row = { id: BucketId | null; name: string; cost: number; tokens: Tokens; calls: number | null; atLeast?: boolean }
+type Row = { id: BucketId | null; name: string; cost: number | null; tokens: Tokens | null; calls: number | null; atLeast?: boolean }
 
 const LIST = 'breakdown-day', LOWEST_LIST = 6
 
 export function dayRows(ctx: Context, period: PeriodView): Row[] {
-  const unpriced = period.sessionList.filter(session => session.cost === null || session.atLeast)
-  return usedRows(ctx, period).map(row => ({ ...row, atLeast: row.id === null ? period.atLeast : unpriced.some(session => inBucket(session, row.id!, period.to)) }))
+  const unpriced = unpricedSessions(period)
+  return usedRows(ctx, period).map(row => {
+    const atLeast = row.id === null ? period.atLeast : unpriced.some(session => inBucket(session, row.id!, period.to))
+    return { ...row, cost: atLeast ? row.cost || null : row.cost, atLeast }
+  })
 }
 
-function usedRows(ctx: Context, period: PeriodView): Row[] {
+function usedRows(ctx: Context, period: PeriodView): Array<Row & { cost: number }> {
   if (period.unit === 'hour') {
-    const hours = period.buckets.map(({ id, cost, tokens }): Row => ({ id, name: bucketName(period, id), cost, tokens: { sum: tokens, kinds: null }, calls: null }))
-    return [...hours, { id: null, name: 'At an unknown hour', cost: period.unplaced, tokens: { sum: period.unplacedTokens, kinds: null }, calls: null }].filter(({ cost, tokens }) => cost >= 0.005 || tokens.sum >= 1)
+    return [...period.buckets.map(({ id, cost, tokens }) => ({ id, name: bucketName(period, id), cost, tokens })), { id: null, name: 'At an unknown hour', cost: period.unplaced, tokens: period.unplacedTokens }]
+      .filter(({ cost, tokens }) => cost >= 0.005 || tokens >= 1).map(row => ({ ...row, tokens: row.tokens ? { sum: row.tokens, kinds: null } : null, calls: null }))
   }
-  const days = [...ctx.data.daily].filter(([day, { cost, tokens }]) => day >= period.from && day <= period.to && (cost > 0 || tokens.sum > 0)), otherYear = period.from.slice(0, 4) !== period.to.slice(0, 4) || dateOf(period.to).getFullYear() !== ctx.now.getFullYear()
-  const rows = days.map(([day, use]): Row => ({ id: day, name: bucketName({ ...period, unit: 'day' }, day) + (otherYear ? ` ${day.slice(0, 4)}` : ''), ...use })).reverse()
-  const missing = period.cost - days.reduce((sum, [, { cost }]) => sum + cost, 0), { input, output, read, written } = period.tokens, tokens = input + output + read + written - days.reduce((sum, [, use]) => sum + use.tokens.sum, 0)
-  return missing >= 0.005 && days.length ? [...rows, { id: null, name: 'Before these days', cost: missing, tokens: { sum: Math.max(0, tokens), kinds: null }, calls: null }] : rows
+  const days = [...ctx.data.daily].filter(([day, { cost, tokens }]) => day >= period.from && day <= period.to && (cost > 0 || tokens === null || tokens.sum > 0)), otherYear = period.from.slice(0, 4) !== period.to.slice(0, 4) || dateOf(period.to).getFullYear() !== ctx.now.getFullYear()
+  const rows = days.map(([day, use]) => ({ id: day, name: bucketName({ ...period, unit: 'day' }, day) + (otherYear ? ` ${day.slice(0, 4)}` : ''), ...use })).reverse()
+  const missing = period.cost - days.reduce((sum, [, { cost }]) => sum + cost, 0), { input, output, read, written } = period.tokens, isKept = days.every(([, use]) => use.tokens)
+  const tokens = Math.max(0, input + output + read + written - days.reduce((sum, [, use]) => sum + (use.tokens?.sum ?? 0), 0))
+  return missing >= 0.005 && days.length ? [...rows, { id: null, name: 'Before these days', cost: missing, tokens: isKept ? { sum: tokens, kinds: null } : null, calls: null }] : rows
 }
 
 export function dayPage(ctx: Context, area: Area, period: PeriodView, tabs: PanelOptions['tabs']): void {
@@ -38,7 +42,7 @@ export function dayPage(ctx: Context, area: Area, period: PeriodView, tabs: Pane
   const room = panel(screen, table, 'blue', { tabs, note: byTokens(ctx) ? '' : atLeast(ctx, period.atLeast) + data.money.full(period.cost) })
   const details: Array<Column<Row>> = [
     ...(byTokens(ctx) ? kindColumns(rows) : [{ text: (row: Row) => row.calls === null ? '' : count(row.calls), leaves: 2, head: rows.some(row => row.calls !== null) ? 'calls' : undefined }]),
-    { text: row => all ? percent((sizeOf(ctx, row) ?? 0) / all) : '?', leaves: 1, head: 'share' },
+    { text: row => { const size = sizeOf(ctx, row); return size === null || !all ? '?' : percent(size / all) }, leaves: 1, head: 'share' },
   ]
   list(screen, room, rows, {
     id: LIST, scroll: state.scroll[LIST] ?? 0, heads: true, barRoom: 16, name: row => row.name, rowId: id, nameTone: row => row.id === null ? 'sub' : 'ink', bar: row => (sizeOf(ctx, row) ?? 0) / most, chosen: row => row === chosen,

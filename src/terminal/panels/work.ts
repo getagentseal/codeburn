@@ -7,7 +7,7 @@ import { list, panel } from '../draw/parts.js'
 import type { Area } from '../draw/screen.js'
 import type { Tone } from '../draw/theme.js'
 import type { Action } from '../state.js'
-import { atLeast, type Context, shownPeriod, waiting } from './context.js'
+import { amount, atLeast, type Context, shownPeriod, waiting } from './context.js'
 
 type Measure = {
   title: string
@@ -20,19 +20,19 @@ type Measure = {
 type Row = { name: string; value: number; text: string; times?: string }
 
 const calls = (rows: Array<{ name: string; calls: number }>): Row[] => rows.map(row => ({ name: row.name, value: row.calls, text: count(row.calls) }))
-const costs = (ctx: Context, rows: Array<{ name: string; cost: number; calls?: number }>): Row[] =>
-  rows.map(row => ({ name: row.name, value: row.cost, text: ctx.data.money.short(row.cost), times: row.calls === undefined ? undefined : `${count(row.calls)}x` }))
+const costs = (ctx: Context, { atLeast }: PeriodView, rows: Array<{ name: string; cost: number; calls?: number }>): Row[] =>
+  rows.map(row => ({ name: row.name, value: row.cost, text: amount(ctx, { cost: row.cost || !atLeast ? row.cost : null }, 0), times: row.calls === undefined ? undefined : `${count(row.calls)}x` }))
 
 const MEASURES = {
   tools: { title: 'Agent tools', tone: 'teal', unit: 'calls', cut: 10, rows: (_, period) => calls(period.tools) },
   shell: { title: 'Shell commands', tone: 'amber', unit: 'calls', rows: ctx => { const rows = ctx.data.shell[shownPeriodId(ctx)]; return rows ? calls(rows) : null } },
   servers: { title: 'MCP servers', tone: 'pink', unit: 'calls', cut: 10, rows: (_, period) => calls(period.servers) },
-  skills: { title: 'Skills and agents', tone: 'violet', unit: 'cost', rows: (ctx, period) => costs(ctx, period.skills) },
+  skills: { title: 'Skills and agents', tone: 'violet', unit: 'cost', rows: (ctx, period) => costs(ctx, period, period.skills) },
   tokens: {
     title: 'Tokens', tone: 'blue', unit: 'all tools', rows: (ctx, { tokens, tokensAtLeast: least }) => [['Read again', tokens.read], ['Kept for reuse', tokens.written], ['New input', tokens.input], ['Answers', tokens.output]]
       .map(([name, value]) => ({ name: name as string, value: value as number, text: least && !value ? '?' : atLeast(ctx, least) + compact(value as number) })),
   },
-  accounts: { title: 'Claude accounts', tone: 'green', unit: 'cost', rows: (ctx, period) => costs(ctx, period.accounts.filter(account => account.cost > 0)) },
+  accounts: { title: 'Claude accounts', tone: 'green', unit: 'cost', rows: (ctx, period) => costs(ctx, period, period.accounts.filter(account => account.cost > 0)) },
 } satisfies Record<string, Measure>
 
 export type MeasureId = keyof typeof MEASURES

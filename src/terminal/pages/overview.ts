@@ -51,7 +51,7 @@ export function flow(ctx: Context, area: Area, name: string, first: Line[]): voi
 
 function figures(ctx: Context, area: Area): void {
   const { screen, data } = ctx, { chars } = screen, period = shownPeriod(ctx), tall = area.h >= TALL_TILE, narrow = area.w < WIDTH.paired
-  const change = period?.change, share = change && change.from > 0 ? change.to / change.from - 1 : null
+  const change = period?.change, hasNoPrice = period?.cost === 0 && period.atLeast, share = change && change.from > 0 && !hasNoPrice ? change.to / change.from - 1 : null
   const turn = share === null ? '' : `${share > 0 ? chars.up : chars.down} ${percent(Math.abs(share))}`
   const first = narrow ? Math.floor(area.w / 4) : Math.max(24, Math.floor(area.w * 0.28)), other = Math.floor((area.w - first) / 3), last = area.w - first - 2 * other
   // A long time is compared by its last months, which only a line with room for the words can say.
@@ -61,22 +61,22 @@ function figures(ctx: Context, area: Area): void {
   const at = (index: number): Area => ({ x: area.x + (index ? first + (index - 1) * other : 0), y: area.y, w: index === 0 ? first : index === 3 ? last : other, h: area.h })
   if (byTokens(ctx)) {
     const least = atLeast(ctx, period?.tokensAtLeast === true), size = (value: number): string => !period ? '...' : least && !value ? '?' : least + compact(value)
-    tile(screen, at(0), 'orange', { label: 'Tokens', valueTone: 'gold', value: size(asked + output), note: period && tall ? `${amount(ctx, period)} at API prices` : '', open: { action: { do: 'go', page: 'breakdown', tab: 'model' }, tip: 'Open Breakdown, by model' } })
+    tile(screen, at(0), 'orange', { label: 'Tokens', valueTone: 'gold', value: size(asked + output), note: period && tall ? [`${amount(ctx, period)} at API prices`, amount(ctx, period)].find(text => textWidth(text) + 6 <= first) ?? '' : '', open: { action: { do: 'go', page: 'breakdown', tab: 'model' }, tip: 'Open Breakdown, by model' } })
     tile(screen, at(1), 'blue', { label: 'In', valueTone: 'blue', value: size(input), open: { action: tokens, tip: 'Open Breakdown, Tokens' } })
     tile(screen, at(2), 'pink', { label: 'Out', valueTone: 'pink', value: size(output), open: { action: tokens, tip: 'Open Breakdown, Tokens' } })
-    tile(screen, at(3), 'teal', { label: narrow ? 'Cached' : 'From cache', valueTone: 'teal', value: size(read), note: tall && asked ? `${percent(read / asked)}, ${compact(written)} written` : '', open: { action: tokens, tip: 'Open Breakdown, Tokens' } })
+    tile(screen, at(3), 'teal', { label: narrow ? 'Cached' : 'From cache', valueTone: 'teal', value: size(read), note: tall && asked ? [`${percent(read / asked)}, ${compact(written)} written`, percent(read / asked)].find(text => textWidth(text) + 6 <= last) ?? '' : '', open: { action: tokens, tip: 'Open Breakdown, Tokens' } })
     return
   }
   tile(screen, at(0), 'orange', {
     label: narrow ? 'Cost' : 'Cost at API prices', valueTone: 'gold',
-    value: period ? { usd: period.cost, money: data.money, atLeast: period.atLeast } : '...',
+    value: hasNoPrice ? 'no price' : period ? { usd: period.cost, money: data.money, atLeast: period.atLeast } : '...',
     note: turnNote, open: { action: { do: 'go', page: 'breakdown', tab: 'project' }, tip: period ? `Where it went, ${data.money.full(period.cost)}` : 'Where it went' },
   })
   tile(screen, at(1), 'blue', {
     label: 'Calls', valueTone: 'blue', value: period ? count(period.calls) : '...',
     note: period && tall ? `${compact(input)} in, ${compact(output)} out` : '', open: { action: { do: 'go', page: 'breakdown', tab: 'model' }, tip: 'Open Breakdown, by model' },
   })
-  const each = period?.sessions && tall ? `${amount(ctx, { cost: period.cost / period.sessions, estimated: period.estimated || period.atLeast || period.sessionsAtLeast }, 0)} each` : ''
+  const each = period?.sessions && tall && !hasNoPrice ? `${amount(ctx, { cost: period.cost / period.sessions, estimated: period.estimated || period.atLeast || period.sessionsAtLeast }, 0)} each` : ''
   tile(screen, at(2), 'pink', {
     label: 'Sessions', valueTone: 'pink', value: period ? atLeast(ctx, period.sessionsAtLeast) + count(period.sessions) : '...',
     note: textWidth(each) + 6 <= other ? each : '', open: { action: { do: 'go', page: 'sessions' }, tip: 'Open Sessions' },

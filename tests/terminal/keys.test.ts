@@ -39,6 +39,15 @@ class Window {
 }
 const UP = '\x1b[A', DOWN = '\x1b[B', RIGHT = '\x1b[C', LEFT = '\x1b[D', ESCAPE = '\x1b', ENTER = '\r', BACKSPACE = '\x7f'
 
+describe('going back', () => {
+  it('leaves behind the filter for a tool when another one was chosen since', () => {
+    const window = new Window({ page: 'sessions', filter: { tool: 'codex', project: 'atlas' } })
+    window.state = reduce(reduce(window.state, { do: 'go', page: 'breakdown' }), { do: 'effect', effect: { run: 'showTool', tool: 'claude' } })
+    expect(window.press('b').state).toMatchObject({ page: 'sessions', filter: { project: 'atlas' } })
+    expect(window.state.filter.tool).toBeUndefined()
+  })
+})
+
 describe('the keys', () => {
   it('open every page and every period', () => {
     const window = new Window()
@@ -54,6 +63,10 @@ describe('the keys', () => {
     expect(window.press(LEFT).status).toContain('Nothing was used before this day.')
     expect([window.press(RIGHT).state.period, window.press(RIGHT).state.period]).toEqual(['day:2026-03-17', 'today'])
     expect(window.press('d', 'd').state.period).toBe('today')
+    // Another tool was chosen, and its first figures are still being read.
+    const early = new Window({ period: 'day:2026-03-17' }, 120, 34, fullData({ periods: {}, firstDay: '2026-03-16' }))
+    expect(early.press(LEFT).status).toContain('Still reading')
+    expect(early.press('d').status).toContain('Still reading')
     expect(window.press('l', 'd').state).toMatchObject({ page: 'overview', period: 'day:2026-03-17' })
     expect(window.press('b').state).toMatchObject({ page: 'plans', period: 'today' })
     expect(window.press('s', 'd').state).toMatchObject({ page: 'sessions', period: 'day:2026-03-17' })

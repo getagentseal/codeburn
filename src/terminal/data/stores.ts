@@ -23,5 +23,5 @@ export class ToolStores {
     this.current.set({ plans, computer, ...(this.current.data.periods.today ? {} : { money, firstDay }), tools: data.scope.provider === 'all' ? toolsOf(data) : data.tools })
   }
 
-  forget(): void { for (const store of this.stores.values()) store.forget() }
+  forget(key?: string): void { for (const store of this.stores.values()) store.forget(key) }
 }

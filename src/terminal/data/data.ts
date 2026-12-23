@@ -14,8 +14,16 @@ import { type Insight, insightOf } from './insight.js'
 import { type PeriodView, periodView, type SessionDetailRow, type SessionView, type Tokens, type Usage, withSessionDetails } from './period.js'
 import type { PlanReading } from './plans.js'
 
-export type DayUse = { cost: number; tokens: Tokens; calls: number }
-const dayUse = ({ cost, calls, inputTokens: input, outputTokens: output, cacheReadTokens: read, cacheWriteTokens: written }: MenubarPayload['history']['daily'][number]): DayUse => ({ cost, calls, tokens: { sum: input + output + read + written, kinds: { input, output, read, written } } })
+export type DayUse = {
+  cost: number
+  /// Null when nobody kept them: past days know the tokens of all projects together only.
+  tokens: Tokens | null
+  calls: number
+}
+function dayUse({ cost, calls, inputTokens: input, outputTokens: output, cacheReadTokens: read, cacheWriteTokens: written }: MenubarPayload['history']['daily'][number]): DayUse {
+  const sum = input + output + read + written
+  return { cost, calls, tokens: sum || !calls ? { sum, kinds: { input, output, read, written } } : null }
+}
 
 export type Data = {
   money: Money
@@ -219,6 +227,7 @@ export function needs(state: State, data: Data, view: { small: boolean; session:
     if (!data.periods[id]?.isPartial) return need
     return data.reading ? { ...need, maxAge: PART_AGE, soon: true } : { ...need, maxAge: Math.min(maxAge, BUSY_AGE) }
   }
+  const itsLists = data.periods[period]?.isPartial ? Math.min(usual, BUSY_AGE) : usual
   const list: Need[] = [read('today', watching ? LIVE_AGE : again)]
   if (period !== 'today') list.push(read(period, usual))
   if (page === 'plans' || page === 'overview') list.push(read('month', again))
@@ -233,8 +242,8 @@ export function needs(state: State, data: Data, view: { small: boolean; session:
   if (state.overlay?.kind === 'menu' && state.overlay.menu === 'tool' && scope.provider === 'all' && !scope.custom) list.push(read('lifetime', Infinity))
   if (data.reading) return list
   if (state.chart === 'total' && period === 'today') list.push(yesterdayNeed(scope, view.now))
-  if (page === 'sessions' || page === 'overview' || page === 'live' || page === 'breakdown') list.push(detailsNeed(period, scope, usual))
-  if ((page === 'overview' && !state.hidden.includes('shell')) || (page === 'breakdown' && state.tab === 'actions')) list.push(shellNeed(period, scope, usual))
+  if (page === 'sessions' || page === 'overview' || page === 'live' || page === 'breakdown') list.push(detailsNeed(period, scope, itsLists))
+  if ((page === 'overview' && !state.hidden.includes('shell')) || (page === 'breakdown' && state.tab === 'actions')) list.push(shellNeed(period, scope, itsLists))
   list.push(findingsNeed(scope), ...AHEAD.map(id => read(id, Infinity)))
   return list.filter((need, i) => list.findIndex(other => other.key === need.key) === i)
 }

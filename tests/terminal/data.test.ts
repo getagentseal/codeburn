@@ -37,6 +37,10 @@ describe('what stood out in a session', () => {
     expect(said({ kind: 'slowCall', usd: null, timeMs: 180_000 })).toEqual([['Prompt 3 had one answer that took 3 min', null, false]])
   })
 
+  it('gives no price to what has none', () => {
+    expect(said({ kind: 'coordination', usd: null, model: 'local-model' })).toEqual([['Prompt 3 used local-model mostly to run tools', null, false]])
+  })
+
   it('starts with the dearest, and says once what is the same for many prompts', () => {
     const large = (turn: number, usd: number): Record<string, unknown> => ({ kind: 'coordination', turn, usd, model: 'Opus 5.5' })
     expect(said({ kind: 'idle', usd: null, timeMs: 720_000, endedBy: 'prompt' }, { kind: 'hotspot', usd: 4, median: 1 }, large(3, 2), large(5, 3))).toEqual([
@@ -164,7 +168,7 @@ describe('plans', () => {
     expect(view(reading('Weekly', 90, at(24, 9)), at(20, 9))).toMatchObject({ outlook: 'nearly', outAt: null })
     expect(view(reading('Weekly', 70, at(24, 9)), at(20, 9))).toMatchObject({ outlook: 'unknown' })
     // February is short, March is not.
-    expect([new Date('2026-03-01T00:00:00Z'), new Date('2026-04-01T00:00:00Z')].map(end => windowSeconds('Premium requests', end)! / 86_400)).toEqual([28, 31])
+    expect(['2026-03-01', '2026-04-01', '2026-03-31', '2026-03-29', '2026-05-31', '2026-01-31'].map(end => windowSeconds('Premium requests', new Date(`${end}T00:00:00Z`))! / 86_400)).toEqual([28, 31, 31, 29, 31, 31])
   })
 
   it('puts what runs out first and what was not read last', () => {
@@ -272,6 +276,20 @@ describe('what to ask for', () => {
     for (const need of own) { expect(need.args.join(' ')).toContain('--from 2026-03-17 --to 2026-03-17'); expect(need.maxAge).toBe(Infinity) }
     const taken = own[0]!.take(emptyData(), payload(), NOW)
     expect(taken.periods!['day:2026-03-17']).toMatchObject({ id: 'day:2026-03-17', change: { than: 'the day before' } })
+  })
+
+  it('reads a day again that was only a part, with its sessions', () => {
+    const day = 'day:2026-03-17' as const, view = periodView(day, payload({ hydration: { indexedFiles: 0, totalFiles: 0 } }))!, own = ask({ period: day }, fullData({ periods: { ...fullData().periods, [day]: view } })).filter(need => need.key.endsWith(day))
+    expect(own).toHaveLength(3)
+    for (const need of own) expect(need.maxAge, need.key).toBeLessThan(60_000)
+  })
+
+  it('knows no tokens of a day whose tokens nobody kept', () => {
+    const answer = payload(), [first, last] = answer.history.daily
+    answer.history.daily = [{ ...first!, cost: 8, calls: 12, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }, last!]
+    const { daily } = periodNeed('today', EVERYTHING, 1).take(emptyData(), answer, NOW)
+    expect(daily!.get('2026-03-17')).toMatchObject({ cost: 8, tokens: null })
+    expect(daily!.get('2026-03-18')!.tokens!.sum).toBeGreaterThan(0)
   })
 
   it('reads all of the past for the menu that lists every tool', () => {
@@ -390,6 +408,13 @@ describe('one tool after another', () => {
     expect(stores.current.data).toMatchObject({ scope: { provider: 'codex' }, firstDay: '2026-03-01', periods: { today: {} } })
     stores.show('all')
     expect(stores.current).toBe(all)
+  })
+
+  it('forgets an answer for every tool, not only for the one on screen', () => {
+    const stores = setup(), forgotten: Array<[string, string | undefined]> = []
+    for (const tool of ['all', 'codex']) { stores.show(tool); stores.current.forget = key => { forgotten.push([tool, key]) } }
+    stores.forget('findings')
+    expect(forgotten).toEqual([['all', 'findings'], ['codex', 'findings']])
   })
 })
 

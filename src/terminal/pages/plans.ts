@@ -2,13 +2,13 @@
 
 import { isPartOfProjects } from '../data/data.js'
 import type { SplitRow } from '../data/period.js'
-import { isShort, type PlanView, shortModel, wasAsked } from '../data/plans.js'
+import { isShort, type PlanView, scarceModel, wasAsked } from '../data/plans.js'
 import { MONTH_NAMES } from '../draw/numbers.js'
 import { bar, panel } from '../draw/parts.js'
 import type { Area } from '../draw/screen.js'
 import { textWidth } from '../draw/text.js'
 import { amount, atLeast, type Context, roundAmount, WIDTH } from '../panels/context.js'
-import { invitePlans, limitBar, limitNote, planLink, planVerdict, shortNote, usedText, usedTone } from '../panels/plans.js'
+import { invitePlans, limitBar, limitNote, planLink, planVerdict, shortNote, usedText, limitTone } from '../panels/plans.js'
 
 const CARDS_LIST = 'plan-cards', LOWEST_CARD = 5, NARROWEST_CARD = 38, LONGEST_BAR = 60
 /// Of a limit on its card: "resets Thu 12:57" takes NOTE, or "Thu" SHORT_NOTE, the percent PERCENT, and the bar at least SHORT_BAR.
@@ -46,7 +46,7 @@ function monthOf(ctx: Context, plan: PlanView): SplitRow | null {
 
 function planCard(ctx: Context, area: Area, plan: PlanView, longestName: number): void {
   const { screen, state, now } = ctx, tone = isShort(plan.limits[0]) ? 'red' : 'orange', month = monthOf(ctx, plan), says = plan.limits.length ? planVerdict(plan, now) : '', room = area.w - textWidth(says) - (says ? 9 : 6)
-  const inside = panel(screen, area, tone, { title: screen.cut(plan.name, Math.max(12, room)), note: says, noteTone: tone === 'red' || shortModel(plan) ? 'red' : plan.limits[0]?.outlook === 'nearly' ? 'amber' : 'sub' })
+  const inside = panel(screen, area, tone, { title: screen.cut(plan.name, Math.max(12, room)), note: says, noteTone: limitTone(scarceModel(plan) ?? plan.limits[0], 'sub') })
   if (plan.id === state.pick) screen.put(area.x, area.y, screen.chars.dot, tone, { bold: true })
   const { action, tip } = planLink(plan, { action: { do: 'open', overlay: { kind: 'plan', id: plan.id } }, tip: plan.problem ?? `All limits of ${plan.name}` })
   screen.click(area, action, tip, { glow: 'frame', row: { list: CARDS_LIST, id: plan.id } })
@@ -57,8 +57,8 @@ function planCard(ctx: Context, area: Area, plan: PlanView, longestName: number)
     const y = inside.y + i
     screen.put(inside.x, y, screen.cut(limit.label, names - 1), 'sub')
     if (bars >= 3) limitBar(ctx, inside.x + names, y, bars, limit)
-    screen.putRight(right - notes, y, usedText(limit), usedTone(limit), { bold: true })
-    if (notes) screen.putRight(right, y, screen.cut(notes === NOTE ? limitNote(limit, now) : shortNote(limit, now), notes - 1), isShort(limit) ? 'red' : limit.outlook === 'nearly' ? 'amber' : 'mute')
+    screen.putRight(right - notes, y, usedText(limit), limitTone(limit), { bold: true })
+    if (notes) screen.putRight(right, y, screen.cut(notes === NOTE ? limitNote(limit, now) : shortNote(limit, now), notes - 1), limitTone(limit, 'mute'))
   })
   if (!plan.limits.length) screen.put(inside.x, inside.y, screen.cut(!wasAsked(plan) ? 'click to read its limits' : plan.problem ?? 'no limits known', inside.w), 'sub')
   if (inside.h - 1 < Math.max(1, Math.min(limits.length, lines))) return

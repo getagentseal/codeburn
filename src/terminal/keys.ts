@@ -114,10 +114,13 @@ function forText({ text, pasted }: Extract<Input, { kind: 'text' }>, state: Stat
   }
 }
 
+const STILL_READING: Action = { do: 'say', message: 'Still reading. Try again in a moment.' }
+
 function periodBy(state: State, data: Data, step: number): Action {
   if (!hasPeriod(state)) return { do: 'say', message: FIXED_TIME }
   const day = dayOf(state.period)
   if (day !== null) {
+    if (!data.periods.today) return STILL_READING
     const period = dayBeside(data, day, step)
     return period ? { do: 'period', period } : { do: 'say', message: 'Nothing was used before this day.' }
   }
@@ -128,7 +131,7 @@ function periodBy(state: State, data: Data, step: number): Action {
 /// Yesterday, from where the arrows go to any other day, and back to today.
 function oneDay(state: State, data: Data): Action | null {
   const today = data.periods.today?.to
-  if (!today) return null
+  if (!today) return STILL_READING
   const yesterday = dayBeside(data, today, -1)
   return dayOf(state.period) !== null && hasPeriod(state) ? { do: 'period', period: 'today' } : yesterday ? showPeriod(state, yesterday) : { do: 'say', message: 'Nothing was used before today.' }
 }

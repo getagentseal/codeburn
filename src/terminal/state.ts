@@ -124,6 +124,9 @@ const placeOf = ({ page, period, tab, filter, bucket, search, pick, scroll }: St
 
 export const canGoBack = (state: State): boolean => state.overlay !== null || state.typing || state.back.length > 0 || state.page !== 'overview'
 
+/// The steps back lead to the tool shown now, so a filter for one of several would find nothing there.
+const withoutTool = ({ filter: { tool: _, ...filter }, ...place }: Place): Place => ({ ...place, filter })
+
 function goBack(state: State): State {
   if (state.overlay) return { ...state, overlay: null }
   if (state.typing) return { ...state, typing: false }
@@ -190,6 +193,6 @@ export function reduce(before: State, action: Action): State {
     case 'back': return goBack(state)
     // It can come at any time, so it leaves an open box and its text alone.
     case 'say': return { ...state, message: action.message }
-    case 'effect': return { ...state, overlay: null, ...(action.effect.run === 'showTool' ? { period: action.effect.period ?? state.period, filter: {}, bucket: null, pick: null, finding: null, left: null, right: null, scroll: ofPages(state.scroll) } : {}) }
+    case 'effect': return { ...state, overlay: null, ...(action.effect.run === 'showTool' ? { period: action.effect.period ?? state.period, back: state.back.map(withoutTool), filter: {}, bucket: null, pick: null, finding: null, left: null, right: null, scroll: ofPages(state.scroll) } : {}) }
   }
 }

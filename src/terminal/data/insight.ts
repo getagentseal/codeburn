@@ -51,7 +51,7 @@ export function notesOf(findings: WhyFinding[]): Note[] {
   const large = findings.filter(is('coordination'))
   for (const model of new Set(large.map(finding => finding.model))) {
     const own = large.filter(finding => finding.model === model)
-    notes.push({ text: `${own.length === 1 ? `Prompt ${own[0]!.turn}` : `${own.length} prompts`} used ${model} mostly to run tools`, cost: own.reduce((sum, { usd }) => sum + (usd ?? 0), 0), estimated: false })
+    notes.push({ text: `${own.length === 1 ? `Prompt ${own[0]!.turn}` : `${own.length} prompts`} used ${model} mostly to run tools`, cost: own.every(({ usd }) => usd === null) ? null : own.reduce((sum, { usd }) => sum + (usd ?? 0), 0), estimated: false })
   }
   return notes.sort((a, b) => (b.cost ?? -1) - (a.cost ?? -1))
 }

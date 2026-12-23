@@ -180,8 +180,8 @@ function bottomBar(ctx: Context, view: View, tip: string, small: boolean, hidden
 
 /// Said when the figures on screen are not from now: reading again is off, takes long, or failed.
 function oldFigures({ state, data, now }: Context): string {
-  const id = shownPeriodId({ state, data }), read = data.readAt[id], failed = data.failures[`period:${id}`] !== undefined
-  return read && (failed || now.getTime() - read.getTime() > OLD_FIGURES) ? `Figures from ${moment(read, now)}${failed ? ', reading again failed' : ''}` : ''
+  const id = shownPeriodId({ state, data }), read = data.readAt[id], failed = data.failures[`period:${id}`] !== undefined, isOver = dayOf(id) !== null && !data.periods[id]?.isPartial
+  return read && !(isOver && !failed) && (failed || now.getTime() - read.getTime() > OLD_FIGURES) ? `Figures from ${moment(read, now)}${failed ? ', reading again failed' : ''}` : ''
 }
 
 function readingLine({ screen }: Context, area: Area, { done, total }: { done: number; total: number }): void {

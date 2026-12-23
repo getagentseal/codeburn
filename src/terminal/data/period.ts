@@ -335,6 +335,9 @@ export function periodView(id: PeriodId, payload: MenubarPayload): PeriodView | 
   })
 }
 
+/// The sessions whose cost is not known, or only a part of it.
+export const unpricedSessions = ({ sessionList }: PeriodView): SessionView[] => sessionList.filter(session => session.cost === null || session.atLeast)
+
 /// Whether a session was at work in one bar of the chart: an hour of `day`, or a whole day.
 export function inBucket(session: SessionView, bucket: BucketId, day: string): boolean {
   const end = session.end ?? session.start

@@ -147,6 +147,18 @@ describe('what the screens say', () => {
     }
   })
 
+  it('names no winner of Compare that worked on only a few edits', () => {
+    const key = 'pair:claude-opus-4-8:gpt-5.5', known = DATA.comparisons[key]!, metric = (label: string, formatFn: 'percent' | 'decimal' | 'cost') => ({ section: '', label, valueA: 81, valueB: 100, formatFn, winner: 'b' as const })
+    const bold = (edits: number, label: string): string => {
+      const data = { ...DATA, models: [{ ...DATA.models![0]!, editTurns: 400 }, { ...DATA.models![1]!, editTurns: edits }], comparisons: { [key]: { ...known, metrics: [metric('One-shot rate', 'percent'), metric('Retry rate', 'decimal'), metric('Cost / edit', 'cost'), metric('Cost / call', 'cost')] } } }
+      const screen = draw({ page: 'compare' }, 160, 50, data)
+      return screen.cells[screen.text().findIndex(line => line.includes(label))]!.filter(cell => cell.bold).map(cell => cell.text).join('')
+    }
+    for (const label of ['Right first time', 'Tries again', 'Cost of an edit']) { expect(bold(3, label), label).toBe(''); expect(bold(30, label), label).not.toBe('') }
+    // This one does not depend on edits.
+    expect(bold(3, 'Cost of a call')).not.toBe('')
+  })
+
   it('gives the hours and days of the chart one color', () => {
     const screen = draw({}, 160, 50), top = screen.text().findIndex(line => line.includes('By hour'))
     const colors = new Set(screen.cells.slice(top + 1, top + 5).flatMap(line => line.slice(0, 75).filter(cell => /[▁▂▃▄▅▆▇█]/.test(cell.text)).map(cell => cell.fg)))
@@ -262,6 +274,11 @@ describe('what the numbers cover', () => {
     expect(text).not.toContain('model-4')
   })
 
+  it('stands while a session that just started is not yet known in full', () => {
+    const today = DATA.periods.today!, data = { ...DATA, periods: { ...DATA.periods, today: { ...today, sessionList: today.sessionList.map((session, i) => i ? session : { ...session, models: null, byModel: undefined }) } } }
+    expect(lines(draw({ page: 'breakdown', tab: 'model' }, 160, 50, data))).toContain('Sessions of')
+  })
+
   it('is no count of a model before every model of each session is known', () => {
     const data = { ...DATA, details: {} }, filter = { model: 'Haiku 5' }
     expect(lines(draw({ page: 'sessions', filter }, 160, 45, data))).toContain('Reading...')
@@ -283,6 +300,12 @@ describe('what the numbers cover', () => {
     const old = { ...DATA, readAt: { today: at(18, 14, 5) } }
     expect(draw({}, 120, 34, old).text().at(-1)).toContain('Figures from 14:05')
     expect(draw({}, 120, 34, { ...old, failures: { 'period:today': 'gone' } }).text().at(-1)).toContain('reading again failed')
+  })
+
+  it('is always right for a day that is over', () => {
+    const id = 'day:2026-03-17' as const, day = { ...DATA.periods.today!, id, from: '2026-03-17', to: '2026-03-17' }, data = { ...DATA, periods: { ...DATA.periods, [id]: day }, readAt: { today: NOW, [id]: at(18, 14, 5) } }
+    expect(draw({ period: id }, 120, 34, data).text().at(-1)).not.toContain('Figures from')
+    expect(draw({ period: id }, 120, 34, { ...data, periods: { ...data.periods, [id]: { ...day, isPartial: true } } }).text().at(-1)).toContain('Figures from 14:05')
   })
 })
 
@@ -316,7 +339,7 @@ describe('plans', () => {
   })
 
   it('do not say that a plan will last when a model of it runs out before', () => {
-    const lasts = [window('5-hour', 1), { ...window('Weekly', 40), resetsAt: at(20, 9).toISOString() }], opus = (usedPct: number) => ({ ...window('Weekly · Opus', usedPct), resetsAt: at(20, 9).toISOString() })
+    const lasts = [{ ...window('5-hour', 1), resetsAt: at(18, 17).toISOString() }, { ...window('Weekly', 40), resetsAt: at(20, 9).toISOString() }], opus = (usedPct: number) => ({ ...window('Weekly · Opus', usedPct), resetsAt: at(20, 9).toISOString() })
     const page = (...windows: typeof lasts) => draw({ page: 'plans' }, 120, 34, several(windows, 1))
     expect(lines(page(...lasts, opus(40)))).toContain('will last')
     expect(lines(page(...lasts, opus(90)))).toMatch(/Plan 0 .* Opus out Thu \d\d:\d\d /)
@@ -326,6 +349,28 @@ describe('plans', () => {
     expect(lines(page({ ...lasts[1]!, usedPct: 100 }, opus(100)))).toMatch(/Plan 0 ─+ used up /)
   })
 
+  it('say that a plan will last only when every limit of it is known to', () => {
+    const limit = (label: string, usedPct: number, resetsAt: Date | null) => ({ label, usedPct, resetsAt: resetsAt && resetsAt.toISOString() }), fine = limit('5-hour', 10, at(18, 17)), weekly = limit('Weekly', 40, at(20, 9))
+    const page = (...windows: ReturnType<typeof limit>[]): string => lines(draw({ page: 'plans' }, 120, 34, several(windows as typeof PLANS[number]['windows'], 1))) + lines(draw({}, 120, 34, several(windows as typeof PLANS[number]['windows'], 1)))
+    expect(page(fine, weekly)).toContain('will last')
+    // A limit nothing was used of yet has no time it starts again.
+    expect(page(limit('5-hour', 0, null), weekly)).toContain('will last')
+    expect(page(fine, weekly, limit('API', 60, null))).toContain('will last')
+    // No time it starts again, or only just started.
+    for (const unknown of [limit('Weekly', 78, null), limit('Weekly', 60, at(25, 12)), limit('Weekly · Opus', 50, null)]) expect(page(fine, unknown), unknown.label).not.toContain('will last')
+    // The first page shows the limit that is closest to its end.
+    expect(page(fine, limit('Weekly', 78, null))).toMatch(/Plan 0 .* 78% +reset unknown/)
+    for (const model of [limit('Spark · 5-hour', 99, at(18, 20)), limit('Weekly · Opus', 95, null)]) {
+      expect(page(weekly, model), model.label).not.toContain('will last')
+      expect(page(weekly, model), model.label).toMatch(/Plan 0 .* (Spark|Opus) almost (used )?up[^]*Plan 0 .* 40% +(Spark|Opus) almost/)
+    }
+    expect(page(limit('5-hour', 99, at(18, 20)), weekly)).toContain('almost used up')
+    // The whole plan matters more than a model that is no worse off.
+    expect(page(limit('Weekly', 95, null), limit('Weekly · Opus', 95, null))).not.toContain('Opus almost used up ─')
+    const screen = draw({}, 120, 34, several([weekly, limit('Weekly · Opus', 95, null)] as typeof PLANS[number]['windows'], 1)), row = screen.cells.find(cells => cells.map(cell => cell.text).join('').includes('Opus almost'))!
+    expect(row[row.map(cell => cell.text).join('').indexOf('Opus almost')]!.fg).toBe(screen.theme.tone('amber'))
+  })
+
   it('warn on the first page of a model that runs out, and of a limit that is almost used up', () => {
     const resetsAt = at(20, 9).toISOString(), claude = { ...PLANS[0]!, windows: [{ ...window('Weekly', 40), resetsAt }, { ...window('Weekly · Opus', 90), resetsAt }] }
     const copilot = (resets: string | null) => ({ ...PLANS[0]!, id: 'copilot', name: 'Copilot Pro', windows: [{ label: 'Premium requests', usedPct: 88, resetsAt: resets }] })
@@ -333,7 +378,7 @@ describe('plans', () => {
       const text = (reset: string | null): string => lines(draw({}, width, height, { ...DATA, plans: [claude, copilot(reset)] }))
       expect(text(null), `${width} by ${height}`).toMatch(/Claude Max.* 40% +Opus out/)
       expect(text(null), `${width} by ${height}`).toMatch(/Copilot Pro.* 88% +almost/)
-      expect(text(at(30, 2).toISOString()), `${width} by ${height}`).toMatch(/Copilot Pro.* 88% +out Fri/)
+      expect(text(at(30, 2).toISOString()), `${width} by ${height}`).toMatch(/Copilot Pro.* 88% +out Sat/)
     }
     // The one in worse shape stands first.
     expect(planViews([{ ...PLANS[0]!, id: 'fine', windows: [{ ...window('Weekly', 60), resetsAt }] }, claude], NOW).map(plan => plan.id)).toEqual(['claude', 'fine'])
@@ -636,6 +681,29 @@ describe('what each day cost', () => {
     expect(lines(draw({ page: 'breakdown', tab: 'day', period: 'lifetime' }, 160, 70, data))).toMatch(/Before these days +\d+% +[$]500[.]00/)
   })
 
+  it('has no tokens instead of none where nobody kept them', () => {
+    const daily = new Map([...DATA.daily].map(([day, use]) => [day, day === '2026-03-16' ? { ...use, tokens: null } : use])), text = lines(draw({ page: 'breakdown', tab: 'day', period: '30days', unit: 'tokens' }, 160, 50, { ...DATA, daily }))
+    expect(text).toMatch(/Mon 16 Mar +[?] +[?]/)
+    const today = DATA.periods.today!, hours = { ...today, buckets: today.buckets.map(bucket => bucket.id === 9 ? { ...bucket, tokens: 0 } : bucket) }
+    expect(lines(draw({ page: 'breakdown', tab: 'day', unit: 'tokens' }, 160, 50, { ...DATA, periods: { ...DATA.periods, today: hours } }))).toMatch(/09:00 +[?] +[?]/)
+    expect(text).toMatch(/Sun 15 Mar .* \d+% +[\d.]+K/)
+  })
+
+  it('is not $0 where only a model without a price was used', () => {
+    const buckets = Array.from({ length: 7 }, (_, i) => `2026-03-${12 + i}`), local = { id: 'x', title: 'Try the local model', project: 'atlas', model: 'local-model', start: at(17, 10), cost: 0 }
+    const answer = payload({ buckets, models: { 'Opus 4.8': [3, 0, 12, 22, 1, 0, 9], 'local-model': [0, 0, 0, 0, 0, 0, 0] }, unpriced: ['local-model'], sessions: [local, { id: 'y', title: 'Mixed', project: 'atlas', model: 'Opus 4.8', start: at(18, 9), cost: 9 }] })
+    const week = { ...periodView('week', answer)!, from: '2026-03-12', to: '2026-03-18' }, part = { ...week, sessionList: week.sessionList.map(session => session.id === 'y' ? { ...session, atLeast: true } : session) }
+    const text = lines(draw({ period: 'week' }, 160, 50, { ...DATA, periods: { ...DATA.periods, week: part } }))
+    expect(text).toMatch(/[$]3[.]00 +[$]0 +[$]12[.]00 +[$]22[.]00 +[$]1[.]00 +[?] +≥ [$]9[.]00/)
+    // A week is named after its first day, and its sessions can be from any other.
+    const weeks = { ...part, unit: 'week' as const, buckets: [{ ...part.buckets[0]!, id: '2026-03-09', cost: 0 }, { ...part.buckets[0]!, id: '2026-03-16', cost: 0 }], sessionList: part.sessionList.filter(session => session.id === 'x') }
+    const pointed = (x: number): string => lines(draw({ period: 'week', mouse: { x, y: 10 } }, 160, 50, { ...DATA, periods: { ...DATA.periods, week: weeks } })), notes = Array.from({ length: 40 }, (_, x) => pointed(x))
+    expect(notes.some(shown => shown.includes('week of 16 Mar no price'))).toBe(true)
+    expect(notes.some(shown => shown.includes('week of 9 Mar nothing'))).toBe(true)
+    const daily = new Map(buckets.map(day => [day, { cost: day === '2026-03-17' ? 0 : 5, calls: 3, tokens: { sum: 100, kinds: null } }]))
+    expect(lines(draw({ page: 'breakdown', tab: 'day', period: 'week' }, 160, 50, { ...DATA, daily, periods: { ...DATA.periods, week: part } }))).toMatch(/Tue 17 Mar +3 +[?] +no price/)
+  })
+
   it('is marked where a session of it has no price', () => {
     const month = DATA.periods['30days']!, data = { ...DATA, periods: { ...DATA.periods, '30days': { ...month, atLeast: true, sessionList: month.sessionList.map((session, i) => i ? session : { ...session, cost: null }) } } }
     const text = lines(draw({ page: 'breakdown', tab: 'day', period: '30days' }, 160, 50, data))
@@ -655,6 +723,44 @@ describe('what the old dashboard said', () => {
     expect(text).toMatch(/explorer +9x +[$]1[.]10[^]*review +4x +[$]1[.]00/)
     const part = periodView('today', payload({ unpriced: ['local-model'] }))!
     expect(lines(draw({}, 160, 50, { ...DATA, periods: { ...DATA.periods, today: part } }))).toContain(' ~$2.50 each ')
+  })
+})
+
+describe('what has no price', () => {
+  const unpriced = ['local-model']
+
+  it('is not worth $0 in the box of a session', () => {
+    const today = DATA.periods.today!, known = DATA.insights.a!, byModel = { 'Opus 4.8': { cost: 6.4, tokens: 1e6 }, 'local-model': { cost: 0, tokens: 5e6 } }
+    const data = { ...DATA, periods: { ...DATA.periods, today: { ...today, unpriced: new Set(unpriced), sessionList: today.sessionList.map(session => session.id === 'a' ? { ...session, atLeast: true, models: Object.keys(byModel), byModel } : session) } },
+      insights: { a: { ...known, models: Object.entries(byModel).map(([name, { cost }]) => ({ name, cost })), helpers: { count: 2, cost: 0 }, prompts: known.prompts.map(prompt => prompt.text.startsWith('Step 1 of') ? { ...prompt, cost: 0, helperCost: 0 } : prompt) } } }
+    const text = lines(draw({ overlay: { kind: 'session', key: 'a atlas' } }, 160, 45, data))
+    expect(text).toMatch(/local-model +▆* +no price/)
+    expect(text).toMatch(/2 helpers on top +no price/)
+    expect(text).toMatch(/Step 1 of the map view .* no price/)
+    expect(text).not.toContain('$0.00')
+    expect(lines(draw({ overlay: { kind: 'session', key: 'a atlas' } }, 160, 45, { ...data, insights: {} }))).toMatch(/local-model +▆* +no price/)
+  })
+
+  it('is not worth $0 as a skill, and makes no average and no trend', () => {
+    const answer = payload({ models: { 'local-model': Array<number>(24).fill(0) }, sessions: [{ id: 'x', project: 'atlas', model: 'local-model', start: at(18, 10), cost: 0 }], unpriced })
+    answer.current.skills = [{ name: 'review', turns: 4, cost: 0 }] as typeof answer.current.skills
+    const data = { ...DATA, periods: { ...DATA.periods, today: periodView('today', answer)! } }, text = lines(draw({}, 160, 50, data))
+    expect(text).toMatch(/review +4x +no price/)
+    expect(text).toMatch(/Cost at API prices ─[^]*│ no price +││/)
+    expect(text).not.toContain('$0.00 each')
+    expect(text).not.toMatch(/100% on yesterday/)
+    expect(lines(draw({ page: 'breakdown', tab: 'actions' }, 160, 50, data))).toMatch(/review .*4x +no price/)
+  })
+})
+
+describe('words that need room', () => {
+  it('keep an amount whole or leave it out, and head no column that is empty', () => {
+    const month = { ...DATA.periods.today!, cost: 2708.45 }, data = { ...DATA, periods: { ...DATA.periods, today: month } }
+    for (let width = 44; width <= 170; width++) expect(lines(draw({ unit: 'tokens' }, width, 45, data)), String(width)).not.toMatch(/╰─.*…/)
+    expect(lines(draw({ unit: 'tokens' }, 160, 45, data))).toContain('$2,708 at API prices')
+    const answer = payload()
+    answer.current.topActivities = [{ name: 'Coding', cost: 6, turns: 20, oneShotRate: null }]
+    expect(lines(draw({}, 160, 50, { ...DATA, periods: { ...DATA.periods, today: periodView('today', answer)! } }))).not.toContain('right first time')
   })
 })
 

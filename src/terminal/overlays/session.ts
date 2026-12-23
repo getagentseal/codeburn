@@ -42,6 +42,9 @@ function about({ screen, now }: Context, area: Area, session: SessionView): numb
   return paragraph(screen, { x: area.x + 2, y, w: area.w - 2, h: Math.min(2, area.y + area.h - y) }, facts.map(fact => fact.filter(Boolean).join(', ')).filter(Boolean).join('   '), 'sub') + 1
 }
 
+/// What cost nothing in a session with a model without a price most likely has none.
+const pricedIn = (ctx: Context, session: SessionView) => (cost: number): string => amount(ctx, { cost: cost || (session.cost !== null && !session.atLeast) ? cost : null }, 0)
+
 function figures(ctx: Context, area: Area, session: SessionView, known: Insight | undefined): number {
   const { screen, data } = ctx, end = area.y + area.h, right = area.x + area.w
   let y = costFigure(ctx, area, session)
@@ -61,6 +64,7 @@ function figures(ctx: Context, area: Area, session: SessionView, known: Insight 
     screen.putRight(right - 9, y, tokens, 'sub')
     screen.putRight(right, y++, cost, 'gold')
   }
+  const price = pricedIn(ctx, session)
   const tokens = known?.tokens ?? session.tokens?.kinds, all = tokens ? Object.values(tokens).reduce((total, value) => total + value, 0) : 0
   if (tokens && all) {
     const kinds: Array<[string, keyof TokenKinds]> = [['Kept for reuse', 'written'], ['Answers', 'output'], ['New input', 'input'], ['Read again', 'read']]
@@ -69,19 +73,19 @@ function figures(ctx: Context, area: Area, session: SessionView, known: Insight 
   }
   const models = known?.models ?? Object.entries(session.byModel ?? {}).map(([name, { cost }]) => ({ name, cost })), most = Math.max(...models.map(({ cost }) => cost))
   if (models.length > 1) {
-    for (const { name, cost } of models.slice(0, MOST_MODELS)) line(name, most ? cost / most : 0, '', data.money.short(cost), makerTone(name))
+    for (const { name, cost } of models.slice(0, MOST_MODELS)) line(name, most ? cost / most : 0, '', price(cost), makerTone(name))
     y++
   }
   if (known?.helpers.count && y < end) {
     screen.put(area.x, y, `${plural(known.helpers.count, 'helper')} on top`, 'sub')
-    screen.putRight(right, y++, data.money.short(known.helpers.cost), 'gold')
+    screen.putRight(right, y++, amount(ctx, { cost: known.helpers.cost || null }, 0), 'gold')
     y++
   }
   return Math.min(y, end)
 }
 
 function prompts(ctx: Context, area: Area, session: SessionView, known: Insight): void {
-  const { screen, data, state } = ctx, { money } = data, end = area.y + area.h, id = `prompts-${session.id}`
+  const { screen, data, state } = ctx, { money } = data, price = pricedIn(ctx, session), end = area.y + area.h, id = `prompts-${session.id}`
   let { y } = area
   if (known.notes.length && area.h > 6) {
     screen.put(area.x, y++, 'Worth a look', 'orange', { bold: true })
@@ -103,7 +107,7 @@ function prompts(ctx: Context, area: Area, session: SessionView, known: Insight)
       { text: prompt => count(prompt.calls), head: 'calls', leaves: 2 },
       { text: prompt => prompt.minutes >= 1 ? duration(prompt.minutes) : '', head: 'time', leaves: 1 },
       ...(known.helpers.count ? [{ text: (prompt: Prompt) => prompt.helperCost ? money.short(prompt.helperCost) : '', head: 'helpers', leaves: 3, tone: 'gold' as const }] : []),
-      { text: prompt => money.short(prompt.cost), head: 'cost', tone: 'gold' },
+      { text: prompt => price(prompt.cost), head: 'cost', tone: 'gold' },
     ],
   })
 }

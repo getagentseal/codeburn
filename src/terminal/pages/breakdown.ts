@@ -59,7 +59,7 @@ const allSessions = (split: SplitId, row: SplitRow): PanelOptions['open'] => can
 
 function rowSessions(ctx: Context, area: Area, period: PeriodView, split: SplitId, row: SplitRow, own: SessionView[]): void {
   const title = `Sessions of ${splitRowName(row)}`, open = allSessions(split, row)
-  if (split !== 'model' || knowsModels(ctx, period)) sessionPanel(ctx, area, { title, open, id: TOP_LIST, rows: own, isOneProject: split === 'project', note: split === 'model' && own.some(({ models }) => models!.length > 1) ? 'its part of each' : '' })
+  if (split !== 'model' || knowsModels(ctx, period)) sessionPanel(ctx, area, { title, open, id: TOP_LIST, rows: own, isOneProject: split === 'project', note: split === 'model' && own.some(({ models }) => models && models.length > 1) ? 'its part of each' : '' })
   else waiting(ctx, panel(ctx.screen, area, 'pink', { title, open }), `details:${period.id}`)
 }
 

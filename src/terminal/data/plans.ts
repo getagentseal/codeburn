@@ -52,10 +52,11 @@ const NEARLY_USED = 0.8
 /// The names of Copilot's limits do not say that they are for a month.
 const MONTHLY = /month|^premium requests$|^chat$/
 
-/// Months are not equally long: this one began on the same day of the month before.
+/// Months are not equally long: this one began on the same day of the month before, or on its last one.
 function monthBefore(end: Date): number {
   const start = new Date(end)
-  start.setUTCMonth(start.getUTCMonth() - 1)
+  start.setUTCDate(0)
+  start.setUTCDate(Math.min(end.getUTCDate(), start.getUTCDate()))
   return (end.getTime() - start.getTime()) / 1000
 }
 
@@ -92,13 +93,13 @@ export function limitView(window: StoredWindow, readAt: Date, now: Date): LimitV
     ? computePace({ kind: { custom: window.label }, label: window.label, usedFraction: used, resetsAt, windowSeconds: seconds, source: 'live' }, readAt) : undefined
   if (!pace) return { ...base, outlook: used >= NEARLY_USED ? 'nearly' : 'unknown' }
   const forecast = { ...base, projected: pace.projectedAtReset, outAt: pace.exhaustsAt ?? null }
-  return { ...forecast, outlook: pace.exhaustsAt ? 'runsOut' : pace.projectedAtReset > 1 ? 'fast' : 'lasts' }
+  return { ...forecast, outlook: pace.exhaustsAt ? 'runsOut' : pace.projectedAtReset <= 1 ? 'lasts' : used >= NEARLY_USED ? 'nearly' : 'fast' }
 }
 
-const URGENCY: Record<LimitView['outlook'], number> = { usedUp: 0, runsOut: 1, nearly: 2, fast: 3, lasts: 4, unknown: 5, reset: 6 }
+const URGENCY: Record<LimitView['outlook'], number> = { usedUp: 0, runsOut: 1, nearly: 2, fast: 3, lasts: 4, unknown: 4, reset: 5 }
 
 function byUrgency(a: LimitView, b: LimitView): number {
-  if (a.outlook !== b.outlook) return URGENCY[a.outlook] - URGENCY[b.outlook]
+  if (URGENCY[a.outlook] !== URGENCY[b.outlook]) return URGENCY[a.outlook] - URGENCY[b.outlook]
   if (a.outlook === 'usedUp') return (a.resetsAt?.getTime() ?? 0) - (b.resetsAt?.getTime() ?? 0)
   if (a.outlook === 'runsOut') return a.outAt!.getTime() - b.outAt!.getTime()
   return (b.projected ?? b.used ?? 0) - (a.projected ?? a.used ?? 0)
@@ -118,14 +119,18 @@ function planLimits(windows: StoredWindow[], readAt: Date, now: Date): LimitView
 
 export const isShort = (limit: LimitView | undefined): boolean => limit?.outlook === 'usedUp' || limit?.outlook === 'runsOut'
 
-/// The first model to run out in a plan that goes on without it.
-export const shortModel = ({ limits }: Pick<PlanView, 'limits'>): LimitView | undefined => isShort(limits[0]) ? undefined : limits.find(limit => limit.part === 'model' && isShort(limit))
+/// The model that needs a word of warning in a plan that is better off without it.
+export const scarceModel = ({ limits }: Pick<PlanView, 'limits'>): LimitView | undefined =>
+  isShort(limits[0]) ? undefined : limits.find(({ part, outlook }) => part === 'model' && URGENCY[outlook] <= URGENCY.nearly && URGENCY[outlook] < URGENCY[limits[0]!.outlook])
+
+/// One limit nobody can say anything about is enough to not know it of the plan.
+export const willLast = ({ limits }: Pick<PlanView, 'limits'>): boolean => limits.every(({ part, outlook, used }) => part === 'pool' || outlook === 'lasts' || !used)
 
 /// The plan that needs a look first stands first.
 export function planViews(readings: PlanReading[], now: Date): PlanView[] {
   return readings
     .map(({ windows, ...plan }): PlanView => ({ ...plan, limits: planLimits(windows, plan.readAt ?? now, now) }))
-    .sort((a, b) => Number(!a.limits.length) - Number(!b.limits.length) || (a.limits.length ? byUrgency(shortModel(a) ?? a.limits[0]!, shortModel(b) ?? b.limits[0]!) : 0))
+    .sort((a, b) => Number(!a.limits.length) - Number(!b.limits.length) || (a.limits.length ? byUrgency(scarceModel(a) ?? a.limits[0]!, scarceModel(b) ?? b.limits[0]!) : 0))
 }
 
 /// Marks a plan whose price somebody entered, but whose limits were never read.
