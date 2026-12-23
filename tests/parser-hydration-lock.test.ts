@@ -22,7 +22,7 @@ let cacheDir: string
 const LIVE_FOREIGN_PID = process.ppid
 
 function lockPath(): string {
-  return join(cacheDir, 'hydrating.lock')
+  return `${sessionCacheDir()}.hydrating.lock`
 }
 
 function delay(ms: number): Promise<void> {
