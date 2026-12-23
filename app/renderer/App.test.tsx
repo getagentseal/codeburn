@@ -283,6 +283,18 @@ describe('App shortcuts', () => {
     expect(mocks.getActReport).not.toHaveBeenCalled()
   })
 
+  it.each(['today', 'next'])('shows the first answer when a project filter was set outside the app while it was on its way (%s)', async design => {
+    localStorage.setItem('codeburn.design', design)
+    mocks.getProjectFilter.mockResolvedValue({ project: ['site'], exclude: [] })
+    let answer = (_: MenubarPayload) => {}
+    mocks.getOverview.mockReturnValueOnce(new Promise(resolve => { answer = resolve }))
+    render(<App />)
+    await waitFor(() => expect(localStorage.getItem('codeburn.projectFiltered')).toBe('1'))
+    await act(async () => { answer(overviewPayload()) })
+    expect((await screen.findAllByText('$12.34')).length).toBeGreaterThan(0)
+    await waitFor(() => expect(document.querySelector('.splash, .cb-first-cover')).toBeNull())
+  })
+
   it('labels a stale source snapshot honestly instead of claiming 29226/29226 files are still indexing', async () => {
     const payload = overviewPayload()
     payload.stale = true
@@ -1178,6 +1190,7 @@ describe('the new design', () => {
   })
 
   it.each([['8', 'Plans'], [',', 'Settings'], ['.', 'Plugins']])('opens the page behind ⌘%s in the new frame, with a way back', async (key, title) => {
+    mocks.getPlans.mockResolvedValue({ currency: 'USD', today: { cost: 0, savings: 0, calls: 0 }, month: { cost: 0, savings: 0, calls: 0 } })
     const { container } = render(<App />)
     fireEvent.keyDown(document, { key, metaKey: true })
     expect(await screen.findByRole('heading', { level: 1, name: title })).toBeInTheDocument()
@@ -1329,6 +1342,69 @@ describe('the new design', () => {
     expect(screen.queryByRole('group', { name: 'Period' })).toBeNull()
     await act(async () => { answer(null) })
     expect(await screen.findByRole('button', { name: /^Refresh, refreshed/ })).toBeInTheDocument()
+  })
+
+  it('has one line for everything there is to say, and none of the notes of before', async () => {
+    localStorage.setItem('codeburn.dailyBudget', JSON.stringify({ kind: 'usd', value: 10 }))
+    const { container } = render(<App />)
+    const lines = () => [...container.querySelectorAll('.cb-notice p')].map(line => line.textContent), budget = 'Today is over your daily budget: $12.34 of $10.00.'
+    await waitFor(() => expect(lines()).toEqual([budget]))
+    mocks.getOverview.mockRejectedValue({ kind: 'nonzero', message: 'boom' })
+    fireEvent.keyDown(document, { key: 'r', metaKey: true })
+    await waitFor(() => expect(lines()).toEqual([expect.stringMatching(/^The last update didn't work\. These numbers are from \d\d:\d\d\.The reason given was: boom$/)]))
+    expect(container.querySelector('.notices, .stale-banner, .update-banner, .budget-banner')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '1 more notice' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Change it' }))
+    expect(await screen.findByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument()
+    expect(lines()).toEqual([budget])
+  })
+
+  it('asks about the statistics instead of agreeing by itself', async () => {
+    const statistics = mocks as unknown as Record<string, unknown>, complete = vi.fn().mockResolvedValue(true)
+    statistics.telemetryStatus = vi.fn().mockResolvedValue({ enabled: false, defaultEnabled: true, onboarded: false })
+    statistics.completeOnboarding = complete
+    try {
+      const { unmount } = render(<App />)
+      expect(await screen.findByRole('dialog', { name: 'Welcome to CodeBurn' })).toBeInTheDocument()
+      expect(complete).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByRole('button', { name: 'Skip' }))
+      fireEvent.click(screen.getByRole('switch'))
+      fireEvent.click(screen.getByRole('button', { name: 'Get started' }))
+      expect(complete.mock.calls).toEqual([[false]])
+      unmount()
+      localStorage.removeItem('codeburn.design')
+      render(<App />)
+      await waitFor(() => expect(complete.mock.calls).toEqual([[false], [true]]))
+      expect(screen.queryByRole('dialog')).toBeNull()
+    } finally {
+      delete statistics.telemetryStatus; delete statistics.completeOnboarding
+    }
+  })
+
+  it('says on the page why there is nothing, and reads everything again from there', async () => {
+    mocks.getOverview.mockRejectedValue({ kind: 'nonzero', message: 'boom' })
+    const { container } = render(<App />)
+    expect(await screen.findByRole('heading', { level: 2, name: "Your usage couldn't be read" })).toBeInTheDocument()
+    expect(document.querySelector('.cb-first-cover')).toBeNull()
+    expect(container.querySelector('.cb-notice, .panel')).toBeNull()
+    mocks.getOverview.mockResolvedValue(overviewPayload())
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect((await screen.findAllByText('$12.34')).length).toBeGreaterThan(0)
+    expect(screen.queryByText("Your usage couldn't be read")).toBeNull()
+  })
+
+  it('keeps the frame when a page stops working', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    mocks.getPlans.mockResolvedValue({ month: null })
+    const { container } = render(<App />)
+    fireEvent.keyDown(document, { key: '8', metaKey: true })
+    expect(await screen.findByRole('heading', { level: 2, name: 'This page stopped working' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: 'Plans' })).toBeInTheDocument()
+    expect(container.querySelector('.error-boundary')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(await screen.findByRole('heading', { level: 1, name: 'Overview' })).toBeInTheDocument()
+    expect(screen.queryByText('This page stopped working')).toBeNull()
+    log.mockRestore()
   })
 
   it('offers the main color only here', async () => {

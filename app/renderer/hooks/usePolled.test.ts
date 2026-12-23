@@ -375,6 +375,19 @@ describe('usePolled', () => {
     expect(hasPolledMemo('old-config')).toBe(false)
   })
 
+  it('asks once more when the memo was emptied while its answer was on the way, also under Manual', async () => {
+    const answers: Array<(v: string) => void> = []
+    const fetcher = vi.fn(() => new Promise<string>(resolve => { answers.push(resolve) }))
+    const { result } = renderHook(() => usePolled(fetcher, [], { memoKey: 'asked-again', intervalMs: null }))
+    clearPolledMemo()
+    await act(async () => { answers[0]!('of before') })
+    expect(result.current).toMatchObject({ data: null, loading: true })
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    await act(async () => { answers[1]!('of now') })
+    expect(result.current).toMatchObject({ data: 'of now', loading: false })
+    expect(fetcher).toHaveBeenCalledTimes(2)
+  })
+
   it('clears stale data on a switch to an unmemoized key (skeleton, never the prior filter)', async () => {
     const resolvers: Array<(v: string) => void> = []
     const fetcher = vi.fn(() => new Promise<string>(resolve => { resolvers.push(resolve) }))

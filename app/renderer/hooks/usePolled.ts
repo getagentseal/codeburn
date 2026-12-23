@@ -483,7 +483,11 @@ export function usePolled<T>(
     }
     pending
       .then(result => {
-        if (epochRef.current !== epoch || memoEpoch !== loadMemoEpoch) return
+        if (epochRef.current !== epoch) return
+        // The memo was emptied while this was on its way, so it may answer for
+        // settings of before. Nobody else asks again: without this the page stays
+        // empty until the next poll, and for good under Manual.
+        if (memoEpoch !== loadMemoEpoch) { load(); return }
         setError(null)
         setErrorKey(null)
         // A finished answer is never given up for an unfinished one. The producer

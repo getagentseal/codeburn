@@ -112,7 +112,6 @@ export function OverviewPage({ period, provider, range, overview, whole, headlin
         {nothing
           ? <p className="cb-lead">{t(reading ? 'next.over.loading' : !known ? 'next.over.nothing.ever' : range && range.to < known ? 'next.over.nothing.before' : filtered ? 'next.over.nothing.filtered' : 'next.over.nothing.period', known ? { day: plainDay(known) } : undefined)}</p>
           : <Figures data={data} block={block} compared={compared} cost={cost} when={whenText(period, range, known)} dims={dims} combined={combined} report={combined || configSource ? null : outcome.report} />}
-        {error && <p className="cb-hint" role="status">{t('shell.stale.refreshFailed')} · {error.message}</p>}
       </header>
       {coming || reading
         ? <>{combined && <ComputersCard usage={combined} />}<Ghosts /></>

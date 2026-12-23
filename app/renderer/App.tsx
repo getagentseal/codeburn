@@ -13,7 +13,7 @@ import { rangeLabel, TopBar } from './components/TopBar'
 import { Window } from './components/Window'
 import { stopYield } from './hooks/useYieldOnRequest'
 import { clearPolledMemo, hasPolledMemo, pausePolledPersistence, polledMemoSavedAt, polledMemoTimestamp, primePolledMemo, readPolledMemo, usePolled, usePolledInFlight } from './hooks/usePolled'
-import { readDailyBudget } from './lib/budget'
+import { closeDailyBudget, dailyBudgetUse } from './lib/budget'
 import { formatCompact, formatUsd, setActiveCurrency, shortenProjectPath } from './lib/format'
 import {
   EMPTY_FILTERS,
@@ -43,13 +43,15 @@ import { trackEvent } from './lib/track'
 import { isIdeHost, isMacPlatform, isModifierChord, shortcutLabel } from './lib/platform'
 import { localDateKey, PERIOD_LABELS, periodWindowStart } from './lib/period'
 import { generationAt } from './lib/generation'
-import { detectedProviders as detectedProviderList, providerLabel, readDisabledProviders, type DetectedProvider } from './lib/providers'
+import { detectedProviders as detectedProviderList, providerLabel, readDisabledProviders, toolOf, type DetectedProvider } from './lib/providers'
 import { useRefreshedLabel, type Refreshed } from './lib/refreshed'
 import { readDesign, useAccentColors, useDesign } from './next/design'
 import { BreakdownPage } from './next/breakdown/Breakdown'
 import { ComparePage } from './next/compare/Compare'
 import { HistoryContext, ViewBar } from './next/frame/Bar'
 import { pageName, Sidebar as NextSidebar } from './next/frame/Sidebar'
+import { Notices } from './next/notices/Notices'
+import { Crash, RetryContext } from './next/notices/Trouble'
 import { OptimizePage } from './next/optimize/Optimize'
 import type { Ways } from './next/overview/open'
 import { OverviewPage } from './next/overview/Overview'
@@ -569,8 +571,9 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   // first launch, silently complete onboarding with the default (on); users
   // change it in Settings. Bridge
   // calls stay typeof-guarded so an older preload degrades to no tracking.
+  // The new design asks instead (next/first).
   useEffect(() => {
-    if (typeof codeburn.telemetryStatus !== 'function') return
+    if (next || typeof codeburn.telemetryStatus !== 'function') return
     codeburn.telemetryStatus()
       .then(status => {
         if (status && !status.onboarded && typeof codeburn.completeOnboarding === 'function') {
@@ -1042,20 +1045,27 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
 
   return (
     <HistoryContext.Provider value={navHistory}>
+    <RetryContext.Provider value={userRefresh}>
     <Window next={next}>
       {next
         ? <NextSidebar active={section} onNavigate={navigate} refreshed={refreshed} onRefresh={userRefresh} />
         : <Sidebar active={section} onNavigate={navigate} status={<StatusLine polled={overview} snapshot={headlineSnapshot} />} />}
       <ToastHost />
-      <SplashThenNudge hasData={overview.data != null || headlineSnapshot != null} hasError={overview.error != null && !overviewCold} />
+      <SplashThenNudge
+        hasData={overview.data != null || headlineSnapshot != null}
+        hasError={overview.error != null && !overviewCold}
+        first={{ slow: overviewCold, tools: visibleProviderEntries.map(entry => toolOf(entry.id)), onRetry: userRefresh }}
+      />
       <div className="ct" aria-busy={refreshing}>
         <div className={`${next ? 'cb ' : ''}${refreshing ? 'switch-line on' : 'switch-line'}`} aria-hidden="true" />
-        <div className={next ? 'cb next-notices' : 'notices'}>
-          <UpdateBanner />
-          <IndexingBanner payload={overview.degraded ?? overview.data ?? null} />
-          <DailyBudgetBanner payload={overview.data ?? null} provider={provider} />
-        </div>
-        <ErrorBoundary key={section}>
+        {next ? <Notices overview={overview} provider={provider} section={section} from={refreshed.lastSuccessAt ?? refreshed.savedAt} ready={ready} onRetry={userRefresh} onNavigate={navigate} /> : (
+          <div className="notices">
+            <UpdateBanner />
+            <IndexingBanner payload={overview.degraded ?? overview.data ?? null} />
+            <DailyBudgetBanner payload={overview.data ?? null} provider={provider} />
+          </div>
+        )}
+        <ErrorBoundary key={section} fallback={next ? (error, stack) => <Crash page={pageName(section)} error={error} stack={stack} /> : undefined}>
         {section === 'plans' ? (
           <PlansView period={period} refreshToken={refreshToken} userRefreshToken={userRefreshToken} onNavigate={navigate} onConfigMutated={onConfigMutated} ready={ready} />
         ) : section === 'settings' ? (
@@ -1174,6 +1184,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
         )}
       </div>
     </Window>
+    </RetryContext.Provider>
     </HistoryContext.Provider>
   )
 }
@@ -1244,26 +1255,9 @@ function IndexingBanner({ payload }: { payload: MenubarPayload | null }) {
  * warns at >=80% / alerts at >=100% of the configured cap. Dismissible per day. */
 function DailyBudgetBanner({ payload, provider }: { payload: MenubarPayload | null; provider: string }) {
   const [, bumpDismiss] = useState(0)
-  const budget = readDailyBudget()
-  if (!budget || !payload) return null
-
-  // Token totals in history.daily are zeroed under a specific-provider filter
-  // (only cost is per-provider), so a token cap can only be evaluated honestly on
-  // the all-providers view; otherwise we'd compare usage against a false zero.
-  if (budget.kind === 'tokens' && provider !== 'all') return null
-
-  const todayKey = localDateKey(new Date())
-  let dismissed: string | null = null
-  try { dismissed = globalThis.localStorage?.getItem('codeburn.dailyBudget.dismissed') ?? null } catch { /* storage can be unavailable */ }
-  if (dismissed === todayKey) return null
-
-  // Today's entry may be absent when there has been no activity yet: that's 0 used.
-  const entry = payload.history.daily.find(day => day.date === todayKey)
-  const used = budget.kind === 'usd'
-    ? entry?.cost ?? 0
-    : entry ? entry.inputTokens + entry.outputTokens : 0
-  const percent = (used / budget.value) * 100
-  if (percent < 80) return null
+  const use = dailyBudgetUse(payload, provider)
+  if (!use) return null
+  const { budget, used, percent } = use
 
   const exceeded = percent >= 100
   const spent = budget.kind === 'usd' ? formatUsd(used) : formatCompact(used)
@@ -1273,7 +1267,7 @@ function DailyBudgetBanner({ payload, provider }: { payload: MenubarPayload | nu
     : t('shell.budget.warning', { percent: Math.floor(percent) })
 
   const dismiss = () => {
-    try { globalThis.localStorage?.setItem('codeburn.dailyBudget.dismissed', todayKey) } catch { /* storage can be unavailable */ }
+    closeDailyBudget()
     bumpDismiss(tick => tick + 1)
   }
 
