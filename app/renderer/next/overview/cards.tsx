@@ -12,6 +12,7 @@ import { Stream } from '../charts/Stream'
 import { tipOn } from '../charts/Tip'
 import type { Check } from '../check'
 import { dayOf, shiftDays } from '../frame/dates'
+import { kindOfWork } from '../names'
 import { nameOf as sessionName } from '../today/words'
 import { asOfText, changeText, clockText, dayName, monthMarks, percentText } from '../text'
 import { Card } from './Card'
@@ -143,13 +144,14 @@ export function FlowCard({ block, whole, outcome, ways }: { block: OverviewBlock
     const by = (['model', 'project', 'work'] as const)[stop.column]
     return wayTo(by, splits[by].rows.find(row => row.name === stop.name), ways)
   }
+  const stopName = (stop: Stop) => stop.column === 2 && stop.name !== null ? kindOfWork(stop.name) : nameOf(stop)
   const committed = shipped?.parts.find(part => part.id === 'committed')
   return (
     <Card title={committed && shipped!.known >= 0.5 && !outcome!.old ? t('next.over.flow.committed', { share: percentText(committed.share) }) : t('next.over.flow.title')} hint={t('next.over.flow.hint')}>
       <Stream
-        label={t('next.over.flow.title')} stream={stream} titles={titles} nameOf={nameOf} onOpen={stop => way(stop)?.open}
-        tipOf={stop => { const open = way(stop); return { name: nameOf(stop), amount: formatMoney(stop.cost), note: [t('next.over.ofCost', { share: percentText(stop.cost / total) }), open && t(open.filters ? 'next.over.only' : 'next.over.itsSessions')].filter(Boolean).join('. ') } }}
-        bandTip={band => ({ name: t('next.over.flow.band', { from: nameOf(band.from), to: nameOf(band.to) }), amount: formatMoney(band.cost), note: band.from.column ? t('next.over.flow.by', { model: nameOf({ name: flow.models[band.model] ?? null }) }) : t('next.over.ofCost', { share: percentText(band.cost / total) }) })}
+        label={t('next.over.flow.title')} stream={stream} titles={titles} nameOf={stopName} onOpen={stop => way(stop)?.open}
+        tipOf={stop => { const open = way(stop); return { name: stopName(stop), amount: formatMoney(stop.cost), note: [t('next.over.ofCost', { share: percentText(stop.cost / total) }), open && t(open.filters ? 'next.over.only' : 'next.over.itsSessions')].filter(Boolean).join('. ') } }}
+        bandTip={band => ({ name: t('next.over.flow.band', { from: stopName(band.from), to: stopName(band.to) }), amount: formatMoney(band.cost), note: band.from.column ? t('next.over.flow.by', { model: nameOf({ name: flow.models[band.model] ?? null }) }) : t('next.over.ofCost', { share: percentText(band.cost / total) }) })}
       />
       {flow.missing >= 0.005 && <p className="cb-hint cb-below">{t('next.over.flow.missing', { amount: formatMoney(flow.missing) })}</p>}
       {outcome && <Outcome outcome={outcome} shipped={shipped} />}
@@ -207,7 +209,7 @@ export function ModelsCard({ block, whole, unpriced, ways }: { block: OverviewBl
             <tr key={row.name}>
               <td>
                 <button type="button" className="cb-named" onClick={wayTo('model', row, ways)!.open}><i className="cb-dot" style={{ '--c': colors.get(row.name) ?? 'var(--series-rest)' }} /><b className="cb-cut">{row.name}</b></button>
-                {row.work && <p className="cb-hint cb-named"><span className="cb-cut">{row.work.name}</span> <span>{percentText(row.work.share)}</span></p>}
+                {row.work && <p className="cb-hint cb-named"><span className="cb-cut">{kindOfWork(row.work.name)}</span> <span>{percentText(row.work.share)}</span></p>}
               </td>
               <td className="r">{guess(row)}{formatMoney(row.cost)}</td>
               <td className="r">{row.perPrompt === null ? <span className="cb-sub">{t('next.over.models.helper')}</span> : guess(row) + formatMoney(row.perPrompt)}</td>

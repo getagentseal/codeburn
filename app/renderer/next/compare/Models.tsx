@@ -14,6 +14,7 @@ import { sessionRowKey } from '../../sections/Sessions'
 import { FigureList, type Figure } from '../Figures'
 import { Segments } from '../frame/Segments'
 import { Icon } from '../icons'
+import { kindOfWork } from '../names'
 import { Card, Ghost, Page } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import { percentText, shortDay } from '../text'
@@ -137,7 +138,7 @@ function Kinds({ report, names, workName, ways }: { report: CompareJsonReport; n
     : !wins ? t(rows.some(row => row.better !== 'close') ? `next.compare.kinds.${by}.each` : `next.compare.kinds.${by}.same`)
       : rows.length === 1 ? t(`next.compare.kinds.${by}.one`, { model: side! })
         : wins.wins === rows.length ? t(`next.compare.kinds.${by}.${rows.length === 2 ? 'both' : 'all'}`, { model: side!, count: rows.length }) : t(`next.compare.kinds.${by}.some`, { model: side!, count: wins.wins, all: rows.length })
-  const thin = (by === 'cost' ? prompts!.kinds.map(({ category, name, a, b }) => ({ category, name, a: a.sessions, b: b.sessions })) : categories.map(row => ({ category: row.category, name: workName(row.category), a: row.editTurnsA, b: row.editTurnsB })))
+  const thin = (by === 'cost' ? prompts!.kinds.map(({ category, name, a, b }) => ({ category, name: kindOfWork(name), a: a.sessions, b: b.sessions })) : categories.map(row => ({ category: row.category, name: workName(row.category), a: row.editTurnsA, b: row.editTurnsB })))
     .filter(kind => kind.a + kind.b > 0 && !rows.some(row => row.category === kind.category))
   const unpriced = by === 'cost' ? sum(prompts!.kinds, kind => kind.a.unpriced + kind.b.unpriced) : 0
   const scale = by === 'cost' ? timesScale(rows.flatMap(row => [row.value.a, row.value.b]), activeRate()) : null

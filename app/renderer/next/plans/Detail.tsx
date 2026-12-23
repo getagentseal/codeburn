@@ -4,6 +4,7 @@ import { t } from '../../i18n'
 import { localDateKey } from '../../lib/period'
 import { Columns, Grid, useWidth, type ColumnMark } from '../charts/Columns'
 import { tipOn, useMarks, walkMarks, type TipText } from '../charts/Tip'
+import { limitName } from '../names'
 import { Card } from '../overview/Card'
 import { clockText, dayName, longDay, momentText, pastText, percentText, plainDay, shortDay } from '../text'
 import { currentCourse, earlierOf, usedUpBefore, type Course, type Earlier, type Limit, type Slot } from './rules'
@@ -14,7 +15,7 @@ const percents = () => [0, 0.5, 1].map(at => ({ at, text: percentText(at) }))
 const dayKey = (at: number) => localDateKey(new Date(at))
 
 function titleOf({ plan, look }: Limit, now: number): string {
-  const name = `${plan.name}, ${look.name}`
+  const name = `${plan.name}, ${limitName(look.name)}`
   if (look.passed) return t('next.plans.one.passed', { name })
   const used = percentText(look.used)
   if (look.rank === 0) return look.at === null ? t('next.plans.one.gone', { name }) : t('next.plans.one.goneUntil', { name, when: momentText(look.at, now) })

@@ -113,6 +113,13 @@ describe('the split', () => {
     expect(areas().map(area => area.getAttribute('aria-label'))).toEqual(['api, $70.00, 70% of the cost, +75%', 'site, $25.00, 25% of the cost, −32%', 'Not recorded, $5.00, 5% of the cost, +67%'])
     expect(areas()[2]!.className).toContain('cb-hatch')
   })
+  it('names kinds of work in the language of the app', async () => {
+    setCurrentLocale('fr')
+    await show()
+    fireEvent.click(within(screen.getByRole('group', { name: 'Répartir par' })).getByRole('button', { name: 'Type de travail' }))
+    expect(rows().map(row => row[0])).toEqual(['Code', 'Débogage'])
+    expect(document.body.textContent).not.toMatch(/Coding|Debugging/)
+  })
   it('names the tool of a command as the app does, also in the title', async () => {
     const answer = fullAnswer(), { rows: commands } = answer.overview!.breakdown!.uses.command
     commands.unshift({ ...commands[0]!, name: 'cursor:edit', uses: 90 })

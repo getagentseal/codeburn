@@ -1,6 +1,7 @@
 import { t } from '../../i18n'
 import { formatMoney, isEstimatedCost, leastMoney, shortMoney } from '../../lib/format'
 import type { CategoryComparison, ComparePrompts, ModelStats, PromptCosts, PromptSession } from '../../lib/types'
+import { kindOfWork } from '../names'
 import { fineMoney } from '../sessions/why'
 import { percentText } from '../text'
 
@@ -82,7 +83,7 @@ const enough = (costs: PromptCosts) => costs.sessions >= ENOUGH_SESSIONS && cost
 
 export function sharedPrompts({ kinds }: ComparePrompts): Shared[] {
   return kinds.filter(kind => enough(kind.a) && enough(kind.b)).map(({ category, name, a, b }) => ({
-    category, name, value: { a: a.typical!, b: b.typical! }, count: { a: a.prompts, b: b.prompts }, better: cheaper(a.typical!, b.typical!),
+    category, name: kindOfWork(name), value: { a: a.typical!, b: b.typical! }, count: { a: a.prompts, b: b.prompts }, better: cheaper(a.typical!, b.typical!),
   }))
 }
 

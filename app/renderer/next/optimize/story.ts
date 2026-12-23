@@ -1,5 +1,6 @@
 import type { ActReportJson, FindingClass, MenubarPayload, OptimizeJsonReport, SessionDrillRow, SessionYieldJson, YieldEvidence, YieldJsonReport } from '../../lib/types'
 import { sessionRowKey } from '../../sections/Sessions'
+import { kindOfWork } from '../names'
 import { dayKey, type Outcome, OUTCOME_OF, OUTCOMES } from '../sessions/rows'
 
 /** The first `count`, or all of them when only one more would be left out. */
@@ -96,7 +97,7 @@ export type Rework = { key: string; name: string; cost: number; edits?: number; 
 
 export function reworkOf(tax: MenubarPayload['current']['retryTax'], by: ReworkBy): { rows: Rework[]; rest: number } {
   const rows = by === 'work'
-    ? (tax.byWork ?? []).map(row => ({ key: row.category, name: row.name, cost: row.taxUSD, edits: row.editTurns, redone: row.retriedTurns }))
+    ? (tax.byWork ?? []).map(row => ({ key: row.category, name: kindOfWork(row.name), cost: row.taxUSD, edits: row.editTurns, redone: row.retriedTurns }))
     : tax.byModel.map(row => ({ key: row.name, name: row.name, cost: row.taxUSD, edits: row.editTurns, redone: row.retriedTurns }))
   return { rows, rest: Math.max(0, tax.totalUSD - rows.reduce((sum, row) => sum + row.cost, 0)) }
 }

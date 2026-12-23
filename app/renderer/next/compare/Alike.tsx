@@ -11,6 +11,7 @@ import { localDateKey } from '../../lib/period'
 import { reportMemoKey } from '../../lib/reportMemoKey'
 import type { CohortComparisonReport, CohortFacets, CohortModelReport, CohortObservation, CohortStats, ComparePrompts, DateRange, Period } from '../../lib/types'
 import { sessionRowKey } from '../../sections/Sessions'
+import { kindOfWork } from '../names'
 import { Card } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import { percentText, shortDay } from '../text'
@@ -99,7 +100,7 @@ function Groups({ pair, names, period, provider, range, refreshToken, sessions, 
       </select>
       <select className="cb-select" aria-label={t('next.over.split.work')} value={category} onChange={event => setCategory(event.target.value)}>
         <option value="">{t('next.compare.alike.kinds')}</option>
-        {facets.data?.categories.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+        {facets.data?.categories.map(({ id, label }) => <option key={id} value={id}>{kindOfWork(label)}</option>)}
       </select>
       <select className="cb-select" aria-label={t('next.compare.alike.size')} value={only} disabled={!sizes} onChange={event => setSize(event.target.value as Size | '')}>
         <option value="">{t('next.compare.alike.size.any')}</option>

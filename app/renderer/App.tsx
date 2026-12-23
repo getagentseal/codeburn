@@ -64,6 +64,7 @@ import { SettingsPage } from './next/settings/Settings'
 import { TodayPage } from './next/today/Today'
 import { sinceText } from './next/today/rules'
 import { installReel } from './next/reel'
+import { kindOfWork } from './next/names'
 import { Place } from './next/place'
 import { reportMemoKey } from './lib/reportMemoKey'
 import { earlyLoads, isPage, pageForKey, pageLoads, type Section, pageOf } from './pages'
@@ -942,7 +943,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   // What somebody looks for is in the list, not in the session that is open.
   const onSearch = (text: string) => { setQuery(text); if (openSessionId !== null) commitNav({ sessionId: null }) }
   const toolName = (id: string) => visibleProviderEntries.find(entry => entry.id === id)?.label ?? providerLabel(id)
-  const workName = (key: string) => overview.data?.overview?.splits.work.rows.find(row => (row.key ?? row.name) === key)?.name ?? key.charAt(0).toUpperCase() + key.slice(1)
+  const workName = (key: string) => kindOfWork(overview.data?.overview?.splits.work.rows.find(row => (row.key ?? row.name) === key)?.name ?? key)
 
   // Re-read on config invalidation (another window can save the pane too), on a
   // manual refresh, and on every overview poll. The main process honours a hand

@@ -18,7 +18,7 @@ import './breakdown.css'
 import { NotesCard, TokensCard, WorkCard } from './Models'
 import { Names } from './Names'
 import { listOf, offered, topOf, type By } from './rows'
-import { wholeText } from './words'
+import { nameText, wholeText } from './words'
 import { Stale } from '../notices/Trouble'
 import { useKept } from '../place'
 
@@ -113,7 +113,7 @@ function Figures({ data, compared, than, when, project }: { data: MenubarPayload
     } : { name: t('next.over.tokens'), value: formatCompact(tokens), note: current.unpricedModels?.length ? t('next.over.figures.cost.unknown') : when },
     ...(['project', 'model', 'work', 'branch'] as const).flatMap((by): Figure[] => {
       const top = by === 'project' && project ? null : topOf(block, by)
-      return top ? [{ name: t(`next.breakdown.top.${by}`), value: top.name, named: true, note: top.project ? t('next.breakdown.top.of', { project: top.project, share: percentText(top.share) }) : t('next.over.ofCost', { share: percentText(top.share) }) }] : []
+      return top ? [{ name: t(`next.breakdown.top.${by}`), value: nameText(by, top.name), named: true, note: top.project ? t('next.breakdown.top.of', { project: top.project, share: percentText(top.share) }) : t('next.over.ofCost', { share: percentText(top.share) }) }] : []
     }),
   ]
   return <FigureList figures={figures} />

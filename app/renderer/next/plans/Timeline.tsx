@@ -6,6 +6,7 @@ import { localDateKey } from '../../lib/period'
 import { tipOn, useMarks, walkMarks } from '../charts/Tip'
 import { useWidth } from '../charts/Columns'
 import { Segments } from '../frame/Segments'
+import { limitName } from '../names'
 import { Card } from '../overview/Card'
 import type { PlanLook } from '../overview/plans'
 import { lookText, plansTitle, REASONS } from '../overview/side'
@@ -67,10 +68,10 @@ export function Timeline({ plans, limits, silent, chosen, onChoose, now }: { pla
                 return (
                   <button
                     key={limit.key} type="button" data-mark tabIndex={limit.key === chosen ? 0 : -1} aria-pressed={limit.key === chosen} className={limit.first ? 'cb-row cb-plans-lane first' : 'cb-row cb-plans-lane'} onClick={() => onChoose(limit.key)}
-                    aria-label={[plan.name, look.name, used && t('next.plans.used', { share: used }), words, more].filter(Boolean).join(', ')}
-                    {...tipOn(() => ({ name: `${plan.name}, ${look.name}`, amount: used && t('next.plans.used', { share: used }), note: sentences([words, more, plan.readAt !== undefined && !plan.old && t('next.plans.read', { when: pastText(plan.readAt, now) })]) }))}
+                    aria-label={[plan.name, limitName(look.name), used && t('next.plans.used', { share: used }), words, more].filter(Boolean).join(', ')}
+                    {...tipOn(() => ({ name: `${plan.name}, ${limitName(look.name)}`, amount: used && t('next.plans.used', { share: used }), note: sentences([words, more, plan.readAt !== undefined && !plan.old && t('next.plans.read', { when: pastText(plan.readAt, now) })]) }))}
                   >
-                    <span className="who">{limit.first && name}<small className="cb-cut">{look.name}</small></span>
+                    <span className="who">{limit.first && name}<small className="cb-cut">{limitName(look.name)}</small></span>
                     <b className="cb-r">{used}</b>
                     <span className="lane" style={lines}>
                       <span className="cb-ahead">

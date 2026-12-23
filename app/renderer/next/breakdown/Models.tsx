@@ -5,6 +5,7 @@ import { formatCompact, formatCount, formatMoney, isEstimatedCost, shortMoney } 
 import { categoryFilters, modelFilters, unionFilters } from '../../lib/investigation'
 import type { BreakdownBlock, MenubarPayload } from '../../lib/types'
 import { tipOn, useMarks, walkMarks, type TipLine } from '../charts/Tip'
+import { kindOfWork } from '../names'
 import { Card } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import { KIND_COLORS, kindName, KINDS } from '../kinds'
@@ -97,17 +98,17 @@ export function WorkCard({ work, lost, ways }: { work: BreakdownBlock['work']; l
   if (!grid || grid.rows.length * grid.models.length < 2) return null
   const { models, rows, unit, top } = grid
   const max = Math.max(...rows.flatMap(row => row.cells.map(cell => cell[unit])))
-  const nameOf = (name: string | null) => name ?? t('next.over.other')
-  const title = top ? t('next.breakdown.work.title', { model: top.model, work: top.work, amount: unit === 'cost' ? guess(top.cell) + formatMoney(top.cell.cost) : t('next.breakdown.tokens', { tokens: formatCompact(top.cell.tokens) }) }) : t('next.breakdown.work.hint')
+  const nameOf = (name: string | null) => name ?? t('next.over.other'), workOf = (name: string | null) => name === null ? nameOf(name) : kindOfWork(name)
+  const title = top ? t('next.breakdown.work.title', { model: top.model, work: kindOfWork(top.work), amount: unit === 'cost' ? guess(top.cell) + formatMoney(top.cell.cost) : t('next.breakdown.tokens', { tokens: formatCompact(top.cell.tokens) }) }) : t('next.breakdown.work.hint')
   return (
     <Card title={title} hint={withLost(top ? t('next.breakdown.work.hint') : undefined, lost)}>
       <div ref={box} className="cb-breakdown-grid" role="group" aria-label={title} style={{ '--n': models.length }} onKeyDown={event => walkMarks(event, models.length)}>
         <span />{models.map(model => <span key={model ?? '\u0000'} className="cb-sub cb-cut" title={nameOf(model)}>{nameOf(model)}</span>)}
         {rows.map((row, i) => [
-          <span key={`${row.work}n`} className="cb-cut" title={nameOf(row.work)}>{nameOf(row.work)}</span>,
+          <span key={`${row.work}n`} className="cb-cut" title={workOf(row.work)}>{workOf(row.work)}</span>,
           ...row.cells.map((cell, j) => {
             const model = models[j]!, value = cell[unit], open = value > 0 && model !== null && row.key !== undefined ? () => ways.sessions(unionFilters(modelFilters([model]), categoryFilters(row.key!))) : undefined
-            const name = `${nameOf(model)}, ${nameOf(row.work)}`, amount = value > 0 ? `${unit === 'cost' ? guess(cell) : ''}${unitText(unit, value)}` : t('next.over.dayUnused')
+            const name = `${nameOf(model)}, ${workOf(row.work)}`, amount = value > 0 ? `${unit === 'cost' ? guess(cell) : ''}${unitText(unit, value)}` : t('next.over.dayUnused')
             return (
               <button
                 key={`${row.work}${j}`} type="button" data-mark tabIndex={i || j ? -1 : 0} aria-label={`${name}, ${amount}`} aria-disabled={open ? undefined : true} onClick={open} style={{ '--w': value > 0 ? `${Math.round(8 + value / max * 42)}%` : undefined }} className={value > 0 ? undefined : 'none'}

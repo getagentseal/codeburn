@@ -14,6 +14,7 @@ import type { ActionResult, Period, PlanProvider, ProviderName, QuotaProvider, S
 import { planSummaries, useStableQuota } from '../../sections/Plans'
 import { FigureList, type Figure } from '../Figures'
 import { Bar } from '../frame/Bar'
+import { limitName } from '../names'
 import { Card, Ghost, Page } from '../overview/Card'
 import { planLooks, type PlanLook } from '../overview/plans'
 import { useLimitHistory } from '../overview/side'
@@ -138,12 +139,12 @@ export function figuresOf(plans: PlanLook[], { counts, short, first, next }: Sho
     })
   }
   if (first) {
-    const { look, plan } = first, name = `${plan.name}, ${look.name}`
+    const { look, plan } = first, name = `${plan.name}, ${limitName(look.name)}`
     figures.push(look.rank === 1
       ? { name: t('next.plans.figures.first'), value: momentText(look.at!, now), note: t('next.plans.figures.before', { name, time: longText(look.resets! - look.at!) }) }
       : { name: t(look.at === null ? 'next.over.plans.usedUp' : 'next.plans.figures.until'), value: look.at === null ? percentText(1) : momentText(look.at, now), note: name })
   }
-  if (all) figures.push(next ? { name: t('next.plans.figures.next'), value: momentText(next.look.resets!, now), note: `${next.plan.name}, ${next.look.name}` } : { name: t('next.plans.figures.next'), value: t('next.plans.figures.unknown'), note: t('next.plans.figures.noReset') })
+  if (all) figures.push(next ? { name: t('next.plans.figures.next'), value: momentText(next.look.resets!, now), note: `${next.plan.name}, ${limitName(next.look.name)}` } : { name: t('next.plans.figures.next'), value: t('next.plans.figures.unknown'), note: t('next.plans.figures.noReset') })
   if (!status || !worth.length) return figures
 
   const paid = worth.filter(row => row.missing !== 'joined'), known = paid.filter(row => row.price), listed = known.filter(row => row.price!.from).length, bare = paid.length - known.length

@@ -19,6 +19,7 @@ import { Popover } from '../frame/Popover'
 import { Segments } from '../frame/Segments'
 import { Icon } from '../icons'
 import { tokenKinds } from '../kinds'
+import { kindOfWork } from '../names'
 import { Card, Ghost, Page } from '../overview/Card'
 import { longDay, percentText, plainDay, shortDay, weekdayName } from '../text'
 import { Courses, Stairs, type Stair } from './charts'
@@ -312,7 +313,7 @@ function Movers({ report, basis, choice, onChoice, provider, refreshToken, toolN
   const view: View = uneven && choice.view === 'raw' ? 'perDay' : choice.view
   const rows = rowsFor(report, by) ?? [], movers = moversOf(rows, view, basis)
   const places = useMemo(() => placeNames([...new Set([...report.projects.map(row => row.key), ...(report.branches ?? []).flatMap(row => row.project ? [row.project] : [])])], shortenProjectPath), [report])
-  const nameOf = (row: PeriodContribution) => !row.key ? t('next.over.unknown') : by === 'project' ? places.get(row.key) ?? row.key : by === 'tool' ? toolName(row.key) : row.name ?? row.key
+  const nameOf = (row: PeriodContribution) => !row.key ? t('next.over.unknown') : by === 'project' ? places.get(row.key) ?? row.key : by === 'tool' ? toolName(row.key) : by === 'work' ? kindOfWork(row.name ?? row.key) : row.name ?? row.key
   const named = movers.filter(({ key }) => key), unknown = movers.find(({ key }) => !key)
   const cut = !all && named.length > SHOWN + 1
   const shown = cut ? named.slice(0, SHOWN) : named, others = cut ? named.slice(SHOWN) : []

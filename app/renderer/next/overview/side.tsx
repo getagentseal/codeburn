@@ -11,6 +11,7 @@ import { ACT_SLOW_MS } from '../../lib/refreshCadence'
 import { reportMemoKey } from '../../lib/reportMemoKey'
 import type { ActReportJson, CombinedUsage, DailyHistoryEntry, LimitCourse, OptimizeBlock, Period, QuotaProvider, StatusJson } from '../../lib/types'
 import { useStableQuota } from '../../sections/Plans'
+import { limitName } from '../names'
 import { findingName, findingWhy, guess } from '../optimize/Findings'
 import { chooseAhead } from '../place'
 import { shownText } from '../plans/words'
@@ -85,10 +86,10 @@ export function PlansCard({ plans, ways }: { plans: PlanLook[] | 'failed'; ways:
               {first && !first.passed && <b>{percentText(first.used)}</b>}
               {looks.map((look, i) => (
                 <div key={`${look.name}${i}`} className="limit">
-                  <span className={look.rank === 0 ? 'cb-meter over' : look.rank === 1 ? 'cb-meter alert' : 'cb-meter'} role="img" aria-label={look.passed ? `${look.name}, ${t('next.over.plans.passed')}` : t('next.over.plans.meter', { limit: look.name, used: percentText(look.used) })}>
+                  <span className={look.rank === 0 ? 'cb-meter over' : look.rank === 1 ? 'cb-meter alert' : 'cb-meter'} role="img" aria-label={look.passed ? `${limitName(look.name)}, ${t('next.over.plans.passed')}` : t('next.over.plans.meter', { limit: limitName(look.name), used: percentText(look.used) })}>
                     <i className="later" style={{ '--v': `${Math.min(1, look.end) * 100}%` }} /><i style={{ '--v': `${look.used * 100}%` }} />
                   </span>
-                  <small className="cb-cut">{i && !look.passed ? `${look.name}, ${percentText(look.used)}` : look.name}</small>
+                  <small className="cb-cut">{i && !look.passed ? `${limitName(look.name)}, ${percentText(look.used)}` : limitName(look.name)}</small>
                 </div>
               ))}
             </li>

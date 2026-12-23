@@ -1,6 +1,7 @@
 import { localDateKey } from '../../lib/period'
 import type { DailyHistoryEntry, DateRange, OverviewAmount, OverviewBlock, OverviewSplit, OverviewTotals, Period, YieldJsonReport } from '../../lib/types'
 import { dayOf, lastDayOf, shiftDays, shiftMonths } from '../frame/dates'
+import { kindOfWork } from '../names'
 import { ahead, changeText } from '../text'
 
 export type SplitBy = keyof OverviewBlock['splits']
@@ -95,7 +96,7 @@ export function partsOf(by: SplitBy, split: OverviewSplit, colors: Map<string, s
     const id = rowId(by, row)
     const color = colors.get(id)
     if (!color) return
-    places.set(i, parts.push({ id, name: several && row.project ? `${row.project}/${row.name}` : row.name, color, row: i }) - 1)
+    places.set(i, parts.push({ id, name: by === 'work' ? kindOfWork(row.name) : several && row.project ? `${row.project}/${row.name}` : row.name, color, row: i }) - 1)
   })
   const others = parts.push({ id: '\u0000others', name: null, color: 'var(--series-rest)' }) - 1
   const missing = parts.push({ id: '\u0000unknown', name: undefined, color: 'var(--series-rest)' }) - 1
@@ -169,7 +170,7 @@ export function movesOf(block: OverviewBlock, by: SplitBy, compared: Compared): 
   const now = (row: { cost: number; recent?: OverviewAmount }) => long ? row.recent?.cost ?? 0 : row.cost
   const all = split.rows.map((row): Move => {
     const before = row.before?.cost ?? 0
-    return { id: rowId(by, row), name: row.name ?? undefined, before, now: now(row), by: now(row) - before, ...(row.isNew ? { isNew: true } : {}) }
+    return { id: rowId(by, row), name: row.name === null ? undefined : by === 'work' ? kindOfWork(row.name) : row.name, before, now: now(row), by: now(row) - before, ...(row.isNew ? { isNew: true } : {}) }
   })
   const tail = split.others
   const moved = all.filter(move => Math.abs(move.by) >= 0.005).sort((a, b) => Math.abs(b.by) - Math.abs(a.by))

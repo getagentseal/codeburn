@@ -5,6 +5,7 @@ import { codeburn } from '../../lib/ipc'
 import { localDateKey } from '../../lib/period'
 import type { MenubarPayload } from '../../lib/types'
 import type { Check } from '../check'
+import { limitName } from '../names'
 import { Card, Ghost } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import type { PlanLook } from '../overview/plans'
@@ -98,7 +99,7 @@ export function RoomCard({ plans, ways }: { plans: PlanLook[] | 'failed'; ways: 
                 <b className="cb-cut">{plan.name}</b>
                 <small className={look && look.rank < 2 ? 'alert' : undefined}>{look ? lookText(look, now, plan) : t(plan.waiting ? 'next.over.plans.waiting' : REASONS[plan.reason ?? 'failed'])}</small>
               </div>
-              {look && !look.passed && <div className="cb-r"><b>{room === null ? t('next.plans.used', { share: percentText(look.used) }) : t('next.today.room.spare', { share: percentText(room) })}</b><small>{look.name}</small></div>}
+              {look && !look.passed && <div className="cb-r"><b>{room === null ? t('next.plans.used', { share: percentText(look.used) }) : t('next.today.room.spare', { share: percentText(room) })}</b><small>{limitName(look.name)}</small></div>}
             </li>
           )
         })}
