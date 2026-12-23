@@ -1,5 +1,5 @@
 import { copyFile, link, readFile, stat, open, rename, unlink, readdir, mkdir, rm, type FileHandle } from 'fs/promises'
-import { constants, existsSync, readFileSync, unlinkSync } from 'fs'
+import { constants, existsSync, readFileSync, unlinkSync, writeFileSync } from 'fs'
 import { createHash, randomBytes } from 'crypto'
 import { basename, dirname, join, relative } from 'path'
 import { StringDecoder } from 'string_decoder'
@@ -3421,9 +3421,9 @@ async function writeOurLock(): Promise<boolean> {
   try {
     const dir = getCodeburnCacheDir()
     if (!existsSync(dir)) await mkdir(dir, { recursive: true })
-    const handle = await open(lockPath(), 'wx', 0o600)
-    try { await handle.writeFile(JSON.stringify({ pid: process.pid, at: Date.now() }), { encoding: 'utf-8' }) }
-    finally { await handle.close() }
+    // Synchronous, so no exit can land between creating the lock and naming its
+    // owner: removeOurLockSync would leave such a lock behind.
+    writeFileSync(lockPath(), JSON.stringify({ pid: process.pid, at: Date.now() }), { flag: 'wx', mode: 0o600 })
     return true
   } catch { return false }
 }
