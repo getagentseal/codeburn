@@ -218,65 +218,43 @@ describe.each(VARIANTS)('a message belongs to the session it was written in ($ol
     expect(bySession(await load())).toEqual({ [older]: ['m1'], [newer]: ['f1'] })
   })
 
-  it('also when the first start puts off the old session and shows its forks at once', async () => {
-    const long = new Date('2026-05-01T10:00:01Z')
-    await write(newer, ...as(older, ROWS), ...as(newer, FORKED))
-    await write('3-third', ...as(older, ROWS), ...as('3-third', [prompt('2026-05-01T12:30:00Z', 'again'), reply('g1', '2026-05-01T12:30:01Z')]))
-    await write(older, ...as(older, ROWS))
-    await write('other', ...as('other', [prompt('2026-04-01T10:00:00Z', 'other'), reply('o1', '2026-04-01T10:00:01Z')]))
-    await utimes(join(dir, `${older}.jsonl`), long, long)
-    await utimes(join(dir, 'other.jsonl'), long, long)
-    const paint = await withColdFirstPaintFloor(new Date('2026-05-10T00:00:00Z'), () => load())
-    expect(bySession(paint.result)).toEqual({ [older]: ['m1'], [newer]: ['f1'], '3-third': ['g1'] })
-    expect([paint.deferredFiles, isSessionHydrationComplete()]).toEqual([1, false])
-    expect(bySession(await load())).toEqual({ [older]: ['m1'], [newer]: ['f1'], '3-third': ['g1'], other: ['o1'] })
-  })
-
-  it('and that start is a full one when nothing is put off after all, whatever the old session was split into', async () => {
-    const long = new Date('2026-05-01T10:01:00Z')
-    const helper = join('subagents', 'agent-x1'), side = { isSidechain: true, agentId: 'x1' }
-    for (const id of [older, newer]) await mkdir(join(dir, id, 'subagents'), { recursive: true })
-    await write(older, ...as(older, ROWS))
-    await write(join(older, helper), ...as(older, [reply('h1', '2026-05-01T10:01:00Z')], side))
-    for (const file of [older, join(older, helper)]) await utimes(join(dir, `${file}.jsonl`), long, long)
-    await write(newer, ...as(older, ROWS), ...as(newer, FORKED))
-    await write(join(newer, helper), ...as(older, [reply('h1', '2026-05-01T10:01:00Z')], side), ...as(newer, [reply('h2', '2026-05-01T11:40:00Z')], side))
-    await write('3-third', ...as(older, ROWS), ...as('3-third', [prompt('2026-05-01T12:30:00Z', 'again'), reply('g1', '2026-05-01T12:30:01Z')]))
-    const paint = await withColdFirstPaintFloor(new Date('2026-05-10T00:00:00Z'), () => load())
-    expect(calls(paint.result)).toEqual(['f1=10', 'g1=10', 'h1=10', 'h2=10', 'm1=10'])
-    expect(bySession(paint.result)).toMatchObject({ [older]: ['m1'], [newer]: ['f1'], '3-third': ['g1'] })
-    expect([paint.deferredFiles, isSessionHydrationComplete()]).toEqual([0, true])
-  })
-
-  it('while a fork that only grows makes nothing be read early', async () => {
-    await write(newer, ...as(older, ROWS), ...as(newer, FORKED))
-    await load()
-    await write(older, ...as(older, ROWS))
-    await utimes(join(dir, `${older}.jsonl`), new Date('2026-05-01T10:00:01Z'), new Date('2026-05-01T10:00:01Z'))
-    await append(newer, ...as(newer, [reply('f2', '2026-05-01T11:40:00Z')]))
-    expect((await withColdFirstPaintFloor(new Date('2026-05-10T00:00:00Z'), () => load())).deferredFiles).toBe(1)
-  })
-
-  // A dashboard's paint puts off old sessions that are saved already, too.
-  const lateMay: DateRange = { start: new Date('2026-05-28T00:00:00Z'), end: new Date('2026-05-31T00:00:00Z') }
-  it.each([
-    ['its own id', newer, false, undefined],
-    ['the id of the old session', older, false, undefined],
-    ['its own id, and the old session grew', newer, true, undefined],
-    ['its own id, and only the end of the month is shown', newer, false, lateMay],
-  ])('also when a dashboard puts off an old session that is saved already and the fork has %s on the copied rows', async (_what, id, grew, range) => {
+  // A first start shows the days asked for and reads the older files after that, those a dashboard has saved already included.
+  const JUNE: DateRange = { start: new Date('2026-06-12T00:00:00Z'), end: new Date('2026-06-30T00:00:00Z') }
+  it.each<[string, { own?: true; text?: string; saved?: true; grown?: true; growing?: true }]>([
+    ['names it', {}],
+    ['has its own id on the copied rows', { own: true }],
+    ['has its own id on them and grows before the rest is read', { own: true, growing: true }],
+    ['starts with a long prompt', { text: 'x'.repeat(70_000) }],
+    ['names it, and it is saved', { saved: true }],
+    ['has its own id on the copied rows, and it is saved', { own: true, saved: true }],
+    ['has its own id on them, and it is saved but grew', { own: true, saved: true, grown: true }],
+  ])('once the rest is read when a first start puts off the old session and its fork %s', async (_what, { own, text = 'one', saved, grown, growing }) => {
     const at = (name: string, iso: string) => utimes(join(dir, `${name}.jsonl`), new Date(iso), new Date(iso))
-    const more = grew ? [prompt('2026-05-01T11:00:00Z', 'two'), reply('m2', '2026-05-01T11:00:01Z')] : []
-    await write(older, ...as(older, ROWS))
-    await write('other', ...as('other', [prompt('2026-04-01T10:00:00Z', 'other'), reply('o1', '2026-04-01T10:00:01Z')]))
+    // The session id last, as after a long text it can't be seen in time.
+    const start = (sessionId: string) => [prompt('2026-05-01T10:00:00Z', text), ROWS[1]!].map(r => { const { sessionId: _, ...rest } = JSON.parse(r); return JSON.stringify({ ...rest, sessionId }) + '\n' })
+    const more = grown ? [prompt('2026-05-01T11:00:00Z', 'two'), reply('m2', '2026-05-01T11:00:01Z')] : []
+    await write(older, ...start(older))
     await at(older, '2026-05-20T00:00:00Z')
+    await write('other', ...as('other', [prompt('2026-04-01T10:00:00Z', 'other'), reply('o1', '2026-04-01T10:00:01Z')]))
     await at('other', '2026-04-01T10:00:01Z')
-    expect((await withColdFirstPaintFloor(new Date('2026-05-10T00:00:00Z'), () => load())).deferredFiles).toBe(1)
+    if (saved) expect((await withColdFirstPaintFloor(new Date('2026-04-20T00:00:00Z'), () => load())).deferredFiles).toBe(1)
     await append(older, ...as(older, more))
     await at(older, '2026-05-20T00:00:00Z')
-    await write(newer, ...as(id, [...ROWS, ...more]), ...as(newer, FORKED))
-    expect((await withColdFirstPaintFloor(new Date('2026-06-10T00:00:00Z'), () => load(range), true, true)).deferredFiles).toBe(2)
-    expect(calls(await load())).toEqual(['f1=10', 'm1=10', ...grew ? ['m2=10'] : [], 'o1=10'])
+    await write(newer, ...start(own ? newer : older), ...as(own ? newer : older, more), ...as(newer, [prompt('2026-06-20T10:00:00Z', 'fork'), reply('f1', '2026-06-20T10:00:01Z')]))
+
+    const paint = await withColdFirstPaintFloor(JUNE.start, () => load(JUNE), saved, saved)
+    expect([bySession(paint.result), paint.deferredFiles, isSessionHydrationComplete()]).toEqual([{ [newer]: ['f1'] }, 2, false])
+    if (growing) await append(newer, ...as(newer, [reply('f2', '2026-06-20T10:00:02Z')]))
+    expect(bySession(await load())).toEqual({ [older]: grown ? ['m1', 'm2'] : ['m1'], [newer]: growing ? ['f1', 'f2'] : ['f1'], other: ['o1'] })
+    await load()
+    expect(reads).toEqual([])
+  })
+
+  it('and nothing is read twice when a first start puts nothing off', async () => {
+    await write(newer, ...as(newer, ROWS))
+    expect((await withColdFirstPaintFloor(JUNE.start, () => load())).deferredFiles).toBe(0)
+    await load()
+    expect(reads).toEqual([])
   })
 
   // `third` is a fork of `newer`, which is a fork of `older`.

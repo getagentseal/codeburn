@@ -2551,8 +2551,6 @@ async function scanProjectDirs(
   }
   const servedStubs: string[][][] = []
   const hiddenUnchanged: string[] = []
-  const putOff = new Map<string, typeof changedFiles>()
-  const savedPutOff: Array<{ cached: CachedFile }> = []
 
   for (const [i, { filePath, dirName, source }] of discovered.entries()) {
     allDiscoveredFiles.add(filePath)
@@ -2571,11 +2569,6 @@ async function scanProjectDirs(
       hiddenUnchanged.push(filePath)
       continue
     } else if (!readOnly && deferToBackgroundFill(filePath, fp, cached ?? stub)) {
-      const append = action.action === 'appended' ? { cached: cached!, readFromOffset: action.readFromOffset } : undefined
-      const of = sessionOfPath(filePath)
-      if (action.action !== 'unchanged') putOff.set(of, [...putOff.get(of) ?? [], { filePath, info: { dirName, fp, source }, append }])
-      else if (stub) servedStubs.push(stub.keys)
-      else savedPutOff.push({ cached: cached! })
       continue
     } else if (stub && (readOnly || action.action === 'unchanged')) {
       if (readOnly && action.action !== 'unchanged') readOnlyServedStale = true
@@ -2600,15 +2593,6 @@ async function scanProjectDirs(
     }
   }
   discoverProgress.finish()
-  // The original of a fork that is read now can't wait: the fork would own its messages for good.
-  if (putOff.size > 0) for (const { filePath, append } of changedFiles) for (const original of append ? [] : copiedFrom(filePath)) {
-    for (const file of putOff.get(original) ?? []) {
-      undoDeferral(file.filePath)
-      changedFiles.push(file)
-    }
-    putOff.delete(original)
-  }
-  for (const { append } of [...putOff.values()].flat()) if (append) savedPutOff.push(append)
 
   const wslHomesForOrphans = refreshWslHomesForOrphans(Object.keys(section.files), allDiscoveredFiles)
 
@@ -2642,9 +2626,8 @@ async function scanProjectDirs(
     unchangedFiles.push({ filePath, dirName, cached })
   }
 
-  // Pre-seed dedup set from cached (unchanged) files, those put off included:
-  // they keep what they hold, so a fork read now must not claim it.
-  for (const { cached } of [...unchangedFiles, ...savedPutOff]) {
+  // Pre-seed dedup set from cached (unchanged) files
+  for (const { cached } of unchangedFiles) {
     for (const turn of cached.turns) {
       for (const call of turn.calls) {
         seenMsgIds.add(call.deduplicationKey)
@@ -2717,9 +2700,13 @@ async function scanProjectDirs(
     const trustedCwd = cwd && !isCoworkSession(cwd, filePath) ? cwd : undefined
     const canonical = trustedCwd ? await resolveCanonicalProjectPath(trustedCwd) : undefined
     const lineage = claudeLineageForParse(parsed.parentSessionId, parsed.agentSpawnLinks)
+    // All that a fork can have copied from a file that is put off is from before
+    // the floor. A file with calls from then is read once more, in full, with the
+    // rest, or it would own them for good: no file matches this fingerprint.
+    const mayBeCopied = firstPaintDeferredThisRun > 0 && parsed.turns.some(turn => turn.calls.some(call => !(Date.parse(call.timestamp) >= firstPaintFloorMs!)))
     section.files[filePath] = {
-      fingerprint: info.fp,
-      lastCompleteLineOffset: parsed.lastCompleteLineOffset,
+      fingerprint: mayBeCopied ? { ...info.fp, sizeBytes: -1 } : info.fp,
+      lastCompleteLineOffset: mayBeCopied ? undefined : parsed.lastCompleteLineOffset,
       canonicalCwd: canonical?.path,
       ...(trustedCwd ? { workingDirectory: trustedCwd } : {}),
       canonicalProjectName: canonical?.isWorktree ? projectNameFromPath(canonical.path, info.dirName) : undefined,
@@ -7385,11 +7372,6 @@ function deferToBackgroundFill(path: string, fp: { mtimeMs: number }, cached: un
   firstPaintDeferredPaths?.add(path)
   firstPaintDeferredThisRun++
   return true
-}
-
-function undoDeferral(path: string): void {
-  firstPaintDeferredPaths?.delete(path)
-  firstPaintDeferredThisRun--
 }
 
 /// Providers whose records are DAILY AGGREGATES instead of per-request rows:
