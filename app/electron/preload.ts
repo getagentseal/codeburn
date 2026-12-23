@@ -47,6 +47,7 @@ const bridge = {
     invoke('codeburn:getCompareCohort', period, provider, modelA, modelB, range, projects, category, background),
   getYield: (period: string, provider: string, range?: DateRange, background?: boolean) => invoke('codeburn:getYield', period, provider, range, background),
   stopYield: () => invoke('codeburn:stopYield'),
+  getSavedYield: (period: string, provider: string, range?: DateRange) => invoke('codeburn:getSavedYield', period, provider, range),
   getSpendFlow: (period: string, provider: string, range?: DateRange, background?: boolean) => invoke('codeburn:getSpendFlow', period, provider, range, background),
   getBranchSpend: (period: string, provider: string, range?: DateRange, background?: boolean) => invoke('codeburn:getBranchSpend', period, provider, range, background),
   getOptimizeReport: (period: string, provider: string, range?: DateRange, background?: boolean) => invoke('codeburn:getOptimizeReport', period, provider, range, background),

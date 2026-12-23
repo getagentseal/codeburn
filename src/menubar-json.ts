@@ -147,6 +147,7 @@ import { getCurrency } from './currency.js'
 import type { OverviewBlock } from './overview-block.js'
 import type { GranularHistory } from './granular-history.js'
 import { getShortModelName, modelRowKey } from './models.js'
+import type { ReworkRow } from './model-efficiency.js'
 import type { ReworkedFile } from './workflow-insights.js'
 import type { CostBasisShares } from './session-output.js'
 import { sessionCacheHitPercent, type PrRow, type BranchRow } from './sessions-report.js'
@@ -486,7 +487,11 @@ export type MenubarPayload = {
         taxUSD: number
         retries: number
         retriesPerEdit: number | null
+        editTurns?: number
+        retriedTurns?: number
       }>
+      /// The same total by kind of work; absent on payloads that predate it.
+      byWork?: ReworkRow[]
     }
     routingWaste: {
       totalSavingsUSD: number

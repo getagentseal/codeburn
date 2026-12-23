@@ -58,6 +58,7 @@ const CHANNELS = [
   'codeburn:getCompareCohort',
   'codeburn:getYield',
   'codeburn:stopYield',
+  'codeburn:getSavedYield',
   'codeburn:getSpendFlow',
   'codeburn:getBranchSpend',
   'codeburn:getOptimizeReport',

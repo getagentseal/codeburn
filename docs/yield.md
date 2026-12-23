@@ -5,6 +5,7 @@ codeburn yield                  # last 7 days (default)
 codeburn yield -p today         # today only
 codeburn yield -p 30days        # last 30 days
 codeburn yield -p month         # this calendar month
+codeburn yield --from 2026-12-01 --to 2026-12-05   # own dates
 codeburn yield --format json    # spend by outcome as JSON
 ```
 

@@ -105,6 +105,16 @@ describe('detectLongContextPremium', () => {
     expect(finding!.fix.type === 'paste' && finding!.fix.text).toContain('272.0K on GPT-5.5')
   })
 
+  it('names the sessions with what each paid extra', () => {
+    const finding = detectLongContextPremium(projects(
+      session('s1', Array.from({ length: 4 }, (_, i) => over(i))),
+      session('s2', Array.from({ length: 6 }, (_, i) => over(10 + i))),
+    ))!
+    expect(finding.sessions!.map(({ project, sessionId }) => `${project} ${sessionId}`)).toEqual(['app s1', 'app s2'])
+    expect(finding.sessions![0]!.usd).toBeCloseTo(4 * 0.21, 10)
+    expect(finding.sessions![1]!.usd).toBeCloseTo(6 * 0.21, 10)
+  })
+
   it('prices only the tier on a fast call, leaving the fast premium to its own finding', () => {
     // gpt-5.5 above 272k at standard: $0.10 + $0.29 + $0.045 = $0.435 against $0.05 + $0.145 + $0.03 = $0.225.
     const fast = Array.from({ length: 10 }, (_, i) => apiCall('gpt-5.5', 'fast', { input: 10_000, cacheRead: 290_000, output: 1_000 }, i))

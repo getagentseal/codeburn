@@ -27,6 +27,7 @@ import {
   cacheKey,
   computeHealth,
   computeTrend,
+  capAtSessionCost,
   buildOptimizeJsonReport,
   renderOptimize,
   findingBasis,
@@ -1186,6 +1187,16 @@ describe('detectSessionOutliers', () => {
     expect(finding).toBeDefined()
     expect(finding!.explanation).toContain('app/s1')
   })
+
+  it('scanAndDetect never says more could be saved than those sessions cost', async () => {
+    const cheap = contextSession(0, { totalInputTokens: 3_000_000, totalOutputTokens: 1_000, totalCostUSD: 0.3 })
+    const rest = Array.from({ length: 5 }, (_, i) => contextSession(i + 1, { totalInputTokens: 1_000_000, totalOutputTokens: 100_000, totalCostUSD: 50 }))
+    const result = await scanAndDetect([projectWithContextSessions([cheap, ...rest])], optimizeDateRange(5))
+
+    const finding = result.findings.find(f => f.id === 'context-heavy-sessions')!
+    expect(finding.sessions!.map(one => one.sessionId)).toEqual(['s1'])
+    expect(findingUSD(finding, result.costRate)).toBe(0.3)
+  })
 })
 
 describe('optimize cacheKey collision resistance', () => {
@@ -1416,7 +1427,8 @@ describe('buildOptimizeJsonReport', () => {
     expect(classes.reduce((s, c) => s + c.tokensSaved, 0)).toBe(report.summary.potentialSavingsTokens)
     expect(classes.reduce((s, c) => s + c.savingsUSD, 0)).toBeCloseTo(report.summary.potentialSavingsCostUSD, 10)
     expect(classes.reduce((s, c) => s + c.count, 0)).toBe(report.summary.findingCount)
-    expect(report.appliedFixes).toEqual([])
+    // Not known, which is not none.
+    expect(JSON.parse(JSON.stringify(report))).not.toHaveProperty('appliedFixes')
     expect(report.findings[0]).toMatchObject({
       title: 'Trim stale context',
       severity: 'medium',
@@ -1430,6 +1442,60 @@ describe('buildOptimizeJsonReport', () => {
         destination: 'claude-md',
       },
     })
+  })
+})
+
+describe('the sessions behind a finding', () => {
+  const RATE = 0.00002
+  const report = (projects: ProjectSummary[], finding: WasteFinding | null) => buildOptimizeJsonReport(projects, 'fixture', { costRate: RATE, healthScore: 0, healthGrade: 'F', findings: [finding!] }).findings[0]!
+
+  it.each([
+    ['low-worth-sessions', detectLowWorthSessions, projectWithLowWorthSessions([
+      lowWorthSession(4, 0, { turns: [lowWorthTurn({ hasEdits: false })] }),
+      lowWorthSession(6, 1, { turns: [lowWorthTurn({ hasEdits: false })] }),
+    ]), ['s2', 's1']],
+    ['context-heavy-sessions', detectContextBloat, projectWithContextSessions([
+      contextSession(0, { totalInputTokens: 100_000, totalOutputTokens: 100 }),
+      contextSession(1, { totalInputTokens: 500_000, totalOutputTokens: 100 }),
+    ]), ['s2', 's1']],
+    ['cost-outliers', detectSessionOutliers, projectWithSessions([1, 1, 1, 1, 1, 1, 1, 1, 20, 10]), ['s9', 's10']],
+    ['low-cache-hit-sessions', detectLowCacheHitSessions, projectWithContextSessions([
+      contextSession(0, { apiCalls: 10, totalInputTokens: 60_000, totalCacheReadTokens: 40_000 }),
+      contextSession(1, { apiCalls: 10, totalInputTokens: 500_000, totalCacheReadTokens: 40_000 }),
+    ]), ['s2', 's1']],
+  ] as const)('%s names them with their share, and the shares add up', (id, detect, project, ids) => {
+    const found = report([project], detect([project]))
+    expect(found.id).toBe(id)
+    expect(found.sessions!.map(session => session.sessionId)).toEqual(ids)
+    expect(found.sessions!.every(session => session.project === 'app')).toBe(true)
+    expect(found.sessionCount).toBe(ids.length)
+    expect(found.estimatedSavingsUSD).toBeGreaterThan(0)
+    expect(found.sessions!.reduce((sum, session) => sum + session.savingsUSD, 0)).toBeCloseTo(found.estimatedSavingsUSD, 4)
+  })
+
+  it('sends the twenty biggest and how many there are', () => {
+    const project = projectWithContextSessions(Array.from({ length: 30 }, (_, i) => contextSession(i, { totalInputTokens: 100_000 + i * 1_000, totalOutputTokens: 100 })))
+    const found = report([project], detectContextBloat([project]))
+    expect(found.sessionCount).toBe(30)
+    expect(found.sessions).toHaveLength(20)
+    expect(found.sessions![0]!.sessionId).toBe('s30')
+  })
+
+  it('never saves more in a session than it cost', () => {
+    const project = projectWithContextSessions([
+      contextSession(0, { totalInputTokens: 3_000_000, totalOutputTokens: 1_000, totalCostUSD: 0.3 }), contextSession(1, { totalInputTokens: 500_000, totalOutputTokens: 100, totalCostUSD: 50 }), contextSession(2, { totalInputTokens: 500_000, totalOutputTokens: 100, totalCostUSD: 0 }),
+    ])
+    const found = detectContextBloat([project])!, capped = report([project], capAtSessionCost(found, [project], RATE))
+    const share = (500_000 - 100 * 15) * RATE
+    expect(capped.sessions!.map(one => [one.sessionId, one.savingsUSD])).toEqual([['s2', share], ['s3', share], ['s1', 0.3]])
+    expect(capped.estimatedSavingsUSD).toBeCloseTo(0.3 + 2 * share, 10)
+    expect(capAtSessionCost(found, [project], RATE / 1_000_000)).toBe(found)
+    const priced = { ...found, savingsUSD: 1 }
+    expect(capAtSessionCost(priced, [project], RATE)).toBe(priced)
+  })
+
+  it('says nothing about sessions for a finding that has none', () => {
+    expect(report([], { id: 'bash-output-cap', title: '', explanation: '', impact: 'low', tokensSaved: 1, fix: { type: 'command', label: '', text: '' } })).not.toHaveProperty('sessions')
   })
 })
 
