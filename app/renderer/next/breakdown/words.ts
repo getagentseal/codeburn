@@ -1,5 +1,6 @@
 import { localeTag, t } from '../../i18n'
 import { formatCompact, formatCount, formatMoney, isEstimatedCost } from '../../lib/format'
+import { providerLabel, toolOf } from '../../lib/providers'
 import type { MenubarPayload } from '../../lib/types'
 import { percentText } from '../text'
 import { changeOf, isUse, type By, type Item, type Unit, type Use } from './rows'
@@ -11,6 +12,8 @@ const folderText = (path: string) => path.replace(/^(\/Users\/[^/]+|\/home\/[^/]
 
 export function nameText(by: By, name: string | null, project?: string): string {
   if (name === null) return t('next.over.unknown')
+  // Commands keep the id their tool had when they were recorded.
+  if (by === 'command') { const [id, rest] = name.split(':', 2); return rest && toolOf(id!) !== id ? `${rest} (${providerLabel(toolOf(id!))})` : name }
   // All temporary folders are one, under the name of their project.
   return by !== 'folder' ? name : name.startsWith('@') ? project ?? name : folderText(name)
 }

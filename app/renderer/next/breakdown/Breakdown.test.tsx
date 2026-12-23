@@ -113,6 +113,14 @@ describe('the split', () => {
     expect(areas().map(area => area.getAttribute('aria-label'))).toEqual(['api, $70.00, 70% of the cost, +75%', 'site, $25.00, 25% of the cost, −32%', 'Not recorded, $5.00, 5% of the cost, +67%'])
     expect(areas()[2]!.className).toContain('cb-hatch')
   })
+  it('names the tool of a command as the app does, also in the title', async () => {
+    const answer = fullAnswer(), { rows: commands } = answer.overview!.breakdown!.uses.command
+    commands.unshift({ ...commands[0]!, name: 'cursor:edit', uses: 90 })
+    await show(answer)
+    by('Command')
+    expect(title()).toBe('edit (Grok Build) was called the most, 90 times')
+    expect(main().textContent).not.toContain('cursor')
+  })
   it('counts commands, skills and helpers, and never gives them a share of the cost', async () => {
     await show()
     by('Command')

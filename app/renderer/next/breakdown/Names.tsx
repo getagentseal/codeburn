@@ -47,7 +47,7 @@ export function Names(props: Props) {
   const lead = leadOf(listing), head = unitName(by, unit)
   const title = lead.kind === 'plain' ? t('next.breakdown.title.plain', { what: head, by: t(`next.breakdown.by.${by}`) })
     : lead.kind === 'few' ? t(`next.breakdown.title.few.${unit}`, { count: lead.count, all: wholeText(lead.all), share: percentText(lead.share) })
-      : lead.kind === 'most' ? t(`next.breakdown.title.most.${by}`, { name: lead.name, count: wholeText(lead.value) })
+      : lead.kind === 'most' ? t(`next.breakdown.title.most.${by}`, { name: nameText(by, lead.name), count: wholeText(lead.value) })
         : t(`next.breakdown.title.${lead.kind}.${unit}`, { name: nameText(by, lead.name, lead.project) })
   const { rest } = areasOf(listing)
   const tones = compared && unit === 'cost' ? (['more', 'same', 'less'] as const).filter(tone => items.some(item => item.value > 0 && toneOf(item) === tone)) : []
