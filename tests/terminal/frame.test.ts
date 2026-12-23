@@ -132,6 +132,30 @@ describe('what the screens say', () => {
     expect(draw({ mouse: { x: row.x + 1, y: row.y } }, 120, 34).text().at(-1)).toContain('harbor-with-a-long-name')
   })
 
+  it('fills a bar of Compare only for 100%, and says how few edits a rate comes from', () => {
+    const key = 'pair:claude-opus-4-8:gpt-5.5', known = DATA.comparisons[key]!, category = (name: string, a: [number, number], b: [number, number]) => ({ ...known.categories[0]!, category: name, oneShotRateA: a[0], editTurnsA: a[1], oneShotRateB: b[0], editTurnsB: b[1], winner: 'a' as const })
+    const data = { ...DATA, comparisons: { [key]: { ...known, categories: [category('coding', [94, 145], [83, 107]), category('debugging', [100, 103], [84, 64]), category('delegation', [57, 14], [78, 46])] } } }
+    for (const [width, height] of [[160, 50], [120, 40], [80, 40]] as const) {
+      const screen = draw({ page: 'compare' }, width, height, data), row = (name: string) => { const y = screen.text().findIndex(line => line.includes(name)); return { text: screen.text()[y]!, bold: screen.cells[y]!.filter(cell => cell.bold).map(cell => cell.text).join(''), left: screen.cells[y]!.filter(cell => cell.text === '▆' && cell.fg === screen.theme.tone('orange')).length, all: screen.cells[y]!.filter(cell => cell.text === '▆').length / 2 } }
+      expect(row('Debugging').text, String(width)).toMatch(/100% of 103 .*84% of 64/)
+      expect(row('Debugging').left, String(width)).toBe(row('Debugging').all)
+      expect(row('Coding').left, String(width)).toBeLessThan(row('Coding').all)
+      expect(row('Coding').bold, String(width)).toBe('94% of 145')
+      expect(row('Delegation').text, String(width)).toMatch(/57% of 14 .*78% of 46/)
+      expect(row('Delegation').bold, String(width)).toBe('')
+    }
+  })
+
+  it('gives the hours and days of the chart one color', () => {
+    const screen = draw({}, 160, 50), top = screen.text().findIndex(line => line.includes('By hour'))
+    const colors = new Set(screen.cells.slice(top + 1, top + 5).flatMap(line => line.slice(0, 75).filter(cell => /[▁▂▃▄▅▆▇█]/.test(cell.text)).map(cell => cell.fg)))
+    expect(colors).toEqual(new Set([screen.theme.tone('orange'), screen.theme.tone('track')]))
+  })
+
+  it('says what the chosen finding would save, beside the button that fixes it', () => {
+    for (const [width, height] of [[160, 50], [120, 34], [80, 24]] as const) expect(lines(draw({ page: 'optimize' }, width, height)), `${width} by ${height}`).toMatch(/~[$]40[.]00 could be saved in 30 days[^]*Fix it/)
+  })
+
   it('lists a running session that found no room for a card', () => {
     const live = Array.from({ length: 12 }, (_, i) => ({ ...DATA.live![0]!, id: i ? `x${i}` : 'b' })), data = { ...DATA, live: [...live.slice(1), live[0]!] }
     expect(lines(draw({ page: 'live' }, 120, 34, data))).toMatch(/Also today[\s\S]*行程ページ/)
@@ -508,7 +532,7 @@ describe('tokens', () => {
 
   it('marks a cost that is only a part or an estimate, as everywhere', () => {
     const today = { ...DATA.periods.today!, atLeast: true, estimated: true }, data = { ...DATA, periods: { ...DATA.periods, today: { ...today, rows: { ...today.rows, project: today.rows.project.map(row => ({ ...row, atLeast: true })) } } } }
-    expect(tokens({}, 160, 50, data)).toContain('≥ ~$10.00 at API prices')
+    expect(tokens({}, 160, 50, data)).toContain('≥ $10.00 at API prices')
     expect(tokens({ page: 'breakdown' }, 160, 50, data)).toContain('≥ $7.00 at API prices')
   })
 })

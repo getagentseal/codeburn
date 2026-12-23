@@ -146,7 +146,10 @@ function shellNeed(period: PeriodId, scope: Scope, maxAge: number): Need {
 export const FINDINGS_KEY = 'findings', MODELS_KEY = 'models'
 const findingsNeed = (scope: Scope): Need => ({
   key: FINDINGS_KEY, maxAge: FINDINGS_AGE, args: ['optimize', '--format', 'json', '--period', '30days', ...scopeArgs(scope)],
-  take: (_, answer) => ({ findings: answer as OptimizeJsonReport }),
+  take: (_, answer) => {
+    const report = answer as OptimizeJsonReport
+    return { findings: { ...report, findings: [...report.findings].sort((a, b) => b.estimatedSavingsUSD - a.estimatedSavingsUSD) } }
+  },
 })
 const modelsNeed = (scope: Scope): Need => ({
   key: MODELS_KEY, maxAge: FINDINGS_AGE, args: ['compare', '--format', 'json', '--period', 'all', ...scopeArgs(scope)],

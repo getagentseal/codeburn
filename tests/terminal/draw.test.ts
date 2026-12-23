@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
 import { compact, createMoney, duration, moment, percent, shortMoment } from '../../src/terminal/draw/numbers.js'
-import { figure, figureWidth } from '../../src/terminal/draw/parts.js'
-import { FULL_CHARACTERS, Screen } from '../../src/terminal/draw/screen.js'
+import { bar, figure, figureWidth } from '../../src/terminal/draw/parts.js'
+import { FULL_CHARACTERS, PLAIN_CHARACTERS, Screen } from '../../src/terminal/draw/screen.js'
 import { cut, cutMiddle, textWidth, wrap } from '../../src/terminal/draw/text.js'
 import { createTheme, THEMES, type ThemeId, type Tone } from '../../src/terminal/draw/theme.js'
 import { characters, colorDepth, lookFromEnv } from '../../src/terminal/io/colors.js'
@@ -54,13 +54,13 @@ describe('text', () => {
 })
 
 describe('a large figure', () => {
-  it('has no upper halves, and reaches the terminal without a block that could be smaller than its cell', () => {
+  it('has a round 0 that is no 8, and reaches the terminal without a full block that could be smaller than its cell', () => {
     const text = '$1,234,567,890.12K', screen = new Screen(80, 3, createTheme('ember', 'full', null), FULL_CHARACTERS)
     expect(figure(screen, 0, 0, text, 'gold')).toBe(figureWidth(text) + 1)
     expect(screen.text()).toEqual([
-      '$ ▄▄    ▄▄▄ ▄▄▄ ▄ ▄   ▄▄▄ ▄▄▄ ▄▄▄   ▄▄▄ ▄▄▄ ▄▄▄   ▄▄  ▄▄▄ K',
+      '$ ▄▄    ▄▄▄ ▄▄▄ ▄ ▄   ▄▄▄ ▄▄▄ ▄▄▄   ▄▄▄ ▄▄▄  ▄    ▄▄  ▄▄▄ K',
       '   █    ▄▄█ ▄▄█ █▄█   █▄▄ █▄▄   █   █▄█ █▄█ █ █    █  ▄▄█',
-      '  ▄█▄ , █▄▄ ▄▄█   █ , ▄▄█ █▄█   █ , █▄█ ▄▄█ █▄█ ▄ ▄█▄ █▄▄',
+      '  ▄█▄ , █▄▄ ▄▄█   █ , ▄▄█ █▄█   █ , █▄█ ▄▄█ ▀▄▀ ▄ ▄█▄ █▄▄',
     ])
     for (const depth of ['none', '16', '256', 'full'] as const) for (const line of screen.cells) expect(encodeLine(line, depth)).not.toContain('█')
   })
@@ -69,6 +69,30 @@ describe('a large figure', () => {
     const screen = new Screen(3, 1, createTheme('ember', 'full', null), FULL_CHARACTERS)
     screen.put(0, 0, '█▄', 'ink', { color: '#0a141e' })
     expect(encodeLine(screen.cells[0]!, 'full')).toBe('\x1b[0;7;38;2;10;20;30m \x1b[0;38;2;10;20;30m▄\x1b[0m\x1b[K')
+  })
+})
+
+describe('a bar', () => {
+  const colors = (share: number, room: number, depth: '16' | 'full', plain = false): string[] => {
+    const screen = new Screen(room, 1, createTheme('ember', depth, '#1d1f27'), plain ? PLAIN_CHARACTERS : FULL_CHARACTERS)
+    bar(screen, 0, 0, room, share, { tone: 'blue' })
+    return screen.cells[0]!.map(cell => cell.text === screen.chars.bar && cell.fg !== screen.theme.tone('track') ? cell.fg : '')
+  }
+
+  it('ends in a fainter cell, so that two short ones differ', () => {
+    const blue = '#6aa5f7', faint = (share: number): string => colors(share, 5, 'full')[0]!
+    expect(colors(1, 5, 'full')).toEqual([blue, blue, blue, blue, blue])
+    expect(colors(0.94, 5, 'full').filter(color => color === blue)).toHaveLength(4)
+    expect(colors(0.94, 5, 'full')[4]).not.toMatch(/^$|#6aa5f7/)
+    expect(new Set([faint(0.04), faint(0.13), faint(0.2)]).size).toBe(3)
+    expect(faint(0.2)).toBe(blue)
+    expect(faint(0.0001)).not.toBe('')
+    expect(faint(0)).toBe('')
+  })
+
+  it('has whole cells only where the terminal has no colors in between', () => {
+    expect(colors(0.5, 5, '16')).toEqual(['ansi:34', 'ansi:34', 'ansi:34', '', ''])
+    expect(colors(0.01, 5, '16').filter(Boolean)).toHaveLength(1)
   })
 })
 

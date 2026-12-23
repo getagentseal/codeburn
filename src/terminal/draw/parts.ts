@@ -50,13 +50,23 @@ export function panel(screen: Screen, area: Area, tone: Tone, options: PanelOpti
   return { x: x + 2, y: y + 1, w: w - 4, h: h - 2 }
 }
 
+/// How much of each cell a bar fills. The last one is painted fainter, so that a small difference shows in a short bar too.
+const FAINTEST = 0.3
+export function barCells(screen: Screen, share: number, room: number): number[] {
+  if (!(share > 0)) return []
+  const filled = Math.min(1, share) * room, whole = Math.floor(filled + 1e-9), rest = filled - whole
+  if (screen.coarse || screen.chars.plain) return Array<number>(Math.max(1, Math.round(filled))).fill(1)
+  return [...Array<number>(whole).fill(1), ...(rest > FAINTEST / 2 || !whole ? [Math.max(FAINTEST, rest)] : [])]
+}
+
 /// `until` draws on in a thin line: where the use is heading.
 export function bar(screen: Screen, x: number, y: number, room: number, share: number, options: { until?: number; tone?: Tone } = {}): void {
   const { chars, theme } = screen
-  const used = share > 0 ? Math.max(1, Math.round(Math.min(1, share) * room)) : 0, heading = Math.round(Math.min(1, options.until ?? 0) * room)
+  // Where a thin line follows, it says where the bar ends.
+  const cells = options.until === undefined ? barCells(screen, share, room) : Array<number>(share > 0 ? Math.max(1, Math.round(Math.min(1, share) * room)) : 0).fill(1), used = cells.length, heading = Math.round(Math.min(1, options.until ?? 0) * room)
   for (let i = 0; i < room; i++) {
     const color = options.tone ? theme.tone(options.tone) : theme.heat(i / room)
-    if (i < used) screen.put(x + i, y, chars.bar, 'ink', { color })
+    if (i < used) screen.put(x + i, y, chars.bar, 'ink', { color: theme.partly(color, cells[i]!) })
     else if (i < heading) screen.put(x + i, y, chars.thin, 'ink', { color: options.tone ? color : theme.heat(i / room, true) })
     else screen.put(x + i, y, screen.coarse && !chars.plain ? '·' : chars.rest, 'track')
   }
@@ -83,10 +93,9 @@ export function paragraph(screen: Screen, area: Area, text: string, tone: Tone =
   return area.y + Math.min(lines.length, area.h)
 }
 
-/// Three cells wide, one string per row. Full and lower halves only: terminals that draw blocks smaller than a cell
-/// leave the gap at the top, so an upper half would stand apart from what is above it.
+/// Three cells wide, one string per row. The 0 is round, so that nobody takes it for an 8.
 const DIGITS: Record<string, string[]> = {
-  0: ['▄▄▄', '█ █', '█▄█'], 1: ['▄▄ ', ' █ ', '▄█▄'], 2: ['▄▄▄', '▄▄█', '█▄▄'], 3: ['▄▄▄', '▄▄█', '▄▄█'], 4: ['▄ ▄', '█▄█', '  █'],
+  0: [' ▄ ', '█ █', '▀▄▀'], 1: ['▄▄ ', ' █ ', '▄█▄'], 2: ['▄▄▄', '▄▄█', '█▄▄'], 3: ['▄▄▄', '▄▄█', '▄▄█'], 4: ['▄ ▄', '█▄█', '  █'],
   5: ['▄▄▄', '█▄▄', '▄▄█'], 6: ['▄▄▄', '█▄▄', '█▄█'], 7: ['▄▄▄', '  █', '  █'], 8: ['▄▄▄', '█▄█', '█▄█'], 9: ['▄▄▄', '█▄█', '▄▄█'],
 }
 export const FIGURE_HEIGHT = 3

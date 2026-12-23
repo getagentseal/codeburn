@@ -5,25 +5,27 @@ import { getShortModelName } from '../../models.js'
 import { CATEGORY_LABELS, type TaskCategory } from '../../types.js'
 import { comparedModels, MODELS_KEY, pairKey } from '../data/data.js'
 import { compact, count, countOrCompact } from '../draw/numbers.js'
-import { panel, scrollbar } from '../draw/parts.js'
+import { barCells, panel, scrollbar } from '../draw/parts.js'
 import type { Area } from '../draw/screen.js'
 import { textWidth } from '../draw/text.js'
 import type { Tone } from '../draw/theme.js'
 import { type Context, waiting, WIDTH } from '../panels/context.js'
 
-/// `better` is null for habits, which are only different.
-type Row = { name: string; left: number | null; right: number | null; format: (value: number) => string; better: 'a' | 'b' | null }
+/// `better` is null for habits, which are only different. `most` is what fills a bar, when not the larger of the two.
+type Row = { name: string; left: number | null; right: number | null; format: (value: number) => string; better: 'a' | 'b' | null; most?: number; edits?: { a: number; b: number } }
 /// A text alone is a heading.
 type Line = Row | string
 
 const LINES_LIST = 'compared-lines'
-const WIDEST = 120, LABEL = 22, FIGURES = 9
+const WIDEST = 120, LABEL = 22
+/// A rate of fewer edits than this is chance.
+const FEW_EDITS = 20
 const LEFT: Tone = 'orange', RIGHT: Tone = 'purple'
 
 /// The names `compare` prints are for people who know them. These say what is measured.
 const METRIC_NAMES: Record<string, string> = {
   'Cost / edit': 'Cost of an edit', 'Cost / call': 'Cost of a call', 'One-shot rate': 'Right first time', 'Retry rate': 'Tries again', 'Self-correction': 'Corrects itself',
-  'Output tok / call': 'Tokens per call', 'Cache hit rate': 'From cache',
+  'Output tok / call': 'Tokens out per call', 'Cache hit rate': 'From cache',
   'Delegation rate': 'Uses helpers', 'Planning rate': 'Plans first', 'Avg tools / turn': 'Tools per prompt', 'Fast mode usage': 'Fast mode',
 }
 
@@ -49,13 +51,14 @@ export function comparePage(ctx: Context, area: Area): void {
   const below = { ...room, y: room.y + above, h: room.h - above - 1 }
   if (!report) { waiting(ctx, below, key); return }
   const shown = Math.ceil(below.h / step), last = Math.max(0, lines.length - shown), top = Math.min(state.scroll[LINES_LIST] ?? 0, last)
+  const figures = Math.max(...lines.flatMap(line => typeof line === 'string' ? [] : [textWidth(figureOf(line, 'a')), textWidth(figureOf(line, 'b'))])) + 1
   lines.slice(top, top + shown).forEach((line, i) => {
     if (typeof line === 'string') screen.put(middle - Math.floor(textWidth(line) / 2), below.y + i * step, line, 'purple', { bold: true })
-    else compared(ctx, below, below.y + i * step, line)
+    else compared(ctx, below, below.y + i * step, line, figures)
   })
   scrollbar(screen, { x: room.x + room.w + 1, y: below.y, w: 1, h: below.h }, LINES_LIST, top, lines.length)
   screen.wheels.push({ ...below, list: LINES_LIST, top, last, page: shown, ids: [] })
-  const caution = results ? `${count(left.editTurns)} and ${count(right.editTurns)} edits. The work may not have been equally hard.` : 'Habits are not better or worse, only different.'
+  const caution = results ? `${count(left.editTurns)} and ${count(right.editTurns)} edits, maybe not equally hard. With fewer than ${FEW_EDITS} on a line, neither is better.` : 'Habits are not better or worse, only different.'
   screen.put(room.x, room.y + room.h - 1, screen.cut(caution, room.w), 'mute')
 }
 
@@ -65,7 +68,8 @@ function name({ screen }: Context, edge: number, y: number, model: string, side:
   screen.click({ x, y, w: textWidth(text), h: 1 }, { do: 'open', overlay: { kind: 'menu', menu: side } }, `Choose the ${side} model`, { row: { list: 'compared', id: side } })
 }
 
-const percents = (value: number): string => `${Math.round(value)}%`
+const percents = (value: number): string => `${value < 100 ? Math.min(99, Math.round(value)) : 100}%`
+const ALL = 100
 
 function format({ data }: Context, kind: ComparisonRow['formatFn']): Row['format'] {
   return { cost: data.money.short, percent: percents, number: compact, decimal: (value: number) => value.toFixed(2) }[kind]
@@ -73,14 +77,16 @@ function format({ data }: Context, kind: ComparisonRow['formatFn']): Row['format
 
 const winner = (side: string): Row['better'] => side === 'a' || side === 'b' ? side : null
 const metricRow = (ctx: Context, metric: ComparisonRow): Row =>
-  ({ name: METRIC_NAMES[metric.label] ?? metric.label, left: metric.valueA, right: metric.valueB, format: format(ctx, metric.formatFn), better: winner(metric.winner) })
+  ({ name: METRIC_NAMES[metric.label] ?? metric.label, left: metric.valueA, right: metric.valueB, format: format(ctx, metric.formatFn), better: winner(metric.winner), ...(metric.formatFn === 'percent' ? { most: ALL } : {}) })
 
 const ABOUT_HABITS = ['Self-correction', 'Output tok / call']
 const categoryName = (category: string): string => category in CATEGORY_LABELS ? CATEGORY_LABELS[category as TaskCategory] : category
 
 function resultLines(ctx: Context, report: CompareJsonReport): Line[] {
   const work = report.categories.filter(category => category.editTurnsA && category.editTurnsB)
-    .map((category): Row => ({ name: categoryName(category.category), left: category.oneShotRateA, right: category.oneShotRateB, format: percents, better: winner(category.winner) }))
+    .map((category): Row => ({ name: categoryName(category.category), left: category.oneShotRateA, right: category.oneShotRateB, format: percents, most: ALL,
+      better: Math.min(category.editTurnsA, category.editTurnsB) < FEW_EDITS ? null : winner(category.winner), edits: { a: category.editTurnsA, b: category.editTurnsB },
+    }))
   return [...report.metrics.filter(metric => !ABOUT_HABITS.includes(metric.label)).map(metric => metricRow(ctx, metric)), ...(work.length ? ['Right first time, by work', ...work] : [])]
 }
 
@@ -91,17 +97,28 @@ function habitLines(ctx: Context, left: ModelStats, right: ModelStats, report: C
   return [
     plain('Cost', model => model.cost, ctx.data.money.short), plain('Calls', model => model.calls, countOrCompact), plain('Edits', model => model.editTurns, countOrCompact), plain('Days, first to last', days, count),
     ...report.metrics.filter(metric => ABOUT_HABITS.includes(metric.label)).map((metric): Row => ({ ...metricRow(ctx, metric), better: null })),
-    ...report.workingStyle.map((style): Row => ({ name: METRIC_NAMES[style.label] ?? style.label, left: style.valueA, right: style.valueB, format: format(ctx, style.formatFn), better: null })),
+    ...report.workingStyle.map((style): Row => ({ name: METRIC_NAMES[style.label] ?? style.label, left: style.valueA, right: style.valueB, format: format(ctx, style.formatFn), better: null, ...(style.formatFn === 'percent' ? { most: ALL } : {}) })),
   ]
 }
 
-function compared({ screen }: Context, area: Area, y: number, row: Row): void {
-  const middle = area.x + Math.floor(area.w / 2), bars = Math.floor((area.w - LABEL) / 2) - FIGURES, most = Math.max(row.left ?? 0, row.right ?? 0) || 1
+/// "57% of 14": how sure a rate is depends on what it was counted from.
+function figureOf({ left, right, format, edits }: Row, side: 'a' | 'b'): string {
+  const value = side === 'a' ? left : right
+  return value === null ? '?' : format(value) + (edits ? ` of ${compact(edits[side])}` : '')
+}
+
+function compared({ screen }: Context, area: Area, y: number, row: Row, figures: number): void {
+  const middle = area.x + Math.floor(area.w / 2), bars = Math.max(0, Math.floor((area.w - LABEL) / 2) - figures), most = row.most ?? (Math.max(row.left ?? 0, row.right ?? 0) || 1)
   const label = screen.cut(row.name, LABEL - 2)
   screen.put(middle - Math.floor(textWidth(label) / 2), y, label, 'sub')
   for (const side of ['a', 'b'] as const) {
-    const value = side === 'a' ? row.left : row.right, filled = value ? Math.max(1, Math.round(value / most * bars)) : 0, text = value === null ? '?' : row.format(value), best = row.better === side
-    for (let i = 0; i < bars; i++) screen.put(side === 'a' ? middle - LABEL / 2 - 1 - i : middle + LABEL / 2 + i, y, i < filled ? screen.chars.bar : screen.coarse ? ' ' : screen.chars.rest, i < filled ? side === 'a' ? LEFT : RIGHT : 'track')
+    const value = side === 'a' ? row.left : row.right, cells = barCells(screen, (value ?? 0) / most, bars), text = figureOf(row, side), best = row.better === side
+    const color = screen.theme.tone(side === 'a' ? LEFT : RIGHT)
+    for (let i = 0; i < bars; i++) {
+      const x = side === 'a' ? middle - LABEL / 2 - 1 - i : middle + LABEL / 2 + i
+      if (i < cells.length) screen.put(x, y, screen.chars.bar, 'ink', { color: screen.theme.partly(color, cells[i]!) })
+      else screen.put(x, y, screen.coarse ? ' ' : screen.chars.rest, 'track')
+    }
     const style = { bold: best }, tone: Tone = best ? 'ink' : 'sub'
     if (side === 'a') screen.putRight(middle - LABEL / 2 - bars - 1, y, text, tone, style)
     else screen.put(middle + LABEL / 2 + bars + 1, y, text, tone, style)

@@ -34,7 +34,7 @@ export function optimizePage(ctx: Context, area: Area): void {
     if (appliedFixes.length && area.h >= 8) fixedPanel(ctx, { ...area, y: area.y + 4, h: Math.min(area.h - 4, appliedFixes.length + 2) })
     return
   }
-  const beside = area.w >= WIDTH.roomy, wanted = Math.max(findings.length + 3, textHeight(chosen, area.w - Math.floor(area.w * 0.6) - 4) + 4)
+  const beside = area.w >= WIDTH.roomy, wanted = Math.max(findings.length + 3, textHeight(chosen, area.w - Math.floor(area.w * 0.6) - 4) + 6)
   const height = beside ? Math.min(area.h, wanted) : area.h, below = appliedFixes.length > 0 && area.h - height >= FIXED_HEIGHT
   const table = beside ? { ...area, w: Math.floor(area.w * 0.6), h: height } : { ...area, h: Math.max(3, Math.min(findings.length + 2, height - 9)) }
   const most = Math.max(...findings.map(finding => finding.estimatedSavingsUSD), 0.01)
@@ -46,7 +46,7 @@ export function optimizePage(ctx: Context, area: Area): void {
     id: FINDINGS_LIST, scroll: state.scroll[FINDINGS_LIST] ?? 0, barRoom: 12, nameRoom: 26, bar: finding => finding.estimatedSavingsUSD / most,
     columns: [
       { text: finding => KINDS[finding.class][0], tone: finding => KINDS[finding.class][1], leaves: 1 },
-      { text: finding => (finding.basis === 'estimated' && finding.estimatedSavingsUSD >= 0.005 ? '~' : '') + data.money.full(finding.estimatedSavingsUSD), tone: 'gold' },
+      { text: finding => savedText(ctx, finding), tone: 'gold' },
     ],
     name: finding => finding.title, rowId: finding => finding.id, chosen: finding => finding === chosen,
     open: finding => ({ action: { do: 'finding', id: finding.id }, tip: finding.title }),
@@ -55,6 +55,8 @@ export function optimizePage(ctx: Context, area: Area): void {
   if (below) fixedPanel(ctx, { ...area, y: area.y + height, h: Math.min(area.h - height, appliedFixes.length + 2) })
 }
 
+const savedText = ({ data }: Context, { basis, estimatedSavingsUSD: saved }: Finding): string => (basis === 'estimated' && saved >= 0.005 ? '~' : '') + data.money.full(saved)
+
 export const fixAction = (finding: Finding): { action: { do: 'effect'; effect: { run: 'applyFix'; finding: string } }; tip: string } =>
   ({ action: { do: 'effect', effect: { run: 'applyFix', finding: finding.id } }, tip: 'Shows the change and asks first' })
 
@@ -62,7 +64,9 @@ function findingDetails(ctx: Context, area: Area, finding: Finding): void {
   const { screen, state } = ctx, better = finding.trend === 'improving'
   const room = panel(screen, area, 'violet', { title: screen.cut(finding.title, area.w - (better ? 24 : 6)), note: better ? 'getting better' : '', noteTone: 'green' })
   const canFix = finding.class === 'fix'
-  scrolledText(screen, { ...room, h: room.h - (canFix ? room.h >= 8 ? 2 : 1 : 0) }, FINDING_TEXT, state.scroll[FINDING_TEXT] ?? 0, findingText(finding))
+  const above = room.h >= 6 ? 2 : 0
+  if (above) screen.put(screen.put(room.x, room.y, savedText(ctx, finding), 'gold', { bold: true }) + 1, room.y, finding.class === 'keep' ? 'extra in 30 days, maybe worth it' : 'could be saved in 30 days', 'sub')
+  scrolledText(screen, { ...room, y: room.y + above, h: room.h - above - (canFix ? room.h >= 8 ? 2 : 1 : 0) }, FINDING_TEXT, state.scroll[FINDING_TEXT] ?? 0, findingText(finding))
   if (canFix) chip(screen, room.x, room.y + room.h - 1, 'Fix it', fixAction(finding), { accent: 'violet' })
 }
 

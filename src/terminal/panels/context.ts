@@ -35,10 +35,10 @@ export const shownPeriod = (ctx: Pick<Context, 'state' | 'data'>): PeriodView | 
 
 export const atLeast = (ctx: Context, yes: boolean): string => yes ? `${ctx.screen.chars.atLeast} ` : ''
 
-/// An amount as a list shows it: marked when estimated or only a part, in words when there is no price.
+/// An amount as a list shows it: marked when only a part or else when estimated, in words when there is no price.
 export function amount(ctx: Context, row: { cost: number | null; estimated?: boolean; atLeast?: boolean }, room = Infinity): string {
   if (row.cost === null) return 'no price'
-  return atLeast(ctx, row.atLeast === true) + (row.estimated ? '~' : '') + (room < 44 ? ctx.data.money.short(row.cost) : ctx.data.money.full(row.cost))
+  return (row.atLeast ? atLeast(ctx, true) : row.estimated ? '~' : '') + (room < 44 ? ctx.data.money.short(row.cost) : ctx.data.money.full(row.cost))
 }
 
 /// The full amount for the bottom line, where a narrow list shows a short one.

@@ -214,6 +214,11 @@ describe('what to ask for', () => {
     expect(keys(ask({ page: 'compare' }, fullData()))).toContain('pair:claude-opus-4-8:gpt-5.5')
   })
 
+  it('takes the findings with the largest saving first', () => {
+    const need = ask({ page: 'optimize' }).find(({ key }) => key === 'findings')!, report = { ...fullData().findings!, findings: [1, 79.77, 0, 32].map(estimatedSavingsUSD => ({ estimatedSavingsUSD })) }
+    expect(need.take(emptyData(), report, NOW).findings!.findings.map(finding => finding.estimatedSavingsUSD)).toEqual([79.77, 32, 1, 0])
+  })
+
   it('reads all of the past for the menu that lists every tool', () => {
     const asked = (overlay: State['overlay'], scope: Partial<Scope> = {}): boolean => needs({ ...initialState(), overlay }, { ...emptyData(), scope: { ...EVERYTHING, ...scope } }, { small: false, session: null, now: NOW }).some(need => need.key === 'period:lifetime')
     expect(asked({ kind: 'menu', menu: 'tool' })).toBe(true)

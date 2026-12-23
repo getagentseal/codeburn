@@ -78,6 +78,8 @@ export type Theme = {
   frame: (tone: Tone) => Color
   /// From cold to hot, for bars that say "more". 0 to 1.
   heat: (share: number, faded?: boolean) => Color
+  /// A color as the end of a bar has it, on its way to the track.
+  partly: (color: Color, share: number) => Color
   /// Null when the terminal has no color for it. Hovering then shows by swapping text and background.
   surface: (surface: Surface) => Color | null
   /// The part of a bar that is not used up yet, on a highlighted row.
@@ -86,11 +88,11 @@ export type Theme = {
 
 export function createTheme(id: ThemeId, depth: ColorDepth, background: string | null): Theme {
   const look = background ? lookOf(background) : 'dark'
-  if (depth === 'none') return { depth, tone: () => 'default', frame: () => 'default', heat: () => 'default', surface: () => null, trackOnHover: 'default' }
+  if (depth === 'none') return { depth, tone: () => 'default', frame: () => 'default', heat: () => 'default', partly: color => color, surface: () => null, trackOnHover: 'default' }
   if (depth === '16') {
     const tone = (name: Tone): Color => name === 'ink' || name === 'sub' || name === 'on' ? 'default' : name === 'mute' || name === 'track' ? 'faint' : ANSI[name]
     const steps: Color[] = id === 'quiet' ? ['default'] : [ANSI.blue, ANSI.amber, ANSI.red]
-    return { depth, tone, frame: tone, heat: (share, faded) => faded ? 'faint' : steps[Math.min(steps.length - 1, Math.floor(Math.max(0, share) * steps.length))]!, surface: () => null, trackOnHover: 'faint' }
+    return { depth, tone, frame: tone, heat: (share, faded) => faded ? 'faint' : steps[Math.min(steps.length - 1, Math.floor(Math.max(0, share) * steps.length))]!, partly: color => color, surface: () => null, trackOnHover: 'faint' }
   }
 
   const { calm, ...own } = THEMES[id][look]
@@ -108,6 +110,7 @@ export function createTheme(id: ThemeId, depth: ColorDepth, background: string |
   return {
     depth, tone, heat,
     frame: name => mix(tone(name), back, 0.5),
+    partly: (color, share) => share < 1 ? mix(track, color, share) : color,
     surface: surface => surfaces[surface],
     trackOnHover: mix(track, base.ink, 0.18),
   }

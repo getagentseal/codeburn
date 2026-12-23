@@ -81,7 +81,7 @@ function barChart(ctx: Context, area: Area, period: PeriodView, tabs: PanelOptio
     const x = start + i * step, filled = bar.size > 0 ? Math.max(1, Math.round(bar.size / most * height * 8)) : 0
     for (let row = 0; row < height; row++) {
       const part = Math.min(8, filled - row * 8), y = room.y + height - 1 - row
-      if (part > 0) screen.put(x, y, screen.chars.eighths[part]!.repeat(width), 'ink', { color: bar === pointed ? undefined : screen.theme.heat((row + 0.5) / height) })
+      if (part > 0) screen.put(x, y, screen.chars.eighths[part]!.repeat(width), bar === pointed ? 'ink' : 'orange')
       else if (row === 0) screen.put(x, y, screen.chars.floor.repeat(width), 'track')
     }
     // The sessions page can show one hour or one day, so nothing longer is a link.
