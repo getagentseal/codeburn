@@ -577,6 +577,24 @@ describe('a Keychain login held for the reads of the app itself', () => {
       expect(fresh.map(one => one.at)).toEqual([START, now])
       expect(fetchMock).toHaveBeenCalledTimes(2)
     })
+
+    it('reads once when the page is answered first', async () => {
+      const { service, fresh, keepHistory, click } = setup()
+      keepHistory()
+      await click()
+      now += HOUR / 2
+      const answer = fetchMock.getMockImplementation()!
+      let release = (): void => {}
+      fetchMock.mockImplementationOnce(async (...args: Parameters<typeof answer>) => { await new Promise<void>(resolve => { release = resolve }); return answer(...args) })
+      const page = service.getQuota({ disabled: others })
+      const byApp = service.getQuota({ background: true, disabled: others })
+      const shown = await page
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+      release()
+      expect(await byApp).toBe(shown)
+      expect(fresh.map(one => one.at)).toEqual([START, now])
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
   })
 })
 
