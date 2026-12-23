@@ -351,6 +351,8 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   const customRange = nav.range
   const [query, setQuery] = useState('')
   useEffect(() => { if (section !== 'sessions') setQuery('') }, [section])
+  const [arranging, setArranging] = useState(false)
+  useEffect(() => { if (section !== 'overview') setArranging(false) }, [section])
   const [settingsPane, setSettingsPane] = useState<SettingsPane>('general')
   const [providerCatalog, setProviderCatalog] = useState<{
     key: string | null
@@ -1055,7 +1057,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
                   alone: openSessionId === null ? undefined : t('next.sess.one.sub'),
                   chosen: chosenChips(filters, onFilters, toolName, workName), onClear: () => onFilters(EMPTY_FILTERS),
                   search: { label: t('next.sess.search'), value: query, onChange: onSearch },
-                } : {})}
+                } : section === 'overview' ? { arrange: { on: arranging, onChange: setArranging } } : {})}
                 period={period}
                 onPeriod={onPeriodChange}
                 range={customRange}
@@ -1096,7 +1098,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
             <div key={transientProject?.path ?? ''} className={motionClass('body', 'section-fade')}>
               {section === 'overview' && next ? (
                 <OverviewPage
-                  period={period} provider={provider} range={customRange} overview={overview} headline={headlineSnapshot} scope={scope} configSource={claudeConfigSource} project={!!transientProject} ready={ready} refreshToken={refreshToken}
+                  period={period} provider={provider} range={customRange} overview={overview} headline={headlineSnapshot} scope={scope} configSource={claudeConfigSource} project={!!transientProject} ready={ready} refreshToken={refreshToken} arranging={arranging} onArranging={setArranging}
                   whole={provider === 'all' ? undefined : readPolledMemo<MenubarPayload>(allProviderOverviewKey)?.overview} ways={ways}
                 />
               ) : section === 'overview' ? (

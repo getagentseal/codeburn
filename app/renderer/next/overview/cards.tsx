@@ -19,14 +19,16 @@ import { colorsOf, hourGrid, modelRows, mostlyKnown, movesOf, promptPrices, rowI
 
 // --- what changed ---
 
+export const changesOf = (block: OverviewBlock, compared: Compared, dims: SplitBy[]) => dims.map(by => ({ by, moves: movesOf(block, by, compared) })).filter(({ moves }) => moves.rows.length > 0)
+
 export function Changes({ block, compared, than, dims, ways }: { block: OverviewBlock; compared: Compared; than: string; dims: SplitBy[]; ways: Ways }) {
-  const lists = dims.map(by => ({ by, moves: movesOf(block, by, compared) })).filter(({ moves }) => moves.rows.length > 0)
+  const lists = changesOf(block, compared, dims)
   if (!lists.length) return null
   const all = lists.flatMap(({ moves }) => [...moves.rows, ...(moves.others ? [moves.others] : [])])
   const up = Math.max(0, ...all.map(move => move.by)), down = Math.max(0, ...all.map(move => -move.by))
   const zero = down / (up + down) * 100
   return (
-    <Card wide="three" title={changesTitle(lists[0].moves)} hint={t('next.over.moves.against', { than })} action={<button type="button" className="cb-link" onClick={() => ways.go('periods')}>{t('next.over.moves.compare')}</button>}>
+    <Card title={changesTitle(lists[0].moves)} hint={t('next.over.moves.against', { than })} action={<button type="button" className="cb-link" onClick={() => ways.go('periods')}>{t('next.over.moves.compare')}</button>}>
       {lists.map(({ by, moves }) => (
         <div key={by} className="cb-list cb-moves" style={{ '--cols': 'minmax(0, 1.15fr) minmax(56px, 1fr) max-content' }}>
           <p className="cb-cols"><b>{t(`next.over.split.${by}`)}</b><span /><span className="cb-r">{by === lists[0].by ? t('next.over.moves.change') : ''}</span></p>
@@ -111,7 +113,7 @@ export function SessionDots({ block, ways }: { block: OverviewBlock; ways: Ways 
   const parts = { few: half.toLocaleString(localeTag()), all: numbers(count), share: percentText(share) }
   return (
     <Card
-      wide="three" className="fill" title={!known ? t('next.over.sessions.plain') : half === 1 ? t(halved ? 'next.over.sessions.one' : 'next.over.sessions.onePart', parts) : t(halved ? 'next.over.sessions.half' : 'next.over.sessions.part', parts)} hint={t('next.over.sessions.hint')}
+      className="fill" title={!known ? t('next.over.sessions.plain') : half === 1 ? t(halved ? 'next.over.sessions.one' : 'next.over.sessions.onePart', parts) : t(halved ? 'next.over.sessions.half' : 'next.over.sessions.part', parts)} hint={t('next.over.sessions.hint')}
       action={<button type="button" className="cb-link" onClick={() => ways.go('sessions')}>{t('next.over.seeAll')}</button>}
     >
       <Dots label={t('next.over.sessions.hint')} dots={dots} ticks={moneyTicks(top)} names={names} border={border} />
@@ -195,7 +197,7 @@ export function ModelsCard({ block, whole, unpriced, ways }: { block: OverviewBl
         : prices.kind === 'sameTwo' ? t('next.over.models.sameTwo', { high: prices.high, low: prices.low })
           : t('next.over.models.apart', { high: prices.high, low: prices.low, times: prices.times.toLocaleString(localeTag(), { maximumFractionDigits: 1, minimumFractionDigits: prices.times < 10 ? 1 : 0 }) })
   return (
-    <Card wide="three" title={title} hint={t('next.over.models.hint')} action={rows.length > 1 && <button type="button" className="cb-link" onClick={() => ways.go('compare')}>{t('next.over.models.compare')}</button>}>
+    <Card title={title} hint={t('next.over.models.hint')} action={rows.length > 1 && <button type="button" className="cb-link" onClick={() => ways.go('compare')}>{t('next.over.models.compare')}</button>}>
       <table className="cb-table cb-models">
         <thead><tr><th>{t('next.over.split.model')}</th><th className="r">{t('next.over.cost')}</th><th className="r">{t('next.over.models.prompt')}</th><th className="r">{t('next.over.models.firstTry')}</th></tr></thead>
         <tbody>
@@ -230,7 +232,7 @@ export function HoursCard({ block, ways }: { block: OverviewBlock; ways: Ways })
   const title = grid.missing ? t('next.over.hours.plain') : t('next.over.hours.title', { share: percentText(best.share), from: `${best.from}:00`, to: `${best.from + 3}:00` })
   const one = block.total.from === block.total.to
   return (
-    <Card wide="three" className="fill" title={title} hint={t(!block.hours.days ? 'next.over.hours.weekdays' : one ? 'next.over.hours.week' : 'next.over.hours.days')}>
+    <Card className="fill" title={title} hint={t(!block.hours.days ? 'next.over.hours.weekdays' : one ? 'next.over.hours.week' : 'next.over.hours.days')}>
       <Hours label={title} grid={grid} onOpen={ways.day} />
       {block.hours.missing >= 0.005 && <p className="cb-hint cb-below">{t('next.over.hours.missing', { amount: formatMoney(block.hours.missing) })}</p>}
     </Card>

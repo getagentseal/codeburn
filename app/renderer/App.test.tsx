@@ -1121,6 +1121,22 @@ describe('the new design', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
+  it('lets the cards of the Overview be arranged there and only there, until one goes elsewhere', async () => {
+    mocks.getOverview.mockResolvedValue(samplePayload(sampleBlock()))
+    render(<App />)
+    await waitFor(() => expect(document.querySelector('[data-card]')).toBeTruthy())
+    const arrange = () => screen.queryByRole('button', { name: 'Arrange cards' })
+    fireEvent.click(arrange()!)
+    expect(arrange()!.getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: 'Done' })).toBeTruthy()
+    fireEvent.keyDown(document, { key: '4', metaKey: true })
+    await screen.findByRole('heading', { level: 1, name: 'Breakdown' })
+    expect(arrange()).toBeNull()
+    fireEvent.keyDown(document, { key: '1', metaKey: true })
+    await waitFor(() => expect(arrange()).toBeTruthy())
+    expect(screen.queryByRole('button', { name: 'Done' })).toBeNull()
+  })
+
   it('draws its own Overview, and a click on a tool filters the whole app', async () => {
     mocks.getOverview.mockResolvedValue(samplePayload(sampleBlock()))
     const { container } = render(<App />)

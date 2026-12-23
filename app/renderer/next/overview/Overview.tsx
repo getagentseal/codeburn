@@ -14,10 +14,12 @@ import { asOfText, changeText, monthName, percentText, plainDay, whenText } from
 import { ChartCard } from './ChartCard'
 import { FigureList, type Figure } from '../Figures'
 import { Card, Ghost, Page } from './Card'
-import { Changes, FlowCard, HoursCard, ModelsCard, SessionDots } from './cards'
+import { CardBoard } from './CardBoard'
+import { Changes, changesOf, FlowCard, HoursCard, ModelsCard, SessionDots } from './cards'
+import { keepLayout, readLayout, type CardId, type Layout } from './layout'
 import type { Ways } from './open'
 import { ComputersCard, MonthCard, PlansCard, SavingsCard, usePlanLooks } from './side'
-import { comparedOf, movesOf, reasonOf, shippedOf, trendOf, type Compared, type SplitBy, type Than } from './story'
+import { comparedOf, modelRows, movesOf, reasonOf, shippedOf, trendOf, type Compared, type SplitBy, type Than } from './story'
 
 const FREE: readonly SplitBy[] = ['project', 'model', 'tool', 'work']
 
@@ -36,9 +38,12 @@ export type OverviewProps = {
   ready: boolean
   refreshToken: number
   ways: Ways
+  /** The cards are being moved, not read. */
+  arranging: boolean
+  onArranging: (on: boolean) => void
 }
 
-export function OverviewPage({ period, provider, range, overview, whole, headline, scope, configSource, project, ready, refreshToken, ways }: OverviewProps) {
+export function OverviewPage({ period, provider, range, overview, whole, headline, scope, configSource, project, ready, refreshToken, ways, arranging, onArranging }: OverviewProps) {
   const { data, error } = overview
   // A timeout is no permission to start more work. It holds until other numbers arrive: the next try clears the
   // error while the old ones are still here.
@@ -46,9 +51,12 @@ export function OverviewPage({ period, provider, range, overview, whole, headlin
   useEffect(() => { if (error?.kind === 'timeout') setTimedOut({ data }) }, [data, error?.kind])
   const enabled = ready && error?.kind !== 'timeout' && !(timedOut && timedOut.data === data)
   const usedTools = new Set(Object.keys(data?.current.providers ?? {}))
-  const plans = usePlanLooks(usedTools, refreshToken)
+  const [layout, setLayout] = useState(readLayout)
+  const onLayout = (next: Layout) => { setLayout(next); keepLayout(next) }
+  const wanted = (id: CardId) => !layout.hidden.includes(id)
+  const plans = usePlanLooks(usedTools, refreshToken, wanted('plans'))
   const outcome = useYieldOnRequest(period, provider, range)
-  const savings = useOptimizeSnapshot({ period, provider, range, configSource, scope }, { enabled, refreshToken })
+  const savings = useOptimizeSnapshot({ period, provider, range, configSource, scope }, { enabled: enabled && wanted('savings'), refreshToken })
 
   // Numbers kept from an earlier run, or read for the old design, can lack the block. It is asked for once.
   const [asked, setAsked] = useState<Record<string, MenubarPayload>>({})
@@ -81,8 +89,22 @@ export function OverviewPage({ period, provider, range, overview, whole, headlin
   const known = block?.firstDay ?? null
   const reading = nothing && data.hydration?.complete === false
 
-  const plansTile = plans === null ? <Ghost wide="two" label={t('next.over.plans.loading')} /> : plans.length > 0 && <PlansCard plans={plans} ways={ways} />
-  const beside = plansTile ? 'four' as const : undefined
+  const cards: Array<{ id: CardId; card: ReactNode }> = []
+  const put = (id: CardId, card: ReactNode) => { if (card) cards.push({ id, card }) }
+  put('computers', combined && <ComputersCard usage={combined} />)
+  put('chart', !nothing && (block ? <ChartCard key={provider} block={block} whole={whole} daily={data.history.daily} ways={ways} /> : !error && <Card title={t('next.over.old.title')} hint={t('next.over.old.hint')} />))
+  put('plans', plans === null ? <Ghost label={t('next.over.plans.loading')} /> : plans.length > 0 && <PlansCard plans={plans} ways={ways} />)
+  if (!nothing || !filtered) {
+    put('savings', <SavingsCard snapshot={savings} localSavings={data.current.localModelSavings?.totalUSD ?? 0} refreshToken={refreshToken} enabled={enabled} ways={ways} />)
+    put('month', <MonthCard daily={data.history.daily} firstDay={known ?? data.history.daily[0]?.date ?? null} period={period} refreshToken={refreshToken} enabled={enabled} whole={!filtered && !combined} />)
+  }
+  if (block && !nothing && block.total.cost > 0) {
+    put('changes', compared && changesOf(block, compared, dims.slice(0, 2)).length > 0 && <Changes block={block} compared={compared} than={thanText(compared.than)} dims={dims.slice(0, 2)} ways={ways} />)
+    put('sessions', block.sessions.list.length >= 4 && block.sessions.cost > 0 && <SessionDots block={block} ways={ways} />)
+    put('flow', block.flow.cells.some(cell => cell[3] > 0) && <FlowCard block={block} whole={whole} outcome={combined || configSource ? null : outcome} ways={ways} />)
+    put('models', modelRows(block).length > 0 && <ModelsCard block={block} whole={whole} unpriced={(data.current.unpricedModels ?? []).map(model => model.model)} ways={ways} />)
+    put('hours', block.hours.cells.some(cell => cell[2] > 0) && <HoursCard block={block} ways={ways} />)
+  }
 
   return (
     <Page>
@@ -92,33 +114,11 @@ export function OverviewPage({ period, provider, range, overview, whole, headlin
           : <Figures data={data} block={block} compared={compared} cost={cost} when={whenText(period, range, known)} dims={dims} combined={combined} report={combined || configSource ? null : outcome.report} />}
         {error && <p className="cb-hint" role="status">{t('shell.stale.refreshFailed')} · {error.message}</p>}
       </header>
-      {combined && <ComputersCard usage={combined} />}
-      {coming || reading ? <Ghosts /> : <>
-        {!nothing && (block ? <ChartCard key={provider} block={block} whole={whole} daily={data.history.daily} wide={beside} ways={ways} /> : !error && <Card wide={beside} title={t('next.over.old.title')} hint={t('next.over.old.hint')} />)}
-        {plansTile}
-        {(!nothing || !filtered) && <>
-          <SavingsCard snapshot={savings} wide="four" localSavings={data.current.localModelSavings?.totalUSD ?? 0} refreshToken={refreshToken} enabled={enabled} ways={ways} />
-          <MonthCard daily={data.history.daily} firstDay={known ?? data.history.daily[0]?.date ?? null} period={period} refreshToken={refreshToken} enabled={enabled} whole={!filtered && !combined} />
-        </>}
-        {block && !nothing && block.total.cost > 0 && <>
-          <Halves>
-            {compared && <Changes block={block} compared={compared} than={thanText(compared.than)} dims={dims.slice(0, 2)} ways={ways} />}
-            {block.sessions.list.length >= 4 && block.sessions.cost > 0 && <SessionDots block={block} ways={ways} />}
-          </Halves>
-          <FlowCard block={block} whole={whole} outcome={combined || configSource ? null : outcome} ways={ways} />
-          <Halves>
-            <ModelsCard block={block} whole={whole} unpriced={(data.current.unpricedModels ?? []).map(model => model.model)} ways={ways} />
-            <HoursCard block={block} ways={ways} />
-          </Halves>
-        </>}
-      </>}
+      {coming || reading
+        ? <>{combined && <ComputersCard usage={combined} />}<Ghosts /></>
+        : <CardBoard cards={cards} layout={layout} onLayout={onLayout} arranging={arranging} onArranging={onArranging} />}
     </Page>
   )
-}
-
-/** Two cards side by side. One alone takes the whole line. */
-function Halves({ children }: { children: ReactNode }) {
-  return <div className="cb-halves">{children}</div>
 }
 
 function Ghosts() {

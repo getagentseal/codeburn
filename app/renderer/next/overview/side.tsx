@@ -27,13 +27,14 @@ export function useLimitHistory(quota: QuotaProvider[] | null, refreshToken: num
   return !kept || (error && !data) ? null : data?.courses
 }
 
-/** Null while the limits are read, empty for someone without a plan. */
-export function usePlanLooks(usedTools: ReadonlySet<string>, refreshToken: number): PlanLook[] | 'failed' | null {
+/** Null while the limits are read, empty for someone without a plan, or when nobody looks. */
+export function usePlanLooks(usedTools: ReadonlySet<string>, refreshToken: number, enabled = true): PlanLook[] | 'failed' | null {
   const disabled = readDisabledProviders()
   const key = `quota|${[...disabled].sort().join(',')}`
-  const polled = usePolled<QuotaProvider[]>(() => codeburn.getQuota(false, disabled), [refreshToken, key], { memoKey: key })
+  const polled = usePolled<QuotaProvider[]>(() => codeburn.getQuota(false, disabled), [refreshToken, key], { enabled, memoKey: key })
   const quota = useStableQuota(polled.data)
   const history = useLimitHistory(quota, refreshToken)
+  if (!enabled) return []
   if (!quota) return polled.error ? 'failed' : null
   return history === undefined ? null : planLooks(quota, usedTools, Date.now(), history)
 }
@@ -63,10 +64,10 @@ const ROOMY = 2
 export function PlansCard({ plans, ways }: { plans: PlanLook[] | 'failed'; ways: Ways }) {
   const now = Date.now()
   const all = <button type="button" className="cb-link" onClick={() => ways.go('plans')}>{t('next.over.seeAll')}</button>
-  if (plans === 'failed') return <Card wide="two" className="behind fill" title={t('next.over.plans.failed')} hint={t('next.over.plans.again')} action={all} />
+  if (plans === 'failed') return <Card className="behind fill" title={t('next.over.plans.failed')} hint={t('next.over.plans.again')} action={all} />
   const read = plans.some(plan => plan.looks.length > 0)
   return (
-    <Card wide="two" className="behind fill" title={plansTitle(plans)} hint={read && t('next.over.plans.hint')} action={all}>
+    <Card className="behind fill" title={plansTitle(plans)} hint={read && t('next.over.plans.hint')} action={all}>
       <ul className="cb-scroll">
         {plans.map(plan => {
           const looks = plans.length <= ROOMY ? plan.looks : plan.looks.slice(0, 1)
@@ -111,9 +112,8 @@ function shortened(text: string): string {
   return kept
 }
 
-export function SavingsCard({ snapshot, wide, localSavings, refreshToken, enabled, ways }: {
+export function SavingsCard({ snapshot, localSavings, refreshToken, enabled, ways }: {
   snapshot: ReturnType<typeof useOptimizeSnapshot>
-  wide?: 'four'
   /** What models on this computer kept off the bill. */
   localSavings: number
   refreshToken: number
@@ -123,7 +123,7 @@ export function SavingsCard({ snapshot, wide, localSavings, refreshToken, enable
   const act = usePolled<ActReportJson>(() => codeburn.getActReport(), [refreshToken], { enabled, memoKey: 'overview-act', cadence: { slowMs: ACT_SLOW_MS } })
   const saved = act.data?.totals?.realizedCostUSD ?? 0
   const { data, loading, error } = snapshot
-  if (!data && (loading || !enabled)) return <Ghost wide={wide} label={t('next.over.save.loading')} />
+  if (!data && (loading || !enabled)) return <Ghost label={t('next.over.save.loading')} />
   const found = data?.optimize
   const top = [...found?.topFindings ?? []].sort((a, b) => b.savingsUSD - a.savingsUSD).slice(0, WAYS)
   const more = found && found.findingCount > top.length
@@ -132,7 +132,7 @@ export function SavingsCard({ snapshot, wide, localSavings, refreshToken, enable
   const hint = !found ? '' : [more ? t('next.over.save.some', { shown: top.length, all: found.findingCount }) : top.length && !free ? t('next.over.save.all') : '', asOfText(data?.computedAt)].filter(Boolean).join(', ')
   return (
     <Card
-      wide={wide} className="fill" title={!found ? t(error ? 'next.over.save.failed' : 'next.over.save.unknown') : found.savingsUSD >= 0.005 ? t('next.over.save.title', { amount: formatMoney(found.savingsUSD) }) : t(free ? 'next.over.save.all' : 'next.over.save.none')} hint={hint}
+      className="fill" title={!found ? t(error ? 'next.over.save.failed' : 'next.over.save.unknown') : found.savingsUSD >= 0.005 ? t('next.over.save.title', { amount: formatMoney(found.savingsUSD) }) : t(free ? 'next.over.save.all' : 'next.over.save.none')} hint={hint}
       action={<button type="button" className="cb-link" onClick={() => ways.go('optimize')}>{t('next.over.save.how')}</button>}
     >
       {top.length > 0 && (
@@ -181,7 +181,7 @@ export function MonthCard({ daily, firstDay, period, refreshToken, enabled, whol
     gap === null ? '' : Math.abs(gap) < 0.03 ? t('next.over.month.same', { month: lastMonth }) : gap >= 9 ? t('next.over.month.times', { times: Math.round(gap + 1), month: lastMonth }) : t(gap > 0 ? 'next.over.month.more' : 'next.over.month.less', { share: percentText(Math.abs(gap)), month: lastMonth }),
   ].filter(Boolean).join(' ')
   return (
-    <Card wide="two" className="fill" title={course.soFar < 0.005 ? t('next.over.month.nothing', { month }) : !ahead ? t('next.over.month.done', { amount: round(course.soFar), month }) : t('next.over.month.title', { amount: round(course.end), month })} hint={hint}>
+    <Card className="fill" title={course.soFar < 0.005 ? t('next.over.month.nothing', { month }) : !ahead ? t('next.over.month.done', { amount: round(course.soFar), month }) : t('next.over.month.title', { amount: round(course.end), month })} hint={hint}>
       {(course.soFar >= 0.005 || course.before) && <>
         <div className="cb-course" role="img" aria-label={hint}>
           <svg viewBox={`0 0 300 ${COURSE_HEIGHT}`} preserveAspectRatio="none" aria-hidden="true">

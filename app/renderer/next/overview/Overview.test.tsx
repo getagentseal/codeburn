@@ -23,7 +23,7 @@ const polled = (data: MenubarPayload | null, over: Partial<Polled<MenubarPayload
 const quota = [{ provider: 'claude', connection: 'connected', planLabel: 'Max', footerLines: [], primary: null, details: [{ label: 'Weekly', percent: 0.9, resetsAt: new Date(2026, 11, 25, 12).toISOString(), windowSeconds: 604_800 }] }]
 
 async function show(overview: MenubarPayload | null, over: Partial<OverviewProps> = {}) {
-  const props: OverviewProps = { period: 'week', provider: 'all', range: null, overview: polled(overview), headline: null, scope: 'local', configSource: null, project: false, ready: true, refreshToken: 0, ways, ...over }
+  const props: OverviewProps = { period: 'week', provider: 'all', range: null, overview: polled(overview), headline: null, scope: 'local', configSource: null, project: false, ready: true, refreshToken: 0, ways, arranging: false, onArranging: vi.fn(), ...over }
   const view = render(<OverviewPage {...props} />)
   await act(async () => { await Promise.resolve() })
   return { ...view, again: (next: Partial<OverviewProps>) => view.rerender(<OverviewPage {...props} {...next} />) }
@@ -511,6 +511,35 @@ describe('numbers that are missing', () => {
   })
 })
 
+describe('the layout somebody made', () => {
+  const shown = () => [...document.querySelectorAll('[data-card]')].map(slot => slot.getAttribute('data-card'))
+
+  it('is used, and what is hidden is not asked for', async () => {
+    stored.set('codeburn.overviewCards', JSON.stringify({ order: ['hours', 'chart'], hidden: ['plans', 'savings'] }))
+    await show(samplePayload(sampleBlock()))
+    expect(shown().slice(0, 2)).toEqual(['hours', 'chart'])
+    expect(shown()).not.toContain('plans')
+    expect(mocks.getQuota).not.toHaveBeenCalled()
+    expect(mocks.getOptimizeSnapshot).not.toHaveBeenCalled()
+  })
+
+  it('is kept at once, and a card that comes back reads its numbers', async () => {
+    const view = await show(samplePayload(sampleBlock()), { arranging: true })
+    fireEvent.click(screen.getByRole('button', { name: 'Hide Plans and limits' }))
+    expect(shown()).not.toContain('plans')
+    view.unmount()
+    clearPolledMemo()
+    mocks.getQuota.mockClear()
+    await show(samplePayload(sampleBlock()), { arranging: true })
+    expect(shown()).not.toContain('plans')
+    fireEvent.click(screen.getByRole('button', { name: 'Show Plans and limits' }))
+    await act(async () => { await Promise.resolve() })
+    expect(mocks.getQuota).toHaveBeenCalledTimes(1)
+    expect(shown()[1]).toBe('plans')
+    expect(stored.has('codeburn.overviewCards')).toBe(false)
+  })
+})
+
 describe('the languages', () => {
   it.each(LOCALES)('leave no key and no gap on the page in %s', async locale => {
     setCurrentLocale(locale)
@@ -518,6 +547,7 @@ describe('the languages', () => {
     const day = sampleBlock({ total: totals({ from: '2026-12-22' }), before: totals({ from: '2026-12-21', to: '2026-12-21', until: '12:00' }) })
     for (const block of [sampleBlock(), sampleBlock({ recent: totals({ cost: 70 }) }), day, sampleBlock({ before: null, unplaced: { cost: 2 }, flow: { ...sampleBlock().flow, missing: 3 } })]) {
       const view = await show(samplePayload(block, { sessionCountBasis: 'partial' }), block === day ? { period: 'today' } : {})
+      view.again({ arranging: true })
       expect(document.body.textContent).not.toMatch(/next\.over|common\.|\{\w+\}|undefined|NaN|\[object/)
       for (const element of document.querySelectorAll('[aria-label], [title]')) expect(`${element.getAttribute('aria-label')}${element.getAttribute('title')}`).not.toMatch(/next\.over|\{\w+\}|undefined|NaN/)
       view.unmount()

@@ -40,7 +40,7 @@ export function Bar({ title, sub, children }: { title: string; sub?: string; chi
   )
 }
 
-export function ViewBar({ title, alone, dated, period, onPeriod, range, onRange, daily, filters, chosen = [], onClear, search }: {
+export function ViewBar({ title, alone, dated, period, onPeriod, range, onRange, daily, filters, chosen = [], onClear, search, arrange }: {
   title: string
   /** The page shows one thing, which no dates or filters change. Says what stands under the title. */
   alone?: string
@@ -56,6 +56,8 @@ export function ViewBar({ title, alone, dated, period, onPeriod, range, onRange,
   chosen?: Chip[]
   onClear?: () => void
   search?: { label: string; value: string; onChange: (value: string) => void }
+  /** The cards of the page can be moved. */
+  arrange?: { on: boolean; onChange: (on: boolean) => void }
 }) {
   const chips = alone === undefined ? [...chosen, ...activeFilters(filters)] : []
   const menus = useRef<HTMLDivElement>(null)
@@ -85,6 +87,7 @@ export function ViewBar({ title, alone, dated, period, onPeriod, range, onRange,
             {() => <FilterMenu filters={filters} />}
           </MenuButton>
         </div>}
+        {arrange && <button type="button" className="cb-button plain next-only-icon" data-on={arrange.on ? '' : undefined} aria-pressed={arrange.on} aria-label={t('next.over.arrange')} title={t('next.over.arrange')} onClick={() => arrange.onChange(!arrange.on)}><Icon name="arrange" /></button>}
         {search && <input type="search" className="cb-field next-search" aria-label={search.label} placeholder={search.label} value={search.value} onChange={event => search.onChange(event.target.value)} />}
       </Bar>
       {chips.length > 0 && (

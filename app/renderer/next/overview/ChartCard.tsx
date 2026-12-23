@@ -24,12 +24,11 @@ export const nameOf = (part: Pick<Part, 'name'>) => part.name === null ? t('next
 
 const upper = (text: string) => text.charAt(0).toLocaleUpperCase() + text.slice(1)
 
-export function ChartCard({ block, whole, daily, wide, ways }: {
+export function ChartCard({ block, whole, daily, ways }: {
   block: OverviewBlock
   /** The same days without the tool filter, for the colors. */
   whole?: OverviewBlock
   daily: DailyHistoryEntry[]
-  wide?: 'four'
   ways: Ways
 }) {
   const [shown, setShown] = useState(last)
@@ -86,7 +85,7 @@ export function ChartCard({ block, whole, daily, wide, ways }: {
 
   return (
     <Card
-      wide={wide} title={title()} hint={title() === per ? undefined : per}
+      title={title()} hint={title() === per ? undefined : per}
       action={<Segments
         look="small" label={t('next.over.chart.measure')} value={measure} onChange={value => choose({ measure: value })}
         options={[
