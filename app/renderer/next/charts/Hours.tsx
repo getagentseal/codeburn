@@ -1,0 +1,51 @@
+import { t } from '../../i18n'
+import { formatMoney } from '../../lib/format'
+import type { HourGrid } from '../overview/story'
+import { localDateKey } from '../../lib/period'
+import { dayTick, longDay, weekdayName } from '../text'
+import { tipOn, walkMarks } from './Tip'
+
+const clock = (hour: number) => `${hour}:00`
+/** A Monday, to name weekdays by. */
+const MONDAY = '2026-01-05'
+
+/** A row for each day, or for each weekday on average, and a cell for each hour. */
+export function Hours({ label, grid, onOpen }: { label: string; grid: HourGrid; onOpen: (day: string) => void }) {
+  const today = localDateKey(new Date())
+  const inBest = (hour: number) => hour >= grid.best.from && hour < grid.best.from + 3
+  return (
+    <>
+      <div className="cb-hours" role="group" aria-label={label} style={{ '--n': grid.hours.length, '--rows': grid.rows.length }} onKeyDown={event => walkMarks(event, grid.hours.length)}>
+        {grid.rows.map((row, i) => {
+          const day = row.day
+          const name = day ?? MONDAY.slice(0, 8) + String(5 + row.weekday!).padStart(2, '0')
+          return [
+            <span key={`${i}n`} aria-hidden="true">{day ? day === today ? t('next.period.today') : dayTick(day) : weekdayName(name, 'short')}</span>,
+            <div key={`${i}c`}>
+              {row.cells.map((cost, j) => {
+                const hour = grid.hours[j]
+                const title = `${day ? longDay(day) : weekdayName(name)}, ${clock(hour)}`
+                const amount = formatMoney(cost)
+                const said = { role: 'button' as const, 'data-mark': true, tabIndex: i || j ? -1 : 0, 'aria-label': `${title}, ${amount}`, 'aria-disabled': day ? undefined : true }
+                return (
+                  <i
+                    key={hour} {...said} style={{ '--v': `${cost > 0 ? Math.max(6, Math.round(cost / grid.max * 100)) : 0}%` }}
+                    onClick={day ? () => onOpen(day) : undefined} onKeyDown={day ? event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpen(day) } } : undefined}
+                    {...tipOn(() => ({ name: title, amount, note: day ? t('next.over.openDay') : t('next.over.hours.average') }))}
+                  />
+                )
+              })}
+            </div>,
+            <b key={`${i}s`}>{row.sum > 0 ? formatMoney(row.sum) : ''}</b>,
+          ]
+        })}
+        <span />
+        <div className="axis" aria-hidden="true">{grid.hours.map(hour => <span key={hour} className={inBest(hour) ? 'best' : undefined}>{hour % 3 === 0 ? clock(hour) : ''}</span>)}</div>
+        <span />
+      </div>
+      <p className="cb-shades" aria-hidden="true">
+        {t('next.over.hours.less')}{[0, 25, 50, 75, 100].map(shade => <i key={shade} style={{ '--v': `${shade}%` }} />)}{t('next.over.hours.more', { amount: formatMoney(grid.max) })}
+      </p>
+    </>
+  )
+}

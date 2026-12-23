@@ -134,7 +134,8 @@ function windowOf(value: unknown, override?: string): QuotaWindow | null {
   if (percent === null) return null
   const reset = typeof row.reset_at === 'number' && Number.isFinite(row.reset_at)
     ? new Date(row.reset_at * 1000).toISOString() : null
-  return { label: override ?? labelForSeconds(row.limit_window_seconds), percent, resetsAt: reset }
+  const seconds = num(row.limit_window_seconds)
+  return { label: override ?? labelForSeconds(row.limit_window_seconds), percent, resetsAt: reset, ...(seconds !== null && seconds > 0 ? { windowSeconds: seconds } : {}) }
 }
 
 // chatgpt.com mixes encodings inside one payload. `Number('')` is 0, not NaN,

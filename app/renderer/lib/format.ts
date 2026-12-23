@@ -1,4 +1,5 @@
 import { localeTag, t } from '../i18n'
+import { tightTicks } from './chartAxis'
 import type { MenubarPayload } from './types'
 
 export type ActiveCurrency = { code: string; symbol: string; rate: number }
@@ -44,6 +45,21 @@ export function sessionCacheHitPercent(input: number, reads: number, writes: num
  * global active-currency effect has had a chance to run. */
 export function formatUsdWithCurrency(n: number, currency: ActiveCurrency): string {
   return `${currency.symbol}${(n * currency.rate).toLocaleString(localeTag(), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+}
+
+/** Raw-USD input with cents below 1,000 and without them from there on, or from 10 on when `rounded`. */
+export function formatMoney(n: number, rounded = false): string {
+  const shown = Math.abs(n * activeCurrency.rate)
+  const digits = shown < (rounded ? 9.995 : 999.995) && !(rounded && Number.isInteger(shown)) ? 2 : 0
+  return `${activeCurrency.symbol}${shown.toLocaleString(localeTag(), { minimumFractionDigits: digits, maximumFractionDigits: digits })}`
+}
+
+/** Round steps for a money axis, in the shown currency: raw-USD values with their labels. */
+export function moneyTicks(top: number): Array<{ at: number; text: string }> {
+  return tightTicks(top * activeCurrency.rate).map(value => ({
+    at: value / activeCurrency.rate,
+    text: `${activeCurrency.symbol}${value >= 10_000 ? formatCompact(value) : value.toLocaleString(localeTag(), value % 1 ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : {})}`,
+  }))
 }
 
 /** a − b as displayed: the difference of the two rounded figures, so shown numbers add up. */

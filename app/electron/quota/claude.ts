@@ -6,7 +6,7 @@ import path from 'node:path'
 
 import { fraction, quotaRequestSignal, readKeychainPassword, readSecureFile, sanitizeError } from './security'
 import type { KeychainOutcome } from './security'
-import type { QuotaProvider, QuotaWindow } from './types'
+import { FIVE_HOURS, WEEK, type QuotaProvider, type QuotaWindow } from './types'
 
 const ENDPOINT = 'https://api.anthropic.com/api/oauth/usage'
 const KEYCHAIN_SERVICE = 'Claude Code-credentials'
@@ -112,14 +112,14 @@ export async function readClaudeKeychain(service: string): Promise<KeychainOutco
   return readKeychainPassword(service, user ? [user, null] : [null])
 }
 
-function windowOf(label: string, value: unknown): QuotaWindow | null {
+function windowOf(label: string, value: unknown, windowSeconds = WEEK): QuotaWindow | null {
   if (!value || typeof value !== 'object') return null
   const row = value as Record<string, unknown>
   const percent = fraction(row.utilization)
   if (percent === null) return null
   const resetsAt = typeof row.resets_at === 'string' && !Number.isNaN(Date.parse(row.resets_at))
     ? new Date(row.resets_at).toISOString() : null
-  return { label, percent, resetsAt }
+  return { label, percent, resetsAt, windowSeconds }
 }
 
 /** Shown when the login names no plan. */
@@ -149,7 +149,7 @@ export function planLabel(credential: Pick<ClaudeCredential, 'subscriptionType' 
 
 export function decodeClaudeUsage(body: unknown, credential: ClaudeCredential): QuotaProvider {
   const data = body && typeof body === 'object' ? body as Record<string, unknown> : {}
-  const five = windowOf('5-hour', data.five_hour)
+  const five = windowOf('5-hour', data.five_hour, FIVE_HOURS)
   const weekly = windowOf('Weekly', data.seven_day)
   const opus = windowOf('Weekly · Opus', data.seven_day_opus)
   const sonnet = windowOf('Weekly · Sonnet', data.seven_day_sonnet)
@@ -163,7 +163,7 @@ export function decodeClaudeUsage(body: unknown, credential: ClaudeCredential): 
       if (row.kind !== 'weekly_scoped' || typeof display !== 'string' || percent === null) continue
       const resetsAt = typeof row.resets_at === 'string' && !Number.isNaN(Date.parse(row.resets_at))
         ? new Date(row.resets_at).toISOString() : null
-      scoped.push({ label: `Weekly · ${display}`, percent, resetsAt })
+      scoped.push({ label: `Weekly · ${display}`, percent, resetsAt, windowSeconds: WEEK })
     }
   }
   return {

@@ -69,6 +69,9 @@ vi.mock('./sections/Overview', () => ({
   // Probe component: every call is one AppMain render (App renders it inline).
   OverviewContent: () => { churn.state.overviewRenders += 1; return null },
 }))
+vi.mock('./next/overview/Overview', () => ({
+  OverviewPage: () => { churn.state.overviewRenders += 1; return null },
+}))
 
 function resetChurn(): void {
   churn.state.overviewRenders = 0

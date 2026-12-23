@@ -1,0 +1,27 @@
+import { branchFilters, categoryFilters, modelFilters, projectFilters, unionFilters, type InvestigationFilters } from '../../lib/investigation'
+import type { OverviewBlock } from '../../lib/types'
+import type { SplitBy } from './story'
+
+/** Where the parts of the page lead. Undefined where this window has no such place. */
+export type Ways = {
+  sessions: (filters: InvestigationFilters, sessionId?: string) => void
+  day: (day: string) => void
+  tool?: (id: string) => void
+  project?: (project: { name: string; path: string }) => void
+  go: (section: 'optimize' | 'sessions' | 'spend' | 'plans' | 'compare' | 'periods') => void
+}
+
+/** What a click on a name does: a tool or project filters the page, anything else
+ *  opens its sessions. */
+export function wayTo(by: SplitBy, row: OverviewBlock['splits'][SplitBy]['rows'][number] | undefined, ways: Ways): { open: () => void; filters: boolean } | undefined {
+  if (!row || row.name === null) return undefined
+  const { name } = row
+  const key = row.key ?? name
+  const sessions = (filters: InvestigationFilters) => ({ open: () => ways.sessions(filters), filters: false })
+  if (by === 'model') return sessions(modelFilters([name]))
+  if (by === 'work') return sessions(categoryFilters(key))
+  if (by === 'branch') return row.folders?.length ? sessions(row.folders.map(folder => branchFilters(folder, name)).reduce(unionFilters)) : undefined
+  if (by === 'tool') return ways.tool && { open: () => ways.tool!(key), filters: true }
+  if (!ways.project) return sessions(projectFilters(key))
+  return key.startsWith('/') || key.startsWith('@') || /^[a-zA-Z]:/.test(key) ? { open: () => ways.project!({ name, path: key }), filters: true } : undefined
+}

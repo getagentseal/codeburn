@@ -45,6 +45,7 @@ describe('Claude quota', () => {
     expect(quota.primary?.label).toBe('Weekly')
     expect(quota.details.map(row => row.label)).toEqual(['5-hour', 'Weekly', 'Weekly · Opus', 'Weekly · Sonnet', 'Weekly · Haiku'])
     expect(quota.details.map(row => row.percent)).toEqual([0.25, 0.5, 0.75, 0.9, 0.1])
+    expect(quota.details.map(row => row.windowSeconds)).toEqual([18_000, 604_800, 604_800, 604_800, 604_800])
   })
 
   it('returns disconnected without credentials and never fetches', async () => {

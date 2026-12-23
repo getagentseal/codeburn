@@ -153,7 +153,7 @@ export function stabilizeQuota(raw: QuotaProvider[], known: Map<QuotaProvider['p
   return out
 }
 
-function useStableQuota(raw: QuotaProvider[] | null): QuotaProvider[] | null {
+export function useStableQuota(raw: QuotaProvider[] | null): QuotaProvider[] | null {
   const known = useRef(new Map<QuotaProvider['provider'], QuotaKnown>())
   const lastRaw = useRef<QuotaProvider[] | null | undefined>(undefined)
   const stable = useRef<QuotaProvider[] | null>(null)

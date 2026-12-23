@@ -26,6 +26,7 @@ import { shell } from './catalogs/shell'
 import { shared } from './catalogs/shared'
 import { ide } from './catalogs/ide'
 import { next } from './catalogs/next'
+import { nextOverview } from './catalogs/nextOverview'
 
 const SECTIONS: SectionCatalog[] = [
   common,
@@ -44,6 +45,7 @@ const SECTIONS: SectionCatalog[] = [
   shared,
   ide,
   next,
+  nextOverview,
 ]
 
 function merge(pick: (s: SectionCatalog) => Record<string, string>): Record<string, string> {

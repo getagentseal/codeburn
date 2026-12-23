@@ -4,7 +4,12 @@ export type QuotaWindow = {
   name?: string
   percent: number
   resetsAt: string | null
+  /** How long the limit counts before it starts again, where the service says. */
+  windowSeconds?: number
 }
+
+export const FIVE_HOURS = 5 * 3600
+export const WEEK = 7 * 86_400
 
 export type QuotaProvider = {
   provider: 'claude' | 'codex' | 'gemini' | 'copilot' | 'antigravity' | 'kimi' | 'zcode' | 'grokbot'

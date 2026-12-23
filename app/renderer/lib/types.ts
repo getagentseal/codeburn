@@ -35,8 +35,12 @@ export type ExportResult = ActionResult & { savedPath?: string }
 
 export type QuotaWindow = {
   label: string
+  /** The label without its figures, set only where the label carries some. */
+  name?: string
   percent: number
   resetsAt: string | null
+  /** How long the limit counts before it starts again, where the service says. */
+  windowSeconds?: number
 }
 
 export type QuotaProvider = {
@@ -158,6 +162,7 @@ export type OptimizeBlock = {
     title: string
     impact: 'high' | 'medium' | 'low'
     savingsUSD: number
+    explanation?: string
   }>
 }
 
@@ -179,8 +184,77 @@ export type CursorSyncStatus = {
   error?: string
 }
 
+/** What `status --overview` adds, as src/overview-block.ts builds it. */
+export type OverviewAmount = { cost: number; tokens?: number }
+export type OverviewRow = OverviewAmount & {
+  // Null is the part nobody recorded.
+  name: string | null
+  // What a filter needs: the tool's id, the project's path, the raw kind of work.
+  key?: string
+  // Branches only: the project the branch is in, and the folders its sessions ran in, which a filter needs.
+  project?: string
+  folders?: string[]
+  before?: OverviewAmount
+  // Only when the period is held against its own first half.
+  recent?: OverviewAmount
+  // The part of `cost` that is an estimate, as far as its sessions still exist.
+  estimated?: number
+  // Used for the first time ever in the days that are compared. Never set for a branch: nobody keeps those.
+  isNew?: true
+}
+// [bucket, index in `rows` or -1 for all others, cost, tokens]
+export type OverviewCell = [number, number, number, number]
+export type OverviewSplit = {
+  rows: OverviewRow[]
+  // Names beyond the listed rows, summed.
+  others?: OverviewAmount & { count: number; before?: OverviewAmount; recent?: OverviewAmount }
+  cells: OverviewCell[]
+}
+export type OverviewTotals = {
+  from: string
+  to: string
+  // The hour and minute the last day was read to, when it is held against a day that is still running.
+  until?: string
+  cost: number
+  tokens: number
+  calls: number
+  sessions?: number
+  inputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  outputTokens: number
+  editTurns: number
+  oneShotTurns: number
+}
+// [id, tool, project (-1 when unknown), model (-1 when unknown), start in minutes since 1970, cost, prompts, 1 when the cost is estimated, folder, title of the costliest ones]
+export type OverviewSession = [string, number, number, number, number, number, number, 0 | 1, number, string?]
+export type OverviewBlock = {
+  bucket: 'hour' | 'day' | 'week'
+  // First day of each bucket, or the hour of the day (0 to 23).
+  buckets: Array<string | number>
+  // First day CodeBurn knows anything about.
+  firstDay: string | null
+  total: OverviewTotals
+  before: OverviewTotals | null
+  // Set for long periods: their last three months are held against the three before.
+  recent?: OverviewTotals
+  // In no bucket: an hour is known only while the session file exists.
+  unplaced?: OverviewAmount
+  splits: { model: OverviewSplit; project: OverviewSplit; tool: OverviewSplit; work: OverviewSplit; branch: OverviewSplit }
+  models: Array<{ name: string; prompts: number; promptCost: number; editTurns: number; oneShotTurns: number; work: { name: string; share: number } | null }>
+  // Model to project to kind of work. An index of -1 is all others.
+  flow: { models: string[]; projects: string[]; work: string[]; cells: Array<[number, number, number, number]>; missing: number }
+  // Cost by hour of the day: one row for each day in `days`, or, without it, for each weekday from Monday.
+  hours: { from: string; to: string; days?: string[]; cells: Array<[number, number, number]>; missing: number }
+  // Costliest first. `half` is how many of them make up half of the cost.
+  // `folders` are the projects as the session list knows them. One of `projects` can join several.
+  sessions: { count: number; cost: number; half: number; tools: string[]; projects: string[]; models: string[]; folders: string[]; list: OverviewSession[] }
+}
+
 export type MenubarPayload = {
   generated: string
+  /** Only when asked for, and never from a command line tool that predates it. */
+  overview?: OverviewBlock
   /** Consecutive active days across every provider, independent of the selected
    *  period and provider filter. Omitted by CLIs that predate the field. */
   streak?: number
@@ -1392,7 +1466,7 @@ export interface CodeburnBridge {
   // so an older preload that ignores it degrades to interactive priority.
   // `scope` selects local-device usage ('local', default) or paired-device
   // aggregate ('combined'); optional so an older preload degrades to local.
-  getOverview(period: Period, provider: string, range?: DateRange, configSource?: string | null, background?: boolean, scope?: string, pullRequests?: boolean): Promise<MenubarPayload>
+  getOverview(period: Period, provider: string, range?: DateRange, configSource?: string | null, background?: boolean, scope?: string, pullRequests?: boolean, block?: boolean): Promise<MenubarPayload>
   getTimeline(period: Period, provider: string, range?: DateRange): Promise<MenubarPayload>
   getPlans(period: Period, background?: boolean): Promise<StatusJson>
   getActReport(): Promise<ActReportJson>

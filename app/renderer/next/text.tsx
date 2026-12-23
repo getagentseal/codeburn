@@ -1,0 +1,67 @@
+import { Fragment, type ReactNode } from 'react'
+
+import { localeTag, t } from '../i18n'
+import { formatMoney } from '../lib/format'
+import { dayOf, shiftDays } from './frame/dates'
+
+/** A translated sentence whose {parts} are elements. */
+export function Words({ id, parts }: { id: string; parts: Record<string, ReactNode> }) {
+  return t(id).split(/\{(\w+)\}/).map((piece, i) => <Fragment key={i}>{i % 2 ? parts[piece] ?? null : piece}</Fragment>)
+}
+
+/** Whole percent. A part of something is never rounded to nothing or to all of it. */
+export function percentText(share: number): string {
+  const whole = Math.round(share * 100)
+  const shown = share > 0 && share < 1 ? Math.min(99, Math.max(1, whole)) : whole
+  return (shown / 100).toLocaleString(localeTag(), { style: 'percent' })
+}
+
+/** "+$12.00" or "−$12.00". */
+export function changeText(amount: number): string {
+  return `${amount < 0 ? '−' : '+'}${formatMoney(amount)}`
+}
+
+const inWords = (key: string, options: Intl.DateTimeFormatOptions) => dayOf(key).toLocaleDateString(localeTag(), options)
+const yearOf = (key: string): Intl.DateTimeFormatOptions => key.startsWith(String(new Date().getFullYear())) ? {} : { year: 'numeric' }
+
+export const longDay = (key: string) => inWords(key, { weekday: 'long', day: 'numeric', month: 'long', ...yearOf(key) })
+export const plainDay = (key: string) => inWords(key, { day: 'numeric', month: 'long', ...yearOf(key) })
+export const shortDay = (key: string) => inWords(key, { day: 'numeric', month: 'short', ...yearOf(key) })
+export const weekdayName = (key: string, weekday: 'long' | 'short' = 'long') => inWords(key, { weekday })
+export const monthName = (key: string, month: 'long' | 'short' = 'long') => inWords(`${key.slice(0, 7)}-01`, { month })
+
+/** Where months begin over a stretch of days, at most `most` of them. Past a year, January is named by its year. */
+export function monthMarks(from: string, days: number, most: number): Array<{ at: number; text: string }> {
+  const every = [1, 2, 3, 6, 12, 24, 60].find(months => days / 30.4 / months <= most) ?? 120
+  const marks: Array<{ at: number; text: string }> = []
+  for (let i = 0; i < days; i++) {
+    const day = shiftDays(from, i)
+    if (!day.endsWith('-01') || (Number(day.slice(0, 4)) * 12 + Number(day.slice(5, 7)) - 1) % every) continue
+    marks.push({ at: i / days, text: days > 370 && day.slice(5, 7) === '01' ? day.slice(0, 4) : monthName(day, 'short') })
+  }
+  return marks
+}
+
+/** "Wed 16". English would put the number first. */
+export function dayTick(key: string): string {
+  return localeTag() === 'en-US' ? `${weekdayName(key, 'short')} ${dayOf(key).getDate()}` : inWords(key, { weekday: 'short', day: 'numeric' })
+}
+
+/** "as of 15:00", with the day when it is not today. */
+export function asOfText(at: number | string | null | undefined): string {
+  const when = new Date(at ?? NaN)
+  if (Number.isNaN(when.getTime())) return ''
+  const time = clockText(when)
+  return when.toDateString() === new Date().toDateString() ? t('common.asOf', { time }) : t('common.asOfDate', { date: when.toLocaleDateString(localeTag(), { day: 'numeric', month: 'short' }), time })
+}
+
+export const clockText = (when: Date) => when.toLocaleTimeString(localeTag(), { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+
+/** "15:00", or with a day when it is not today: "Thu 15:00", "19 Dec". */
+export function momentText(at: number, now: number): string {
+  const when = new Date(at)
+  const time = clockText(when)
+  if (when.toDateString() === new Date(now).toDateString()) return time
+  if (at - now > 6 * 86_400_000) return when.toLocaleDateString(localeTag(), { day: 'numeric', month: 'short' })
+  return `${when.toLocaleDateString(localeTag(), { weekday: 'short' })} ${time}`
+}

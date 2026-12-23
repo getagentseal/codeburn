@@ -11,6 +11,7 @@ import { AGGREGATE_ONLY_PROVIDER } from './parser.js'
 import { callBillableOutputTokens } from './session-output.js'
 import { cutAt, redact } from './session-why.js'
 import type { foldedSessionRows } from './sessions-report.js'
+import { spendProjectIdentity } from './spend-flow.js'
 import { toolOf } from './tools.js'
 import { CATEGORY_LABELS, type DateRange, type ParsedApiCall, type ProjectSummary, type SessionSummary, type TaskCategory } from './types.js'
 
@@ -22,6 +23,7 @@ import { CATEGORY_LABELS, type DateRange, type ParsedApiCall, type ProjectSummar
 const CHART_NAMES = 8
 const FLOW_NAMES = 7
 const MAX_ROWS = 80
+const MAX_FOLDERS = 20
 const MAX_SESSIONS = 600
 const TITLED_SESSIONS = 120
 const WEEKS_ABOVE_DAYS = 60
@@ -38,11 +40,16 @@ export type OverviewRow = OverviewAmount & {
   name: string | null
   /// What a filter needs: the tool's id, the project's path, the raw kind of work.
   key?: string
-  /// Branches only: the project the branch is in.
+  /// Branches only: the project the branch is in, and the folders its sessions ran in, which a filter needs.
   project?: string
+  folders?: string[]
   before?: OverviewAmount
   /// Only when the period is held against its own first half.
   recent?: OverviewAmount
+  /// The part of `cost` that is an estimate, as far as its sessions still exist.
+  estimated?: number
+  /// Used for the first time ever in the days that are compared. Never set for a branch: nobody keeps those.
+  isNew?: true
 }
 /// [bucket, index in `rows` or -1 for all others, cost, tokens]
 export type OverviewCell = [number, number, number, number]
@@ -68,8 +75,8 @@ export type OverviewTotals = {
   editTurns: number
   oneShotTurns: number
 }
-/// [id, tool, project (-1 when unknown), model (-1 when unknown), start in minutes since 1970, cost, prompts, 1 when the cost is estimated, title of the costliest ones]
-export type OverviewSession = [string, number, number, number, number, number, number, 0 | 1, string?]
+/// [id, tool, project (-1 when unknown), model (-1 when unknown), start in minutes since 1970, cost, prompts, 1 when the cost is estimated, folder, title of the costliest ones]
+export type OverviewSession = [string, number, number, number, number, number, number, 0 | 1, number, string?]
 export type OverviewBlock = {
   bucket: 'hour' | 'day' | 'week'
   /// First day of each bucket, or the hour of the day (0 to 23).
@@ -89,7 +96,8 @@ export type OverviewBlock = {
   /// Cost by hour of the day: one row for each day in `days`, or, without it, for each weekday from Monday.
   hours: { from: string; to: string; days?: string[]; cells: Array<[number, number, number]>; missing: number }
   /// Costliest first. `half` is how many of them make up half of the cost.
-  sessions: { count: number; cost: number; half: number; tools: string[]; projects: string[]; models: string[]; list: OverviewSession[] }
+  /// `folders` are the projects as the session list knows them. One of `projects` can join several.
+  sessions: { count: number; cost: number; half: number; tools: string[]; projects: string[]; models: string[]; folders: string[]; list: OverviewSession[] }
 }
 
 export type OverviewPeriod = {
@@ -117,21 +125,25 @@ export type OverviewInput = {
   /// Held out of the total, so also out of the tools.
   excludedTool: string | null
   toolNames: ReadonlyMap<string, string>
+  /// The first day each name was used, on the whole machine.
+  firstUse: Record<'model' | 'project' | 'tool' | 'work', ReadonlyMap<string, string>>
 }
 
 type Sum = { cost: number; tokens: number }
-type Row = Sum & { name: string | null; key?: string; project?: string; before?: Sum; recent?: Sum; cells: Map<number, Sum> }
+type Row = Sum & { name: string | null; key?: string; project?: string; folders?: Set<string>; before?: Sum; recent?: Sum; estimated?: number; isNew?: true; cells: Map<number, Sum> }
 type Call = {
   day: string
   /// Null for a tool that only knows its days.
   hour: number | null
   cost: number
+  estimated: number
   tokens: number
   model: string
   tool: string
   project: { key: string; name: string } | undefined
   category: TaskCategory
   branch: string | null
+  folder: string
 }
 
 const round = (value: number): number => Math.round(value * 1e6) / 1e6
@@ -176,7 +188,7 @@ function callsOf({ projects, liveProject }: OverviewPeriod): Call[] {
     return held
   }
   for (const summary of projects) {
-    const project = liveProject(summary)
+    const project = liveProject(summary), folder = spendProjectIdentity(summary).id
     for (const session of summary.sessions) {
       let branch: string | null = null
       for (const turn of session.turns) {
@@ -184,7 +196,7 @@ function callsOf({ projects, liveProject }: OverviewPeriod): Call[] {
         for (const call of turn.assistantCalls) {
           const own = Date.parse(call.timestamp)
           const { day, hour } = when(Number.isNaN(own) ? Date.parse(turn.timestamp || session.firstTimestamp) || 0 : own)
-          list.push({ day, hour: call.provider === AGGREGATE_ONLY_PROVIDER ? null : hour, cost: call.costUSD, tokens: callTokens(call), model: modelRowKey(call.model, call.route), tool: toolOf(call.provider), project, category: turn.category, branch })
+          list.push({ day, hour: call.provider === AGGREGATE_ONLY_PROVIDER ? null : hour, cost: call.costUSD, estimated: call.isEstimated ? call.estimatedCostUSD ?? call.costUSD : 0, tokens: callTokens(call), model: modelRowKey(call.model, call.route), tool: toolOf(call.provider), project, category: turn.category, branch, folder })
         }
       }
     }
@@ -205,7 +217,7 @@ function callsWithin(all: Call[], period: OverviewPeriod, input: OverviewInput):
   const scale = new Map([...days].map(([date, held]) => [date, { cost: over(held.cost, held.day.cost), tokens: input.projectFilter ? 1 : over(held.tokens, dayTokens(held.day)) }]))
   return calls.map(call => {
     const by = scale.get(call.day)!
-    return by.cost === 1 && by.tokens === 1 ? call : { ...call, cost: call.cost * by.cost, tokens: call.tokens * by.tokens }
+    return by.cost === 1 && by.tokens === 1 ? call : { ...call, cost: call.cost * by.cost, estimated: call.estimated * by.cost, tokens: call.tokens * by.tokens }
   })
 }
 
@@ -213,10 +225,11 @@ function callsWithin(all: Call[], period: OverviewPeriod, input: OverviewInput):
 class Split {
   readonly rows = new Map<string, Row>()
 
-  add(id: string, name: string | null, bucket: number, cost: number, tokens: number, extra: { key?: string; project?: string } = {}): void {
+  add(id: string, name: string | null, bucket: number, cost: number, tokens: number, extra: { key?: string; project?: string } = {}, folder?: string): void {
     if (!cost && !tokens) return
     let row = this.rows.get(id)
     if (!row) this.rows.set(id, row = { name, ...extra, cost: 0, tokens: 0, cells: new Map() })
+    if (folder) (row.folders ??= new Set()).add(folder)
     row.cost += cost
     row.tokens += tokens
     const cell = row.cells.get(bucket) ?? { cost: 0, tokens: 0 }
@@ -249,7 +262,7 @@ class Split {
   compare(other: Split, field: 'before' | 'recent'): void {
     for (const [id, theirs] of other.rows) {
       let mine = this.rows.get(id)
-      if (!mine) this.rows.set(id, mine = { name: theirs.name, ...(theirs.key !== undefined ? { key: theirs.key } : {}), ...(theirs.project ? { project: theirs.project } : {}), cost: 0, tokens: 0, cells: new Map() })
+      if (!mine) this.rows.set(id, mine = { name: theirs.name, ...(theirs.key !== undefined ? { key: theirs.key } : {}), ...(theirs.project ? { project: theirs.project } : {}), ...(theirs.folders ? { folders: theirs.folders } : {}), cost: 0, tokens: 0, cells: new Map() })
       mine[field] = { cost: theirs.cost, tokens: theirs.tokens }
     }
   }
@@ -276,7 +289,7 @@ class Split {
       return { ...(before ? { before } : {}), ...(recent ? { recent } : {}) }
     }
     return {
-      rows: rows.map(row => ({ name: row.name, ...(row.key !== undefined && row.key !== row.name ? { key: row.key } : {}), ...(row.project ? { project: row.project } : {}), ...amount(row, tokens), ...sides([row]) })),
+      rows: rows.map(row => ({ name: row.name, ...(row.key !== undefined && row.key !== row.name ? { key: row.key } : {}), ...(row.project ? { project: row.project } : {}), ...(row.folders ? { folders: [...row.folders].slice(0, MAX_FOLDERS) } : {}), ...amount(row, tokens), ...sides([row]), ...(row.estimated ? { estimated: round(Math.min(row.cost, row.estimated)) } : {}), ...(row.isNew ? { isNew: true } : {}) })),
       ...(rest.length ? { others: { count: rest.length, ...amount({ cost: rest.reduce((a, r) => a + r.cost, 0), tokens: rest.reduce((a, r) => a + r.tokens, 0) }, tokens), ...sides(rest) } } : {}),
       cells: [...cells.values()].sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(([bucket, index, cost, count]) => [bucket, index, round(cost), Math.round(count)]),
     }
@@ -302,7 +315,7 @@ function splitUp(period: OverviewPeriod, calls: Call[], liveDays: DailyEntry[], 
     if (!held) continue
     held.cost += call.cost
     held.of.set(call.category, (held.of.get(call.category) ?? 0) + call.cost)
-    if (call.branch) splits.branch.add(`${call.project?.key ?? ''}\0${call.branch}`, call.branch, bucketOf(call.day), call.cost, call.tokens, call.project ? { project: call.project.name } : {})
+    if (call.branch) splits.branch.add(`${call.project?.key ?? ''}\0${call.branch}`, call.branch, bucketOf(call.day), call.cost, call.tokens, call.project ? { project: call.project.name } : {}, call.folder)
   }
   for (const day of period.days) {
     const at = bucketOf(day.date), rich = detail ? detail.get(day.date) : day
@@ -337,6 +350,10 @@ function splitUp(period: OverviewPeriod, calls: Call[], liveDays: DailyEntry[], 
   return splits
 }
 
+const idsOf = (call: Call): Record<(typeof SPLITS)[number], string> => ({
+  model: call.model, project: call.project?.key ?? '', tool: call.tool, work: call.category, branch: call.branch ? `${call.project?.key ?? ''}\0${call.branch}` : '',
+})
+
 /// The rows of a single day come from the stored day, so they hold what expired too; its hours come from the sessions.
 function byHour(calls: Call[], splits: Splits): Sum {
   for (const name of SPLITS) for (const row of splits[name].rows.values()) row.cells.clear()
@@ -354,11 +371,8 @@ function byHour(calls: Call[], splits: Splits): Sum {
     if (hour === null) continue
     placed.cost += call.cost
     placed.tokens += call.tokens
-    put(splits.model, call.model, call, hour)
-    put(splits.tool, call.tool, call, hour)
-    put(splits.work, call.category, call, hour)
-    put(splits.project, call.project?.key ?? '', call, hour)
-    put(splits.branch, call.branch ? `${call.project?.key ?? ''}\0${call.branch}` : '', call, hour)
+    const ids = idsOf(call)
+    for (const name of SPLITS) put(splits[name], ids[name], call, hour)
   }
   return placed
 }
@@ -481,7 +495,7 @@ function sessionsOf(input: OverviewInput): OverviewBlock['sessions'] {
   const cost = rows.reduce((a, row) => a + row.cost, 0)
   let half = 0
   for (let sum = 0; half < rows.length && sum < cost / 2; half++) sum += rows[half]!.cost
-  const tools: string[] = [], projects: string[] = [], models: string[] = []
+  const tools: string[] = [], projects: string[] = [], models: string[] = [], folders: string[] = []
   const at = (names: string[], name: string | null | undefined): number => name == null ? -1 : names.includes(name) ? names.indexOf(name) : names.push(name) - 1
   const list = rows.slice(0, MAX_SESSIONS).map((row, i): OverviewSession => {
     const own = row.summary.sessions.find(session => session.sessionId === row.sessionId)
@@ -490,12 +504,12 @@ function sessionsOf(input: OverviewInput): OverviewBlock['sessions'] {
     const packed: OverviewSession = [
       row.sessionId, at(tools, row.provider), at(projects, input.period.liveProject(row.summary)?.name), at(models, model),
       Math.floor((Date.parse(row.startedAt) || 0) / 60_000), round(row.cost), row.turns - (row.subagents ?? []).reduce((a, sub) => a + sub.turns, 0),
-      row.isEstimated ? 1 : 0,
+      row.isEstimated ? 1 : 0, at(folders, row.project),
     ]
     if (title) packed.push(title)
     return packed
   })
-  return { count: rows.length, cost: round(cost), half, tools, projects, models, list }
+  return { count: rows.length, cost: round(cost), half, tools, projects, models, folders, list }
 }
 
 export function buildOverviewBlock(input: OverviewInput): OverviewBlock {
@@ -533,6 +547,14 @@ export function buildOverviewBlock(input: OverviewInput): OverviewBlock {
       earlier = held(part(period, oldest, shiftDay(mid, -1)), 'before')
       recent = held(part(period, mid, to), 'recent')
     }
+  }
+  for (const call of calls) {
+    if (!call.estimated) continue
+    const ids = idsOf(call)
+    for (const name of SPLITS) { const row = splits[name].rows.get(ids[name]); if (row) row.estimated = (row.estimated ?? 0) + call.estimated }
+  }
+  if (earlier) for (const name of ['model', 'project', 'tool', 'work'] as const) for (const [id, row] of splits[name].rows) {
+    if (row.name !== null && row.cost > 0 && (input.firstUse[name].get(id) ?? '') >= (recent?.from ?? from)) row.isNew = true
   }
   const placed = one ? byHour(calls, splits) : null
   const tokens = !input.projectFilter

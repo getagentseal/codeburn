@@ -2,6 +2,8 @@
 .win-next > .ct > .cb-bar { flex: none; margin: 0 calc(-1 * var(--space-8)); }
 .win-next > .ct > .cb-chips { flex: none; padding-inline: var(--space-20); }
 .win-next > .ct > .body { margin-top: var(--sp-3); }
+/* A page of the new design is as wide as the bar above it and has no plate behind it. */
+.win-next > .ct > .body:has(> .cb-content) { margin: 0 calc(-1 * var(--sp-2)); padding: 24px 28px 28px; background: none; border-radius: 0; }
 
 .next-sidebar { box-sizing: border-box; flex: none; padding-top: 6px; overflow: hidden auto; transition: width var(--time-move) var(--ease); }
 .next-fold { display: flex; justify-content: flex-end; margin-bottom: 16px; }

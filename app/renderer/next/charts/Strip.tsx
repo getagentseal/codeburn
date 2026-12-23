@@ -1,0 +1,37 @@
+import { t } from '../../i18n'
+import { formatMoney } from '../../lib/format'
+import { longDay, monthMarks, monthName } from '../text'
+import { tipOn, walkMarks } from './Tip'
+
+/** What a month's name takes of the width. */
+const ROOM = 0.05
+
+/** Every day since the first one, small, with the chosen days marked. */
+export function Strip({ days, from, to, onOpen }: {
+  days: Array<{ day: string; cost: number }>
+  from: string
+  to: string
+  onOpen: (day: string) => void
+}) {
+  const top = Math.max(0.01, ...days.map(day => day.cost))
+  const last = days.length - 1
+  const names = monthMarks(days[0].day, days.length, 12).filter(name => name.at < 0.97)
+  if (!((names[0]?.at ?? 1) < ROOM)) names.unshift({ at: 0, text: monthName(days[0].day, 'short') })
+  return (
+    <div className="cb-since">
+      <p>{t('next.over.since', { month: monthName(days[0].day, 'short') })}</p>
+      <div>
+        <div className="cb-strip" role="group" aria-label={t('next.over.everyDay')} onKeyDown={event => walkMarks(event, 7)}>
+          {days.map(({ day, cost }, i) => (
+            <button
+              key={day} type="button" data-mark tabIndex={i === last ? 0 : -1} className={day >= from && day <= to ? 'in' : undefined}
+              style={{ '--v': `${cost > 0 ? Math.max(6, cost / top * 100) : 0}%` }} aria-label={`${longDay(day)}, ${formatMoney(cost)}`} onClick={() => onOpen(day)}
+              {...tipOn(() => ({ name: longDay(day), amount: formatMoney(cost), note: cost > 0 ? t('next.over.openDay') : t('next.over.dayUnused') }))}
+            />
+          ))}
+        </div>
+        <div className="cb-days" aria-hidden="true">{names.map(name => <span key={name.at} className="start" style={{ '--x': `${name.at * 100}%` }}>{name.text}</span>)}</div>
+      </div>
+    </div>
+  )
+}

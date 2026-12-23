@@ -16,7 +16,7 @@ import path from 'node:path'
 
 import { accountMarker, tokenEmail, tokenSubject } from './account'
 import { fraction, quotaRequestSignal, readSecureFile, sanitizeError } from './security'
-import type { QuotaProvider, QuotaWindow } from './types'
+import { WEEK, type QuotaProvider, type QuotaWindow } from './types'
 
 const USAGE_ENDPOINT = 'https://api.kimi.com/coding/v1/usages'
 const EXPIRED_FOOTER = ['Login expired. Run the Kimi CLI once, then refresh.']
@@ -105,7 +105,7 @@ function resetsAt(value: unknown): string | null {
   return Number.isFinite(iso) ? new Date(iso).toISOString() : null
 }
 
-function windowOf(label: string, detail: unknown): QuotaWindow | null {
+function windowOf(label: string, detail: unknown, windowSeconds?: number): QuotaWindow | null {
   if (!detail || typeof detail !== 'object') return null
   const row = detail as Record<string, unknown>
   const limit = num(row.limit)
@@ -118,6 +118,7 @@ function windowOf(label: string, detail: unknown): QuotaWindow | null {
     // Over-limit usage clamps to 100% rather than overflowing the bar.
     percent: fraction(used / limit * 100)!,
     resetsAt: resetsAt(row.resetTime ?? row.resetAt ?? row.reset_time ?? row.reset_at),
+    ...(windowSeconds ? { windowSeconds } : {}),
   }
 }
 
@@ -140,6 +141,15 @@ function windowLabel(duration: unknown, timeUnit: unknown): string {
   }
 }
 
+const UNIT_SECONDS: Record<string, number> = { minute: 60, hour: 3600, day: 86_400, week: WEEK }
+
+/** Undefined for months, which have no one length. */
+function lengthOf(duration: unknown, timeUnit: unknown): number | undefined {
+  const unit = typeof timeUnit === 'string' ? timeUnit.toLowerCase().replace(/^time_unit_/, '').replace(/s$/, '') : ''
+  const seconds = (num(duration) ?? 0) * (UNIT_SECONDS[unit] ?? 0)
+  return seconds > 0 ? seconds : undefined
+}
+
 /** "LEVEL_INTERMEDIATE" → "Intermediate"; unknown/missing → null so the UI
  *  falls back to the plain "Kimi Code" title. */
 function planLabel(level: unknown): string | null {
@@ -153,9 +163,9 @@ export function decodeKimiUsage(body: unknown): QuotaProvider | null {
   const data = body && typeof body === 'object' ? body as Record<string, any> : {}
   // The top-level usage envelope is the account's weekly quota (its reset lands
   // ~7 days out), so label it the way the menubar does.
-  const primary = windowOf('Weekly', data.usage)
+  const primary = windowOf('Weekly', data.usage, WEEK)
   const rest = (Array.isArray(data.limits) ? data.limits : [])
-    .map((limit: any) => windowOf(windowLabel(limit?.window?.duration, limit?.window?.timeUnit), limit?.detail))
+    .map((limit: any) => windowOf(windowLabel(limit?.window?.duration, limit?.window?.timeUnit), limit?.detail, lengthOf(limit?.window?.duration, limit?.window?.timeUnit)))
     .filter((window: QuotaWindow | null): window is QuotaWindow => window !== null)
   const details = primary ? [primary, ...rest] : rest
   if (details.length === 0) return null

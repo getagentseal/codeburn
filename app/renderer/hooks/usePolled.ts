@@ -47,7 +47,7 @@ const MAX_SNAPSHOT_CHARS = 2_500_000
 // Do not synchronously compress arbitrarily large reports on the renderer main
 // thread. A payload above this raw JSON ceiling is still kept in the bounded
 // memory LRU; it simply is not eligible for best-effort restart persistence.
-const MAX_SNAPSHOT_SOURCE_CHARS = 300_000
+const MAX_SNAPSHOT_SOURCE_CHARS = 600_000
 const MAX_STORED_SNAPSHOTS = 72
 type MemoEntry = { value: unknown; at: number; durable?: boolean; sizeChars?: number }
 const memoStore = new Map<string, MemoEntry>()

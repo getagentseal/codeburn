@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { App, overviewMemoKey, refreshedLabel, selectedReportMemoKeys, topCategoryByModel, usageSnapshotProps } from './App'
+import { sampleBlock, samplePayload } from './next/overview/sample'
 import { sanitizeProps } from '../electron/telemetry'
 import { __resetPolledMemo, hasPolledMemo, primePolledMemo, readPolledMemo } from './hooks/usePolled'
 import { reportMemoKey } from './lib/reportMemoKey'
@@ -22,7 +23,7 @@ vi.stubGlobal('localStorage', {
 })
 
 const mocks = vi.hoisted(() => ({
-  getOverview: vi.fn<(period: string, provider: string, range?: DateRange, configSource?: string | null, background?: boolean, scope?: string) => Promise<MenubarPayload>>(),
+  getOverview: vi.fn<(period: string, provider: string, range?: DateRange, configSource?: string | null, background?: boolean, scope?: string, pullRequests?: boolean, block?: boolean) => Promise<MenubarPayload>>(),
   getSpendFlow: vi.fn<(period: string, provider: string, range?: DateRange, background?: boolean) => Promise<SpendFlow>>(),
   getBranchSpend: vi.fn<(period: string, provider: string, range?: DateRange, background?: boolean) => Promise<BranchSpendReport>>(),
   getTimeline: vi.fn<(period: string, provider: string, range?: DateRange) => Promise<MenubarPayload>>(),
@@ -1044,8 +1045,19 @@ describe('the new design', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Yesterday' }))
     const now = new Date()
     const day = dateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1))
-    await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('30days', 'all', { from: day, to: day }))
+    await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('30days', 'all', { from: day, to: day }, undefined, undefined, undefined, false, true))
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('draws its own Overview, and a click on a tool filters the whole app', async () => {
+    mocks.getOverview.mockResolvedValue(samplePayload(sampleBlock()))
+    const { container } = render(<App />)
+    await waitFor(() => expect(container.querySelector('.cb-lead')?.textContent).toContain('$100.00'))
+    fireEvent.click(screen.getByRole('button', { name: 'Tool' }))
+    fireEvent.click(within(container.querySelector<HTMLElement>('.cb-legend')!).getByRole('button', { name: 'Codex' }))
+    await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('30days', 'codex', undefined, undefined, undefined, undefined, false, true))
+    turn('today')
+    expect(container.querySelector('.cb-lead')).toBeNull()
   })
 
   it('filters by account from the menu and shows it as a chip that takes it off again', async () => {
@@ -1054,7 +1066,7 @@ describe('the new design', () => {
     await waitFor(() => expect(mocks.getOverview).toHaveBeenCalled())
     fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
     fireEvent.click(await screen.findByRole('radio', { name: 'Default Claude' }))
-    await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('30days', 'all', undefined, CONFIG_A))
+    await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('30days', 'all', undefined, CONFIG_A, undefined, undefined, false, true))
     fireEvent.click(await screen.findByRole('button', { name: 'Remove Default Claude' }))
     expect(localStorage.getItem('codeburn.claudeConfigSource')).toBeNull()
   })
@@ -1077,7 +1089,7 @@ describe('the new design', () => {
 
   const filterMenu = () => fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
   const chips = () => screen.queryAllByRole('button', { name: /^Remove / }).map(chip => chip.textContent)
-  const asked = () => { const [period, provider, range, account, , scope] = mocks.getOverview.mock.lastCall!; return [period, provider, range, account, scope] }
+  const asked = () => { const [period, provider, range, account, , scope, , block] = mocks.getOverview.mock.lastCall!; expect(block).toBe(true); return [period, provider, range, account, scope] }
 
   it('asks for the period, the tool and the computers someone chooses', async () => {
     render(<App />)

@@ -21,7 +21,7 @@ import path from 'node:path'
 
 import { accountMarker, tokenSubject } from './account'
 import { quotaRequestSignal, readKeychainPassword, sanitizeError, type KeychainOutcome } from './security'
-import type { QuotaProvider, QuotaWindow } from './types'
+import { WEEK, type QuotaProvider, type QuotaWindow } from './types'
 
 const USAGE_ENDPOINT = 'https://api2.cursor.sh/aiserver.v1.DashboardService/GetSandUsageStatus'
 const ACCESS_TOKEN_KEY = 'cursorAuth/accessToken'
@@ -146,6 +146,7 @@ export function decodeGrokbotUsage(body: unknown): QuotaProvider | 'noAllowance'
     label: 'Weekly usage',
     percent: Math.min(1, raw / 100),
     resetsAt: resetsAt(data['nextResetTimestampUtc']),
+    windowSeconds: WEEK,
   }
   return {
     provider: 'grokbot',

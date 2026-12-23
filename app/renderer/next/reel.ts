@@ -3,7 +3,7 @@ import { reducedMotion } from '../lib/motion'
 const WAIT_MS = 260
 const PX_PER_SECOND = 85
 /** What a cut name belongs to: pointing anywhere at it lets the name slide. */
-const HOLDERS = '.cb-row, .cb-chip, .cb-option, .cb-areas button, tr'
+const HOLDERS = '.cb-row, .cb-chip, .cb-option, .cb-areas button, .cb-stop, .cb-plan, .cb-legend li, tr'
 
 type Slide = { name: HTMLElement; frame: number }
 

@@ -19,7 +19,7 @@ function day(date: string, cost: number, o: { tokens?: number; models?: Record<s
   return entry
 }
 
-type CallSpec = { at: string; cost: number; tokens?: number; model?: string; tool?: string }
+type CallSpec = { at: string; cost: number; tokens?: number; model?: string; tool?: string; estimated?: boolean }
 type TurnSpec = { calls: CallSpec[]; prompt?: string; work?: TaskCategory; branch?: string; edits?: boolean; retries?: number }
 let made = 0
 function session(turns: TurnSpec[], o: { id?: string; title?: string; helper?: boolean } = {}): SessionSummary {
@@ -34,7 +34,7 @@ function session(turns: TurnSpec[], o: { id?: string; title?: string; helper?: b
     modelBreakdown: breakdown, toolBreakdown: {}, mcpBreakdown: {}, bashBreakdown: {}, categoryBreakdown: {} as SessionSummary['categoryBreakdown'], skillBreakdown: {}, subagentBreakdown: {},
     turns: turns.map((t): ClassifiedTurn => ({
       userMessage: t.prompt ?? '', timestamp: t.calls[0]!.at, sessionId: id, category: t.work ?? 'coding', retries: t.retries ?? 0, hasEdits: t.edits ?? false, ...(t.branch ? { gitBranch: t.branch } : {}),
-      assistantCalls: t.calls.map(c => ({ provider: c.tool ?? 'claude', deduplicationKey: c.at, model: c.model ?? 'Opus 4.8', costUSD: c.cost, timestamp: c.at, usage: { inputTokens: c.tokens ?? 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, webSearchRequests: 0 } })) as ClassifiedTurn['assistantCalls'],
+      assistantCalls: t.calls.map(c => ({ provider: c.tool ?? 'claude', deduplicationKey: c.at, model: c.model ?? 'Opus 4.8', costUSD: c.cost, ...(c.estimated ? { isEstimated: true } : {}), timestamp: c.at, usage: { inputTokens: c.tokens ?? 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, webSearchRequests: 0 } })) as ClassifiedTurn['assistantCalls'],
     })),
   } as unknown as SessionSummary
 }
@@ -44,7 +44,7 @@ const period = (from: string, to: string, days: DailyEntry[], projects: ProjectS
   liveProject: p => ({ key: p.projectPath, name: p.project }),
 })
 const build = (now: OverviewPeriod, before: OverviewPeriod | null = null, o: Partial<OverviewInput> = {}): OverviewBlock => buildOverviewBlock({
-  period: now, before, sessions: foldedSessionRows(now.projects), firstDay: '2026-01-01', projectFilter: false, excludedTool: null, toolNames: new Map([['claude', 'Claude Code'], ['codex', 'Codex']]),
+  period: now, before, sessions: foldedSessionRows(now.projects), firstDay: '2026-01-01', firstUse: { model: new Map(), project: new Map(), tool: new Map(), work: new Map() }, projectFilter: false, excludedTool: null, toolNames: new Map([['claude', 'Claude Code'], ['codex', 'Codex']]),
   ...o,
 })
 const local = (date: string, time: string): string => new Date(`${date}T${time}`).toISOString()
@@ -140,8 +140,8 @@ describe('the Overview block', () => {
     ]
     const block = build(period('2026-12-20', '2026-12-21', [day('2026-12-20', 15), day('2026-12-21', 0)], live))
     expect(block.splits.branch.rows).toEqual([
-      { name: 'main', project: 'site', cost: 8, tokens: 0 },
-      { name: 'main', project: 'app', cost: 6, tokens: 0 },
+      { name: 'main', project: 'site', folders: ['/w/site'], cost: 8, tokens: 0 },
+      { name: 'main', project: 'app', folders: ['/w/app'], cost: 6, tokens: 0 },
       { name: null, cost: 1, tokens: 0 },
     ])
   })
@@ -251,8 +251,8 @@ describe('the Overview block', () => {
     const { sessions } = build(period('2026-12-20', '2026-12-21', [day('2026-12-20', 1399)], live))
     expect(sessions).toMatchObject({ count: 700, cost: 1399, half: 1, tools: ['claude'], projects: ['app'], models: ['Opus 4.8'] })
     expect(sessions.list).toHaveLength(600)
-    expect(sessions.list[0]).toEqual(['id0', 0, 0, 0, Math.floor(Date.parse(at) / 60_000), 700, 1, 0, 'Fix the 0'])
-    expect(sessions.list.filter(row => row[8])).toHaveLength(120)
+    expect(sessions.list[0]).toEqual(['id0', 0, 0, 0, Math.floor(Date.parse(at) / 60_000), 700, 1, 0, 0, 'Fix the 0'])
+    expect(sessions.list.filter(row => row[9])).toHaveLength(120)
   })
 
   it('marks an estimate, counts the prompts of a person and names the costliest model', () => {
@@ -266,9 +266,27 @@ describe('the Overview block', () => {
     expect(sessions.half).toBe(1)
   })
 
+  it('says what was never used before, and only when there is something to compare with', () => {
+    const days = [day('2026-12-15', 6, { models: { 'Opus 5': { cost: 4, tokens: 1 }, 'Sonnet 5': { cost: 2, tokens: 1 } }, projects: { app: 6 } })]
+    const earlier = period('2026-12-14', '2026-12-14', [day('2026-12-14', 1, { models: { 'Opus 5': { cost: 1, tokens: 1 } }, projects: { app: 1 } })])
+    const firstUse = { model: new Map([['Opus 5', '2026-12-01'], ['Sonnet 5', '2026-12-15']]), project: new Map([['/w/app', '2026-12-15']]), tool: new Map<string, string>(), work: new Map<string, string>() }
+    const now = build(period('2026-12-15', '2026-12-15', days), earlier, { firstUse })
+    expect(now.splits.model.rows.map(row => [row.name, row.isNew])).toEqual([['Opus 5', undefined], ['Sonnet 5', true]])
+    expect(now.splits.project.rows[0]!.isNew).toBe(true)
+    expect(build(period('2026-12-15', '2026-12-15', days), null, { firstUse }).splits.model.rows.some(row => row.isNew)).toBe(false)
+  })
+
+  it('says how much of each name is an estimate, by call', () => {
+    const at = local('2026-12-15', '10:00:00')
+    const work = session([{ calls: [{ at, cost: 3, model: 'Opus 5' }, { at, cost: 1, estimated: true, model: 'Kimi K3' }] }])
+    const { splits } = build(period('2026-12-15', '2026-12-15', [day('2026-12-15', 4, { models: { 'Opus 5': { cost: 3, tokens: 1 }, 'Kimi K3': { cost: 1, tokens: 1 } }, projects: { app: 4 } })], [project('app', [work])]))
+    expect(splits.model.rows.map(row => [row.name, row.estimated])).toEqual([['Opus 5', undefined], ['Kimi K3', 1]])
+    expect(splits.project.rows[0]).toMatchObject({ name: 'app', cost: 4, estimated: 1 })
+  })
+
   it('names a session without a title by the first prompt somebody typed', () => {
     const at = local('2026-12-10', '10:00:00'), prompts = (...texts: string[]) => session(texts.map(prompt => ({ prompt, calls: [{ at, cost: 1 }] })))
-    const title = (s: SessionSummary) => build(period('2026-12-10', '2026-12-10', [day('2026-12-10', 1)], [project('app', [s])])).sessions.list[0]![8]
+    const title = (s: SessionSummary) => build(period('2026-12-10', '2026-12-10', [day('2026-12-10', 1)], [project('app', [s])])).sessions.list[0]![9]
     expect(title(prompts('', '<system-reminder>rules</system-reminder>', 'This session is being continued from a previous conversation that ran out of context.', '[Image: original 1440x900, displayed at 1152x720.]', ' Fix the\n retry <b>test</b> ', 'and push'))).toBe('Fix the retry <b>test</b>')
     expect(title(prompts('<pasted_content id="1">Traceback</pasted_content> why?'))).toBe('why?')
     expect(title(prompts('<pasted_content id="1">Traceback</pasted_content>'))).toBe('Traceback')

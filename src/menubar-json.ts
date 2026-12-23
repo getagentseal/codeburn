@@ -535,6 +535,7 @@ export type MenubarPayload = {
       title: string
       impact: 'high' | 'medium' | 'low'
       savingsUSD: number
+      explanation?: string
     }>
   }
   history: {
@@ -667,6 +668,9 @@ function buildTopModels(models: PeriodData['models']): MenubarPayload['current']
     }))
 }
 
+/// Sessions an explanation names by folder and id, up to the sentence after them.
+const SESSION_LIST = /: \S+\/\S+ (?:on \d{4}-|\().*?\. (?=[A-Z])/s
+
 function buildOptimize(optimize: OptimizeResult | null): MenubarPayload['optimize'] {
   if (!optimize || optimize.findings.length === 0) {
     return { findingCount: 0, savingsUSD: 0, topFindings: [] }
@@ -677,6 +681,7 @@ function buildOptimize(optimize: OptimizeResult | null): MenubarPayload['optimiz
     title: f.title,
     impact: f.impact,
     savingsUSD: findingUSD(f, costRate),
+    explanation: f.explanation.replace(SESSION_LIST, '. '),
   }))
   return {
     findingCount: findings.length,

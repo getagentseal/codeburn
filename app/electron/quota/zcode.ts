@@ -19,7 +19,7 @@ import path from 'node:path'
 
 import { accountMarker, tokenEmail, tokenSubject } from './account'
 import { quotaRequestSignal, sanitizeError } from './security'
-import type { QuotaProvider, QuotaWindow } from './types'
+import { FIVE_HOURS, WEEK, type QuotaProvider, type QuotaWindow } from './types'
 
 const USAGE_ENDPOINT = 'https://api.z.ai/api/monitor/usage/quota/limit'
 const STORAGE_KEY = 'oauth:zai:access_token'
@@ -237,6 +237,7 @@ export function decodeZcodeUsage(body: unknown): ZcodeDecoded {
       label,
       percent: Math.min(1, Math.max(0, usedPercent / 100)),
       resetsAt: resetsAt(limit.nextResetTime),
+      windowSeconds: label === 'Weekly' ? WEEK : FIVE_HOURS,
     }
     if (label === 'Weekly') weekly = window
     else fiveHour = window

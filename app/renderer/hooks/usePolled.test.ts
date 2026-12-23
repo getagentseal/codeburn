@@ -350,7 +350,7 @@ describe('usePolled', () => {
   })
 
   it('keeps oversized, stale, and partial reports out of restart persistence', () => {
-    primePolledMemo('oversized', { text: 'x'.repeat(300_001) })
+    primePolledMemo('oversized', { text: 'x'.repeat(600_001) })
     primePolledMemo('stale', { stale: true, total: 42 })
     primePolledMemo('partial', { hydration: { complete: false }, total: 42 })
 

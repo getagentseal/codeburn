@@ -2,11 +2,13 @@ import { useLayoutEffect, useRef } from 'react'
 
 /** One of a few choices. A knob slides under the chosen one; none is chosen when
  *  `value` is not among them. */
-export function Segments<T extends string>({ label, options, value, onChange }: {
+export function Segments<T extends string>({ label, options, value, onChange, look }: {
   label: string
-  options: ReadonlyArray<{ value: T; label: string }>
+  /** `off` says why this one can't be chosen now. */
+  options: ReadonlyArray<{ value: T; label: string; off?: string }>
   value: T | null
   onChange: (value: T) => void
+  look?: 'small' | 'tabs'
 }) {
   const root = useRef<HTMLDivElement>(null)
   const knob = useRef<HTMLElement>(null)
@@ -31,10 +33,10 @@ export function Segments<T extends string>({ label, options, value, onChange }: 
   }, [value, names])
 
   return (
-    <div ref={root} className="cb-segments" role="group" aria-label={label}>
+    <div ref={root} className={look ? `cb-segments ${look}` : 'cb-segments'} role="group" aria-label={label}>
       <i ref={knob} hidden />
       {options.map(option => (
-        <button key={option.value} type="button" data-t={option.label} aria-pressed={option.value === value} onClick={() => onChange(option.value)}>{option.label}</button>
+        <button key={option.value} type="button" data-t={option.label} aria-pressed={option.value === value} disabled={!!option.off} title={option.off} onClick={() => onChange(option.value)}>{option.label}</button>
       ))}
     </div>
   )

@@ -1751,6 +1751,8 @@ async function overviewBlock(o: {
   excludedTool: string | null
   toolNames: ReadonlyMap<string, string>
   firstDay: string | null
+  /// Every settled day there is, for the first use of a name.
+  settled: DailyEntry[]
   read: (range: DateRange) => Promise<OverviewRead>
 }): Promise<OverviewBlock> {
   const from = toDateString(o.period.range.start), to = toDateString(o.period.range.end)
@@ -1782,7 +1784,21 @@ async function overviewBlock(o: {
     dayProject: (key, stats) => { const own = projectDayIdentity(key, stats); return place(own.project, own.projectPath) },
     liveProject: summary => place(summary.project, summary.projectPath),
   })
+  const ever: Placed = new Map(), firstUse = { model: new Map<string, string>(), project: new Map<string, string>(), tool: new Map<string, string>(), work: new Map<string, string>() }
+  const everyDay = [...o.settled, ...o.period.days]
+  buildPayloadProjects([], everyDay, o.home, [], ever)
+  const used = (split: keyof typeof firstUse, id: string, day: string): void => { if (day < (firstUse[split].get(id) ?? '~')) firstUse[split].set(id, day) }
+  for (const day of everyDay) {
+    for (const [raw, m] of Object.entries(day.models)) if (m.calls || m.cost) used('model', modelRowKey(raw), day.date)
+    for (const [raw, slice] of Object.entries(day.providers)) if (slice.calls || slice.cost) used('tool', toolOf(raw), day.date)
+    for (const [raw, kind] of Object.entries(day.categories)) if (kind.turns || kind.cost) used('work', raw, day.date)
+    for (const [key, stats] of Object.entries(day.projects ?? {})) {
+      const own = projectDayIdentity(key, stats), id = idOf(own.project, own.projectPath)
+      for (const place of [placeNow(own.project, own.projectPath)?.key, ever.get(id)?.key, id]) if (place) used('project', place, day.date)
+    }
+  }
   return buildOverviewBlock({
+    firstUse,
     period: named(o.period, placeNow), before: before && named(before, placeThen), ...(week ? { week: named(week, placeThen) } : {}), sessions: o.sessions,
     firstDay: o.firstDay, projectFilter: o.projectFilter, excludedTool: o.excludedTool, toolNames: o.toolNames,
   })
@@ -2262,6 +2278,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
       // Of the whole machine: a project that began last week was at zero before, not unknown.
       // Not while the files are still being read: the days before them would look empty.
       firstDay: hydration?.complete === false ? null : [...cache.days, ...dailyHistory].find(day => day.cost > 0 || day.calls > 0)?.date ?? null,
+      settled: cache.days,
       read: effectivelyScoped
         ? async range => {
           const projects = filterProjectsByClaudeConfigSource(fp(await parseAllSessions(range, 'claude')), claudeConfigs!.selectedId!)

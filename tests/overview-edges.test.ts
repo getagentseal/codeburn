@@ -99,7 +99,7 @@ describe('status --overview at the edges', () => {
   it('calls a session the same on its second day', async () => {
     await store([])
     await live('two-days', [{ asked: local(ago(3), '10:00:00'), answered: local(ago(3), '10:01:00'), text: 'Build the login page' }, { asked: local(ago(1), '10:00:00'), answered: local(ago(1), '10:01:00'), text: 'yes' }])
-    expect((await ask(days(1, 1))).overview.sessions.list.map(session => session[8])).toEqual(['Build the login page'])
+    expect((await ask(days(1, 1))).overview.sessions.list.map(session => session[9])).toEqual(['Build the login page'])
   })
 
   it('names sessions of other tools the same way', async () => {
@@ -120,7 +120,7 @@ describe('status --overview at the edges', () => {
     await (await import('../src/models.js')).loadPricing()
     const { buildMenubarPayloadForRange: build } = await import('../src/usage-aggregator.js')
     const { overview } = await build(days(1, 1), { optimize: false, timeline: false, overview: true })
-    expect(overview!.sessions.list.map(session => session[8])).toEqual(['Move the parser'])
+    expect(overview!.sessions.list.map(session => session[9])).toEqual(['Move the parser'])
   })
 
   it('does not count today twice when midnight passes between the reads', async () => {

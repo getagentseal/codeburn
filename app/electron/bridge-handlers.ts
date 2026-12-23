@@ -482,6 +482,7 @@ const CONTRIBUTION_PARTS = 8
  * prints `No usage data found.` and still exits 0, so the exit code alone
  * cannot tell the two apart.
  */
+const OVERVIEW_BLOCK = '--overview'
 const EXPORT_SAVED_MARKER = 'Exported ('
 const EXPORT_PATH_SEPARATOR = ') to: '
 const EXPORT_NOTHING_WRITTEN = 'Nothing to export: no usage in the export window, or the project filter hides all of it.'
@@ -626,7 +627,9 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
   // The pull request list is OFF this argv too (`--no-pull-requests`): it is
   // most of the payload's bytes on a large history and only the Pull Requests
   // page draws it, so that page alone asks with `pullRequests` set.
-  const buildOverviewArgs = (period: string, provider: string, range?: DateRange, configSource?: string | null, scope?: string, optimize = false, pullRequests = false): string[] => {
+  //
+  // `block` adds everything the new Overview draws.
+  const buildOverviewArgs = (period: string, provider: string, range?: DateRange, configSource?: string | null, scope?: string, optimize = false, pullRequests = false, block = false): string[] => {
     const vScopeValue = vScope(scope)
     const filterArgs = projectArgs()
     const combined = vScopeValue === 'combined' && filterArgs.length === 0
@@ -634,6 +637,7 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
       'status', '--format', 'menubar-json', '--period', vPeriod(period), '--no-timeline',
       ...(optimize ? [] : ['--no-optimize']),
       ...(pullRequests ? [] : ['--no-pull-requests']),
+      ...(block ? [OVERVIEW_BLOCK] : []),
       ...(combined ? ['--scope', 'combined'] : providerArgs(vProvider(provider))),
       ...filterArgs,
       ...rangeArgs(vRange(range)), ...configSourceArgs(vConfigSource(configSource)),
@@ -686,13 +690,14 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
   // `background` (renderer prefetch only) drops this fetch to background priority
   // so it yields the CLI's run slots to any interactive poll or click. Optional
   // and defaulting to interactive, so an older preload that omits it is unchanged.
-  const getOverview: Handler = async (period: string, provider: string, range?: DateRange, configSource?: string | null, isBackground?: boolean, scope?: string, pullRequests?: boolean) => {
+  let knowsBlock = true
+  const getOverview: Handler = async (period: string, provider: string, range?: DateRange, configSource?: string | null, isBackground?: boolean, scope?: string, pullRequests?: boolean, block?: boolean) => {
     coldStartBegan ??= Date.now()
     const lane = isBackground ? background(period === 'lifetime' && !range && pullRequests === true) : undefined
     const startedAt = Date.now()
     let args: string[] | undefined
     try {
-      args = buildOverviewArgs(period, provider, range, configSource, scope, false, pullRequests === true)
+      args = buildOverviewArgs(period, provider, range, configSource, scope, false, pullRequests === true, block === true && knowsBlock)
       if (overviewWarmed) return { ok: true, value: trackProviderIssues(await deps.spawnCli(args, lane)) }
       const value = trackProviderIssues(await deps.spawnCli(args, {
         timeoutMs: WARMUP_TIMEOUT_MS,
@@ -706,6 +711,11 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
       return { ok: true, value }
     } catch (err) {
       if (err instanceof Superseded) return { ok: false, error: toEnvelopeError(err) }
+      // A command line tool installed on its own can be older than this app.
+      if (args?.includes(OVERVIEW_BLOCK) && err instanceof Error && err.message.includes(`unknown option '${OVERVIEW_BLOCK}'`)) {
+        knowsBlock = false
+        return getOverview(period, provider, range, configSource, isBackground, scope, pullRequests)
+      }
       const error = coldError(err)
       if (!overviewWarmed) emitColdStart(error.kind === 'timeout')
       telemetry?.track('cli_error', cliErrorProps(err, args ?? ['status'], startedAt))

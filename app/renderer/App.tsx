@@ -47,6 +47,8 @@ import { useRefreshedLabel, type Refreshed } from './lib/refreshed'
 import { useAccentColors, useDesign } from './next/design'
 import { HistoryContext, ViewBar } from './next/frame/Bar'
 import { Sidebar as NextSidebar } from './next/frame/Sidebar'
+import type { Ways } from './next/overview/open'
+import { OverviewPage } from './next/overview/Overview'
 import { installReel } from './next/reel'
 import { earlyLoads, isPage, pageForKey, pageLoads, type Section, pageOf } from './pages'
 import { persistRefreshValue, readRefreshValue, resolveCadenceMs, useOnBattery, RefreshCadenceContext, type RefreshCadence } from './lib/refreshCadence'
@@ -453,7 +455,9 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   const withPullRequests = section === 'pullRequests'
   const overviewPollKey = withPullRequests ? pullRequestsMemoKey(activeOverviewKey) : activeOverviewKey
   const polledOverview = usePolled<MenubarPayload>(
-    () => withPullRequests
+    () => next
+      ? codeburn.getOverview(period, scope === 'combined' ? 'all' : provider, customRange ?? undefined, scope === 'combined' ? undefined : claudeConfigSource ?? undefined, undefined, scope === 'combined' ? 'combined' : undefined, withPullRequests, true)
+      : withPullRequests
       ? codeburn.getOverview(period, scope === 'combined' ? 'all' : provider, customRange ?? undefined, scope === 'combined' ? undefined : claudeConfigSource, undefined, scope === 'combined' ? 'combined' : undefined, true)
       : scope === 'combined'
       ? codeburn.getOverview(period, 'all', customRange ?? undefined, undefined, undefined, 'combined')
@@ -462,7 +466,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
       : customRange
       ? codeburn.getOverview(period, provider, customRange)
       : codeburn.getOverview(period, provider),
-    [period, provider, customRange?.from, customRange?.to, claudeConfigSource, scope],
+    [period, provider, customRange?.from, customRange?.to, claudeConfigSource, scope, next],
     { memoKey: overviewPollKey },
   )
   // Until the list arrives, the shell keeps showing this selection's lean
@@ -721,7 +725,9 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
         if (warmedKeys.current.has(key) || hasPolledMemo(key)) continue
         try {
           const configGeneration = configGenerationRef.current
-          const value = await codeburn.getOverview(period, targetProvider, undefined, undefined, true)
+          const value = next
+            ? await codeburn.getOverview(period, targetProvider, undefined, undefined, true, undefined, false, true)
+            : await codeburn.getOverview(period, targetProvider, undefined, undefined, true)
           // A result is kept, and the key marked warm, only when it is usable:
           // computed under the current config and fully hydrated. A rejection or
           // a partial parse marks nothing, so a later pass retries that key.
@@ -740,7 +746,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     // `overview.data == null` (a boolean) gates on first-resolution without
     // re-running every poll; the data content itself is intentionally not a dep.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, period, provider, warmProviderIds, customRange, claudeConfigSource, scope, snapshotRevision, overview.data == null, transientProject])
+  }, [ready, period, provider, warmProviderIds, customRange, claudeConfigSource, scope, snapshotRevision, overview.data == null, transientProject, next])
 
   const refreshVisible = useCallback(() => {
     refreshOverview()
@@ -880,6 +886,14 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   const onProviderSelect = (value: string) => {
     dropScopesFor(value)
     commitNav({ provider: value })
+  }
+
+  const overviewWays: Ways = {
+    sessions: (filters, sessionId) => investigate({ filters, sessionId }),
+    day: day => commitNav({ range: { from: day, to: day } }),
+    tool: onProviderSelect,
+    ...(codeburn.setTransientProject ? { project: selectProject } : {}),
+    go: navigate,
   }
 
   // Re-read on config invalidation (another window can save the pane too), on a
@@ -1044,7 +1058,12 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
             />}
             {/* A project switch remounts the section, so no panel keeps the last project's rows. */}
             <div key={transientProject?.path ?? ''} className={motionClass('body', 'section-fade')}>
-              {section === 'overview' ? (
+              {section === 'overview' && next ? (
+                <OverviewPage
+                  period={period} provider={provider} range={customRange} overview={overview} headline={headlineSnapshot} scope={scope} configSource={claudeConfigSource} project={!!transientProject} ready={ready} refreshToken={refreshToken}
+                  whole={provider === 'all' ? undefined : readPolledMemo<MenubarPayload>(allProviderOverviewKey)?.overview} ways={overviewWays}
+                />
+              ) : section === 'overview' ? (
                 <OverviewContent period={period} provider={provider} range={customRange} overview={overview} onNavigate={navigate} onInvestigate={investigate} ready={ready} scope={scope} configSource={claudeConfigSource} refreshToken={refreshToken} headlineSnapshot={headlineSnapshot} />
               ) : section === 'sessions' ? (
                 // A new sort or a changed selection reorders the whole list, so

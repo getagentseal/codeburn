@@ -28,6 +28,7 @@ describe('Codex quota', () => {
     })
     expect(quota.planLabel).toBe('Plus')
     expect(quota.primary?.label).toBe('5-hour')
+    expect(quota.primary?.windowSeconds).toBe(18_000)
     expect(quota.details.map(row => row.label)).toEqual(['5-hour', 'Weekly', 'GPT-5 · Hour'])
     expect(quota.footerLines).toEqual(['Credits remaining · $3.50'])
   })

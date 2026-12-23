@@ -163,6 +163,7 @@ const ARGV_CASES: Array<{ channel: string; args: unknown[]; argv: string[] }> = 
   { channel: 'codeburn:getOverview', args: ['30days', 'claude', undefined, undefined, undefined, 'local'], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--no-pull-requests', '--provider', 'claude'] },
   // Only the Pull Requests page asks for the list (the seventh argument).
   { channel: 'codeburn:getOverview', args: ['30days', 'all', undefined, undefined, undefined, undefined, true], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize'] },
+  { channel: 'codeburn:getOverview', args: ['30days', 'claude', undefined, undefined, undefined, undefined, false, true], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--no-pull-requests', '--overview', '--provider', 'claude'] },
   { channel: 'codeburn:getOverview', args: ['30days', 'all', undefined, undefined, undefined, 'combined', true], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--scope', 'combined'] },
   { channel: 'codeburn:getModels', args: ['week', 'claude', true, { from: '2026-07-01', to: '2026-07-11' }], argv: ['models', '--format', 'json', '--period', 'week', '--min-cost', '0', '--provider', 'claude', '--by-task', '--from', '2026-07-01', '--to', '2026-07-11'] },
   { channel: 'codeburn:getYield', args: ['today', 'all', { from: '2026-07-01', to: '2026-07-11' }], argv: ['yield', '--format', 'json', '--period', 'today', '--from', '2026-07-01', '--to', '2026-07-11'] },
@@ -281,6 +282,20 @@ describe('createBridgeHandlers (IPC wiring)', () => {
     const res = await handlers['codeburn:getOverview']!('30days', 'all')
     expect(calls[0]).toEqual(['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--no-pull-requests'])
     expect(res).toEqual({ ok: true, value: { current: { cost: 12.34 } } })
+  })
+
+  it('asks a command line tool that predates --overview again without it, and only once', async () => {
+    const calls: string[][] = []
+    const spawnCli = vi.fn(async (args: string[]) => {
+      calls.push(args)
+      if (args.includes('--overview')) throw new CliError('nonzero', "error: unknown option '--overview'")
+      return { current: { cost: 1 } }
+    })
+    const handlers = createBridgeHandlers(withQuota({ spawnCli, spawnCliAction: vi.fn(), resolveCodeburnPath: () => null }))
+    const ask = () => handlers['codeburn:getOverview']!('30days', 'all', undefined, undefined, undefined, undefined, false, true)
+    expect(await ask()).toEqual({ ok: true, value: { current: { cost: 1 } } })
+    expect(await ask()).toEqual({ ok: true, value: { current: { cost: 1 } } })
+    expect(calls.map(args => args.includes('--overview'))).toEqual([true, false, false])
   })
 
   it('adds --provider and --by-task when requested', async () => {
