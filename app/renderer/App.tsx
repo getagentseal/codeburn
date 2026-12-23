@@ -64,6 +64,7 @@ import { SettingsPage } from './next/settings/Settings'
 import { TodayPage } from './next/today/Today'
 import { sinceText } from './next/today/rules'
 import { installReel } from './next/reel'
+import { Place } from './next/place'
 import { reportMemoKey } from './lib/reportMemoKey'
 import { earlyLoads, isPage, pageForKey, pageLoads, type Section, pageOf } from './pages'
 import { persistRefreshValue, readRefreshValue, resolveCadenceMs, useOnBattery, RefreshCadenceContext, type RefreshCadence } from './lib/refreshCadence'
@@ -1066,6 +1067,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
             <DailyBudgetBanner payload={overview.data ?? null} provider={provider} />
           </div>
         )}
+        <Place on={next} nav={nav} project={transientProject?.path ?? ''}>
         <ErrorBoundary key={section} fallback={next ? (error, stack) => <Crash page={pageName(section)} error={error} stack={stack} /> : undefined}>
         {section === 'plans' ? (
           <PlansView period={period} refreshToken={refreshToken} userRefreshToken={userRefreshToken} onNavigate={navigate} onConfigMutated={onConfigMutated} ready={ready} />
@@ -1173,6 +1175,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
           </>
         )}
         </ErrorBoundary>
+        </Place>
         {section !== 'settings' && !next && (
           <Hint
             items={isIdeHost() ? [] : [

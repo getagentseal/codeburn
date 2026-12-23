@@ -9,6 +9,7 @@ import type { SettingsPane } from '../../sections/Settings'
 import { Bar } from '../frame/Bar'
 import { pageName } from '../frame/Sidebar'
 import { Page } from '../overview/Card'
+import { useKept } from '../place'
 import { AboutPart } from './About'
 import { AppearancePart } from './Appearance'
 import { ComputersPart } from './Computers'
@@ -41,7 +42,8 @@ export function SettingsPage({ period, refreshToken = 0, initialPane = 'general'
   onScopeChange?: (scope: string) => void
   projectFiltered?: boolean
 }) {
-  const [part, setPart] = useState<Part>(PART_OF[initialPane])
+  const [part, setPart] = useKept<Part>('part', PART_OF[initialPane])
+  const [asked, setAsked] = useState(initialPane)
   const page = useRef<HTMLDivElement>(null)
   const companion = useCompanion()
   // An editor sets the look itself, and only Windows keeps its menu bar app's settings here.
@@ -49,7 +51,7 @@ export function SettingsPage({ period, refreshToken = 0, initialPane = 'general'
   const listed = shown.filter(name => name !== 'menubar' || companion)
   const at = shown.includes(part) ? part : 'general'
 
-  useEffect(() => setPart(PART_OF[initialPane]), [initialPane])
+  if (asked !== initialPane) { setAsked(initialPane); setPart(PART_OF[initialPane]) }
 
   const open = (next: Part) => {
     setPart(next)

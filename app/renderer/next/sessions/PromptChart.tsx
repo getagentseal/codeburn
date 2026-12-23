@@ -1,5 +1,3 @@
-import { useState } from 'react'
-
 import { t } from '../../i18n'
 import { tightTicks } from '../../lib/chartAxis'
 import { formatMoney, moneyTicks } from '../../lib/format'
@@ -8,6 +6,7 @@ import type { SessionWhy } from '../../lib/types'
 import { Columns, type Tick } from '../charts/Columns'
 import { Segments } from '../frame/Segments'
 import { Card } from '../overview/Card'
+import { useKept } from '../place'
 import { paidTip, textOf } from './Prompts'
 import { costParts, paidText, sizeOf, sum, timeParts, tokensText } from './why'
 
@@ -28,7 +27,7 @@ export function PromptChart({ why, flagged, turn, replaying, onTurn }: { why: Se
   const { turns } = why
   const sizes = turns.map(one => sizeOf(one))
   const views = VIEWS.filter(one => one === 'cost' ? turns.some(turn => turn.cost + turn.helperCost > 0) : one !== 'size' || sizes.some(size => size !== null))
-  const [chosen, setView] = useState<Shown>('cost')
+  const [chosen, setView] = useKept<Shown>('prompts', 'cost')
   const view = views.includes(chosen) ? chosen : views[0]!
   const parts = view === 'cost' ? costParts(turns) : view === 'time' ? timeParts(turns) : [{ name: t('next.sess.chart.size'), color: 'var(--series-2)', hatched: false, values: sizes.map(size => size ?? 0) }]
   const sums = turns.map((one, i) => view === 'cost' ? one.cost + one.helperCost : view === 'time' ? one.wallMs : sizes[i] ?? 0)

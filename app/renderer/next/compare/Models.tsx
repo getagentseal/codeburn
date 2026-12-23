@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, type ReactNode } from 'react'
 
 import { CliErrorPanel } from '../../components/CliErrorPanel'
 import { usePolled } from '../../hooks/usePolled'
@@ -22,6 +22,7 @@ import { Duel, Lanes, Slopes, type DuelRow } from './charts'
 import type { CompareProps } from './Compare'
 import { amountText, answerOf, cheaper, closeText, COLORS, ENOUGH_SESSIONS, guessed, keepPair, mixOf, namesOf, pairOf, perPrompt, priceless, readPair, sharedEdits, sharedPart, sharedPrompts, sessionName, SIDES, steadier, sum, timesScale, typicalSession, unbroken, winsOf, type Pair, type Shared } from './pair'
 import { Stale } from '../notices/Trouble'
+import { useKept } from '../place'
 
 const whole = (n: number) => n.toLocaleString(localeTag())
 
@@ -31,7 +32,7 @@ export function ModelsView({ tabs, period, provider, range, refreshToken, ready,
     [period, provider, range?.from, range?.to, refreshToken],
     { enabled: ready, memoKey: reportMemoKey('comparemodels', period, provider, range) },
   )
-  const [chosen, setChosen] = useState(readPair)
+  const [chosen, setChosen] = useKept('pair', readPair)
   const list = models.data ?? [], pair = pairOf(list, chosen)
   const report = usePolled<CompareJsonReport>(
     () => range ? codeburn.getCompare(period, provider, pair!.a, pair!.b, range) : codeburn.getCompare(period, provider, pair!.a, pair!.b),
@@ -127,7 +128,7 @@ const Legend = ({ names }: { names: Pair<string> }) => <ul className="cb-legend 
 /** The same kind of work side by side, by what a prompt costs or by how many edits needed no rework. */
 function Kinds({ report, names, workName, ways }: { report: CompareJsonReport; names: Pair<string>; workName: (key: string) => string; ways: Ways }) {
   const { prompts, categories } = report
-  const [asked, setAsked] = useState<'cost' | 'edits'>('cost')
+  const [asked, setAsked] = useKept<'cost' | 'edits'>('asked', 'cost')
   const no = prompts && SIDES.find(which => priceless(prompts, which))
   const by = prompts && !no ? asked : 'edits'
   const rows = by === 'cost' ? sharedPrompts(prompts!) : sharedEdits(categories, workName)
@@ -212,7 +213,7 @@ function Measures({ report, names }: { report: CompareJsonReport; names: Pair<st
 
 /** The rest of what the page always had, for who wants to look something up. */
 function All({ report, names }: { report: CompareJsonReport; names: Pair<string> }) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useKept('models.open', false)
   const { modelA: a, modelB: b } = report
   const days = (model: ModelStats) => { const [from, to] = [model.firstSeen, model.lastSeen].map(at => { const when = new Date(at); return Number.isNaN(when.getTime()) ? null : shortDay(localDateKey(when)) }); return !from || !to ? t('next.over.unknown') : from === to ? from : t('next.dates.range', { from, to }) }
   const amount = (key: string, text: (model: ModelStats, side: 'a' | 'b') => string) => [key, text(a, 'a'), text(b, 'b')] as const

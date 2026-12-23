@@ -17,6 +17,7 @@ import { addsUp, moneyText, restOf, sumsOf, timeText, type Pulls } from './rules
 import { counted } from './words'
 import './pulls.css'
 import { Stale } from '../notices/Trouble'
+import { useKept } from '../place'
 
 export type PullsProps = {
   overview: Polled<MenubarPayload>
@@ -31,7 +32,7 @@ export type PullsProps = {
 
 export function PullsPage({ overview, period, provider, range, account, onAccount, ways }: PullsProps) {
   const { data, error } = overview
-  const [chosen, setChosen] = useState<{ url: string; from?: 'chart' } | null>(null)
+  const [chosen, setChosen] = useKept<{ url: string; from?: 'chart' } | null>('pull', null)
 
   const page = useRef<HTMLDivElement>(null), cleared = useRef(false), narrowed = provider !== 'all' || !!account
   // The button that was pressed is gone with its card.

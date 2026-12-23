@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useDeferredValue, useLayoutEffect, useMemo } from 'react'
 
 import { CliErrorPanel } from '../../components/CliErrorPanel'
 import { usePolled } from '../../hooks/usePolled'
@@ -11,6 +11,7 @@ import type { DateRange, Period, SessionDrillRow, SessionRow } from '../../lib/t
 import { rowForKey, sessionRowKey } from '../../sections/Sessions'
 import { useCheck } from '../check'
 import { Ghost, Page } from '../overview/Card'
+import { useKept } from '../place'
 import { SessionList } from './List'
 import { SessionPage } from './Session'
 import { type Group, outcomeOf, type Outcome, readSort, resultsOf, searchRows, sortRows, sortText } from './rows'
@@ -45,9 +46,9 @@ export type SessionsProps = {
 }
 
 export function SessionsPage({ period, provider, range, refreshToken, ready, filters, onFilters, query, onQuery, open, onOpen, onGone, sort: sortedBy, onSort, visible, onVisible, tools, workName, unpriced, total, reading }: SessionsProps) {
-  const [group, setGroup] = useState<Group>('day')
-  const [account, setAccount] = useState('')
-  const [outcome, setOutcome] = useState<Outcome | null>(null)
+  const [group, setGroup] = useKept<Group>('group', 'day')
+  const [account, setAccount] = useKept('account', '')
+  const [outcome, setOutcome] = useKept<Outcome | null>('outcome', null)
   const chosen = filtersActive(filters)
   const filterKey = filtersToKey(filters)
 
@@ -95,26 +96,6 @@ export function SessionsPage({ period, provider, range, refreshToken, ready, fil
   const gone = open !== null && !!data && !openRow
   useLayoutEffect(() => { if (gone) onGone() }, [gone])
 
-  // The list comes back where it was left, on the row that was opened.
-  const page = useRef<HTMLDivElement>(null)
-  const top = useRef(0), opened = useRef<string | null>(null)
-  const isOpen = openRow && sessionRowKey(openRow)
-  useLayoutEffect(() => {
-    const scroller = page.current?.closest('.body')
-    if (!scroller) return
-    if (isOpen) { scroller.scrollTop = 0; opened.current = isOpen; return }
-    // Whoever is typing a search wants its first hits, and to go on typing.
-    if (opened.current && !document.activeElement?.matches('input')) {
-      scroller.scrollTop = top.current
-      const row = [...scroller.querySelectorAll<HTMLElement>('[data-session]')].find(element => element.dataset.session === opened.current)
-      row?.focus({ preventScroll: true })
-    } else scroller.scrollTop = 0
-    opened.current = null
-    const keep = () => { top.current = scroller.scrollTop }
-    keep()
-    scroller.addEventListener('scroll', keep)
-    return () => scroller.removeEventListener('scroll', keep)
-  }, [isOpen, !data])
   const openSession = useCallback((row: SessionRow) => onOpen(sessionRowKey(row)), [onOpen])
 
   if (!data) {
@@ -122,7 +103,7 @@ export function SessionsPage({ period, provider, range, refreshToken, ready, fil
     return <Page><Ghost label={t('next.over.loading')} /></Page>
   }
   return (
-    <Page ref={page}>
+    <Page>
       {openRow
         ? <SessionPage key={sessionRowKey(openRow)} row={openRow} rows={rows} filters={filters} toolName={toolName} workName={workName} work={work} results={results} unpriced={unpriced} period={period} provider={provider} range={days} onBack={() => onOpen(null)} onOpen={onOpen} />
         : (

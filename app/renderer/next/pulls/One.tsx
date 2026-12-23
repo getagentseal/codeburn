@@ -1,4 +1,4 @@
-import { Fragment, useState } from 'react'
+import { Fragment } from 'react'
 
 import { localeTag, t } from '../../i18n'
 import { formatCount } from '../../lib/format'
@@ -7,6 +7,7 @@ import { codeburn } from '../../lib/ipc'
 import { dayOf, rangeText } from '../frame/dates'
 import { Icon } from '../icons'
 import type { Ways } from '../overview/open'
+import { useKept } from '../place'
 import { clockText, percentText } from '../text'
 import { costText, isGuess, moneyText, otherWork, splitOf, storyOf, titleOf, type Happened, type Pull, type Worked } from './rules'
 import { many } from '../sessions/why'
@@ -47,7 +48,7 @@ export function One({ pull, id, lines, head, unpriced, ways }: { pull: Pull; id:
 }
 
 function Story({ pull, lines, ways }: { pull: Pull; lines: number; ways: Ways }) {
-  const [all, setAll] = useState(false)
+  const [all, setAll] = useKept(`pull.${pull.url}.all`, false)
   const story = storyOf(pull), shown = all ? story : story.slice(0, lines)
   if (!story.length) return <div />
   let day: string | null | undefined

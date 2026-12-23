@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 
 import { cliErrorDisplay } from '../../components/CliErrorPanel'
 import { usePolled } from '../../hooks/usePolled'
@@ -18,6 +18,7 @@ import { Shares } from './charts'
 import { amountText, cheaper, COLORS, ENOUGH_SESSIONS, sessionName, SIDES, sum, timesScale, type Pair } from './pair'
 import { placeNames } from './days'
 import { Stale } from '../notices/Trouble'
+import { useKept } from '../place'
 
 const SIZES = ['small', 'medium', 'large'] as const
 type Size = typeof SIZES[number]
@@ -63,7 +64,7 @@ type AlikeProps = {
 
 /** Only edits that are alike: one project, one kind of work, one size. Read when it is opened. */
 export function Alike(props: AlikeProps) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useKept('alike', false)
   return (
     <Card className={open ? undefined : 'cb-compare-closed'} title={t('next.compare.alike')} hint={t('next.compare.alike.hint')} action={<button type="button" className="cb-link" aria-expanded={open} onClick={() => setOpen(!open)}>{t(open ? 'next.compare.alike.hide' : 'next.compare.alike.show')}</button>}>
       {open && <Groups {...props} />}
@@ -72,7 +73,7 @@ export function Alike(props: AlikeProps) {
 }
 
 function Groups({ pair, names, period, provider, range, refreshToken, sessions, toolName, ways }: AlikeProps) {
-  const [project, setProject] = useState(''), [category, setCategory] = useState(''), [size, setSize] = useState<Size | ''>('')
+  const [project, setProject] = useKept('alike.project', ''), [category, setCategory] = useKept('alike.work', ''), [size, setSize] = useKept<Size | ''>('alike.size', '')
   const facets = usePolled<CohortFacets>(
     () => codeburn.getCompareCohortModels(period, provider, range ?? undefined),
     [period, provider, range?.from, range?.to, refreshToken],
@@ -112,7 +113,7 @@ function Groups({ pair, names, period, provider, range, refreshToken, sessions, 
 }
 
 function Group({ data, band, names, sessions, toolName, places, ways }: { data: CohortComparisonReport; band: VolumeBand | null; names: Pair<string>; sessions: ComparePrompts['sessions'] | undefined; toolName: (id: string) => string; places: Map<string, string>; ways: Ways }) {
-  const [all, setAll] = useState(false)
+  const [all, setAll] = useKept('alike.all', false)
   const side = (model: CohortModelReport) => {
     const { kept, outsideBand, missingMeasure } = applyVolumeBand(model.observations, band)
     return { model, kept, outsideBand, missingMeasure, stats: band ? computeBandCohortStats(model.model, kept) : model.stats }

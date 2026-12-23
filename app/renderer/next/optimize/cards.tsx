@@ -1,5 +1,3 @@
-import { useState } from 'react'
-
 import { localeTag, t } from '../../i18n'
 import { formatCompact, formatCount, formatMoney } from '../../lib/format'
 import { categoryFilters, modelFilters } from '../../lib/investigation'
@@ -8,6 +6,7 @@ import { tipOn } from '../charts/Tip'
 import { Segments } from '../frame/Segments'
 import { Card } from '../overview/Card'
 import type { Ways } from '../overview/open'
+import { useKept } from '../place'
 import { dayKey } from '../sessions/rows'
 import { fineMoney } from '../sessions/why'
 import { shortDay } from '../text'
@@ -22,7 +21,7 @@ const whole = (count: number) => count.toLocaleString(localeTag())
 export function ReworkCard({ current, ways }: { current: Current; ways: Ways }) {
   const { retryTax } = current
   const both = !!retryTax.byWork?.length
-  const [chosen, setChosen] = useState<ReworkBy>('work')
+  const [chosen, setChosen] = useKept<ReworkBy>('rework', 'work')
   const by = both ? chosen : 'model'
   const { rows, rest } = reworkOf(retryTax, by)
   const shown = firstOf(rows, ROWS)
@@ -51,7 +50,7 @@ export function ReworkCard({ current, ways }: { current: Current; ways: Ways }) 
 
 /** `act` is undefined while it is read, and null when it could not be. */
 export function FixesCard({ fixes, act }: { fixes: Fix[]; act: ActReportJson | null | undefined }) {
-  const [all, setAll] = useState(false)
+  const [all, setAll] = useKept('fixes.all', false)
   const saved = act?.totals?.realizedCostUSD ?? 0
   const most = Math.max(...fixes.map(fix => Math.max(fix.expected, fix.saved ?? 0)))
   if (!fixes.length) return <Card className="cb-optimize-alone" title={t('next.optimize.fixes.none')} hint={t('next.optimize.fixes.none.hint')} />
@@ -90,7 +89,7 @@ export function FixesCard({ fixes, act }: { fixes: Fix[]; act: ActReportJson | n
 }
 
 export function FilesCard({ files }: { files: NonNullable<OptimizeJsonReport['topReworkedFiles']> }) {
-  const [all, setAll] = useState(false)
+  const [all, setAll] = useKept('files.all', false)
   const again = changedAgain(files), top = again[0]
   if (!top) return null
   const shown = all ? again : firstOf(again, ROWS)

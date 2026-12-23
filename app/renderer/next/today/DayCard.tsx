@@ -1,4 +1,4 @@
-import { useRef, useState, type CSSProperties } from 'react'
+import { useRef, type CSSProperties } from 'react'
 
 import { t } from '../../i18n'
 import { formatCount, formatMoney, isEstimatedCost } from '../../lib/format'
@@ -9,6 +9,7 @@ import { useWidth } from '../charts/Columns'
 import type { Check } from '../check'
 import { Segments } from '../frame/Segments'
 import { Card } from '../overview/Card'
+import { useKept } from '../place'
 import { resultOf, resultsOf, outcomeOf, type Outcome } from '../sessions/rows'
 import { asOfText, clockText, pastText, percentText } from '../text'
 import { hoursOf, lanesOf, missingOf, rowsOf, workedOf, type Shown, type Worked } from './rules'
@@ -55,7 +56,7 @@ export function DayCard({ day, shown, onShown, block: read, now, running, active
 }) {
   const axis = useRef<HTMLDivElement>(null), marks = useRef<HTMLDivElement>(null)
   const width = useWidth(axis) || 700
-  const [all, setAll] = useState(false)
+  const [all, setAll] = useKept('day.all', false)
   useMarks(marks)
 
   const block = typeof read === 'object' ? read : null

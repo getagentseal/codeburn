@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 
 import { t } from '../../i18n'
 import { formatCompact, formatMoney, moneyTicks } from '../../lib/format'
@@ -12,6 +12,7 @@ import { Segments } from '../frame/Segments'
 import { dayTick, longDay, plainDay, shortDay, weekdayName } from '../text'
 import { Card } from './Card'
 import { tipOn } from '../charts/Tip'
+import { useKept } from '../place'
 import { wayTo, type Ways } from './open'
 import { averageOf, colorsOf, columnsOf, hasTokens, mostlyKnown, partsOf, peakOf, SPLITS, type Measure, type Part, type SplitBy } from './story'
 
@@ -31,7 +32,7 @@ export function ChartCard({ block, whole, daily, ways }: {
   daily: DailyHistoryEntry[]
   ways: Ways
 }) {
-  const [shown, setShown] = useState(last)
+  const [shown, setShown] = useKept('chart', last)
   const choose = (next: Partial<typeof last>) => { last = { ...last, ...shown, ...next }; setShown(last) }
   const { by } = shown
   const split = block.splits[by]

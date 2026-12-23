@@ -1,4 +1,4 @@
-import { Fragment, useRef, useState } from 'react'
+import { Fragment, useRef } from 'react'
 
 import { ProviderLogo } from '../../components/ProviderLogo'
 import { t } from '../../i18n'
@@ -9,6 +9,7 @@ import { Segments } from '../frame/Segments'
 import { Card } from '../overview/Card'
 import type { PlanLook } from '../overview/plans'
 import { lookText, plansTitle, REASONS } from '../overview/side'
+import { useKept } from '../place'
 import { clockText, dayTick, momentText, pastText, percentText } from '../text'
 import { keyed, laneOf, marksOf, type Limit } from './rules'
 import { inRow, roomOf, sentences } from './words'
@@ -30,8 +31,8 @@ function moreText({ look, plan }: Limit, now: number): string {
 
 /** Every plan with its limits over the next hours or days. */
 export function Timeline({ plans, limits, silent, chosen, onChoose, now }: { plans: PlanLook[]; limits: Limit[]; /** Plans that report no limits. */ silent: string[]; chosen: string | undefined; onChoose: (key: string) => void; now: number }) {
-  const [ahead, setAhead] = useState<keyof typeof SPANS>('week')
-  const [open, setOpen] = useState<string[]>([])
+  const [ahead, setAhead] = useKept<keyof typeof SPANS>('ahead', 'week')
+  const [open, setOpen] = useKept<string[]>('lanes', [])
   const box = useRef<HTMLDivElement>(null), axis = useRef<HTMLDivElement>(null)
   useMarks(box)
   const span = SPANS[ahead], marks = marksOf(now, span)

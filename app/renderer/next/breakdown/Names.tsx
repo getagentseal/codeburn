@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 
 import { localeTag, t } from '../../i18n'
 import { tightTicks } from '../../lib/chartAxis'
@@ -10,6 +10,7 @@ import { sessionRowKey } from '../../sections/Sessions'
 import { Columns, type ColumnMark } from '../charts/Columns'
 import { wayTo, type Ways } from '../overview/open'
 import type { Compared } from '../overview/story'
+import { useKept } from '../place'
 import { dayTick, longDay, percentText, plainDay, shortDay } from '../text'
 import { Areas, TONES } from './Areas'
 import { areasOf, inOverview, isUse, leadOf, ROWS, seriesOf, sorted, toneOf, type Item, type Listing, type Sort, type SortBy, type Tone } from './rows'
@@ -35,9 +36,9 @@ type Props = {
 export function Names(props: Props) {
   const { listing, data, compared, than, when } = props
   const { by, unit, items, total } = listing
-  const [chosen, setChosen] = useState<string>()
-  const [all, setAll] = useState(false)
-  const [sort, setSort] = useState<Sort>({ by: 'value', up: false })
+  const [chosen, setChosen] = useKept<string | undefined>(`names.${by}`, undefined)
+  const [all, setAll] = useKept(`names.${by}.all`, false)
+  const [sort, setSort] = useKept<Sort>(`names.${by}.sort`, { by: 'value', up: false })
   const one = items.find(item => item.id === chosen) ?? items[0]
   const rows = sort.by === 'value' && !sort.up ? items : sorted(items, sort)
   // One more row takes no more room than the way to it.

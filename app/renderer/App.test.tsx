@@ -1077,6 +1077,24 @@ describe('the new design', () => {
     expect(mocks.getYield).toHaveBeenCalledTimes(1)
   })
 
+  it('goes back to a page as it was left', async () => {
+    mocks.getOverview.mockResolvedValue(samplePayload(sampleBlock()))
+    mocks.getBreakdown.mockResolvedValue(samplePayload(sampleBlock()))
+    const { container } = render(<App />), page = () => container.querySelector('.body')!
+    const split = () => waitFor(() => within(container.querySelector<HTMLElement>('.cb-breakdown-by')!).getByRole('button', { name: 'Kind of work' }))
+    await screen.findByRole('heading', { level: 1, name: 'Overview' })
+    fireEvent.keyDown(document, { key: '4', metaKey: true })
+    fireEvent.click(await split())
+    page().scrollTop = 300
+    fireEvent.scroll(page())
+    fireEvent.keyDown(document, { key: '1', metaKey: true })
+    await screen.findByRole('heading', { level: 1, name: 'Overview' })
+    expect(page().scrollTop).toBe(0)
+    fireEvent.keyDown(document, { key: '[', metaKey: true })
+    expect(await split()).toHaveAttribute('aria-pressed', 'true')
+    expect(page().scrollTop).toBe(300)
+  })
+
   it('draws its own Sessions, where a search leaves the open one, and the open one stays in the design of before', async () => {
     mocks.getSessions.mockResolvedValue(sessionRows(3).map((row, i) => ({ ...row, title: `Task ${i}` })))
     const { container } = render(<App />)

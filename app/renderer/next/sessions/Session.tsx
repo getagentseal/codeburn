@@ -12,6 +12,7 @@ import { hasSessionView } from '../../sections/SessionView'
 import type { Check } from '../check'
 import { Icon } from '../icons'
 import { Card, Ghost } from '../overview/Card'
+import { useKept } from '../place'
 import { asOfText, clockText, longDay, percentText } from '../text'
 import { pullName } from './chips'
 import { Copy } from './Copy'
@@ -95,7 +96,7 @@ export function SessionPage(props: SessionPageProps) {
   }, [reasons])
   const flagged = useMemo(() => new Set(reasons.filter(reason => reason.amount !== null).slice(0, FIRST).flatMap(reason => reason.turn ?? [])), [reasons])
 
-  const [picked, setPicked] = useState<View | null>(null)
+  const [picked, setPicked] = useKept<View | null>('view', null)
   const view = picked ?? startView(reasons)
   const change = (next: Partial<View>) => setPicked({ ...view, ...next })
   const toTurn = useCallback((turn: number) => setPicked(before => ({ ...before ?? startView([]), turn, step: null, helper: null })), [])

@@ -25,6 +25,7 @@ import type { CompareProps } from './Compare'
 import { amountText, sessionName, sum, unbroken } from './pair'
 import { againstOf, basisOf, courseOf, daysIn, holds, justBefore, keepChoice, LENSES, mainReason, monthEarlier, moversOf, placeNames, readChoice, runningTotal, stepsOf, type Basis, type Choice, type Half, type Mover, type Step, type View } from './days'
 import { Stale } from '../notices/Trouble'
+import { useKept } from '../place'
 
 const whole = (n: number) => n.toLocaleString(localeTag())
 const few = (n: number) => n.toLocaleString(localeTag(), { maximumFractionDigits: n < 10 ? 1 : 0 })
@@ -41,7 +42,7 @@ function percentChange(now: number, before: number): string {
 }
 
 export function PeriodsView({ tabs, provider, refreshToken, ready, daily, toolName, onInspect }: Omit<CompareProps, 'view'> & { tabs: ReactNode }) {
-  const [choice, setChoice] = useState(readChoice)
+  const [choice, setChoice] = useKept('periods', readChoice)
   const { before, now } = choice
   useEffect(() => { keepChoice(choice) }, [choice])
   const report = usePolled<PeriodDiffReport>(
@@ -202,7 +203,7 @@ const Both = ({ basis }: { basis: Basis }) => <ul className="cb-legend cb-compar
 const WAS = 'var(--series-4)', IS = 'var(--accent)'
 
 function DayByDay({ report, basis }: { report: PeriodDiffReport; basis: Basis }) {
-  const [look, setLook] = useState<'total' | 'days'>('total')
+  const [look, setLook] = useKept<'total' | 'days'>('look', 'total')
   const { before, now } = basis, { A, B } = report.daily
   const totals = { was: runningTotal(A, report.firstDay), is: runningTotal(B, report.firstDay) }
   const own = (days: typeof A, running: Array<number | null>) => days.map((day, i) => running[i] === null ? null : day.cost)
@@ -300,8 +301,8 @@ function filtersFor(by: PeriodDimension, row: PeriodContribution): Investigation
 }
 
 function Movers({ report, basis, choice, onChoice, provider, refreshToken, toolName, onInspect }: { report: PeriodDiffReport; basis: Basis; choice: Choice; onChoice: (choice: Choice) => void; provider: string; refreshToken: number; toolName: (id: string) => string; onInspect: CompareProps['onInspect'] }) {
-  const [picked, setPicked] = useState<{ by: PeriodDimension; key: string } | null>(null)
-  const [all, setAll] = useState(false)
+  const [picked, setPicked] = useKept<{ by: PeriodDimension; key: string } | null>('mover', null)
+  const [all, setAll] = useKept('movers.all', false)
   // A tool that is the only one says nothing, and an older command line tool doesn't send every split.
   const lenses = LENSES.filter(({ by }) => (rowsFor(report, by)?.length ?? 0) > 0 && !(by === 'tool' && provider !== 'all'))
   const { by, lens } = lenses.find(entry => entry.lens === choice.lens) ?? lenses[0] ?? LENSES[0]!

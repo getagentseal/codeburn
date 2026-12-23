@@ -1,5 +1,3 @@
-import { useState } from 'react'
-
 import { ProviderLogo } from '../../components/ProviderLogo'
 import { localeTag, t } from '../../i18n'
 import { estimatedPortion, formatCount, formatMoney, isEstimatedCost } from '../../lib/format'
@@ -12,6 +10,7 @@ import type { Ways } from '../overview/open'
 import type { PlanLook } from '../overview/plans'
 import { lookText, plansTitle, REASONS } from '../overview/side'
 import { comparedOf, shippedOf, trendOf } from '../overview/story'
+import { useKept } from '../place'
 import { idsOf, timeText, titleOf, type Pull } from '../pulls/rules'
 import { stateText } from '../pulls/words'
 import { outcomeOf, resultsOf } from '../sessions/rows'
@@ -36,7 +35,7 @@ export function LiveCard({ block, sessions, minutes, then, provider, today, tool
   toolName: (id: string) => string
   onSession: OnSession
 }) {
-  const [all, setAll] = useState(false)
+  const [all, setAll] = useKept('live.all', false)
   if (!block) return <Card title={t('next.today.live.unknown')} />
   const { tools } = block
   if (tools && provider !== 'all' && !tools.includes(provider)) return <Card title={t('next.today.live.unseen', { tool: toolName(provider) })} />

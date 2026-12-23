@@ -20,6 +20,7 @@ import { Names } from './Names'
 import { listOf, offered, topOf, type By } from './rows'
 import { wholeText } from './words'
 import { Stale } from '../notices/Trouble'
+import { useKept } from '../place'
 
 export type BreakdownProps = {
   /** The page stands where Spend and Models stood, and opens on what that one split by. */
@@ -39,7 +40,7 @@ export type BreakdownProps = {
 const FIRST = { spend: 'project', models: 'model' } as const
 
 export function BreakdownPage({ view, period, provider, range, overview, configSource, project, ready, refreshToken, ways }: BreakdownProps) {
-  const [shown, setShown] = useState<{ view: typeof view; by: By }>({ view, by: FIRST[view] })
+  const [shown, setShown] = useKept<{ view: typeof view; by: By }>('split', { view, by: FIRST[view] })
   if (shown.view !== view) setShown({ view, by: FIRST[view] })
 
   const key = reportMemoKey('breakdown', period, provider, range, configSource ?? '')

@@ -27,6 +27,7 @@ import { drawnOf, limitsOf, restOf, shortOf, worthOf, type Short, type Worth } f
 import { Timeline } from './Timeline'
 import { inRow, sentences, shownText } from './words'
 import { Stale } from '../notices/Trouble'
+import { useKept } from '../place'
 
 const HOUR = 3_600_000
 /** Letters a figure has room for when all of them stand in one row. */
@@ -37,7 +38,7 @@ export type PlansProps = { period: Period; refreshToken?: number; userRefreshTok
 export function PlansPage({ period, refreshToken = 0, userRefreshToken = 0, onConfigMutated, ready = true }: PlansProps) {
   const [disabled, setDisabled] = useState(readDisabledProviders)
   const [typed, setTyped] = useState(readPrices)
-  const [chosen, setChosen] = useState<string>()
+  const [chosen, setChosen] = useKept<string | undefined>('plan', undefined)
   // A login is read again only when somebody asks for it: that can bring up a question of the system.
   const [asked, setAsked] = useState(0)
   const lastAsked = useRef(`${userRefreshToken}:${asked}`)

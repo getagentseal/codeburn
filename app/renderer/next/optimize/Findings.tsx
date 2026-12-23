@@ -1,11 +1,10 @@
-import { useState } from 'react'
-
 import { localeTag, t } from '../../i18n'
 import { formatCompact, formatCount, formatMoney } from '../../lib/format'
 import { trackEvent } from '../../lib/track'
 import type { OptimizeJsonReport } from '../../lib/types'
 import { en } from '../../i18n/catalog'
 import { Card } from '../overview/Card'
+import { useKept } from '../place'
 import { percentText, shortDay } from '../text'
 import { dayKey, projectOf } from '../sessions/rows'
 import { fineMoney, single } from '../sessions/why'
@@ -25,7 +24,7 @@ const sizeText = (finding: Finding) => finding.estimatedSavingsUSD > 0 ? guess(f
 export function Findings({ report, sessions }: { report: OptimizeJsonReport; sessions: SessionWays }) {
   const { findings, summary } = report
   const groups = groupsOf(findings)
-  const [chosen, setChosen] = useState<string | null>(null)
+  const [chosen, setChosen] = useKept<string | null>('finding', null)
   const finding = findings.find(one => one.id === chosen) ?? groups[0]?.findings[0]
   if (!finding) return <Card className="cb-optimize-alone" title={t('next.optimize.finds.none')} hint={t('next.optimize.finds.none.hint', { sessions: formatCount(summary.sessions, 'session') })} />
   return (
@@ -60,7 +59,7 @@ function weightText(finding: Finding, cost: number): string {
 
 function Detail({ finding, sessions }: { finding: Finding; sessions: SessionWays }) {
   const { fix } = finding
-  const [all, setAll] = useState(false)
+  const [all, setAll] = useKept(`finding.${finding.id}.all`, false)
   const found = foundIn(finding, sessions.listed), shown = all ? found : firstOf(found, SHOWN)
   const known = own('why', finding) in en
   const sent = (finding.sessions ?? []).length, unsent = (finding.sessionCount ?? 0) - sent

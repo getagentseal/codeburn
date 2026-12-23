@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useRef } from 'react'
 
 import { t } from '../../i18n'
 import { formatCompact, formatCount, formatMoney, isEstimatedCost } from '../../lib/format'
@@ -7,6 +7,7 @@ import type { BreakdownBlock, MenubarPayload } from '../../lib/types'
 import { tipOn, useMarks, walkMarks, type TipLine } from '../charts/Tip'
 import { Card } from '../overview/Card'
 import type { Ways } from '../overview/open'
+import { useKept } from '../place'
 import { percentText } from '../text'
 import { gridOf, KINDS, kindsOf, tokenRows, type TokenRow } from './rows'
 import { unitText, wholeText } from './words'
@@ -22,7 +23,7 @@ const guess = (row: { cost: number; estimated: number }) => isEstimatedCost(row.
 const withLost = (hint: string | undefined, lost: number) => lost >= 0.005 ? <>{hint}{hint && <br />}{t('next.breakdown.partial.here', { amount: formatMoney(lost) })}</> : hint
 
 export function TokensCard({ models, lost, ways }: { models: BreakdownBlock['models']; lost: number; ways: Ways }) {
-  const [all, setAll] = useState(false)
+  const [all, setAll] = useKept('tokens.all', false)
   const rows = tokenRows(models), shown = all || rows.length === ROWS + 1 ? rows : rows.slice(0, ROWS)
   if (!rows.length) return null
   const kinds = kindsOf(rows)

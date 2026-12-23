@@ -1,5 +1,3 @@
-import { useState } from 'react'
-
 import { localeTag, t } from '../../i18n'
 import { formatCount, formatMoney, moneyTicks } from '../../lib/format'
 import { localDateKey } from '../../lib/period'
@@ -12,6 +10,7 @@ import { Segments } from '../frame/Segments'
 import { Card, Ghost } from '../overview/Card'
 import { OUTCOME_COLORS } from '../overview/cards'
 import { shippedOf } from '../overview/story'
+import { useKept } from '../place'
 import { dayKey, OUTCOMES, projectOf } from '../sessions/rows'
 import { fineMoney, single } from '../sessions/why'
 import { asOfText, clockText, dayTick, longDay, percentText, plainDay, shortDay } from '../text'
@@ -100,7 +99,7 @@ function reasonOf(detail: SessionYieldJson): string {
 }
 
 function Behind({ check: { report, old }, when, sessions }: { check: Answer; when: string; sessions: SessionWays }) {
-  const [id, setId] = useState<'all' | typeof LOST[number]>('all'), [shown, setShown] = useState(STEP)
+  const [id, setId] = useKept<'all' | typeof LOST[number]>('behind', 'all'), [shown, setShown] = useKept('behind.shown', STEP)
   if (sessions.reading) return <Ghost label={t('next.over.loading')} />
   const all = resultsIn(report, sessions.listed).filter(result => result.outcome !== 'committed')
   const list = all.filter(result => id === 'all' || result.outcome === id), rows = firstOf(list, shown), count = list.length

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { clearPolledMemo } from '../../hooks/usePolled'
@@ -8,6 +8,7 @@ import { setCurrentLocale } from '../../i18n'
 import { setActiveCurrency } from '../../lib/format'
 import { EMPTY_FILTERS, type InvestigationFilters } from '../../lib/investigation'
 import type { SessionDrillRow, YieldJsonReport } from '../../lib/types'
+import { Place } from '../place'
 import { rowSample, whySample } from './sample'
 import { SessionsPage, type SessionsProps } from './Sessions'
 
@@ -29,7 +30,8 @@ function Host({ start = {}, seen }: { start?: Partial<SessionsProps>; seen?: (op
   const last = useRef<string | null>(null)
   if (open) last.current = open
   const props: SessionsProps = { period: 'week', provider: 'all', range: null, refreshToken: 0, ready: true, tools: TOOLS, workName: key => key === 'debugging' ? 'Debugging' : key, unpriced: [], total: null, reading: false, ...start, filters, onFilters: setFilters, query, onQuery: setQuery, open, onOpen: key => { seen?.(key); setOpen(key) }, onGone: () => { gone(); setOpen(null) }, sort, onSort: setSort, visible, onVisible: setVisible }
-  return <><input aria-label="bar" onChange={event => { setQuery(event.target.value); setOpen(null) }} /><button type="button" onClick={() => setOpen(last.current)}>forward</button><div className="body"><SessionsPage {...props} /></div></>
+  const nav = useMemo(() => ({ section: 'sessions' as const, period: 'week' as const, provider: 'all', range: null, filters, sessionId: open, sort, visibleCount: visible }), [filters, open, sort, visible])
+  return <Place on nav={nav} project=""><div className="ct"><input aria-label="bar" onChange={event => { setQuery(event.target.value); setOpen(null) }} /><button type="button" onClick={() => setOpen(last.current)}>forward</button><div className="body"><SessionsPage {...props} /></div></div></Place>
 }
 async function show(rows: SessionDrillRow[] | null, start: Partial<SessionsProps> = {}, seen?: (open: string | null) => void) {
   if (rows) { mocks.getSessions.mockResolvedValue(rows); mocks.getSessionsContributions.mockResolvedValue(rows) }
