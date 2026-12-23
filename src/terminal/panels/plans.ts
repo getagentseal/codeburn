@@ -1,6 +1,6 @@
 /// Plans: how much is used, and whether it lasts.
 
-import { isShort, type LimitView, modelOf, type PlanView, wasAsked } from '../data/plans.js'
+import { isShort, type LimitView, modelOf, type PlanView, shortModel, wasAsked } from '../data/plans.js'
 import { moment, percent, shortMoment } from '../draw/numbers.js'
 import { bar, chip, panel, paragraph } from '../draw/parts.js'
 import type { Area } from '../draw/screen.js'
@@ -21,31 +21,38 @@ export function limitNote(limit: LimitView, now: Date): string {
     case 'usedUp': return reset ? `back ${reset}` : 'used up'
     case 'runsOut': return past(limit.outAt!, now) ? 'likely used up' : `out ${moment(limit.outAt!, now)}`
     case 'fast': return `fast, till ${reset}`
+    case 'nearly': return 'almost used up'
     default: return reset ? `resets ${reset}` : 'reset unknown'
   }
 }
 
-function shortNote(limit: LimitView, now: Date): string {
+export function shortNote(limit: LimitView, now: Date): string {
   switch (limit.outlook) {
     case 'reset': return 'reset'
     case 'usedUp': return 'used up'
     case 'runsOut': return past(limit.outAt!, now) ? 'used up?' : `out ${shortMoment(limit.outAt!, now)}`
+    case 'nearly': return 'almost up'
     default: return limit.resetsAt ? shortMoment(limit.resetsAt, now) : '?'
   }
 }
 
-/// The first model to run out in a plan that goes on without it.
-export const shortModel = ({ limits }: PlanView): LimitView | undefined => isShort(limits[0]) ? undefined : limits.find(limit => limit.part === 'model' && isShort(limit))
+/// What is said of a model that runs out before its plan does, in as many words as fit.
+export function modelNote(limit: LimitView, now: Date, room = Infinity): string {
+  const model = modelOf(limit.label), isOut = limit.outlook === 'usedUp', isLikely = !isOut && past(limit.outAt!, now)
+  const says = isOut ? ['used up', 'is out', 'out'] : isLikely ? ['likely used up', 'used up?', 'out?'] : [`out ${moment(limit.outAt!, now)}`, `out ${shortMoment(limit.outAt!, now)}`, 'out']
+  return says.map(words => `${model} ${words}`).find(text => textWidth(text) <= room) ?? says.at(-1)!
+}
 
 /// The verdict on a whole plan, or on the model that will be missing in it.
 export function planVerdict(plan: PlanView, now: Date): string {
   const limit = plan.limits[0], model = shortModel(plan)
   if (!limit) return plan.problem ?? 'no limits known'
-  if (model) return `${modelOf(model.label)} ${model.outlook === 'usedUp' ? 'used up' : past(model.outAt!, now) ? 'likely used up' : `out ${moment(model.outAt!, now)}`}`
+  if (model) return modelNote(model, now)
   switch (limit.outlook) {
     case 'reset': return 'has reset since'
     case 'usedUp': return 'used up'
     case 'runsOut': return past(limit.outAt!, now) ? 'likely used up by now' : `runs out ${moment(limit.outAt!, now)}`
+    case 'nearly': return 'almost used up'
     case 'fast': return 'going fast'
     case 'lasts': return 'will last'
     case 'unknown': return ''
@@ -53,7 +60,7 @@ export function planVerdict(plan: PlanView, now: Date): string {
 }
 
 export const usedText = (limit: LimitView | undefined): string => limit?.used == null ? '?' : percent(limit.used)
-export const usedTone = (limit: LimitView | undefined): Tone => isShort(limit) ? 'red' : 'ink'
+export const usedTone = (limit: LimitView | undefined): Tone => isShort(limit) ? 'red' : limit?.outlook === 'nearly' ? 'amber' : 'ink'
 export const limitBar = (ctx: Context, x: number, y: number, room: number, limit: LimitView | undefined): void => bar(ctx.screen, x, y, room, limit?.used ?? 0, { until: limit?.projected ?? 0 })
 
 /// When the oldest of the readings was taken.
@@ -81,14 +88,14 @@ export function planPanel(ctx: Context, area: Area, options: { box?: boolean } =
   const room = panel(screen, area, 'orange', { title: 'Plans', open: options.box ? undefined : { action: { do: 'go', page: 'plans' }, tip: 'Open Plans' }, note: readNote(plans, now), noteOpen: READ_LIMITS })
   if (!plans.length) { invitePlans(ctx, room); return }
   const last = Math.max(0, plans.length - room.h), top = Math.min(state.scroll[PLANS_LIST] ?? 0, last), tight = room.w < 46
-  const names = Math.min(Math.max(...plans.map(plan => textWidth(plan.name))), room.w >= 50 ? 20 : 15), notes = tight ? 9 : 17, bars = Math.min(26, room.w - names - notes - 7)
+  const names = Math.min(Math.max(...plans.map(plan => textWidth(plan.name))), room.w >= 50 ? 20 : 15), notes = tight ? 9 : 18, bars = Math.min(26, room.w - names - notes - 7)
   plans.slice(top, top + room.h).forEach((plan, i) => {
-    const limit = plan.limits[0], y = room.y + i, short = isShort(limit), used = room.x + room.w - notes - 1
+    const limit = plan.limits[0], model = shortModel(plan), y = room.y + i, short = isShort(limit), used = room.x + room.w - notes - 1
     screen.put(room.x, y, screen.cut(plan.name, names), 'ink', { bold: short })
     if (bars >= 5) limitBar(ctx, room.x + names + 1, y, bars, limit)
     screen.putRight(used, y, usedText(limit), usedTone(limit))
-    const note = limit ? tight ? shortNote(limit, now) : limitNote(limit, now) : plan.away ? AWAY[plan.away][tight ? 1 : 0] : tight ? 'not read' : wasAsked(plan) ? 'limits not read' : 'click to read'
-    screen.put(used + 1, y, screen.cut(note, notes), short ? 'red' : 'sub')
+    const note = model ? modelNote(model, now, notes) : limit ? tight ? shortNote(limit, now) : limitNote(limit, now) : plan.away ? AWAY[plan.away][tight ? 1 : 0] : tight ? 'not read' : wasAsked(plan) ? 'limits not read' : 'click to read'
+    screen.put(used + 1, y, screen.cut(note, notes), short || model ? 'red' : limit?.outlook === 'nearly' ? 'amber' : 'sub')
     const action: Action = options.box ? { do: 'open', overlay: { kind: 'plan', id: plan.id } } : { do: 'go', page: 'plans', pick: plan.id }
     const link = planLink(plan, { action, tip: plan.problem ? `${plan.name}: ${plan.problem}` : `Open ${plan.name}` })
     screen.click({ x: room.x - 1, y, w: room.w + 2, h: 1 }, link.action, link.tip, { row: { list: PLANS_LIST, id: plan.id } })

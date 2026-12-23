@@ -113,7 +113,7 @@ describe('plans', () => {
   const reading = (label: string, usedPct: number, resetsAt: Date): PlanReading => ({ id: 'x', name: 'X', tool: 'x', readAt: NOW, windows: [{ label, usedPct, resetsAt: resetsAt.toISOString() }], problem: null, price: null })
 
   it('reads the length of a limit from its name', () => {
-    expect(['5-hour', '30-day', 'Weekly', 'Monthly', '7 days', 'Daily', 'API'].map(windowSeconds)).toEqual([18_000, 2_592_000, 604_800, 2_592_000, 604_800, 86_400, null])
+    expect(['5-hour', '30-day', 'Weekly', 'Monthly', '7 days', 'Daily', 'API'].map(label => windowSeconds(label))).toEqual([18_000, 2_592_000, 604_800, 2_592_000, 604_800, 86_400, null])
   })
 
   it('says unknown where nobody can say more', () => {
@@ -123,7 +123,10 @@ describe('plans', () => {
     expect(view(reading('API', 40, at(25, 9)))).toMatchObject({ outlook: 'unknown', projected: null })
     expect(view(reading('Weekly', 90, at(22, 9)))).toMatchObject({ outlook: 'runsOut' })
     // A forecast from an old reading would be a guess.
-    expect(view(reading('Weekly', 90, at(24, 9)), at(20, 9))).toMatchObject({ outlook: 'unknown' })
+    expect(view(reading('Weekly', 90, at(24, 9)), at(20, 9))).toMatchObject({ outlook: 'nearly', outAt: null })
+    expect(view(reading('Weekly', 70, at(24, 9)), at(20, 9))).toMatchObject({ outlook: 'unknown' })
+    // February is short, March is not.
+    expect([new Date('2026-03-01T00:00:00Z'), new Date('2026-04-01T00:00:00Z')].map(end => windowSeconds('Premium requests', end)! / 86_400)).toEqual([28, 31])
   })
 
   it('puts what runs out first and what was not read last', () => {

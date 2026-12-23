@@ -37,7 +37,8 @@ export type LimitView = {
   /// Use at the reset if it goes on like this. Null when nobody can say.
   projected: number | null
   outAt: Date | null
-  outlook: 'usedUp' | 'runsOut' | 'fast' | 'lasts' | 'unknown' | 'reset'
+  /// `nearly` is almost used up, and nobody can say whether the rest lasts.
+  outlook: 'usedUp' | 'runsOut' | 'nearly' | 'fast' | 'lasts' | 'unknown' | 'reset'
   /// A limit of one model, or a pool inside the plan. The plan goes on working when it is empty.
   part?: 'model' | 'pool'
 }
@@ -46,13 +47,24 @@ export type PlanView = Omit<PlanReading, 'windows'> & { limits: LimitView[] }
 const HOUR = 3600, DAY = 24 * HOUR
 /// A forecast from an older reading would be a guess about a different day.
 const FORECAST_FROM_READING_MS = DAY * 1000
+/// From here on a limit without a forecast needs a word of warning.
+const NEARLY_USED = 0.8
+/// The names of Copilot's limits do not say that they are for a month.
+const MONTHLY = /month|^premium requests$|^chat$/
+
+/// Months are not equally long: this one began on the same day of the month before.
+function monthBefore(end: Date): number {
+  const start = new Date(end)
+  start.setUTCMonth(start.getUTCMonth() - 1)
+  return (end.getTime() - start.getTime()) / 1000
+}
 
 /// How long a limit runs, from the name its tool gives it. Null when the name does not say.
-export function windowSeconds(label: string): number | null {
+export function windowSeconds(label: string, resetsAt: Date | null = null): number | null {
   const text = label.toLowerCase(), counted = text.match(/(\d+)[\s-]*(hour|day)/)
   if (counted) return Number(counted[1]) * (counted[2] === 'day' ? DAY : HOUR)
   if (text.includes('week')) return 7 * DAY
-  if (text.includes('month')) return 30 * DAY
+  if (MONTHLY.test(text)) return resetsAt ? monthBefore(resetsAt) : 30 * DAY
   if (text.includes('daily')) return DAY
   return text.includes('hour') ? HOUR : null
 }
@@ -75,15 +87,15 @@ export function limitView(window: StoredWindow, readAt: Date, now: Date): LimitV
   const base = { label: window.label, used, resetsAt, projected: null, outAt: null }
   if (resetsAt && resetsAt <= now) return { ...base, used: null, outlook: 'reset' }
   if (used >= 1) return { ...base, projected: 1, outlook: 'usedUp' }
-  const seconds = windowSeconds(window.label)
+  const seconds = windowSeconds(window.label, resetsAt)
   const pace = seconds !== null && resetsAt && now.getTime() - readAt.getTime() <= FORECAST_FROM_READING_MS
     ? computePace({ kind: { custom: window.label }, label: window.label, usedFraction: used, resetsAt, windowSeconds: seconds, source: 'live' }, readAt) : undefined
-  if (!pace) return { ...base, outlook: 'unknown' }
+  if (!pace) return { ...base, outlook: used >= NEARLY_USED ? 'nearly' : 'unknown' }
   const forecast = { ...base, projected: pace.projectedAtReset, outAt: pace.exhaustsAt ?? null }
   return { ...forecast, outlook: pace.exhaustsAt ? 'runsOut' : pace.projectedAtReset > 1 ? 'fast' : 'lasts' }
 }
 
-const URGENCY: Record<LimitView['outlook'], number> = { usedUp: 0, runsOut: 1, fast: 2, lasts: 3, unknown: 4, reset: 5 }
+const URGENCY: Record<LimitView['outlook'], number> = { usedUp: 0, runsOut: 1, nearly: 2, fast: 3, lasts: 4, unknown: 5, reset: 6 }
 
 function byUrgency(a: LimitView, b: LimitView): number {
   if (a.outlook !== b.outlook) return URGENCY[a.outlook] - URGENCY[b.outlook]
@@ -104,14 +116,17 @@ function planLimits(windows: StoredWindow[], readAt: Date, now: Date): LimitView
   return [...marked.filter(limit => !limit.part), ...marked.filter(limit => limit.part)]
 }
 
+export const isShort = (limit: LimitView | undefined): boolean => limit?.outlook === 'usedUp' || limit?.outlook === 'runsOut'
+
+/// The first model to run out in a plan that goes on without it.
+export const shortModel = ({ limits }: Pick<PlanView, 'limits'>): LimitView | undefined => isShort(limits[0]) ? undefined : limits.find(limit => limit.part === 'model' && isShort(limit))
+
 /// The plan that needs a look first stands first.
 export function planViews(readings: PlanReading[], now: Date): PlanView[] {
   return readings
     .map(({ windows, ...plan }): PlanView => ({ ...plan, limits: planLimits(windows, plan.readAt ?? now, now) }))
-    .sort((a, b) => Number(!a.limits.length) - Number(!b.limits.length) || (a.limits.length ? byUrgency(a.limits[0]!, b.limits[0]!) : 0))
+    .sort((a, b) => Number(!a.limits.length) - Number(!b.limits.length) || (a.limits.length ? byUrgency(shortModel(a) ?? a.limits[0]!, shortModel(b) ?? b.limits[0]!) : 0))
 }
-
-export const isShort = (limit: LimitView | undefined): boolean => limit?.outlook === 'usedUp' || limit?.outlook === 'runsOut'
 
 /// Marks a plan whose price somebody entered, but whose limits were never read.
 const CLAUDE_FOLDER_KEY = 'claude-config:', PRICE_ONLY = 'plan:', NOT_ASKED = 'not-asked:', NOT_READ = 'limits not read yet'

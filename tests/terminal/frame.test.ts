@@ -263,7 +263,7 @@ describe('plans', () => {
       const text = lines(draw({ page: 'plans' }, width, height, data))
       for (const [i, name] of names.entries()) expect(text, `${name}, ${width} by ${height}`).toMatch(new RegExp(`${name} +[^ 0-9][^%]* ${20 + i}%`))
     }
-    expect(lines(draw({ page: 'plans' }, 160, 50, data))).toMatch(/gemini-3\.1-pro.* 20% +29 Mar/)
+    expect(lines(draw({ page: 'plans' }, 160, 50, data))).toMatch(/gemini-3\.1-pro.* 20% +resets 29 Mar/)
   })
 
   it('keep all cards on screen where whole names would push some off', () => {
@@ -279,6 +279,19 @@ describe('plans', () => {
     for (const used of [90, 100]) expect(lines(page(...lasts, opus(used)))).not.toContain('will last')
     // The whole plan matters more.
     expect(lines(page({ ...lasts[1]!, usedPct: 100 }, opus(100)))).toMatch(/Plan 0 ─+ used up /)
+  })
+
+  it('warn on the first page of a model that runs out, and of a limit that is almost used up', () => {
+    const resetsAt = at(20, 9).toISOString(), claude = { ...PLANS[0]!, windows: [{ ...window('Weekly', 40), resetsAt }, { ...window('Weekly · Opus', 90), resetsAt }] }
+    const copilot = (resets: string | null) => ({ ...PLANS[0]!, id: 'copilot', name: 'Copilot Pro', windows: [{ label: 'Premium requests', usedPct: 88, resetsAt: resets }] })
+    for (const [width, height] of [[160, 50], [120, 34], [80, 24], [44, 40]] as const) {
+      const text = (reset: string | null): string => lines(draw({}, width, height, { ...DATA, plans: [claude, copilot(reset)] }))
+      expect(text(null), `${width} by ${height}`).toMatch(/Claude Max.* 40% +Opus out/)
+      expect(text(null), `${width} by ${height}`).toMatch(/Copilot Pro.* 88% +almost/)
+      expect(text(at(30, 2).toISOString()), `${width} by ${height}`).toMatch(/Copilot Pro.* 88% +out Fri/)
+    }
+    // The one in worse shape stands first.
+    expect(planViews([{ ...PLANS[0]!, id: 'fine', windows: [{ ...window('Weekly', 60), resetsAt }] }, claude], NOW).map(plan => plan.id)).toEqual(['claude', 'fine'])
   })
 
   it('leave out one that nobody uses, but not on their own page', () => {
