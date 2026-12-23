@@ -50,6 +50,7 @@ type Command = { raw: string; plain: string; into?: Command; within?: Command; s
 const SHELL = String.raw`(?:(?:(?:ba|z|da|k|c|fi|pw)?sh|ssh|su|wsl)(?:\.exe)?|\$\{?SHELL\}?)`
 const SHELL_RE = new RegExp(String.raw`(?:^|[\s/])(?:${SHELL}|eval|source|sudo\s+-[is])(?=\s|$)|^\s*\.\s`)
 const QUOTED_SHELL_RE = new RegExp(String.raw`(["'])(?:[^"'\n]*[\\/])?${SHELL}\1`)
+const GROUP_END_RE = /^\s*(?:\(\)|\}|(?:done|fi|esac)(?![\w-]))/
 const FEEDS_RE = /(?:^|\s)(?:xargs|parallel|while)\s/
 const LEAD_RE = /^\s*(?:(?:if|then|elif|else|do|while|until|time|nohup|exec|sudo|command|env|!|\{|\w+=\S*)\s+)*/
 // Searching for a PR's address or writing it down does nothing to the PR. A git command can only ask for its ref.
@@ -146,9 +147,12 @@ function read(cmd: string, inText = false): { ran: string; asks: string } {
   // Not read right, or no command: better too much than a push that is lost.
   if ((broken || open.length > 0) && cmd.length < BASH_COMMAND_CAP) return { ran: cmd, asks: cmd }
 
+  let group = false
   for (const one of [...commands].reverse()) {
     one.fed = !!one.into && (one.into.shell || one.into.fed || FEEDS_RE.test(one.into.plain))
-    one.shell = SHELL_RE.test(one.plain) || QUOTED_SHELL_RE.test(one.raw) || one.into?.shell
+    one.shell = SHELL_RE.test(one.plain) || QUOTED_SHELL_RE.test(one.raw) || one.into?.shell || group
+    // What a group or loop prints is all from commands before its end.
+    group ||= !!one.into?.shell && GROUP_END_RE.test(one.plain)
   }
   for (const one of commands) one.shell ||= one.within?.shell
   const asks = commands.flatMap(one => {
@@ -160,7 +164,7 @@ function read(cmd: string, inText = false): { ran: string; asks: string } {
     if (by.shell) return true
     const place = commands.indexOf(by), later = commands.slice(place + 1)
     // The input of a whole group or loop.
-    if (/^\s*(?:\(\)|\}|done|fi|esac)/.test(by.plain) && commands.slice(0, place).some(one => one.shell)) return true
+    if (GROUP_END_RE.test(by.plain) && commands.slice(0, place).some(one => one.shell)) return true
     const names = [by, by.into, by.within].flatMap(one => [...(one?.raw ?? '').matchAll(WRITES_TO_RE)].map(m => (m[1] ?? m[2] ?? m[3]!).split('/').pop()!)).filter(Boolean)
     const named = (text: string): string[] => text.split(/[\s"'/=${}]+/).filter(Boolean)
     return names.length > 0 && later.some(one => (one.shell ? named(one.raw) : named(one.raw.replace(LEAD_RE, '').split(/\s/, 1)[0]!).slice(-1)).some(name => names.includes(name)))

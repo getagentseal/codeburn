@@ -401,6 +401,7 @@ describe('pr-signals command reading', () => {
     ['source', `. /dev/stdin <<'EOF'\n${NEXT}\nEOF`],
     ['a shell in brackets', `(bash <<'EOF'\n${NEXT}\nEOF\n)`],
     ['a group that has it as input', `{ bash; } <<'EOF'\n${NEXT}\nEOF`],
+    ['a group that a shell reads', `{ echo set -e; cat <<'EOF'\n${NEXT}\nEOF\n} | bash`],
     ['a shell named after it', `<<'EOF' bash\n${NEXT}\nEOF`],
   ])('still sees the commands after %s', (_what, cmd) => {
     const numbers = (text: string) => ghPrCommands(text).map(c => c.number)
@@ -419,6 +420,7 @@ describe('pr-signals command reading', () => {
     ['a line that only starts with its end word', `cat > t.sh <<'EOF'\nEOF)\ngh pr merge 13\nEOF`],
     ['a quoted word, that the shell fills nothing in', `cat > t.sh <<'EOF'\necho $(gh pr merge 13)\nEOF`],
     ['a command in it that the shell fills in', `cat > t.md <<EOF\n$(date)\ngh pr merge 13\nEOF`],
+    ['a command named like the end of a group', `bash x.sh\nfind - <<'EOF'\ngh pr merge 13\nEOF`],
     ['a file named like the end of a shell', `cat > h <<'EOF'\ngh pr merge 13\nEOF\nbash x.sh`],
   ])('takes no command from a here-document with %s', (_what, cmd) => {
     expect(ghPrCommands(`${cmd}\n${NEXT}`).map(c => c.number)).toEqual([12])
