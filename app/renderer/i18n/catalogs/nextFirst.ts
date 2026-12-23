@@ -219,7 +219,7 @@ export const nextFirst: SectionCatalog = {
 
     'next.notice.more.one': 'ほか{count}件のお知らせ',
     'next.notice.more.other': 'ほか{count}件のお知らせ',
-    'next.notice.again': 'もう一度試す',
+    'next.notice.again': '再試行',
     'next.notice.reason': '理由: {reason}',
     'next.notice.last': '前回の更新に失敗しました。表示中の数値は{time}時点のものです。',
     'next.notice.last.unknown': '前回の更新に失敗しました。表示中の数値はそれ以前のものです。',
@@ -256,7 +256,7 @@ export const nextFirst: SectionCatalog = {
     'next.notice.missing.do': 'このウィンドウは `codeburn` コマンドで使用状況を読み取ります。インストールしてから、もう一度試してください。',
     'next.notice.access': 'CodeBurn にはこれらのファイルを読む権限がありません',
     'next.notice.access.mac': 'システム設定で「プライバシーとセキュリティ」、「フルディスクアクセス」の順に開き、CodeBurn をオンにしてから、もう一度試してください。',
-    'next.notice.access.other': 'お使いのユーザーに AI ツールのフォルダーを読む権限を与えてから、もう一度試してください。',
+    'next.notice.access.other': 'お使いのユーザーに AI ツールのフォルダを読む権限を与えてから、もう一度試してください。',
     'next.notice.engine': 'CodeBurn がエンジンに接続できません',
     'next.notice.engine.do': 'CodeBurn を終了して、もう一度開いてください。続く場合は codeburn.app から入れ直してください。',
     'next.notice.engine.blocked': 'セキュリティソフトがブロックしている可能性があります。そこで CodeBurn を許可し、終了してもう一度開いてください。続く場合は codeburn.app から入れ直してください。',
