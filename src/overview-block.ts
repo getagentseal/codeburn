@@ -99,6 +99,8 @@ export type OverviewBlock = {
   /// [bucket, the part of its cost that is an estimate]. Absent when nothing is.
   estimated?: Array<[number, number]>
   splits: { model: OverviewSplit; project: OverviewSplit; tool: OverviewSplit; work: OverviewSplit; branch: OverviewSplit }
+  /// [month, tool, cost, estimated part of it]. Only with weeks, which can belong to two months.
+  months?: Array<[string, string, number, number]>
   models: Array<{ name: string; prompts: number; promptCost: number; editTurns: number; oneShotTurns: number; work: { name: string; share: number } | null }>
   /// Model to project to kind of work. An index of -1 is all others.
   flow: { models: string[]; projects: string[]; work: string[]; cells: Array<[number, number, number, number]>; missing: number }
@@ -391,6 +393,20 @@ function splitUp(period: OverviewPeriod, calls: Call[], liveDays: DailyEntry[], 
   return splits
 }
 
+function monthsOf(period: OverviewPeriod, calls: Call[]): NonNullable<OverviewBlock['months']> {
+  const months = new Map<string, [string, string, number, number]>()
+  for (const day of period.days) for (const [id, slice] of Object.entries(day.providers)) {
+    const month = day.date.slice(0, 7), tool = toolOf(id), held = months.get(`${month} ${tool}`)
+    if (held) held[2] += slice.cost
+    else months.set(`${month} ${tool}`, [month, tool, slice.cost, 0])
+  }
+  for (const call of calls) {
+    const held = months.get(`${call.day.slice(0, 7)} ${call.tool}`)
+    if (held) held[3] += call.estimated
+  }
+  return [...months.values()].map(([month, tool, cost, estimated]) => [month, tool, round(cost), round(estimated)])
+}
+
 export const idsOf = (call: Call): Record<SplitName, string> => ({
   model: call.model, project: call.project?.key ?? '', tool: call.tool, work: call.category, branch: call.branch ? `${call.project?.key ?? ''}\0${call.branch}` : '',
   folder: folderOf(call.project, call.folder), account: call.account?.key ?? '',
@@ -664,6 +680,7 @@ export function buildOverviewBlock(input: OverviewInput): OverviewBlock {
     ...(placed && (total.cost - placed.cost > 1e-6 || total.tokens - placed.tokens >= 1) ? { unplaced: { cost: round(Math.max(0, total.cost - placed.cost)), tokens: Math.max(0, Math.round(total.tokens - placed.tokens)) } } : {}),
     ...(guessed.size ? { estimated: [...guessed].map(([bucket, cost]): [number, number] => [bucket, round(cost)]) } : {}),
     splits: { model: splits.model.out(true), project: splits.project.out(false), tool: splits.tool.out(tokens), work: splits.work.out(false), branch: splits.branch.out(true) },
+    ...(week ? { months: monthsOf(period, calls) } : {}),
     models: perModel(period),
     flow: flowOf(calls, total.cost),
     hours: input.week ? hoursOf(input.week, callsWithin(callsOf(input.week), input.week, input)) : hoursOf(period, calls),

@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 
 import { onPolledMemoClear } from '../hooks/usePolled'
 import { useYieldOnRequest, type YieldOnRequest } from '../hooks/useYieldOnRequest'
-import { codeburn } from '../lib/ipc'
+import { codeburn, normalizeCliError } from '../lib/ipc'
 import { localDateKey } from '../lib/period'
 import { reportMemoKey } from '../lib/reportMemoKey'
-import type { DateRange, Period, SavedYield } from '../lib/types'
+import type { DateRange, LinesReport, Period, SavedYield } from '../lib/types'
 
 /** What the git check says about these days. `old`: from an earlier run or an earlier day, so it is not the answer of now. */
 export type Check = YieldOnRequest & { old: boolean }
@@ -38,4 +38,69 @@ export function useCheck(period: Period, provider: string, range: DateRange | nu
   }
   const saved = kept.get(view)
   return saved && keyAt(new Date(saved.at)) === view ? { ...check, report: saved.report, at: Date.parse(saved.at), old: true } : { ...check, old: false }
+}
+
+// --- the second question to git: which of the lines from the last 12 months main still has ---
+
+type Counted = {
+  report: LinesReport | null
+  at: number | null
+  /** By an earlier run of the app. */
+  saved: boolean
+  /** Until the last answer was looked up. Another one for each change of the settings. */
+  looking: object | null
+  /** `share` is null while the commits are looked for. */
+  running: { share: number | null } | null
+  error: Check['error']
+}
+
+const nothing = (): Counted => ({ report: null, at: null, saved: false, looking: {}, running: null, error: null })
+let counted = nothing()
+const listeners = new Set<() => void>()
+const set = (next: Partial<Counted>) => {
+  counted = { ...counted, ...next }
+  for (const listener of [...listeners]) listener()
+}
+const subscribe = (listener: () => void) => {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
+
+function stopLines(): void {
+  if (!counted.running) return
+  set({ running: null })
+  void codeburn.stopLines().catch(() => {})
+}
+
+function countLines(): void {
+  let running: Counted['running'] = { share: null }
+  const mine = () => counted.running === running
+  set({ running, error: null })
+  const quiet = codeburn.onProgress(event => {
+    if (!mine() || event.kind !== 'tick' || event.provider !== 'lines' || !event.total) return
+    running = { share: event.done / event.total }
+    set({ running })
+  })
+  void codeburn.getLines()
+    .then(report => { if (mine()) set({ report, at: Date.now(), saved: false, looking: null }) }, error => { if (mine()) set({ error: normalizeCliError(error) }) })
+    .finally(() => { quiet(); if (mine()) set({ running: null }) })
+}
+
+onPolledMemoClear(() => {
+  stopLines()
+  set(nothing())
+})
+
+export type LinesCheck = Omit<Check, 'report' | 'running'> & Pick<Counted, 'report' | 'running'> & { looking: boolean }
+
+/** Kept, dated and stopped like the check above. Its year is the same whatever days are chosen. */
+export function useLinesCheck(): LinesCheck {
+  const { saved, looking, ...now } = useSyncExternalStore(subscribe, () => counted)
+  useEffect(() => {
+    if (!looking) return
+    void codeburn.getSavedLines().catch(() => null).then(kept => {
+      if (counted.looking === looking) set({ looking: null, ...(kept && { report: kept.report, at: Date.parse(kept.at), saved: true }) })
+    })
+  }, [looking])
+  return { ...now, looking: looking !== null, old: now.report !== null && (saved || localDateKey(new Date(now.at!)) !== localDateKey(new Date())), request: countLines, stop: stopLines }
 }

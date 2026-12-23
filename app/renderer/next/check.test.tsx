@@ -4,9 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { clearPolledMemo } from '../hooks/usePolled'
 import type { DateRange, Period } from '../lib/types'
-import { useCheck } from './check'
+import { useCheck, useLinesCheck } from './check'
 
-const mocks = vi.hoisted(() => ({ getYield: vi.fn(), getSavedYield: vi.fn(), stopYield: vi.fn(async () => true) }))
+const mocks = vi.hoisted(() => ({ getYield: vi.fn(), getSavedYield: vi.fn(), stopYield: vi.fn(async () => true), getLines: vi.fn(), getSavedLines: vi.fn(), stopLines: vi.fn(async () => {}), onProgress: vi.fn(() => () => {}) }))
 vi.mock('../lib/ipc', async orig => ({ ...await orig<typeof import('../lib/ipc')>(), codeburn: mocks }))
 
 const NOW = new Date(2026, 11, 22, 12)
@@ -28,7 +28,7 @@ beforeEach(() => {
   vi.setSystemTime(NOW)
   mocks.getSavedYield.mockResolvedValue(null)
 })
-afterEach(() => { cleanup(); vi.useRealTimers(); vi.resetAllMocks(); mocks.stopYield.mockResolvedValue(true) })
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.resetAllMocks(); mocks.stopYield.mockResolvedValue(true); mocks.stopLines.mockResolvedValue(undefined); mocks.onProgress.mockReturnValue(() => {}) })
 
 describe('a kept check', () => {
   it('is an earlier one until these days are asked for again', async () => {
@@ -137,5 +137,38 @@ describe('a running check', () => {
     act(() => view.now().stop())
     expect(view.said()[1]).toBe(false)
     expect(mocks.stopYield).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('the lines', () => {
+  const lines = async () => {
+    const { result } = renderHook(() => useLinesCheck())
+    await settle()
+    return { said: () => [(result.current.report as unknown as { name: string } | null)?.name ?? null, result.current.old, result.current.looking], at: () => result.current.at, ask: async () => { act(() => result.current.request()); await settle() } }
+  }
+
+  it('of an earlier run are an earlier check, with its day, until they are counted again', async () => {
+    mocks.getSavedLines.mockResolvedValue(kept('saved', new Date(2026, 11, 20, 10, 12)))
+    mocks.getLines.mockResolvedValue(report('new'))
+    const view = await lines()
+    expect([view.said(), view.at()]).toEqual([['saved', true, false], new Date(2026, 11, 20, 10, 12).getTime()])
+    await view.ask()
+    expect([view.said(), view.at()]).toEqual([['new', false, false], NOW.getTime()])
+    vi.setSystemTime(new Date(2026, 11, 23, 8))
+    cleanup()
+    expect((await lines()).said()).toEqual(['new', true, false])
+  })
+
+  it('of before a change of the settings do not count when they arrive after it', async () => {
+    let late: (value: unknown) => void = () => {}
+    mocks.getSavedLines.mockImplementationOnce(() => new Promise(done => { late = done }))
+    const view = await lines()
+    expect(view.said()).toEqual([null, false, true])
+    mocks.getSavedLines.mockResolvedValue(kept('new project', NOW))
+    act(() => clearPolledMemo())
+    await settle()
+    late(kept('old project', NOW))
+    await settle()
+    expect(view.said()).toEqual(['new project', true, false])
   })
 })

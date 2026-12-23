@@ -1,12 +1,14 @@
 import type { IconName } from './components/icons'
 import { codeburn } from './lib/ipc'
+import { isIdeHost } from './lib/platform'
 import { readDisabledProviders } from './lib/providers'
 import { reportMemoKey } from './lib/reportMemoKey'
+import { resultsMemoKey } from './next/results/useResults'
 import type { DateRange, Period } from './lib/types'
 import { periodCompareMemoKey } from './sections/PeriodCompare'
 import { pullRequestsMemoKey } from './sections/PullRequests'
 
-export type Section = 'today' | 'overview' | 'sessions' | 'pullRequests' | 'spend' | 'optimize' | 'models' | 'compare' | 'periods' | 'plans' | 'settings' | 'plugins'
+export type Section = 'today' | 'overview' | 'sessions' | 'pullRequests' | 'spend' | 'optimize' | 'models' | 'compare' | 'periods' | 'plans' | 'settings' | 'plugins' | 'results'
 
 /** What the page is asked for. `overviewKey` already covers account and devices. */
 export type PageView = {
@@ -76,6 +78,7 @@ export const PAGES: readonly Page[] = [
   },
   { id: 'compare', key: '7', icon: 'scale', group: 'insight', dated: true, account: 'all', loads: ({ period, provider, range, account }) => [{ key: reportMemoKey('comparemodels', period, provider, range, account ?? '') }] },
   { id: 'periods', key: '9', icon: 'calendar-range', group: 'insight', account: 'all', partOf: 'compare', loads: ({ provider, account }) => [{ key: periodCompareMemoKey(provider) + (account ?? '') }] },
+  { id: 'results', key: 'e', icon: 'trending-up', group: 'insight', next: true, loads: () => [{ key: resultsMemoKey() }] },
   {
     id: 'plans', key: '8', icon: 'credit-card', group: 'account',
     loads: ({ period, disabledProviders }) => [{ key: `quota|${[...disabledProviders].sort().join(',')}` }, {
@@ -98,9 +101,12 @@ export function pageOf(id: Section): Page {
   return BY_ID.get(id)!
 }
 
+/** The editor extension answers nothing of what Results asks for. */
+export const isShown = (id: Section, next: boolean): boolean => !BY_ID.get(id)!.next || (next && !(id === 'results' && isIdeHost()))
+
 export function pageForKey(key: string, next: boolean): Section | undefined {
   const page = BY_KEY.get(key)
-  return page?.next && !next ? undefined : page?.id
+  return page && isShown(page.id, next) ? page.id : undefined
 }
 
 export function pageLoads(id: Section, view: PageView): PageLoad[] {

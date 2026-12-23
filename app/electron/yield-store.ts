@@ -21,8 +21,8 @@ const isSaved = (value: unknown): value is SavedYield => {
   return typeof row?.scope === 'string' && typeof row.at === 'string' && typeof row.appVersion === 'string' && !!row.report
 }
 
-function readAll(dir: string): SavedYield[] {
-  const file = path.join(dir, FILE)
+function readAll(dir: string, name: string): SavedYield[] {
+  const file = path.join(dir, name)
   try {
     // An older app wrote it readable by others. Not through a link: that would change whatever it points at.
     if (fs.lstatSync(file).isFile()) fs.chmodSync(file, 0o600)
@@ -37,14 +37,14 @@ function readAll(dir: string): SavedYield[] {
   }
 }
 
-export function readYield(dir: string, scope: string, appVersion: string): SavedYield | null {
-  return readAll(dir).find(row => row.scope === scope && row.appVersion === appVersion) ?? null
+export function readYield(dir: string, scope: string, appVersion: string, file = FILE): SavedYield | null {
+  return readAll(dir, file).find(row => row.scope === scope && row.appVersion === appVersion) ?? null
 }
 
-export function writeYield(dir: string, saved: SavedYield): void {
+export function writeYield(dir: string, saved: SavedYield, file = FILE): void {
   try {
-    const rows = [saved, ...readAll(dir).filter(row => row.scope !== saved.scope && row.appVersion === saved.appVersion)].slice(0, MAX_ENTRIES)
-    writeFileAtomic(path.join(dir, FILE), JSON.stringify(rows), 0o600)
+    const rows = [saved, ...readAll(dir, file).filter(row => row.scope !== saved.scope && row.appVersion === saved.appVersion)].slice(0, MAX_ENTRIES)
+    writeFileAtomic(path.join(dir, file), JSON.stringify(rows), 0o600)
   } catch {
     // Without it the check is only asked for again.
   }

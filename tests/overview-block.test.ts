@@ -206,6 +206,14 @@ describe('the Overview block', () => {
     expect(block.splits.model.cells.map(cell => cell[2])).toEqual([4, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 2])
   })
 
+  it('adds the tools up by calendar month where the weeks cut months apart', () => {
+    const days = [day('2026-10-31', 3, { tools: { claude: { cost: 2 }, codex: { cost: 1 } } }), day('2026-11-01', 5), day('2026-11-30', 7, { tools: { claude: { cost: 7 } } }), day('2026-12-01', 4)]
+    const guess = session([{ calls: [{ at: local('2026-11-01', '10:00'), cost: 5, estimated: true }] }])
+    const block = build(period('2026-10-01', '2026-12-22', days, [project('app', [guess])]))
+    expect(block.months).toEqual([['2026-10', 'claude', 2, 0], ['2026-10', 'codex', 1, 0], ['2026-11', 'claude', 12, 5], ['2026-12', 'claude', 4, 0]])
+    expect(build(period('2026-12-01', '2026-12-22', days.slice(3))).months).toBeUndefined()
+  })
+
   it('holds a long period against its own earlier months, and starts its chart where the data does', () => {
     const days = [day('2026-07-10', 5, { models: { Old: { cost: 5 } } }), day('2026-08-01', 1), day('2026-12-01', 8)]
     const block = build(period('1970-01-01', '2026-12-22', days), null, { firstDay: '2026-06-01' })

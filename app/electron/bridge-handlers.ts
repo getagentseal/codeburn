@@ -428,8 +428,8 @@ function cliErrorProps(err: unknown, argv: readonly string[] | undefined, starte
 export type Deps = {
   spawnCli: (args: string[], opts?: { timeoutMs?: number; onStderr?: (chunk: string) => void; extraEnv?: NodeJS.ProcessEnv; priority?: SpawnPriority; stale?: () => boolean }) => Promise<unknown>
   spawnCliAction: (args: string[], opts?: { timeoutMs?: number }) => Promise<ActionResult>
-  /** End the running `yield` process, if any. */
-  stopYield?: () => void
+  /** End the running `yield` (or `lines`) process, if any. */
+  stopYield?: (check?: 'yield' | 'lines') => void
   resolveCodeburnPath: () => string | null
   getQuota: typeof getQuota
   /** Starts the reads that keep the limit history going; absent where none is kept. */
@@ -487,6 +487,9 @@ const CONTRIBUTION_PARTS = 8
  * cannot tell the two apart.
  */
 const OVERVIEW_BLOCK = '--overview'
+/** What the Results page takes of an overview answer. */
+type ResultsSource = { current: { calls: number; pullRequests?: unknown }; overview?: { firstDay: string | null; months?: unknown }; hydration?: unknown; stale?: boolean }
+const LINES_FILE = 'lines-results.json'
 const BLOCK_AGAIN_MS = 5 * 60_000
 const EXPORT_SAVED_MARKER = 'Exported ('
 const EXPORT_PATH_SEPARATOR = ') to: '
@@ -588,7 +591,7 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
     return stillCold() && error.kind === 'timeout' ? { ...error, cold: true } : error
   }
 
-  const run = (build: (...args: any[]) => string[], backgroundIndex?: number): Handler => async (...args: any[]) => {
+  const run = (build: (...args: any[]) => string[], backgroundIndex?: number, opts?: { onStderr: (chunk: string) => void }): Handler => async (...args: any[]) => {
     let argv: string[] | undefined
     const startedAt = Date.now()
     try {
@@ -600,7 +603,7 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
         ok: true,
         value: await deps.spawnCli(argv, isBackground
           ? { ...(baseOpts ?? {}), ...background() }
-          : baseOpts),
+          : opts ? { ...(baseOpts ?? {}), ...opts } : baseOpts),
       }
     } catch (err) {
       if (err instanceof Superseded) return { ok: false, error: toEnvelopeError(err) }
@@ -616,6 +619,8 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
     ...projectArgs(),
     ...rangeArgs(vRange(range)),
   ]
+
+  const linesArgs = (): string[] => ['lines', '--format', 'json', ...filterArgs(savedFilter())]
 
   // The desktop never renders the granular timeline, so it always passes
   // --no-timeline (skips buildGranularHistory on every poll). The Swift menubar
@@ -641,9 +646,8 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
   // page draws it, so that page alone asks with `pullRequests` set.
   //
   // `block` adds everything the new Overview draws.
-  const buildOverviewArgs = (period: string, provider: string, range?: DateRange, configSource?: string | null, scope?: string, optimize = false, pullRequests = false, block = false): string[] => {
+  const buildOverviewArgs = (period: string, provider: string, range?: DateRange, configSource?: string | null, scope?: string, optimize = false, pullRequests = false, block = false, filterArgs = projectArgs()): string[] => {
     const vScopeValue = vScope(scope)
-    const filterArgs = projectArgs()
     const combined = vScopeValue === 'combined' && filterArgs.length === 0
     return [
       'status', '--format', 'menubar-json', '--period', vPeriod(period), '--no-timeline',
@@ -892,6 +896,37 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
     'codeburn:stopYield': async () => {
       deps.stopYield?.()
       return { ok: true, value: null }
+    },
+    // The Results page has no filters: the project picked in the bar is not applied, the saved filter is.
+    'codeburn:getLines': async () => {
+      const argv = linesArgs()
+      const answer = await run(() => argv, undefined, { onStderr: makeProgressReader(event => { if ((event as { provider?: unknown }).provider === 'lines') emitProgress(event) }) })()
+      if (answer.ok && deps.stateDir) writeYield(deps.stateDir, { scope: argv.join(' '), at: new Date().toISOString(), appVersion: deps.appVersion ?? '0', report: answer.value }, LINES_FILE)
+      return answer
+    },
+    'codeburn:getSavedLines': async () => {
+      const saved = deps.stateDir ? readYield(deps.stateDir, linesArgs().join(' '), deps.appVersion ?? '0', LINES_FILE) : null
+      return { ok: true, value: saved && { at: saved.at, report: saved.report } }
+    },
+    'codeburn:stopLines': async () => {
+      deps.stopYield?.('lines')
+      return { ok: true, value: null }
+    },
+    // What was merged follows the saved filter. A plan is paid for every project, so its work does not.
+    'codeburn:getResults': async () => {
+      const read = async (filter: string[]): Promise<Envelope<ResultsSource>> => {
+        const ask = (block: boolean) => run(() => buildOverviewArgs('lifetime', 'all', undefined, null, undefined, false, true, block, filter))() as Promise<Envelope<ResultsSource>>
+        const answer = await ask(true)
+        return !answer.ok && answer.error.message.includes(`unknown option '${OVERVIEW_BLOCK}'`) ? ask(false) : answer
+      }
+      const saved = filterArgs(savedFilter())
+      const [shown, whole] = await Promise.all([read(saved), saved.length ? read([]) : null])
+      if (!shown.ok) return shown
+      const { current, overview, hydration, stale } = shown.value, plans = whole ?? shown
+      return { ok: true, value: {
+        pullRequests: current.pullRequests ?? null, used: current.calls > 0, firstDay: overview?.firstDay ?? null, months: plans.ok ? plans.value.overview?.months ?? null : null,
+        ...(hydration ? { hydration } : {}), ...(stale ? { stale } : {}),
+      } }
     },
     'codeburn:getSpendFlow': run((period: string, provider: string, range?: DateRange) => [
       'spend', '--format', 'flow-json', '--period', vPeriod(period),

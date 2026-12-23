@@ -65,11 +65,12 @@ import { SettingsPage } from './next/settings/Settings'
 import { nothingText } from './next/text'
 import { TodayPage } from './next/today/Today'
 import { sinceText } from './next/today/rules'
+import { ResultsPage } from './next/results/Results'
 import { installReel } from './next/reel'
 import { kindOfWork } from './next/names'
 import { Place } from './next/place'
 import { reportMemoKey } from './lib/reportMemoKey'
-import { earlyLoads, isPage, pageForKey, pageLoads, type Section, pageOf } from './pages'
+import { earlyLoads, isPage, isShown, pageForKey, pageLoads, type Section, pageOf } from './pages'
 import { persistRefreshValue, readRefreshValue, resolveCadenceMs, useOnBattery, RefreshCadenceContext, type RefreshCadence } from './lib/refreshCadence'
 import { OverviewContent, type InvestigateRequest } from './sections/Overview'
 import { OptimizeContent } from './sections/Optimize'
@@ -357,8 +358,8 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   historyRef.current = history
 
   const { provider, filters, sessionId: openSessionId } = nav
-  // The old design has no Today: a position there opens the Overview.
-  const section = nav.section === 'today' && !next ? 'overview' : nav.section
+  // The old design has neither Today nor Results: a position there opens the Overview.
+  const section = isShown(nav.section, next) ? nav.section : 'overview'
   // It shows today whatever days are chosen, and leaves that choice to the other pages.
   const onToday = section === 'today'
   const period = onToday ? 'today' : nav.period
@@ -833,7 +834,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     // "Sessions" in the new sidebar is the list, also while one of them is open.
     commitNav({ section: to, ...(next && to === 'sessions' ? { sessionId: null } : {}) })
     // The receiving side has never been told of a page with this name.
-    if (to !== 'today') trackEvent('section_view', { section: to })
+    if (to !== 'today' && to !== 'results') trackEvent('section_view', { section: to })
   }, [commitNav, next])
 
   /** Compare periods' contribution drill-down: the same Sessions destination
@@ -1083,6 +1084,8 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
         <ErrorBoundary key={section} fallback={next ? (error, stack) => <Crash page={pageName(section)} error={error} stack={stack} /> : undefined}>
         {section === 'plans' ? (
           <PlansView period={period} refreshToken={refreshToken} userRefreshToken={userRefreshToken} onNavigate={navigate} onConfigMutated={onConfigMutated} ready={ready} />
+        ) : section === 'results' ? (
+          <ResultsPage period={period} refreshToken={refreshToken} ready={ready} filtered={projectFiltered} onNavigate={navigate} />
         ) : section === 'settings' ? (
           <SettingsView period={period} refreshToken={refreshToken} userRefreshToken={userRefreshToken} onNavigate={navigate} initialPane={settingsPane} claudeConfigs={claudeConfigs} claudeConfigSource={claudeConfigSource} onConfigMutated={onConfigMutated} scope={scope} onScopeChange={onScopeChange} projectFiltered={projectFiltered} />
         ) : section === 'plugins' ? (

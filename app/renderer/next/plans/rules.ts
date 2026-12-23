@@ -192,7 +192,7 @@ export type Work = { cost: number; estimated: boolean; /** The first day that is
 export type Worth = { key: string; id: string; name: string; label: string | null; price: Price | null; work: Work | null; /** No limits are read for it. */ added?: JsonPlanSummary; /** `shared` work is that of every plan of the tool. */ missing?: 'price' | 'work' | 'shared' | 'joined'; /** Plans of other tools that are the same subscription: its price and work are here, and they are `joined`. */ also?: string[] }
 
 /** Where a tool's work is recorded, when that is not under its own name. */
-const RECORDED: Record<string, string[]> = { kimi: ['kimi', 'kimicode'] }
+export const RECORDED: Record<string, string[]> = { kimi: ['kimi', 'kimicode'] }
 
 /** Copilot's plans are counted in credits. */
 const inMoney = (plan: JsonPlanSummary) => (plan.provider as string) !== 'copilot'

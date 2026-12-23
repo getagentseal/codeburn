@@ -3434,6 +3434,32 @@ program
   })
 
 program
+  .command('lines')
+  .description('Show how many of the lines your sessions committed are still on main, by the month they were written (experimental)')
+  .option('--from <date>', 'Count commits from this day (YYYY-MM-DD); default: 12 calendar months, this one included')
+  .option('--to <date>', 'Count commits up to this day (YYYY-MM-DD)')
+  .option('--provider <provider>', 'Filter by provider (e.g. claude, codex, grok)', 'all')
+  .option('--format <format>', 'Output format: text, json', 'text')
+  .option('--project <name>', 'Show only projects matching name (repeatable)', collect, [])
+  .option('--exclude <name>', 'Exclude projects matching name (repeatable)', collect, [])
+  .action(async (opts) => {
+    assertFormat(opts.format, ['text', 'json'], 'lines')
+    assertProvider(opts.provider, 'lines')
+    const { computeLines, formatLines, linesRange } = await import('./lines.js')
+    await loadPricing()
+    let range = linesRange()
+    try {
+      range = parseDateRangeFlags(opts.from, opts.to) ?? range
+    } catch (err) {
+      console.error(`\n  Error: ${err instanceof Error ? err.message : String(err)}\n`)
+      process.exit(1)
+    }
+    if (opts.format !== 'json') console.log('\n  Reading git, this can take a few minutes...')
+    const report = await computeLines(range, opts.provider, opts.project, opts.exclude)
+    console.log(opts.format === 'json' ? JSON.stringify(report, null, 2) : formatLines(report))
+  })
+
+program
   .command('spend')
   .description('Emit model x project spend flow data')
   .option('-p, --period <period>', 'Analysis period: today, week, 30days, month, all, lifetime', '30days')

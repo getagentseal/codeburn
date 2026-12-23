@@ -1204,14 +1204,15 @@ export function reapOrphanServe(pidFile: string): void {
   try { process.kill(pid, 'SIGTERM') } catch { /* already gone */ }
 }
 
-// `yield` asks git about every session and can run for minutes, so it never
-// waits in or holds the serve queue or a run slot: it runs as its own process,
-// one at a time, and a newer request or stopYield() ends the one before.
-let yieldRun: AbortController | null = null
+// `yield` and `lines` ask git about every session and can run for minutes, so
+// they never wait in or hold the serve queue or a run slot: each runs as its own
+// process, one at a time, and a newer request or stopYield() ends the one before.
+type GitCheck = 'yield' | 'lines'
+const gitRuns: Partial<Record<GitCheck, AbortController>> = {}
 
-export function stopYield(): void {
-  yieldRun?.abort()
-  yieldRun = null
+export function stopYield(check: GitCheck = 'yield'): void {
+  gitRuns[check]?.abort()
+  delete gitRuns[check]
 }
 
 function restartServeAfterMutation(): void {
@@ -1261,16 +1262,17 @@ export function spawnCli(
   // Coalesced calls settle here, BEFORE queueing, so they never hold a slot.
   if (existing && existing.join?.(lane) !== false) return existing.flight
 
-  if (args[0] === 'yield') {
-    stopYield()
+  if (args[0] === 'yield' || args[0] === 'lines') {
+    const check = args[0]
+    stopYield(check)
     const run = new AbortController()
-    yieldRun = run
+    gitRuns[check] = run
     // The CLI stops beating 240s into a yield (src/yield.ts BEAT_BUDGET_MS) and a
     // cold lifetime run measured 577s. The user asked for this one and can stop
     // it, so it gets the cold window; MAX_RUNTIME_MS still bounds it.
-    const flight: Promise<unknown> = runCli(spec, 'yield', DESKTOP_COLD_TIMEOUT_MS, opts.onStderr, run.signal)
+    const flight: Promise<unknown> = runCli(spec, check, DESKTOP_COLD_TIMEOUT_MS, opts.onStderr, run.signal)
       .finally(() => {
-        if (yieldRun === run) yieldRun = null
+        if (gitRuns[check] === run) delete gitRuns[check]
         if (readInflight.get(key)?.flight === flight) readInflight.delete(key)
       })
     readInflight.set(key, { flight })
