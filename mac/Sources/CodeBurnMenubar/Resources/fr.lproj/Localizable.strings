@@ -518,6 +518,7 @@
 "Capacity Dock size" = "Taille du Capacity Dock";
 "Appearance" = "Apparence";
 "Gauge shape" = "Forme de la jauge";
+"Full" = "Épuisé";
 "Dock providers" = "Fournisseurs du dock";
 "Connect a provider from its sidebar page to make it available here." = "Connectez un fournisseur depuis sa page latérale pour le rendre disponible ici.";
 "Needs attention" = "Nécessite attention";

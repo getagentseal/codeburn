@@ -525,6 +525,7 @@
 "Capacity Dock size" = "Capacity Dock size";
 "Appearance" = "Appearance";
 "Gauge shape" = "Gauge shape";
+"Full" = "Full";
 "Dock providers" = "Dock providers";
 "Connect a provider from its sidebar page to make it available here." = "Connect a provider from its sidebar page to make it available here.";
 "Needs attention" = "Needs attention";

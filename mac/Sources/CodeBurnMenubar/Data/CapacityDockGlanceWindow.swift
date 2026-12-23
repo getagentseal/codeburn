@@ -30,6 +30,47 @@ enum CapacityDockGlanceWindowKind: String, CaseIterable, Sendable {
     }
 }
 
+/// What one Capacity Dock gauge draws.
+enum CapacityDockGauge: Equatable {
+    case window(QuotaSummary.Window)
+    /// A limit that stops work is used up. `until` is nil when its reset time
+    /// is not known.
+    case full(QuotaSummary.Window, until: Date?)
+    case unknown
+
+    var percent: Double? {
+        switch self {
+        case .window(let window), .full(let window, _): window.percent
+        case .unknown: nil
+        }
+    }
+
+    var until: Date? {
+        guard case .full(_, let until) = self else { return nil }
+        return until
+    }
+
+    func label(now: Date = Date()) -> String {
+        switch self {
+        case .window(let window): window.percentLabel
+        case .full(_, let until?): Self.waitLabel(until: until, now: now)
+        case .full(_, nil): L("Full")
+        case .unknown: "--"
+        }
+    }
+
+    /// "48m", "3h" or "2d": one unit fits the smallest rail in every language.
+    /// Minutes match the hover card; hours and days round up, so the wait is
+    /// never shown shorter than it is.
+    private static func waitLabel(until: Date, now: Date) -> String {
+        let minutes = max(1, Int(until.timeIntervalSince(now) / 60))
+        if minutes < 60 { return L("%lldm", minutes) }
+        let hours = (minutes + 59) / 60
+        if hours < 24 { return L("%lldh", hours) }
+        return L("%lldd", (hours + 23) / 24)
+    }
+}
+
 /// Pure policy for the Capacity Dock glance: which of a provider's quota
 /// windows its gauge reports, given the stored preference and the windows the
 /// provider actually publishes, and what a click on the gauge switches to.
@@ -44,6 +85,10 @@ enum CapacityDockGlanceWindow {
     /// Labels that mark a short rolling window across the provider adapters:
     /// "5-hour", "Hourly", "Daily", "Current session".
     private static let burstNeedles = ["hour", "session", "daily", "today", "minute"]
+    private static let periodNeedles = billingNeedles + burstNeedles + ["rate limit"]
+    private static let periodSuffixes = ["-day", "-min"]
+    /// Pools that pay for work past a full "Monthly".
+    private static let poolNames = ["Auto", "API", "On-demand", "Team pool", "Team on-demand"]
 
     /// Every window the provider published, `primary` included once.
     static func candidates(_ quota: QuotaSummary?) -> [QuotaSummary.Window] {
@@ -88,12 +133,78 @@ enum CapacityDockGlanceWindow {
         window(resolvedKind(preferred: preferred, quota: quota), quota: quota)
     }
 
+    /// What the gauge draws now. A used-up limit wins over the preferred window:
+    /// a week at 42% must not hide 5 hours that are full.
+    static func gauge(
+        preferred: CapacityDockGlanceWindowKind,
+        quota: QuotaSummary?,
+        now: Date = Date()
+    ) -> CapacityDockGauge {
+        guard let shown = resolvedWindow(preferred: preferred, quota: quota) else { return .unknown }
+        let waits = usedUpGroups(quota, shown: shown).map { wait(for: $0, now: now) }
+        guard !waits.isEmpty else {
+            return shown.percent >= 1 && hasResetSinceReading(shown, now: now) ? .unknown : .window(shown)
+        }
+        guard !waits.contains(.unknown) else { return .unknown }
+        return waits.min { ($0.until ?? .distantFuture) < ($1.until ?? .distantFuture) } ?? .unknown
+    }
+
+    /// The full windows that stop work. Several groups are alternatives: work
+    /// resumes with the first of them.
+    private static func usedUpGroups(
+        _ quota: QuotaSummary?,
+        shown: QuotaSummary.Window
+    ) -> [[QuotaSummary.Window]] {
+        let all = candidates(quota)
+        let groups = Dictionary(grouping: all.filter { $0.percent >= 1 }, by: scope(of:))
+        if let wholeTool = groups[""] {
+            return all.contains { poolNames.contains(name(of: $0)) && $0.percent < 1 } ? [] : [wholeTool]
+        }
+        if all.contains(where: { scope(of: $0).isEmpty }) { return [] }
+        if all.allSatisfy({ groups[scope(of: $0)] != nil }) { return Array(groups.values) }
+        return groups[scope(of: shown)].map { [$0] } ?? []
+    }
+
+    /// Within one group, work resumes with the last full window to reset.
+    private static func wait(for group: [QuotaSummary.Window], now: Date) -> CapacityDockGauge {
+        let waiting = group.filter { !hasResetSinceReading($0, now: now) }
+        if let undated = waiting.first(where: { ($0.resetsAt ?? now) <= now }) {
+            return .full(undated, until: nil)
+        }
+        let last = waiting.max { ($0.resetsAt ?? now) < ($1.resetsAt ?? now) }
+        return last.map { .full($0, until: $0.resetsAt) } ?? .unknown
+    }
+
+    /// The model, model group or pool a window covers: "Opus" for
+    /// "Weekly · Opus", empty for "Weekly".
+    private static func scope(of window: QuotaSummary.Window) -> String {
+        name(of: window)
+            .components(separatedBy: " · ")
+            .filter { part in
+                !matches(part, periodNeedles) && !periodSuffixes.contains { part.lowercased().hasSuffix($0) }
+            }
+            .joined(separator: " · ")
+    }
+
+    private static func name(of window: QuotaSummary.Window) -> String {
+        window.storageLabel ?? window.label
+    }
+
+    /// The reading is older than the window's reset, so nothing is known about
+    /// the new cycle yet.
+    private static func hasResetSinceReading(_ window: QuotaSummary.Window, now: Date) -> Bool {
+        guard let resetsAt = window.resetsAt, resetsAt <= now else { return false }
+        return (window.fetchedAt ?? .distantPast) < resetsAt
+    }
+
     /// Whether this provider has two distinct horizons to switch between. A
     /// provider that reports one window — or whose short window *is* its
     /// billing window — offers nothing to switch, so the gauge keeps its
-    /// existing click behaviour there.
-    static func isSwitchable(quota: QuotaSummary?) -> Bool {
-        guard let billing = window(.billing, quota: quota),
+    /// existing click behaviour there. The same goes for a full limit that holds
+    /// the gauge on both horizons.
+    static func isSwitchable(quota: QuotaSummary?, now: Date = Date()) -> Bool {
+        guard gauge(preferred: .billing, quota: quota, now: now) != gauge(preferred: .burst, quota: quota, now: now),
+              let billing = window(.billing, quota: quota),
               let burst = window(.burst, quota: quota) else { return false }
         return billing != burst
     }
