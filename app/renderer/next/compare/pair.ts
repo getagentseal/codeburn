@@ -42,7 +42,9 @@ export function keepPair(pair: Pair<string>): void {
 /** The chosen two where these days have them, else the ones used the most. Other pages know a model by its name. */
 export function pairOf(models: ModelStats[], chosen: Pair<string> | null): Pair<string> | null {
   const find = (chosen: string | undefined) => (models.find(model => model.model === chosen) ?? models.find(model => chosen && model.name === chosen))?.model
-  const next = (not: string | undefined) => models.find(model => model.model !== not)?.model
+  // The list is by cost, where a few lines of an imported bill come before a model that did hundreds of prompts.
+  const used = [...models].sort((a, b) => b.totalTurns - a.totalTurns)
+  const next = (not: string | undefined) => used.find(model => model.model !== not)?.model
   const b = find(chosen?.b), first = find(chosen?.a)
   const a = first && first !== b ? first : next(b)
   const other = b ?? next(a)

@@ -19,6 +19,7 @@ describe('which two', () => {
   const models = ['x', 'y', 'z'].map(id => modelOf(id, { model: id }))
   it('starts with the two used the most', () => {
     expect(pairOf(models, null)).toEqual({ a: 'x', b: 'y' })
+    expect(pairOf([modelOf('dear', { model: 'dear', cost: 900, totalTurns: 4 }), ...models], null)).toEqual({ a: 'x', b: 'y' })
     expect(pairOf(models.slice(0, 1), null)).toBeNull()
     expect(pairOf([], null)).toBeNull()
   })
