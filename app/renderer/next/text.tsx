@@ -31,6 +31,9 @@ export function useCostText() {
   return (amount: number, guess = whole, rounded = false) => costText(amount, guess, rounded)
 }
 
+/** A session without a title. A helper stands alone only where the session that started it is not there. */
+export const unnamedText = (id: string, tool: string, project: string) => id.startsWith('agent-') ? t('next.sess.unnamed.helper', { project }) : t('next.sess.unnamed', { tool, project })
+
 /** "40 helpers". */
 export const helpersText = (count: number) => t(`next.sess.helpers.${count === 1 ? 'one' : 'other'}`, { count: count.toLocaleString(localeTag()) })
 

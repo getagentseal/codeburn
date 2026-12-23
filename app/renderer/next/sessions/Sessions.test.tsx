@@ -8,6 +8,7 @@ import { setCurrentLocale } from '../../i18n'
 import { setActiveCurrency } from '../../lib/format'
 import { EMPTY_FILTERS, type InvestigationFilters } from '../../lib/investigation'
 import type { SessionDrillRow, YieldJsonReport } from '../../lib/types'
+import { sessionRowKey } from '../../sections/Sessions'
 import { Place } from '../place'
 import { rowSample, whySample } from './sample'
 import { SessionsPage, type SessionsProps } from './Sessions'
@@ -265,6 +266,25 @@ describe('opening', () => {
     fireEvent.change(field, { target: { value: 's' } })
     await waitFor(() => expect(names()).toHaveLength(2))
     expect([document.activeElement, scroller.scrollTop]).toEqual([field, 0])
+  })
+  it('keeps rows of one id apart, in the list and when one is opened', async () => {
+    const twins = [1, 2, 3].map(cost => row({ sessionId: 'import', title: `Day ${cost}`, cost, startedAt: at(21, cost) }))
+    const wrong = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await show([...twins, row({ sessionId: 'import', title: 'Day 4', cost: 4, startedAt: at(21, 3) })], {})
+    expect(names()).toEqual(['Day 4', 'Day 3', 'Day 2', 'Day 1'])
+    expect(new Set([...document.querySelectorAll<HTMLElement>('[data-session]')].map(name => name.dataset.session)).size).toBe(4)
+    expect(wrong).not.toHaveBeenCalled()
+    wrong.mockRestore()
+    fireEvent.click(line('Day 1'))
+    expect(await screen.findByRole('heading', { level: 2, name: 'Day 1' })).toBeInTheDocument()
+    cleanup(); clearPolledMemo()
+    // A link from another page knows only what they share.
+    await show(twins, { open: sessionRowKey(twins[0]!) })
+    expect(await screen.findByRole('heading', { level: 2, name: 'Day 1' })).toBeInTheDocument()
+  })
+  it('calls a helper whose session is not there a helper', async () => {
+    await show([row({ sessionId: 'agent-a1', title: '', place: { key: 'k', name: 'shop' } }), row({ title: '', cost: 0.5, place: { key: 'k', name: 'shop' } })])
+    expect(names()).toEqual(['Helper in shop', 'Claude in shop'])
   })
   it('opens the session of a helper by the key of the helper, and leaves a key that is gone', async () => {
     const child = row({ title: 'Child' }), parent = row({ title: 'Parent', subagents: [child] as SessionDrillRow['subagents'] })

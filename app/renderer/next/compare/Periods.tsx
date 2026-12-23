@@ -398,7 +398,7 @@ function Sessions({ by, row, name, basis, unpriced, provider, account, refreshTo
         <div className="cb-list cb-compare-sessions" style={{ '--cols': 'minmax(0, 1fr) max-content max-content' }}>
           <p className="cb-cols"><span>{t('next.compare.sessions.one')}</span><Head look="cb-was" range={before} /><Head look="cb-is" range={now} /></p>
           {list.slice(0, LISTED).map(session => {
-            const title = sessionName({ name: session.name ?? session.title, provider: session.provider, place: session.place ?? shortenProjectPath(session.project, 1) }, toolName)
+            const title = sessionName({ name: session.name ?? session.title, sessionId: session.sessionId, provider: session.provider, place: session.place ?? shortenProjectPath(session.project, 1) }, toolName)
             return (
               <button key={session.identity} type="button" className="cb-row" onClick={() => onInspect(session.callsB > 0 ? now : before, sessionFilters(session), sessionRowKey(session))}>
                 <span><b className="cb-cut">{title}</b><small className="cb-cut">{[session.place ?? shortenProjectPath(session.project, 1), toolName(session.provider), session.startedAt && shortDay(localDay(session.startedAt))].filter(Boolean).join(', ')}</small></span>

@@ -61,7 +61,7 @@ export function LiveCard({ block, sessions, minutes, then, provider, today, tool
               <>
                 <span className="cb-mark"><ProviderLogo provider={live.provider} /></span>
                 <span className="cb-today-name">
-                  <b className="cb-cut">{nameOf(worked ?? { tool: live.provider, project }, toolName)}</b>
+                  <b className="cb-cut">{nameOf(worked ?? { id: live.id, tool: live.provider, project }, toolName)}</b>
                   <small className="cb-cut">{[worked?.title && project, old && t('next.today.live.began', { when: pastText(began, Date.now()) }), t('next.today.live.last', { time: clockText(new Date(live.lastActivityAt)) })].filter(Boolean).join(', ')}</small>
                 </span>
                 <span className="pic">{full !== null && <><span className="cb-meter"><i style={{ '--v': `${full * 100}%` }} /></span><small>{t('next.today.live.context', { share: percentText(full) })}</small></>}</span>

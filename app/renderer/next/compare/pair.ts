@@ -3,7 +3,7 @@ import { formatMoney, isEstimatedCost, leastMoney, shortMoney } from '../../lib/
 import type { CategoryComparison, ComparePrompts, ModelStats, PromptCosts, PromptSession } from '../../lib/types'
 import { kindOfWork } from '../names'
 import { fineMoney } from '../sessions/why'
-import { percentText } from '../text'
+import { percentText, unnamedText } from '../text'
 
 /** Under five sessions a typical cost says nothing, and under twenty edits a share of them doesn't either. */
 export const ENOUGH_SESSIONS = 5
@@ -132,7 +132,7 @@ export function middleOf(values: number[]): number | null {
 }
 
 /** Its title or first prompt, else where it ran. */
-export const sessionName = (session: Pick<PromptSession, 'name' | 'provider' | 'place'>, toolName: (id: string) => string) => session.name || t('next.sess.unnamed', { tool: toolName(session.provider), project: session.place })
+export const sessionName = (session: Pick<PromptSession, 'name' | 'sessionId' | 'provider' | 'place'>, toolName: (id: string) => string) => session.name || unnamedText(session.sessionId, toolName(session.provider), session.place)
 
 export const perPrompt = (session: PromptSession) => session.cost / session.prompts
 

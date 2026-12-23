@@ -218,7 +218,7 @@ export function restOf(pulls: Pulls, current: number, block: OverviewBlock | und
   return { total, pulls: inside, before, without, gone: missing ? round(left - without) : 0, outside }
 }
 
-export type Loose = { key: string; name?: string; project?: string; tool: string; at: number; cost: number; estimated: boolean; filters: InvestigationFilters }
+export type Loose = { id: string; key: string; name?: string; project?: string; tool: string; at: number; cost: number; estimated: boolean; filters: InvestigationFilters }
 
 /** The costliest sessions that belong to no pull request, and how many there are. Null while runs don't say their session. */
 export function looseOf(pulls: Pulls, block: OverviewBlock | undefined): { count: number; list: Loose[] } | null {
@@ -229,7 +229,7 @@ export function looseOf(pulls: Pulls, block: OverviewBlock | undefined): { count
   const list = sessions.list.flatMap(([id, tool, project, , minutes, cost, , estimated, folder, title]): Loose[] => {
     const provider = sessions.tools[tool]!
     if (tied.has(`${provider}\0${id}`) || cost <= 0) return []
-    return [{ key: `${provider}\0${sessions.folders[folder]}\0${id}`, ...(title ? { name: title } : {}), ...(sessions.projects[project] ? { project: sessions.projects[project] } : {}), tool: provider, at: minutes * 60_000, cost, estimated: !!estimated, filters: sessionFilters({ provider, sessionId: id }) }]
+    return [{ id, key: `${provider}\0${sessions.folders[folder]}\0${id}`, ...(title ? { name: title } : {}), ...(sessions.projects[project] ? { project: sessions.projects[project] } : {}), tool: provider, at: minutes * 60_000, cost, estimated: !!estimated, filters: sessionFilters({ provider, sessionId: id }) }]
   })
   return { count: Math.max(list.length, sessions.count - tied.size), list }
 }

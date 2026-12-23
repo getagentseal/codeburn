@@ -156,7 +156,7 @@ function Group({ data, band, names, sessions, toolName, places, ways }: { data: 
   const behind = SIDES.flatMap(which => sessionsBehind(both[which].kept).map(row => ({ ...row, side: which }))).sort((x, y) => y.cost - x.cost || y.edits - x.edits)
   const named = (row: EditSession) => {
     const found = SIDES.flatMap(which => sessions?.[which].list ?? []).find(session => session.sessionId === row.sessionId && session.provider === row.provider)
-    return { name: sessionName(found ?? { provider: row.provider, place: places.get(row.project) ?? shortenProjectPath(row.project, 1) }, toolName), place: found?.place ?? places.get(row.project) ?? shortenProjectPath(row.project, 1) }
+    return { name: sessionName(found ?? { sessionId: row.sessionId, provider: row.provider, place: places.get(row.project) ?? shortenProjectPath(row.project, 1) }, toolName), place: found?.place ?? places.get(row.project) ?? shortenProjectPath(row.project, 1) }
   }
   if (total(({ kept }) => kept.length) === 0) return <p className="cb-empty">{t('next.compare.alike.nothing')}</p>
   return <>

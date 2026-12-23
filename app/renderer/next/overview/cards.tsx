@@ -102,7 +102,7 @@ export function SessionDots({ block, ways }: { block: OverviewBlock; ways: Ways 
   const dots = list.map((session, i) => {
     const [id, , , model, minutes, cost, prompts, estimated, folder, title] = session
     const project = sessions.projects[session[2]], begun = new Date(minutes * MINUTE)
-    const tool = sessions.tools[session[1]], name = sessionName({ title, tool, project }, providerLabel)
+    const tool = sessions.tools[session[1]], name = sessionName({ title, id, tool, project }, providerLabel)
     const open = () => ways.sessions(sessionFilters({ provider: tool, sessionId: id }), `${tool}\u0000${sessions.folders[folder]}\u0000${id}`)
     const amount = money(cost, !!estimated)
     return {

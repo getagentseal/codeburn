@@ -6,7 +6,6 @@ import { formatCompact, formatCount, formatMoney, isEstimatedCost } from '../../
 import type { IncludedRow } from '../../lib/investigation'
 import { localDateKey } from '../../lib/period'
 import type { CliError, DateRange, Period, SessionRow } from '../../lib/types'
-import { sessionRowKey } from '../../sections/Sessions'
 import type { Check } from '../check'
 import { shiftDays } from '../frame/dates'
 import { Segments } from '../frame/Segments'
@@ -88,11 +87,12 @@ type Props = {
   counts: ReadonlyMap<Outcome, number>
   outcome: Outcome | null
   onOutcome: (outcome: Outcome | null) => void
+  keyOf: (row: SessionRow) => string
   onOpen: (row: SessionRow) => void
 }
 
 export function SessionList(props: Props) {
-  const { entries, period, range, group, onGroup, sort, onSort, visible, onVisible, toolName, unpriced, error, total, covers, part, query, onClear, accounts, account, onAccount, work, results, counts, outcome, onOutcome, onOpen } = props
+  const { entries, period, range, group, onGroup, sort, onSort, visible, onVisible, toolName, unpriced, error, total, covers, part, query, onClear, accounts, account, onAccount, work, results, counts, outcome, onOutcome, keyOf, onOpen } = props
   const today = localDateKey(new Date())
   const cost = entries.reduce((sum, entry) => sum + entry.cost, 0)
   const tokens = entries.reduce((sum, { row }) => sum + allTokens(row), 0)
@@ -146,7 +146,7 @@ export function SessionList(props: Props) {
           {shown.map(({ group: of, entries: rows }) => (
             <tbody key={of.key}>
               {group !== 'none' && <tr className="cb-over"><th colSpan={columns.length} scope="rowgroup"><span className="cb-over-line"><b className="cb-cut">{groupName(of, group, today, toolName)}</b><span className="cb-sub">{t('next.sess.group.sum', { sessions: formatCount(of.entries.length, 'session'), amount: sumText(of.entries, unpriced) ?? t('next.sess.unpriced') })}</span></span></th></tr>}
-              {rows.map(entry => <Row key={sessionRowKey(entry.row)} entry={entry} today={today} group={group} results={results} unpriced={unpriced} toolName={toolName} onOpen={onOpen} />)}
+              {rows.map(entry => <Row key={keyOf(entry.row)} id={keyOf(entry.row)} entry={entry} today={today} group={group} results={results} unpriced={unpriced} toolName={toolName} onOpen={onOpen} />)}
             </tbody>
           ))}
         </table>
@@ -164,7 +164,7 @@ function groupName(group: RowGroup, by: Group, today: string, toolName: ToolName
   return group.key ? dayText(group.key, today) : t('next.sess.noDay')
 }
 
-function Row({ entry: { row, cost }, today, group, results, unpriced, toolName, onOpen }: { entry: IncludedRow; today: string; group: Group; results: Results | null; unpriced: readonly string[]; toolName: ToolName; onOpen: (row: SessionRow) => void }) {
+function Row({ id, entry: { row, cost }, today, group, results, unpriced, toolName, onOpen }: { id: string; entry: IncludedRow; today: string; group: Group; results: Results | null; unpriced: readonly string[]; toolName: ToolName; onOpen: (row: SessionRow) => void }) {
   const helpers = row.subagents?.length ?? 0
   const outcome = outcomeOf(results, row)
   const paid = costOf(row, cost, unpriced)
@@ -174,7 +174,7 @@ function Row({ entry: { row, cost }, today, group, results, unpriced, toolName, 
         <span className="cb-session">
           <span className="cb-mark"><ProviderLogo provider={row.provider} /></span>
           <span>
-            <button type="button" className="cb-cut" data-session={sessionRowKey(row)}>{nameOf(row, toolName)}</button>
+            <button type="button" className="cb-cut" data-session={id}>{nameOf(row, toolName)}</button>
             <span className="cb-hint cb-cut">
               {[group !== 'project' && projectOf(row), modelsText(row.models), helpers > 0 && t(`next.sess.helpers.${helpers === 1 ? 'one' : 'other'}`, { count: helpers })].filter(Boolean).join(', ')}
               {row.retained && <span title={t('next.sess.gone.hint', { day: plainDay(row.retained.since) })}>, {t('next.sess.gone')}</span>}

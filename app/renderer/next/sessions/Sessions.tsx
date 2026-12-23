@@ -15,7 +15,7 @@ import { Ghost, Page } from '../overview/Card'
 import { useKept } from '../place'
 import { SessionList } from './List'
 import { SessionPage } from './Session'
-import { type Group, outcomeOf, type Outcome, readSort, resultsOf, searchRows, sortRows, sortText } from './rows'
+import { type Group, outcomeOf, type Outcome, readSort, resultsOf, rowKeys, searchRows, sortRows, sortText } from './rows'
 
 export type SessionsProps = {
   period: Period
@@ -96,11 +96,12 @@ export function SessionsPage({ period, provider, account: limit, range, refreshT
   const only = outcome && counts.has(outcome) ? outcome : null
   const listed = useMemo(() => sortRows(only ? found.filter(({ row }) => outcomeOf(results, row) === only) : found, sort, results, toolName), [found, only, sort, results, toolName])
 
-  const openRow = open === null ? undefined : rowForKey(rows, open)
+  const keys = useMemo(() => rowKeys(rows), [rows]), keyOf = useCallback((row: SessionRow) => keys.get(row) ?? sessionRowKey(row), [keys])
+  const openRow = open === null ? undefined : rows.find(row => keyOf(row) === open) ?? rowForKey(rows, open)
   const gone = open !== null && !!data && !openRow
   useLayoutEffect(() => { if (gone) onGone() }, [gone])
 
-  const openSession = useCallback((row: SessionRow) => onOpen(sessionRowKey(row)), [onOpen])
+  const openSession = useCallback((row: SessionRow) => onOpen(keyOf(row)), [keyOf, onOpen])
 
   if (!data) {
     if (error) return <CliErrorPanel error={error} subject={t('common.subject.sessions')} />
@@ -110,7 +111,7 @@ export function SessionsPage({ period, provider, account: limit, range, refreshT
   return (
     <Page>
       {openRow
-        ? <SessionPage key={sessionRowKey(openRow)} row={openRow} rows={rows} filters={filters} toolName={toolName} workName={workName} work={work} results={results} unpriced={unpriced} period={period} provider={provider} limit={limit} range={days} onBack={() => onOpen(null)} onOpen={onOpen} />
+        ? <SessionPage key={keyOf(openRow)} row={openRow} rows={rows} filters={filters} toolName={toolName} workName={workName} work={work} results={results} unpriced={unpriced} period={period} provider={provider} limit={limit} range={days} onBack={() => onOpen(null)} onOpen={onOpen} />
         : (
           <SessionList
             entries={listed} covers={covers} period={period} range={range} group={group} onGroup={setGroup} sort={sort} onSort={column => onSort(sortText(sort, column))}
@@ -119,7 +120,7 @@ export function SessionsPage({ period, provider, account: limit, range, refreshT
             part={chosen ? { full: listed.reduce((sum, entry) => sum + entry.row.cost, 0), unsplit: picked.unattributable } : null}
             query={words.trim()} onClear={words.trim() ? () => onQuery('') : chosen ? () => onFilters(EMPTY_FILTERS) : undefined}
             accounts={accounts} account={account} onAccount={setAccount}
-            work={work} results={results} counts={counts} outcome={only} onOutcome={setOutcome} onOpen={openSession}
+            work={work} results={results} counts={counts} outcome={only} onOutcome={setOutcome} keyOf={keyOf} onOpen={openSession}
           />
         )}
     </Page>
