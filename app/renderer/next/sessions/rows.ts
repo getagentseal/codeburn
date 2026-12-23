@@ -9,7 +9,7 @@ import { sessionRowKey } from '../../sections/Sessions'
 
 export type Outcome = 'committed' | 'notShipped' | 'reverted' | 'unclear'
 export const OUTCOMES: readonly Outcome[] = ['committed', 'notShipped', 'reverted', 'unclear']
-const OUTCOME_OF: Record<YieldCategory, Outcome> = { productive: 'committed', abandoned: 'notShipped', reverted: 'reverted', ambiguous: 'unclear', untracked: 'unclear' }
+export const OUTCOME_OF: Record<YieldCategory, Outcome> = { productive: 'committed', abandoned: 'notShipped', reverted: 'reverted', ambiguous: 'unclear', untracked: 'unclear' }
 
 export type Results = Map<string, YieldJsonReport['details'][number]>
 
