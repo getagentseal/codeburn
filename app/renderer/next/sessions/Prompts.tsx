@@ -5,11 +5,12 @@ import { formatStepDuration, offset, storyMarkdown, storyOf } from '../../lib/st
 import type { SessionWhy, WhyTurn } from '../../lib/types'
 import { tipOn, type TipText } from '../charts/Tip'
 import { Segments } from '../frame/Segments'
+import { KIND_COLORS, kindName, tokenKinds } from '../kinds'
 import { clockText } from '../text'
 import { Copy } from './Copy'
 import { Helpers } from './Helpers'
 import { Shortened, Steps, type StepKind } from './Steps'
-import { callsOf, fineMoney, HELPERS, KINDS, many, paidText, sizeOf, standoutsOf, sum, tokensText, type Reason } from './why'
+import { callsOf, fineMoney, HELPERS, many, paidText, sizeOf, standoutsOf, sum, tokensText, type Reason } from './why'
 
 export type View = {
   /** The number of the prompt that is shown. */
@@ -41,8 +42,8 @@ export function paidTip(turn: WhyTurn): TipText {
   return {
     name: t('next.sess.nthPrompt', { n: turn.i }), amount: paidText(turn),
     lines: [
-      ...KINDS.map(([kind, color]) => ({ name: t('next.sess.kind.tokens', { kind: t(`next.sess.kind.${kind}`), tokens: tokensText(turn.tokens[kind]) }), amount: fineMoney(turn.parts[kind]), color })),
-      ...turn.parts.webSearch > 0 ? [{ name: t('next.sess.kind.webSearch'), amount: fineMoney(turn.parts.webSearch), color: 'var(--series-rest)' }] : [],
+      ...tokenKinds().map(({ kind, name, color }) => ({ name: t('next.sess.kind.tokens', { kind: name, tokens: tokensText(turn.tokens[kind]) }), amount: fineMoney(turn.parts[kind]), color })),
+      ...turn.parts.webSearch > 0 ? [{ name: kindName('web'), amount: fineMoney(turn.parts.webSearch), color: KIND_COLORS.web }] : [],
       ...turn.helperCost > 0 ? [{ name: t('next.sess.kind.helpers'), amount: fineMoney(turn.helperCost), color: HELPERS }] : [],
     ],
   }

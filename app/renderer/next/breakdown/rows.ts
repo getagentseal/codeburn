@@ -1,4 +1,5 @@
 import type { BreakdownDetail, BreakdownModel, BreakdownWork, MenubarPayload, OverviewBlock, OverviewRow } from '../../lib/types'
+import { KINDS, type Kind } from '../kinds'
 import { columnsOf, mostlyKnown, rowId, type Column, type Compared, type SplitBy } from '../overview/story'
 
 export const USES = ['command', 'skill', 'server', 'helper'] as const
@@ -213,7 +214,6 @@ export function sorted(items: Item[], { by, up }: Sort): Item[] {
 
 // --- what the tokens of each model cost ---
 
-export const KINDS = ['input', 'cacheWrite', 'cacheRead', 'output', 'web'] as const
 export type TokenRow = Omit<BreakdownModel, 'tool' | 'toolName' | 'parts'> & { tools: string[]; parts?: number[] }
 
 /** One row for each model, with the tools it was used in. */
@@ -232,7 +232,7 @@ export function tokenRows(models: BreakdownModel[]): TokenRow[] {
 }
 
 /** What each kind of token costs in all, and the largest of them. Null while more than a tenth of the cost can't be split. */
-export function kindsOf(rows: TokenRow[]): { sums: number[]; total: number; missing: number; top: typeof KINDS[number] } | null {
+export function kindsOf(rows: TokenRow[]): { sums: number[]; total: number; missing: number; top: Kind } | null {
   const sums = KINDS.map((_, i) => sum(rows, row => row.parts?.[i] ?? 0)), total = sum(rows, row => row.cost), split = sum(sums, part => part)
   if (!(split > 0) || !mostlyKnown(Math.abs(total - split), total)) return null
   return { sums, total, missing: sum(rows, row => row.parts ? 0 : row.cost), top: KINDS[sums.indexOf(Math.max(...sums))]! }

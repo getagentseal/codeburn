@@ -50,3 +50,7 @@
   .cb :is(.cb-page[aria-current], .cb-option[aria-checked=true], .cb-segments [aria-pressed=true]) { outline: 2px solid Highlight; outline-offset: -2px; }
   .cb :is(.cb-button, .cb-chip, .cb-menu, .cb-segments, .cb-tile) { border: 1px solid CanvasText; }
 }
+
+/* What a step was paid for: the plain words under the name, and room between two numbers. */
+.cb .cb-paid small { display: block; padding-left: 12px; font-size: 13px; }
+.cb .cb-paid :is(th, td) + :is(th, td) { padding-left: var(--space-12); white-space: nowrap; }

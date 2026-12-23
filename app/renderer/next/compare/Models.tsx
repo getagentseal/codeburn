@@ -224,8 +224,8 @@ function All({ report, names }: { report: CompareJsonReport; names: Pair<string>
       amount('next.compare.all.prompts', model => whole(model.totalTurns)), amount('next.compare.all.edits', model => whole(model.editTurns)), style('fast', 'Fast mode usage'), amount('next.compare.all.days', days),
     ],
     [
-      amount('next.over.figures.newInput', model => formatCompact(model.inputTokens)), amount('next.over.figures.output', model => formatCompact(model.outputTokens)),
-      amount('next.over.figures.cacheRead', model => formatCompact(model.cacheReadTokens)), amount('next.over.figures.cacheWrite', model => formatCompact(model.cacheWriteTokens)),
+      amount('next.over.figures.newInput', model => formatCompact(model.inputTokens)), amount('next.over.figures.cacheWrite', model => formatCompact(model.cacheWriteTokens)),
+      amount('next.over.figures.cacheRead', model => formatCompact(model.cacheReadTokens)), amount('next.over.figures.output', model => formatCompact(model.outputTokens)),
       style('corrected', 'Self-correction'), style('helpers', 'Delegation rate'), style('planning', 'Planning rate'),
     ],
   ]

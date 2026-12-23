@@ -10,6 +10,7 @@ import type { OverviewHeadlineSnapshot } from '../../lib/overviewSnapshot'
 import type { CombinedUsage, DateRange, MenubarPayload, OverviewBlock, Period, Scope } from '../../lib/types'
 import type { TipLine } from '../charts/Tip'
 import { useCheck, type Check } from '../check'
+import { tokenKinds } from '../kinds'
 import { asOfText, changeText, monthName, pastText, percentText, plainDay, whenText } from '../text'
 import { ChartCard } from './ChartCard'
 import { FigureList, type Figure } from '../Figures'
@@ -177,12 +178,7 @@ export function Figures({ data, block, compared, cost, when, dims, combined: com
   const each = (n: number, text: (n: number) => string) => sessions > 0 ? t(partial ? 'next.over.figures.eachAtMost' : 'next.over.figures.each', { amount: text(n / sessions) }) : ''
   const rework = combined ? 0 : current.retryTax?.totalUSD ?? 0
   const cache = cached(own), edits = clean(own) ?? (block || combined ? null : current.oneShotRate)
-  const kinds: TipLine[] = [
-    { name: t('next.over.figures.newInput'), amount: formatCompact(own.inputTokens), color: 'var(--series-1)' },
-    { name: t('next.over.figures.output'), amount: formatCompact(own.outputTokens), color: 'var(--series-2)' },
-    { name: t('next.over.figures.cacheRead'), amount: formatCompact(own.cacheReadTokens), color: 'var(--series-3)' },
-    { name: t('next.over.figures.cacheWrite'), amount: formatCompact(own.cacheWriteTokens), color: 'var(--series-4)' },
-  ]
+  const kinds: TipLine[] = tokenKinds().map(({ kind, name, color }) => ({ name, amount: formatCompact(own[`${kind}Tokens`]), color }))
   const shipped = check?.report && shippedOf(check.report), old = shipped && check!.old ? pastText(check!.at!, Date.now()) : null
   const helpers = combined ? 0 : block?.sessions.helpers ?? 0
   const more = [helpers > 0 && t('next.over.figures.helpers', { sessions: formatCount(helpers, 'session') }), partial && sessionCountHelp()].filter(Boolean).join(' ')

@@ -2,6 +2,7 @@ import { localeTag, t } from '../../i18n'
 import { formatCompact, formatMoney, isEstimatedCost, leastMoney, sessionCacheHitPercent } from '../../lib/format'
 import { at, context, formatStepDuration, isSpawn, requestsOf, span, tookOf, type ModelStep, type ToolStep } from '../../lib/story'
 import type { SessionDrillRow, SessionWhy, WhyAgent, WhyFinding, WhyParts, WhyStep, WhyTokens, WhyTurn } from '../../lib/types'
+import { KIND_COLORS, kindName, tokenKinds } from '../kinds'
 import { percentText } from '../text'
 
 export const sum = <T>(list: readonly T[], of: (item: T) => number) => list.reduce((all, item) => all + of(item), 0)
@@ -13,10 +14,9 @@ export const many = (key: string, count: number, rest: Record<string, string | n
 /** Money that is there but rounds to nothing says so. */
 export const fineMoney = (amount: number) => amount > 0 && formatMoney(amount) === formatMoney(0) ? t('next.sess.under', { amount: leastMoney() }) : formatMoney(amount)
 
-/** What tokens are paid for, each in the color it has on the whole page. */
-export const KINDS = [['output', 'var(--series-1)'], ['cacheRead', 'var(--series-2)'], ['cacheWrite', 'var(--series-3)'], ['input', 'var(--series-4)']] as const
-export type Kind = typeof KINDS[number][0]
-export const HELPERS = 'var(--series-5)'
+/** What each kind of token is here, in plain words. */
+export const paidKinds = () => tokenKinds().map(one => ({ ...one, hint: one.kind === 'input' ? undefined : t(`next.sess.kind.${one.kind}`) }))
+export const HELPERS = 'color-mix(in oklab, var(--series-1) 30%, var(--tile))'
 
 // --- why it cost this much ---
 
@@ -123,14 +123,14 @@ export function reasonsOf(why: SessionWhy): Reason[] {
 
 // --- what each prompt took ---
 
-type Part = { name: string; color: string; hatched?: boolean; values: number[] }
+type Part = { name: string; hint?: string; color: string; hatched?: boolean; values: number[] }
 
 /** The money of every prompt by what it was paid for. What a tool doesn't split has a part of its own. */
 export function costParts(turns: WhyTurn[]): Part[] {
   const known = (parts: WhyParts) => parts.input + parts.output + parts.cacheRead + parts.cacheWrite + parts.webSearch
   return [
-    ...KINDS.map(([kind, color]) => ({ name: t(`next.sess.kind.${kind}`), color, values: turns.map(turn => turn.parts[kind]) })),
-    { name: t('next.sess.kind.webSearch'), color: 'var(--series-rest)', values: turns.map(turn => turn.parts.webSearch) },
+    ...paidKinds().map(({ kind, ...one }) => ({ ...one, values: turns.map(turn => turn.parts[kind]) })),
+    { name: kindName('web'), color: KIND_COLORS.web, values: turns.map(turn => turn.parts.webSearch) },
     { name: t('next.sess.kind.helpers'), color: HELPERS, values: turns.map(turn => turn.helperCost) },
     { name: t('next.sess.kind.unsplit'), color: 'var(--series-rest)', hatched: true, values: turns.map(turn => { const rest = turn.cost - known(turn.parts); return rest > Math.max(0.005, turn.cost * 0.01) ? rest : 0 }) },
   ].filter(part => part.values.some(value => value > 0))

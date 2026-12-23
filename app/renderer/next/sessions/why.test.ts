@@ -40,7 +40,7 @@ describe('what a prompt took', () => {
   it('adds up to the cost of the session without its background calls', () => {
     const why = whySample(), parts = costParts(why.turns)
     expect(sum(parts, part => sum(part.values, value => value))).toBeCloseTo(why.cost - why.backgroundCost! + why.helperCost, 6)
-    expect(parts.map(part => part.name)).toEqual(['Writing', 'Re-reading the conversation', 'Adding to the conversation', 'New input', 'Helpers'])
+    expect(parts.map(part => part.name)).toEqual(['New input', 'Written to cache', 'Read from cache', 'Output', 'Helpers'])
   })
   it('shows what a tool does not split as a part of its own', () => {
     const turn = turnOf(1, T, 'x', [call(0, 1, [1, 1, 1, 1])], { cost: 5, parts: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, webSearch: 0 } })

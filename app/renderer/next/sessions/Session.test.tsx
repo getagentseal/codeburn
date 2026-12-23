@@ -279,7 +279,7 @@ describe('each prompt', () => {
     await show(why)
     const rows = () => [...document.querySelectorAll('.cb-paid tbody tr')].map(line => [...(line as HTMLTableRowElement).cells].map(cell => cell.textContent!.trim()))
     fireEvent.click(document.querySelector('[data-step="0"]')!)
-    expect(rows()).toEqual([['Writing', '700', ''], ['Re-reading the conversation', '12K', ''], ['Adding to the conversation', '32K', ''], ['New input', '4K', ''], ['Total', '48.7K', 'No price']])
+    expect(rows()).toEqual([['New input', '4K', ''], ['Written to cache Adding to the conversation', '32K', ''], ['Read from cache Re-reading the conversation', '12K', ''], ['Output Writing', '700', ''], ['Total', '48.7K', 'No price']])
     fireEvent.click(document.querySelector('[data-step="5"]')!)
     expect(rows().at(-1)).toEqual(['Total', '60.1K', '$0.05'])
     expect(document.querySelectorAll('.cb-inside')).toHaveLength(1)
@@ -553,7 +553,7 @@ describe('without steps', () => {
     expect(document.querySelector('.cb-ghost, .cb-prompts, .cb-reasons')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Replay this session' })).toBeNull()
     expect(document.body.textContent).toContain('cursor')
-    expect(facts().Written).toContain('tokens')
+    expect(facts().Output).toContain('tokens')
   })
   it('says what to do about it when the app knows', async () => {
     mocks.getSessionWhy.mockRejectedValue({ kind: 'not-found', message: 'spawn codeburn ENOENT' })

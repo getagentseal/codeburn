@@ -18,6 +18,7 @@ import { dayOf, rangeText, shiftDays } from '../frame/dates'
 import { Popover } from '../frame/Popover'
 import { Segments } from '../frame/Segments'
 import { Icon } from '../icons'
+import { tokenKinds } from '../kinds'
 import { Card, Ghost, Page } from '../overview/Card'
 import { longDay, percentText, plainDay, shortDay, weekdayName } from '../text'
 import { Courses, Stairs, type Stair } from './charts'
@@ -416,9 +417,8 @@ const localDay = (iso: string) => { const when = new Date(iso); return `${when.g
 
 function Includes({ report, basis }: { report: PeriodDiffReport; basis: Basis }) {
   const { A, B } = report.totals, { before, now } = basis
-  const kinds = [['newInput', 'inputTokens'], ['output', 'outputTokens'], ['cacheRead', 'cacheReadTokens'], ['cacheWrite', 'cacheWriteTokens']] as const
   const rows = [
-    ...kinds.map(([key, field]) => rowOf(basis, key, t(`next.over.figures.${key}`), A[field], B[field], formatCompact)),
+    ...tokenKinds().map(({ kind, name }) => rowOf(basis, kind, name, A[`${kind}Tokens`], B[`${kind}Tokens`], formatCompact)),
     ...(A.estimatedCostUSD + B.estimatedCostUSD > 0 ? [rowOf(basis, 'estimated', t('next.compare.includes.estimated'), A.estimatedCostUSD, B.estimatedCostUSD, cost => amountText(cost, true))] : []),
     ...(A.savingsUSD + B.savingsUSD > 0 ? [rowOf(basis, 'saved', t('next.compare.includes.saved'), A.savingsUSD, B.savingsUSD, cost => amountText(cost))] : []),
   ]

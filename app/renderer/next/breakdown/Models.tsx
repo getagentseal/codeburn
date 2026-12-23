@@ -7,16 +7,15 @@ import type { BreakdownBlock, MenubarPayload } from '../../lib/types'
 import { tipOn, useMarks, walkMarks, type TipLine } from '../charts/Tip'
 import { Card } from '../overview/Card'
 import type { Ways } from '../overview/open'
+import { KIND_COLORS, kindName, KINDS } from '../kinds'
 import { useKept } from '../place'
 import { percentText } from '../text'
-import { gridOf, KINDS, kindsOf, tokenRows, type TokenRow } from './rows'
+import { gridOf, kindsOf, tokenRows, type TokenRow } from './rows'
 import { unitText, wholeText } from './words'
 
 // --- what the tokens of each model cost ---
 
 const ROWS = 10
-const COLORS: Record<typeof KINDS[number], string> = { input: 'var(--series-1)', output: 'var(--series-2)', cacheRead: 'var(--series-3)', cacheWrite: 'var(--series-4)', web: 'var(--series-5)' }
-const kindName = (kind: typeof KINDS[number]) => t({ input: 'next.over.figures.newInput', output: 'next.over.figures.output', cacheRead: 'next.over.figures.cacheRead', cacheWrite: 'next.over.figures.cacheWrite', web: 'next.sess.kind.webSearch' }[kind])
 const guess = (row: { cost: number; estimated: number }) => isEstimatedCost(row.cost, row.estimated) ? '~' : ''
 
 /** These tables are made from the session files alone. */
@@ -38,7 +37,7 @@ export function TokensCard({ models, lost, ways }: { models: BreakdownBlock['mod
         <div className="cb-breakdown-kinds">
           <Split parts={kinds.sums} missing={kinds.missing} big />
           <ul className="cb-legend">
-            {KINDS.map((kind, i) => kinds.sums[i]! >= 0.005 && <li key={kind}><i className="cb-dot" style={{ '--c': COLORS[kind] }} />{kindName(kind)}<span className="cb-sub">{formatMoney(kinds.sums[i]!)}, {percentText(kinds.sums[i]! / kinds.total)}</span></li>)}
+            {KINDS.map((kind, i) => kinds.sums[i]! >= 0.005 && <li key={kind}><i className="cb-dot" style={{ '--c': KIND_COLORS[kind] }} />{kindName(kind)}<span className="cb-sub">{formatMoney(kinds.sums[i]!)}, {percentText(kinds.sums[i]! / kinds.total)}</span></li>)}
             {kinds.missing >= 0.005 && <li><i className="cb-dot cb-hatch" style={{ '--c': 'var(--series-rest)' }} />{t('next.sess.kind.unsplit')}<span className="cb-sub">{formatMoney(kinds.missing)}</span></li>}
           </ul>
         </div>
@@ -80,10 +79,10 @@ function Paid({ row, ways }: { row: TokenRow; ways: Ways }) {
 /** One bar of what a cost is made of. */
 function Split({ parts, missing = 0, big }: { parts: number[]; missing?: number; big?: boolean }) {
   const total = parts.reduce((sum, part) => sum + part, missing)
-  const lines = KINDS.flatMap((kind, i): TipLine[] => parts[i]! >= 0.005 ? [{ name: kindName(kind), amount: formatMoney(parts[i]!), color: COLORS[kind] }] : [])
+  const lines = KINDS.flatMap((kind, i): TipLine[] => parts[i]! >= 0.005 ? [{ name: kindName(kind), amount: formatMoney(parts[i]!), color: KIND_COLORS[kind] }] : [])
   return (
     <span className={big ? 'cb-share big' : 'cb-share'} role="img" aria-label={[t('next.breakdown.made'), ...lines.map(line => `${line.name} ${line.amount}`)].join(', ')} {...tipOn(() => ({ name: t('next.breakdown.made'), lines }))}>
-      {KINDS.map((kind, i) => parts[i]! > 0 && <i key={kind} style={{ '--v': `${parts[i]! / total * 100}%`, '--c': COLORS[kind] }} />)}
+      {KINDS.map((kind, i) => parts[i]! > 0 && <i key={kind} style={{ '--v': `${parts[i]! / total * 100}%`, '--c': KIND_COLORS[kind] }} />)}
       {missing > 0 && <i className="cb-hatch" style={{ '--v': `${missing / total * 100}%`, '--c': 'var(--series-rest)' }} />}
     </span>
   )

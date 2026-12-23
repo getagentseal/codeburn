@@ -54,7 +54,7 @@ export function PromptChart({ why, flagged, turn, replaying, onTurn }: { why: Se
       />
       {view === 'size' ? <p className="cb-hint">{t('next.sess.chart.size.why')}</p> : (
         <ul className="cb-legend">
-          {parts.map(part => <li key={part.name}><i className={part.hatched ? 'cb-dot cb-hatch' : 'cb-dot'} style={{ '--c': part.color }} />{part.name} <b>{amount(sum(part.values, value => value))}</b></li>)}
+          {parts.map(part => <li key={part.name}><i className={part.hatched ? 'cb-dot cb-hatch' : 'cb-dot'} style={{ '--c': part.color }} />{part.name}{part.hint && <span className="cb-sub"> {part.hint}</span>} <b>{amount(sum(part.values, value => value))}</b></li>)}
           {flags && <li className="cb-sub"><i className="cb-flag" />{t('next.sess.chart.flag')}</li>}
         </ul>
       )}
