@@ -1,6 +1,6 @@
 /// Plans: how much is used, and whether it lasts.
 
-import { isShort, type LimitView, type PlanView, wasAsked } from '../data/plans.js'
+import { isShort, type LimitView, modelOf, type PlanView, wasAsked } from '../data/plans.js'
 import { moment, percent, shortMoment } from '../draw/numbers.js'
 import { bar, chip, panel, paragraph } from '../draw/parts.js'
 import type { Area } from '../draw/screen.js'
@@ -34,10 +34,14 @@ function shortNote(limit: LimitView, now: Date): string {
   }
 }
 
-/// The verdict on a whole plan.
+/// The first model to run out in a plan that goes on without it.
+export const shortModel = ({ limits }: PlanView): LimitView | undefined => isShort(limits[0]) ? undefined : limits.find(limit => limit.part === 'model' && isShort(limit))
+
+/// The verdict on a whole plan, or on the model that will be missing in it.
 export function planVerdict(plan: PlanView, now: Date): string {
-  const limit = plan.limits[0]
+  const limit = plan.limits[0], model = shortModel(plan)
   if (!limit) return plan.problem ?? 'no limits known'
+  if (model) return `${modelOf(model.label)} ${model.outlook === 'usedUp' ? 'used up' : past(model.outAt!, now) ? 'likely used up' : `out ${moment(model.outAt!, now)}`}`
   switch (limit.outlook) {
     case 'reset': return 'has reset since'
     case 'usedUp': return 'used up'

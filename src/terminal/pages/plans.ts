@@ -8,20 +8,25 @@ import { bar, panel } from '../draw/parts.js'
 import type { Area } from '../draw/screen.js'
 import { textWidth } from '../draw/text.js'
 import { amount, atLeast, type Context, roundAmount, WIDTH } from '../panels/context.js'
-import { invitePlans, limitBar, planLink, planVerdict, usedText, usedTone } from '../panels/plans.js'
+import { invitePlans, limitBar, planLink, planVerdict, shortModel, usedText, usedTone } from '../panels/plans.js'
 
 const CARDS_LIST = 'plan-cards', LOWEST_CARD = 5, NARROWEST_CARD = 38, LONGEST_BAR = 60
+/// Of a limit on its card. The percent takes PERCENT, and the bar at least SHORT_BAR.
+const LONGEST_NAME = 28, RESETS = 11, PERCENT = 6, SHORT_BAR = 6, FRAME = 4
 
 export function plansPage(ctx: Context, area: Area): void {
   const { screen, state, plans } = ctx
   if (!plans.length) { invitePlans(ctx, panel(screen, { ...area, h: Math.min(5, area.h) }, 'orange', { title: 'Plans' })); return }
-  const across = Math.max(1, Math.min(4, plans.length, Math.floor(area.w / NARROWEST_CARD))), down = Math.ceil(plans.length / across), width = Math.floor(area.w / across)
-  const height = Math.max(LOWEST_CARD, Math.min(Math.max(...plans.map(plan => limitsOnCard(plan).length)) + 3, Math.floor(area.h / down)))
+  const names = Math.min(LONGEST_NAME, Math.max(10, ...plans.flatMap(limitsOnCard).map(limit => textWidth(limit.label)))) + 1
+  const fitting = (card: number): number => Math.max(1, Math.min(4, plans.length, Math.floor(area.w / card))), roomy = fitting(names + RESETS + PERCENT + SHORT_BAR + FRAME)
+  // Fewer cards beside each other leave room for whole names, as long as every limit stays on screen.
+  const tallest = Math.max(LOWEST_CARD, Math.max(...plans.map(plan => limitsOnCard(plan).length)) + 3), across = Math.ceil(plans.length / roomy) * tallest <= area.h ? roomy : fitting(NARROWEST_CARD), down = Math.ceil(plans.length / across), width = Math.floor(area.w / across)
+  const height = Math.max(LOWEST_CARD, Math.min(tallest, Math.floor(area.h / down)))
   const visible = Math.max(1, Math.floor(area.h / height)), last = Math.max(0, down - visible)
   const picked = plans.findIndex(plan => plan.id === state.pick), top = Math.min(state.scroll[CARDS_LIST] ?? (picked < 0 ? 0 : Math.max(0, Math.floor(picked / across) - visible + 1)), last)
   plans.slice(top * across, (top + visible) * across).forEach((plan, i) => {
     const column = i % across, x = area.x + column * width
-    planCard(ctx, { x, y: area.y + Math.floor(i / across) * height, w: column === across - 1 ? area.x + area.w - x : width, h: height }, plan)
+    planCard(ctx, { x, y: area.y + Math.floor(i / across) * height, w: column === across - 1 ? area.x + area.w - x : width, h: height }, plan, names)
   })
   screen.wheels.push({ ...area, list: CARDS_LIST, top, last, page: visible, ids: plans.map(plan => plan.id), across })
   const used = Math.min(down, visible) * height
@@ -38,14 +43,14 @@ function monthOf(ctx: Context, plan: PlanView): SplitRow | null {
   return ctx.data.periods.month?.rows.tool.find(row => row.key === plan.tool) ?? null
 }
 
-function planCard(ctx: Context, area: Area, plan: PlanView): void {
-  const { screen, state, now } = ctx, tone = isShort(plan.limits[0]) ? 'red' : 'orange', month = monthOf(ctx, plan), says = plan.limits.length ? planVerdict(plan, now) : '', room = area.w - textWidth(says) - (says ? 10 : 6)
-  const inside = panel(screen, area, tone, { title: screen.cut(plan.name, Math.max(12, room)), note: says, noteTone: tone === 'red' ? 'red' : 'sub' })
+function planCard(ctx: Context, area: Area, plan: PlanView, longestName: number): void {
+  const { screen, state, now } = ctx, tone = isShort(plan.limits[0]) ? 'red' : 'orange', month = monthOf(ctx, plan), says = plan.limits.length ? planVerdict(plan, now) : '', room = area.w - textWidth(says) - (says ? 9 : 6)
+  const inside = panel(screen, area, tone, { title: screen.cut(plan.name, Math.max(12, room)), note: says, noteTone: tone === 'red' || shortModel(plan) ? 'red' : 'sub' })
   if (plan.id === state.pick) screen.put(area.x, area.y, screen.chars.dot, tone, { bold: true })
   const { action, tip } = planLink(plan, { action: { do: 'open', overlay: { kind: 'plan', id: plan.id } }, tip: plan.problem ?? `All limits of ${plan.name}` })
   screen.click(area, action, tip, { glow: 'frame', row: { list: CARDS_LIST, id: plan.id } })
 
-  const right = inside.x + inside.w, names = 11, resets = inside.w >= 34 ? 11 : 0, bars = inside.w - names - resets - 6
+  const right = inside.x + inside.w, names = Math.min(longestName, inside.w - PERCENT - SHORT_BAR), resets = inside.w - names - PERCENT - SHORT_BAR >= RESETS ? RESETS : 0, bars = inside.w - names - resets - PERCENT
   const lines = Math.max(1, inside.h - 1), limits = limitsOnCard(plan)
   limits.slice(0, lines).forEach((limit, i) => {
     const y = inside.y + i

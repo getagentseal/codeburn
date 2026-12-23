@@ -255,6 +255,32 @@ describe('plans', () => {
     expect(lines(draw({ page: 'plans', overlay: { kind: 'plan', id: 'cursor' } }, 120, 34, data))).toMatch(/API.*[^]*100%/)
   })
 
+  const several = (windows: typeof PLANS[number]['windows'], count = 5): Data => ({ ...DATA, plans: Array.from({ length: count }, (_, i) => ({ ...PLANS[0]!, id: `p${i}`, name: `Plan ${i}`, windows })) })
+
+  it('show the whole name of every limit, with its bar', () => {
+    const names = ['gemini-3.1-pro', 'gemini-3.1-flash', 'Weekly · Opus'], data = several(names.map((name, i) => window(name, 20 + i)), 4)
+    for (const [width, height] of [[190, 50], [160, 50], [120, 34], [100, 30], [80, 24], [60, 30]] as const) {
+      const text = lines(draw({ page: 'plans' }, width, height, data))
+      for (const [i, name] of names.entries()) expect(text, `${name}, ${width} by ${height}`).toMatch(new RegExp(`${name} +[^ 0-9][^%]* ${20 + i}%`))
+    }
+    expect(lines(draw({ page: 'plans' }, 160, 50, data))).toMatch(/gemini-3\.1-pro.* 20% +29 Mar/)
+  })
+
+  it('keep all cards on screen where whole names would push some off', () => {
+    expect(lines(draw({ page: 'plans' }, 120, 24, several([window('GPT-5.3-Codex-Spark · Weekly', 20)], 9)))).toContain('Plan 8')
+  })
+
+  it('do not say that a plan will last when a model of it runs out before', () => {
+    const lasts = [window('5-hour', 1), { ...window('Weekly', 40), resetsAt: at(20, 9).toISOString() }], opus = (usedPct: number) => ({ ...window('Weekly · Opus', usedPct), resetsAt: at(20, 9).toISOString() })
+    const page = (...windows: typeof lasts) => draw({ page: 'plans' }, 120, 34, several(windows, 1))
+    expect(lines(page(...lasts, opus(40)))).toContain('will last')
+    expect(lines(page(...lasts, opus(90)))).toMatch(/Plan 0 .* Opus out Thu \d\d:\d\d /)
+    expect(lines(page(...lasts, opus(100)))).toMatch(/Plan 0 .* Opus used up /)
+    for (const used of [90, 100]) expect(lines(page(...lasts, opus(used)))).not.toContain('will last')
+    // The whole plan matters more.
+    expect(lines(page({ ...lasts[1]!, usedPct: 100 }, opus(100)))).toMatch(/Plan 0 ─+ used up /)
+  })
+
   it('leave out one that nobody uses, but not on their own page', () => {
     const plans = planViews([pools, { id: 'plan:grok', name: 'Dear Plan', tool: 'grok', readAt: null, windows: [], problem: 'limits not read yet', price: 300, isIdle: true }], NOW)
     const text = (page: State['page']): string => lines(frame({ ...initialState(), page }, DATA, { width: 120, height: 34, theme: createTheme('ember', 'full', null), chars: FULL_CHARACTERS, now: NOW, plans, mouse: true }))

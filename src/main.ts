@@ -3335,7 +3335,7 @@ program
       process.stdout.write(table + `\nRows sum to $${shownAttributed.toFixed(2)} attributed across ${runs} run${runs === 1 ? '' : 's'} (${sessions} PR-linked session${sessions === 1 ? '' : 's'}${subagentNote}). $${unattributedCost.toFixed(2)} of that spend was not tied to a specific PR.${approxNote}\n`)
       return
     }
-    const rows = aggregateSessions(projects)
+    const rows = opts.format === 'json' ? (await import('./session-name.js')).describeSessions(aggregateSessions(projects), projects) : aggregateSessions(projects)
     const { resolveWorkUnits } = await import('./work-units.js')
     const { sessionTool } = await import('./session-output.js')
     const resolution = resolveWorkUnits(projects.flatMap(project => project.sessions.map(session => ({

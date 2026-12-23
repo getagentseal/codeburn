@@ -155,6 +155,13 @@ export type SessionWhy = {
 
 // ── redaction and caps ──────────────────────────────────────────────────
 
+const anyCase = (words: string): string => words.replace(/[a-z]/g, letter => `[${letter}${letter.toUpperCase()}]`)
+const WORD_END = String.raw`(?=[.:!?)]*(?:[\s"',;]|$))`
+/// "Token counting" and "secret rotation" are topics: a real token or secret is no plain word.
+const PLAIN_WORD = `[A-Z]?[a-z]{1,15}${WORD_END}`
+/// A password can be a plain word, so only these are topics.
+const PASSWORD_TOPIC = `(?:${anyCase('authentication|confirmation|encryption|expiration|generation|generator|handling|management|protection|recovery|requirements?|rotation|security|strength|validation|verification')})${WORD_END}`
+
 const SECRET_PATTERNS: Array<[RegExp, string]> = [
   [/\bsk-[A-Za-z0-9_-]{12,}/g, 'sk-••••'],
   [/\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/g, '$1_••••'],
@@ -168,7 +175,9 @@ const SECRET_PATTERNS: Array<[RegExp, string]> = [
   [/\bAIza[0-9A-Za-z_-]{30,}/g, 'AIza••••'],
   [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, 'eyJ••••'],
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g, '[private key omitted]'],
-  [/(authorization|bearer|x-api-key|api[_-]?key|access[_-]?token|token|secret|password|passwd)(["']?\s*[:=]\s*["']?|\s+)(?!•)[^\s"',;]{8,}/gi, '$1$2••••'],
+  [/(authorization|bearer|x-api-key|api[_-]?key|access[_-]?token|token|secret|password|passwd)(["']?\s*[:=]\s*["']?)(?!•)[^\s"',;]{8,}/gi, '$1$2••••'],
+  [new RegExp(String.raw`(${anyCase('authorization|bearer|x-api-key|api[_-]?key|token|secret')})(\s+)(?!•|${PLAIN_WORD})[^\s"',;]{8,}`, 'g'), '$1$2••••'],
+  [new RegExp(String.raw`(${anyCase('password|passwd')})(\s+)(?!•|${PASSWORD_TOPIC})[^\s"',;]{8,}`, 'g'), '$1$2••••'],
   [/^([A-Z][A-Z0-9_]*(KEY|TOKEN|SECRET|PASSWORD|PASS|PWD|DSN|CREDENTIALS?)[A-Z0-9_]*\s*=\s*).+$/gm, '$1••••'],
   [/\b[A-Za-z0-9+/]{120,}={0,2}/g, '[base64 omitted]'],
 ]

@@ -406,6 +406,15 @@ describe('session cost diagnosis: content', () => {
     expect(redact('postgres://app:pa55w0rd@db.internal:5432/main')).toBe('postgres://app:••••@db.internal:5432/main')
   })
 
+  it('leaves a plain word after "secret" or "token", which no real one is', () => {
+    for (const text of ['Add webhook secret rotation UI', 'Token counting.', '(API token management)', 'Fix authorization middleware', 'Password validation', 'the password strength, again']) expect(redact(text)).toBe(text)
+    const masked: Array<[string, string]> = [
+      ['secret hunter2hunter2', 'secret ••••'], ['token ABCDEFGHIJ', 'token ••••'], ['token aBcDeFgHiJ', 'token ••••'], ['Bearer abcdefghijklmnopq', 'Bearer ••••'], ['token header.payload.signature', 'token ••••'],
+      ['password letmeinplease', 'password ••••'], ['Password Validation123', 'Password ••••'], ['secret=rotation', 'secret=••••'], ['token: counting', 'token: ••••'], ['secret rotation token abcd1234efgh', 'secret rotation token ••••'],
+    ]
+    for (const [text, seen] of masked) expect(redact(text)).toBe(seen)
+  })
+
   it('keeps the edit diff and the command output for the steps', () => {
     const steps = why.turns[0]!.steps.filter(s => s.kind === 'tool')
     expect(steps.map(s => s.kind === 'tool' && s.name)).toEqual(['Bash', 'Edit', 'Bash'])

@@ -7,7 +7,7 @@ import { getConfigDir } from '../../src/config.js'
 import { agentsFrom, coreLoads, usedFromVmStat } from '../../src/terminal/data/computer.js'
 import { type Data, emptyData, EVERYTHING, type Need, needs, periodNeed, type Scope } from '../../src/terminal/data/data.js'
 import { inBucket, periodView, withSessionDetails } from '../../src/terminal/data/period.js'
-import { limitView, newerPlans, type PlanReading, planViews, readPlansFrom, windowSeconds, withToolsInUse } from '../../src/terminal/data/plans.js'
+import { limitView, modelOf, newerPlans, type PlanReading, planViews, readPlansFrom, windowSeconds, withToolsInUse } from '../../src/terminal/data/plans.js'
 import { Server } from '../../src/terminal/data/server.js'
 import { Store } from '../../src/terminal/data/store.js'
 import { saveChoices, savedChoices } from '../../src/terminal/io/colors.js'
@@ -55,6 +55,12 @@ describe('a period', () => {
     expect(sessionList.find(session => session.id === 'y')).toMatchObject({ project: 'place', cost: 0 })
     expect(rows.project.find(row => row.name === 'atlas')!.tokens!.sum).toBe(2 * 1_980_000)
     expect(rows.project.find(row => row.name !== 'atlas')!.tokens).toBeNull()
+  })
+
+  it('names a session without a title by its first prompt, also beyond the costliest ones', () => {
+    const view = periodView('today', payload({ sessions: [{ id: 'a', project: 'atlas', cost: 1 }, { id: 'b', title: 'Prompt and answer', project: 'atlas', cost: 1 }, { id: 'c', title: 'Kept', project: 'atlas', cost: 1 }] }))!, [first] = fullData().details.today!
+    const details = [{ ...first!, id: 'a', title: '', opening: 'Typed first' }, { ...first!, sessionId: 'b', title: 'Its own title' }, { ...first!, sessionId: 'c', title: '' }, { ...first!, sessionId: 'z', title: '', opening: 'Typed last' }]
+    expect(withSessionDetails(view, details).sessionList.map(({ id, title }) => [id, title])).toEqual([['a', 'Typed first'], ['b', 'Its own title'], ['c', 'Kept'], ['z', 'Typed last']])
   })
 
   it('keeps the two parts of a session apart that worked in two folders', () => {
@@ -152,6 +158,7 @@ describe('what is said about a plan', () => {
     expect(first(['Spark · 5-hour', 100], ['5-hour', 4])).toMatchObject({ label: '5-hour' })
     expect(first(['Weekly', 40], ['Monthly · 9 / 9 credits · limit reached', 100])).toMatchObject({ outlook: 'usedUp' })
     expect(planViews([reading('cursor', [['API', 100], ['Monthly', 36]])], NOW)[0]!.limits[1]).toMatchObject({ label: 'API', used: 1, outlook: 'unknown' })
+    expect(['Weekly · Opus', 'Spark · 5-hour', '5-hour · Opus', 'Monthly'].map(modelOf)).toEqual(['Opus', 'Spark', 'Opus', 'Monthly'])
     // Nothing but parts: then the fullest one counts.
     expect(first(['Flash', 20], ['Pro', 100])).toMatchObject({ label: 'Pro', outlook: 'usedUp' })
   })

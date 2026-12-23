@@ -64,6 +64,12 @@ function partOf(label: string): LimitView['part'] {
   return windowSeconds(first!) !== null && /^(\d|limit)/.test(second) ? undefined : 'model'
 }
 
+/// The model in the name of its limit: "Opus" in "Weekly · Opus".
+export function modelOf(label: string): string {
+  const [first, second] = label.split(' · ')
+  return second !== undefined && windowSeconds(first!) !== null ? second : first!
+}
+
 export function limitView(window: StoredWindow, readAt: Date, now: Date): LimitView {
   const resetsAt = window.resetsAt ? new Date(window.resetsAt) : null, used = window.usedPct / 100
   const base = { label: window.label, used, resetsAt, projected: null, outAt: null }

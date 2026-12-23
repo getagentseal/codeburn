@@ -16,6 +16,8 @@ export type SessionRow = {
   sessionId: string
   /// Captured human title, empty when the transcript never produced one.
   title: string
+  /// First prompt somebody typed, only without a title and only in the JSON list.
+  opening?: string
   project: string
   provider: string
   models: string[]

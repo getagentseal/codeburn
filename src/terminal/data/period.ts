@@ -164,7 +164,7 @@ function bucketsOf(block: OverviewBlock): Bucket[] {
   return buckets
 }
 
-export type SessionDetailRow = Pick<SessionRow, 'sessionId' | 'project' | 'provider' | 'models' | 'title' | 'cost' | 'isEstimated' | 'turns' | 'subagents' | 'startedAt' | 'endedAt' | 'durationMs' | 'cacheHitPercent' | 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens'>
+export type SessionDetailRow = Pick<SessionRow, 'sessionId' | 'project' | 'provider' | 'models' | 'title' | 'opening' | 'cost' | 'isEstimated' | 'turns' | 'subagents' | 'startedAt' | 'endedAt' | 'durationMs' | 'cacheHitPercent' | 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens'>
 
 function sessionViews(block: OverviewBlock, unpriced: ReadonlySet<string>): SessionView[] {
   const { sessions } = block
@@ -215,7 +215,7 @@ export function withSessionDetails(period: PeriodView, details: SessionDetailRow
       models: row.models.filter(model => model !== FAILED_REQUEST),
       tokens: measured(counted(kindsOf(row)), session.cost),
       atLeast: session.cost !== null && row.models.some(model => period.unpriced.has(model)),
-      title: session.title ?? (row.title || null),
+      title: (row.title || row.opening) ?? session.title,
       end: Number.isNaN(end.getTime()) ? null : end,
       minutes: Number.isFinite(row.durationMs) ? row.durationMs / 60_000 : null,
       cacheHit: row.cacheHitPercent === null ? null : row.cacheHitPercent / 100,
