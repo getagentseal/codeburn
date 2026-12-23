@@ -1723,7 +1723,7 @@ export function buildPayloadProjects(
       calls: members.reduce((sum, m) => sum + m.calls, 0),
       sessions,
       sessionCountBasis,
-      ...(rowOf ? { listedSessions: new Set(members.flatMap(m => m.acc.sessions).map(rowOf)).size } : {}),
+      ...(rowOf && members.some(m => m.acc.sessions.length) ? { listedSessions: new Set(members.flatMap(m => m.acc.sessions).map(rowOf)).size } : {}),
       // Capped: the temporary row can hold thousands, and this rides every poll.
       ...(members.length > 1 ? { checkouts: members.slice(0, MAX_CHECKOUTS).map(m => ({ id: m.acc.id, cost: m.cost, ...(byFolderName.has(m) ? { matchedByFolderName: true } : {}) })), checkoutCount: members.length } : {}),
       ...(details.length ? { sessionDetails: details } : {}),
