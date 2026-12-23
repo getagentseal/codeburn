@@ -337,6 +337,16 @@ describe('collectSessionMeta', () => {
     expect(meta.isSidechain).toBe(true)
   })
 
+  it('names a session as its own list does: by the last custom-title, whatever ai-title follows', () => {
+    const meta = emptySessionMeta()
+    collectSessionMeta({ type: 'ai-title', aiTitle: 'generated' } as JournalEntry, meta)
+    collectSessionMeta({ type: 'custom-title', customTitle: 'first name' } as JournalEntry, meta)
+    collectSessionMeta({ type: 'custom-title', customTitle: 'Design proposal' } as JournalEntry, meta)
+    collectSessionMeta({ type: 'custom-title', customTitle: ' ' } as JournalEntry, meta)
+    collectSessionMeta({ type: 'ai-title', aiTitle: 'generated again' } as JournalEntry, meta)
+    expect(meta.title).toBe('Design proposal')
+  })
+
   it('leaves fields empty for a session with no meta entries', () => {
     const meta = emptySessionMeta()
     collectSessionMeta({ type: 'user', message: { role: 'user', content: 'hi' } } as JournalEntry, meta)

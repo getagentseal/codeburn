@@ -1507,12 +1507,14 @@ export type ToolResultMeta = {
   printed?: string[]
 }
 
-// Session-level accumulator: last `ai-title` wins, `pr-link` URLs accumulate,
+// Session-level accumulator: the last title wins (a `custom-title`, the name shown in
+// Claude's own session list, over any `ai-title`), `pr-link` URLs accumulate,
 // and any sidechain entry flips `isSidechain`. parentUuid is deliberately not
 // captured as a session link — it references an intra-file entry uuid, not
 // another session's id, so it cannot reliably connect two sessions.
 export type SessionMeta = {
   title?: string
+  hasCustomTitle?: boolean
   prLinks: string[]
   isSidechain: boolean
   // Sidechain side: the parent session id (a sidechain entry's internal
@@ -1585,13 +1587,16 @@ export function collectToolResultMeta(entry: JournalEntry, map: Map<string, Tool
   }
 }
 
-// Accumulate session-level metadata from a raw entry. `ai-title` is last-wins
-// (Claude refines the title over the session); `pr-link` URLs union; any
-// sidechain entry marks the session.
+// Accumulate session-level metadata from a raw entry. Titles are last-wins
+// (Claude refines them over the session), but no `ai-title` replaces a
+// `custom-title`; `pr-link` URLs union; any sidechain entry marks the session.
 export function collectSessionMeta(entry: JournalEntry, meta: SessionMeta): void {
-  if (entry.type === 'ai-title') {
-    const t = (entry as Record<string, unknown>)['aiTitle']
-    if (typeof t === 'string' && t.trim()) meta.title = flatString(t.trim().slice(0, 200))
+  if (entry.type === 'custom-title' || (entry.type === 'ai-title' && !meta.hasCustomTitle)) {
+    const t = (entry as Record<string, unknown>)[entry.type === 'custom-title' ? 'customTitle' : 'aiTitle']
+    if (typeof t === 'string' && t.trim()) {
+      meta.title = flatString(t.trim().slice(0, 200))
+      if (entry.type === 'custom-title') meta.hasCustomTitle = true
+    }
   } else if (entry.type === 'pr-link') {
     const url = (entry as Record<string, unknown>)['prUrl']
     if (typeof url === 'string' && url && !meta.prLinks.includes(url)) meta.prLinks.push(url)
@@ -2588,6 +2593,7 @@ async function scanProjectDirs(
       turns: parsed.turns,
       agentType: parsed.agentType,
       ...(parsed.title ? { title: parsed.title } : {}),
+      ...(parsed.hasCustomTitle ? { hasCustomTitle: true } : {}),
       ...(parsed.prLinks?.length ? { prLinks: parsed.prLinks } : {}),
       ...(parsed.isSidechain ? { isSidechain: true } : {}),
       ...(parsed.parentSessionId ? { parentSessionId: parsed.parentSessionId } : {}),
@@ -2732,7 +2738,8 @@ async function scanProjectDirs(
               : cached.mcpInventory
 
             // Session meta merges across the append boundary: title is last-wins
-            // (prefer the newly-parsed tail), PR links union, isSidechain is sticky.
+            // (prefer the newly-parsed tail, except its `ai-title` over a cached
+            // `custom-title`), PR links union, isSidechain is sticky.
             // parentSessionId is sticky (cached-first, it is the earliest region);
             // agentSpawnLinks union (cached-first, first-seen spawn id per agent wins).
             // Lineage is sticky: a parent/child identity recorded on either side
@@ -2740,7 +2747,8 @@ async function scanProjectDirs(
             // region wrote it). A newly-appended region that promotes the file to
             // root (e.g. an agent spawn result lands in the tail) wins because the
             // brief forbids dropping already-valid evidence.
-            const mergedTitle = sessionMeta.title ?? cached.title
+            const mergedCustomTitle = cached.hasCustomTitle || sessionMeta.hasCustomTitle
+            const mergedTitle = cached.hasCustomTitle && !sessionMeta.hasCustomTitle ? cached.title : sessionMeta.title ?? cached.title
             const mergedPrLinks = Array.from(new Set([...(cached.prLinks ?? []), ...sessionMeta.prLinks]))
             const mergedSidechain = cached.isSidechain === true || sessionMeta.isSidechain
             const mergedParentSessionId = cached.parentSessionId ?? sessionMeta.parentSessionId
@@ -2758,6 +2766,7 @@ async function scanProjectDirs(
               turns: mergedTurns,
               agentType: cached.agentType,
               ...(mergedTitle ? { title: mergedTitle } : {}),
+              ...(mergedCustomTitle ? { hasCustomTitle: true } : {}),
               ...(mergedPrLinks.length > 0 ? { prLinks: mergedPrLinks } : {}),
               ...(mergedSidechain ? { isSidechain: true } : {}),
               ...(mergedParentSessionId ? { parentSessionId: mergedParentSessionId } : {}),
@@ -3759,6 +3768,7 @@ export type ClaudeFileParse = {
   turns: CachedTurn[]
   agentType?: string
   title?: string
+  hasCustomTitle?: boolean
   prLinks?: string[]
   isSidechain?: boolean
   parentSessionId?: string
@@ -3806,6 +3816,7 @@ export async function parseClaudeFileFull(
     turns: parsedTurnsToCachedTurns(turns),
     agentType: await readAgentType(filePath),
     ...(sessionMeta.title ? { title: sessionMeta.title } : {}),
+    ...(sessionMeta.hasCustomTitle ? { hasCustomTitle: true } : {}),
     ...(sessionMeta.prLinks.length > 0 ? { prLinks: sessionMeta.prLinks } : {}),
     ...(sessionMeta.isSidechain ? { isSidechain: true } : {}),
     ...(sessionMeta.parentSessionId ? { parentSessionId: sessionMeta.parentSessionId } : {}),
