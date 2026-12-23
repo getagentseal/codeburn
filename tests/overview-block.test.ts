@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { shiftDay } from '../src/cli-date.js'
-import type { DailyEntry } from '../src/daily-cache.js'
+import { CARRIED_MODEL_NAME, type DailyEntry } from '../src/daily-cache.js'
 import { apart, buildOverviewBlock, daysBefore, rangeOfDays, type OverviewBlock, type OverviewInput, type OverviewPeriod, type OverviewSplit } from '../src/overview-block.js'
 import { foldedSessionRows } from '../src/sessions-report.js'
 import type { ClassifiedTurn, ProjectSummary, SessionSummary, TaskCategory } from '../src/types.js'
@@ -235,6 +235,12 @@ describe('the Overview block', () => {
     const block = build(period('2026-12-20', '2026-12-21', [day('2026-12-20', 4)]), period('2026-12-18', '2026-12-19', [day('2026-12-19', 9, { models: { 'Opus 4.8': { cost: 2 }, 'GPT-5.5': { cost: 7 } } })]))
     expectWhole(block)
     expect(block.splits.model.rows.map(row => [row.name, row.cost, row.before?.cost])).toEqual([['Opus 4.8', 4, 2], ['GPT-5.5', 0, 7]])
+  })
+
+  it('has no model of that name for what a stored day holds without one', () => {
+    const block = build(period('2026-12-20', '2026-12-21', [day('2026-12-20', 9, { tokens: 90, models: { 'Opus 4.8': { cost: 2, tokens: 20 }, [CARRIED_MODEL_NAME]: { cost: 7, tokens: 70 } } })]))
+    expectWhole(block)
+    expect(block.splits.model.rows.map(row => [row.name, row.cost, row.tokens])).toEqual([['Opus 4.8', 2, 20], [null, 7, 70]])
   })
 
   it('folds a long tail, in the rows and in the chart', () => {

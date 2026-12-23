@@ -1,5 +1,5 @@
 import { parseDateRangeFlags, shiftDay } from './cli-date.js'
-import { toDateString, type DailyEntry, type ProjectDayStats } from './daily-cache.js'
+import { CARRIED_MODEL_NAME, toDateString, type DailyEntry, type ProjectDayStats } from './daily-cache.js'
 import { aggregateProjectsIntoDays } from './day-aggregator.js'
 import { isBehavioralTurn } from './behavioral-weight.js'
 import { buildBreakdown, type BreakdownBlock, type BreakdownReports } from './breakdown-block.js'
@@ -359,7 +359,8 @@ function splitUp(period: OverviewPeriod, calls: Call[], liveDays: DailyEntry[], 
     const at = bucketOf(day.date), rich = detail ? detail.get(day.date) : day
     sums[at]!.cost += day.cost
     sums[at]!.tokens += rich ? dayTokens(rich) : 0
-    for (const [raw, m] of Object.entries(rich?.models ?? {})) splits.model.add(modelRowKey(raw), modelRowKey(raw), at, m.cost, dayTokens(m))
+    // What a day holds without a model is the row without a name.
+    for (const [raw, m] of Object.entries(rich?.models ?? {})) if (raw !== CARRIED_MODEL_NAME) splits.model.add(modelRowKey(raw), modelRowKey(raw), at, m.cost, dayTokens(m))
     const work = known.get(day.date)!, stored = Object.entries(day.categories).map(([raw, c]): [string, number] => [raw, c.cost])
     if (day.date !== next) late = new Map()
     next = shiftDay(day.date, 1)

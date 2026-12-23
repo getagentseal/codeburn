@@ -17,6 +17,8 @@ const SAME = 0.03
 /** With more than this missing, nothing is said about the whole. */
 const MISSING = 0.1
 export const mostlyKnown = (missing: number, total: number) => missing <= total * MISSING
+/** What the sessions whose files are gone cost. One that is still here can cost more today than on its day, so their sum alone leaves too little. */
+export const goneCost = (block: OverviewBlock, known: number) => Math.max(0, block.flow.missing, block.total.cost - known)
 const COLORS = 5
 
 // --- what is compared with what ---

@@ -369,9 +369,11 @@ describe('status --overview --breakdown', () => {
   })
 
   it('gives the models as the models report does', async () => {
-    await live('a', [{ at: at(ago(1), '10:00') }, { at: at(ago(1), '11:00'), model: 'claude-sonnet-4-5' }])
+    await live('a', [{ at: at(ago(1), '10:00') }, { at: at(ago(1), '11:00'), model: 'claude-sonnet-4-5' }, { at: at(ago(1), '12:00'), model: '<synthetic>' }])
     const { down } = await ask()
-    const report = await aggregateModels(await parseAllSessions(getDateRange('week').range, 'all'))
+    // What Claude Code writes in place of an answer is no model.
+    const every = await aggregateModels(await parseAllSessions(getDateRange('week').range, 'all')), report = every.filter(row => row.modelDisplayName !== '<synthetic>')
+    expect(every).toHaveLength(report.length + 1)
     expect(down.models.map(row => [row.name, row.calls, row.input, row.output, row.cacheRead, row.cost])).toEqual(report.map(row => [row.modelDisplayName, row.calls, row.inputTokens, row.outputTokens, row.cacheReadTokens, expect.closeTo(row.costUSD, 5)]))
     for (const row of down.models) expect(row.parts!.reduce((a, part) => a + part, 0)).toBeCloseTo(row.cost, 4)
     expect(down.models[0]!.parts).toEqual([0.45, 0, 0, 0.3, 0])

@@ -491,6 +491,10 @@ describe('what is said about the whole', () => {
     block.flow = { ...block.flow, cells: [[0, 0, 0, 40]], missing: 960 }
     await show(samplePayload(block, { cost: 1000 }))
     expect(card(/What each session cost/).textContent).toContain('$960.00')
+    // Two sessions have a higher price by now than on the day they were made. The page still names one amount.
+    cleanup()
+    await show(samplePayload({ ...block, sessions: { ...block.sessions, cost: 70 } }, { cost: 1000 }))
+    expect(document.body.textContent!.match(/\$\d+\.00(?= (is not shown here|has no known hour))/g)).toEqual(['$960.00', '$960.00', '$960.00'])
     expect(card(/Cost by time of day/)).toBeTruthy()
     fireEvent.pointerEnter(document.querySelector('.cb-stop')!)
     expect(tip()).toContain('4%')

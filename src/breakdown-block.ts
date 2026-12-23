@@ -275,7 +275,7 @@ function rowOf(by: SplitBy, { call, ids }: Group, toolNames: ReadonlyMap<string,
 }
 
 function modelsOf({ models, audit }: BreakdownReports, excludedTool: string | null): BreakdownModel[] {
-  return models.filter(row => row.provider !== excludedTool).map(row => {
+  return models.filter(row => row.provider !== excludedTool && row.modelDisplayName !== '<synthetic>').map(row => {
     // The audit doesn't know through which door a call went. A model used through two has one row there.
     const alone = !models.some(other => other !== row && other.provider === row.provider && other.rawModels.some(raw => row.rawModels.includes(raw)))
     const own = alone ? audit.filter(entry => entry.provider === row.provider && row.rawModels.includes(entry.model)) : []
