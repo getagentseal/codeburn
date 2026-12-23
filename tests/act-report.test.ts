@@ -16,7 +16,7 @@ import {
 import { formatAppliedFix, REPORT_MIN_AGE_DAYS } from '../src/act/types.js'
 import type { ActionRecord } from '../src/act/types.js'
 import type { FindingPlan } from '../src/act/plans.js'
-import { aggregateMcpCoverage, detectMcpProfileAdvisor, detectMcpToolCoverage, type WasteFinding } from '../src/optimize.js'
+import { aggregateMcpCoverage, buildOptimizeJsonReport, detectMcpProfileAdvisor, detectMcpToolCoverage, type WasteFinding } from '../src/optimize.js'
 import type { ClassifiedTurn, ProjectSummary } from '../src/types.js'
 import { getModelCosts } from '../src/models.js'
 
@@ -1075,7 +1075,8 @@ describe('applied-fix verdicts', () => {
       mcpRecord({ id: 'both', changes: changes('/tmp/try/.mcp.json', '/Users/sam/.claude.json') }),
       mcpRecord({ id: 'none' }),
     ], [])
-    expect(Object.fromEntries(fixes.map(fix => [fix.id, 'temporary' in fix]))).toEqual({ home: false, temp: true, both: false, none: false })
+    const sent = buildOptimizeJsonReport([], '', { findings: [], costRate: 0, healthScore: 100, healthGrade: 'A', modelRecommendations: [] }, undefined, fixes).appliedFixes!
+    for (const list of [fixes, sent]) expect(Object.fromEntries(list.map(fix => [fix.id, 'temporary' in fix]))).toEqual({ home: false, temp: true, both: false, none: false })
   })
 
   it('holds the worked/partial boundary at the 70% ratio', async () => {

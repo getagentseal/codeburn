@@ -5010,6 +5010,7 @@ export function buildOptimizeJsonReport(
       estimatedTokens: f.estimatedTokens,
       realizedTokens: f.realizedTokens,
       undoCommand: f.undoCommand,
+      ...(f.temporary ? { temporary: true as const } : {}),
     })),
   }
 }
