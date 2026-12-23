@@ -14,7 +14,7 @@ import { COMMIT_ID, MAX_CALL_COMMITS, PRINTED_ID, type DateRange, type ProjectSu
 export type YieldCategory = 'productive' | 'reverted' | 'abandoned' | 'ambiguous' | 'untracked'
 
 /** Bumped when the rules that sort sessions change, so shares measured under different rules are never compared. */
-export const YIELD_RULES_VERSION = 7
+export const YIELD_RULES_VERSION = 8
 
 /** Why a session could not be judged, in the order the first match wins. */
 export const UNTRACKED_REASONS = ['unreadable', 'no-folder', 'commit-not-found', 'commit-unreachable', 'not-committed', 'folder-gone', 'outside-git', 'no-edits'] as const
@@ -127,7 +127,8 @@ export function listGit(args: string[], cwd: string, input?: string, timeout = G
   }
 }
 
-const GIT_OPTIONS = ['-c', 'log.showSignature=false', '-c', 'protocol.allow=never']
+/** Reading a work tree with a submodule would start the file watcher a config names, and a diff inside the submodule its programs. */
+const GIT_OPTIONS = ['-c', 'log.showSignature=false', '-c', 'protocol.allow=never', '-c', 'core.fsmonitor=false', '-c', 'diff.submodule=short']
 const LINES_CHUNK = 64 * 1024
 
 /** Like `listGit`, for a listing too large to hold: git writes to a private temporary file, read back a chunk at a time. */
@@ -687,7 +688,7 @@ function judgeCommits(cwd: string, log: string, since: Date, until: Date, mainRe
     return { sha, timestamp: new Date(author), committedAt: Number(committed), tree, authoredAt, subject: subject.join('|') }
   })
   const offMain = rows.filter(row => !mainCommits.has(row.sha))
-  const shippedVia = offMain.length > 0 ? findShippedOffMain(cwd, offMain, mainRefs, since, until, listings, chainTips, closely) : new Map<string, Carrier>()
+  const shippedVia = offMain.length > 0 ? findShippedOffMain(cwd, offMain, mainRefs, since, until, listings, isReverted, chainTips, closely) : new Map<string, Carrier>()
 
   return rows.map(({ sha, timestamp }) => {
     const carrier = shippedVia.get(sha)
@@ -806,11 +807,15 @@ function findShippedOffMain(
   since: Date,
   until: Date,
   listings: Listings,
+  isReverted: (sha: string) => boolean,
   chainTips: ReadonlyMap<string, readonly string[]> = new Map(),
   closely = false,
 ): Map<string, Carrier> {
   const shipped = new Map<string, Carrier>()
   if (mainRefs.length === 0) return shipped
+  // What was reverted can have come back: only a main commit that stands ends the search.
+  const settled = (sha: string) => shipped.has(sha) && !isReverted(shipped.get(sha)!.mains[0]!)
+  const ship = (sha: string, carrier: Carrier) => { if (!shipped.has(sha) || !isReverted(carrier.mains[0]!)) shipped.set(sha, carrier) }
   const window = [
     `--since=${new Date(since.getTime() - SHIP_LOOKBACK_MS).toISOString()}`,
     `--until=${new Date(until.getTime() + SHIP_LOOKAHEAD_MS).toISOString()}`,
@@ -843,7 +848,7 @@ function findShippedOffMain(
 
   for (const commit of offMain) {
     const mains = mainAfter(commit.tree, commit.committedAt)
-    if (mains) shipped.set(commit.sha, { mains, tip: commit.sha, sameTree: true, base: null })
+    if (mains) ship(commit.sha, { mains, tip: commit.sha, sameTree: true, base: null })
   }
 
   // Patch-ids only where a copy could have been made: a rebase or cherry-pick
@@ -852,7 +857,7 @@ function findShippedOffMain(
   // commit instead ran to gigabytes on a busy repository. A subject or path
   // set repeated on main more than MAX_COPY_CANDIDATES times pairs with its
   // newest occurrences only.
-  const unshipped = offMain.filter(commit => !shipped.has(commit.sha))
+  const unshipped = offMain.filter(commit => !settled(commit.sha))
   const mainByPaths = new Map<string, string[]>()
   const offMainPaths = new Map<string, string>()
   if (unshipped.length > 0) {
@@ -889,13 +894,13 @@ function findShippedOffMain(
       for (const [sha, patchId] of patchIds(cwd, to, listings, how)) mainByPatch.set(patchId, [...(mainByPatch.get(patchId) ?? []), sha])
       for (const [sha, patchId] of patchIds(cwd, from, listings, how)) {
         // Like the tree rules: re-applying a patch already on main is not shipping.
-        const mains = (mainByPatch.get(patchId) ?? []).filter(main => mainCommittedAt.get(main)! >= committedAt.get(sha)!)
-        if (mains.length > 0) shipped.set(sha, { mains, tip: sha, sameTree: false, base: null })
+        const mains = (mainByPatch.get(patchId) ?? []).filter(main => mainCommittedAt.get(main)! >= committedAt.get(sha)!).sort((a, b) => mainCommittedAt.get(b)! - mainCommittedAt.get(a)!)
+        if (mains.length > 0) ship(sha, { mains, tip: sha, sameTree: false, base: null })
       }
     }
     pair(pending.map(c => c.sha), twins)
     if (closely) {
-      const left = longPatches(cwd, pending.filter(c => !shipped.has(c.sha)).map(c => c.sha))
+      const left = longPatches(cwd, pending.filter(c => !settled(c.sha)).map(c => c.sha))
       if (left.length > 0) pair(left, longPatches(cwd, twins), ['-U0'])
     }
   }
@@ -939,7 +944,7 @@ function findShippedOffMain(
   const twinRefCommits = twinRefs.length > 0 ? offMainOf(twinRefs.map(([ref]) => ref)) : new Map<string, string[]>()
   for (const [ref, mains] of twinRefs) {
     for (const sha of twinRefCommits.get(ref)!) {
-      if (offMainShas.has(sha) && !shipped.has(sha)) shipped.set(sha, { mains, tip: tipOf.get(ref)!, sameTree: true, base: null })
+      if (offMainShas.has(sha) && !settled(sha)) ship(sha, { mains, tip: tipOf.get(ref)!, sameTree: true, base: null })
     }
   }
 
@@ -949,7 +954,7 @@ function findShippedOffMain(
   // commit made at or after the tip that changes the same paths. A commit of
   // the branch counts only when that main commit changes one of its paths:
   // work undone later on the branch did not ship.
-  if (isPartialClone(cwd, listings) || offMain.every(commit => shipped.has(commit.sha))) return shipped
+  if (isPartialClone(cwd, listings) || offMain.every(commit => settled(commit.sha))) return shipped
   const refTime = new Map(refs.split('\n').map(line => [line.split(' ')[0]!, Number(line.split(' ')[2])]))
   // A squash marks a commit only through a main commit made at or after the
   // tip that changes one of its paths; without one, nothing is worth diffing.
@@ -980,24 +985,24 @@ function findShippedOffMain(
     !ref || !committed || mainRefs.includes(ref) || ref.endsWith('/HEAD') || Number(committed) < sinceSeconds ? [] : [ref])
   const windowRefCommits = windowRefs.length > 0 ? offMainOf(windowRefs) : new Map<string, string[]>()
   for (const ref of windowRefs) {
-    const members = windowRefCommits.get(ref)!.filter(sha => offMainShas.has(sha) && !shipped.has(sha))
+    const members = windowRefCommits.get(ref)!.filter(sha => offMainShas.has(sha) && !settled(sha))
     if (members.length > 0) tips.set(ref, members)
   }
   for (const [sha, chainEnds] of chainTips) {
-    if (!offMainShas.has(sha) || shipped.has(sha)) continue
+    if (!offMainShas.has(sha) || settled(sha)) continue
     for (const tip of chainEnds) tips.set(tip, [...(tips.get(tip) ?? []), sha])
   }
-  const ship = (tip: string, members: string[], under?: string): boolean => {
-    if (members.every(sha => shipped.has(sha))) return false
-    const squash = squashTwin(tip, members.filter(sha => !shipped.has(sha)), under)
+  const shipAll = (tip: string, members: string[], under?: string): boolean => {
+    if (members.every(settled)) return false
+    const squash = squashTwin(tip, members.filter(sha => !settled(sha)), under)
     if (!squash) return false
     const changed = new Set(squash.paths.split('\n'))
     for (const sha of members) {
-      if (!shipped.has(sha) && offMainPaths.get(sha)?.split('\n').some(path => changed.has(path))) shipped.set(sha, squash.carrier)
+      if (!settled(sha) && offMainPaths.get(sha)?.split('\n').some(path => changed.has(path))) ship(sha, squash.carrier)
     }
     return true
   }
-  for (const [tip, members] of tips) ship(tip, members)
+  for (const [tip, members] of tips) shipAll(tip, members)
   if (!closely) return shipped
   const reached = new Map(windowRefCommits)
   for (const [sha, ends] of chainTips) for (const tip of ends) reached.set(tip, [...(reached.get(tip) ?? []), sha])
@@ -1010,7 +1015,7 @@ function findShippedOffMain(
         if (under === tip || !part.has(under) || tried.has(`${under} ${tip}`)) continue
         tried.add(`${under} ${tip}`)
         const above = new Set(listGitOnce(['rev-list', tip, `^${under}`], cwd, listings).split('\n'))
-        if (ship(tip, members.filter(sha => above.has(sha)), under)) more = true
+        if (shipAll(tip, members.filter(sha => above.has(sha)), under)) more = true
       }
     }
   }

@@ -486,6 +486,21 @@ describe('yield: work that shipped to main without its commit being an ancestor'
     expect(await categorizeIn(repo)).toBe('reverted')
   })
 
+  it.each([['one commit', false], ['two commits', true]])('reads work productive that was squashed, reverted and squashed again after main moved (%s)', async (_, more) => {
+    const repo = await newRepo()
+    git(repo, ['switch', '-c', 'feature-again'])
+    realCommit(repo, 'feat: twice', 'again.txt', 'again\n', '2026-01-01T10:30:00Z')
+    if (more) realCommit(repo, 'feat: more of it', 'more.txt', 'more\n', '2026-01-01T18:00:00Z')
+    squashOntoMain(repo, 'feature-again', '2026-01-04T09:00:00Z')
+    git(repo, ['revert', '--no-edit', 'HEAD'], at('2026-01-05T09:00:00Z'))
+    realCommit(repo, 'chore: main moved', 'other.txt', 'other\n', '2026-01-06T09:00:00Z')
+    expect(await categorizeIn(repo)).toBe('reverted')
+    squashOntoMain(repo, 'feature-again', '2026-01-07T09:00:00Z')
+    expect(await categorizeIn(repo)).toBe('productive')
+    git(repo, ['revert', '--no-edit', 'HEAD'], at('2026-01-08T09:00:00Z'))
+    expect(await categorizeIn(repo)).toBe('reverted')
+  })
+
   it('reads reverted both the session holding a squashed commit and the one rescued through the branch when the squash was reverted on main', async () => {
     const repo = await newRepo()
     git(repo, ['switch', '-c', 'feature-rv'])
