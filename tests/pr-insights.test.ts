@@ -9,7 +9,7 @@ import { nameRuns } from '../src/session-name.js'
 import { buildPrAttribution, foldedSessionRows } from '../src/sessions-report.js'
 import { buildMenubarPayloadForRange } from '../src/usage-aggregator.js'
 import { buildSessionWhy } from '../src/session-why.js'
-import { createHead, ghPrCommands, isCommit, isPush, namedPr, prNumbersIn, pushes, readsCode, rounds } from '../src/pr-signals.js'
+import { createHead, ghPrCommands, isCommit, isPush, namedPr, prNumbersIn, prTitles, pushes, readsCode, rounds } from '../src/pr-signals.js'
 import type { ProjectSummary } from '../src/types.js'
 
 // One orchestrator session in the shape Claude Code writes it: pr-link entries,
@@ -332,6 +332,45 @@ describe('session why: PR work', () => {
 // The 10 Oct 2026 #1732 case: one call opens two PRs (pr-link only for the last,
 // a draft), then later runs carry that tag while they build and push another
 // branch whose PR is opened afterwards with a literal --head.
+describe('the title of a pull request', () => {
+  const pr = (n: number) => `https://github.com/o/r/pull/${n}`
+  const titleOf = (cmd: string) => prTitles([{ refs: [pr(7)], commands: [cmd] }])[pr(7)]
+
+  it('is what the command that opened it says, whatever the days asked for', async () => {
+    const row = (list: ProjectSummary[]) => buildPrAttribution(list).rows.find(r => r.url === PR(1694))!
+    expect(row(projects).title).toBe('fix(menubar): tooltip')
+    expect(buildPrAttribution(projects).rows.find(r => r.url === PR(24))).not.toHaveProperty('title')
+    clearSessionCache()
+    const later = row(await parseAllSessions({ start: new Date('2026-10-10T09:00:00Z'), end: new Date('2026-10-10T23:59:59Z') }, 'claude'))
+    expect([later.openedAt, later.title]).toEqual([null, 'fix(menubar): tooltip'])
+  })
+
+  it('is read the way a shell reads it', () => {
+    expect(titleOf(`gh pr create -t 'Don'\\''t cut; it | or & it' --draft`)).toBe("Don't cut; it | or & it")
+    expect(titleOf('U=$(gh pr create --title="Cost \\$0, \\"free\\" models" --body x)')).toBe('Cost $0, "free" models')
+    expect(titleOf(`gh pr create \\\n  --base main \\\n  --title "On its own line" \\\n  --body "$(cat <<'EOF'\n--title "not this"\nEOF\n)"`)).toBe('On its own line')
+    expect(titleOf(`gh pr create --body "$(cat <<'EOF'\nWhy "it" broke\nEOF\n)" --title "After the text"`)).toBe('After the text')
+    for (const cmd of ['gh pr create --title "$T" --fill', 'gh pr create --title "Fix $(date)"', 'gh pr create --fill', 'gh pr create --title "cut off', 'gh pr create --title', `cat > a.sh <<'E'\ngh pr create --title "Written"\nE`, "echo 'gh pr create --title x'"]) expect(titleOf(cmd)).toBeUndefined()
+  })
+
+  it('belongs to the one that is new after it, and follows a rename', () => {
+    const turns = [
+      { refs: [pr(5)], commands: ['gh pr view 5'] },
+      { refs: [pr(5), pr(9), pr(8)], commands: ['gh pr create --title "First"', 'gh pr create --title "Second"'] },
+      { refs: [pr(10)], commands: ['gh pr create --title "Failed"', 'gh pr create --title "Again"'] },
+      { refs: [pr(11), pr(12)], commands: ['gh pr create --title "Which?"'] },
+      { commands: ['gh pr edit 8 --title "Renamed"', `gh pr edit ${pr(5)} -t "Of someone else"`, 'gh pr edit 77 --title "Never seen"', 'gh pr edit --title "No number"'] },
+    ]
+    expect(prTitles(turns)).toEqual({ [pr(5)]: 'Of someone else', [pr(8)]: 'Renamed', [pr(9)]: 'Second', [pr(10)]: 'Again' })
+  })
+
+  it('reads a long command in a moment', () => {
+    const started = performance.now()
+    for (const part of ['"', "' ", '\\', '$(', 'gh pr create ', '<<E ']) titleOf(`gh pr create ${part.repeat(16_000 / part.length)}`)
+    expect(performance.now() - started).toBeLessThan(1500)
+  })
+})
+
 describe('push evidence beats the carried pr-link', () => {
   const S2 = '33333333-3333-4333-8333-333333333333'
   const l2 = (o: Record<string, unknown>) => JSON.stringify({ sessionId: S2, cwd: CWD, ...o }) + '\n'

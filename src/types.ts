@@ -406,6 +406,8 @@ export type SessionSummary = {
   /// reference made before the window into its later, in-range, ref-less turns.
   /// Absent when no PR was referenced before the range (or no range filter).
   prRefsAtRangeStart?: string[]
+  /// What the PRs opened or renamed in this session were called, by URL. From the full transcript, like `everHadBranch`.
+  prTitles?: Record<string, string>
   /// Human title from the transcript or the optional Codex session index.
   /// Codex names are refreshed at report time, independently of usage caches.
   title?: string

@@ -403,6 +403,11 @@ describe('the sidebar', () => {
     expect(onRefresh).toHaveBeenCalledOnce()
   })
 
+  it('tells a time the way the pages do', () => {
+    show({ lastSuccessAt: null, savedAt: new Date(new Date().setHours(17, 5, 0, 0)).getTime(), refreshing: false })
+    expect(document.querySelector('.next-refresh')!.textContent).toBe('as of 17:05')
+  })
+
   it('turns its icon while numbers load', () => {
     const { container } = show({ lastSuccessAt: null, savedAt: null, refreshing: true })
     expect(container.querySelector('.next-refresh .cb-spin')).not.toBeNull()

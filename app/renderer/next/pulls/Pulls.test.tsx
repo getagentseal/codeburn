@@ -204,6 +204,21 @@ describe('the list', () => {
     expect(one().getAttribute('aria-label')).toBe('api #1')
   })
 
+  it('has no column for the time after a review where nothing came after one', () => {
+    show(payload(many([mergedAfter(2, 4, 30), mergedAfter(3, 2, 31)])))
+    expect(cells().map(row => row.length)).toEqual([2, 2])
+    expect(text()).not.toContain('No review seen$')
+  })
+
+  it('calls each one by its own title, with its number below', () => {
+    show(payload(many([{ ...merged, title: 'Keep people logged in' }, open, ...[...Array(8)].map((_, i) => mergedAfter(2, 1, i + 30))])))
+    expect(cells().slice(0, 2).map(([first]) => first)).toEqual(['Keep people logged inapi #12Merged Dec 17, 2 follow-up rounds', 'api#9Last seen open, no follow-ups'])
+    expect(one().getAttribute('aria-label')).toBe('Keep people logged in')
+    expect(one().querySelector('h3')!.textContent).toBe('Keep people logged in')
+    expect(one().querySelector('h3 + p')!.textContent).toMatch(/^api #12/)
+    expect(screen.getByRole('button', { name: /^Keep people logged in, \$40.00, api #12, / })).toBeTruthy()
+  })
+
   it('opens the details under a row where there is no room beside it', () => {
     width = 600
     show()

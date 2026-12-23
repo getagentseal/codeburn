@@ -6,6 +6,7 @@ import { performance } from 'node:perf_hooks'
 import { basename, dirname, join, relative, resolve, sep } from 'path'
 import { FS_SCAN_CONCURRENCY, mapWithConcurrency, readSessionLines, readTextHeadSync } from './fs-utils.js'
 import { billableOutputTokens, ownValue, calculateCost, calculateLocalModelSavings, getShortModelName, modelRowKey, pricingModelAt, isProxiedPath, getProxyPathsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getLocalModelSavingsConfigHash, recordedCostFallback, getModelRoute, isStandInPricedAt, speedPriceIsEstimated, promptTokensOf, findUnpricedModels, hasPriceDiscounts } from './models.js'
+import { callCommands, prTitles } from './pr-signals.js'
 import { resolveSubagentAttribution, sessionIdentity } from './sessions-report.js'
 import { applyCodexSessionNames } from './codex-session-index.js'
 import { applyClaudeIdentities, identityLogPath, observeClaudeIdentities } from './claude-identity.js'
@@ -3038,6 +3039,7 @@ async function scanProjectDirs(
       : `slug:${dirName}`
     const fileProject: CallProject = { key: projectKey, path: projectPath, name: projectName }
     const mcpInv = cachedFile.mcpInventory.length > 0 ? cachedFile.mcpInventory : undefined
+    const titledPrs = cachedFile.prLinks?.length ? prTitles(cachedFile.turns.map(turn => ({ refs: turn.prRefs, commands: turn.calls.flatMap(callCommands) }))) : undefined
     const decorate = (session: SessionSummary): SessionSummary => {
       if (cachedFile.workingDirectory && !isCoworkSession(cachedFile.workingDirectory, filePath)) {
         session.workingDirectory = cachedFile.workingDirectory
@@ -3051,6 +3053,7 @@ async function scanProjectDirs(
         session.prAttributionSource = cachedFile.prLinks?.length ? 'transcript' : 'explicit-reference'
       }
       if (prRefsAtRangeStart?.length) session.prRefsAtRangeStart = prRefsAtRangeStart
+      if (titledPrs && Object.keys(titledPrs).length) session.prTitles = titledPrs
       if (cachedFile.title) session.title = cachedFile.title
       else if (openingPrompt) session.openingPrompt = openingPrompt
       if (cachedFile.retainedSince && !allDiscoveredFiles.has(filePath)) session.retained = { since: cachedFile.retainedSince }
@@ -6173,6 +6176,7 @@ function carryLinkageFields(rebuilt: SessionSummary, original: SessionSummary): 
   if (original.everHadBranch) rebuilt.everHadBranch = true
   if (original.prLinks?.length) rebuilt.prLinks = original.prLinks
   if (original.prAttributionSource) rebuilt.prAttributionSource = original.prAttributionSource
+  if (original.prTitles) rebuilt.prTitles = original.prTitles
   if (original.workingDirectory) rebuilt.workingDirectory = original.workingDirectory
   if (original.isSidechain) rebuilt.isSidechain = true
   // prRefsAtRangeStart is NOT copied here: a narrower slice needs it recomputed at

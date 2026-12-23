@@ -20,11 +20,11 @@ export function refreshedLabel(lastSuccessAt: number | null, loading: boolean, n
 
 /** "refreshed Ns ago". It renders once a second, so only a leaf may call it: in
  *  AppMain it would reconcile the whole tree 60 times a minute for one label. */
-export function useRefreshedLabel({ lastSuccessAt, savedAt, refreshing }: Refreshed): string {
+export function useRefreshedLabel({ lastSuccessAt, savedAt, refreshing }: Refreshed, asOf = asOfLabel): string {
   const [, setTick] = useState(0)
   useEffect(() => {
     const id = window.setInterval(() => setTick(tick => tick + 1), 1000)
     return () => window.clearInterval(id)
   }, [])
-  return asOfLabel(savedAt) ?? refreshedLabel(lastSuccessAt, refreshing, Date.now())
+  return asOf(savedAt) || refreshedLabel(lastSuccessAt, refreshing, Date.now())
 }

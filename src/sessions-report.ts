@@ -5,7 +5,7 @@ import { ESTIMATED_COST_LEGEND, isEstimatedCost, markEstimated } from './format.
 import { modelRowKey } from './models.js'
 import { maxOf } from './math-utils.js'
 import { isHostCall } from './providers/agent-host-session.js'
-import { callCommands, createHead, ghPrCommands, isCommit, namedPr, namedPrNumber, prNumbersIn, pushes, readPrNumbers, readsCode, reviewVerdict, roundStarts, type NamedPr } from './pr-signals.js'
+import { callCommands, createHead, ghPrCommands, isCommit, namedPr, namedPrNumber, prNumbersIn, prTitles, pushes, readPrNumbers, readsCode, reviewVerdict, roundStarts, type NamedPr } from './pr-signals.js'
 import { costBasisShares, sessionTool, sessionBillableOutputTokens, type CostBasisShares } from './session-output.js'
 import { CATEGORY_LABELS } from './types.js'
 import type { CostBasis, ProjectSummary, SessionSummary, TaskCategory } from './types.js'
@@ -518,6 +518,8 @@ export type PrRow = {
   url: string
   /// Short display form, `owner/repo#123` for GitHub URLs, else the URL.
   label: string
+  /// Its title as the command that opened or renamed it says. Absent when no session here did.
+  title?: string
   cost: number
   savingsUSD: number
   sessions: number
@@ -1217,9 +1219,11 @@ export function buildPrAttribution(projects: ProjectSummary[]): PrAttribution {
   // another session, so every head must be known before attributing.
   const linked = projects.flatMap(p => p.sessions.filter(s => s.prLinks?.length))
   const turnCmds = new Map<SessionSummary, TurnCommands[]>()
+  const titles: Record<string, string> = {}
   for (const session of linked) {
     const tc = turnCommands(session)
     turnCmds.set(session, tc)
+    Object.assign(titles, session.prTitles ?? prTitles(session.turns.map((turn, i) => ({ refs: turn.prRefs, commands: tc[i]!.cmds.map(({ cmd }) => cmd) }))))
     matchSessionCreates(session, tc, sig)
   }
   // ponytail: a head branch reused by two PRs maps to neither.
@@ -1363,6 +1367,7 @@ export function buildPrAttribution(projects: ProjectSummary[]): PrAttribution {
       categories.sort((a, b) => b.cost - a.cost || a.name.localeCompare(b.name))
       return {
         url, label: shortenPrUrl(url),
+        ...(titles[url] ? { title: titles[url] } : {}),
         cost: r.cost, savingsUSD: r.savingsUSD,
         sessions: r.sessions.size, calls: r.calls,
         firstStarted: r.firstStarted, lastEnded: r.lastEnded,

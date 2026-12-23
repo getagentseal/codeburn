@@ -36,7 +36,7 @@ function payload(): MenubarPayload {
       ],
       pullRequests: {
         rows: [{
-          url: 'https://github.com/secret-client/repo/pull/42', label: 'secret-client/repo#42',
+          url: 'https://github.com/secret-client/repo/pull/42', label: 'secret-client/repo#42', title: 'Fix the secret client login',
           cost: 4, savingsUSD: 0, sessions: 1, calls: 8,
           firstStarted: '2026-06-01T10:00:00.000Z', lastEnded: '2026-06-01T12:00:00.000Z',
           approx: false, models: ['Opus'],

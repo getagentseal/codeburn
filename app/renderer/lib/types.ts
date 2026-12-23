@@ -526,6 +526,8 @@ export type MenubarPayload = {
       rows: Array<{
         url: string
         label: string
+        // As the command that opened it says. Absent when no session here did.
+        title?: string
         cost: number
         savingsUSD: number
         sessions: number
