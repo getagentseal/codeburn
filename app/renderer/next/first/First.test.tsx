@@ -114,10 +114,11 @@ describe('the reading', () => {
 
 describe('the first start', () => {
   const step = () => document.querySelector('.cb-next span')!.textContent
-  const head = () => screen.getByRole('heading', { level: 2 })
+  const head = () => document.querySelector<HTMLElement>('.cb-first > h2')!
   const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
   const key = (name: string, target: Element = document.activeElement!) => { fireEvent.keyDown(target, { key: name }) }
   const rows = () => [...document.querySelectorAll('.cb-setting b')].map(row => row.textContent)
+  const tools = () => [...document.querySelectorAll('.cb-first-tools li')].map(row => row.textContent)
   const last = async (props: Partial<FirstProps> = {}) => { consent(); const view = await show(props); key('Escape'); return view }
 
   it('comes only until it was answered, and never where there is nothing to ask', async () => {
@@ -155,17 +156,34 @@ describe('the first start', () => {
     expect(head()).toHaveFocus()
     expect(screen.queryByRole('button', { name: 'Back' })).toBeNull()
     press('Next')
-    expect(head()).toHaveTextContent('It stays on this computer')
+    expect(head()).toHaveTextContent('Find out what to change')
     expect(head()).toHaveFocus()
-    expect(rows()).toEqual(['No account', 'No keys', 'No uploads'])
     press('Next')
-    expect(rows()).toEqual(['What was redone', "What didn't ship", 'How to use less'])
+    expect(head()).toHaveTextContent('It stays on this computer')
+    expect(rows()).toEqual(['No account', 'No keys', 'No uploads'])
     press('Back')
     expect(step()).toBe('2 of 4')
     press('Skip')
     expect(step()).toBe('4 of 4')
     expect(screen.queryByRole('button', { name: 'Skip' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Next' })).toBeNull()
+  })
+
+  it('calls its made-up numbers an example, to the eye and read out', async () => {
+    consent()
+    await show()
+    const example = () => document.querySelector('.cb-first-example')!
+    const amounts = () => cover()!.textContent!.match(/\$[\d.]+/g)!
+    expect(screen.getByRole('img', { name: "Example: website took 65% of today's cost" })).toBe(example())
+    for (const name of ['Example', 'website', 'Fix the login', 'Shipped', 'Not shipped']) expect(example()).toHaveTextContent(name)
+    expect(example().textContent!.match(/\$[\d.]+/g)).toEqual(amounts())
+    press('Next')
+    expect(screen.getByRole('img', { name: 'Example: 71% of the cost went into work that shipped' })).toBe(example())
+    for (const name of ['Example', 'Shipped', 'Not shipped', 'Reverted', "Can't tell", 'Long cache paid for, not needed']) expect(example()).toHaveTextContent(name)
+    expect(example().textContent!.match(/\$[\d.]+/g)).toEqual(amounts())
+    expect(example().querySelector('button, a, [tabindex]')).toBeNull()
+    press('Next')
+    expect(example()).toBeNull()
   })
 
   it('takes the keys, and none of them reaches the app or gives the answer', async () => {
@@ -262,14 +280,15 @@ describe('the first start', () => {
     const { again } = await show()
     expect(rows()).toEqual(['Looking for your tools…'])
     send(found(['codex']))
-    expect(rows()).toEqual(['Codex'])
+    expect(rows()).toEqual([])
+    expect(tools()).toEqual(['Codex'])
     await again({ tools: ['codex', 'claude'] })
-    expect(rows()).toEqual(['Codex', 'Claude'])
-    await again({ tools: ['codex', 'claude', 'opencode', 'gemini', 'copilot'] })
-    expect(rows()).toEqual(['Codex', 'Claude', 'Opencode', 'Gemini', 'Copilot'])
+    expect(tools()).toEqual(['Codex', 'Claude'])
     await again({ tools: ['codex', 'claude', 'opencode', 'gemini', 'copilot', 'kimi'] })
-    expect(rows()).toHaveLength(5)
-    expect(rows()[4]).toBe('And 2 more')
+    expect(tools()).toEqual(['Codex', 'Claude', 'Opencode', 'Gemini', 'Copilot', 'Kimi'])
+    await again({ tools: ['codex', 'claude', 'opencode', 'gemini', 'copilot', 'kimi', 'cursor'] })
+    expect(tools()).toHaveLength(6)
+    expect(tools()[5]).toBe('And 2 more')
   })
 
   it('says that none was found only when it looked', async () => {
