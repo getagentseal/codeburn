@@ -5,20 +5,29 @@ const calls = vi.hoisted(() => ({
 }))
 vi.mock('./lib/ipc', () => ({ codeburn: calls, normalizeCliError: (err: unknown) => err }))
 
-import { earlyLoads, isPage, pageForKey, pageLoads, PAGES } from './pages'
+import { earlyLoads, isPage, isShown, pageForKey, pageLoads, PAGES } from './pages'
 
 describe('the page list', () => {
   it('gives every page one key, and the keys people know', () => {
     expect(Object.fromEntries(PAGES.map(page => [page.key, page.id]))).toEqual({
-      1: 'overview', 2: 'sessions', 3: 'pullRequests', 4: 'spend', 5: 'optimize', 6: 'models', 7: 'compare', 8: 'plans', 9: 'periods', '.': 'plugins', ',': 'settings',
+      1: 'overview', 2: 'sessions', 3: 'pullRequests', 4: 'spend', 5: 'optimize', 6: 'models', 7: 'compare', 8: 'plans', 9: 'periods', '.': 'plugins', ',': 'settings', e: 'results',
     })
-    expect(pageForKey('9')).toBe('periods')
-    expect(pageForKey('0')).toBeUndefined()
+    expect(pageForKey('9', false)).toBe('periods')
+    expect(pageForKey('0', true)).toBeUndefined()
   })
 
   it('knows its pages and nothing else', () => {
     expect(PAGES.every(page => isPage(page.id))).toBe(true)
     expect(isPage('constructor')).toBe(false)
+  })
+
+  it('has Results in the new design alone, and not in an editor, which answers nothing of it', () => {
+    expect(PAGES.filter(page => !isShown(page.id, false)).map(page => page.id)).toEqual(['results'])
+    expect(PAGES.every(page => isShown(page.id, true))).toBe(true)
+    expect([pageForKey('e', false), pageForKey('e', true)]).toEqual([undefined, 'results'])
+    vi.stubGlobal('window', { codeburn: { host: 'vscode' } })
+    expect([isShown('results', true), isShown('plans', true), pageForKey('e', true)]).toEqual([false, true, undefined])
+    vi.unstubAllGlobals()
   })
 
   it('names what the open page waits for, with its dates', () => {

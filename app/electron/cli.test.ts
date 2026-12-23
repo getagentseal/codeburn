@@ -2074,7 +2074,7 @@ describe('yield runs as its own process', { timeout: 30_000 }, () => {
            fs.appendFileSync(${JSON.stringify(sentFile)}, request.args.join(' ') + '\\n');
            process.stdout.write(JSON.stringify({ id: request.id, ok: true, output: JSON.stringify({ via: 'serve', args: request.args }) }) + '\\n');
          });
-       } else if (args[0] === 'yield') {
+       } else if (args[0] === 'yield' || args[0] === 'lines') {
          fs.appendFileSync(${JSON.stringify(pidsFile)}, process.pid + '\\n');
          if (args.includes('--hang')) setInterval(() => {}, 1000);
          else process.stdout.write(JSON.stringify({ via: 'spawn', args }));
@@ -2114,6 +2114,23 @@ describe('yield runs as its own process', { timeout: 30_000 }, () => {
     stopYield()
     await expect(second).rejects.toBeInstanceOf(Superseded)
     await waitFor(() => !alive(cli.pids()[1]!))
+  })
+
+  posixOnly('runs lines the same way, and neither check ends the other', async () => {
+    const cli = fakeYieldCli()
+    startServe()
+    const lines = spawnCli(['lines', '--hang'], { timeoutMs: 5_000 })
+    lines.catch(() => {})
+    await waitFor(() => cli.pids().length === 1)
+    const running = spawnCli(['yield', '--hang'], { timeoutMs: 5_000 })
+    await waitFor(() => cli.pids().length === 2)
+    stopYield()
+    await expect(running).rejects.toBeInstanceOf(Superseded)
+    expect(alive(cli.pids()[0]!)).toBe(true)
+    stopYield('lines')
+    await expect(lines).rejects.toBeInstanceOf(Superseded)
+    await waitFor(() => !alive(cli.pids()[0]!))
+    expect(cli.sent().filter(line => line.startsWith('lines'))).toEqual([])
   })
 
   it('gives yield the cold silence window, whatever timeout the caller passed', async () => {

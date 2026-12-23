@@ -494,6 +494,7 @@ function bootstrap(): void {
 
   app.on('window-all-closed', () => {
     stopYield()
+    stopYield('lines')
     if (process.platform !== 'darwin') app.quit()
   })
 }

@@ -380,7 +380,9 @@ describe('the sidebar', () => {
     const { onNavigate, container } = show()
     const pages = [...container.querySelectorAll<HTMLElement>('.cb-page:not(.quiet)')]
     pages.forEach(page => fireEvent.click(page))
-    expect(onNavigate.mock.calls.map(([id]) => id)).toEqual(['overview', 'spend', 'sessions', 'pullRequests', 'optimize', 'compare', 'plans', 'plugins', 'settings'])
+    expect(onNavigate.mock.calls.map(([id]) => id)).toEqual(['overview', 'spend', 'sessions', 'pullRequests', 'optimize', 'compare', 'results', 'plans', 'plugins', 'settings'])
+    expect(pages.every(page => page.querySelector('svg'))).toBe(true)
+    expect(screen.getByRole('button', { name: 'Results' }).title).toMatch(/^Results\W+(Ctrl\+)?E$/)
     expect(container.querySelectorAll('[aria-current=page]')).toHaveLength(1)
     // Models is a view of Breakdown.
     expect(screen.getByRole('button', { name: 'Breakdown' })).toHaveAttribute('aria-current', 'page')

@@ -19,24 +19,24 @@ const isSaved = (value: unknown): value is SavedYield => {
   return typeof row?.scope === 'string' && typeof row.at === 'string' && typeof row.appVersion === 'string' && !!row.report
 }
 
-function readAll(dir: string): SavedYield[] {
+function readAll(dir: string, file: string): SavedYield[] {
   try {
-    const parsed: unknown = JSON.parse(fs.readFileSync(path.join(dir, FILE), 'utf8'))
+    const parsed: unknown = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'))
     return Array.isArray(parsed) ? parsed.filter(isSaved) : []
   } catch {
     return []
   }
 }
 
-export function readYield(dir: string, scope: string, appVersion: string): SavedYield | null {
-  return readAll(dir).find(row => row.scope === scope && row.appVersion === appVersion) ?? null
+export function readYield(dir: string, scope: string, appVersion: string, file = FILE): SavedYield | null {
+  return readAll(dir, file).find(row => row.scope === scope && row.appVersion === appVersion) ?? null
 }
 
-export function writeYield(dir: string, saved: SavedYield): void {
+export function writeYield(dir: string, saved: SavedYield, file = FILE): void {
   try {
-    const rows = [saved, ...readAll(dir).filter(row => row.scope !== saved.scope && row.appVersion === saved.appVersion)].slice(0, MAX_ENTRIES)
+    const rows = [saved, ...readAll(dir, file).filter(row => row.scope !== saved.scope && row.appVersion === saved.appVersion)].slice(0, MAX_ENTRIES)
     fs.mkdirSync(dir, { recursive: true })
-    const target = path.join(dir, FILE), tmp = `${target}.tmp`
+    const target = path.join(dir, file), tmp = `${target}.tmp`
     fs.writeFileSync(tmp, JSON.stringify(rows), 'utf8')
     fs.renameSync(tmp, target)
   } catch {

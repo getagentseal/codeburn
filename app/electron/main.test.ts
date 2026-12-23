@@ -61,6 +61,10 @@ const CHANNELS = [
   'codeburn:getYield',
   'codeburn:stopYield',
   'codeburn:getSavedYield',
+  'codeburn:getLines',
+  'codeburn:stopLines',
+  'codeburn:getSavedLines',
+  'codeburn:getResults',
   'codeburn:getSpendFlow',
   'codeburn:getBranchSpend',
   'codeburn:getOptimizeReport',
@@ -157,6 +161,7 @@ const ARGV_CASES: Array<{ channel: string; args: unknown[]; argv: string[] }> = 
   { channel: 'codeburn:getCompareCohortModels', args: ['month', 'claude', { from: '2026-07-01', to: '2026-07-11' }], argv: ['compare', '--format', 'cohort-json', '--period', 'month', '--provider', 'claude', '--from', '2026-07-01', '--to', '2026-07-11'] },
   { channel: 'codeburn:getCompareCohort', args: ['month', 'all', 'model-a', 'model-b'], argv: ['compare', '--format', 'cohort-json', '--period', 'month', '--model-a', 'model-a', '--model-b', 'model-b'] },
   { channel: 'codeburn:getCompareCohort', args: ['month', 'all', 'model-a', 'model-b', undefined, ['/Users/gone/alpha', '-Users-gone-alpha'], 'coding'], argv: ['compare', '--format', 'cohort-json', '--period', 'month', '--model-a', 'model-a', '--model-b', 'model-b', '--project-id=/Users/gone/alpha', '--project-id=-Users-gone-alpha', '--category', 'coding'] },
+  { channel: 'codeburn:getLines', args: [], argv: ['lines', '--format', 'json'] },
   { channel: 'codeburn:getYield', args: ['today', 'all'], argv: ['yield', '--format', 'json', '--period', 'today'] },
   { channel: 'codeburn:getYield', args: ['today', 'claude'], argv: ['yield', '--format', 'json', '--period', 'today', '--provider', 'claude'] },
   { channel: 'codeburn:getSpendFlow', args: ['month', 'openai'], argv: ['spend', '--format', 'flow-json', '--period', 'month', '--provider', 'openai'] },
@@ -330,6 +335,13 @@ describe('createBridgeHandlers (IPC wiring)', () => {
     const handlers = createBridgeHandlers(withQuota({ spawnCli, spawnCliAction: vi.fn(), resolveCodeburnPath: () => '/bin/codeburn' }))
     const res = await handlers['codeburn:getYield']!('today', 'all')
     expect(res).toEqual({ ok: false, error: { kind: 'nonzero', message: 'boom' } })
+  })
+
+  it('stopLines ends the other check', async () => {
+    const stopYield = vi.fn()
+    const handlers = createBridgeHandlers(withQuota({ spawnCli: vi.fn(), spawnCliAction: vi.fn(), stopYield, resolveCodeburnPath: () => null }))
+    expect(await handlers['codeburn:stopLines']!()).toEqual({ ok: true, value: null })
+    expect(stopYield).toHaveBeenCalledWith('lines')
   })
 
   it('stopYield ends the running yield through the host', async () => {

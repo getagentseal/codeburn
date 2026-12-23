@@ -250,6 +250,8 @@ export type OverviewBlock = {
   // In no bucket: an hour is known only while the session file exists.
   unplaced?: OverviewAmount
   splits: { model: OverviewSplit; project: OverviewSplit; tool: OverviewSplit; work: OverviewSplit; branch: OverviewSplit }
+  // [month, tool, cost, estimated part of it]. Only with weeks, which can belong to two months.
+  months?: Array<[string, string, number, number]>
   models: Array<{ name: string; prompts: number; promptCost: number; editTurns: number; oneShotTurns: number; work: { name: string; share: number } | null }>
   // Model to project to kind of work. An index of -1 is all others.
   flow: { models: string[]; projects: string[]; work: string[]; cells: Array<[number, number, number, number]>; missing: number }
@@ -621,6 +623,39 @@ export type SessionYieldJson = {
 
 /** What the last check of a view found, kept from an earlier run of the app. */
 export type SavedYield = { at: string; report: YieldJsonReport }
+
+// ————— src/lines.ts (lines --format json) —————
+
+type LineCount = { commits: number; added: number }
+export type LinesLeftOut = 'dropped' | 'no-main' | 'partial-clone' | 'gone' | 'unreadable' | 'unclear' | 'time'
+/** `present`: how many of the month's lines main still had on each of the report's `points`. */
+export type LinesMonth = LineCount & { month: string; present: number[] }
+export type LinesReport = {
+  period: { start: string; end: string }
+  /** The end of each month, then the day of the check. */
+  points: string[]
+  months: LinesMonth[]
+  added: number
+  present: number
+  commits: number
+  repositories: number
+  byEvidence: Record<YieldEvidence, LineCount>
+  notOnMain: LineCount
+  leftOut: { lines: number; commits: Record<LinesLeftOut, number>; sessions: number }
+}
+export type SavedLines = { at: string; report: LinesReport }
+
+/** What the Results page needs of everything ever used: the pull requests under the saved project filter, and
+ *  `months` for every project, because a plan is paid for all of them. Both can be null: without any pull request,
+ *  and from an older command line tool. */
+export type ResultsJson = {
+  pullRequests: MenubarPayload['current']['pullRequests'] | null
+  used: boolean
+  firstDay: string | null
+  months: NonNullable<OverviewBlock['months']> | null
+  hydration?: HydrationState
+  stale?: boolean
+}
 
 export type YieldJsonReport = {
   period: {
@@ -1636,6 +1671,12 @@ export interface CodeburnBridge {
   stopYield(): Promise<void>
   /** Null when this view was never checked. Optional: older preloads keep none. */
   getSavedYield?(period: Period, provider: string, range?: DateRange): Promise<SavedYield | null>
+  /** Asks git, and can take minutes. Its progress comes as ticks of the provider `lines`. */
+  getLines(): Promise<LinesReport>
+  stopLines(): Promise<void>
+  /** Null when it was never asked. */
+  getSavedLines(): Promise<SavedLines | null>
+  getResults(): Promise<ResultsJson>
   /** The Overview's answer with `overview.breakdown` filled in. An older command line tool refuses it. */
   getBreakdown(period: Period, provider: string, range?: DateRange, configSource?: string | null): Promise<MenubarPayload>
   getSpendFlow(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<SpendFlow>

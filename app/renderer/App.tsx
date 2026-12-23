@@ -59,8 +59,9 @@ import { PullsPage } from './next/pulls/Pulls'
 import { chosenChips } from './next/sessions/chips'
 import { SessionsPage } from './next/sessions/Sessions'
 import { SettingsPage } from './next/settings/Settings'
+import { ResultsPage } from './next/results/Results'
 import { installReel } from './next/reel'
-import { earlyLoads, isPage, pageForKey, pageLoads, type Section, pageOf } from './pages'
+import { earlyLoads, isPage, isShown, pageForKey, pageLoads, type Section, pageOf } from './pages'
 import { persistRefreshValue, readRefreshValue, resolveCadenceMs, useOnBattery, RefreshCadenceContext, type RefreshCadence } from './lib/refreshCadence'
 import { OverviewContent, type InvestigateRequest } from './sections/Overview'
 import { OptimizeContent } from './sections/Optimize'
@@ -346,7 +347,9 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   const historyRef = useRef(history)
   historyRef.current = history
 
-  const { section, period, provider, filters, sessionId: openSessionId } = nav
+  const { period, provider, filters, sessionId: openSessionId } = nav
+  // The old design has no Results: a position there opens the Overview.
+  const section = isShown(nav.section, next) ? nav.section : 'overview'
   const customRange = nav.range
   const [query, setQuery] = useState('')
   useEffect(() => { if (section !== 'sessions') setQuery('') }, [section])
@@ -433,7 +436,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   // Best-effort restart restore of the app position (section, selection,
   // drawer): the snapshot revalidates lazily — the Sessions drawer closes
   // itself when its session is no longer in the reloaded population.
-  useEffect(() => { persistNavState(nav) }, [nav])
+  useEffect(() => { persistNavState(section === nav.section ? nav : { ...nav, section }) }, [nav, section])
 
   /** A drill-through entry from any report: navigate to Sessions with the
    *  selection applied (and the drawer pre-opened for a session entry). While
@@ -813,7 +816,8 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     setSettingsPane(pane)
     // "Sessions" in the new sidebar is the list, also while one of them is open.
     commitNav({ section: to, ...(next && to === 'sessions' ? { sessionId: null } : {}) })
-    trackEvent('section_view', { section: to })
+    // The receiving side has never been told of a page with this name.
+    if (to !== 'results') trackEvent('section_view', { section: to })
   }, [commitNav, next])
 
   /** Compare periods' contribution drill-down: the same Sessions destination
@@ -856,7 +860,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
       }
       if (!isModifierChord(event)) return
       const key = event.key.toLowerCase()
-      const page = pageForKey(key)
+      const page = pageForKey(key, next)
       if (page) navigate(page)
       else if (key === 'r') userRefresh()
       else return
@@ -865,7 +869,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
 
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [userRefresh, navigate, goBack, goForward])
+  }, [userRefresh, navigate, goBack, goForward, next])
 
   useEffect(() => codeburn.onIdeCommand?.(command => {
     if (command.refresh) setRefreshAfterNav(true)
@@ -1038,6 +1042,8 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
         <ErrorBoundary key={section}>
         {section === 'plans' ? (
           <PlansView period={period} refreshToken={refreshToken} userRefreshToken={userRefreshToken} onNavigate={navigate} onConfigMutated={onConfigMutated} ready={ready} />
+        ) : section === 'results' ? (
+          <ResultsPage period={period} refreshToken={refreshToken} ready={ready} filtered={projectFiltered} onNavigate={navigate} />
         ) : section === 'settings' ? (
           <SettingsView period={period} refreshToken={refreshToken} userRefreshToken={userRefreshToken} onNavigate={navigate} initialPane={settingsPane} claudeConfigs={claudeConfigs} claudeConfigSource={claudeConfigSource} onConfigMutated={onConfigMutated} scope={scope} onScopeChange={onScopeChange} projectFiltered={projectFiltered} />
         ) : section === 'plugins' ? (

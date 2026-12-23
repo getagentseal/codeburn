@@ -39,6 +39,8 @@ const mocks = vi.hoisted(() => ({
   getQuota: vi.fn(),
   watchLimits: vi.fn(async (_disabled: string[]) => undefined),
   getPlans: vi.fn(),
+  getResults: vi.fn(async () => ({ pullRequests: null, used: true, firstDay: null, months: [] })),
+  getSavedLines: vi.fn(async () => null),
   getActReport: vi.fn(),
   getYield: vi.fn(),
   stopYield: vi.fn(),
@@ -1155,6 +1157,29 @@ describe('the new design', () => {
     expect(container.querySelector('.bar, .hint')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     expect(await screen.findByRole('heading', { level: 1, name: 'Overview' })).toBeInTheDocument()
+  })
+
+  it('has Results nowhere in the design of before, also not at a kept position', async () => {
+    mocks.getPlans.mockResolvedValue({ currency: 'USD', today: { cost: 0, savings: 0, calls: 0 }, month: { cost: 0, savings: 0, calls: 0, tools: {} } })
+    const kept = () => JSON.parse(localStorage.getItem('codeburn.navState.v1') ?? '{}').section
+    const { container, unmount } = render(<App />)
+    fireEvent.keyDown(document, { key: 'e', metaKey: true })
+    expect(await screen.findByRole('heading', { level: 1, name: 'Results' })).toBeInTheDocument()
+    await waitFor(() => expect(kept()).toBe('results'))
+    await waitFor(() => expect(mocks.getResults).toHaveBeenCalled())
+    // Nobody who receives the statistics knows this page.
+    expect(mocks.telemetryTrack.mock.calls.filter(([name]) => name === 'section_view')).toEqual([])
+    turn('today')
+    expect(container.textContent).not.toContain('Results')
+    expect(container.querySelector('.ni.on')!.textContent).toBe('Overview')
+    unmount()
+    localStorage.setItem('codeburn.navState.v1', JSON.stringify({ ...JSON.parse(localStorage.getItem('codeburn.navState.v1')!), section: 'results' }))
+    const again = render(<App />)
+    await waitFor(() => expect(again.container.querySelector('.ni.on')!.textContent).toBe('Overview'))
+    await waitFor(() => expect(kept()).toBe('overview'))
+    fireEvent.keyDown(document, { key: 'e', metaKey: true })
+    expect(again.container.querySelector('.ni.on')!.textContent).toBe('Overview')
+    expect(kept()).toBe('overview')
   })
 
   it('says how old the numbers are on a page that has none of its own', async () => {
