@@ -172,7 +172,7 @@ Filter by provider, project, or exact date range. The `--project` and `--exclude
 ```bash
 codeburn report --from 2026-04-01 --to 2026-04-10   # explicit window
 codeburn report --from 2026-04-01                    # this date through today
-codeburn report --to 2026-04-10                      # earliest data through this date
+codeburn report --to 2026-04-10                      # the 6 months up to this date
 ```
 
 Either flag alone is valid. Inverted or malformed dates exit with a clear error. In the TUI, the custom range sets the initial load only; pressing `1` through `6` switches back to predefined periods.
