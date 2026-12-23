@@ -94,6 +94,8 @@ export function FilesCard({ files }: { files: NonNullable<OptimizeJsonReport['to
   if (!top) return null
   const shown = all ? again : firstOf(again, ROWS)
   const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1)
+  const several = new Set(again.map(file => file.project)).size > 1
+  const placeOf = ({ path, project }: typeof top) => [several && project, path.includes('/') && path.slice(0, path.lastIndexOf('/'))].filter(Boolean).join(', ')
   return (
     <Card title={top.sessions > 1 && top.sessions > (again[1]?.sessions ?? 0) ? t('next.optimize.files.top', { name: nameOf(top.path), sessions: formatCount(top.sessions, 'session') }) : t('next.optimize.files.title')} hint={t('next.optimize.files.hint')}>
       <table className="cb-table">
@@ -101,7 +103,7 @@ export function FilesCard({ files }: { files: NonNullable<OptimizeJsonReport['to
         <tbody>
           {shown.map((file, i) => (
             <tr key={`${i} ${file.path}`}>
-              <td><b className="cb-cut">{nameOf(file.path)}</b>{file.path.includes('/') && <p className="cb-hint cb-cut">{file.path.slice(0, file.path.lastIndexOf('/'))}</p>}</td>
+              <td><b className="cb-cut">{nameOf(file.path)}</b>{placeOf(file) && <p className="cb-hint cb-cut">{placeOf(file)}</p>}</td>
               <td className="r">{whole(file.sessions)}</td>
               <td className="r">{whole(file.edits)}</td>
             </tr>

@@ -112,6 +112,8 @@ export type ReworkedFile = {
   path: string
   sessions: number
   edits: number
+  /// The project it is in, by the name the app shows for it. Only in the report of `optimize`.
+  project?: string
 }
 
 /// Forward-slash normalization: tool calls carry model-emitted paths verbatim,
@@ -137,8 +139,8 @@ function relativizePath(absPath: string, projectPath: string): string {
 /// (see parser.ts and session-cache CachedCall.toolSequence). Rank by distinct
 /// sessions first (a file reworked across many sessions is the real churn
 /// signal), then total edit calls.
-export function aggregateFileChurn(projects: ProjectSummary[], limit = 15): ReworkedFile[] {
-  type Acc = { path: string; sessions: Set<string>; edits: number }
+export function aggregateFileChurn(projects: ProjectSummary[], limit = 15, placeOf?: (project: ProjectSummary) => { name: string } | undefined): ReworkedFile[] {
+  type Acc = { path: string; sessions: Set<string>; edits: number; project: ProjectSummary }
   const byPath = new Map<string, Acc>()
 
   for (const project of userStartedProjects(projects)) {
@@ -154,7 +156,7 @@ export function aggregateFileChurn(projects: ProjectSummary[], limit = 15): Rewo
               const file = normalizeSlashes(tc.file)
               let acc = byPath.get(file)
               if (!acc) {
-                acc = { path: relativizePath(file, project.projectPath), sessions: new Set(), edits: 0 }
+                acc = { path: relativizePath(file, project.projectPath), sessions: new Set(), edits: 0, project }
                 byPath.set(file, acc)
               }
               acc.sessions.add(session.sessionId)
@@ -167,9 +169,13 @@ export function aggregateFileChurn(projects: ProjectSummary[], limit = 15): Rewo
   }
 
   return [...byPath.values()]
-    .map(a => ({ path: a.path, sessions: a.sessions.size, edits: a.edits }))
+    .map(a => ({ ...a, sessions: a.sessions.size }))
     .sort((a, b) => b.sessions - a.sessions || b.edits - a.edits || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
     .slice(0, limit)
+    .map(({ path, sessions, edits, project }) => {
+      const place = placeOf?.(project)
+      return { path, sessions, edits, ...(place ? { project: place.name } : {}) }
+    })
 }
 
 /// Share (0-1) of cost-bearing calls that resolved a price. `unpricedCalls` are

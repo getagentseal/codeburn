@@ -212,6 +212,12 @@ describe('aggregateFileChurn', () => {
     expect(files[1]).toEqual({ path: 'src/b.ts', sessions: 1, edits: 1 })
   })
 
+  it('names the project of a file when it is told how', () => {
+    const edited = (id: string, file: string) => session(id, [turn({ sessionId: id, calls: [call({ tools: ['Edit'], toolSequence: editSeq(file) })] })])
+    const files = aggregateFileChurn([project([edited('s1', '/w/api/src/a.ts')], '/w/api'), project([edited('s2', '/w/web/src/a.ts')], '/w/web')], 15, ({ projectPath }) => ({ name: projectPath.split('/').pop()! }))
+    expect(files).toEqual([{ path: 'src/a.ts', sessions: 1, edits: 1, project: 'api' }, { path: 'src/a.ts', sessions: 1, edits: 1, project: 'web' }])
+  })
+
   it('breaks a session-count tie by edits then path', () => {
     const s = session('s1', [
       turn({ sessionId: 's1', calls: [call({ tools: ['Edit'], toolSequence: editSeq('/home/u/app/z.ts') })] }),

@@ -833,8 +833,8 @@ export type OptimizeJsonReport = {
     sessions?: Array<{ project: string; sessionId: string; savingsUSD: number }>
     sessionCount?: number
   }>
-  /** Files changed again most, relative to their project. */
-  topReworkedFiles?: Array<{ path: string; sessions: number; edits: number }>
+  /** Files changed again most, relative to their project. Older CLIs don't say which project. */
+  topReworkedFiles?: Array<{ path: string; sessions: number; edits: number; project?: string }>
   /** Still-applied fixes, re-measured on every run. Absent on older CLIs. */
   appliedFixes?: Array<{
     id: string

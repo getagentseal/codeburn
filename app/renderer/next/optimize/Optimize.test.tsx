@@ -507,6 +507,13 @@ describe('files and models', () => {
     expect(said).not.toHaveBeenCalled()
   })
 
+  it('name the project where the files are in several', async () => {
+    const twins = ['api', 'web'].map(project => ({ path: 'src/customers/service.ts', sessions: 2, edits: 3, project }))
+    mocks.getOptimizeReport.mockResolvedValue(reportSample({ topReworkedFiles: [...twins, { path: 'README.md', sessions: 2, edits: 2, project: 'web' }] }))
+    await show()
+    expect(table(card('Files changed again and again')).slice(1).map(row => row[0])).toEqual(['service.tsapi, src/customers', 'service.tsweb, src/customers', 'README.mdweb'])
+  })
+
   it('name no single file when two share the first place', async () => {
     mocks.getOptimizeReport.mockResolvedValue(reportSample({ topReworkedFiles: [{ path: 'a.ts', sessions: 4, edits: 5 }, { path: 'b.ts', sessions: 4, edits: 4 }] }))
     await show()

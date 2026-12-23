@@ -4893,8 +4893,8 @@ export function renderOptimize(
 // File churn + coaching notes for the workflow-intelligence section. Both are
 // derived from the same parsed projects the detectors already ran on, so this
 // adds no extra file I/O.
-function buildWorkflowReport(projects: ProjectSummary[]): { topReworkedFiles: ReworkedFile[]; coachingNotes: string[] } {
-  const topReworkedFiles = aggregateFileChurn(projects)
+function buildWorkflowReport(projects: ProjectSummary[], placeOf?: Parameters<typeof aggregateFileChurn>[2]): { topReworkedFiles: ReworkedFile[]; coachingNotes: string[] } {
+  const topReworkedFiles = aggregateFileChurn(projects, undefined, placeOf)
   const corrections = scanUserCorrections(projects)
   const coachingNotes = buildCoachingNotes({
     worstOneShot: worstOneShotCategory(projects),
@@ -4929,7 +4929,8 @@ export async function runOptimize(
   const callCount = projects.reduce((s, p) => s + p.totalApiCalls, 0)
 
   if (format === 'json') {
-    console.log(JSON.stringify(buildOptimizeJsonReport(projects, periodLabel, result, dateRange, opts.appliedFixes), null, 2))
+    const { projectPlaces } = await import('./usage-aggregator.js')
+    console.log(JSON.stringify(buildOptimizeJsonReport(projects, periodLabel, result, dateRange, opts.appliedFixes, projectPlaces(projects)), null, 2))
     return
   }
 
@@ -4946,6 +4947,7 @@ export function buildOptimizeJsonReport(
   result: OptimizeResult,
   dateRange?: DateRange,
   appliedFixes?: AppliedFix[],
+  placeOf?: Parameters<typeof aggregateFileChurn>[2],
 ): OptimizeJsonReport {
   const periodCostUSD = projects.reduce((s, p) => s + p.totalCostUSD, 0)
   const calls = projects.reduce((s, p) => s + p.totalApiCalls, 0)
@@ -4994,7 +4996,7 @@ export function buildOptimizeJsonReport(
         sessionCount: f.sessions.length,
       } : {}),
     })),
-    ...buildWorkflowReport(projects),
+    ...buildWorkflowReport(projects, placeOf),
     modelRecommendations: result.modelRecommendations,
     appliedFixes: appliedFixes?.map(f => ({
       id: f.id,
