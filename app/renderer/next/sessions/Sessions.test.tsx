@@ -278,6 +278,10 @@ describe('opening', () => {
     fireEvent.click(line('Day 1'))
     expect(await screen.findByRole('heading', { level: 2, name: 'Day 1' })).toBeInTheDocument()
     cleanup(); clearPolledMemo()
+    // The same row when a newer one came before it.
+    await show(twins, { open: `${sessionRowKey(twins[0]!)}\0${twins[2]!.startedAt}` })
+    expect(await screen.findByRole('heading', { level: 2, name: 'Day 3' })).toBeInTheDocument()
+    cleanup(); clearPolledMemo()
     // A link from another page knows only what they share.
     await show(twins, { open: sessionRowKey(twins[0]!) })
     expect(await screen.findByRole('heading', { level: 2, name: 'Day 1' })).toBeInTheDocument()
