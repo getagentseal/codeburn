@@ -593,8 +593,8 @@ const program = new Command()
 
 program.hook('preAction', async (thisCommand, actionCommand) => {
   const provider = actionCommand.opts<{ provider?: string }>().provider
-  // A plan is one subscription, and Cursor's and Grok's are still two.
-  if (provider !== undefined && actionCommand.name() !== 'plan') actionCommand.setOptionValue('provider', toolOf(provider))
+  // A plan is one subscription and has its own limits, and Cursor's and Grok's are still two.
+  if (provider !== undefined && !['plan', 'quota'].includes(actionCommand.name())) actionCommand.setOptionValue('provider', toolOf(provider))
   setExactProjectPaths(thisCommand.opts<{ exactProject?: boolean }>().exactProject === true)
   const tz = thisCommand.opts<{ timezone?: string }>().timezone ?? process.env['CODEBURN_TZ']
   if (tz) {
@@ -3490,17 +3490,24 @@ program
   .command('quota')
   .description('Live provider capacity: quota windows for each signed-in coding tool on this machine')
   .option('--format <format>', 'Output format: table, json', 'table')
+  .option('--provider <provider>', 'Read a single provider (e.g. claude, codex, antigravity)', 'all')
   .option('--claude-profiles', 'Read each Claude config directory\'s own quota (windows-dock separate mode); without it the payload lists profiles without reading them')
   .addHelpText('after', '\nIn a terminal, the table reads the login of every listed Claude folder and shows one block per account.')
   .option('--no-color', 'Disable ANSI colors')
   .action(async (opts) => {
-    const { collectQuota, quotaCommandOptions, renderQuotaTable } = await import('./quota/index.js')
+    const { collectQuota, quotaCommandOptions, QUOTA_PROVIDER_IDS, renderQuotaTable } = await import('./quota/index.js')
     const { awaitCredentialWrites } = await import('./quota/security.js')
+    if (opts.provider !== 'all' && !QUOTA_PROVIDER_IDS.includes(opts.provider)) {
+      process.stderr.write(`codeburn quota: unknown provider "${opts.provider}". Valid values: all, ${QUOTA_PROVIDER_IDS.join(', ')}.\n`)
+      process.exit(1)
+    }
     try {
       const json = opts.format === 'json'
-      const report = await collectQuota(quotaCommandOptions({ json, claudeProfiles: opts.claudeProfiles, tty: process.stdout.isTTY === true }))
+      const report = await collectQuota(quotaCommandOptions({ json, claudeProfiles: opts.claudeProfiles, tty: process.stdout.isTTY === true, provider: opts.provider }))
       const out = json
         ? JSON.stringify(report, null, 2) + '\n'
+        // Only Grok Bot has no row at all, when its app is not installed.
+        : report.providers.length === 0 ? 'Grok Bot is not installed on this computer.\n'
         : renderQuotaTable(report, { color: opts.color }) + '\n'
       await new Promise<void>(resolve => { process.stdout.write(out, () => resolve()) })
     } finally {

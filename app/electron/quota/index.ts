@@ -34,6 +34,7 @@ type QuotaDeps = {
   writeFile: typeof atomicWriteSecureFile
   now: () => number
   refreshMs: number
+  antigravityWaitMs: number
 }
 
 const PROVIDERS: ProviderName[] = ['claude', 'codex', 'gemini', 'copilot', 'antigravity', 'kimi', 'zcode', 'grokbot']
@@ -43,8 +44,8 @@ const defaultDeps: QuotaDeps = {
   codex: fetchCodexQuota,
   gemini: fetchGeminiQuota,
   copilot: fetchCopilotQuota,
-  // The Antigravity probe talks only to localhost surfaces (no credentials,
-  // no remote endpoints), so it ignores the abort/keychain options entirely.
+  // Antigravity is read from localhost or through `codeburn quota`, neither of which
+  // opens the keychain, so it ignores the abort/keychain options entirely.
   antigravity: async () => ({ quota: await fetchAntigravityQuota() }),
   kimi: fetchKimiQuota,
   zcode: fetchZcodeQuota,
@@ -58,6 +59,8 @@ const defaultDeps: QuotaDeps = {
   // Politeness floor: quota stays gentle regardless of the app refresh cadence.
   // A user-initiated force refresh still bypasses this (invalidate()).
   refreshMs: 5 * 60_000,
+  // `codeburn quota` answers in about a second, but can take 13 when agy hangs, or wait for a free slot.
+  antigravityWaitMs: 3_000,
 }
 
 function unavailable(provider: ProviderName, connection: QuotaProvider['connection']): QuotaProvider {
@@ -178,7 +181,8 @@ export class QuotaService {
         // Keychain-only credentials are invisible to a background (keychain-less)
         // poll; keep showing the live connection rather than flapping to
         // disconnected. A forced refresh re-reads the keychain and reveals truth.
-        if (!allowKeychain && (next.connection === 'disconnected' || next.connection === 'accessDenied')) return previous
+        // `connectable` is the tool itself saying it is signed out, which is an answer.
+        if (!allowKeychain && !next.connectable && (next.connection === 'disconnected' || next.connection === 'accessDenied')) return previous
         if (next.connection === 'transientFailure') return { ...previous, connection: 'transientFailure', rateLimited: next.rateLimited }
         return next
       }
@@ -202,6 +206,19 @@ export class QuotaService {
       if (this.controllers[provider] === controller) this.controllers[provider] = undefined
       return retainOnFailure(result.quota)
     }
+    // The other cards do not wait for a slow agy. Its row is the last one, or unknown, until the answer
+    // is put in the cache for the next poll.
+    const late: Promise<QuotaProvider>[] = []
+    const runAntigravity = async (): Promise<QuotaProvider> => {
+      const answer = run('antigravity')
+      let timer: NodeJS.Timeout | undefined
+      const waited = new Promise<null>(resolve => { timer = setTimeout(resolve, this.deps.antigravityWaitMs, null) })
+      const row = await Promise.race([answer, waited]).finally(() => clearTimeout(timer))
+      if (row) return row
+      late.push(answer)
+      const previous = prior.find(item => item.provider === 'antigravity' && item.connection === 'connected')
+      return { ...(previous ?? unavailable('antigravity', 'transientFailure')), connection: 'transientFailure' }
+    }
     // Grok Bot is an optional desktop app rather than a signed-in account: with
     // the app absent there is no row to show, only someone else's Cursor
     // allowance under a Grok Bot label.
@@ -209,10 +226,16 @@ export class QuotaService {
     const value = await Promise.all(pollable.filter(provider => !disabled.has(provider)).map(provider =>
       provider === 'codex' && !codexQuotaSupported()
         ? Promise.resolve(unavailable('codex', 'disconnected'))
+        : provider === 'antigravity' ? runAntigravity()
         : run(provider),
     ))
     if (PROVIDERS.every(p => startingGenerations[p] === this.generations[p])) {
       this.cache = { at: this.deps.now(), value, disabledKey: [...disabled].sort().join(',') }
+    }
+    for (const answer of late) {
+      void answer.then(row => {
+        if (this.cache?.value === value) this.cache = { ...this.cache, value: value.map(item => item.provider === row.provider ? row : item) }
+      }, () => {})
     }
     return value
   }

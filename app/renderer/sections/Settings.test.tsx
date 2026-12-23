@@ -745,6 +745,18 @@ describe('Settings', () => {
     expect(mocks.getQuota).toHaveBeenCalledWith(false, [])
   })
 
+  it('calls a tool connected only once it has been read', async () => {
+    const waiting: QuotaProvider = { provider: 'antigravity', connection: 'transientFailure', primary: null, details: [], planLabel: null, footerLines: [] }
+    mocks.getQuota.mockResolvedValue([waiting, { ...waiting, provider: 'kimi', primary: { label: 'Weekly', percent: 0.4, resetsAt: null } }])
+    const user = userEvent.setup()
+    render(<Settings period="month" />)
+    await user.click(screen.getByRole('button', { name: 'Plans' }))
+    const row = (await screen.findByText('Waiting on the CLI…')).closest('.about-row')!
+    expect(row).toHaveTextContent('Antigravity')
+    expect(row.querySelector('.set-dot.ok')).toBeNull()
+    expect(screen.getAllByText('Connected')).toHaveLength(1)
+  })
+
   it('expands the DetectedRow Connect affordance and forces a keychain refresh', async () => {
     const user = userEvent.setup()
     render(<Settings period="month" />)

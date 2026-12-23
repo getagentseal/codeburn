@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { identityId, readIdentityLog, type IdentityLog } from '../claude-identity.js'
 import { readConfig, saveConfig, type CodeburnConfig } from '../config.js'
 import { discoverClaudeConfigSources, resolveClaudeConfigDir, type ClaudeConfigSource } from '../providers/claude.js'
-import { CLAUDE_ACCOUNT_KEY, loadLastReadings, saveLastReadings, type LastReading } from './last-reading.js'
+import { CLAUDE_ACCOUNT_KEY, loadLastReadings, lockLastReadings, saveLastReadings, type LastReading } from './last-reading.js'
 import { cleanLabel, cleanText } from './security.js'
 
 export { cleanLabel, cleanText }
@@ -148,11 +148,16 @@ export async function addClaudeAccount(folder: string, label?: string): Promise<
 export async function removeClaudeAccount(value: string, options: { yes?: boolean } = {}): Promise<string> {
   const found = await target(value)
   if ('marker' in found) {
-    const { readings, writable } = await loadLastReadings()
-    if (!writable) throw new Error('The stored readings were written by a newer CodeBurn; nothing was removed.')
-    // Gone until a live reading files it again.
-    delete readings[CLAUDE_ACCOUNT_KEY + found.marker]
-    await saveLastReadings(readings)
+    const lock = await lockLastReadings()
+    try {
+      const { readings, writable } = await loadLastReadings()
+      if (!writable) throw new Error('The stored readings were written by a newer CodeBurn; nothing was removed.')
+      // Gone until a live reading files it again.
+      delete readings[CLAUDE_ACCOUNT_KEY + found.marker]
+      await saveLastReadings(readings)
+    } finally {
+      await lock?.release()
+    }
     return `Removed ${found.marker}`
   }
   const config = await readConfig()

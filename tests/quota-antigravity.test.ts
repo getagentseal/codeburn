@@ -22,6 +22,10 @@ const execFile: cli.ExecFileFn = async file => ({
 // Both shipped copies must understand the same live protocol. Importing the
 // Electron adapter here needs only Node built-ins, not an Electron/jsdom runtime.
 describe.each([['CLI', cli], ['Electron', desktop]] as const)('%s Antigravity 2.16 quota', (_name, reader) => {
+  // The desktop reader looks for agy in these folders, and must not start the one on this machine.
+  beforeEach(() => { vi.stubEnv('CODEBURN_PATH_DIRS', '') })
+  afterEach(() => { vi.unstubAllEnvs() })
+
   it('decodes the captured response envelope, direct fractions, and reset times', () => {
     const windows = reader.decodeAntigravitySummary(summary)
     expect(windows.map(window => window.label)).toEqual([
@@ -393,6 +397,18 @@ describe('Antigravity CLI usage is started at most once every five minutes', () 
     expect(second.state).toBeUndefined()
     expect(second.message).toBeUndefined()
     expect(first.notes).toEqual(['Source: Antigravity CLI'])
+  })
+
+  it('a repeated reading keeps each window\'s full name', async () => {
+    runAgy.mockImplementation(async () => ({ stdout: JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups: [
+      { name: 'Claude and GPT models', buckets: [{ id: '3p-5h', name: 'Five Hour Limit Remaining', remaining_fraction: 0.9 }] },
+      { name: 'x'.repeat(60), buckets: [{ id: 'w', name: 'y'.repeat(60), remaining_fraction: 0.5 }] },
+    ] } } }), stderr: '', code: 0, timedOut: false }))
+    const labels = async (at: number) => (await readAt(minutes(at))).providers[0]!.windows.map(w => w.label)
+    const first = await labels(0)
+    expect(first).toEqual([`${'x'.repeat(40)} · ${'y'.repeat(40)}`, 'Claude and GPT models · Five Hour Limit Remaining'])
+    expect(await labels(4)).toEqual(first)
+    expect(runAgy).toHaveBeenCalledTimes(1)
   })
 
   it('a read after five minutes starts it again', async () => {

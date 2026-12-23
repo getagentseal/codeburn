@@ -1,8 +1,14 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { CliError } from '../cli'
 import { classifyProcessLine, decodeAntigravityStatus, decodeAntigravitySummary, fetchAntigravityQuota, parseNetstatPorts } from './antigravity'
 
-afterEach(() => vi.restoreAllMocks())
+// No folder to find `agy` in, so no test here can start the one on this machine.
+beforeEach(() => { vi.stubEnv('CODEBURN_PATH_DIRS', '') })
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs() })
 
 const appLine = '1234 /Applications/Antigravity.app/Contents/Resources/app/extensions/antigravity/bin/language_server_macos_arm --app_data_dir antigravity --csrf_token tok-123 --extension_server_port 54321'
 const ideLine = '1235 /Applications/Antigravity IDE.app/.../extensions/antigravity/bin/language_server --app_data_dir antigravity-ide --csrf_token ide-tok'
@@ -206,5 +212,88 @@ describe('Antigravity local probe', () => {
 
     expect(parseNetstatPorts(stdout, '4321')).toEqual([51234, 51999])
     expect(parseNetstatPorts(stdout, '1')).toEqual([])
+  })
+})
+
+describe('Antigravity through `codeburn quota`', () => {
+  const agyRunning = async (_file: string, args: string[]) => ({ stdout: args[0] === '-ax' ? '777 agy\n' : 'agy 777 user 5u IPv4 0x1 0t0 TCP 127.0.0.1:50001 (LISTEN)\n' })
+  const refused = async () => ({ status: 401, text: '{"code":"unauthenticated"}' })
+  const row = {
+    id: 'antigravity', name: 'Antigravity', available: true, source: 'cli', notes: ['Source: Antigravity CLI, read 4 min ago'],
+    windows: [
+      { label: 'Gemini Models · Weekly Limit Remaining', usedPct: 62, resetsAt: '2026-12-26T07:11:16.408Z' },
+      { label: 'Claude and GPT models · Weekly Limit Remaining', usedPct: 0 },
+    ],
+  }
+  const read = (askCli: () => Promise<unknown>, more: Partial<Parameters<typeof fetchAntigravityQuota>[0]> = {}) =>
+    fetchAntigravityQuota({ execFile: agyRunning, request: refused, platform: 'darwin', hasAgy: () => true, askCli, ...more })
+  const failed = (state: string) => async () => ({ providers: [{ id: 'antigravity', available: false, windows: [], state, message: 'Run this command again.' }] })
+
+  it('shows the windows the command read when the local server refuses', async () => {
+    expect(await read(async () => ({ providers: [row] }))).toEqual({
+      provider: 'antigravity', connection: 'connected', planLabel: null, footerLines: ['Source: Antigravity CLI'],
+      primary: { label: 'Gemini Models · Weekly Limit Remaining', percent: 0.62, resetsAt: '2026-12-26T07:11:16.408Z' },
+      details: [
+        { label: 'Gemini Models · Weekly Limit Remaining', percent: 0.62, resetsAt: '2026-12-26T07:11:16.408Z' },
+        { label: 'Claude and GPT models · Weekly Limit Remaining', percent: 0, resetsAt: null },
+      ],
+    })
+  })
+
+  it('keeps the plan and names no source when the command read a local server itself', async () => {
+    const { source: _source, ...local } = row
+    expect(await read(async () => ({ providers: [{ ...local, plan: 'Google AI Pro' }] }))).toMatchObject({ connection: 'connected', planLabel: 'Google AI Pro', footerLines: [] })
+  })
+
+  it('does not ask when the local server answers, or when there is no agy to run', async () => {
+    const askCli = vi.fn(async () => ({ providers: [row] }))
+    const answered = async () => ({ status: 200, text: JSON.stringify({ groups: [{ displayName: 'G', buckets: [{ bucketId: 'w', remainingFraction: 0.5 }] }] }) })
+    expect((await read(askCli, { request: answered })).connection).toBe('connected')
+    expect((await read(askCli, { hasAgy: () => false })).connection).toBe('disconnected')
+    expect(askCli).not.toHaveBeenCalled()
+  })
+
+  it('reads as signed out only when the command says so, and as no limits for any other failure', async () => {
+    expect(await read(failed('noLogin'))).toMatchObject({ connection: 'disconnected', connectable: true, details: [], primary: null })
+    expect(await read(failed('appNotRunning'))).toMatchObject({ connection: 'disconnected' })
+    for (const state of ['unavailable', 'unreadableAnswer', 'requestRefused', 'a state added later']) {
+      expect(await read(failed(state))).toMatchObject({
+        connection: 'terminalFailure', footerLines: ['Antigravity gave no limits this time. Refresh in a few minutes to try again.'], details: [], primary: null,
+      })
+    }
+  })
+
+  it('never shows a figure it did not get', async () => {
+    for (const report of [null, {}, { providers: 'x' }, { providers: [null] }, { providers: [{ id: 'codex', available: true, windows: row.windows }] },
+      { providers: [{ ...row, windows: [] }] }, { providers: [{ ...row, windows: [{ label: 'Weekly' }, { label: 'Weekly', usedPct: '10' }, null] }] }]) {
+      expect(await read(async () => report)).toMatchObject({ connection: 'transientFailure', details: [], primary: null })
+    }
+  })
+
+  it('a command that fails is unknown, and what it printed stays out of the log', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    expect(await read(async () => { throw new CliError('nonzero', 'someone@example.com Bearer secret-value') })).toMatchObject({ connection: 'transientFailure' })
+    expect(await read(async () => { throw new Error('someone@example.com') })).toMatchObject({ connection: 'transientFailure' })
+    expect(warn.mock.calls.flat()).toEqual([
+      'Antigravity quota unavailable: codeburn quota failed (nonzero)', 'Antigravity quota unavailable: codeburn quota failed (unknown)',
+    ])
+  })
+
+  it.skipIf(process.platform === 'win32')('asks the command line tool for Antigravity alone, and only once agy is on its path', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'codeburn-app-agy-'))
+    try {
+      writeFileSync(join(dir, 'codeburn'), `#!/bin/sh\necho "$@" >> "${dir}/asked"\ncat "${dir}/report"\n`, { mode: 0o755 })
+      writeFileSync(join(dir, 'report'), JSON.stringify({ providers: [row] }))
+      vi.stubEnv('CODEBURN_BIN', join(dir, 'codeburn'))
+      vi.stubEnv('CODEBURN_PATH_DIRS', dir)
+      const local = { execFile: agyRunning, request: refused, platform: 'darwin' }
+      expect((await fetchAntigravityQuota(local)).connection).toBe('disconnected')
+      expect(existsSync(join(dir, 'asked'))).toBe(false)
+      writeFileSync(join(dir, 'agy'), '#!/bin/sh\n', { mode: 0o755 })
+      expect((await fetchAntigravityQuota(local)).connection).toBe('connected')
+      expect(readFileSync(join(dir, 'asked'), 'utf8')).toBe('quota --format json --provider antigravity\n')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

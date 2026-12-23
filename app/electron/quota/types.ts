@@ -22,7 +22,8 @@ export type QuotaProvider = {
   /** Set when the failure is an authentication expiry the user can fix by
    *  (re)connecting — a 401/403 from the quota endpoint or an expired token —
    *  as opposed to a genuinely terminal state (retired tier, no allowance). The
-   *  UI shows the Connect affordance only when this is set. */
+   *  UI shows the Connect affordance only when this is set. On `disconnected`:
+   *  the tool itself said it is signed out, so an earlier reading is not kept. */
   connectable?: boolean
 }
 

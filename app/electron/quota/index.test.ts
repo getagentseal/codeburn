@@ -152,6 +152,59 @@ describe('QuotaService', () => {
     expect(results.find(row => row.provider === 'claude')?.connection).toBe('connected')
   })
 
+  it('drops an earlier Antigravity reading once agy says it is signed out, without a forced refresh', async () => {
+    const fetchers = noopFetchers()
+    let now = 1000
+    const service = new QuotaService({
+      ...fetchers, grokbotInstalled: () => true, now: () => now,
+      readFile: vi.fn(async () => null), writeFile: vi.fn(async () => undefined),
+    })
+    const antigravity = async () => (await service.getQuota({})).find(row => row.provider === 'antigravity')?.connection
+    expect(await antigravity()).toBe('connected')
+    // No answer at all still keeps the reading; "signed out" is an answer.
+    fetchers.antigravity.mockResolvedValue({ quota: { ...quota('antigravity'), connection: 'disconnected' } })
+    now += 10 * 60_000
+    expect(await antigravity()).toBe('connected')
+    fetchers.antigravity.mockResolvedValue({ quota: { ...quota('antigravity'), connection: 'disconnected', connectable: true } })
+    now += 10 * 60_000
+    expect(await antigravity()).toBe('disconnected')
+  })
+
+  it('does not hold the other cards for a slow Antigravity, and shows its answer on the next poll', async () => {
+    const fetchers = noopFetchers()
+    let now = 1000
+    const service = new QuotaService({
+      ...fetchers, grokbotInstalled: () => true, now: () => now, antigravityWaitMs: 20,
+      readFile: vi.fn(async () => null), writeFile: vi.fn(async () => undefined),
+    })
+    const slow = () => {
+      let answer!: (planLabel: string) => void
+      fetchers.antigravity.mockReturnValueOnce(new Promise(resolve => { answer = planLabel => resolve({ quota: { ...quota('antigravity'), planLabel } }) }))
+      return async (planLabel: string) => { answer(planLabel); await new Promise(resolve => setTimeout(resolve)) }
+    }
+    const antigravity = async (force = false) => {
+      const rows = await service.getQuota({ force })
+      expect(rows.map(row => row.provider)).toEqual(['claude', 'codex', 'gemini', 'copilot', 'antigravity', 'kimi', 'zcode', 'grokbot'])
+      const row = rows.find(item => item.provider === 'antigravity')!
+      return [row.connection, row.planLabel]
+    }
+
+    const first = slow()
+    expect(await antigravity()).toEqual(['transientFailure', null])
+    await first('first')
+    expect(await antigravity()).toEqual(['connected', 'first'])
+    expect(fetchers.antigravity).toHaveBeenCalledTimes(1)
+
+    now += 10 * 60_000
+    const second = slow()
+    expect(await antigravity()).toEqual(['transientFailure', 'first'])
+    // A refresh since then has a newer answer, which the late one must not replace.
+    fetchers.antigravity.mockResolvedValueOnce({ quota: { ...quota('antigravity'), planLabel: 'third' } })
+    expect(await antigravity(true)).toEqual(['connected', 'third'])
+    await second('second')
+    expect(await antigravity()).toEqual(['connected', 'third'])
+  })
+
   it('holds the keychain-denied guidance through an unchecked-keychain background poll', async () => {
     const fetchers = noopFetchers()
     let now = 1000
