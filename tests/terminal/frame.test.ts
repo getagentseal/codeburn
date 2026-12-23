@@ -153,6 +153,17 @@ describe('what the screens say', () => {
     expect(colors).toEqual(new Set([screen.theme.tone('orange'), screen.theme.tone('track')]))
   })
 
+  it('promises no saving for what may be worth its cost', () => {
+    const { findings } = DATA, keep = { ...DATA, findings: { ...findings!, findings: findings!.findings.map(finding => ({ ...finding, class: 'keep' as const })) } }
+    const text = lines(draw({ page: 'optimize' }, 160, 50, keep))
+    expect(text).toContain('~$40.00 extra in 30 days, maybe worth it')
+    expect(text).not.toMatch(/~[$]40[.]00 could be saved/)
+  })
+
+  it('has every tab of the breakdown on a line that is just wide enough', () => {
+    for (const width of [160, 80, 64]) expect(lines(draw({ page: 'breakdown' }, width, 30)), String(width)).toMatch(/Project .*Model .*Tool .*Activity .*Branch .*Day .*Actions .*Other/)
+  })
+
   it('says what the chosen finding would save, beside the button that fixes it', () => {
     for (const [width, height] of [[160, 50], [120, 34], [80, 24]] as const) expect(lines(draw({ page: 'optimize' }, width, height)), `${width} by ${height}`).toMatch(/~[$]40[.]00 could be saved in 30 days[^]*Fix it/)
   })
@@ -241,6 +252,14 @@ describe('what the numbers cover', () => {
     expect(project(10)).toMatch(/Opus 4[.]8 +[$]6[.]40[^]*Sonnet 5 +[$]1[.]50[^]*In no session here +[$]2[.]10/)
     expect(project(10, new Set(['local-model']))).toMatch(/Sonnet 5 +[$]1[.]50[^]*local-model +no price[^]*In no session here/)
     expect(project(5)).not.toMatch(/Opus 4[.]8 +[$]6[.]40/)
+  })
+
+  it('puts the models that find no line of their own together in one', () => {
+    const own = DATA.periods.today!, byModel = Object.fromEntries([4, 3, 2, 0.75, 0.5, 0.25].map((cost, i) => [`model-${i}`, { cost, tokens: 10 }]))
+    const today = { ...own, sessionList: [{ ...own.sessionList[0]!, cost: 10.5, models: Object.keys(byModel), byModel }], rows: { ...own.rows, project: own.rows.project.map(row => ({ ...row, cost: 10.5 })) } }
+    const text = lines(draw({ page: 'breakdown', tab: 'project', pick: 'project:atlas:' }, 160, 45, { ...DATA, periods: { ...DATA.periods, today } }))
+    expect(text).toMatch(/model-3 +[$]0[.]75[^]*2 more +[$]0[.]75/)
+    expect(text).not.toContain('model-4')
   })
 
   it('is no count of a model before every model of each session is known', () => {

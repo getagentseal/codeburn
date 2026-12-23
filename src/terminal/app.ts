@@ -3,11 +3,12 @@
 import { type ChildProcess, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { type CoreTimes, coreTimes, readComputer } from './data/computer.js'
-import { emptyData, FINDINGS_KEY, needs, type Scope, scopeArgs, toolsOf } from './data/data.js'
+import { emptyData, FINDINGS_KEY, needs, type Scope, scopeArgs } from './data/data.js'
 import type { SessionView } from './data/period.js'
 import { newerPlans, planViews, readPlansFrom, storedPlans, withToolsInUse } from './data/plans.js'
 import { ownCommand, Server } from './data/server.js'
 import { Store } from './data/store.js'
+import { ToolStores } from './data/stores.js'
 import type { Screen } from './draw/screen.js'
 import { dayKey } from './draw/numbers.js'
 import { createTheme, type Theme } from './draw/theme.js'
@@ -35,9 +36,7 @@ export type Start = { period: PeriodId; scope: Scope }
 export class App {
   private state: State
   private readonly server = new Server()
-  private store: Store
-  /// What was read about all tools, and about each one that was chosen.
-  private readonly stores = new Map<string, Store>()
+  private readonly stores: ToolStores
   private readonly parser = new InputParser()
   private readonly terminal: TerminalSession
   private readonly painter: Painter
@@ -63,9 +62,9 @@ export class App {
   private mouseOn = true
   private looked: { id: string; at: number } | null = null
 
-  constructor(private readonly start: Start, choices: Choices) {
+  constructor(start: Start, choices: Choices) {
     this.state = initialState({ period: start.period, ...choices })
-    this.store = this.storeOf(start.scope.provider)
+    this.stores = new ToolStores(provider => new Store(this.server, emptyData({ ...start.scope, provider }), () => { this.refresh(); this.draw() }), start.scope.provider)
     this.terminal = new TerminalSession({
       onInput: chunk => this.receive(chunk),
       onResize: () => this.resized(),
@@ -79,21 +78,7 @@ export class App {
     })
   }
 
-  private storeOf(provider: string): Store {
-    let store = this.stores.get(provider)
-    if (!store) {
-      store = new Store(this.server, emptyData({ ...this.start.scope, provider }), () => { this.refresh(); this.draw() })
-      this.stores.set(provider, store)
-    }
-    return store
-  }
-
-  /// The plans and this computer are the same for every tool.
-  private showTool(tool: string): void {
-    const { data } = this.store, { plans, computer, money, firstDay } = data
-    this.store = this.storeOf(tool)
-    this.store.set({ plans, computer, ...(this.store.data.periods.today ? {} : { money, firstDay }), tools: data.scope.provider === 'all' ? toolsOf(data) : data.tools })
-  }
+  private get store(): Store { return this.stores.current }
 
   static async open(start: Start): Promise<void> {
     const app = new App(start, await savedChoices())
@@ -164,7 +149,7 @@ export class App {
       case 'quit': return this.quit(0)
       case 'readLimits': return void this.readLimits()
       case 'applyFix': return void this.applyFix(effect.finding)
-      case 'showTool': return this.showTool(effect.tool)
+      case 'showTool': return this.stores.show(effect.tool)
       case 'toggleMouse':
         this.mouseOn = !this.mouseOn
         this.terminal.setMouse(this.mouseOn)
@@ -226,7 +211,7 @@ export class App {
     if (this.isLent) return
     const { width, height } = this.terminal.size, { data } = this.store, state = shownState(this.state, width, height), now = new Date()
     // Every period ends today, so at midnight each of them is another one.
-    if (this.today !== dayKey(now)) { this.today = dayKey(now); for (const store of this.stores.values()) store.forget() }
+    if (this.today !== dayKey(now)) { this.today = dayKey(now); this.stores.forget() }
     this.store.update(needs(state, data, { small: isSmall(width, height), session: this.sessionLookedAt(state, width), now }))
   }
 

@@ -69,7 +69,8 @@ describe('the keys', () => {
   it('show one tool everywhere, without a filter from before', () => {
     const window = new Window({ page: 'sessions', filter: { tool: 'Claude', project: 'atlas' }, bucket: 9, pick: 'a atlas' }).press('p').click('Only codex')
     expect(window.effects.at(-1)).toEqual({ do: 'effect', effect: { run: 'showTool', tool: 'codex' } })
-    expect(window.state).toMatchObject({ page: 'sessions', period: 'today', filter: {}, bucket: null, pick: null, overlay: null })
+    expect(window.state).toMatchObject({ page: 'sessions', period: 'today', bucket: null, pick: null, overlay: null })
+    expect(window.state.filter).toEqual({})
     expect(window.press('p').click('Only Kimi Code, not used in this time. Shows all of its time').state.period).toBe('lifetime')
   })
 

@@ -6,12 +6,13 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { getConfigDir } from '../../src/config.js'
 import type { SessionWhy, WhyFinding } from '../../src/session-why.js'
 import { agentsFrom, coreLoads, usedFromVmStat } from '../../src/terminal/data/computer.js'
-import { type Data, emptyData, EVERYTHING, type Need, needs, periodNeed, type Scope } from '../../src/terminal/data/data.js'
+import { type Data, dayBeside, emptyData, EVERYTHING, type Need, needs, periodNeed, type Scope } from '../../src/terminal/data/data.js'
 import { insightOf } from '../../src/terminal/data/insight.js'
 import { inBucket, periodView, withSessionDetails } from '../../src/terminal/data/period.js'
 import { limitView, modelOf, newerPlans, type PlanReading, planViews, readPlansFrom, windowSeconds, withToolsInUse } from '../../src/terminal/data/plans.js'
 import { Server } from '../../src/terminal/data/server.js'
 import { Store } from '../../src/terminal/data/store.js'
+import { ToolStores } from '../../src/terminal/data/stores.js'
 import { saveChoices, savedChoices } from '../../src/terminal/io/colors.js'
 import { initialState, type State } from '../../src/terminal/state.js'
 import { at, fullData, NOW, payload, PLANS } from './fixture.js'
@@ -46,6 +47,12 @@ describe('what stood out in a session', () => {
 })
 
 describe('a period', () => {
+  it('has the dearest skill or agent first, and with one price the one used most', () => {
+    const answer = payload()
+    Object.assign(answer.current, { skills: [{ name: 'review', turns: 4, cost: 1 }, { name: 'plan', turns: 2, cost: 3 }], subagents: [{ name: 'explorer', calls: 9, cost: 1 }] })
+    expect(periodView('today', answer)!.skills.map(({ name }) => name)).toEqual(['plan', 'explorer', 'review'])
+  })
+
   it('counts a session and its helpers once', () => {
     const answer = payload()
     answer.current.sessions = 9
@@ -162,6 +169,10 @@ describe('plans', () => {
 
   it('puts what runs out first and what was not read last', () => {
     expect(planViews(PLANS, NOW).map(plan => plan.id)).toEqual(['codex', 'claude', 'kimi'])
+    // A plan that lasts, with a model that doesn't, comes before one that is only being used fast.
+    const plan = (id: string, windows: Array<[string, number]>): PlanReading => ({ ...PLANS[0]!, id, windows: windows.map(([label, usedPct]) => ({ label, usedPct, resetsAt: at(21, 9).toISOString() })) })
+    const calm = plan('calm', [['Weekly', 20], ['Weekly · Opus', 95]]), busy = plan('busy', [['Weekly', 58]])
+    expect(planViews([busy, calm], NOW).map(({ id, limits }) => [id, limits[0]!.label])).toEqual([['calm', 'Weekly'], ['busy', 'Weekly']])
   })
 
   it('lets a newer reading replace an older one, and any reading a plan known by its price only', () => {
@@ -233,6 +244,11 @@ describe('what is said about a plan', () => {
     expect(withToolsInUse([], tool(400)).map(plan => plan.name)).toEqual(['Codex'])
     expect(withToolsInUse([], tool(10))).toEqual([])
   })
+})
+
+it('knows the days beside a day: none before the first, none after today', () => {
+  const data = fullData({ firstDay: '2026-03-16' })
+  expect([dayBeside(data, '2026-03-17', -1), dayBeside(data, '2026-03-16', -1), dayBeside(data, '2026-03-17', 1), dayBeside(data, '2026-03-18', 1)]).toEqual(['day:2026-03-16', null, 'today', null])
 })
 
 describe('what to ask for', () => {
@@ -353,6 +369,27 @@ describe('the store', () => {
     calls[1]!.resolve('not JSON')
     await settle()
     expect(store.data.failures['a']).toMatch(/JSON/)
+  })
+})
+
+describe('one tool after another', () => {
+  const setup = (): ToolStores => new ToolStores(provider => new Store({ ask: () => Promise.reject(new Error()), once: () => Promise.reject(new Error()) }, emptyData({ ...EVERYTHING, provider }), () => {}), 'all')
+
+  it('keeps what was read about each, and carries over what is the same for all', () => {
+    const stores = setup(), all = stores.current, { plans, computer, firstDay, periods } = fullData({ firstDay: '2026-01-05' })
+    all.set({ plans, computer, firstDay, periods })
+    stores.show('codex')
+    expect(stores.current.data).toMatchObject({ scope: { provider: 'codex' }, plans, computer, firstDay: '2026-01-05', periods: {} })
+    expect(stores.current.data.tools?.map(tool => tool.key)).toEqual(expect.arrayContaining(['claude', 'codex']))
+    // Its own first day, once it has answered, and the same tools to choose from.
+    stores.current.set({ firstDay: '2026-03-01', periods })
+    stores.show('claude')
+    expect(stores.current.data.tools?.map(tool => tool.key)).toEqual(expect.arrayContaining(['claude', 'codex']))
+    stores.current.set({ firstDay: '2026-02-01' })
+    stores.show('codex')
+    expect(stores.current.data).toMatchObject({ scope: { provider: 'codex' }, firstDay: '2026-03-01', periods: { today: {} } })
+    stores.show('all')
+    expect(stores.current).toBe(all)
   })
 })
 
