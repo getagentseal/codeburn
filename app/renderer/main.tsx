@@ -13,6 +13,8 @@ import '@fontsource-variable/inter'
 import '@fontsource-variable/jetbrains-mono'
 import './styles/indigo.css'
 import './styles/plain.css'
+import './next/system.css'
+import './next/frame.css'
 
 const root = document.getElementById('root')
 if (!root) throw new Error('#root not found')

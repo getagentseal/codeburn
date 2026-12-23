@@ -7,7 +7,7 @@ import { ProviderLogo, hasProviderLogo } from '../components/ProviderLogo'
 import { SectionSkeleton } from '../components/Skeleton'
 import type { Section } from '../components/Sidebar'
 import { StaleBanner } from '../components/StaleBanner'
-import { BarNav } from '../components/TopBar'
+import { PageBar } from '../components/PageBar'
 import { usePolled } from '../hooks/usePolled'
 import { localeTag, t } from '../i18n'
 import { formatConverted, formatResetTime } from '../lib/format'
@@ -188,14 +188,7 @@ export function Plans({ period, refreshToken = 0, userRefreshToken = 0, onNaviga
 
   return (
     <>
-      <div className="bar">
-        <BarNav />
-        <h1 className="t">{t('plans.title')}</h1>
-        <div className="sp" />
-        <button type="button" className="btn btn-s" onClick={() => onNavigate?.('settings', 'plans')}>
-          {t('plans.addPlan')}
-        </button>
-      </div>
+      <PageBar title={t('plans.title')} action={{ label: t('plans.addPlan'), onClick: () => onNavigate?.('settings', 'plans') }} />
       <div className={motionClass('body', 'section-fade')}>
         {budgetReport.data && budgetReport.error && <StaleBanner error={budgetReport.error} />}
         {renderQuota(stableQuota, quota.error, reconnect)}

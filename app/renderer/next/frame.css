@@ -1,0 +1,51 @@
+/* Where the parts of the new frame stand. Their look is in system.css. */
+.win-next > .ct > .cb-bar { flex: none; margin: 0 calc(-1 * var(--space-8)); }
+.win-next > .ct > .cb-chips { flex: none; padding-inline: var(--space-20); }
+.win-next > .ct > .body { margin-top: var(--sp-3); }
+
+.next-sidebar { box-sizing: border-box; flex: none; padding-top: 6px; overflow: hidden auto; transition: width var(--time-move) var(--ease); }
+.next-fold { display: flex; justify-content: flex-end; margin-bottom: 16px; }
+.next-sidebar.narrow .next-fold { justify-content: center; }
+.next-sidebar .cb-page { flex: none; }
+.next-sidebar .next-refresh { margin-top: 0; }
+.next-sidebar .next-refresh .cb-cut::first-letter { text-transform: uppercase; }
+
+.next-title { display: flex; align-items: center; gap: var(--space-10); }
+.next-history { display: flex; flex: none; margin-left: -7px; }
+.cb-bar > .next-title { flex: 1 1 210px; }
+.next-menus { display: flex; flex: none; gap: 12px; }
+.next-only-icon { padding-inline: 6px; }
+.win-next > .ct { container: next-main / inline-size; }
+@container next-main (max-width: 760px) {
+  .cb-bar .cb-segments button { padding-inline: 7px; }
+  .next-menus > .cb-button { padding-inline: 6px; }
+  .next-menus > .cb-button > span { display: none; }
+  .cb-bar > .next-title { flex-basis: 170px; }
+}
+
+.next-dates-head { display: flex; align-items: center; margin-bottom: 8px; }
+.next-dates-head p { flex: 1; text-align: center; font-size: 13px; color: var(--sub); }
+
+.cb.next-notices { flex: none; display: grid; gap: 6px; padding: var(--space-8) var(--space-20) 0; }
+.cb.next-notices:not(:has(> *)) { display: none; }
+.next-notices > :is(.update-banner, .budget-banner, .stale-banner) {
+  display: flex; align-items: center; gap: var(--space-6) var(--space-14); min-height: 38px; margin: 0; padding: 5px 14px;
+  border: 0; border-radius: var(--radius-group); background: var(--tile); box-shadow: inset 0 0 0 1px var(--edge);
+  font-size: 14px; font-weight: 400; line-height: 1.45; color: var(--ink);
+}
+.next-notices > .budget-banner.exceeded { color: var(--alert); font-weight: 500; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--alert) 50%, var(--edge)); }
+.next-notices .set-text-button { color: var(--accent-text); }
+
+/* The Mac draws its window buttons over the sidebar, and the frame moves the window. */
+:root[data-platform='darwin'] .next-sidebar, :root[data-platform='darwin'] .win-next .cb-bar { -webkit-app-region: drag; }
+:root[data-platform='darwin'] :is(.next-sidebar, .cb-bar) :is(button, input, .cb-segments), :root[data-platform='darwin'] .cb-menu { -webkit-app-region: no-drag; }
+:root[data-platform='darwin'] .next-sidebar.narrow { padding-top: 34px; }
+
+@media (forced-colors: active) {
+  .cb :is(.cb-page[aria-current], .cb-option[aria-checked=true], .cb-segments [aria-pressed=true]) { outline: 2px solid Highlight; outline-offset: -2px; }
+  .cb :is(.cb-button, .cb-chip, .cb-menu, .cb-segments, .cb-tile) { border: 1px solid CanvasText; }
+}
+
+/* The one new control on an old page, until Settings has its new look. */
+.next-accent { container-type: inline-size; padding-bottom: var(--space-16); }
+.next-accent .cb-picker { margin-top: var(--space-16); }

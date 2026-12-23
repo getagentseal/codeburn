@@ -64,6 +64,11 @@ export function defaultSevenRanges(now = new Date()): { rangeA: DateRange; range
   }
 }
 
+/** Without `ranges` the ones the page opens with. */
+export function periodCompareMemoKey(provider: string, ranges: { rangeA: DateRange; rangeB: DateRange } = readPersisted() ?? defaultSevenRanges()): string {
+  return reportMemoKey('periodcompare-v2', 'week', provider, ranges.rangeA, `${ranges.rangeB.from}..${ranges.rangeB.to}`)
+}
+
 function localKey(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
@@ -227,7 +232,7 @@ export function PeriodCompare({
   const report = usePolled<PeriodDiffReport>(
     () => codeburn.getPeriodCompare(rangeA, rangeB, provider),
     [rangeA.from, rangeA.to, rangeB.from, rangeB.to, provider, refreshToken],
-    { enabled: ready, memoKey: reportMemoKey('periodcompare-v2', 'week', provider, rangeA, `${rangeB.from}..${rangeB.to}`) },
+    { enabled: ready, memoKey: periodCompareMemoKey(provider, { rangeA, rangeB }) },
   )
 
   // One event per distinct (lens, view) actually put on screen, not per

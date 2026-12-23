@@ -1,51 +1,15 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 
 import { t } from '../i18n'
 import { displayVersion, isIdeHost, isModifierChord, shortcutLabel } from '../lib/platform'
+import { PAGES, type Page, type Section } from '../pages'
 import { AboutModal } from './AboutModal'
 import { Icon } from './icons'
 
-export type Section = 'overview' | 'sessions' | 'pullRequests' | 'spend' | 'optimize' | 'models' | 'compare' | 'periods' | 'plans' | 'settings' | 'plugins'
+export type { Section }
 
-type NavItem = { id: Section; label: string; key: string; icon: ReactNode }
-
-/** Grouped by what the screen is for, not by shortcut: every key below is the
- *  one it has always been, only the order they are listed in changed.
- *  A function, not a module-level constant: it must re-read t() on every call
- *  so a language switch (which remounts the app subtree, not the module) is
- *  reflected. */
-export function navGroups(): Array<{ label?: string; items: NavItem[] }> {
-  return [
-    {
-      items: [{ id: 'overview', label: t('shell.nav.overview'), key: '1', icon: <Icon name="layout-dashboard" /> }],
-    },
-    {
-      label: t('shell.navGroup.usage'),
-      items: [
-        { id: 'sessions', label: t('shell.nav.sessions'), key: '2', icon: <Icon name="list" /> },
-        { id: 'pullRequests', label: t('shell.nav.pullRequests'), key: '3', icon: <Icon name="git-pull-request" /> },
-        { id: 'spend', label: t('shell.nav.spend'), key: '4', icon: <Icon name="coins" /> },
-        { id: 'models', label: t('shell.nav.models'), key: '6', icon: <Icon name="box" /> },
-      ],
-    },
-    {
-      label: t('shell.navGroup.insight'),
-      items: [
-        { id: 'optimize', label: t('shell.nav.optimize'), key: '5', icon: <Icon name="sparkles" /> },
-        { id: 'compare', label: t('shell.nav.compare'), key: '7', icon: <Icon name="scale" /> },
-        { id: 'periods', label: t('shell.nav.periods'), key: '9', icon: <Icon name="calendar-range" /> },
-      ],
-    },
-    {
-      label: t('shell.navGroup.account'),
-      items: [
-        { id: 'plans', label: t('shell.nav.plans'), key: '8', icon: <Icon name="credit-card" /> },
-        { id: 'plugins', label: t('shell.nav.plugins'), key: '.', icon: <Icon name="puzzle" /> },
-        { id: 'settings', label: t('shell.nav.settings'), key: ',', icon: <Icon name="settings" /> },
-      ],
-    },
-  ]
-}
+/** Grouped by what the screen is for, not by shortcut. */
+const GROUPS: Array<Page['group']> = [undefined, 'usage', 'insight', 'account']
 
 export function Sidebar({
   active,
@@ -58,19 +22,7 @@ export function Sidebar({
   // A count, not a flag: every open is a fresh key, so reopening the modal
   // mid-fade cancels the exit instead of being closed by its pending timer.
   const [aboutOpens, setAboutOpens] = useState(0)
-  const [collapsed, setCollapsed] = useState(readCollapsed)
-
-  useEffect(() => { writeCollapsed(collapsed) }, [collapsed])
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!isModifierChord(event) || event.key.toLowerCase() !== 'b') return
-      event.preventDefault()
-      setCollapsed(value => !value)
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [])
+  const [collapsed, setCollapsed] = useSidebarCollapsed()
 
   return (
     <>
@@ -88,30 +40,33 @@ export function Sidebar({
             <Icon name={collapsed ? 'panel-left-open' : 'panel-left-close'} />
           </button>
         </div>
-        {navGroups().map(group => (
-          <div className="grp" key={group.label ?? 'top'}>
-            {group.label ? <div className="grp-label">{group.label}</div> : null}
-            {group.items.map(item => (
-              <div
-                key={item.id}
-                className={item.id === active ? 'ni on' : 'ni'}
-                role="button"
-                aria-current={item.id === active ? 'page' : undefined}
-                data-tip={`${item.label}${chord(item.key)}`}
-                title={`${item.label}${chord(item.key)}`}
-                tabIndex={0}
-                onClick={() => onNavigate(item.id)}
-                onKeyDown={e => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault()
-                    onNavigate(item.id)
-                  }
-                }}
-              >
-                {item.icon}
-                <span className="ni-label">{item.label}</span>
-              </div>
-            ))}
+        {GROUPS.map(group => (
+          <div className="grp" key={group ?? 'top'}>
+            {group ? <div className="grp-label">{t(`shell.navGroup.${group}`)}</div> : null}
+            {PAGES.filter(page => page.group === group).map(page => {
+              const label = t(`shell.nav.${page.id}`)
+              return (
+                <div
+                  key={page.id}
+                  className={page.id === active ? 'ni on' : 'ni'}
+                  role="button"
+                  aria-current={page.id === active ? 'page' : undefined}
+                  data-tip={`${label}${chord(page.key)}`}
+                  title={`${label}${chord(page.key)}`}
+                  tabIndex={0}
+                  onClick={() => onNavigate(page.id)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      onNavigate(page.id)
+                    }
+                  }}
+                >
+                  <Icon name={page.icon} />
+                  <span className="ni-label">{label}</span>
+                </div>
+              )
+            })}
           </div>
         ))}
         <div className="push" />
@@ -129,11 +84,30 @@ export function Sidebar({
 }
 
 /** The shortcut suffix for a tooltip; none in the IDE, which keeps those chords. */
-function chord(key: string): string {
+export function chord(key: string): string {
   return isIdeHost() ? '' : ` ${shortcutLabel(key)}`
 }
 
 const COLLAPSE_KEY = 'codeburn.sidebarCollapsed'
+
+/** Whether only the icons show: remembered, and turned by the button or ⌘B. */
+export function useSidebarCollapsed(): [boolean, Dispatch<SetStateAction<boolean>>] {
+  const [collapsed, setCollapsed] = useState(readCollapsed)
+
+  useEffect(() => { writeCollapsed(collapsed) }, [collapsed])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isModifierChord(event) || event.key.toLowerCase() !== 'b') return
+      event.preventDefault()
+      setCollapsed(value => !value)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
+  return [collapsed, setCollapsed]
+}
 
 /** Read at first render, not in an effect, so a collapsed sidebar never paints
  *  wide for a frame before snapping shut. */

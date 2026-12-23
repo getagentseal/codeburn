@@ -56,13 +56,17 @@ function loadCatalog(): Promise<ProjectRow[]> {
   return catalog
 }
 
-/** Scopes every report to one project until cleared or the app restarts. */
-export function ProjectScopePicker({ value, onSelect }: { value: TransientProject | null; onSelect: (project: TransientProject | null) => void }) {
+export const projectsLoaded = () => catalog !== null
+
+/** The projects to choose from. `load` runs when the list opens. */
+export function useProjectChoice(value: TransientProject | null, onSelect: (project: TransientProject | null) => void) {
   const [options, setOptions] = useState<Array<DropdownOption & { name: string }> | null>(null)
+  const [asked, setAsked] = useState(false)
   const [failed, setFailed] = useState(false)
   const [query, setQuery] = useState('')
 
   const load = () => {
+    setAsked(true)
     setFailed(false)
     void Promise.all([loadCatalog(), codeburn.getProjectFilter()])
       .then(([projects, filter]) => setOptions(projectScopeOptions(projects, filter)))
@@ -85,23 +89,31 @@ export function ProjectScopePicker({ value, onSelect }: { value: TransientProjec
     : matches.length > shown.length ? t('shell.project.more', { shown: shown.length.toLocaleString(), total: matches.length.toLocaleString() })
     : undefined
 
+  const pick = (path: string) => {
+    if (path === ALL) { onSelect(null); return }
+    const option = options?.find(entry => entry.value === path) ?? selected
+    if (!option) return
+    // Only a repository row is named apart from its path.
+    const named = option.label !== option.value && option.label !== shortenProjectPath(option.value, 2)
+    onSelect({ name: option.name, path: option.value, ...(named ? { label: option.label } : {}) })
+  }
+
+  return { value: value?.path ?? ALL, list, footer, query, setQuery, asked, failed, load, pick }
+}
+
+/** Scopes every report to one project until cleared or the app restarts. */
+export function ProjectScopePicker({ value, onSelect }: { value: TransientProject | null; onSelect: (project: TransientProject | null) => void }) {
+  const choice = useProjectChoice(value, onSelect)
   return (
     <Dropdown
       id="project-scope"
       ariaLabel={t('shell.project.ariaLabel')}
-      value={value?.path ?? ALL}
-      options={list}
-      onChange={path => {
-        if (path === ALL) { onSelect(null); return }
-        const option = options?.find(entry => entry.value === path) ?? selected
-        if (!option) return
-        // Only a repository row is named apart from its path.
-        const named = option.label !== option.value && option.label !== shortenProjectPath(option.value, 2)
-        onSelect({ name: option.name, path: option.value, ...(named ? { label: option.label } : {}) })
-      }}
-      footer={footer}
-      search={{ value: query, onChange: setQuery, placeholder: t('shell.project.search'), ariaLabel: t('shell.project.search') }}
-      onOpen={load}
+      value={choice.value}
+      options={choice.list}
+      onChange={choice.pick}
+      footer={choice.footer}
+      search={{ value: choice.query, onChange: choice.setQuery, placeholder: t('shell.project.search'), ariaLabel: t('shell.project.search') }}
+      onOpen={choice.load}
     />
   )
 }

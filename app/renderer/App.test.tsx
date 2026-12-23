@@ -31,6 +31,7 @@ const mocks = vi.hoisted(() => ({
   getSessions: vi.fn(),
   getCompareModels: vi.fn(),
   getCompare: vi.fn(),
+  getPeriodCompare: vi.fn(),
   getQuota: vi.fn(),
   watchLimits: vi.fn(async (_disabled: string[]) => undefined),
   getPlans: vi.fn(),
@@ -172,6 +173,7 @@ function installDefaultMocks() {
   mocks.setSelection.mockResolvedValue(undefined)
   mocks.getSessions.mockResolvedValue([])
   mocks.getCompareModels.mockResolvedValue([])
+  mocks.getPeriodCompare.mockReturnValue(new Promise(() => {}))
   mocks.getQuota.mockResolvedValue([
     { provider: 'claude', connection: 'disconnected', primary: null, details: [], planLabel: null, footerLines: [] },
     { provider: 'codex', connection: 'disconnected', primary: null, details: [], planLabel: null, footerLines: [] },
@@ -211,6 +213,26 @@ function installDefaultMocks() {
   mocks.setCurrency.mockResolvedValue({ ok: true, stdout: '', stderr: '' })
   mocks.resetCurrency.mockResolvedValue({ ok: true, stdout: '', stderr: '' })
   mocks.telemetryTrack.mockResolvedValue(true)
+}
+
+function sessionRows(count: number): SessionRow[] {
+  return Array.from({ length: count }, (_, index) => ({
+    sessionId: `session-${index}`,
+    project: `project-${index}`,
+    provider: 'claude',
+    models: ['Opus 4.8'],
+    cost: count - index,
+    savingsUSD: 0,
+    calls: 1,
+    turns: 1,
+    inputTokens: 1_000,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    startedAt: '2026-09-10T10:00:00.000Z',
+    endedAt: '2026-09-10T10:01:00.000Z',
+    durationMs: 60_000,
+  }))
 }
 
 describe('App shortcuts', () => {
@@ -563,6 +585,17 @@ describe('App shortcuts', () => {
     } finally {
       delete bridge.onIdeCommand
     }
+  })
+
+  it('opens Plugins with the key its tooltip names, and comes back to Compare periods after a restart', async () => {
+    const { unmount } = render(<App />)
+    fireEvent.keyDown(document, { key: '.', metaKey: true })
+    expect(await screen.findByRole('heading', { level: 1, name: 'Plugins' })).toBeInTheDocument()
+    fireEvent.keyDown(document, { key: '9', metaKey: true })
+    expect(await screen.findByRole('heading', { level: 1, name: 'Compare periods' })).toBeInTheDocument()
+    unmount()
+    render(<App />)
+    expect(await screen.findByRole('heading', { level: 1, name: 'Compare periods' })).toBeInTheDocument()
   })
 
   it('ignores Ctrl+2 on mac', async () => {
@@ -957,6 +990,235 @@ describe('App shortcuts', () => {
     fireEvent.click(await screen.findByRole('option', { name: 'Claude' }))
     await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('30days', 'claude'))
     await waitFor(() => expect(screen.queryByText(/Daily budget exceeded/)).not.toBeInTheDocument())
+  })
+})
+
+describe('the new design', () => {
+  beforeEach(() => {
+    installDefaultMocks()
+    localStorage.clear()
+    localStorage.setItem('codeburn.defaultPeriod', '30days')
+    localStorage.setItem('codeburn.design', 'next')
+    setPlatform('darwin')
+  })
+  afterEach(() => { clearPlatform() })
+
+  const turn = (design: 'today' | 'next') => act(() => {
+    localStorage.setItem('codeburn.design', design)
+    window.dispatchEvent(new Event('focus'))
+  })
+
+  it('turns on and off in the running app without loading the open page again', async () => {
+    localStorage.removeItem('codeburn.design')
+    mocks.getSessions.mockResolvedValue(sessionRows(3))
+    const { container } = render(<App />)
+    fireEvent.keyDown(document, { key: '2', metaKey: true })
+    const search = await screen.findByPlaceholderText(/Search project/)
+    fireEvent.change(search, { target: { value: 'abc' } })
+    const page = container.querySelector('.body')
+    expect(container.querySelector('.cb')).toBeNull()
+    const [listen, forget] = [vi.spyOn(document, 'addEventListener'), vi.spyOn(document, 'removeEventListener')]
+    const names = (spy: typeof listen | typeof forget) => spy.mock.calls.filter(([type]) => type === 'pointerover').length
+
+    turn('next')
+    expect(names(listen)).toBe(1)
+    expect(container.querySelector('.cb-sidebar')).not.toBeNull()
+    expect(container.querySelector('.sb, .bar, .hint')).toBeNull()
+    expect(container.querySelector('.body')).toBe(page)
+    expect(screen.getByPlaceholderText(/Search project/)).toBe(search)
+    expect(search).toHaveValue('abc')
+    expect(page!.closest('.cb')).toBeNull()
+
+    turn('today')
+    expect(names(forget)).toBe(1)
+    listen.mockRestore(); forget.mockRestore()
+    expect(container.querySelector('.cb')).toBeNull()
+    expect(container.querySelector('.sb')).not.toBeNull()
+    expect(container.querySelector('.body')).toBe(page)
+  })
+
+  it('asks for the chosen dates', async () => {
+    render(<App />)
+    await waitFor(() => expect(mocks.getOverview).toHaveBeenCalled())
+    fireEvent.click(screen.getByRole('button', { name: 'Choose date range' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Yesterday' }))
+    const now = new Date()
+    const day = dateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1))
+    await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('30days', 'all', { from: day, to: day }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('filters by account from the menu and shows it as a chip that takes it off again', async () => {
+    mocks.getOverview.mockResolvedValue(withConfigs(overviewPayload()))
+    render(<App />)
+    await waitFor(() => expect(mocks.getOverview).toHaveBeenCalled())
+    fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'Default Claude' }))
+    await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('30days', 'all', undefined, CONFIG_A))
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove Default Claude' }))
+    expect(localStorage.getItem('codeburn.claudeConfigSource')).toBeNull()
+  })
+
+  it.each([['8', 'Plans'], [',', 'Settings'], ['.', 'Plugins']])('opens the page behind ⌘%s in the new frame, with a way back', async (key, title) => {
+    const { container } = render(<App />)
+    fireEvent.keyDown(document, { key, metaKey: true })
+    expect(await screen.findByRole('heading', { level: 1, name: title })).toBeInTheDocument()
+    expect(container.querySelector('.bar, .hint')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(await screen.findByRole('heading', { level: 1, name: 'Overview' })).toBeInTheDocument()
+  })
+
+  it('says how old the numbers are on a page that has none of its own', async () => {
+    render(<App />)
+    await waitFor(() => expect(mocks.getOverview).toHaveBeenCalled())
+    fireEvent.keyDown(document, { key: ',', metaKey: true })
+    expect(await screen.findByRole('button', { name: /^Refresh, refreshed/ })).toBeInTheDocument()
+  })
+
+  const filterMenu = () => fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
+  const chips = () => screen.queryAllByRole('button', { name: /^Remove / }).map(chip => chip.textContent)
+  const asked = () => { const [period, provider, range, account, , scope] = mocks.getOverview.mock.lastCall!; return [period, provider, range, account, scope] }
+
+  it('asks for the period, the tool and the computers someone chooses', async () => {
+    render(<App />)
+    await waitFor(() => expect(asked()).toEqual(['30days', 'all', undefined, undefined, undefined]))
+    fireEvent.click(screen.getByRole('button', { name: '7 days' }))
+    await waitFor(() => expect(asked()).toEqual(['week', 'all', undefined, undefined, undefined]))
+    filterMenu()
+    fireEvent.click(await screen.findByRole('radio', { name: /Codex/ }))
+    await waitFor(() => expect(asked()).toEqual(['week', 'codex', undefined, undefined, undefined]))
+    expect(chips()).toEqual(['Codex'])
+    fireEvent.click(screen.getByRole('radio', { name: 'All computers' }))
+    await waitFor(() => expect(asked()).toEqual(['week', 'all', undefined, undefined, 'combined']))
+    expect(chips()).toEqual(['All computers'])
+  })
+
+  it('limits everything to a project, and then to this computer', async () => {
+    render(<App />)
+    await waitFor(() => expect(mocks.getOverview).toHaveBeenCalled())
+    filterMenu()
+    act(() => screen.getByRole('searchbox', { name: 'Search projects' }).focus())
+    fireEvent.click(await screen.findByRole('radio', { name: 'w/site' }))
+    await waitFor(() => expect(mocks.setTransientProject).toHaveBeenLastCalledWith('/w/site'))
+    await waitFor(() => expect(chips()).toEqual(['w/site']))
+    expect(screen.queryByRole('radio', { name: 'All computers' })).toBeNull()
+  })
+
+  it('offers no other computers while projects are hidden in Settings', async () => {
+    mocks.getProjectFilter.mockResolvedValue({ project: [], exclude: ['secret'] })
+    render(<App />)
+    await waitFor(() => expect(mocks.getOverview).toHaveBeenCalled())
+    filterMenu()
+    await waitFor(() => expect(screen.queryByRole('radio', { name: 'All computers' })).toBeNull())
+    expect(screen.getByRole('radio', { name: 'This computer' })).toBeInTheDocument()
+  })
+
+  it('loads the numbers again from the sidebar', async () => {
+    render(<App />)
+    await waitFor(() => expect(mocks.getOverview).toHaveBeenCalled())
+    const before = mocks.getOverview.mock.calls.length
+    fireEvent.click(await screen.findByRole('button', { name: /^Refresh, refreshed/ }))
+    await waitFor(() => expect(mocks.getOverview.mock.calls.length).toBeGreaterThan(before))
+  })
+
+  it('shows in the date menu how much each day was used, on this computer only', async () => {
+    render(<App />)
+    await waitFor(() => expect(mocks.getOverview).toHaveBeenCalled())
+    const bars = () => document.querySelectorAll('.cb-month s').length
+    const dates = () => fireEvent.click(screen.getByRole('button', { name: 'Choose date range' }))
+    dates()
+    await waitFor(() => expect(bars()).toBe(1))
+    dates()
+    filterMenu()
+    fireEvent.click(screen.getByRole('radio', { name: 'All computers' }))
+    await waitFor(() => expect(chips()).toEqual(['All computers']))
+    dates()
+    expect(document.querySelector('.cb-month')).not.toBeNull()
+    expect(bars()).toBe(0)
+  })
+
+  it.each([
+    ['2', 'Sessions', [], ['Tool', 'Project']],
+    ['3', 'Pull Requests', ['Default Claude'], ['Tool', 'Claude account', 'Project']],
+    ['4', 'Spend', ['Default Claude'], ['Tool', 'Claude account', 'Project']],
+    ['5', 'Optimize', ['Default Claude'], ['Tool', 'Claude account', 'Project']],
+    ['6', 'Models', [], ['Tool', 'Project']],
+    ['7', 'Compare', [], ['Tool', 'Project']],
+    ['9', 'Compare periods', [], ['Tool', 'Project']],
+  ])('shows on the page behind ⌘%s only the filters it follows', async (key, title, chip, groups) => {
+    localStorage.setItem('codeburn.claudeConfigSource', CONFIG_A)
+    mocks.getOverview.mockResolvedValue(withConfigs(overviewPayload()))
+    render(<App />)
+    await waitFor(() => expect(chips()).toEqual(['Default Claude']))
+    fireEvent.keyDown(document, { key, metaKey: true })
+    expect((await screen.findByRole('heading', { level: 1 })).textContent?.toLowerCase()).toBe(title.toLowerCase())
+    expect(chips()).toEqual(chip)
+    filterMenu()
+    expect(screen.getAllByRole('radiogroup').map(group => group.getAttribute('aria-label'))).toEqual(groups)
+    expect(screen.queryAllByText(/still show all accounts/)).toHaveLength(key === '4' || key === '5' ? 1 : 0)
+  })
+
+  it('keeps the accounts on offer while the numbers of the chosen one load, and never shows an id', async () => {
+    mocks.getOverview.mockResolvedValue(withConfigs(overviewPayload()))
+    render(<App />)
+    await waitFor(() => expect(mocks.getOverview).toHaveBeenCalled())
+    filterMenu()
+    const work = await screen.findByRole('radio', { name: 'Default Claude' })
+    mocks.getOverview.mockReturnValue(new Promise(() => {}))
+    work.focus()
+    fireEvent.click(work)
+    await waitFor(() => expect(asked()).toEqual(['30days', 'all', undefined, CONFIG_A, undefined]))
+    expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'Default Claude' }))
+    expect(chips()).toEqual(['Default Claude'])
+  })
+
+  it('names the kind of filter until the name of a saved account is known', async () => {
+    localStorage.setItem('codeburn.claudeConfigSource', CONFIG_A)
+    mocks.getOverview.mockReturnValue(new Promise(() => {}))
+    render(<App />)
+    await waitFor(() => expect(chips()).toEqual(['Claude account']))
+  })
+
+  it('brings back only filters that go together', async () => {
+    mocks.getOverview.mockResolvedValue(withConfigs(overviewPayload()))
+    render(<App />)
+    await waitFor(() => expect(mocks.getOverview).toHaveBeenCalled())
+    filterMenu()
+    fireEvent.click(await screen.findByRole('radio', { name: /Codex/ }))
+    fireEvent.click(screen.getByRole('radio', { name: 'All computers' }))
+    await waitFor(() => expect(chips()).toEqual(['All computers']))
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    await waitFor(() => expect(asked()).toEqual(['30days', 'codex', undefined, undefined, undefined]))
+    expect(chips()).toEqual(['Codex'])
+
+    fireEvent.click(await screen.findByRole('radio', { name: 'Default Claude' }))
+    await waitFor(() => expect(chips()).toEqual(['Default Claude']))
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    await waitFor(() => expect(chips()).toEqual(['Codex']))
+    expect(localStorage.getItem('codeburn.claudeConfigSource')).toBeNull()
+    expect(mocks.getOverview.mock.calls.filter(([, provider, , account, , scope]) => provider === 'codex' && (account || scope))).toEqual([])
+  })
+
+  it('names no dates over Compare periods, and calls it fresh only once it is there', async () => {
+    let answer = (_: unknown) => {}
+    mocks.getPeriodCompare.mockReturnValue(new Promise(resolve => { answer = resolve }))
+    const { container } = render(<App />)
+    await screen.findByRole('button', { name: /^Refresh, refreshed/ })
+    fireEvent.keyDown(document, { key: '9', metaKey: true })
+    await waitFor(() => expect(mocks.getPeriodCompare).toHaveBeenCalled())
+    expect(await screen.findByRole('button', { name: 'Refresh, refreshing…' })).toBeInTheDocument()
+    expect(container.querySelector('.cb-bar p')).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Period' })).toBeNull()
+    await act(async () => { answer(null) })
+    expect(await screen.findByRole('button', { name: /^Refresh, refreshed/ })).toBeInTheDocument()
+  })
+
+  it('offers the main color only here', async () => {
+    render(<App />)
+    fireEvent.keyDown(document, { key: ',', metaKey: true })
+    expect(await screen.findByRole('group', { name: 'Main color' })).toBeInTheDocument()
+    turn('today')
+    expect(screen.queryByRole('group', { name: 'Main color' })).toBeNull()
   })
 })
 
@@ -1630,26 +1892,6 @@ describe('sessions pagination', () => {
     clearPlatform()
     vi.useRealTimers()
   })
-
-  function sessionRows(count: number): SessionRow[] {
-    return Array.from({ length: count }, (_, index) => ({
-      sessionId: `session-${index}`,
-      project: `project-${index}`,
-      provider: 'claude',
-      models: ['Opus 4.8'],
-      cost: count - index,
-      savingsUSD: 0,
-      calls: 1,
-      turns: 1,
-      inputTokens: 1_000,
-      outputTokens: 0,
-      cacheReadTokens: 0,
-      cacheWriteTokens: 0,
-      startedAt: '2026-09-10T10:00:00.000Z',
-      endedAt: '2026-09-10T10:01:00.000Z',
-      durationMs: 60_000,
-    }))
-  }
 
   // 30s timeout: the list renders 120+ rows three times inside a full App
   // render, and the suite runs its files in parallel.

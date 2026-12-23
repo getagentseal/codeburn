@@ -92,7 +92,9 @@ async function bootApp(): Promise<void> {
   await act(async () => { await Promise.resolve() })
 }
 
-describe('App render churn', () => {
+describe.each(['today', 'next'])('App render churn, design %s', design => {
+  beforeEach(() => { stored.set('codeburn.design', design) })
+
   it('does not re-render the shell on the per-second footer tick', async () => {
     await bootApp()
     const baseline = churn.state.overviewRenders

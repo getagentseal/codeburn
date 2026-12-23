@@ -5,7 +5,7 @@ import { EmptyNote } from './components/EmptyState'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { Hint } from './components/Hint'
 import { Panel } from './components/Panel'
-import { Sidebar, type Section } from './components/Sidebar'
+import { Sidebar } from './components/Sidebar'
 import { ToastHost } from './components/ToastHost'
 import { SplashThenNudge } from './components/StarNudge'
 import { UpdateBanner } from './components/UpdateBanner'
@@ -14,7 +14,7 @@ import { Window } from './components/Window'
 import { stopYield } from './hooks/useYieldOnRequest'
 import { clearPolledMemo, hasPolledMemo, pausePolledPersistence, polledMemoSavedAt, polledMemoTimestamp, primePolledMemo, readPolledMemo, usePolled, usePolledInFlight } from './hooks/usePolled'
 import { readDailyBudget } from './lib/budget'
-import { asOfLabel, formatCompact, formatUsd, setActiveCurrency, shortenProjectPath } from './lib/format'
+import { formatCompact, formatUsd, setActiveCurrency, shortenProjectPath } from './lib/format'
 import {
   EMPTY_FILTERS,
   filtersActive,
@@ -43,7 +43,12 @@ import { isIdeHost, isMacPlatform, isModifierChord, shortcutLabel } from './lib/
 import { localDateKey, PERIOD_LABELS } from './lib/period'
 import { generationAt } from './lib/generation'
 import { detectedProviders as detectedProviderList, providerLabel, readDisabledProviders, type DetectedProvider } from './lib/providers'
-import { reportMemoKey } from './lib/reportMemoKey'
+import { useRefreshedLabel, type Refreshed } from './lib/refreshed'
+import { useAccentColors, useDesign } from './next/design'
+import { HistoryContext, ViewBar } from './next/frame/Bar'
+import { Sidebar as NextSidebar } from './next/frame/Sidebar'
+import { installReel } from './next/reel'
+import { earlyLoads, isPage, pageForKey, pageLoads, type Section, pageOf } from './pages'
 import { persistRefreshValue, readRefreshValue, resolveCadenceMs, useOnBattery, RefreshCadenceContext, type RefreshCadence } from './lib/refreshCadence'
 import { OverviewContent, type InvestigateRequest } from './sections/Overview'
 import { OptimizeContent } from './sections/Optimize'
@@ -61,6 +66,8 @@ import { Icon } from './components/icons'
 import { IdeScopePicker } from './components/IdeScopePicker'
 import { ProjectScopePicker, type TransientProject } from './components/ProjectScopePicker'
 import { projectVisible } from './lib/projectMatch'
+
+export { refreshedLabel } from './lib/refreshed'
 
 // Bucket raw dollar amounts before they leave the machine: telemetry carries
 // coarse ranges, never exact spend.
@@ -142,24 +149,6 @@ export function usageSnapshotProps(payload: MenubarPayload, modelCategories?: Ma
   }
 }
 
-// A function, not a module-level constant: it must re-read t() on every call so
-// a language switch (which remounts the app subtree, not the module) is reflected.
-function sectionTitles(): Record<Section, string> {
-  return {
-    overview: t('shell.nav.overview'),
-    sessions: t('shell.nav.sessions'),
-    pullRequests: t('shell.nav.pullRequests'),
-    spend: t('shell.nav.spend'),
-    optimize: t('shell.nav.optimize'),
-    models: t('shell.nav.models'),
-    compare: t('shell.nav.compare'),
-    periods: t('shell.nav.periods'),
-    plans: t('shell.nav.plans'),
-    settings: t('shell.nav.settings'),
-    plugins: t('shell.nav.plugins'),
-  }
-}
-
 const STANDARD_PERIODS: Period[] = ['today', 'week', '30days', 'month', 'all', 'lifetime']
 
 // Instant-switch memo key for an overview result. Shared by the overview poll
@@ -185,21 +174,7 @@ export function selectedReportMemoKeys(
   activeOverviewKey: string,
   disabledProviders: Iterable<string> = readDisabledProviders(),
 ): string[] {
-  if (section === 'overview') return [activeOverviewKey]
-  if (section === 'pullRequests') return [pullRequestsMemoKey(activeOverviewKey)]
-  if (section === 'sessions') return [reportMemoKey('sessions', period, provider, range)]
-  if (section === 'spend') return [activeOverviewKey, reportMemoKey('spendflow', period, provider, range)]
-  if (section === 'optimize') return [
-    activeOverviewKey,
-    reportMemoKey('optimize', period, provider, range),
-  ]
-  if (section === 'models') return [reportMemoKey('models', period, provider, range, 'false')]
-  if (section === 'compare') return [reportMemoKey('comparemodels', period, provider, range)]
-  if (section === 'plans') return [
-    `quota|${[...disabledProviders].sort().join(',')}`,
-    reportMemoKey('plans', period),
-  ]
-  return []
+  return pageLoads(section, { period, provider, range, overviewKey: activeOverviewKey, disabledProviders }).map(load => load.key)
 }
 
 // Prefetch pacing: wait a short idle after the first paint, then warm one
@@ -258,19 +233,6 @@ function initialProjectFiltered(): boolean {
 
 function persistProjectFiltered(active: boolean): void {
   try { globalThis.localStorage?.setItem('codeburn.projectFiltered', active ? '1' : '0') } catch { /* storage can be unavailable */ }
-}
-
-export function refreshedLabel(lastSuccessAt: number | null, loading: boolean, now: number): string {
-  if (loading && lastSuccessAt === null) return t('shell.refreshedAt.refreshing')
-  if (lastSuccessAt === null) return t('shell.refreshedAt.notYet')
-  const seconds = Math.max(0, Math.floor((now - lastSuccessAt) / 1000))
-  if (seconds < 1) return t('shell.refreshedAt.justNow')
-  if (seconds < 60) return t('shell.refreshedAt.seconds', { count: seconds })
-  const minutes = Math.floor(seconds / 60)
-  if (minutes < 60) return t('shell.refreshedAt.minutes', { count: minutes })
-  const hours = Math.floor(minutes / 60)
-  if (hours < 24) return t('shell.refreshedAt.hours', { count: hours })
-  return t('shell.refreshedAt.days', { count: Math.floor(hours / 24) })
 }
 
 /** Provides the app-wide refresh cadence (read persisted at boot, applied live)
@@ -337,15 +299,13 @@ function LocaleProvider({ children }: { children: ReactNode }) {
   return <LocaleContext.Provider value={value}><Fragment key={locale}>{children}</Fragment></LocaleContext.Provider>
 }
 
-const NAV_SECTIONS = new Set<string>(['overview', 'sessions', 'pullRequests', 'spend', 'optimize', 'models', 'compare', 'plans', 'settings', 'plugins'])
-
 /** Boot position: the best-effort restart snapshot when it is still valid
  *  (section and period re-validated; a stale drawer revalidates itself once
  *  the destination data lands), else the plain defaults. */
 function initialNavState(): NavState {
   const restored = readPersistedNavState()
   if (restored
-    && NAV_SECTIONS.has(restored.section)
+    && isPage(restored.section)
     && isPeriod(restored.period)) {
     return { ...restored, range: restored.range ?? null, filters: restored.filters ?? EMPTY_FILTERS }
   }
@@ -362,6 +322,9 @@ function initialNavState(): NavState {
 }
 
 function AppMain({ transientProject, onTransientProject }: { transientProject: TransientProject | null; onTransientProject: (project: TransientProject | null) => void }) {
+  const next = useDesign() === 'next'
+  useAccentColors(next)
+  useEffect(() => next ? installReel() : undefined, [next])
   const [nav, setNav] = useState<NavState>(initialNavState)
   const [history, setHistory] = useState<NavHistory>(EMPTY_NAV_HISTORY)
   // Mirrors for synchronous reads inside callbacks (commit/back/forward must
@@ -420,23 +383,30 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     setHistory(currentHistory => pushState(currentHistory, current, next))
   }, [])
 
-  const goBack = useCallback(() => {
-    const result = backState(historyRef.current, navRef.current)
-    if (!result) return
-    historyRef.current = result.history
-    setHistory(result.history)
-    navRef.current = result.state
-    setNav(result.state)
-  }, [])
+  // A tool is a view of this computer and, unless it is Claude, of no account:
+  // the CLI rejects the pairs.
+  const dropScopesFor = useCallback((tool: string) => {
+    if (tool === 'all') return
+    if (requestedScope === 'combined') { setScopeState('local'); persistScope('local') }
+    if (claudeConfigSource && tool !== 'claude') { setClaudeConfigSource(null); persistConfigSource(null) }
+  }, [requestedScope, claudeConfigSource])
 
-  const goForward = useCallback(() => {
-    const result = forwardState(historyRef.current, navRef.current)
+  const restore = useCallback((result: ReturnType<typeof backState>) => {
     if (!result) return
     historyRef.current = result.history
     setHistory(result.history)
     navRef.current = result.state
     setNav(result.state)
-  }, [])
+    // The history holds the tool, but neither the computers nor the account.
+    dropScopesFor(result.state.provider)
+  }, [dropScopesFor])
+
+  const goBack = useCallback(() => restore(backState(historyRef.current, navRef.current)), [restore])
+  const goForward = useCallback(() => restore(forwardState(historyRef.current, navRef.current)), [restore])
+
+  const canBack = history.past.length > 0
+  const canForward = history.future.length > 0
+  const navHistory = useMemo(() => ({ canBack, canForward, onBack: goBack, onForward: goForward }), [canBack, canForward, goBack, goForward])
 
   // Best-effort restart restore of the app position (section, selection,
   // drawer): the snapshot revalidates lazily — the Sessions drawer closes
@@ -712,33 +682,12 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
       }
     }
     const warm = async () => {
-      const targetPeriod = period
       // The selected period's first-click reports. (Its overview needs no warm:
       // the visible poll's own result is already under that exact memo key.) The
       // queue is deliberately serial. Results use the exact section memo keys,
       // then persist through usePolled so tomorrow's launch paints them before
-      // revalidation. Compare and Optimize are left out: each runs up to a minute
-      // in the one FIFO serve child, so a click on any section queued behind it,
-      // and their small payloads persist, so a revisit paints from the snapshot.
-      const reportTargets: Array<{ key: string; load: () => Promise<unknown> }> = [
-        {
-          key: reportMemoKey('sessions', targetPeriod, provider),
-          load: () => codeburn.getSessions(targetPeriod, provider, undefined, true),
-        },
-        {
-          key: reportMemoKey('spendflow', targetPeriod, provider),
-          load: () => codeburn.getSpendFlow(targetPeriod, provider, undefined, true),
-        },
-        {
-          key: reportMemoKey('models', targetPeriod, provider, null, 'false'),
-          load: () => codeburn.getModels(targetPeriod, provider, false, undefined, true),
-        },
-        {
-          key: reportMemoKey('plans', targetPeriod),
-          load: () => codeburn.getPlans(targetPeriod, true),
-        },
-      ]
-      for (const target of reportTargets) {
+      // revalidation.
+      for (const target of earlyLoads(period, provider)) {
         if (cancelled) break
         if (hasPolledMemo(target.key)) continue
         await holdWhileBusyOrHidden()
@@ -749,7 +698,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
         if (hasPolledMemo(target.key)) continue
         try {
           const configGeneration = configGenerationRef.current
-          const value = await target.load()
+          const value = await target.early()
           // Deliberately NOT gated on `cancelled`: the memo key names its own
           // period and provider, so a result that lands after this effect was
           // torn down is still the right answer for its own key. Only a config
@@ -883,16 +832,8 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
       }
       if (!isModifierChord(event)) return
       const key = event.key.toLowerCase()
-      if (key === '1') navigate('overview')
-      else if (key === '2') navigate('sessions')
-      else if (key === '3') navigate('pullRequests')
-      else if (key === '4') navigate('spend')
-      else if (key === '5') navigate('optimize')
-      else if (key === '6') navigate('models')
-      else if (key === '7') navigate('compare')
-      else if (key === '9') navigate('periods')
-      else if (key === '8') navigate('plans')
-      else if (key === ',') navigate('settings')
+      const page = pageForKey(key)
+      if (page) navigate(page)
       else if (key === 'r') userRefresh()
       else return
       event.preventDefault()
@@ -905,7 +846,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   useEffect(() => codeburn.onIdeCommand?.(command => {
     if (command.refresh) setRefreshAfterNav(true)
     const patch: Partial<NavState> = {}
-    if (command.section && NAV_SECTIONS.has(command.section)) patch.section = command.section as Section
+    if (command.section && isPage(command.section)) patch.section = command.section
     if (command.period && isPeriod(command.period)) {
       autoPeriod.current = false
       Object.assign(patch, { period: command.period, range: null, visibleCount: INITIAL_VISIBLE })
@@ -927,7 +868,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   const onConfigSelect = (id: string) => {
     const next = id || null
     if (next && provider !== 'all' && provider !== 'claude') commitNav({ provider: 'all' })
-    if (next && scope === 'combined') { setScopeState('local'); persistScope('local') }
+    if (next && requestedScope === 'combined') { setScopeState('local'); persistScope('local') }
     setClaudeConfigSource(next)
     persistConfigSource(next)
   }
@@ -937,11 +878,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   // specific provider filter is a device-specific view, so it also drops
   // combined scope back to local (combined reports unfiltered usage).
   const onProviderSelect = (value: string) => {
-    if (value !== 'all' && scope === 'combined') { setScopeState('local'); persistScope('local') }
-    if (claudeConfigSource && value !== 'all' && value !== 'claude') {
-      setClaudeConfigSource(null)
-      persistConfigSource(null)
-    }
+    dropScopesFor(value)
     commitNav({ provider: value })
   }
 
@@ -991,6 +928,10 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   }
 
   const claudeConfigs = overview.data?.claudeConfigs
+  // The report that names the accounts is the one a new choice replaces.
+  const knownAccounts = useRef(claudeConfigs)
+  if (overview.data && scope === 'local') knownAccounts.current = claudeConfigs
+  const page = pageOf(section)
   const providerOptions = [
     { value: 'all', label: t('shell.provider.all') },
     ...visibleProviderEntries.map(entry => ({ value: entry.id, label: entry.label, muted: entry.idle })),
@@ -1005,7 +946,9 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     ? `${customRange ? rangeLabel(customRange) : PERIOD_LABELS[period]} · ${t('shell.scope.combined')}`
     : `${customRange ? rangeLabel(customRange) : PERIOD_LABELS[period]} · ${activeProviderLabel}${activeConfigLabel ? ` · ${activeConfigLabel}` : ''}${transientProject ? ` · ${transientProject.label ?? shortenProjectPath(transientProject.path, 2)}` : ''}`
   const refreshing = usePolledInFlight() || overview.switching || (!!headlineSnapshot && overview.loading)
-  const selectedReportKeys = selectedReportMemoKeys(section, period, provider, customRange, activeOverviewKey)
+  const pageReportKeys = selectedReportMemoKeys(section, period, provider, customRange, activeOverviewKey)
+  // The new sidebar always says how old the numbers are, also on Settings and Plugins, which have none.
+  const selectedReportKeys = next && pageReportKeys.length === 0 ? [activeOverviewKey] : pageReportKeys
   const selectedReportTimestamps = selectedReportKeys.map(polledMemoTimestamp)
   const reportLastSuccessAt = selectedReportKeys.length > 0 && selectedReportTimestamps.every((value): value is number => value != null)
     ? Math.min(...selectedReportTimestamps)
@@ -1034,17 +977,23 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   const selectedLastSuccessAt = generationClock != null && (reportLastSuccessAt == null || generationClock > reportLastSuccessAt)
     ? generationClock
     : reportLastSuccessAt
+  const refreshed: Refreshed = { lastSuccessAt: selectedLastSuccessAt, savedAt: selectedSavedAt, refreshing }
 
   return (
-    <Window>
-      <Sidebar active={section} onNavigate={navigate} status={<StatusLine polled={overview} snapshot={headlineSnapshot} />} />
+    <HistoryContext.Provider value={navHistory}>
+    <Window next={next}>
+      {next
+        ? <NextSidebar active={section} onNavigate={navigate} refreshed={refreshed} onRefresh={userRefresh} />
+        : <Sidebar active={section} onNavigate={navigate} status={<StatusLine polled={overview} snapshot={headlineSnapshot} />} />}
       <ToastHost />
       <SplashThenNudge hasData={overview.data != null || headlineSnapshot != null} hasError={overview.error != null && !overviewCold} />
       <div className="ct" aria-busy={refreshing}>
-        <div className={refreshing ? 'switch-line on' : 'switch-line'} aria-hidden="true" />
-        <UpdateBanner />
-        <IndexingBanner payload={overview.degraded ?? overview.data ?? null} />
-        <DailyBudgetBanner payload={overview.data ?? null} provider={provider} />
+        <div className={`${next ? 'cb ' : ''}${refreshing ? 'switch-line on' : 'switch-line'}`} aria-hidden="true" />
+        <div className={next ? 'cb next-notices' : 'notices'}>
+          <UpdateBanner />
+          <IndexingBanner payload={overview.degraded ?? overview.data ?? null} />
+          <DailyBudgetBanner payload={overview.data ?? null} provider={provider} />
+        </div>
         <ErrorBoundary key={section}>
         {section === 'plans' ? (
           <Plans period={period} refreshToken={refreshToken} userRefreshToken={userRefreshToken} onNavigate={navigate} ready={ready} />
@@ -1054,10 +1003,27 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
           <PluginsSection onNavigate={navigate} />
         ) : (
           <>
-            <TopBar
-              title={sectionTitles()[section]}
-              canBack={history.past.length > 0}
-              canForward={history.future.length > 0}
+            {next ? (
+              <ViewBar
+                title={t(`shell.nav.${section}`)}
+                period={period}
+                onPeriod={onPeriodChange}
+                range={customRange}
+                onRange={range => commitNav({ range, visibleCount: INITIAL_VISIBLE })}
+                dated={page.dated === true}
+                daily={scope === 'combined' ? [] : overview.data?.history.daily ?? []}
+                filters={{
+                  provider, providerOptions, onProvider: onProviderSelect,
+                  ...(page.account ? { accounts: knownAccounts.current, account: claudeConfigSource, onAccount: onConfigSelect, accountInPart: page.account === 'part' } : {}),
+                  project: transientProject, onProject: codeburn.setTransientProject && !codeburn.ideScope ? selectProject : undefined,
+                  ...(page.computers ? { scope, scopeLocked: projectFiltered || transientProject !== null, onScope: onScopeChange } : {}),
+                  host: codeburn.ideScope ? <IdeScopePicker scope={codeburn.ideScope} /> : undefined,
+                }}
+              />
+            ) : <TopBar
+              title={t(`shell.nav.${section}`)}
+              canBack={canBack}
+              canForward={canForward}
               onBack={goBack}
               onForward={goForward}
               scope={scopeCaption}
@@ -1075,7 +1041,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
               projectScope={codeburn.ideScope
                 ? <IdeScopePicker scope={codeburn.ideScope} />
                 : codeburn.setTransientProject ? <ProjectScopePicker value={transientProject} onSelect={selectProject} /> : undefined}
-            />
+            />}
             {/* A project switch remounts the section, so no panel keeps the last project's rows. */}
             <div key={transientProject?.path ?? ''} className={motionClass('body', 'section-fade')}>
               {section === 'overview' ? (
@@ -1099,40 +1065,32 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
               ) : section === 'periods' ? (
                 <PeriodCompare provider={provider} refreshToken={refreshToken} ready={ready} onInspectContribution={inspectContribution} />
               ) : (
-                <SectionPlaceholder title={sectionTitles()[section]} />
+                <SectionPlaceholder title={t(`shell.nav.${section}`)} />
               )}
             </div>
           </>
         )}
         </ErrorBoundary>
-        {section !== 'settings' && (
+        {section !== 'settings' && !next && (
           <Hint
             items={isIdeHost() ? [] : [
               { k: shortcutLabel('1-9'), label: t('shell.hint.navigate') },
               { k: shortcutLabel(','), label: t('shell.nav.settings') },
               { k: shortcutLabel('R'), label: t('shell.action.refresh') },
             ]}
-            right={<RefreshedAt lastSuccessAt={selectedLastSuccessAt} savedAt={selectedSavedAt} refreshing={refreshing} />}
+            right={<RefreshedAt {...refreshed} />}
           />
         )}
       </div>
     </Window>
+    </HistoryContext.Provider>
   )
 }
 
-/** The footer's "refreshed Ns ago" note. The only part of the shell that needs
- *  a 1-second tick, so the tick lives here: a clock in AppMain would reconcile
- *  the whole tree — sidebar, hero, chart, heatmap, tables — 60 times a minute
- *  for a label one row wide. Props re-renders (a new lastSuccessAt) still land
- *  immediately; the interval only repaints elapsed time. The RefreshMark it
- *  renders keeps the fixed icon and screen-reader state main's footer added. */
-function RefreshedAt({ lastSuccessAt, savedAt, refreshing }: { lastSuccessAt: number | null; savedAt: number | null; refreshing: boolean }) {
-  const [, setTick] = useState(0)
-  useEffect(() => {
-    const id = window.setInterval(() => setTick(tick => tick + 1), 1000)
-    return () => window.clearInterval(id)
-  }, [])
-  return <RefreshMark refreshing={refreshing} label={asOfLabel(savedAt) ?? refreshedLabel(lastSuccessAt, refreshing, Date.now())} />
+/** The footer's "refreshed Ns ago" note. The RefreshMark it renders keeps the
+ *  fixed icon and screen-reader state main's footer added. */
+function RefreshedAt(refreshed: Refreshed) {
+  return <RefreshMark refreshing={refreshed.refreshing} label={useRefreshedLabel(refreshed)} />
 }
 
 /** Footer refresh state. The icon is always in the DOM at a fixed 12px so the

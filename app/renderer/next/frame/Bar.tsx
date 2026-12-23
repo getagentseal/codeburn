@@ -1,0 +1,127 @@
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+
+import { t } from '../../i18n'
+import { shortenProjectPath } from '../../lib/format'
+import { providerLabel } from '../../lib/providers'
+import type { DailyHistoryEntry, DateRange, Period } from '../../lib/types'
+import { Icon } from '../icons'
+import { DateMenu } from './DateMenu'
+import { viewText } from './dates'
+import { FilterMenu, type Filters } from './FilterMenu'
+import { Popover } from './Popover'
+import { Segments } from './Segments'
+
+export type History = { canBack: boolean; canForward: boolean; onBack: () => void; onForward: () => void }
+
+/** For the pages that draw a bar of their own. */
+export const HistoryContext = createContext<History | null>(null)
+
+const PERIODS: Period[] = ['today', 'week', '30days', 'month', 'all', 'lifetime']
+
+/** The name of the page, and what the numbers on it are limited to. */
+export function Bar({ title, sub, children }: { title: string; sub?: string; children?: ReactNode }) {
+  const history = useContext(HistoryContext)
+  return (
+    <header className="cb cb-bar">
+      <div className="next-title">
+        <div className="next-history" role="group" aria-label={t('shell.topbar.historyGroup')}>
+          <button type="button" className="cb-square" aria-label={t('shell.action.back')} title={t('shell.action.back')} aria-disabled={!history?.canBack} onClick={history?.onBack}><Icon name="back" /></button>
+          <button type="button" className="cb-square" aria-label={t('shell.action.forward')} title={t('shell.action.forward')} aria-disabled={!history?.canForward} onClick={history?.onForward}><Icon name="forward" /></button>
+        </div>
+        <div>
+          <h1 className="cb-cut">{title}</h1>
+          {sub && <p className="cb-cut">{sub}</p>}
+        </div>
+      </div>
+      {children}
+    </header>
+  )
+}
+
+export function ViewBar({ title, dated, period, onPeriod, range, onRange, daily, filters }: {
+  title: string
+  /** False on a page with dates of its own. */
+  dated: boolean
+  period: Period
+  onPeriod: (period: Period) => void
+  range: DateRange | null
+  onRange: (range: DateRange) => void
+  daily: DailyHistoryEntry[]
+  filters: Filters
+}) {
+  const chips = activeFilters(filters)
+  const menus = useRef<HTMLDivElement>(null)
+  const chipRow = useRef<HTMLDivElement>(null)
+  const removed = useRef<number | null>(null)
+
+  // The chip that had the focus is gone: the next one gets it, or the menu they came from.
+  useEffect(() => {
+    if (removed.current === null) return
+    const left = chipRow.current?.querySelectorAll('button')
+    const next = left?.[Math.min(removed.current, left.length - 1)] ?? menus.current?.querySelector<HTMLElement>('button:last-of-type')
+    removed.current = null
+    next?.focus()
+  }, [chips.length])
+
+  return (
+    <>
+      <Bar title={title} sub={dated ? viewText(period, range) : undefined}>
+        {dated && <Segments label={t('next.period.label')} options={PERIODS.map(value => ({ value, label: t(`next.period.${value}`) }))} value={range ? null : period} onChange={onPeriod} />}
+        <div ref={menus} className="next-menus">
+          {dated && (
+            <MenuButton label={t('shell.calendar.choose')} on={range !== null} icon="calendar">
+              {close => <DateMenu value={range} daily={daily} onSelect={next => { onRange(next); close() }} />}
+            </MenuButton>
+          )}
+          <MenuButton label={t('next.filter.label')} on={chips.length > 0} icon="filter" named>
+            {() => <FilterMenu filters={filters} />}
+          </MenuButton>
+        </div>
+      </Bar>
+      {chips.length > 0 && (
+        <div ref={chipRow} className="cb cb-chips">
+          {chips.map(({ id, name, remove }, i) => (
+            <button key={id} type="button" className="cb-chip" aria-label={t('next.filter.remove', { name })} onClick={() => { removed.current = i; remove() }}>
+              <span className="cb-cut">{name}</span>
+              <Icon name="close" />
+            </button>
+          ))}
+        </div>
+      )}
+    </>
+  )
+}
+
+function activeFilters({ provider, providerOptions, onProvider, accounts, account, onAccount, project, onProject, scope, onScope }: Filters): Array<{ id: string; name: string; remove: () => void }> {
+  return [
+    ...(provider !== 'all' ? [{ id: 'tool', name: providerOptions.find(option => option.value === provider)?.label ?? providerLabel(provider), remove: () => onProvider('all') }] : []),
+    ...(account && onAccount ? [{ id: 'account', name: accounts?.options.find(option => option.id === account)?.label ?? t('next.filter.account'), remove: () => onAccount('') }] : []),
+    ...(project && onProject ? [{ id: 'project', name: project.label ?? shortenProjectPath(project.path, 2), remove: () => onProject(null) }] : []),
+    ...(scope === 'combined' && onScope ? [{ id: 'computers', name: t('next.filter.allComputers'), remove: () => onScope('local') }] : []),
+  ]
+}
+
+function MenuButton({ label, icon, named, on, children }: { label: string; icon: 'calendar' | 'filter'; named?: boolean; on: boolean; children: (close: () => void) => ReactNode }) {
+  const [open, setOpen] = useState(false)
+  const button = useRef<HTMLButtonElement>(null)
+  const close = useCallback(() => setOpen(false), [])
+  return (
+    <>
+      <button
+        ref={button}
+        type="button"
+        className={named ? 'cb-button plain' : 'cb-button plain next-only-icon'}
+        data-on={on ? '' : undefined}
+        aria-label={label}
+        title={named ? undefined : label}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => setOpen(value => !value)}
+      >
+        <Icon name={icon} />
+        {named && <span>{label}</span>}
+      </button>
+      {open && <Popover anchor={button} label={label} onClose={close}>{children(close)}</Popover>}
+    </>
+  )
+}

@@ -7,7 +7,9 @@ import { cursorSyncLine } from '../components/CursorSyncLine'
 import { Dropdown } from '../components/Dropdown'
 import { Panel } from '../components/Panel'
 import { ProviderLogo } from '../components/ProviderLogo'
-import { BarNav } from '../components/TopBar'
+import { PageBar } from '../components/PageBar'
+import { AccentPicker } from '../next/AccentPicker'
+import { useDesign } from '../next/design'
 import type { Section } from '../components/Sidebar'
 import { clearPolledMemo, usePolled } from '../hooks/usePolled'
 import { updateDownloadUrl, useUpdateStatus } from '../hooks/useUpdateStatus'
@@ -150,6 +152,7 @@ function ConfirmButton({ label, prompt, onConfirm }: { label: string; prompt: st
 }
 
 export function Settings({ period, refreshToken = 0, userRefreshToken = 0, onNavigate, initialPane, claudeConfigs, claudeConfigSource = null, onConfigMutated, scope = 'local', onScopeChange, projectFiltered = false }: { period: Period; refreshToken?: number; userRefreshToken?: number; onNavigate?: (section: Section) => void; initialPane?: SettingsPane; claudeConfigs?: ClaudeConfigSelector; claudeConfigSource?: string | null; onConfigMutated?: () => void; scope?: Scope; onScopeChange?: (scope: string) => void; projectFiltered?: boolean }) {
+  const design = useDesign()
   const [pane, setPane] = useState<Pane>(initialPane ?? 'general')
   // The tray app's own two panes, Windows only, each shown only while its switch in the
   // sidebar corner is on: there is nothing to configure about a tray app that is not running,
@@ -169,7 +172,7 @@ export function Settings({ period, refreshToken = 0, userRefreshToken = 0, onNav
 
   return (
     <>
-      <div className="bar"><BarNav /><h1 className="t">{t('settings.title')}</h1></div>
+      <PageBar title={t('settings.title')} />
       <ToastHost />
       <div className={motionClass('body set-body', 'section-fade')}>
         <nav className="set-rail" aria-label={t('settings.rail.ariaLabel')}>
@@ -200,12 +203,13 @@ export function Settings({ period, refreshToken = 0, userRefreshToken = 0, onNav
           )}
         </main>
       </div>
-      <Hint items={[{ k: shortcutLabel('1-9'), label: t('settings.hint.navigate') }, { k: shortcutLabel(','), label: t('settings.hint.settings') }, { k: shortcutLabel('R'), label: t('settings.hint.refresh') }]} right={t('settings.hint.pairing')} />
+      {design === 'today' && <Hint items={[{ k: shortcutLabel('1-9'), label: t('settings.hint.navigate') }, { k: shortcutLabel(','), label: t('settings.hint.settings') }, { k: shortcutLabel('R'), label: t('settings.hint.refresh') }]} right={t('settings.hint.pairing')} />}
     </>
   )
 }
 
 function GeneralPane({ period, refreshToken, claudeConfigs, claudeConfigSource, onConfigMutated, scope = 'local', onScopeChange, projectFiltered = false }: { period: Period; refreshToken: number; claudeConfigs?: ClaudeConfigSelector; claudeConfigSource: string | null; onConfigMutated?: () => void; scope?: Scope; onScopeChange?: (scope: string) => void; projectFiltered?: boolean }) {
+  const design = useDesign()
   const [currencyNonce, setCurrencyNonce] = useState(0)
   const plans = usePolled<StatusJson>(() => codeburn.getPlans(period), [period, refreshToken, currencyNonce], {
     memoKey: reportMemoKey('plans', period),
@@ -278,6 +282,10 @@ function GeneralPane({ period, refreshToken, claudeConfigs, claudeConfigSource, 
               {(['system', 'light', 'dark'] as Theme[]).map(value => <button key={value} className={theme === value ? 'on' : undefined} aria-pressed={theme === value} onClick={() => chooseTheme(value)}>{t(`settings.theme.option.${value}`)}</button>)}
             </span></span></div>
             <div className="about-row"><label className="tx" htmlFor="settings-language">{t('settings.language.label')}<small>{t('settings.language.hint')}</small></label><span className="r"><Dropdown id="settings-language" ariaLabel={t('settings.language.label')} value={languageChoice} options={languageOptions()} onChange={value => { setLanguageChoice(value as LocaleChoice); trackEvent('settings_change', { setting: 'language', value }) }} width={140} /></span></div>
+            {design === 'next' && <>
+              <div className="about-row"><span className="tx">{t('next.accent.label')}<small>{t('next.accent.hint')}</small></span></div>
+              <div className="cb next-accent"><AccentPicker /></div>
+            </>}
           </div>
         )}
         {hasConfigs && (
