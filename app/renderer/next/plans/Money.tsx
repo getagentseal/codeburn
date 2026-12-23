@@ -6,6 +6,7 @@ import { providerLabel } from '../../lib/providers'
 import type { PlanProvider, StatusJson } from '../../lib/types'
 import { tipOn, useMarks, walkMarks } from '../charts/Tip'
 import { Card } from '../overview/Card'
+import { type Failed, Failure, Remove, useGoOn } from '../settings/parts'
 import { percentText, plainDay, shortDay } from '../text'
 import { amountOf } from './prices'
 import { budgetsOf, drawnOf, freeTools, wonOf, type Budget, type Worth } from './rules'
@@ -79,7 +80,7 @@ function budgetTitle(budgets: Budget[]): string {
 }
 
 /** Caps somebody set for the work of a tool. */
-export function BudgetsCard({ status, wide, onSet, onRemove }: { status: StatusJson; wide?: 'three'; /** Resolves to whether it was kept. */ onSet: (tool: PlanProvider, amount: number) => Promise<boolean>; onRemove: (tool: PlanProvider) => void }) {
+export function BudgetsCard({ status, wide, failed, onSet, onRemove }: { status: StatusJson; wide?: 'three'; failed: Failed | null; /** Resolves to whether it was kept. */ onSet: (tool: PlanProvider, amount: number) => Promise<boolean>; onRemove: (tool: PlanProvider) => void }) {
   const [adding, setAdding] = useState(false)
   const budgets = budgetsOf(status), free = freeTools(status)
   return (
@@ -104,18 +105,14 @@ export function BudgetsCard({ status, wide, onSet, onRemove }: { status: StatusJ
       )}
       {!free.length && budgets.some(({ plan }) => plan.provider === 'all') && <p className="cb-hint cb-foot">{t('next.plans.budget.onlyAll')}</p>}
       {adding && free.length > 0 && <AddBudget tools={free} currency={status.currency} onClose={() => setAdding(false)} onSet={onSet} />}
+      <Failure failed={failed} />
     </Card>
   )
 }
 
-/** Asks once more, in its own place. */
-export function Remove({ name, onRemove }: { name: string; onRemove: () => void }) {
-  const [asked, setAsked] = useState(false)
-  return <button type="button" className={asked ? 'cb-link cb-alert' : 'cb-link'} aria-label={`${t(asked ? 'settings.confirm.removePrompt' : 'settings.action.remove')} ${name}`} onBlur={() => setAsked(false)} onClick={() => { if (asked) onRemove(); setAsked(!asked) }}>{t(asked ? 'settings.confirm.removePrompt' : 'settings.action.remove')}</button>
-}
-
 function AddBudget({ tools, currency, onClose, onSet }: { tools: PlanProvider[]; currency: string; onClose: () => void; onSet: (tool: PlanProvider, amount: number) => Promise<boolean> }) {
   const [tool, setTool] = useState(tools[0]), [text, setText] = useState(''), [wrong, setWrong] = useState(false), [saving, setSaving] = useState(false)
+  const box = useGoOn<HTMLFormElement>()
   const save = async (event: FormEvent) => {
     event.preventDefault()
     const amount = amountOf(text)
@@ -125,11 +122,13 @@ function AddBudget({ tools, currency, onClose, onSet }: { tools: PlanProvider[];
     else setSaving(false)
   }
   return (
-    <form className="cb-ask cb-plans-add" onSubmit={save}>
+    <form ref={box} className="cb-form" onSubmit={save}>
       <label>{t('next.plans.budget.tool')}<select className="cb-select" autoFocus value={tool} onChange={event => setTool(event.target.value as PlanProvider)}>{tools.map(value => <option key={value} value={value}>{toolText(value)}</option>)}</select></label>
       <label>{t('next.plans.budget.cap', { currency })}<input className="cb-field" inputMode="decimal" value={text} aria-invalid={wrong} aria-describedby={wrong ? 'cb-plans-wrong' : undefined} onChange={event => { setText(event.target.value); setWrong(false) }} /></label>
-      <button type="submit" className="cb-button" disabled={saving}>{t('next.plans.budget.save')}</button>
-      <button type="button" className="cb-button plain" onClick={onClose}>{t('next.plans.budget.cancel')}</button>
+      <div className="cb-acts">
+        <button type="button" className="cb-button plain" onClick={onClose}>{t('next.settings.cancel')}</button>
+        <button type="submit" className="cb-button" disabled={saving}>{t('next.settings.save')}</button>
+      </div>
       {wrong && <small id="cb-plans-wrong" className="cb-alert" role="alert">{t('next.plans.budget.wrong')}</small>}
       {tool === 'all' && <small className="cb-sub">{t('next.plans.budget.allOnly')}</small>}
     </form>

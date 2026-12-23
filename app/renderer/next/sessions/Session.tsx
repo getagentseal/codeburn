@@ -10,13 +10,15 @@ import type { CliError, DateRange, Period, SessionDrillRow, SessionWhy } from '.
 import { sessionRowKey } from '../../sections/Sessions'
 import { hasSessionView } from '../../sections/SessionView'
 import type { Check } from '../check'
+import { CheckButton } from '../Checked'
 import { useRoom } from '../Figures'
 import { Icon } from '../icons'
+import { Again } from '../notices/Trouble'
 import { Card, Ghost } from '../overview/Card'
 import { useKept } from '../place'
 import { asOfText, clockText, costText, longDay, percentText, whenText } from '../text'
 import { pullName } from './chips'
-import { Copy } from './Copy'
+import { Copy } from '../Copy'
 import { Facts, hasRoom, Pulls, pullsOf, Room } from './Facts'
 import { costOf, OutcomeMark } from './List'
 import { PromptChart } from './PromptChart'
@@ -131,12 +133,11 @@ export function SessionPage(props: SessionPageProps) {
     <>
       <Head {...props} row={row} why={why} old={!!error || reading} waiting={reading && !why} reasons={reasons} onReplay={steps && !replay.on ? replay.start : undefined} />
       {replay.bar}
-      {error && why && <Card title={t('next.sess.unread')} hint={t('next.sess.note.old')}><p className="cb-foot"><button type="button" className="cb-button" disabled={reading} onClick={again}>{t('next.sess.unread.again')}</button></p></Card>}
+      {error && why && <Card title={t('next.sess.unread')} hint={t('next.sess.note.old')} action={<Again disabled={reading} onAgain={again} />} />}
       {reading && !why && <Ghost label={t('next.sess.reading')} hint={t('next.sess.reading.hint')} />}
       {error && !why && (
-        <Card title={t('next.sess.unread')} hint={told ? told.title : t('next.sess.unread.hint')}>
+        <Card title={t('next.sess.unread')} hint={told ? told.title : t('next.sess.unread.hint')} action={<Again disabled={reading} onAgain={again} />}>
           <p>{told ? told.message : <code>{error.message}</code>}</p>
-          <p className="cb-foot"><button type="button" className="cb-button" disabled={reading} onClick={again}>{t('next.sess.unread.again')}</button></p>
         </Card>
       )}
       {steps && <>
@@ -191,7 +192,7 @@ function Head({ row, filters, toolName, work, results, unpriced, period, range, 
     [t('next.sess.col.tokens'), tokensText(tokens), cache === null ? t('next.sess.head.noCache') : t('next.sess.head.cached', { share: percentText(cache / 100) })],
     [t('next.sess.col.result'), <span className="word">{outcome ? <OutcomeMark outcome={outcome} /> : t('next.sess.result.unchecked')}</span>, result
       ? <>{result.commitCount > 0 && outcome === 'committed' ? many('head.commits', result.commitCount) : result.state ? t(`next.sess.state.${result.state}`) : result.reason ? t(`next.sess.reason.${result.reason}`) : ''}{work.old && <p>{asOfText(work.at)}</p>}</>
-      : <button type="button" className="cb-link" onClick={work.running ? work.stop : work.request}>{t(work.running ? 'next.over.result.stop' : work.error || work.report ? 'next.over.result.again' : 'next.over.result.check')}</button>],
+      : <CheckButton check={work} />],
   ]
   const text = () => [
     `# ${nameOf(row, toolName)}`, '', line, '',

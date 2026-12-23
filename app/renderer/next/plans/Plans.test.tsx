@@ -393,7 +393,11 @@ describe('the budgets', () => {
     fireEvent.change(within(budgets()).getByLabelText('Monthly cap in USD'), { target: { value: '60' } })
     await click(within(budgets()).getByText('Save'))
     expect(budgets().querySelector('form')).not.toBeNull()
+    expect(within(budgets()).getByRole('alert').textContent).toBe('The change could not be saved.no')
     expect(onConfigMutated).not.toHaveBeenCalled()
+    expect([...budgets().querySelectorAll('form button')].map(button => button.textContent)).toEqual(['Cancel', 'Save'])
+    await click(within(budgets()).getByText('Cancel'))
+    await waitFor(() => expect(within(budgets()).getByText('Add a budget')).toHaveFocus())
   })
 
   it('are removed after one more question', async () => {
@@ -403,8 +407,10 @@ describe('the budgets', () => {
     expect(bridge.resetPlan).not.toHaveBeenCalled()
     fireEvent.blur(within(budgets()).getByText('Remove?'))
     await click(within(budgets()).getByText('Remove'))
+    bridge.resetPlan!.mockRejectedValueOnce({ kind: 'nonzero', message: 'locked' })
     await click(within(budgets()).getByText('Remove?'))
     expect(bridge.resetPlan).toHaveBeenCalledWith('codex')
+    expect(within(budgets()).getByRole('alert').textContent).toContain('locked')
   })
 
   it('offer no single tool next to one for all tools', async () => {
@@ -497,6 +503,8 @@ describe('the connections', () => {
     await click(screen.getByRole('button', { name: 'Save' }))
     expect(bridge.setPlan).toHaveBeenLastCalledWith('supergrok', 'grok', undefined)
     expect(which).toBeInTheDocument()
+    expect(which.closest('.cb-tile')!.querySelector('.cb-failure')!.textContent).toContain('no room')
+    expect(document.querySelectorAll('.cb-failure')).toHaveLength(1)
     vi.mocked(onConfigMutated!).mockClear()
     await click(screen.getByRole('button', { name: 'Save' }))
     expect(screen.queryByRole('combobox', { name: 'Plan' })).toBeNull()
@@ -540,6 +548,16 @@ describe('when something is missing', () => {
     expect(titles()).toEqual(['The limits could not be read', 'Cursor Pro did 73% of its price in work so far', 'No budget set'])
     await click(screen.getByText('Try again'))
     expect(bridge.getQuota!.mock.calls.at(-1)![0]).toBe(true)
+  })
+
+  it('says it once when nothing at all could be read', async () => {
+    bridge.getPlans!.mockRejectedValue({ kind: 'nonzero', message: 'broken' })
+    bridge.getQuota!.mockRejectedValue({ kind: 'nonzero', message: 'broken' })
+    localStorage.setItem('codeburn.design', 'next')
+    await show()
+    expect(titles()).toEqual(["Your usage couldn't be read"])
+    expect(document.body.textContent).toContain('broken')
+    localStorage.removeItem('codeburn.design')
   })
 
   it('shows older amounts with a word about it when the next try fails', async () => {

@@ -7,11 +7,13 @@ import type { OverviewBlock } from '../../lib/types'
 import { tipOn, useMarks, walkMarks } from '../charts/Tip'
 import { useWidth } from '../charts/Columns'
 import type { Check } from '../check'
+import { Offer, Since } from '../Checked'
 import { Segments } from '../frame/Segments'
 import { useCut } from '../More'
+import { Again } from '../notices/Trouble'
 import { Card } from '../overview/Card'
 import { resultOf, resultsOf, outcomeOf, type Outcome } from '../sessions/rows'
-import { asOfText, clockText, costText, pastText, percentText } from '../text'
+import { clockText, costText, percentText } from '../text'
 import { elsewhereOf, hoursOf, lanesOf, missingOf, rowsOf, workedOf, type Shown, type Worked } from './rules'
 import { amountOf, counted, nameOf } from './words'
 
@@ -69,13 +71,12 @@ export function DayCard({ day, shown, onShown, block: read, now, running, active
   const results = resultsOf(outcome.report)
   const kindOf = (session: Worked): Kind => running.has(session.key) ? 'running' : outcomeOf(results, { project: session.folder, sessionId: session.id }) ?? 'unchecked'
   const textOf = (kind: Kind) => kind === 'running' ? active : t(kind === 'unchecked' ? 'next.sess.result.unchecked' : `next.over.result.${kind}`)
-  const checked = () => t('next.today.day.checked', { time: pastText(outcome.at!, Date.now()) })
   const kinds = new Set(drawn.flatMap(row => row.sessions.map(kindOf)))
   const starts = !!block && !block.sessions.course
 
   const pick = onShown && <Segments look="small" label={t('next.today.day.which')} options={[{ value: 'yesterday', label: t('next.dates.yesterday') }, { value: 'today', label: t('next.period.today') }]} value={shown} onChange={onShown} />
   if (read === undefined) return <Card title={t('next.over.old.title')} hint={t('next.over.old.hint')} />
-  if (read === 'failed') return <Card title={t('next.today.yesterday.failed')} hint={t('next.over.plans.again')} action={pick} />
+  if (read === 'failed') return <Card title={t('next.today.yesterday.failed')} hint={t('next.over.plans.again')} action={<div className="cb-acts">{pick}<Again /></div>} />
   if (!block) return <Card title={t(`next.today.day.plain.${shown}`)} action={pick}><div className="cb-ghost" role="status" aria-label={t('next.over.loading')}><i /><i /><i /><i /></div></Card>
   const { total, sessions } = block, { missing, agree, whole } = missingOf(block), plain = t(`next.today.day.plain.${shown}`)
   const guess = isEstimatedCost(total.cost, (block.estimated ?? []).reduce((sum, [, cost]) => sum + cost, 0))
@@ -155,22 +156,15 @@ export function DayCard({ day, shown, onShown, block: read, now, running, active
       {more}
       <ul className="cb-legend">
         {KINDS.filter(kind => kinds.has(kind)).map(kind => <li key={kind}><i className={kind === 'unclear' ? 'cb-dot cb-hatch cb-today-kind unclear' : `cb-dot cb-today-kind ${kind}`} />{textOf(kind)}</li>)}
-        {now !== undefined && <li className="cb-sub"><i className="cb-today-tick" />{asOfText(now)}</li>}
-        {results && (outcome.running || outcome.error) && <li className="cb-sub">{checked()}</li>}
-        {results && <li className="cb-sub" role="status">{outcome.running ? t('next.over.result.running') : outcome.error ? t('next.over.result.failed') : checked()}</li>}
-        {results && <li><button type="button" className="cb-link" onClick={outcome.running ? outcome.stop : outcome.request}>{t(outcome.running ? 'next.over.result.stop' : 'next.over.result.again')}</button></li>}
+        {now !== undefined && <li className="cb-sub"><i className="cb-today-tick" />{clockText(new Date(now))}</li>}
+        {results && <Since check={outcome} />}
       </ul>
       {(untimed.length > 0 || sessions.list.length < sessions.count || apart || also) && (
         <p className="cb-hint cb-below">
           {[untimed.length > 0 && counted('day.untimed', untimed.length, { amount: costText(untimed.reduce((sum, session) => sum + session.cost, 0), untimed.some(session => session.estimated)) }), sessions.list.length < sessions.count && t('next.over.sessions.costliest', { count: sessions.list.length }), apart, also].filter(Boolean).join(' ')}
         </p>
       )}
-      {!results && (
-        <div className="cb-ask" role="status">
-          <p><b>{t('next.over.result.ask')}</b> <span className="cb-sub">{t(outcome.running ? 'next.over.result.running' : outcome.error ? 'next.over.result.failed' : 'next.over.result.why')}</span></p>
-          <button type="button" className="cb-button plain" onClick={outcome.running ? outcome.stop : outcome.request}>{t(outcome.running ? 'next.over.result.stop' : outcome.error ? 'next.over.result.again' : 'next.over.result.check')}</button>
-        </div>
-      )}
+      {!results && <Offer check={outcome} />}
     </Card>
   )
 }

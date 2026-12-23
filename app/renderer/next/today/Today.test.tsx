@@ -126,7 +126,7 @@ describe('the day hour by hour', () => {
     // Ten hours from eight to six: nine o'clock is a tenth, and the block lasts two of them.
     expect([blocks()[0]!.style.getPropertyValue('--x'), blocks()[0]!.style.getPropertyValue('--w')]).toEqual(['10%', '20%'])
     expect(document.querySelector<HTMLElement>('.cb-today-lines .now')!.style.getPropertyValue('--x')).toBe('40%')
-    expect(legend()).toEqual(['Active in the last 10 minutes', 'Not checked', 'as of 12:00'])
+    expect(legend()).toEqual(['Active in the last 10 minutes', 'Not checked', '12:00'])
   })
 
   it('opens the session of a block on its day', async () => {
@@ -141,6 +141,8 @@ describe('the day hour by hour', () => {
     expect(titles()[0]).toBe("api took 75% of yesterday's cost")
     expect(blocks()).toHaveLength(2)
     expect(document.querySelector('.cb-today-lines .now')).toBeNull()
+    // Two cards about one day ask once.
+    expect(screen.getAllByRole('button', { name: 'Look for commits' })).toHaveLength(1)
     fireEvent.click(blocks()[0]!)
     expect(onSession).toHaveBeenCalledWith(YESTERDAY, expect.anything(), 'claude\0-w-api\0y1')
   })
@@ -154,7 +156,7 @@ describe('the day hour by hour', () => {
     expect(mocks.getYield).toHaveBeenCalledWith('today', 'all')
     expect([kindOf(/Fix the login/), kindOf(/^api, Write/), kindOf(/Codex in site/)]).toEqual(['committed', 'running', 'reverted'])
     expect(blocks()[0]!.getAttribute('aria-label')).toContain('Shipped, Commits: 3')
-    expect(legend()).toEqual(['Shipped', 'Active in the last 10 minutes', 'Reverted', 'as of 12:00', 'Commits looked for at 12:00', 'Check again'])
+    expect(legend()).toEqual(['Shipped', 'Active in the last 10 minutes', 'Reverted', '12:00', 'as of 12:00', 'Check again'])
     expect(figures().at(-1)!.slice(0, 2)).toEqual(['Commits', '3'])
     // Yesterday is asked for on its own.
     expect(within(card(/^Yesterday/)).getByRole('button', { name: 'Look for commits' })).toBeInTheDocument()
@@ -396,7 +398,7 @@ describe('yesterday in short', () => {
     const past = card('Yesterday: $20.00 in 2 sessions')
     expect(past.querySelector('.cb-hint')!.textContent).toBe('100% more than the day before ($10.00)')
     expect([...past.querySelectorAll('li')].map(row => row.textContent)).toEqual(['$15.00Move the queueThe costliest session, 75% of the day', '$5.00Fix the footer25% of the day'])
-    expect(past.textContent).toContain('CommitsNot checkedLook for commits')
+    expect(past.textContent).toContain('Did the work ship?')
     fireEvent.click(within(past).getByRole('button', { name: 'Move the queue' }))
     expect(onSession).toHaveBeenCalledWith(YESTERDAY, expect.anything(), 'claude\0-w-api\0y1')
   })
@@ -429,7 +431,7 @@ describe('yesterday in short', () => {
     await show()
     await press('Look for commits', card(/^Yesterday/))
     expect(mocks.getYield).toHaveBeenCalledWith('today', 'all', { from: YESTERDAY, to: YESTERDAY })
-    expect([...card(/^Yesterday/).querySelectorAll('li')].map(row => row.textContent)).toEqual(['$15.00Move the queueThe costliest session, 75% of the day, Shipped', '$5.00Fix the footer25% of the day, Reverted', expect.stringMatching(/^4Commits\$[\d.]+ each$/)])
+    expect([...card(/^Yesterday/).querySelectorAll('li')].map(row => row.textContent)).toEqual(['$15.00Move the queueThe costliest session, 75% of the day, Shipped', '$5.00Fix the footer25% of the day, Reverted', expect.stringMatching(/^4Commits\$[\d.]+ each$/), 'as of 12:00', 'Check again'])
     // The numbers of today are another check.
     expect(figures().map(([name]) => name)).not.toContain('Commits')
     cleanup()
@@ -444,9 +446,9 @@ describe('yesterday in short', () => {
     await show()
     mocks.getSavedYield.mockResolvedValue(null)
     expect(kindOf(/Fix the login/)).toBe('committed')
-    expect(legend()).toContain('Commits looked for at 10:30')
+    expect(legend()).toContain('as of 10:30')
     expect(figures().at(-1)).toEqual(['Commits', '3', expect.stringMatching(/ each, as of 10:30$/)])
-    expect([...card(/^Yesterday/).querySelectorAll('li')].at(-1)!.textContent).toMatch(/^4Commits\$[\d.]+ eachas of 09:00$/)
+    expect([...card(/^Yesterday/).querySelectorAll('li')].slice(-3).map(row => row.textContent)).toEqual([expect.stringMatching(/^4Commits\$[\d.]+ each$/), 'as of 09:00', 'Check again'])
     expect(mocks.getYield).not.toHaveBeenCalled()
   })
 

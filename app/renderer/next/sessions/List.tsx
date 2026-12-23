@@ -7,12 +7,13 @@ import type { IncludedRow } from '../../lib/investigation'
 import { localDateKey } from '../../lib/period'
 import type { CliError, DateRange, Period, SessionRow } from '../../lib/types'
 import type { Check } from '../check'
+import { Offer, Since } from '../Checked'
 import { shiftDays } from '../frame/dates'
 import { Segments } from '../frame/Segments'
 import { Icon, type IconName } from '../icons'
 import { More } from '../More'
 import { Card } from '../overview/Card'
-import { asOfText, clockText, costText, longDay, percentText, plainDay, shortDay, weekdayName, whenText } from '../text'
+import { clockText, costText, longDay, percentText, plainDay, shortDay, weekdayName, whenText } from '../text'
 import { single } from './why'
 import { allTokens, type Column, COLUMNS, dayKey, firstRows, type Group, GROUPS, groupRows, nameOf, type Outcome, outcomeOf, OUTCOMES, ownPrompts, projectOf, type Results, type RowGroup, type Sort, type ToolName } from './rows'
 import { Stale } from '../notices/Trouble'
@@ -194,23 +195,13 @@ function Row({ id, entry: { row, cost }, today, group, results, unpriced, toolNa
   )
 }
 
-/** Git is asked only when somebody wants to know, because it can take minutes. */
 function Shipped({ work, known, counts, outcome, onOutcome }: { work: Check; known: boolean; counts: ReadonlyMap<Outcome, number>; outcome: Outcome | null; onOutcome: (outcome: Outcome | null) => void }) {
-  if (!known) {
-    return (
-      <>
-        <p><b>{t('next.over.result.ask')}</b> <span className="cb-sub">{t(work.running ? 'next.over.result.running' : work.error ? 'next.over.result.failed' : work.report ? 'next.over.result.none' : 'next.over.result.why')}</span></p>
-        <button type="button" className="cb-button plain" onClick={work.running ? work.stop : work.request}>{t(work.running ? 'next.over.result.stop' : work.error || work.report ? 'next.over.result.again' : 'next.over.result.check')}</button>
-      </>
-    )
-  }
+  if (!known) return <Offer check={work} />
   const options = [{ value: 'all' as const, label: t('next.sess.result.all') }, ...OUTCOMES.filter(value => counts.has(value)).map(value => ({ value, label: `${t(`next.over.result.${value}`)} ${counts.get(value)}` }))]
   return (
     <>
       <Segments look="small" label={t('next.sess.result.filter')} options={options} value={outcome ?? 'all'} onChange={value => onOutcome(value === 'all' ? null : value)} />
-      {(work.running || work.error) && <span className="cb-hint">{asOfText(work.at)}</span>}
-      <span className="cb-hint" role="status">{work.running ? t('next.over.result.running') : work.error ? t('next.over.result.failed') : asOfText(work.at)}</span>
-      <button type="button" className="cb-link" onClick={work.running ? work.stop : work.request}>{t(work.running ? 'next.over.result.stop' : 'next.over.result.again')}</button>
+      <ul className="cb-legend"><Since check={work} /></ul>
     </>
   )
 }

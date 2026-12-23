@@ -10,6 +10,7 @@ import { useCut } from '../More'
 import { Card } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import { KIND_COLORS, kindName, KINDS } from '../kinds'
+import { Row } from '../settings/parts'
 import { costText, percentText, useCostText } from '../text'
 import { gridOf, kindsOf, tokenRows, type TokenRow } from './rows'
 import { unitText, wholeText } from './words'
@@ -150,10 +151,7 @@ export function NotesCard({ data, ways }: { data: MenubarPayload; ways: Ways }) 
   return (
     <Card title={title} hint={unpriced.length ? t('next.breakdown.notes.title') : undefined}>
       {notes.map(note => (
-        <div key={note.id} className="cb-setting">
-          <div><b>{note.title}</b><small>{note.text}</small></div>
-          {note.open && <button type="button" className="cb-link" onClick={note.open[1]}>{note.open[0]}</button>}
-        </div>
+        <Row key={note.id} name={note.title} hint={note.text}>{note.open && <button type="button" className="cb-link" onClick={note.open[1]}>{note.open[0]}</button>}</Row>
       ))}
     </Card>
   )

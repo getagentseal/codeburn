@@ -278,13 +278,13 @@ describe('the plugins', () => {
   it('shows what one adds, from the answer as the tool gives it', async () => {
     mocks.pluginInfo = vi.fn(async () => ({ name: 'team-reports', description: 'A daily report', capabilities: LIST[0]!.capabilities }))
     render(<PluginsPage />)
-    await user.click(await screen.findByRole('button', { name: 'Details: team-reports' }))
+    await user.click(await screen.findByLabelText('Details: team-reports'))
     expect(mocks.pluginInfo).toHaveBeenCalledWith('team-reports')
     expect(await screen.findByText('A daily report')).toBeInTheDocument()
     expect(screen.getByText('standup')).toBeInTheDocument()
     expect(screen.getByText('team.ticket')).toBeInTheDocument()
     expect(screen.getByText('The ticket in the branch')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Details: team-reports' }))
+    await user.click(screen.getByLabelText('Details: team-reports'))
     expect(screen.queryByText('A daily report')).toBeNull()
   })
 

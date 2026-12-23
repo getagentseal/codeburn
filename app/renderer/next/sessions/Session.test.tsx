@@ -375,13 +375,13 @@ describe('each prompt', () => {
     expect(text('.cb-detail')).toContain('The conversation was shortened here, from 77.4K to 31.3K tokens.')
   })
   it('draws a first part of a very long prompt, and always the step that is open', async () => {
-    const why = whySample(), long = turnOf(1, why.turns[0]!.ts, 'long', Array.from({ length: 700 }, (_, i) => call(i, i + 1, [1, 1, 1, 1])))
-    await show({ ...why, turns: [long], findings: [{ id: 'x', kind: 'slowCall', turn: 1, step: 420, usd: null, share: null, timeMs: 1000, model: 'M', outputTokens: 1 }] })
-    expect([document.querySelectorAll('[data-step]').length, openStep()]).toEqual([700, '420'])
+    const why = whySample(), long = turnOf(1, why.turns[0]!.ts, 'long', Array.from({ length: 330 }, (_, i) => call(i, i + 1, [1, 1, 1, 1])))
+    await show({ ...why, turns: [long], findings: [{ id: 'x', kind: 'slowCall', turn: 1, step: 310, usd: null, share: null, timeMs: 1000, model: 'M', outputTokens: 1 }] })
+    expect([document.querySelectorAll('[data-step]').length, openStep()]).toEqual([330, '310'])
     press('Show fewer')
     expect([document.querySelectorAll('[data-step]').length, openStep()]).toEqual([300, null])
-    press('Show all 700')
-    expect(document.querySelectorAll('[data-step]')).toHaveLength(700)
+    press('Show all 330')
+    expect(document.querySelectorAll('[data-step]')).toHaveLength(330)
   })
   it('shows time and size as well, and no size without calls', async () => {
     await show()

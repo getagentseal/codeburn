@@ -3,14 +3,14 @@ import type { ReactNode } from 'react'
 import { buildBreakdowns } from '../../components/SessionDrawer'
 import { localeTag, t } from '../../i18n'
 import { formatMoney, isEstimatedCost } from '../../lib/format'
-import { codeburn } from '../../lib/ipc'
 import { formatStepDuration } from '../../lib/story'
 import type { SessionDrillRow, SessionRow, SessionWhy } from '../../lib/types'
 import { tokenKinds } from '../kinds'
+import { Outside } from '../Outside'
 import { Card } from '../overview/Card'
 import { percentText, plainDay, shortDay } from '../text'
 import { pullName } from './chips'
-import { Copy } from './Copy'
+import { Copy } from '../Copy'
 import { projectOf, resultOf, type Results, typicalIn } from './rows'
 import { allOf, cacheOf, fineMoney, helperName, listDiffers, many, roomOf, sum, tokensText, type Used, usedIn } from './why'
 
@@ -110,7 +110,7 @@ export function Pulls({ row, why }: { row: SessionDrillRow; why: SessionWhy | nu
         {urls.map(url => {
           const pull = prs.find(one => one.url === url), opened = work?.opened.find(one => one.url === url)
           const after = !opened || opened.followUpRounds === null ? '' : opened.followUpRounds === 0 ? t('next.sess.pulls.quiet') : `${many('pulls.rounds', opened.followUpRounds)}, ${many('pulls.pushes', opened.followUpPushes)}`
-          return <div key={url} className="cb-row"><div><b className="cb-cut">{pullName(url)}</b><small className="cb-hint">{[opened && t('next.sess.pulls.opened'), after].filter(Boolean).join('. ')}</small></div><b>{pull ? `${pull.approx ? '~' : ''}${fineMoney(pull.cost)}` : ''}</b><button type="button" className="cb-link" onClick={() => void codeburn.openExternal(url)}>{t('next.sess.pulls.open')}</button></div>
+          return <div key={url} className="cb-row"><div><b className="cb-cut">{pullName(url)}</b><small className="cb-hint">{[opened && t('next.sess.pulls.opened'), after].filter(Boolean).join('. ')}</small></div><b>{pull ? `${pull.approx ? '~' : ''}${fineMoney(pull.cost)}` : ''}</b><Outside url={url}>{t('next.sess.pulls.open')}</Outside></div>
         })}
         {work?.reviewRuns.map(run => <div key={run.helperId} className="cb-row"><div><b className="cb-cut">{run.description || t('next.sess.pulls.review')}</b><small className="cb-hint">{[t('next.sess.pulls.review'), run.models.join(', '), run.pr !== null && `#${run.pr}`].filter(Boolean).join(', ')}</small></div><b>{fineMoney(run.cost)}</b><span /></div>)}
         {loose > 0 && <div className="cb-row"><b>{t('next.sess.pulls.loose')}</b><b>{fineMoney(loose)}</b><span /></div>}

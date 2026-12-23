@@ -4,13 +4,14 @@ import { trackEvent } from '../../lib/track'
 import type { OptimizeJsonReport } from '../../lib/types'
 import { en } from '../../i18n/catalog'
 import { useBeside } from '../Beside'
+import { Copy } from '../Copy'
 import { More, useCut } from '../More'
 import { Card } from '../overview/Card'
 import { useKept } from '../place'
+import { Row } from '../settings/parts'
 import { percentText, shortDay } from '../text'
 import { dayKey, projectOf } from '../sessions/rows'
 import { fineMoney, single } from '../sessions/why'
-import { CopyText } from './CopyText'
 import type { SessionWays } from './Optimize'
 import { type Finding, foundIn, groupsOf, sized, smallOf, stepText } from './story'
 
@@ -91,7 +92,7 @@ function Detail({ finding, sessions, head }: { finding: Finding; sessions: Sessi
         {step !== 'claude-md' && step !== 'session-opener' && <p className="cb-hint" lang="en">{fix.label.replace(/:$/, '')}</p>}
         <div className="cb-code">
           <pre lang="en">{stepText(finding)}</pre>
-          <CopyText look="button" label={t('next.sess.copy.short')} text={stepText(finding)} onCopied={() => trackEvent('optimize_apply', { kind: finding.id, fixType: fix.type })} />
+          <Copy look="button" label={t('next.sess.copy.short')} text={() => stepText(finding)} onCopied={() => trackEvent('optimize_apply', { kind: finding.id, fixType: fix.type })} />
         </div>
         {(step === 'command' || step === 'file-content' || step === 'claude-md' || step === 'shell-config') && <p className="cb-hint">{t(step === 'command' ? 'next.optimize.step.safe.command' : 'next.optimize.step.safe.file')}</p>}
         {finding.class === 'fix' && <p className="cb-hint">{t('next.optimize.step.apply')}</p>}

@@ -10,6 +10,7 @@ import type { OverviewHeadlineSnapshot } from '../../lib/overviewSnapshot'
 import type { CombinedUsage, DateRange, MenubarPayload, OverviewBlock, Period, Scope } from '../../lib/types'
 import type { TipLine } from '../charts/Tip'
 import { useCheck, type Check } from '../check'
+import { CheckButton } from '../Checked'
 import { tokenKinds } from '../kinds'
 import { ahead, asOfText, helpersText, monthName, nothingText, pastText, percentText, useCostText, whenText } from '../text'
 import { ChartCard } from './ChartCard'
@@ -221,7 +222,7 @@ export function Figures({ data, block, compared, cost, when, combined: computers
   const commitsFigure = (): Figure[] => {
     const name = t('next.over.figures.commits'), offered = !!asks && !few && cost > 0
     const state = check?.running ? t('next.over.result.looking') : check?.error ? t('next.over.result.failed') : ''
-    const ask = check && offered && <button type="button" className="cb-link" onClick={check.running ? check.stop : check.request}>{t(check.running ? 'next.over.result.stop' : check.error || check.report ? 'next.over.result.again' : 'next.over.result.check')}</button>
+    const ask = check && offered && <CheckButton check={check} />
     if (shipped) {
       const said = shipped.perCommit === null ? old ? asOfText(check!.at) : '' : t(old ? 'next.over.figures.perCommit.old' : 'next.over.figures.perCommit', { amount: money(shipped.perCommit), when: old ?? '' })
       return [{ name, value: whole(shipped.commits), note: ask && (old || state) ? <>{said}{state && <><br />{state}</>}<br />{ask}</> : said }]

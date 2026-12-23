@@ -12,6 +12,7 @@ import { reportMemoKey } from '../../lib/reportMemoKey'
 import type { ActReportJson, CombinedUsage, DailyHistoryEntry, LimitCourse, OptimizeBlock, Period, QuotaProvider, StatusJson } from '../../lib/types'
 import { useStableQuota } from '../../sections/Plans'
 import { limitName } from '../names'
+import { Again } from '../notices/Trouble'
 import { findingName, findingWhy, guess } from '../optimize/Findings'
 import { chooseAhead } from '../place'
 import { worthTitle } from '../plans/Money'
@@ -70,7 +71,7 @@ const ROOMY = 2
 export function PlansCard({ plans, ways }: { plans: PlanLook[] | 'failed'; ways: Ways }) {
   const now = Date.now()
   const all = <button type="button" className="cb-link" onClick={() => ways.go('plans')}>{t('next.over.seeAll')}</button>
-  if (plans === 'failed') return <Card className="behind fill" title={t('next.over.plans.failed')} hint={t('next.over.plans.again')} action={all} />
+  if (plans === 'failed') return <Card className="behind fill" title={t('next.over.plans.failed')} hint={t('next.over.plans.again')} action={<Again />} />
   const read = plans.some(plan => plan.looks.length > 0)
   return (
     <Card className="behind fill" title={plansTitle(plans)} hint={read && t('next.over.plans.hint')} action={all}>

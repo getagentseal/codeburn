@@ -12,7 +12,7 @@ import { placeNames } from '../compare/days'
 import { useCut } from '../More'
 import { Card } from '../overview/Card'
 import { costText } from '../text'
-import { Failure, Reading, Row, Switch, Unread, useChange } from './parts'
+import { Failure, Reading, Remove, Row, Switch, Unread, useChange } from './parts'
 
 const NO_FILTER: ProjectFilter = { project: [], exclude: [] }
 const FIRST = 25
@@ -105,7 +105,7 @@ function Names({ projects, filter, busy, failure, onSave }: { projects: ProjectR
 
   return (
     <Card title={t('next.settings.names.title')} hint={t('next.settings.names.hint')}>
-      <form className="cb-settings-form" onSubmit={event => void submit(event)}>
+      <form className="cb-form" onSubmit={event => void submit(event)}>
         <input className="cb-field" aria-label={t('next.settings.names.label')} placeholder={t('next.settings.names.label')} spellCheck={false} value={typed} onChange={event => setTyped(event.target.value)} />
         <button type="submit" className="cb-button" disabled={off}>{t('settings.projects.hideButton')}</button>
       </form>
@@ -115,7 +115,7 @@ function Names({ projects, filter, busy, failure, onSave }: { projects: ProjectR
         const count = projects.filter(project => projectNamedBy(project, entry)).length
         return (
           <Row key={entry} name={<span className="cb-cut">{entry.replace(/^=/, '')}</span>} hint={count === 0 ? t('next.settings.names.unused') : t(count === 1 ? 'next.settings.names.count.one' : 'next.settings.names.count.other', { count: count.toLocaleString() })}>
-            <button type="button" className="cb-link" aria-label={t('next.filter.remove', { name: entry })} disabled={busy} onClick={() => void onSave(filter.exclude.filter(value => value !== entry))}>{t('next.settings.remove')}</button>
+            <Remove name={entry.replace(/^=/, '')} busy={busy} onRemove={() => void onSave(filter.exclude.filter(value => value !== entry))} />
           </Row>
         )
       })}

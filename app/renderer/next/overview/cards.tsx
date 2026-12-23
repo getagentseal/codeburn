@@ -11,10 +11,11 @@ import { Hours } from '../charts/Hours'
 import { Stream } from '../charts/Stream'
 import { tipOn } from '../charts/Tip'
 import type { Check } from '../check'
+import { Offer, Since } from '../Checked'
 import { dayOf, shiftDays } from '../frame/dates'
 import { kindOfWork } from '../names'
 import { nameOf as sessionName } from '../today/words'
-import { asOfText, changeText, clockText, costText, dayName, Guess, monthMarks, percentText, useCostText } from '../text'
+import { changeText, clockText, costText, dayName, Guess, monthMarks, percentText, useCostText } from '../text'
 import { keepChoice, readChoice } from '../compare/days'
 import { keepPair } from '../compare/pair'
 import { Card } from './Card'
@@ -159,33 +160,21 @@ export function FlowCard({ block, whole, outcome, ways }: { block: OverviewBlock
         bandTip={band => ({ name: t('next.over.flow.band', { from: stopName(band.from), to: stopName(band.to) }), amount: money(band.cost, guess(band.from) === false ? false : guess(band.to)), note: band.from.column ? t('next.over.flow.by', { model: nameOf({ name: flow.models[band.model] ?? null }) }) : t('next.over.ofCost', { share: percentText(band.cost / total) }) })}
       />
       {flow.missing >= 0.005 && <p className="cb-hint cb-below">{t('next.over.flow.missing', { amount: money(flow.missing) })}</p>}
-      {outcome && <Outcome outcome={outcome} shipped={shipped} />}
+      {outcome && (shipped ? <Outcome outcome={outcome} shipped={shipped} /> : <Offer check={outcome} />)}
     </Card>
   )
 }
 
 export const OUTCOME_COLORS = { committed: 'var(--accent)', notShipped: 'var(--series-3)', reverted: 'var(--series-2)', unclear: 'var(--series-rest)' }
 
-function Outcome({ outcome, shipped }: { outcome: Check; shipped: ReturnType<typeof shippedOf> }) {
+function Outcome({ outcome, shipped }: { outcome: Check; shipped: NonNullable<ReturnType<typeof shippedOf>> }) {
   const money = useCostText()
-  if (!shipped || !outcome.report) {
-    return (
-      <div className="cb-ask" role="status">
-        <p><b>{t('next.over.result.ask')}</b> <span className="cb-sub">{outcome.running ? t('next.over.result.running') : outcome.error ? t('next.over.result.failed') : outcome.report ? t('next.over.result.none') : t('next.over.result.why')}</span></p>
-        {outcome.running
-          ? <button type="button" className="cb-button plain" onClick={outcome.stop}>{t('next.over.result.stop')}</button>
-          : <button type="button" className="cb-button plain" onClick={outcome.request}>{t(outcome.error || outcome.report ? 'next.over.result.again' : 'next.over.result.check')}</button>}
-      </div>
-    )
-  }
   return (
     <div className="cb-result">
       <span className="cb-share big" aria-hidden="true">{shipped.parts.map(part => <i key={part.id} className={part.id === 'unclear' ? 'cb-hatch' : undefined} style={{ '--v': `${part.share * 100}%`, '--c': OUTCOME_COLORS[part.id] }} />)}</span>
       <ul className="cb-legend">
         {shipped.parts.map(part => <li key={part.id}><i className={part.id === 'unclear' ? 'cb-dot cb-hatch' : 'cb-dot'} style={{ '--c': OUTCOME_COLORS[part.id] }} />{t(`next.over.result.${part.id}`)}<span className="cb-sub">{money(part.cost)}, {percentText(part.share)}</span></li>)}
-        {(outcome.running || outcome.error) && <li className="cb-sub">{asOfText(outcome.at)}</li>}
-        <li className="cb-sub" role="status">{outcome.running ? t('next.over.result.running') : outcome.error ? t('next.over.result.failed') : asOfText(outcome.at)}</li>
-        <li><button type="button" className="cb-link" onClick={outcome.running ? outcome.stop : outcome.request}>{t(outcome.running ? 'next.over.result.stop' : 'next.over.result.again')}</button></li>
+        <Since check={outcome} />
       </ul>
     </div>
   )

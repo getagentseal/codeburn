@@ -7,13 +7,13 @@ import type { ActReportJson, MenubarPayload, OptimizeJsonReport } from '../../li
 import { tipOn } from '../charts/Tip'
 import { Segments } from '../frame/Segments'
 import { amountText, keepPair } from '../compare/pair'
+import { Copy } from '../Copy'
 import { useCut } from '../More'
 import { Card } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import { useKept } from '../place'
 import { dayKey } from '../sessions/rows'
 import { costText, Guess, percentText, shortDay } from '../text'
-import { CopyText } from './CopyText'
 import { changedAgain, type Fix, reworkOf, type ReworkBy, roughIn } from './story'
 
 type Current = MenubarPayload['current']
@@ -81,7 +81,7 @@ export function FixesCard({ fixes, act }: { fixes: Fix[]; act: ActReportJson | n
                 {fix.saved !== null ? <small className="r">{t('next.optimize.fix.of', { saved: formatCompact(fix.saved), expected: formatCompact(fix.expected) })}</small>
                   : fix.state !== 'pending' && <small>{fix.clean ? t('next.optimize.fix.compared.clean', { before: percentText(fix.clean[0]), after: percentText(fix.clean[1]) }) : t(`next.optimize.fix.${fix.state}.why`)}</small>}
               </span>
-              {fix.state === 'undone' ? <span /> : <CopyText look="link" label={t('next.optimize.fix.undo')} text={fix.undo} tip={() => ({ name: fix.undo, note: t('next.optimize.step.safe.command') })} />}
+              {fix.state === 'undone' ? <span /> : <Copy look="link" label={t('next.optimize.fix.undo')} text={() => fix.undo} tip={() => ({ name: fix.undo, note: t('next.optimize.step.safe.command') })} />}
             </div>
           )
         })}

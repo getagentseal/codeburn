@@ -1,6 +1,6 @@
 import { useMemo, type ReactNode } from 'react'
 
-import { CliErrorPanel } from '../../components/CliErrorPanel'
+import { cliErrorDisplay, CliErrorPanel } from '../../components/CliErrorPanel'
 import { type Polled, usePolled } from '../../hooks/usePolled'
 import { t } from '../../i18n'
 import { estimatedPortion, formatMoney, isEstimatedCost, leastMoney } from '../../lib/format'
@@ -22,7 +22,7 @@ import { findingName, Findings, guess } from './Findings'
 import { Shipped } from './Shipped'
 import { changedAgain, fixesOf, groupsOf, type Listed, listedIn, roughIn } from './story'
 import './optimize.css'
-import { Stale } from '../notices/Trouble'
+import { Again, Stale } from '../notices/Trouble'
 
 const ACT_SLOW_MS = 5 * 60_000
 
@@ -89,11 +89,11 @@ export function OptimizePage({ period, provider, range, overview, refreshToken, 
       <header>
         {figures.length > 0 && <FigureList figures={figures} />}
         {covers}
-        {list.error && !list.data && <p className="cb-hint" role="status">{t('next.optimize.names.failed', { reason: list.error.message })}</p>}
+        {list.error && !list.data && <p className="cb-hint" role="status">{t('next.optimize.names.failed', { reason: cliErrorDisplay(list.error).message })}</p>}
         {stale && <Stale error={stale} />}
       </header>
       {report ? <Findings report={report} sessions={sessions} />
-        : found.error ? <Card title={t('next.optimize.finds.failed')} hint={found.error.message} action={<button type="button" className="cb-button plain" onClick={() => found.refresh()}>{t('next.optimize.again')}</button>} />
+        : found.error ? <Card title={t('next.optimize.finds.failed')} hint={cliErrorDisplay(found.error).message} action={<Again onAgain={found.refresh} />} />
           : <Ghost label={t('next.optimize.finds.loading')} />}
       <Shipped key={reportMemoKey('yield', period, provider, range)} check={check} block={data.overview} sessions={sessions} lifetime={period === 'lifetime' && !range}>
         <>

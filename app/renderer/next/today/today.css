@@ -32,5 +32,3 @@
 .cb .cb-today-name { min-width: 0; text-align: left; }
 .cb .cb-today-name > * { display: block; }
 .cb .cb-today-dear { grid-column: 2 / -1; padding-top: var(--space-4); text-align: left; text-wrap: pretty; }
-.cb .cb-today-ask { display: flex; flex-wrap: wrap; gap: 4px 12px; }
-.cb .cb-saving + .cb-today-ask { margin-top: var(--space-4); padding-top: 9px; border-top: 1px solid var(--rule); }

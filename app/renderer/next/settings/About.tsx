@@ -6,6 +6,7 @@ import { codeburn } from '../../lib/ipc'
 import { displayVersion, isIdeHost, isMacPlatform, shortcutLabel } from '../../lib/platform'
 import type { UpdateStatus } from '../../lib/types'
 import { pageName } from '../frame/Sidebar'
+import { Icon } from '../icons'
 import { Card } from '../overview/Card'
 import { Failure, Row, useChange } from './parts'
 
@@ -36,7 +37,8 @@ export function AboutPart() {
   )
 }
 
-function Updates({ update: status }: { update: UpdateStatus | null }) {
+/** Whether there is a newer version, and the way to it. */
+export function Updates({ update: status }: { update: UpdateStatus | null }) {
   const change = useChange()
   if (status?.storeManaged) return <Row name={t('shared.aboutModal.updatesTitle')} hint={t('next.settings.update.store')} />
 
@@ -49,12 +51,12 @@ function Updates({ update: status }: { update: UpdateStatus | null }) {
   const button = !status || status.install === 'downloading' ? null
     : status.install === 'ready' ? status.installFailed && { label: t('shared.update.retry'), press: () => act(() => codeburn.installUpdate?.()) }
     : status.install === 'available' && codeburn.downloadUpdate ? { label: t('shared.update.install'), press: () => act(() => codeburn.downloadUpdate?.()) }
-    : status.updateAvailable && status.tag ? { label: t('settings.about.download'), press: () => { void codeburn.openExternal(updateDownloadUrl(status.tag!)) } } : null
+    : status.updateAvailable && status.tag ? { label: t('settings.about.download'), press: () => { void codeburn.openExternal(updateDownloadUrl(status.tag!)) }, outside: true } : null
 
   return (
     <>
       <Row name={t('shared.aboutModal.updatesTitle')} hint={<span role="status">{hint}</span>}>
-        {button && <button type="button" className="cb-button plain" disabled={change.busy} onClick={button.press}>{button.label}</button>}
+        {button && <button type="button" className="cb-button plain" disabled={change.busy} onClick={button.press}>{'outside' in button && <Icon name="outside" />}{button.label}</button>}
       </Row>
       <Failure failed={change.failed} />
     </>

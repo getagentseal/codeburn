@@ -6,7 +6,7 @@ import { formatCount, isEstimatedCost } from '../../lib/format'
 import { codeburn } from '../../lib/ipc'
 import type { CombinedUsage, DeviceScanResult, Identity, Period, Scope, ShareStatus } from '../../lib/types'
 import { Card } from '../overview/Card'
-import { Copy } from '../sessions/Copy'
+import { Copy } from '../Copy'
 import { costText } from '../text'
 import { ScopeRow } from './General'
 import { Ask, Failure, Reading, Row, Unread, useChange } from './parts'
@@ -59,7 +59,7 @@ export function ComputersPart({ period, refreshToken, scope, onScopeChange, proj
       >
         {!devices.data && devices.error ? <Unread error={devices.error} onRetry={devices.refresh} /> : !devices.data ? <Reading /> : paired.length === 0 && <p className="cb-hint">{t('next.settings.paired.none')}</p>}
         {paired.map(device => (
-          <div key={device.id} className="cb-settings-item">
+          <div key={device.id} className="cb-item">
             <Row
               name={<span className="cb-cut">{device.name}</span>}
               hint={device.error ? <><span className="cb-alert">{t('next.settings.paired.unread')}</span><span>{device.error}</span></> : undefined}

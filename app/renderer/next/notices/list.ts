@@ -58,7 +58,7 @@ export function useNotices({ overview, provider, section, from, ready, onRetry, 
   if (current) seen.current = current
   const payload = current ?? (overview.error ? null : seen.current)
 
-  const again: Act = { label: t('next.notice.again'), run: () => { if (!overview.loading) onRetry() } }
+  const again: Act = { label: t('next.plans.again'), run: () => { if (!overview.loading) onRetry() } }
   // Every other page has loads of its own, and says itself when one of them failed (Stale).
   const last = (section === 'overview' || section === 'today') && overview.data && failed ? failedNotice(failed, from, again) : null
   const reading = payload && readingNotice(payload, again)
@@ -144,7 +144,7 @@ export function updateNotice(status: UpdateStatus): Notice | null {
       id: 'update-failed',
       text: [t('next.notice.update.failed', { current: status.currentVersion })],
       alert: true,
-      acts: [{ label: t('next.notice.again'), run: () => { void codeburn.installUpdate?.() } }],
+      acts: [{ label: t('next.plans.again'), run: () => { void codeburn.installUpdate?.() } }],
     }
   }
   if (install === 'ready') return { id: 'update-restarting', text: [t('next.notice.update.restarting')] }
@@ -177,7 +177,7 @@ function companionNotice(status: CompanionUpdateStatus | null, close: Close): No
     text: commands.length > 0 ? [...text, t('next.notice.failed.run')] : text,
     alert: state === 'error',
     command: commands.join('\n') || undefined,
-    acts: state === 'error' && codeburn.updateCompanions ? [{ label: t('next.notice.again'), run }] : undefined,
+    acts: state === 'error' && codeburn.updateCompanions ? [{ label: t('next.plans.again'), run }] : undefined,
     close: shut,
   }
 }

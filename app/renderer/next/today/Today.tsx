@@ -126,7 +126,7 @@ export function TodayPage({ provider, overview, configSource, project, computers
       <Columns cards={[
         !unread && <LiveCard block={data.liveSessions} sessions={live} minutes={minutes} then={then} provider={provider} today={today} toolName={toolName} onSession={onSession} />,
         room,
-        before && <YesterdayCard day={yesterday} data={past} failed={!!pastPolled.error} outcome={outcomes.yesterday} account={!!configSource} toolName={toolName} onSession={onSession} />,
+        before && <YesterdayCard day={yesterday} data={past} failed={!!pastPolled.error} outcome={outcomes.yesterday} account={!!configSource} above={shown === 'yesterday' && pastUsed} toolName={toolName} onSession={onSession} />,
         waiting,
       ]} />
     </Page>

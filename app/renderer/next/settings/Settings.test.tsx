@@ -490,6 +490,7 @@ describe('Projects', () => {
     expect(names.getByText('/Users/alex/shop').closest('.cb-setting')).toHaveTextContent('Matches 1 project')
     expect(names.getByText('gone').closest('.cb-setting')).toHaveTextContent('Matches no project on this computer')
     await user.click(names.getByRole('button', { name: 'Remove gone' }))
+    await user.click(names.getByRole('button', { name: 'Remove? gone' }))
     expect(saved().at(-1)!.exclude).toEqual(['alex', '=/Users/alex/shop'])
     await user.type(names.getByRole('textbox'), ' gone ')
     expect(names.getByRole('button', { name: 'Hide' })).toBeDisabled()
@@ -533,10 +534,12 @@ describe('Models and prices', () => {
     expect(screen.getByRole('textbox', { name: 'Model' })).toHaveValue('mystery-1')
   })
 
-  it('takes a name away without asking, and keeps what was typed when adding fails', async () => {
+  it('takes a name away at the second click, and keeps what was typed when adding fails', async () => {
     mocks.addAlias = vi.fn(async () => NO)
     await open('Models and prices')
     await user.click(await screen.findByRole('button', { name: 'Remove proxy-opus' }))
+    expect(mocks.removeAlias).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Remove? proxy-opus' }))
     expect(mocks.removeAlias).toHaveBeenCalledWith('proxy-opus')
     await user.type(screen.getByRole('textbox', { name: 'Name in use' }), 'a')
     expect(within(card('Models under another name')).getByRole('button', { name: 'Add' })).toBeDisabled()

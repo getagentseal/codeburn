@@ -5,7 +5,7 @@ import { codeburn, normalizeCliError } from '../../lib/ipc'
 import type { CliError } from '../../lib/types'
 import { Segments } from '../frame/Segments'
 import { Card } from '../overview/Card'
-import { Ask, Failure, Reading, Row, Told, Unread, useChange } from '../settings/parts'
+import { Ask, Failure, Reading, Row, Told, Unread, useChange, useGoOn } from '../settings/parts'
 
 type Adds = { commands?: string[]; syncAttributes?: Array<{ key: string; disclosure?: string }>; payloadSections?: string[]; spanKinds?: string[] }
 type Plugin = { name: string; version?: string; status: 'loaded' | 'rejected'; reason?: string; capabilities?: Adds }
@@ -67,19 +67,18 @@ function Item({ plugin, onChecked, onRemoved }: { plugin: Plugin; onChecked: () 
   }
 
   return (
-    <div className="cb-settings-item">
+    <div className="cb-item">
       <Row
         name={<span className="cb-named"><span className="cb-cut">{name}</span>{version && <span className="cb-sub">{version}</span>}</span>}
         hint={status === 'loaded' ? addsText(capabilities) : <><span className="cb-alert">{t('next.plugins.rejected')}</span>{reason && <span>{reason}</span>}</>}
       >
-        {status === 'loaded' && <button type="button" className="cb-link" aria-expanded={open} aria-label={`${t('next.plugins.details')}: ${name}`} onClick={() => setOpen(!open)}>{t(open ? 'next.plugins.details.hide' : 'next.plugins.details')}</button>}
         <button type="button" className="cb-link" disabled={change.busy} aria-label={`${t('next.plugins.check')}: ${name}`} onClick={() => void check()}>{t('next.plugins.check')}</button>
         <button type="button" className="cb-link" disabled={change.busy || asked} aria-label={t('next.filter.remove', { name })} onClick={() => setAsked(true)}>{t('next.settings.remove')}</button>
       </Row>
       {fine && <p className="cb-hint" role="status">{t('next.plugins.check.fine')}</p>}
       <Failure failed={change.failed} />
       {asked && <Ask text={t('next.plugins.remove.ask', { name })} yes={t('next.settings.remove')} busy={change.busy} onNo={() => setAsked(false)} onYes={() => void remove()} />}
-      {open && <Details name={name} />}
+      {status === 'loaded' && <details className="cb-more" onToggle={event => setOpen(event.currentTarget.open)}><summary aria-label={`${t('next.plugins.details')}: ${name}`}>{t('next.plugins.details')}</summary>{open && <Details name={name} />}</details>}
     </div>
   )
 }
@@ -120,6 +119,7 @@ function Install({ onCancel, onDone }: { onCancel: () => void; onDone: (text: st
   const [folder, setFolder] = useState<string | null>(null)
   const choice = useChange()
   const change = useChange()
+  const box = useGoOn<HTMLFormElement>()
   const source = from === 'team' ? typed.trim() : folder ?? ''
 
   const choose = () => choice.run(t('next.settings.export.unchosen'), async () => {
@@ -139,7 +139,7 @@ function Install({ onCancel, onDone }: { onCancel: () => void; onDone: (text: st
   }
 
   return (
-    <form className="cb-plugins-install" onSubmit={event => void install(event)} onKeyDown={event => { if (event.key === 'Escape' && !change.busy) onCancel() }}>
+    <form ref={box} className="cb-plugins-install" onSubmit={event => void install(event)} onKeyDown={event => { if (event.key === 'Escape' && !change.busy) onCancel() }}>
       <Row name={t('next.plugins.from')}>
         <Segments label={t('next.plugins.from')} options={(['team', 'folder'] as const).map(value => ({ value, label: t(`next.plugins.from.${value}`) }))} value={from} onChange={setFrom} />
       </Row>

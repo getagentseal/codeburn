@@ -6,6 +6,7 @@ import { codeburn } from '../../lib/ipc'
 import { clearOverviewHeadlines } from '../../lib/overviewSnapshot'
 import { trackEvent } from '../../lib/track'
 import type { ShareStatus, TelemetryStatus } from '../../lib/types'
+import { Outside } from '../Outside'
 import { Card } from '../overview/Card'
 import { Failure, Row, Switch, useChange } from './parts'
 import type { Part } from './Settings'
@@ -67,7 +68,7 @@ function Statistics() {
     <>
       <Row
         name={t('settings.privacy.telemetry.title')}
-        hint={<><span>{t('next.settings.leaves.stats')}</span><button type="button" className="cb-link" onClick={() => { void codeburn.openExternal?.(SENT_URL) }}>{t('settings.privacy.telemetry.learnMore')}</button></>}
+        hint={<><span>{t('next.settings.leaves.stats')}</span><Outside url={SENT_URL}>{t('settings.privacy.telemetry.learnMore')}</Outside></>}
       >
         <Switch label={t('settings.privacy.telemetry.title')} on={status.enabled} disabled={change.busy} onChange={on => void save(on)} />
       </Row>

@@ -7,20 +7,20 @@ import type { CliError } from '../../lib/types'
 import { codeburn } from '../../lib/ipc'
 import { Bar } from '../frame/Bar'
 import { Card } from '../overview/Card'
-import { Copy } from '../sessions/Copy'
+import { Copy } from '../Copy'
 import './notices.css'
 
 /** Reads everything again. A page outside the app has nothing to offer here. */
 export const RetryContext = createContext<(() => void) | null>(null)
 
-/** Goes away while it reads, and leaves the focus to the bar. */
-function Again({ look }: { look: 'cb-button' | 'cb-link' }) {
-  const retry = useContext(RetryContext), button = useRef<HTMLButtonElement>(null)
+/** Reads what failed once more, or everything. Goes away while it reads, and leaves the focus to the bar. */
+export function Again({ look = 'cb-button plain', disabled, onAgain }: { look?: 'cb-button plain' | 'cb-link'; disabled?: boolean; onAgain?: () => void }) {
+  const all = useContext(RetryContext), retry = onAgain ?? all, button = useRef<HTMLButtonElement>(null)
   useLayoutEffect(() => {
     const own = button.current
     return () => { if (own && document.activeElement === own) [...document.querySelectorAll<HTMLElement>('.cb-bar button')].at(-1)?.focus() }
   }, [])
-  return retry && <button ref={button} type="button" className={look} onClick={retry}>{t('next.notice.again')}</button>
+  return retry && <button ref={button} type="button" className={look} disabled={disabled} onClick={retry}>{t('next.plans.again')}</button>
 }
 
 export type TroubleKind = 'soon' | 'missing' | 'access' | 'engine' | 'blocked' | 'unread'
@@ -39,7 +39,7 @@ export function Trouble({ kind, reason }: { kind: TroubleKind; reason: string })
     unread: 'next.notice.unread.do',
   }[kind]
   return (
-    <Alone title={t(`next.notice.${title}`)} act={<Again look="cb-button" />}>
+    <Alone title={t(`next.notice.${title}`)} act={<Again />}>
       <p>{t(what).split('`').map((part, i) => i % 2 ? <code key={i}>{part}</code> : part)}</p>
       {kind === 'missing' && <div className="cb-code"><pre>{INSTALL}</pre><Copy label={t('next.sess.copy.short')} text={() => INSTALL} look="button" /></div>}
       {kind === 'unread' && <Reason text={reason} />}
@@ -85,9 +85,8 @@ function Reason({ text }: { text: string }) {
 function Alone({ title, act, children }: { title: string; act: ReactNode; children: ReactNode }) {
   return (
     <div className="cb cb-content cb-notice-trouble">
-      <Card title={title}>
+      <Card title={title} action={act}>
         <div className="says">{children}</div>
-        {act && <div className="cb-acts">{act}</div>}
       </Card>
     </div>
   )

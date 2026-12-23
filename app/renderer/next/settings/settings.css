@@ -19,16 +19,6 @@
   .cb .cb-settings-cards > .tall { grid-row: span 2; }
 }
 
-/* The name and its line give way first; the control stays whole and moves below them when there is no room beside. */
-.cb .cb-settings-row { flex-wrap: wrap; gap: var(--space-8) 18px; }
-.cb .cb-settings-row > div:first-child { display: flex; align-items: center; gap: var(--space-10); }
-.cb .cb-settings-row > div:first-child > div { flex: 1; }
-.cb .cb-settings-row small > span { display: block; }
-.cb .cb-settings-row small > code { display: block; margin-top: var(--space-4); overflow-wrap: anywhere; }
-.cb .cb-settings-row b > .cb-named > .cb-sub { flex: none; font-weight: 400; }
-.cb .cb-settings-control { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-6) var(--space-16); max-width: 100%; }
-.cb .cb-settings-control .cb-link:disabled { color: var(--mute); text-decoration: none; }
-.cb .cb-hint + .cb-settings-row { margin-top: var(--space-10); }
 .cb .cb-settings-value { font-weight: 500; }
 .cb .cb-settings-amount { font-weight: 500; text-align: right; white-space: nowrap; }
 .cb .cb-settings-amount small { font-weight: 400; }
@@ -42,28 +32,6 @@
 /* A card that is only its title. */
 .cb .cb-settings .cb-head:last-child { margin-bottom: 0; }
 
-/* A row with something of its own below it. */
-.cb .cb-settings-item { border-top: 1px solid var(--rule); padding-bottom: 9px; }
-.cb .cb-settings-item:last-child { padding-bottom: 0; }
-.cb .cb-head + .cb-settings-item { border-top: 0; }
-.cb .cb-settings-item > .cb-setting:first-child { padding-top: 9px; min-height: 46px; }
-.cb .cb-head + .cb-settings-item > .cb-setting:first-child { padding-top: 0; min-height: 37px; }
-.cb .cb-settings-item > .cb-setting:last-child { padding-bottom: 0; }
-.cb .cb-settings-item > .cb-more { border-top: 0; padding-top: 0; }
-
-.cb .cb-settings-ask { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-10) var(--space-16); margin: var(--space-4) 0 var(--space-8); padding: var(--space-12) var(--space-14); border-radius: var(--radius-group); background: var(--lift); }
-.cb .cb-settings-ask p { flex: 1 1 260px; max-width: 72ch; text-wrap: pretty; }
-.cb .cb-settings-failure { margin: var(--space-8) 0; }
-.cb .cb-settings-failure .cb-hint { overflow-wrap: anywhere; }
-.cb .cb-settings-failure .cb-link { margin-top: var(--space-4); font-size: 13px; }
-
-.cb .cb-settings-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-10); margin-bottom: var(--space-14); }
-.cb .cb-settings-form label { flex: 1 1 150px; font-size: 13px; color: var(--sub); }
-.cb .cb-settings-form.prices label { flex: 1 1 96px; }
-.cb .cb-settings-form.prices label.wide { flex: 1 1 100%; }
-.cb .cb-settings-form .cb-field { display: block; width: 100%; margin-top: var(--space-4); font-size: 14px; }
-.cb .cb-settings-form > .cb-field { flex: 1 1 200px; width: auto; margin-top: 0; }
-.cb .cb-settings-form ~ .cb-hint:not(:last-child) { margin-bottom: var(--space-14); }
 .cb .cb-settings-rates { display: flex !important; flex-wrap: wrap; gap: 0 var(--space-14); }
 .cb .cb-settings-foot { margin-top: var(--space-14); }
 .cb .cb-settings-foot + .cb-code { margin-top: var(--space-10); }
