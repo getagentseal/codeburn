@@ -425,7 +425,7 @@ function getMainBranch(cwd: string, listings?: Listings): string {
  * remote-tracking ref as it exists locally (never fetched), whichever exist.
  * A local main that is behind origin/main must not hide pushed work.
  */
-function getMainRefs(cwd: string, listings?: Listings): string[] {
+export function getMainRefs(cwd: string, listings?: Listings): string[] {
   const branch = getMainBranch(cwd, listings)
   const wanted = [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`]
   const out = runGitOnce(['for-each-ref', '--format=%(refname)', ...wanted], cwd, listings) ?? ''
@@ -674,7 +674,7 @@ function chainEnds(parents: string): Map<string, string[]> {
 }
 
 /** Each `COMMIT_FORMAT` line judged: on main, shipped under another commit, reverted. */
-function judgeCommits(cwd: string, log: string, since: Date, until: Date, mainRefs: readonly string[], listings: Listings, chainTips?: ReadonlyMap<string, readonly string[]>, closely = false): CommitInfo[] {
+export function judgeCommits(cwd: string, log: string, since: Date, until: Date, mainRefs: readonly string[], listings: Listings, chainTips?: ReadonlyMap<string, readonly string[]>, closely = false): CommitInfo[] {
   if (!log) return []
 
   const mainCommits = new Set(mainRefs.length === 0 ? [] :
@@ -711,12 +711,10 @@ function judgeCommits(cwd: string, log: string, since: Date, until: Date, mainRe
 const SHIP_LOOKBACK_MS = 24 * 60 * 60 * 1000
 const SHIP_LOOKAHEAD_MS = 30 * 24 * 60 * 60 * 1000
 const MAX_COPY_CANDIDATES = 20
-/** Each can cost three git calls. */
-const MAX_KNOWN_TIPS = 300
 
 type ChangedPaths = Map<string, { committedAt: number; authoredAt: number; subject: string; files: string[] }>
 /** Per run: one name-only listing per repository directory. */
-type Listings = Map<string, ChangedPaths>
+export type Listings = Map<string, ChangedPaths>
 
 /**
  * Every path each commit touches, for the report window with the same margin
@@ -724,7 +722,7 @@ type Listings = Map<string, ChangedPaths>
  * path-set pairing and R6's file evidence. `--no-renames` lists a rename as
  * its old and its new path, so every path a commit touches counts.
  */
-function changedPaths(cwd: string, since: Date, until: Date, listings: Listings): ChangedPaths {
+export function changedPaths(cwd: string, since: Date, until: Date, listings: Listings): ChangedPaths {
   let listing = listings.get(cwd)
   if (listing) return listing
   listing = new Map()
@@ -1479,7 +1477,7 @@ function scanWork(session: SessionSummary, repoOf: (dir: string) => WorkRepo | n
 const RESOLVE_MS = 20_000
 
 /** Each id that names exactly one commit, to its `COMMIT_FORMAT` line; an id naming another object, none or several is left out. */
-function resolveCommits(cwd: string, ids: readonly string[], listings: Listings): Map<string, string> {
+export function resolveCommits(cwd: string, ids: readonly string[], listings: Listings): Map<string, string> {
   const found = new Map<string, string>()
   // A missing object in a partial clone would be fetched on demand.
   if (isPartialClone(cwd, listings)) return found
@@ -1498,36 +1496,6 @@ function resolveCommits(cwd: string, ids: readonly string[], listings: Listings)
     if (line) found.set(id, line)
   }
   return found
-}
-
-/**
- * Known commits judged against main as it is now, however long ago they were
- * made, more closely than for a report, and also through a branch that was
- * deleted since or went on after its merge. One the repository no longer has is missing.
- */
-export function judgeKnownCommits(cwd: string, shas: readonly string[]): CommitInfo[] {
-  const listings: Listings = new Map()
-  const lines = [...resolveCommits(cwd, shas, listings).values()]
-  if (lines.length === 0) return []
-  const since = lines.reduce((least, line) => Math.min(least, Number(line.split('|')[2]) * 1000), Date.now())
-  const mainRefs = getMainRefs(cwd, listings)
-  const tips = chainEnds(listGit(['rev-list', '--parents', '--reflog', '--not', '--all'], cwd))
-  const known = new Set(lines.map(line => line.split('|')[0]!))
-  const parents = new Map(listGit(['rev-list', '--parents', '--stdin'], cwd, [...known, ...mainRefs.map(ref => `^${ref}`)].join('\n') + '\n').split('\n').map(line => {
-    const [sha = '', ...ofIt] = line.split(' ')
-    return [sha, ofIt] as const
-  }))
-  for (const tip of [...known].filter(sha => parents.has(sha)).slice(-MAX_KNOWN_TIPS)) {
-    const reached = new Set<string>()
-    for (const stack = [tip]; stack.length > 0;) {
-      const sha = stack.pop()!
-      if (reached.has(sha) || !parents.has(sha)) continue
-      reached.add(sha)
-      if (known.has(sha)) tips.set(sha, [...(tips.get(sha) ?? []), tip])
-      stack.push(...parents.get(sha)!)
-    }
-  }
-  return judgeCommits(cwd, lines.join('\n'), new Date(since), new Date(), mainRefs, listings, tips, true)
 }
 
 /** Where main is now, by the refs that count as main: none, one, or two when the local and the remote-tracking branch differ, the one that is further along first. */
@@ -1662,7 +1630,7 @@ function familyKeys(sessions: SessionSummary[]): string[] {
   })
 }
 
-export async function computeYield(range: DateRange, provider: string = 'all', projectFilter?: string[], excludeFilter?: string[], onCredit?: (credit: Credit) => void, onVerdict?: (family: string, verdict: SessionYield) => void): Promise<YieldSummary> {
+export async function computeYield(range: DateRange, provider: string = 'all', projectFilter?: string[], excludeFilter?: string[], onCredit?: (credit: Credit) => void, onVerdict?: (family: string, verdict: SessionYield, session: SessionSummary) => void): Promise<YieldSummary> {
   yieldStartedAt = Date.now()
   const parsed = await parseAllSessions(range, provider)
   await reportUnmatchedProjectPatterns(parsed, projectFilter, excludeFilter, () => cachedProjectIdentitiesForRange(range))
@@ -2169,7 +2137,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       ...(evidence ? { evidence } : {}),
     }
     summary.details.push(detail)
-    onVerdict?.(key, detail)
+    onVerdict?.(key, detail, member.session)
   }
 
   saveAnswers(listings)

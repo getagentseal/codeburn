@@ -13,12 +13,14 @@ const AT_ONCE = Math.max(2, Math.min(8, availableParallelism() - 2))
 const LONG_LINE = 64 * 1024
 /** A file that gains more lines than this in one commit is data or generated, not written. */
 export const LARGE_FILE_LINES = 10_000
+/** Fewer in one file can be the same by chance. */
+const ENOUGH_LINES = 10
 
 export class TimeUp extends Error {}
 
 type Range = readonly [line: number, count: number]
-/** `files` as the diff has them, `wrote` as blame does; `born` are new in a commit that also removed a file, so that they can hold its lines. */
-type Patch = { files: Map<string, Range[]>; wrote: Map<string, Range[]>; hash: string; born: string[] }
+/** `files` as the diff has them, `wrote` as blame does; `texts` stands for what each file gained; `born` are new in a commit that also removed a file, so that they can hold its lines. */
+type Patch = { files: Map<string, Range[]>; wrote: Map<string, Range[]>; texts: Map<string, string>; hash: string; born: string[] }
 /** Lines `sha` wrote, from `line` of `path` on. */
 type Spot = { sha: string; path: string; line: number }
 /** `count` of them, found at line `at` of the file asked about. */
@@ -69,6 +71,11 @@ class Rows<T extends { at: number; count: number }> {
       if (from < to) visit(row, from, to - from)
     }
   }
+
+  /** Every two rows that share lines. */
+  twice(visit: (row: T, other: T, from: number, count: number) => void): void {
+    for (const row of [...this.rows]) this.shared(row.at, row.count, (other, from, count) => { if (other !== row) visit(row, other, from, count) })
+  }
 }
 
 const TEMPORARY = 'codeburn-lines-'
@@ -91,6 +98,9 @@ function leave(signal: NodeJS.Signals): void {
   for (const git of open) git.close()
   process.kill(process.pid, signal)
 }
+
+/** The list of commits a clone was cut off at. */
+export const shallowOf = (repos: readonly string[]): string | undefined => repos.map(repo => join(repo, 'shallow')).find(existsSync)
 
 /** Paths are kept byte for byte, one character per byte, so a name in any encoding stays itself. */
 const asArgument = (path: string): string => {
@@ -117,9 +127,10 @@ const hunkOf = (line: string) => {
 }
 
 /**
- * Git over the objects of one repository and nothing else of it: an empty
- * folder of our own stands in for the repository, so its config, hooks, text
- * converters, index and refs are never read, and nothing in it is written.
+ * Git over the objects of one repository, or of several copies of it, and
+ * nothing else of them: an empty folder of our own stands in for the
+ * repository, so its config, hooks, text converters, index and refs are never
+ * read. Objects git makes go there too.
  */
 class Objects {
   private readonly dir = mkdtempSync(join(tmpdir(), TEMPORARY))
@@ -130,17 +141,19 @@ class Objects {
   /** Of every commit blame named: when it was written, and when it became this commit. */
   private readonly times = new Map<string, { wrote: number; made: number; author: string; copied: boolean }>()
 
-  constructor(repo: string, private readonly deadline: number, sha256: boolean) {
+  constructor(repos: readonly string[], private readonly deadline: number, sha256: boolean) {
     if (open.size === 0) for (const signal of SIGNALS) process.once(signal, leave)
     open.add(this)
-    for (const name of ['objects', 'refs']) mkdirSync(join(this.dir, name))
+    for (const name of ['objects/info', 'refs']) mkdirSync(join(this.dir, name), { recursive: true })
+    writeFileSync(join(this.dir, 'objects', 'info', 'alternates'), repos.map(repo => `${JSON.stringify(join(repo, 'objects'))}\n`).join(''))
     writeFileSync(join(this.dir, 'HEAD'), 'ref: refs/heads/none\n')
     writeFileSync(join(this.dir, 'config'), `[core]\nrepositoryformatversion = 1\nbare = true\nquotePath = false\nprecomposeunicode = false\n[diff]\nrenameLimit = 1000\n${sha256 ? '[extensions]\nobjectformat = sha256\n' : ''}`)
-    if (existsSync(join(repo, 'shallow'))) copyFileSync(join(repo, 'shallow'), join(this.dir, 'shallow'))
+    const shallow = shallowOf(repos)
+    if (shallow) copyFileSync(shallow, join(this.dir, 'shallow'))
     this.env = {
       ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))),
       HOME: this.dir, XDG_CONFIG_HOME: this.dir, LC_ALL: 'C',
-      GIT_DIR: this.dir, GIT_OBJECT_DIRECTORY: join(repo, 'objects'),
+      GIT_DIR: this.dir,
       GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: devNull, GIT_ATTR_NOSYSTEM: '1',
       GIT_ALLOW_PROTOCOL: 'none', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0',
     }
@@ -154,11 +167,11 @@ class Objects {
   }
 
   /** Each line git prints. Fails when git does, `TimeUp` when the whole reading is out of time. */
-  async read(args: string[], onLine: (line: string) => void, input: readonly string[] = [], end = '\n'): Promise<void> {
+  async read(args: string[], onLine: (line: string) => void, input: readonly string[] = [], end = '\n', inputEnd = end): Promise<void> {
     if (this.running >= AT_ONCE) await new Promise<void>(resolve => this.waiting.push(resolve))
     else this.running++
     try {
-      await this.run(args, onLine, input, end)
+      await this.run(args, onLine, input.map(line => line + inputEnd).join(''), end)
     } finally {
       const next = this.waiting.shift()
       if (next) next()
@@ -166,7 +179,7 @@ class Objects {
     }
   }
 
-  private run(args: string[], onLine: (line: string) => void, input: readonly string[], end: string): Promise<void> {
+  private run(args: string[], onLine: (line: string) => void, input: string, end: string): Promise<void> {
     return new Promise((resolve, reject) => {
       const left = this.deadline - Date.now()
       if (left <= 0) return reject(new TimeUp())
@@ -184,7 +197,7 @@ class Objects {
         rest = (rest + chunk.slice(from)).slice(0, LONG_LINE)
       })
       child.stdin.on('error', () => {})
-      child.stdin.end(input.map(line => line + end).join(''), 'latin1')
+      child.stdin.end(input, 'latin1')
       child.on('error', error => { clearTimeout(timer); this.children.delete(child); reject(error) })
       child.on('close', code => {
         clearTimeout(timer)
@@ -196,9 +209,9 @@ class Objects {
     })
   }
 
-  async list(args: string[], input: readonly string[] = [], end = '\n'): Promise<string[]> {
+  async list(args: string[], input: readonly string[] = [], end = '\n', inputEnd = end): Promise<string[]> {
     const lines: string[] = []
-    await this.read(args, line => { if (line) lines.push(line) }, input, end)
+    await this.read(args, line => { if (line) lines.push(line) }, input, end, inputEnd)
     return lines
   }
 
@@ -207,6 +220,8 @@ class Objects {
     const patches = new Map<string, Patch>()
     let files = new Map<string, Range[]>()
     let hash = createHash('sha1')
+    let texts = new Map<string, string>()
+    let text = createHash('sha1')
     let sha = ''
     let path = ''
     let link = false
@@ -214,22 +229,34 @@ class Objects {
     let gone = false
     let fresh = false
     let born: string[] = []
-    const finish = () => { if (sha) patches.set(sha, { files, wrote: files, hash: hash.digest('hex'), born: gone ? born : [] }) }
+    const finishFile = () => {
+      if (!path) return
+      const all = text.digest('hex')
+      text = createHash('sha1')
+      if (files.has(path)) texts.set(path, all)
+      hash.update(`\n${path}\n${all}`, 'latin1')
+      path = ''
+    }
+    const finish = () => {
+      finishFile()
+      if (sha) patches.set(sha, { files, wrote: files, texts, hash: hash.digest('hex'), born: gone ? born : [] })
+    }
     if (commits.length === 0) return patches
     await this.read([...DIFF, ...options, '--stdin', '--root'], line => {
       if (left > 0) {
         if (line[0] === '\\') return
         left--
-        if (line[0] === '+') hash.update(line, 'latin1')
+        if (line[0] === '+') text.update(`${line}\n`, 'latin1')
       } else if (/^[0-9a-f]{40,64}$/.test(line)) {
         finish()
         sha = line
         files = new Map()
+        texts = new Map()
         hash = createHash('sha1')
         gone = false
         born = []
       } else if (line.startsWith('diff --git ')) {
-        path = ''
+        finishFile()
         link = false
         fresh = false
       } else if (/^(index .*|new file mode|new mode) 120000$/.test(line)) {
@@ -243,7 +270,6 @@ class Objects {
         fresh = true
       } else if (line.startsWith('+++ ')) {
         path = named(line, 'b/')
-        hash.update(`\n${path}\n`, 'latin1')
       } else if (line.startsWith('@@ ')) {
         const { minus, start, plus } = hunkOf(line)
         left = minus + plus
@@ -350,6 +376,18 @@ class Objects {
     return commits
   }
 
+  /** The files of folders that don't count which one of `commits`, the newest first, moved there from where they did. */
+  async movedOut(commits: readonly Change[]): Promise<Set<string>> {
+    const moved = new Set<string>()
+    const can = commits.filter(({ gone, added }) => gone.some(isWritten) && added.some(path => !isWritten(path))).map(({ sha }) => sha).reverse()
+    const parts = can.length > 0 ? await this.list(['diff-tree', '-r', '-z', '-M', '-l10000', '--diff-filter=R', '--name-status', '--no-commit-id', '--stdin'], can, '\0', '\n') : []
+    for (let index = 0; index < parts.length; index += 3) {
+      const [from, to] = [parts[index + 1]!, parts[index + 2]!]
+      if (!isWritten(to) && (isWritten(from) || moved.has(from))) moved.add(to)
+    }
+    return moved
+  }
+
   /** The last commit that all of `commits` have in common. */
   async fork(commits: readonly string[]): Promise<string | null> {
     if (commits.length < 2) return commits[0] ?? null
@@ -397,6 +435,12 @@ class Ledger {
     })))
   }
 
+  find({ sha, path, line }: Spot): number | undefined {
+    let found: number | undefined
+    this.spans.get(`${sha}\0${path}`)?.shared(line, 1, span => { found = span.from + line - span.at })
+    return found
+  }
+
   mark(marks: Uint8Array, { sha, path, line }: Spot, count: number): void {
     this.spans.get(`${sha}\0${path}`)?.shared(line, count, (span, start, shared) => marks.fill(1, span.from + start - span.at, span.from + start - span.at + shared))
   }
@@ -432,7 +476,8 @@ const GENERATED = /\.(min\.(js|css|mjs|cjs)|map|snap|designer\.cs|freezed\.dart)
 /** Lock files, copied-in packages and generated files say nothing about what a session wrote. */
 export const isWritten = (path: string): boolean => !LOCK_FILE.test(path) && !VENDORED.test(path) && !GENERATED.test(path)
 
-export type RepoCommit = { sha: string; at: number; carrier?: Carrier }
+/** `squashOf` is the branch of a commit that is its squash, when others have commits there. */
+export type RepoCommit = { sha: string; at: number; carrier?: Carrier; squashOf?: Carrier }
 export type RepoWork = {
   sha: string
   /** The same for every copy of one change, whatever its id. */
@@ -440,37 +485,77 @@ export type RepoWork = {
   added: number
   /** How many of the added lines main still had at each point; the last is now. */
   present: number[]
+  /** Its lines in lock, copied-in, generated and very large files, and in files that could not be followed. */
+  leftOut: number
+  /** It has a change of its own, but none that adds a line that counts. */
+  bare: boolean
 }
 export type RepoAnswer = {
   works: RepoWork[]
   /** Commits not on main yet; `present` is empty. */
   loose: RepoWork[]
-  /** Lines of lock, copied-in, generated and very large files, and of files that could not be followed. */
-  leftOut: number
   /** Commits whose own change is not known: the start of a shallow clone, or no history in common with main. */
-  unclear: number
+  unclear: string[]
+  /** Commits of others whose lines a commit that is counted brought to main. */
+  others: string[]
 }
 
 /**
  * How many lines each commit added and how many of them git still attributes
  * to it on main, now and at each of `ends` (milliseconds; the last is now and
  * reads the tip). `commits` are on main or have a `carrier` there; of the ones
- * `waiting` elsewhere only the added lines are counted.
+ * `waiting` elsewhere only the added lines are counted. The lines of `others`
+ * are nobody's here, whoever squashed them. `repos` are the copies of one
+ * repository; a shallow one has to come alone.
  */
-export async function readRepository(repo: string, tips: ReadonlyArray<{ sha: string }>, commits: readonly RepoCommit[], waiting: readonly string[], ends: readonly number[], deadline: number, onPoint: () => void = () => {}): Promise<RepoAnswer> {
-  const git = new Objects(repo, deadline, tips[0]!.sha.length === 64)
+export async function readRepository(repos: readonly string[], tips: ReadonlyArray<{ sha: string }>, commits: readonly RepoCommit[], waiting: readonly string[], others: { has(sha: string): boolean }, ends: readonly number[], deadline: number, onPoint: () => void = () => {}): Promise<RepoAnswer> {
+  const git = new Objects(repos, deadline, tips[0]!.sha.length === 64)
   try {
-    return await readObjects(git, repo, tips, commits, waiting, ends, onPoint)
+    return await readObjects(git, shallowOf(repos), tips, commits, waiting, others, ends, onPoint)
   } finally {
     git.close()
   }
 }
 
-async function readObjects(git: Objects, repo: string, tips: ReadonlyArray<{ sha: string }>, commits: readonly RepoCommit[], waiting: readonly string[], ends: readonly number[], onPoint: () => void): Promise<RepoAnswer> {
+/**
+ * Which of `pairs` are a branch and its squash: merging `tip` into what main
+ * was before gives exactly what `main` has. An older git than 2.40 can't tell: there
+ * those that added the same lines to the same files, and unless `few` will do, not only a few.
+ */
+export async function squashesOf(repo: string, pairs: ReadonlyArray<{ main: string; tip: string; few?: boolean }>, deadline: number): Promise<boolean[]> {
+  if (pairs.length === 0) return []
+  const git = new Objects([repo], deadline, pairs[0]!.main.length === 64)
+  try {
+    const trees = new Map((await git.list(['log', '--no-walk=unsorted', '--stdin', '--format=%H %T'], pairs.map(({ main }) => main))).map(line => line.split(' ') as [string, string]))
+    const fits: boolean[] = []
+    // For each: whether it went without a conflict, the tree, and with a conflict its files, until an empty one.
+    let record: string[] = []
+    await git.read(['merge-tree', '--write-tree', '--stdin', '--no-messages'], part => {
+      if (part) return void record.push(part)
+      fits.push(record[0] === '1' && record[1] === trees.get(pairs[fits.length]!.main))
+      record = []
+    }, pairs.map(({ main, tip }) => `${main}^ ${tip}`), '\0', '\n').catch((error: unknown) => { if (error instanceof TimeUp) throw error })
+    if (fits.length === pairs.length) return fits
+    const wrote = await git.patches([...new Set(pairs.map(({ main }) => main))])
+    return await Promise.all(pairs.map(async ({ main, tip, few }) => {
+      const patch = wrote.get(main)
+      if (![...patch?.files.values() ?? []].some(ranges => few || size(ranges) >= ENOUGH_LINES)) return false
+      const base = await git.fork([`${main}^`, tip])
+      return base !== null && (await git.patches([`${tip} ${base}`])).get(tip)?.hash === patch!.hash
+    }))
+  } finally {
+    git.close()
+  }
+}
+
+/** Lines are linked by the commit and the path that main has them under. */
+const shaOf = (key: string) => key.slice(0, key.indexOf('\0'))
+
+async function readObjects(git: Objects, shallow: string | undefined, tips: ReadonlyArray<{ sha: string }>, commits: readonly RepoCommit[], waiting: readonly string[], others: { has(sha: string): boolean }, ends: readonly number[], onPoint: () => void): Promise<RepoAnswer> {
   // The first commit of a shallow clone looks as if it had added every file.
-  const cutAt = new Set(existsSync(join(repo, 'shallow')) ? readFileSync(join(repo, 'shallow'), 'utf-8').split('\n') : [])
+  const cutAt = new Set(shallow ? readFileSync(shallow, 'utf-8').split('\n') : [])
   const known = commits.filter(commit => !cutAt.has(commit.sha) && !commit.carrier?.mains.some(main => cutAt.has(main)))
-  const patches = await git.patches([...new Set([...known.flatMap(commit => [commit.sha, ...commit.carrier?.mains ?? []]), ...waiting.filter(sha => !cutAt.has(sha))])])
+  const patches = await git.patches([...new Set([...known.flatMap(commit => [commit.sha, ...commit.carrier?.mains ?? [], ...commit.squashOf ? [commit.squashOf.tip] : []]), ...waiting.filter(sha => !cutAt.has(sha))])])
   const unknown = new Set<string>()
   await git.settle(patches, unknown)
 
@@ -487,29 +572,36 @@ async function readObjects(git: Objects, repo: string, tips: ReadonlyArray<{ sha
   const moves: Move[] = []
   const carried = new Map<string, { carrier: Carrier; members: RepoCommit[] }>()
   for (const commit of known) {
-    if (!commit.carrier) continue
-    const { mains, tip, base } = commit.carrier
-    const key = [mains[0], tip, base].join()
-    const group = carried.get(key)
-    if (group) group.members.push(commit)
-    else carried.set(key, { carrier: commit.carrier, members: [commit] })
+    const carrier = commit.carrier ?? commit.squashOf
+    if (!carrier) continue
+    const key = [carrier.mains[0], carrier.tip, carrier.base].join()
+    if (!carried.has(key)) carried.set(key, { carrier, members: [] })
+    if (commit.carrier) carried.get(key)!.members.push(commit)
   }
   const credited = new Set([...carried.values()].flatMap(({ members }) => members.map(member => member.sha)))
   // Where two hold the same lines the first one keeps them: the one that began first, and of an amended or rebased branch the fuller, newer one.
   const groups = [...carried.values()].map(group => ({ ...group, times: group.members.map(({ at }) => at).sort((a, b) => a - b) }))
-    .sort((a, b) => a.times[0]! - b.times[0]! || b.times.length - a.times.length || b.times.at(-1)! - a.times.at(-1)!)
+    .sort((a, b) => (a.times[0] ?? 0) - (b.times[0] ?? 0) || b.times.length - a.times.length || (b.times.at(-1) ?? 0) - (a.times.at(-1) ?? 0))
   const plans = await Promise.all(groups.map(async ({ carrier }) => ({ carrier, found: await linksOf(git, carrier, patches) })))
-  let unclear = commits.length - known.length
+  const unclear = commits.filter(commit => !known.includes(commit)).map(commit => commit.sha)
+  const direct = new Set(known.flatMap(commit => commit.carrier ? [] : [commit.sha]))
+  const theirs = new Set<string>()
   const idle: string[] = []
   for (const [index, { carrier, found }] of plans.entries()) {
     const { members } = groups[index]!
     if (!found) {
-      unclear += members.length
+      unclear.push(...members.map(member => member.sha))
       continue
     }
     if (found === 'nothing') {
       idle.push(...members.map(member => member.sha))
       continue
+    }
+    for (const { key, link } of found.links) {
+      const [sha = '', path = ''] = key.split('\0')
+      if (!direct.has(sha) || !others.has(link.to.sha)) continue
+      undone.push({ sha, path, line: link.at, count: link.count })
+      theirs.add(link.to.sha)
     }
     const list = found.links.filter(({ link }) => credited.has(link.to.sha))
     // Copies of one change (a commit rebased or amended before its merge) lead to the same lines: the first one holds them.
@@ -527,22 +619,28 @@ async function readObjects(git: Objects, repo: string, tips: ReadonlyArray<{ sha
     for (const spot of found.undone) undone.push(spot)
     for (const move of found.moves) moves.push(move)
   }
-  const counted = known.filter(commit => !commit.carrier || covered.has(commit.sha))
+  // Of several versions of one line the one on main itself holds it.
+  const counted = [...known.filter(commit => !commit.carrier), ...known.filter(commit => commit.carrier && covered.has(commit.sha))]
 
   // --- The lines each commit added ---
   const attributes = await generatedPaths(git, tips[0]!.sha, new Set([...patches.values()].flatMap(patch => [...patch.wrote.keys()])))
   const isCounted = (path: string, lines: number) => isWritten(path) && !attributes.has(path) && lines <= LARGE_FILE_LINES
   const ledger = new Ledger()
-  let leftOut = 0
-  const works = counted.map(({ sha }) => {
+  // What a commit added to a file, which a copy of it by a cherry-pick or a rebase added as well.
+  const copies = new Map<string, Array<{ from: number; lines: number }>>()
+  const works = counted.map(({ sha, at }) => {
     const patch = patches.get(sha)
     const from = ledger.size
+    let leftOut = 0
     for (const [path, ranges] of patch?.wrote ?? []) {
       const lines = size(ranges)
-      if (isCounted(path, lines)) ledger.add(sha, path, ranges)
-      else leftOut += lines
+      if (isCounted(path, lines)) {
+        const same = `${at} ${lines} ${patch!.texts.get(path)} ${path}`
+        copies.set(same, [...copies.get(same) ?? [], { from: ledger.size, lines }])
+        ledger.add(sha, path, ranges)
+      } else leftOut += lines
     }
-    return { sha, key: patch?.hash ?? '', from, to: ledger.size }
+    return { sha, key: patch?.hash ?? '', from, to: ledger.size, leftOut, bare: !!patch && ledger.size === from }
   })
 
   // --- What main has of them ---
@@ -551,7 +649,7 @@ async function readObjects(git: Objects, repo: string, tips: ReadonlyArray<{ sha
     ledger.mark(marks, spot, count)
     if (depth < 5) links.get(`${spot.sha}\0${spot.path}`)?.shared(spot.line, count, ({ at, to }, from, shared) => note(marks, { ...to, line: to.line + from - at }, shared, depth + 1))
   }
-  let pending = new Set([...counted.flatMap(commit => commit.carrier ? [] : [commit.sha]), ...[...links.keys()].map(key => key.slice(0, key.indexOf('\0')))])
+  let pending = new Set([...direct, ...[...links.keys()].map(shaOf)])
   for (const { sha: tip } of tips) {
     if (pending.size === 0) break
     const elsewhere = new Set(await git.list(['rev-list', '--stdin'], [...pending, `^${tip}`]))
@@ -559,15 +657,20 @@ async function readObjects(git: Objects, repo: string, tips: ReadonlyArray<{ sha
     pending = new Set([...pending].filter(sha => elsewhere.has(sha)))
     if (here.size === 0) continue
     const start = await startOf(git, tip, here)
-    const returned = await returnedOf(git, [tip, ...covered], start.before, new Set([...here, ...covered]))
+    const known = new Set([...here, ...covered])
+    let returned = await returnedOf(git, [tip, ...covered], start.before, known)
+    for (const { key } of returned.links) here.add(shaOf(key))
+    const joins = await joinsOf(git, tip, start.before, here, patches)
+    // A revert can put back lines that only one of these ties to who wrote them.
+    const joined = new Set(joins.links.map(({ key }) => shaOf(key)))
+    if ([...joined].some(sha => !known.has(sha))) returned = await returnedOf(git, [tip, ...covered], start.before, new Set([...known, ...joined]))
     for (const { key, link } of returned.links) {
       addLink(key, link)
-      here.add(key.slice(0, key.indexOf('\0')))
+      here.add(shaOf(key))
     }
-    const joins = await joinsOf(git, tip, start.before, here, patches)
     for (const spot of [...returned.undone, ...joins.undone]) undone.push(spot)
     for (const { key, link } of joins.links) {
-      const sha = key.slice(0, key.indexOf('\0'))
+      const sha = shaOf(key)
       let back = false
       links.get(`${link.to.sha}\0${link.to.path}`)?.shared(link.to.line, link.count, ({ to }) => { back ||= to.sha === sha })
       if (back) continue
@@ -586,20 +689,29 @@ async function readObjects(git: Objects, repo: string, tips: ReadonlyArray<{ sha
     const [sha = '', path = ''] = key.split('\0')
     list.each(({ at, count }) => ledger.mark(out, { sha, path, line: at }, count))
   }
-  // Two copies of one commit, by a cherry-pick or a rebase: each line counts for one of them.
-  const copies = new Map<string, Array<{ from: number; to: number }>>()
-  for (const [index, { key, from, to }] of works.entries()) {
-    const same = `${counted[index]!.at} ${key} ${to - from}`
-    copies.set(same, [...copies.get(same) ?? [], { from, to }])
-  }
-  for (const [first, ...others] of copies.values()) {
-    for (let index = 0; others.length > 0 && index < first!.to - first!.from; index++) {
-      const [held, ...rest] = [first!, ...others].map(({ from }) => from + index).filter(line => !out[line])
-      for (const line of rest) {
-        for (const marks of seen) if (marks[line]) marks[held!] = 1
-        out[line] = 1
-      }
+  /** Of these lines, which are all the same one, only the first counts. */
+  const hold = (lines: readonly number[]) => {
+    const [held, ...rest] = lines.filter(line => !out[line])
+    for (const line of rest) {
+      for (const marks of seen) if (marks[line]) marks[held!] = 1
+      out[line] = 1
     }
+  }
+  // What a commit brought to main can be there again after the commit was amended: a line of each version, and one on main.
+  for (const rows of links.values()) {
+    const versions = new Map<number, Set<number>>()
+    rows.twice((link, other, from, count) => {
+      for (let line = from; line < from + count; line++) {
+        for (const { at, to } of [link, other]) {
+          const index = ledger.find({ ...to, line: to.line + line - at })
+          if (index !== undefined) versions.set(line, (versions.get(line) ?? new Set()).add(index))
+        }
+      }
+    })
+    for (const lines of versions.values()) hold([...lines].sort((a, b) => a - b))
+  }
+  for (const same of copies.values()) {
+    for (let index = 0; same.length > 1 && index < same[0]!.lines; index++) hold(same.map(({ from }) => from + index))
   }
   const twice = out.slice()
   follow(unknown, moves, true)
@@ -607,20 +719,21 @@ async function readObjects(git: Objects, repo: string, tips: ReadonlyArray<{ sha
 
   return {
     unclear,
+    others: [...theirs],
     loose: [...waiting, ...idle].map(sha => {
-      const files = [...patches.get(sha)?.wrote ?? []].map(([path, ranges]) => [path, size(ranges)] as const)
-      return { sha, key: patches.get(sha)?.hash ?? '', added: files.reduce((sum, [path, lines]) => sum + (isCounted(path, lines) ? lines : 0), 0), present: [] }
+      const added = [...patches.get(sha)?.wrote ?? []].reduce((sum, [path, ranges]) => sum + (isCounted(path, size(ranges)) ? size(ranges) : 0), 0)
+      return { sha, key: patches.get(sha)?.hash ?? '', added, present: [], leftOut: 0, bare: patches.has(sha) && added === 0 }
     }),
-    leftOut: leftOut + out.reduce((sum, mark, index) => sum + (mark && !twice[index] ? 1 : 0), 0),
-    works: works.map(({ sha, key, from, to }) => {
-      const kept = (marks: Uint8Array) => {
+    works: works.map(({ sha, key, from, to, leftOut, bare }) => {
+      const count = (counts: (index: number) => unknown) => {
         let sum = 0
-        for (let index = from; index < to; index++) if (marks[index] && !out[index]) sum++
+        for (let index = from; index < to; index++) if (counts(index)) sum++
         return sum
       }
-      let added = 0
-      for (let index = from; index < to; index++) if (!out[index]) added++
-      return { sha, key, added, present: seen.map(kept) }
+      return {
+        sha, key, bare, added: count(index => !out[index]), present: seen.map(marks => count(index => marks[index] && !out[index])),
+        leftOut: leftOut + count(index => out[index] && !twice[index]),
+      }
     }),
   }
 }
@@ -664,16 +777,26 @@ async function linksOf(git: Objects, { mains, tip, sameTree, base }: Carrier, pa
   const touched = new Set(all.filter(({ sha }) => found.branch.has(sha)).flatMap(({ added, changed }) => [...added, ...changed]))
   follow(touched, found.moves)
   const gone = new Set(await git.list(['diff-tree', '-r', '-z', '--name-only', '--no-renames', '--diff-filter=D', from, tip], [], '\0'))
+  const moved = await git.movedOut(all.filter(({ sha }) => found.branch.has(sha)))
 
   /** The file at the tip, as main wrote it. */
   const onMain: Array<(path: string) => Promise<Piece[]> | Piece[]> = []
   const own = (main: string, path: string, at: number, line: number, count: number): Piece => ({ sha: main, path, line, at, count })
+  /** Lines the tip still has as `main` has them, which can be in a file of another name there. */
+  const trace = async (main: string) => {
+    const side = new Set(await git.list(['rev-list', main, `^${from}`]))
+    const kept = new Map([...await git.kept(main, tip)].flatMap(([old, now]) => now ? [[now.path, { old, rows: now.rows }] as const] : []))
+    const created = new Set(await git.list(['diff-tree', '-r', '-z', '--name-only', '--no-renames', '--diff-filter=A', main, tip], [], '\0'))
+    const patch = side.size === 1 ? patches.get(main) : undefined
+    onMain.push(async path => {
+      const same = kept.get(path)
+      if (!same && created.has(path)) return []
+      const old = same?.old ?? path
+      return carried(patch ? (patch.wrote.get(old) ?? []).map(([line, count]) => own(main, old, line, line, count)) : await git.blame(main, old, from, side), same?.rows)
+    })
+  }
   if (sameTree) {
-    for (const main of mains) {
-      const side = new Set(await git.list(['rev-list', main, `^${from}`]))
-      const patch = side.size === 1 ? patches.get(main) : undefined
-      onMain.push(path => patch ? (patch.wrote.get(path) ?? []).map(([line, count]) => own(main, path, line, line, count)) : git.blame(main, path, from, side))
-    }
+    for (const main of mains) await trace(main)
   } else {
     // The nth line the branch added is the nth line the main commit added; the others came with `base`.
     const change = (await git.patches([`${tip} ${base}`])).get(tip)
@@ -686,19 +809,10 @@ async function linksOf(git: Objects, { mains, tip, sameTree, base }: Carrier, pa
         return (same ?? []).map(({ a, b, count }) => own(main, path, a, b, count))
       })
     }
-    if (base !== from) {
-      const side = new Set(await git.list(['rev-list', base!, `^${from}`]))
-      const kept = new Map([...await git.kept(base!, tip)].flatMap(([old, now]) => now ? [[now.path, { old, rows: now.rows }] as const] : []))
-      const created = new Set(await git.list(['diff-tree', '-r', '-z', '--name-only', '--no-renames', '--diff-filter=A', base!, tip], [], '\0'))
-      onMain.push(async path => {
-        const same = kept.get(path)
-        if (!same && created.has(path)) return []
-        return carried(await git.blame(base!, same?.old ?? path, from, side), same?.rows)
-      })
-    }
+    if (base !== from) await trace(base!)
   }
 
-  await Promise.all(names.filter(path => isWritten(path) && touched.has(path) && !gone.has(path)).map(async path => {
+  await Promise.all(names.filter(path => (isWritten(path) || moved.has(path)) && touched.has(path) && !gone.has(path)).map(async path => {
     try {
       const written = await git.blame(tip, path, from, found.branch)
       if (written.length === 0) return
@@ -913,10 +1027,17 @@ async function returnedOf(git: Objects, heads: readonly string[], before: string
   const [backs, takens] = await Promise.all([git.patches([...new Set(undoes.map(({ sha }) => sha))]), git.patches([...new Set(undoes.map(({ undone }) => `${undone} ${parents.get(undone)}`))], ['-R', '--src-prefix=b/', '--dst-prefix=a/'])])
   const files = undoes.flatMap(({ sha, undone }) => {
     const [back, taken] = [backs.get(sha), takens.get(undone)]
-    return back && back.hash === taken?.hash ? [...back.files].filter(([path]) => isWritten(path)).map(([path, ranges]) => ({ sha, path, parent: parents.get(undone)!, lines: pairs(ranges, taken.files.get(path) ?? []) ?? [] })) : []
+    // The file can have another name by then.
+    const left = new Map(taken?.texts)
+    const from = new Map([...back?.texts ?? []].sort(([a], [b]) => Number(left.has(b)) - Number(left.has(a))).map(([path, text]) => {
+      const old = left.get(path) === text ? path : [...left].find(([, other]) => other === text)?.[0]
+      if (old !== undefined) left.delete(old)
+      return [path, old] as const
+    }))
+    return back && left.size === 0 && ![...from.values()].includes(undefined) ? [...back.files].filter(([path]) => isWritten(path)).map(([path, ranges]) => ({ sha, path, old: from.get(path)!, parent: parents.get(undone)!, lines: pairs(ranges, taken!.files.get(from.get(path)!) ?? []) ?? [] })) : []
   })
   const known = new Set(wanted)
-  const older = await Promise.all(files.map(({ parent, path }) => git.blame(parent, path, before, { has: () => true }).catch(error => {
+  const older = await Promise.all(files.map(({ parent, old }) => git.blame(parent, old, before, { has: () => true }).catch(error => {
     if (error instanceof TimeUp) throw error
     return []
   })))
