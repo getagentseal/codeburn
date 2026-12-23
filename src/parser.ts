@@ -103,7 +103,7 @@ import { BASH_COMMAND_CAP, FILE_PATH_CAP } from './types.js'
 import { classifyTurn, BASH_TOOLS, EDIT_TOOLS } from './classifier.js'
 import { extractBashCommands, gitSubcommand, printedIds, resultCommitIds, runsGitCommit } from './bash-utils.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
-import { inferSessionProvider } from './session-output.js'
+import { helperKinds, inferSessionProvider } from './session-output.js'
 
 /// An undiscovered WSL path is ambiguous: its distro may be stopped, or the
 /// transcript may have been deleted while the distro stayed live. Refresh the
@@ -2263,7 +2263,7 @@ function buildSessionSummary(
         bashBreakdown[cmd] = bashBreakdown[cmd] ?? { calls: 0 }
         bashBreakdown[cmd].calls++
       }
-      for (const sat of call.subagentTypes) {
+      for (const sat of helperKinds(call)) {
         subagentBreakdown[sat] = subagentBreakdown[sat] ?? { calls: 0, costUSD: 0, savingsUSD: 0 }
         subagentBreakdown[sat].calls++
         subagentBreakdown[sat].costUSD += call.costUSD
@@ -2506,7 +2506,7 @@ async function scanProjectDirs(
     const action = recount ? { action: 'modified' as const } : reconcileFile(fp, cached ?? stub)
     // Cached, but in no month this range reports on, and unchanged: nothing to
     // parse or serve. A changed one re-parses as if uncached, as it always did.
-    const hidden = cached || stub || readOnly ? undefined : cacheHiddenFingerprint(diskCache, 'claude', filePath)
+    const hidden = cached || stub ? undefined : cacheHiddenFingerprint(diskCache, 'claude', filePath)
     if (hidden && !recount && reconcileFile(fp, { fingerprint: hidden }).action === 'unchanged') {
       hiddenUnchanged.push(filePath)
       continue
@@ -4388,9 +4388,11 @@ export async function parseProviderSources(
       unchangedSources.push({ source, cached })
     } else if (!readOnly) {
       changedSources.push({ source, fp })
-    } else {
-      // Read-only with no cache entry at all — see scanProjectDirs.
-      readOnlyServedStale = true
+    } else if (!dateRange || fp.mtimeMs >= dateRange.start.getTime()) {
+      // Read-only with no cache entry at all — see scanProjectDirs. An unchanged
+      // one in months the load left out holds nothing of this range.
+      const hidden = cacheHiddenFingerprint(diskCache, providerName, source.path)
+      if (!hidden || reconcileFile(fp, { fingerprint: hidden }).action !== 'unchanged') readOnlyServedStale = true
     }
   }
 

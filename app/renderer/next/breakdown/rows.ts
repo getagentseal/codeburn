@@ -1,5 +1,8 @@
+import { formatCompact, formatMoney } from '../../lib/format'
 import type { BreakdownDetail, BreakdownModel, BreakdownWork, MenubarPayload, OverviewBlock, OverviewRow } from '../../lib/types'
+import { KINDS, type Kind } from '../kinds'
 import { columnsOf, mostlyKnown, rowId, type Column, type Compared, type SplitBy } from '../overview/story'
+import { ahead } from '../text'
 
 export const USES = ['command', 'skill', 'server', 'helper'] as const
 export const BYS = ['project', 'folder', 'branch', 'model', 'work', 'account', 'tool', ...USES] as const
@@ -88,11 +91,11 @@ export function offered(data: MenubarPayload, view: { project: boolean; tool: bo
 
 /** The name with the most of a split, when it can be named: more than one was used, and what nobody recorded is not
  *  larger. */
-export function topOf(block: OverviewBlock, by: SplitBy): { name: string; share: number } | null {
-  const { rows, others } = block.splits[by], named = rows.filter(row => row.name !== null && row.cost > 0)
-  const top = named.reduce<OverviewRow | undefined>((best, row) => row.cost > (best?.cost ?? 0) ? row : best, undefined)
+export function topOf(block: OverviewBlock, by: SplitBy): { name: string; share: number; /** Another project has the same name in it. */ project?: string } | null {
+  const { rows, others } = block.splits[by], named = rows.filter(row => row.name !== null && row.cost > 0).sort((a, b) => b.cost - a.cost)
+  const top = ahead(named, row => formatMoney(row.cost))
   if (!top || named.length + (others?.count ?? 0) < 2 || (rows.find(row => row.name === null)?.cost ?? 0) >= top.cost) return null
-  return { name: top.name!, share: top.cost / block.total.cost }
+  return { name: top.name!, share: top.cost / block.total.cost, ...(top.project && rows.some(row => row !== top && row.name === top.name) ? { project: top.project } : {}) }
 }
 
 // --- how a name changed ---
@@ -121,6 +124,8 @@ export function toneOf(item: Item): Tone {
 export type Lead =
   | { kind: 'only' | 'half'; name: string; project?: string }
   | { kind: 'few'; count: number; all: number; share: number }
+  /** `share` is a whole percent none is above. */
+  | { kind: 'spread'; all: number; share: number }
   | { kind: 'most'; name: string; value: number }
   | { kind: 'plain' }
 
@@ -136,6 +141,7 @@ export function leadOf({ items, others, total, unit }: Listing): Lead {
   if (top.value > total / 2) return { kind: 'half', ...about }
   let part = 0
   const count = named.findIndex(item => (part += item.value) >= total / 2) + 1
+  if (count > Math.max(MOST, all / 4)) return { kind: 'spread', all, share: Math.ceil(top.value / total * 100 - 1e-9) / 100 }
   return count > 1 && count < all ? { kind: 'few', count, all, share: part / total } : { kind: 'plain' }
 }
 
@@ -144,12 +150,16 @@ export function leadOf({ items, others, total, unit }: Listing): Lead {
 const MOST = 12
 /** A name with less of the whole than this has no room for its own area. */
 const LEAST = 0.008
+/** Without its name it can be this small. */
+const BARE = 0.002
 
 /** The names that get an area, and what the others add up to. */
 export function areasOf({ items, others, total }: Pick<Listing, 'items' | 'others' | 'total'>): { items: Item[]; rest: { count: number; value: number } | null } {
   const used = items.filter(item => item.value > 0), named = used.filter(item => item.name !== null)
   const far = named.findIndex((item, i) => i >= MOST || item.value < total * LEAST)
   let keep = far < 0 ? named.length : far
+  // One box for all the others says nothing where they are nearly everything: how evenly it is spread does.
+  if (sum(named.slice(0, keep), item => item.value) < total / 4) keep = named.filter(item => item.value >= total * BARE).length
   // One more name takes no more room than "1 other".
   if (named.length - keep === 1 && !others) keep = named.length
   const left = named.slice(keep), count = left.length + (others?.count ?? 0)
@@ -213,7 +223,6 @@ export function sorted(items: Item[], { by, up }: Sort): Item[] {
 
 // --- what the tokens of each model cost ---
 
-export const KINDS = ['input', 'cacheWrite', 'cacheRead', 'output', 'web'] as const
 export type TokenRow = Omit<BreakdownModel, 'tool' | 'toolName' | 'parts'> & { tools: string[]; parts?: number[] }
 
 /** One row for each model, with the tools it was used in. */
@@ -232,7 +241,7 @@ export function tokenRows(models: BreakdownModel[]): TokenRow[] {
 }
 
 /** What each kind of token costs in all, and the largest of them. Null while more than a tenth of the cost can't be split. */
-export function kindsOf(rows: TokenRow[]): { sums: number[]; total: number; missing: number; top: typeof KINDS[number] } | null {
+export function kindsOf(rows: TokenRow[]): { sums: number[]; total: number; missing: number; top: Kind } | null {
   const sums = KINDS.map((_, i) => sum(rows, row => row.parts?.[i] ?? 0)), total = sum(rows, row => row.cost), split = sum(sums, part => part)
   if (!(split > 0) || !mostlyKnown(Math.abs(total - split), total)) return null
   return { sums, total, missing: sum(rows, row => row.parts ? 0 : row.cost), top: KINDS[sums.indexOf(Math.max(...sums))]! }
@@ -268,7 +277,7 @@ export function gridOf(work: BreakdownWork[]): Grid | null {
     const cell = rows[placeOf(kinds, row.work)]?.cells[placeOf(models, row.name)]
     if (cell) for (const key of ['cost', 'tokens', 'calls', 'estimated'] as const) cell[key] += row[key]
   }
-  let top: Grid['top'] = null
-  for (const row of rows) row.cells.forEach((cell, i) => { if (row.work !== null && models[i] !== null && cell[unit] > (top?.cell[unit] ?? 0)) top = { model: models[i]!, work: row.work, cell } })
-  return { models, rows, unit, top }
+  const cells = rows.flatMap(row => row.cells.flatMap((cell, i) => row.work !== null && models[i] !== null && cell[unit] > 0 ? [{ model: models[i]!, work: row.work, cell }] : []))
+  const top = ahead(cells.sort((a, b) => b.cell[unit] - a.cell[unit]), ({ cell }) => unit === 'cost' ? formatMoney(cell.cost) : formatCompact(cell.tokens))
+  return { models, rows, unit, top: top ?? null }
 }

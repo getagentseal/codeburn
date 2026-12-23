@@ -5,6 +5,7 @@ import { useWidth } from '../charts/Columns'
 import { Segments } from '../frame/Segments'
 import { Icon, type IconName } from '../icons'
 import type { Ways } from '../overview/open'
+import { useKept } from '../place'
 import { One } from './One'
 import { addsUp, costText, idsOf, isGuess, moneyText, splitOf, stateOf, STATES, titleOf, type Pull, type Pulls, type State } from './rules'
 import { roundsText, stateText } from './words'
@@ -28,8 +29,8 @@ export function PullList({ pulls, chosen, onChoose, unpriced, ways }: {
   const box = useRef<HTMLElement>(null)
   const width = useWidth(box), beside = width === 0 || width >= BESIDE
   const first = beside ? FIRST.beside : FIRST.alone
-  const [wanted, setWanted] = useState<State | 'all'>('all')
-  const [all, setAll] = useState(false)
+  const [wanted, setWanted] = useKept<State | 'all'>('pulls', 'all')
+  const [all, setAll] = useKept('pulls.all', false)
 
   // A chart can lead to one the list doesn't show.
   const led = chosen?.from === 'chart' ? rows.find(row => row.url === chosen.url) : undefined

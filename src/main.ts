@@ -24,7 +24,7 @@ import { behavioralCallWeight } from './behavioral-weight.js'
 import { CATEGORY_LABELS, type DateRange, type ProjectSummary, type TaskCategory } from './types.js'
 import type { AppliedFix } from './act/types.js'
 import { aggregateModelEfficiency } from './model-efficiency.js'
-import { advancePayloadClock, buildPayloadProjects, buildPeriodData, buildMenubarPayloadForRange, buildDurablePeriod, costByTool, getDailyCacheConfigHash, projectPlaces, SERVE_HYDRATION_ENV, type DurablePeriod } from './usage-aggregator.js'
+import { advancePayloadClock, buildPayloadProjects, buildPeriodData, buildMenubarPayloadForRange, buildDurablePeriod, claudeConfigProjects, costByTool, getDailyCacheConfigHash, projectPlaces, SERVE_HYDRATION_ENV, type DurablePeriod } from './usage-aggregator.js'
 import { aggregateProjectsIntoDays, dateKeyInTz } from './day-aggregator.js'
 import { buildPeriodDiffReport, defaultSevenDayRanges, DIFF_DIMENSIONS, diffSessions, dayKeyToRange, firstKnownDay, historyBasis, localRangeInfo } from './period-diff.js'
 import { loadStatusSnapshot, saveStatusSnapshot } from './session-cache.js'
@@ -486,6 +486,17 @@ function assertProvider(value: string, command: string): void {
     `codeburn ${command}: unknown provider "${value}". Valid values: all, ${names.join(', ')}.\n`
   )
   process.exit(1)
+}
+
+function assertClaudeConfigSource({ claudeConfigSource, provider }: { claudeConfigSource?: string; provider: string }): void {
+  if (!claudeConfigSource || provider === 'all' || provider === 'claude') return
+  process.stderr.write(`error: --claude-config-source cannot be combined with --provider ${provider} (a Claude config scopes Claude usage only)\n`)
+  process.exit(1)
+}
+
+/** What a report reads: one tool, or one Claude config where one is chosen. */
+async function parseChosen(range: DateRange, { claudeConfigSource, provider }: { claudeConfigSource?: string; provider: string }): Promise<ProjectSummary[]> {
+  return (claudeConfigSource && await claudeConfigProjects(range, claudeConfigSource)) || parseAllSessions(range, provider)
 }
 
 function assertScope(value: string, allowed: readonly string[], command: string): void {
@@ -1328,10 +1339,7 @@ program
     // A Claude config source scopes Claude usage only, so it is contradictory
     // with a non-Claude provider filter. 'all' is fine (it resolves to that
     // config's Claude data).
-    if (opts.claudeConfigSource && opts.provider !== 'all' && opts.provider !== 'claude') {
-      process.stderr.write(`error: --claude-config-source cannot be combined with --provider ${opts.provider} (a Claude config scopes Claude usage only)\n`)
-      process.exit(1)
-    }
+    assertClaudeConfigSource(opts)
     if (opts.scope === 'combined' && (opts.provider !== 'all' || opts.project.length > 0 || opts.exclude.length > 0)) {
       process.stderr.write('error: --scope combined cannot be combined with --provider, --project, or --exclude (paired devices report unfiltered usage)\n')
       process.exit(1)
@@ -1535,8 +1543,8 @@ program
       const monthProjects = monthDurable.liveProjects
       const { code, rate } = getCurrency()
       const shown = (usd: number) => Math.round(usd * rate * 100) / 100
-      const tools: Record<string, { cost: number; calls: number; estimated?: number }> = {}
-      for (const [name, { cost, calls, estimated }] of Object.entries(costByTool(monthDurable))) tools[name] = { cost: shown(cost), calls, ...(estimated ? { estimated: shown(estimated) } : {}) }
+      const tools: Record<string, { cost: number; calls: number; estimated?: number; excludedFromTotal?: true }> = {}
+      for (const [name, { cost, calls, estimated, ...apart }] of Object.entries(costByTool(monthDurable, pf))) tools[name] = { cost: shown(cost), calls, ...(estimated ? { estimated: shown(estimated) } : {}), ...apart }
       const payload: {
         currency: string
         today: { cost: number; savings: number; calls: number }
@@ -2594,8 +2602,10 @@ program
   .option('--auto-revert', 'Undo applied fixes that measured no reduction (never CLAUDE.md rules)')
   .option('--project <name>', 'Show only projects matching name (repeatable)', collect, [])
   .option('--exclude <name>', 'Exclude projects matching name (repeatable)', collect, [])
+  .addOption(new Option('--claude-config-source <id>').hideHelp())
   .action(async (opts) => {
     assertProvider(opts.provider, 'optimize')
+    assertClaudeConfigSource(opts)
     const format = opts.json ? 'json' : opts.format
     if (opts.apply && format === 'json') {
       process.stderr.write('codeburn optimize: --apply cannot be combined with --json\n')
@@ -2616,7 +2626,7 @@ program
     } else {
       ({ range, label } = getDateRange(opts.period))
     }
-    const parsed = await parseAllSessions(range, opts.provider)
+    const parsed = await parseChosen(range, opts)
     await reportUnmatchedProjectPatterns(parsed, opts.project, opts.exclude, () => cachedProjectIdentitiesForRange(range))
     await reportExcludedGatewayCost(range, opts.provider)
     const projects = filterProjectsByName(parsed, opts.project, opts.exclude)
@@ -2776,8 +2786,10 @@ program
   .option('--to <date>', 'Custom range end (YYYY-MM-DD)')
   .option('--category <category>', 'cohort-json only: keep edit-turn observations of one activity category')
   .option('--project-id <id>', 'cohort-json only: exact canonical project identity (repeatable)', collect, [])
+  .addOption(new Option('--claude-config-source <id>').hideHelp())
   .action(async (opts) => {
     assertProvider(opts.provider, 'compare')
+    assertClaudeConfigSource(opts)
     assertFormat(opts.format, ['tui', 'json', 'cohort-json'], 'compare')
     if (opts.projectId.length > 0 && opts.format !== 'cohort-json') {
       process.stderr.write('codeburn compare: --project-id requires --format cohort-json.\n')
@@ -2797,7 +2809,7 @@ program
     if (opts.format === 'cohort-json') {
       if (opts.category !== undefined) assertCategory(opts.category)
       const { aggregateModelStats, buildCohortComparison, buildCohortFacets, findModelStat, renderCohortJson, selectCohortProjects } = await import('./compare-cohorts.js')
-      const parsed = await parseAllSessions(range, opts.provider)
+      const parsed = await parseChosen(range, opts)
       await reportUnmatchedProjectPatterns(parsed, opts.project, opts.exclude, () => cachedProjectIdentitiesForRange(range))
       await reportExcludedGatewayCost(range, opts.provider)
       const projects = selectCohortProjects(filterProjectsByName(parsed, opts.project, opts.exclude), opts.projectId)
@@ -2835,7 +2847,7 @@ program
     if (opts.format === 'json') {
       const { aggregateModelStats, buildCompareJson, findModelStat, projectSessionIds, renderCompareJson, scanSelfCorrections } = await import('./compare-stats.js')
       const { comparePrompts, withNames } = await import('./compare-prompts.js')
-      const parsed = await parseAllSessions(range, opts.provider)
+      const parsed = await parseChosen(range, opts)
       await reportUnmatchedProjectPatterns(parsed, opts.project, opts.exclude, () => cachedProjectIdentitiesForRange(range))
       await reportExcludedGatewayCost(range, opts.provider)
       const projects = filterProjectsByName(parsed, opts.project, opts.exclude)
@@ -2896,8 +2908,10 @@ program
   .option('--project <name>', 'Show only projects matching name (repeatable)', collect, [])
   .option('--exclude <name>', 'Exclude projects matching name (repeatable)', collect, [])
   .option('--no-with-history', 'Skip the durable daily-history cross-check (aggregate-only carried days)')
+  .addOption(new Option('--claude-config-source <id>').hideHelp())
   .action(async (opts) => {
     assertProvider(opts.provider, 'compare-periods')
+    assertClaudeConfigSource(opts)
     assertFormat(opts.format, ['json', 'sessions'], 'compare-periods')
 
     // Explicit ranges must come as two complete pairs; otherwise the default
@@ -2939,8 +2953,8 @@ program
       }
       await loadPricing()
       const [parsedSessionsA, parsedSessionsB] = await Promise.all([
-        parseAllSessions(keyRangeA, opts.provider),
-        parseAllSessions(keyRangeB, opts.provider),
+        parseChosen(keyRangeA, opts),
+        parseChosen(keyRangeB, opts),
       ])
       // Same project filter as the report: a drill-down must never surface a
       // session from a project the active filter hides.
@@ -2959,8 +2973,8 @@ program
 
     await loadPricing()
     const [parsedA, parsedB] = await Promise.all([
-      parseAllSessions(keyRangeA, opts.provider),
-      parseAllSessions(keyRangeB, opts.provider),
+      parseChosen(keyRangeA, opts),
+      parseChosen(keyRangeB, opts),
     ])
     await reportUnmatchedProjectPatterns([...parsedA, ...parsedB], opts.project, opts.exclude, () => cachedProjectIdentitiesForRange(keyRangeB))
     await reportExcludedGatewayCost(keyRangeB, opts.provider)
@@ -2985,7 +2999,8 @@ program
           isSessionHydrationComplete,
           (projects, tz) => aggregateProjectsIntoDays(projects, (iso) => dateKeyInTz(iso, tz)),
         )
-        history = historyBasis(
+        // The daily history of one config isn't kept apart.
+        if (!opts.claudeConfigSource) history = historyBasis(
           cache,
           localRangeInfo(keyRangeA),
           localRangeInfo(keyRangeB),
@@ -3235,8 +3250,10 @@ program
   .option('--project <name>', 'Show only projects matching name (repeatable)', collect, [])
   .option('--exclude <name>', 'Exclude projects matching name (repeatable)', collect, [])
   .option('--identity <label|hash>', 'Show only Claude sessions of one identity (see `codeburn identity list`)')
+  .addOption(new Option('--claude-config-source <id>').hideHelp())
   .action(async (opts) => {
     assertProvider(opts.provider, 'sessions')
+    assertClaudeConfigSource(opts)
     assertFormat(opts.format, ['table', 'json'], 'sessions')
     assertRoute(opts.route, 'sessions')
     assertBilling(opts.billing, 'sessions')
@@ -3281,7 +3298,7 @@ program
       range = getDateRange(opts.period).range
     }
 
-    const parsed = await parseAllSessions(range, opts.provider)
+    const parsed = await parseChosen(range, opts)
     await reportUnmatchedProjectPatterns(parsed, opts.project, opts.exclude, () => cachedProjectIdentitiesForRange(range))
     await reportExcludedGatewayCost(range, opts.provider)
     const projects = mergeProjectSplits(filterProjectsByBillingRoute(

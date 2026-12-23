@@ -556,7 +556,7 @@ button.cb-row:hover { background: var(--lift); }
 .cb-board > .three { grid-column: span 3; }
 .cb-board > header { padding: var(--space-4) var(--space-2) var(--space-8); display: grid; gap: var(--space-20); }
 .cb-tile.fill { display: flex; flex-direction: column; }
-.cb-tile.fill > .foot { margin-top: auto; padding-top: var(--space-14); }
+.cb-tile.fill > .cb-foot { margin-top: auto; padding-top: var(--space-14); }
 @container cb-page (max-width: 860px) {
   .cb-board > .four, .cb-board > .two, .cb-board > .three { grid-column: 1 / -1; }
 }
@@ -566,8 +566,8 @@ button.cb-row:hover { background: var(--lift); }
 .cb-scroll { position: relative; }
 @container cb-page (min-width: 861px) {
   .cb-scroll { flex: 1 1 0; min-height: 0; }
-  .cb-board > .behind { position: relative; contain: size; min-height: 300px; }
-  .cb-board > .behind > .cb-scroll { overflow-y: auto; margin: 0 -10px -14px; padding: 0 10px 28px; mask-image: linear-gradient(#000 calc(100% - 28px), transparent); scrollbar-width: thin; scrollbar-color: var(--series-rest) transparent; }
+  .cb-cards:not(.arranging) > .cb-slot:not(.whole) > .cb-lift > .behind { position: relative; contain: size; min-height: 300px; }
+  .cb-cards:not(.arranging) > .cb-slot:not(.whole) > .cb-lift > .behind > .cb-scroll { overflow-y: auto; margin: 0 -10px -14px; padding: 0 10px 28px; mask-image: linear-gradient(#000 calc(100% - 28px), transparent); scrollbar-width: thin; scrollbar-color: var(--series-rest) transparent; }
 }
 .cb-plan { display: grid; grid-template-columns: var(--mark) minmax(0, 1fr) max-content; gap: 5px 10px; align-items: center; padding: 7px 0; }
 .cb-plan + .cb-plan { border-top: 1px solid var(--rule); }
@@ -593,6 +593,31 @@ button.cb-row:hover { background: var(--lift); }
   .cb-halves { flex-direction: column; }
   .cb-halves > * { flex: none; }
 }
+/* cards somebody can move */
+.cb-arrange { display: grid; gap: var(--space-16); }
+.cb-cards { position: relative; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--space-16); }
+.cb-slot, .cb-lift { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); }
+.cb-slot { grid-column: span var(--span); }
+@container cb-page (max-width: 860px) {
+  .cb-slot { grid-column: 1 / -1; }
+}
+.cb-arrange-bar { position: sticky; top: -18px; z-index: var(--layer-bar); display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8) var(--space-16); padding: var(--space-10) var(--space-10) var(--space-10) var(--space-16); border-radius: var(--radius-tile); background: var(--tile); box-shadow: inset 0 0 0 1px var(--accent), var(--shadow-tip); }
+.cb-arrange-bar > p { flex: 1 1 260px; text-wrap: pretty; }
+.cb-arrange-bar > div { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6); order: 1; flex: 1 1 100%; }
+.arranging .cb-tile { height: 132px; overflow: hidden; }
+.arranging .cb-tile::after { content: ''; position: absolute; inset: auto 0 0; height: 56px; border-radius: 0 0 var(--radius-tile) var(--radius-tile); background: linear-gradient(transparent, var(--tile)); }
+.arranging .cb-head { padding-right: 34px; }
+.arranging .cb-head > :not(:first-child) { display: none; }
+.cb-grab { position: absolute; inset: 0; border-radius: var(--radius-tile); cursor: grab; touch-action: none; scroll-margin: 130px 0 var(--space-16); }
+.cb-grab:hover { box-shadow: inset 0 0 0 1px var(--edge); }
+.cb-slot > .cb-square { position: absolute; top: 12px; right: 12px; background: var(--tile); box-shadow: inset 0 0 0 1px var(--edge); }
+.cb-slot > .cb-square:hover { background: var(--lift); }
+.cb-cards.moving, .cb-cards.moving * { cursor: grabbing; user-select: none; }
+.cb-slot.held { z-index: 2; border-radius: var(--radius-tile); box-shadow: inset 0 0 0 1px var(--accent); background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.cb-slot.held > .cb-lift { pointer-events: none; }
+.cb-slot.held > .cb-lift > .cb-tile { box-shadow: var(--shadow-menu), var(--shadow-knob); }
+.cb-slot.held > .cb-grab { opacity: 0; }
+.cb-slot.held > .cb-square { visibility: hidden; }
 .cb-moves + .cb-moves { margin-top: var(--space-14); }
 .cb-moves > .cb-cols b { font-size: 13px; color: var(--ink); }
 .cb-r { text-align: right; white-space: nowrap; }

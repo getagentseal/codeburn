@@ -1,15 +1,17 @@
-import { useMemo, useState } from 'react'
+import { useContext, useMemo } from 'react'
 
 import { localeTag, t } from '../../i18n'
 import { tightTicks } from '../../lib/chartAxis'
-import { formatCompact, formatCount, formatMoney, moneyTicks } from '../../lib/format'
+import { formatCompact, formatCount, formatMoney, isEstimatedCost, moneyTicks } from '../../lib/format'
 import { projectFilters, sessionFilters } from '../../lib/investigation'
 import { localDateKey } from '../../lib/period'
 import type { BreakdownPartBy, MenubarPayload, OverviewBlock } from '../../lib/types'
+import { sessionRowKey } from '../../sections/Sessions'
 import { Columns, type ColumnMark } from '../charts/Columns'
 import { wayTo, type Ways } from '../overview/open'
 import type { Compared } from '../overview/story'
-import { dayTick, longDay, percentText, plainDay, shortDay } from '../text'
+import { useKept } from '../place'
+import { costText, dayName, Guess, longDay, percentText, plainDay, useCostText } from '../text'
 import { Areas, TONES } from './Areas'
 import { areasOf, inOverview, isUse, leadOf, ROWS, seriesOf, sorted, toneOf, type Item, type Listing, type Sort, type SortBy, type Tone } from './rows'
 import { amountOf, nameText, shiftText, unitName, unitText, usesText, wholeText } from './words'
@@ -32,11 +34,11 @@ type Props = {
 
 /** Every name of a split, and beside it what is in one of them. */
 export function Names(props: Props) {
-  const { listing, data, block, compared, than, when } = props
-  const { by, unit, items, total } = listing
-  const [chosen, setChosen] = useState<string>()
-  const [all, setAll] = useState(false)
-  const [sort, setSort] = useState<Sort>({ by: 'value', up: false })
+  const { listing, data, compared, than, when } = props
+  const { by, unit, items } = listing
+  const [chosen, setChosen] = useKept<string | undefined>(`names.${by}`, undefined)
+  const [all, setAll] = useKept(`names.${by}.all`, false)
+  const [sort, setSort] = useKept<Sort>(`names.${by}.sort`, { by: 'value', up: false }), guess = useContext(Guess)
   const one = items.find(item => item.id === chosen) ?? items[0]
   const rows = sort.by === 'value' && !sort.up ? items : sorted(items, sort)
   // One more row takes no more room than the way to it.
@@ -44,10 +46,11 @@ export function Names(props: Props) {
   const alone = items.length === 1 && !listing.others
   const lead = leadOf(listing), head = unitName(by, unit)
   const title = lead.kind === 'plain' ? t('next.breakdown.title.plain', { what: head, by: t(`next.breakdown.by.${by}`) })
+    : lead.kind === 'spread' ? t(`next.breakdown.title.spread.${unit}`, { count: wholeText(lead.all), share: percentText(lead.share) })
     : lead.kind === 'few' ? t(`next.breakdown.title.few.${unit}`, { count: lead.count, all: wholeText(lead.all), share: percentText(lead.share) })
-      : lead.kind === 'most' ? t(`next.breakdown.title.most.${by}`, { name: lead.name, count: wholeText(lead.value) })
+      : lead.kind === 'most' ? t(`next.breakdown.title.most.${by}`, { name: nameText(by, lead.name), count: wholeText(lead.value) })
         : t(`next.breakdown.title.${lead.kind}.${unit}`, { name: nameText(by, lead.name, lead.project) })
-  const { rest } = areasOf(listing)
+  const { items: drawn, rest } = areasOf(listing)
   const tones = compared && unit === 'cost' ? (['more', 'same', 'less'] as const).filter(tone => items.some(item => item.value > 0 && toneOf(item) === tone)) : []
   const halves = compared?.than.kind === 'halves' ? '.halves' : ''
   const legend = (tone: Tone) => tone === 'same' ? t('next.breakdown.legend.same') : t(`next.breakdown.legend.${tone}${halves}`, halves ? undefined : { than })
@@ -58,7 +61,7 @@ export function Names(props: Props) {
       <div className="cb-breakdown-all">
         <div className="cb-head"><div><h2>{title}</h2><p className="cb-hint">{hint}</p></div></div>
         <Areas listing={listing} data={data} chosen={one?.id} label={title} onChoose={setChosen} onRest={rows.length > shown.length ? () => setAll(true) : undefined} />
-        {total > 0 && (
+        {drawn.length > 0 && (
           <ul className="cb-legend">
             {tones.length ? tones.map(tone => <li key={tone}><i className="cb-dot cb-breakdown-tone" style={{ '--c': `color-mix(in oklab, var(--accent) ${TONES[tone]}, var(--tile))` }} />{legend(tone)}</li>) : <li className="cb-sub">{t('next.breakdown.legend.area')}</li>}
             {rest && <li><i className="cb-dot cb-hatch" style={{ '--c': 'var(--series-rest)' }} />{t('next.over.moves.others', { count: wholeText(rest.count) })}</li>}
@@ -66,7 +69,7 @@ export function Names(props: Props) {
         )}
         {!alone && <Table {...props} rows={shown} chosen={one?.id} onChoose={setChosen} sort={sort} onSort={by => setSort(old => ({ by, up: old.by === by ? !old.up : by === 'name' }))} />}
         {rows.length > shown.length && <p className="cb-further"><button type="button" className="cb-link" onClick={() => setAll(true)}>{t('next.sess.rest', { count: wholeText(rows.length - shown.length) })}</button></p>}
-        {listing.others && shown.length === rows.length && <p className="cb-further cb-hint">{t('next.breakdown.notSent', { count: wholeText(listing.others.count), amount: isUse(by) ? usesText(by, listing.others.value) : unitText(unit, listing.others.value) })}</p>}
+        {listing.others && shown.length === rows.length && <p className="cb-further cb-hint">{t('next.breakdown.notSent', { count: wholeText(listing.others.count), amount: isUse(by) ? usesText(by, listing.others.value) : unitText(unit, listing.others.value, guess) })}</p>}
       </div>
       {one && <One key={one.id} {...props} item={one} />}
     </div></section>
@@ -81,7 +84,7 @@ function Trend({ values }: { values: number[] }) {
 }
 
 function Table({ listing, data, block, compared, coming, rows, chosen, onChoose, sort, onSort }: Props & { rows: Item[]; chosen: string | undefined; onChoose: (id: string) => void; sort: Sort; onSort: (by: SortBy) => void }) {
-  const { by, unit, total, items } = listing
+  const { by, unit, total, items } = listing, money = useCostText()
   const series = useMemo(() => new Map(rows.map(item => [item.id, seriesOf(block, by, item).filter(column => !column.unknown).map(column => column.sum)])), [rows, block, by])
   const some = (has: (item: Item) => boolean) => items.some(has)
   const trends = block.buckets.length > 2 && rows.some(item => series.get(item.id)!.some(value => value > 0))
@@ -94,14 +97,14 @@ function Table({ listing, data, block, compared, coming, rows, chosen, onChoose,
   const sorting = (by: SortBy) => sort.by === by ? sort.up ? 'ascending' as const : 'descending' as const : undefined
   const cell = (column: SortBy, item: Item) => {
     if (column === 'change') return <span className="cb-sub">{shiftText(item)}</span>
-    if (column === 'cost') return item.cost === undefined ? '' : formatMoney(item.cost)
+    if (column === 'cost') return item.cost === undefined ? '' : money(item.cost)
     if (column === 'tokens') return item.tokens === undefined ? <span className="cb-sub">{t('next.over.unknown')}</span> : formatCompact(item.tokens)
     if (column === 'sessions') return item.detail && (!item.detail.sessions && partial(listing, item) ? <span className="cb-sub">{t('next.over.unknown')}</span> : `${partial(listing, item) ? '≥ ' : ''}${wholeText(item.detail.sessions)}`)
     const amount = amountOf(by, unit, item, data)
     return amount.why ? <span className="cb-sub" title={amount.why}>{amount.text}</span> : <b>{amount.text}</b>
   }
   return (
-    <table className="cb-table cb-breakdown-table">
+    <table className="cb-table cb-breakdown-table" aria-label={t('next.breakdown.title.plain', { what: unitName(by, unit), by: t(`next.breakdown.by.${by}`) })}>
       <thead>
         <tr>
           <th aria-sort={sorting('name')}><button type="button" onClick={() => onSort('name')}>{t(`next.breakdown.split.${by}`)}</button></th>
@@ -139,25 +142,25 @@ function One({ listing, data, block, compared, than, coming, missing, ways, item
   const { by, unit, total } = listing, { detail, name, project } = item
   // A name without a price is told by its tokens.
   const inside = unit === 'cost' && !item.cost ? 'tokens' as const : unit
-  const amount = amountOf(by, unit, item, data)
+  const amount = amountOf(by, unit, item, data), guess = unit === 'cost' && isEstimatedCost(item.value, item.estimated), money = useCostText()
   const columns = useMemo(() => seriesOf(block, by, item), [block, by, item])
   const top = Math.max(0, ...columns.map(column => column.sum))
   const down = block.breakdown
   const today = localDateKey(new Date()), { bucket } = block
   const marks = columns.map((column): ColumnMark => {
-    const at = column.at, text = unitText(inside, column.sum)
+    const at = column.at, text = unitText(inside, column.sum, guess && (!block.estimated || !!column.estimated))
     const day = typeof at === 'number' ? t('next.over.chart.hours', { from: `${at}:00`, to: `${at + 1}:00` }) : bucket === 'week' ? t('next.over.chart.weekOf', { day: plainDay(at) }) : longDay(at)
     const note = column.unknown ? t('next.over.dayUnknown') : column.sum <= 0 ? t('next.over.dayUnused') : undefined
     return {
       key: at, values: [column.sum], sum: column.sum, amount: text, now: at === today, unknown: column.unknown, label: `${day}, ${note ?? text}`,
-      tick: typeof at === 'number' ? `${at}:00` : columns.length <= 8 ? dayTick(at) : shortDay(at),
+      tick: typeof at === 'number' ? `${at}:00` : dayName(at, columns.length <= 8),
       tip: () => ({ name: day, ...(note ? { note } : { amount: text }) }),
     }
   })
   const change = shiftText(item), before = item.change?.before ?? 0
   const facts = [
     item.value > 0 && t(`next.breakdown.of.${unit}`, { share: percentText(item.value / total) }),
-    change && (before < 0.005 ? change : t('next.over.figures.from', { change, before: compared?.than.kind === 'halves' ? than : formatMoney(before) })),
+    change && (before < 0.005 ? change : t('next.over.figures.from', { change, before: compared?.than.kind === 'halves' ? than : costText(before, guess) })),
   ].filter(Boolean).join(', ')
   const counts = [
     detail && detail.sessions > 0 && `${partial(listing, item) ? '≥ ' : ''}${formatCount(detail.sessions, 'session')}`,
@@ -166,11 +169,12 @@ function One({ listing, data, block, compared, than, coming, missing, ways, item
   ].filter(Boolean).join(', ')
   const gone = by === 'folder' && data.current.topProjects.some(({ checkouts }) => checkouts?.some(checkout => checkout.id === name && checkout.matchedByFolderName))
   const notes = [
-    item.estimated !== undefined && amount.text.startsWith('~') && t('next.over.figures.cost.estimated', { amount: formatMoney(item.estimated) }),
-    item.cost !== undefined && (by === 'skill' || by === 'helper') && t(`next.breakdown.one.${by}`, { amount: formatMoney(item.cost) }),
+    item.estimated !== undefined && guess && t('next.over.figures.cost.estimated', { amount: formatMoney(item.estimated) }),
+    item.cost !== undefined && (by === 'skill' || by === 'helper') && t(`next.breakdown.one.${by}`, { amount: money(item.cost) }),
+    isUse(by) && item.value === 0 && t('next.breakdown.noStart'),
     name === null && (by === 'branch' || by === 'account') && t(`next.breakdown.unknown.${by}`),
     gone && t('next.breakdown.gone'),
-    detail && partial(listing, item) && t(detail.known > 0 ? 'next.breakdown.partial' : 'next.breakdown.lost', { amount: formatMoney(item.cost! - detail.known) }),
+    detail && partial(listing, item) && t(detail.known > 0 ? 'next.breakdown.partial' : 'next.breakdown.lost', { amount: costText(item.cost! - detail.known, guess) }),
   ].filter(Boolean).join(' ')
   const parts = PARTS.flatMap(part => { const found = detail?.in[part]; return found && down && !(by === 'project' && part === 'folder' && found.top.length === 1) ? [{ part, top: found.top, more: found.more }] : [] })
   const toolName = (tool: string) => block.splits.tool.rows.find(row => (row.key ?? row.name) === tool)?.name ?? tool
@@ -202,12 +206,12 @@ function One({ listing, data, block, compared, than, coming, missing, ways, item
         <div className="cb-list" style={{ '--cols': 'minmax(0, 1fr) max-content' }}>
           <p className="cb-cols"><b>{t(detail.sessions > detail.top.length ? `next.breakdown.sessions.${inside}` : 'next.over.figures.sessions')}</b><span className="r">{inside === 'tokens' ? t('next.over.tokens') : unitName(by, unit)}</span></p>
           {detail.top.map(([index, value]) => {
-            const [id, tool, place, projectAt, modelAt, minutes, , title] = down.sessions[index]!
-            const where = down.names[projectAt]
+            const [id, tool, place, projectAt, modelAt, minutes, , title, account] = down.sessions[index]!
+            const where = down.names[projectAt], listed = block.sessions.list.find(session => session[0] === id && block.sessions.tools[session[1]] === tool)
             return (
-              <button key={index} type="button" className="cb-row" onClick={() => ways.sessions(sessionFilters({ provider: tool, sessionId: id }), `${tool}\u0000${place}\u0000${id}`)}>
-                <span><b className="cb-cut">{title ?? (where ? t('next.sess.unnamed', { tool: toolName(tool), project: where }) : t('next.over.sessions.untitled'))}</b><small className="cb-cut">{[by !== 'project' && title && where, by !== 'model' && down.names[modelAt], minutes > 0 && new Date(minutes * 60_000).toLocaleDateString(localeTag(), { day: 'numeric', month: 'short' })].filter(Boolean).join(', ')}</small></span>
-                <span className="r">{unitText(inside, value)}</span>
+              <button key={index} type="button" className="cb-row" onClick={() => ways.sessions(sessionFilters({ provider: tool, sessionId: id }), sessionRowKey({ provider: tool, project: place, sessionId: id, account }))}>
+                <span><b className="cb-cut">{title || (where ? t('next.sess.unnamed', { tool: toolName(tool), project: where }) : t('next.over.sessions.untitled'))}</b><small className="cb-cut">{[by !== 'project' && title && where, by !== 'model' && down.names[modelAt], minutes > 0 && new Date(minutes * 60_000).toLocaleDateString(localeTag(), { day: 'numeric', month: 'short' })].filter(Boolean).join(', ')}</small></span>
+                <span className="r">{unitText(inside, value, listed ? !!listed[7] : guess)}</span>
               </button>
             )
           })}

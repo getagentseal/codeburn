@@ -1,4 +1,4 @@
-import { Fragment, useState } from 'react'
+import { Fragment } from 'react'
 
 import { localeTag, t } from '../../i18n'
 import { formatCount } from '../../lib/format'
@@ -6,7 +6,9 @@ import { prFilters } from '../../lib/investigation'
 import { codeburn } from '../../lib/ipc'
 import { dayOf, rangeText } from '../frame/dates'
 import { Icon } from '../icons'
+import { kindOfWork } from '../names'
 import type { Ways } from '../overview/open'
+import { useKept } from '../place'
 import { clockText, percentText } from '../text'
 import { costText, isGuess, moneyText, otherWork, splitOf, storyOf, titleOf, type Happened, type Pull, type Worked } from './rules'
 import { many } from '../sessions/why'
@@ -47,7 +49,7 @@ export function One({ pull, id, lines, head, unpriced, ways }: { pull: Pull; id:
 }
 
 function Story({ pull, lines, ways }: { pull: Pull; lines: number; ways: Ways }) {
-  const [all, setAll] = useState(false)
+  const [all, setAll] = useKept(`pull.${pull.url}.all`, false)
   const story = storyOf(pull), shown = all ? story : story.slice(0, lines)
   if (!story.length) return <div />
   let day: string | null | undefined
@@ -102,7 +104,7 @@ function Terms({ pull, unpriced }: { pull: Pull; unpriced: readonly string[] }) 
   const by = [...new Set(agents.flatMap(run => run.model ?? []))].join(', ')
   const from = dayKeyOf(pull.firstStarted), to = dayKeyOf(pull.lastEnded)
   const priceless = pull.cost > 0 ? models.filter(model => unpriced.includes(model)) : []
-  const known = categories.filter(kind => kind.name !== NO_PROMPTS), kinds = known.slice(0, KINDS).map(kind => [kind.name, kind.cost] as const)
+  const known = categories.filter(kind => kind.name !== NO_PROMPTS), kinds = known.slice(0, KINDS).map(kind => [kindOfWork(kind.name), kind.cost] as const)
   const rest = pull.cost - kinds.reduce((sum, [, cost]) => sum + cost, 0)
   const terms = [
     pull.oneShot !== undefined && ['rounds', rounds == null ? t('next.pulls.rounds.untracked') : pull.oneShot === null ? counted('rounds.yours', rounds) : rounds === 0 ? t('next.pulls.rounds.nothing') : `${counted('rounds', rounds)}, ${counted('pushes', pull.followUpPushes ?? rounds)}`],

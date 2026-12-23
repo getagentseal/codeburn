@@ -310,14 +310,14 @@ const SERVE_OPTIONS: Readonly<Record<string, Readonly<Record<string, ServeOption
     '--provider': 'value', '--route': 'value', '--billing': 'value',
     '--format': 'value', '--by-pr': 'flag', '--no-pager': 'flag',
     '--project': 'value', '--exclude': 'value',
-    '--contributions': 'flag', '--part': 'value', '--id': 'value',
+    '--contributions': 'flag', '--part': 'value', '--id': 'value', '--claude-config-source': 'value',
   },
   compare: {
     '-p': 'value', '--period': 'value', '--from': 'value', '--to': 'value',
     '--provider': 'value', '--format': 'value',
     '--model-a': 'value', '--model-b': 'value',
     '--project': 'value', '--exclude': 'value',
-    '--category': 'value', '--project-id': 'value',
+    '--category': 'value', '--project-id': 'value', '--claude-config-source': 'value',
   },
   yield: {
     '-p': 'value', '--period': 'value', '--provider': 'value', '--format': 'value',
@@ -331,7 +331,7 @@ const SERVE_OPTIONS: Readonly<Record<string, Readonly<Record<string, ServeOption
   optimize: {
     '-p': 'value', '--period': 'value', '--from': 'value', '--to': 'value',
     '--provider': 'value', '--format': 'value', '--json': 'flag',
-    '--project': 'value', '--exclude': 'value',
+    '--project': 'value', '--exclude': 'value', '--claude-config-source': 'value',
   },
   audit: {
     '-p': 'value', '--period': 'value', '--from': 'value', '--to': 'value',

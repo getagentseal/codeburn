@@ -33,6 +33,10 @@ describe('buildLiveSessions', () => {
     expect(block.windowSeconds).toBe(LIVE_WINDOW_SECONDS)
   })
 
+  it('says which tools it can see, also when none of them runs', () => {
+    expect(buildLiveSessions([], NOW, LIVE_WINDOW_SECONDS)).toEqual({ windowSeconds: LIVE_WINDOW_SECONDS, tools: ['claude', 'kimicode'], sessions: [] })
+  })
+
   it('counts a session idle for minutes as still live, at ten minutes wide', () => {
     expect(LIVE_WINDOW_SECONDS).toBe(600)
     // A session waiting on the user for five minutes is still open, not gone.
@@ -80,6 +84,15 @@ describe('buildLiveSessions', () => {
     expect(buildLiveSessions([input({ lastActivityMs: 0 })], NOW, LIVE_WINDOW_SECONDS).sessions).toEqual([])
   })
 
+  it('takes no date that is still to come for activity', () => {
+    const ahead = Date.parse('2027-03-01T00:00:00.000Z')
+    expect(buildLiveSessions([input({ lastActivityMs: ahead })], NOW, LIVE_WINDOW_SECONDS).sessions).toEqual([])
+    const [session] = buildLiveSessions([input({ lastActivityMs: NOW - 20_000, subagentActivityMs: [ahead] })], NOW, LIVE_WINDOW_SECONDS).sessions
+    expect(session!.lastActivityAt).toBe(new Date(NOW - 20_000).toISOString())
+    // A clock that is a little ahead is no wrong date.
+    expect(buildLiveSessions([input({ lastActivityMs: NOW + 5_000 })], NOW, LIVE_WINDOW_SECONDS).sessions[0]!.idleSeconds).toBe(0)
+  })
+
   it('carries the config source a session runs under, and drops it for other providers (#1523)', () => {
     const block = buildLiveSessions([
       input({ id: 'claude-session', claudeConfigSourceId: 'claude-config:abc123' }),
@@ -103,7 +116,7 @@ describe('collectLiveSessionInputs', () => {
     const now = Date.now()
     for (const [dir, id] of [[personal, 's1'], [work, 's2']] as const) {
       await writeFile(join(dir, 'projects', 'users-x-codeburn', `${id}.jsonl`), `${JSON.stringify({
-        type: 'user', sessionId: id, cwd: '/Users/x/codeburn', gitBranch: 'main',
+        type: 'user', sessionId: id, cwd: '/Users/x/codeburn', gitBranch: 'main', ...(id === 's1' ? { timestamp: '2026-08-01T10:00:00.000Z' } : {}),
       })}\n`)
     }
     const previous = process.env.CLAUDE_CONFIG_DIRS
@@ -119,6 +132,9 @@ describe('collectLiveSessionInputs', () => {
         .toBe(claudeConfigSourceId(resolve(personal)))
       expect(claude.find(input => input.id === 's2')!.claudeConfigSourceId)
         .toBe(claudeConfigSourceId(resolve(work)))
+      // A copied file is younger than the session in it.
+      expect(claude.find(input => input.id === 's1')!.startedMs).toBe(Date.parse('2026-08-01T10:00:00.000Z'))
+      expect(claude.find(input => input.id === 's2')!.startedMs).toBeGreaterThan(now - 60_000)
     } finally {
       if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIRS
       else process.env.CLAUDE_CONFIG_DIRS = previous

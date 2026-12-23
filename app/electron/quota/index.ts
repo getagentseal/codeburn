@@ -121,8 +121,10 @@ export class QuotaService {
     const disabledKey = [...disabled].sort().join(',')
     const cached = !options.force && this.cache && this.cache.disabledKey === disabledKey && Math.abs(this.deps.now() - this.cache.at) < this.deps.refreshMs ? this.cache.value : null
     // A page's answer has no reading of a login held for the app's own reads, and an open page always has one ready.
-    if (background && !disabled.has('claude') && holdsClaudeLogin() && (cached || (this.flight && !this.flightAllowKeychain && this.flightDisabledKey === disabledKey))) {
+    const page = cached ?? (this.flight && !this.flightAllowKeychain && this.flightDisabledKey === disabledKey ? this.flight : null)
+    if (background && !disabled.has('claude') && holdsClaudeLogin() && page) {
       await this.fetchAll(false, new Set(PROVIDERS.filter(p => p !== 'claude')), true)
+      return page
     }
     if (cached) return cached
     // Join an in-flight run only when it can already answer this call. A

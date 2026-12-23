@@ -5,29 +5,30 @@ import { t } from '../../i18n'
 import type { LinesReport } from '../../lib/types'
 import { axisWidth, Grid, useWidth } from '../charts/Columns'
 import { hideTip, tipOn, useMarks, walkMarks } from '../charts/Tip'
+import type { LinesCheck } from '../check'
 import { Card, Ghost } from '../overview/Card'
+import { useKept } from '../place'
 import { inRow, sentences } from '../plans/words'
 import { monthMarks, monthName, percentText } from '../text'
 import { apart, leftOutOf, strataOf, surenessOf, type Layer, type Strata } from './rules'
-import type { Lines } from './useResults'
 import { counted, countTicks, momentOf, whole } from './words'
 
 /** Of the lines that sessions committed, how many main still has. */
-export function LinesCard({ checked, running, error, check, stop }: Lines) {
-  if (checked === undefined && !running) return <Ghost label={t('next.over.loading')} />
-  const report = checked?.report, strata = report && strataOf(report)
-  const when = checked ? momentOf(checked.at) : ''
+export function LinesCard({ report, at, old, looking, running, error, request, stop }: LinesCheck) {
+  if (looking && !running) return <Ghost label={t('next.over.loading')} />
+  const strata = report && strataOf(report)
+  const dated = (key: string) => sentences([t(key, { when: at === null ? '' : momentOf(at) }), old && t('next.results.lines.since')])
   const asks = running
     ? running.share === null ? t('next.results.lines.finding') : t('next.results.lines.reading', { share: percentText(running.share) })
     : error && (error.message.includes('unknown command') ? t('next.over.old.hint') : t('next.optimize.ship.failed', { reason: cliErrorDisplay(error).message }))
-  const button = <button type="button" className="cb-button plain" onClick={running ? stop : check}>{t(running ? 'next.over.result.stop' : checked || error ? 'next.over.result.again' : 'next.results.lines.check')}</button>
+  const button = <button type="button" className="cb-button plain" onClick={running ? stop : request}>{t(running ? 'next.over.result.stop' : report || error ? 'next.over.result.again' : 'next.results.lines.check')}</button>
   const status = asks && <p className="cb-hint cb-below" role="status">{asks}</p>
   const meter = running?.share != null && <span className="cb-meter" aria-hidden="true"><i style={{ '--v': `${running.share * 100}%` }} /></span>
 
   if (!report || !strata) {
     const left = report ? leftOutOf(report) : [], none = report && (report.notOnMain.added > 0 ? 'waiting' : left.some(({ id }) => id !== 'sessions') ? 'uncounted' : left.length ? 'unnamed' : 'none')
     return (
-      <Card className="cb-results-ask" title={t(none ? `next.results.lines.${none}` : 'next.results.lines.ask')} hint={none ? t('next.results.lines.covers', { when }) : t('next.results.lines.why')} action={button}>
+      <Card className="cb-results-ask" title={t(none ? `next.results.lines.${none}` : 'next.results.lines.ask')} hint={none ? dated('next.results.lines.covers') : t('next.results.lines.why')} action={button}>
         {status}{meter}
         {report && <Terms report={report} />}
       </Card>
@@ -35,7 +36,7 @@ export function LinesCard({ checked, running, error, check, stop }: Lines) {
   }
   const one = strata.layers.length === 1
   return (
-    <Card title={one ? t('next.results.lines.one', { month: monthName(strata.layers[0]!.month) }) : t('next.results.lines.title')} hint={t(one ? 'next.results.lines.one.hint' : 'next.results.lines.hint', { when })} action={button}>
+    <Card title={one ? t('next.results.lines.one', { month: monthName(strata.layers[0]!.month) }) : t('next.results.lines.title')} hint={dated(one ? 'next.results.lines.one.hint' : 'next.results.lines.hint')} action={button}>
       {status}{meter}
       {one ? <Bar layer={strata.layers[0]!} /> : <Layers strata={strata} label={t('next.results.lines.title')} />}
       <Terms report={report} />
@@ -102,6 +103,7 @@ function Bar({ layer: { added, left } }: { layer: Layer }) {
 
 /** What the numbers are made of, and what is in none of them. */
 function Terms({ report }: { report: LinesReport }) {
+  const [open, setOpen] = useKept('left', false)
   const { commits, repositories, notOnMain } = report, sure = surenessOf(report), left = leftOutOf(report), some = commits > 0 || notOnMain.added > 0
   return (some || left.length > 0) && (
     <div className="cb-results-made">
@@ -111,7 +113,7 @@ function Terms({ report }: { report: LinesReport }) {
         {notOnMain.added > 0 && <div><dt>{t('next.results.lines.notMain')}</dt><dd>{t('next.results.lines.apart', { lines: counted('linesIn', notOnMain.added), commits: counted('commits', notOnMain.commits) })}</dd></div>}
       </dl>}
       {left.length > 0 && (
-        <details className="cb-more">
+        <details className="cb-more" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
           <summary>{t('next.results.left')}</summary>
           <p className="cb-hint">{t('next.results.left.hint')}</p>
           <ul className="cb-hint">{left.map(({ id, count }) => <li key={id}>{counted(`left.${id}`, count)}</li>)}</ul>

@@ -4,14 +4,20 @@ import { ProviderLogo } from '../../components/ProviderLogo'
 import { useOptimizeSnapshot } from '../../hooks/useOptimizeSnapshot'
 import { usePolled } from '../../hooks/usePolled'
 import { localeTag, t } from '../../i18n'
-import { formatConverted, formatCount, formatMoney } from '../../lib/format'
+import { formatCount, formatMoney, isEstimatedCost } from '../../lib/format'
 import { codeburn } from '../../lib/ipc'
 import { readDisabledProviders } from '../../lib/providers'
 import { ACT_SLOW_MS } from '../../lib/refreshCadence'
 import { reportMemoKey } from '../../lib/reportMemoKey'
-import type { ActReportJson, CombinedUsage, DailyHistoryEntry, LimitCourse, Period, QuotaProvider, StatusJson } from '../../lib/types'
+import type { ActReportJson, CombinedUsage, DailyHistoryEntry, LimitCourse, OptimizeBlock, Period, QuotaProvider, StatusJson } from '../../lib/types'
 import { useStableQuota } from '../../sections/Plans'
-import { asOfText, momentText, monthName, pastText, percentText, shortDay } from '../text'
+import { limitName } from '../names'
+import { findingName, findingWhy, guess } from '../optimize/Findings'
+import { chooseAhead } from '../place'
+import { worthTitle } from '../plans/Money'
+import { readPrices } from '../plans/prices'
+import { wonOf, worthOf } from '../plans/rules'
+import { asOfText, costText, momentText, monthName, pastText, percentText, shortDay, useCostText } from '../text'
 import { Card, Ghost } from './Card'
 import type { Ways } from './open'
 import { planCounts, planLooks, type Look, type PlanLook } from './plans'
@@ -27,13 +33,14 @@ export function useLimitHistory(quota: QuotaProvider[] | null, refreshToken: num
   return !kept || (error && !data) ? null : data?.courses
 }
 
-/** Null while the limits are read, empty for someone without a plan. */
-export function usePlanLooks(usedTools: ReadonlySet<string>, refreshToken: number): PlanLook[] | 'failed' | null {
+/** Null while the limits are read, empty for someone without a plan, or when nobody looks. */
+export function usePlanLooks(usedTools: ReadonlySet<string>, refreshToken: number, enabled = true): PlanLook[] | 'failed' | null {
   const disabled = readDisabledProviders()
   const key = `quota|${[...disabled].sort().join(',')}`
-  const polled = usePolled<QuotaProvider[]>(() => codeburn.getQuota(false, disabled), [refreshToken, key], { memoKey: key })
+  const polled = usePolled<QuotaProvider[]>(() => codeburn.getQuota(false, disabled), [refreshToken, key], { enabled, memoKey: key })
   const quota = useStableQuota(polled.data)
   const history = useLimitHistory(quota, refreshToken)
+  if (!enabled) return []
   if (!quota) return polled.error ? 'failed' : null
   return history === undefined ? null : planLooks(quota, usedTools, Date.now(), history)
 }
@@ -63,10 +70,10 @@ const ROOMY = 2
 export function PlansCard({ plans, ways }: { plans: PlanLook[] | 'failed'; ways: Ways }) {
   const now = Date.now()
   const all = <button type="button" className="cb-link" onClick={() => ways.go('plans')}>{t('next.over.seeAll')}</button>
-  if (plans === 'failed') return <Card wide="two" className="behind fill" title={t('next.over.plans.failed')} hint={t('next.over.plans.again')} action={all} />
+  if (plans === 'failed') return <Card className="behind fill" title={t('next.over.plans.failed')} hint={t('next.over.plans.again')} action={all} />
   const read = plans.some(plan => plan.looks.length > 0)
   return (
-    <Card wide="two" className="behind fill" title={plansTitle(plans)} hint={read && t('next.over.plans.hint')} action={all}>
+    <Card className="behind fill" title={plansTitle(plans)} hint={read && t('next.over.plans.hint')} action={all}>
       <ul className="cb-scroll">
         {plans.map(plan => {
           const looks = plans.length <= ROOMY ? plan.looks : plan.looks.slice(0, 1)
@@ -81,10 +88,10 @@ export function PlansCard({ plans, ways }: { plans: PlanLook[] | 'failed'; ways:
               {first && !first.passed && <b>{percentText(first.used)}</b>}
               {looks.map((look, i) => (
                 <div key={`${look.name}${i}`} className="limit">
-                  <span className={look.rank === 0 ? 'cb-meter over' : look.rank === 1 ? 'cb-meter alert' : 'cb-meter'} role="img" aria-label={look.passed ? `${look.name}, ${t('next.over.plans.passed')}` : t('next.over.plans.meter', { limit: look.name, used: percentText(look.used) })}>
+                  <span className={look.rank === 0 ? 'cb-meter over' : look.rank === 1 ? 'cb-meter alert' : 'cb-meter'} role="img" aria-label={look.passed ? `${limitName(look.name)}, ${t('next.over.plans.passed')}` : t('next.over.plans.meter', { limit: limitName(look.name), used: percentText(look.used) })}>
                     <i className="later" style={{ '--v': `${Math.min(1, look.end) * 100}%` }} /><i style={{ '--v': `${look.used * 100}%` }} />
                   </span>
-                  <small className="cb-cut">{i && !look.passed ? `${look.name}, ${percentText(look.used)}` : look.name}</small>
+                  <small className="cb-cut">{i && !look.passed ? `${limitName(look.name)}, ${percentText(look.used)}` : limitName(look.name)}</small>
                 </div>
               ))}
             </li>
@@ -111,9 +118,10 @@ function shortened(text: string): string {
   return kept
 }
 
-export function SavingsCard({ snapshot, wide, localSavings, refreshToken, enabled, ways }: {
+const why = ({ id, explanation = '' }: OptimizeBlock['topFindings'][number]) => findingWhy(id, shortened(explanation))
+
+export function SavingsCard({ snapshot, localSavings, refreshToken, enabled, ways }: {
   snapshot: ReturnType<typeof useOptimizeSnapshot>
-  wide?: 'four'
   /** What models on this computer kept off the bill. */
   localSavings: number
   refreshToken: number
@@ -123,27 +131,27 @@ export function SavingsCard({ snapshot, wide, localSavings, refreshToken, enable
   const act = usePolled<ActReportJson>(() => codeburn.getActReport(), [refreshToken], { enabled, memoKey: 'overview-act', cadence: { slowMs: ACT_SLOW_MS } })
   const saved = act.data?.totals?.realizedCostUSD ?? 0
   const { data, loading, error } = snapshot
-  if (!data && (loading || !enabled)) return <Ghost wide={wide} label={t('next.over.save.loading')} />
+  if (!data && (loading || !enabled)) return <Ghost label={t('next.over.save.loading')} />
   const found = data?.optimize
   const top = [...found?.topFindings ?? []].sort((a, b) => b.savingsUSD - a.savingsUSD).slice(0, WAYS)
   const more = found && found.findingCount > top.length
   // What a finding saves is not always known.
-  const free = !!found && found.savingsUSD < 0.005 && top.length > 0
+  const free = top.length > 0 && top[0]!.savingsUSD < 0.005
   const hint = !found ? '' : [more ? t('next.over.save.some', { shown: top.length, all: found.findingCount }) : top.length && !free ? t('next.over.save.all') : '', asOfText(data?.computedAt)].filter(Boolean).join(', ')
   return (
     <Card
-      wide={wide} className="fill" title={!found ? t(error ? 'next.over.save.failed' : 'next.over.save.unknown') : found.savingsUSD >= 0.005 ? t('next.over.save.title', { amount: formatMoney(found.savingsUSD) }) : t(free ? 'next.over.save.all' : 'next.over.save.none')} hint={hint}
-      action={<button type="button" className="cb-link" onClick={() => ways.go('optimize')}>{t('next.over.save.how')}</button>}
+      className="fill" title={!found ? t(error ? 'next.over.save.failed' : 'next.over.save.unknown') : !top.length ? t('next.over.save.none') : free ? t('next.over.save.all') : t('next.over.save.title', { amount: guess(top[0]!.savingsUSD) })} hint={hint}
+      action={<button type="button" className="cb-link" onClick={() => { if (top[0]?.id) chooseAhead('finding', top[0].id); ways.go('optimize') }}>{t('next.over.save.how')}</button>}
     >
       {top.length > 0 && (
         <ul className="cb-saving">
           {top.map((finding, i) => (
-            <li key={i}><b>{finding.savingsUSD >= 0.005 ? formatMoney(finding.savingsUSD) : ''}</b><div><p>{finding.title}</p>{finding.explanation && <p>{shortened(finding.explanation)}</p>}</div></li>
+            <li key={i}><b>{finding.savingsUSD >= 0.005 ? guess(finding.savingsUSD) : ''}</b><div><p>{findingName(finding.id, finding.title)}</p>{why(finding) && <p>{why(finding)}</p>}</div></li>
           ))}
         </ul>
       )}
       {(saved >= 0.005 || localSavings >= 0.005) && (
-        <p className="cb-hint foot">{[saved >= 0.005 && t('next.over.save.applied', { amount: formatMoney(saved) }), localSavings >= 0.005 && t('next.over.save.local', { amount: formatMoney(localSavings) })].filter(Boolean).join(' ')}</p>
+        <p className="cb-hint cb-foot">{[saved >= 0.005 && t('next.over.save.applied', { amount: formatMoney(saved) }), localSavings >= 0.005 && t('next.over.save.local', { amount: formatMoney(localSavings) })].filter(Boolean).join(' ')}</p>
       )}
     </Card>
   )
@@ -153,21 +161,28 @@ export function SavingsCard({ snapshot, wide, localSavings, refreshToken, enable
 
 const COURSE_HEIGHT = 104
 const COURSE_TOP = 96
-const round = (amount: number) => formatMoney(amount, true)
 
-export function MonthCard({ daily, firstDay, period, refreshToken, enabled, whole }: {
+export function MonthCard({ daily, read, firstDay, period, refreshToken, enabled, whole, plans }: {
   daily: DailyHistoryEntry[]
+  /** When these days were read. The ones since then are not known yet, and no zero. */
+  read: string
   firstDay: string | null
   period: Period
   refreshToken: number
   enabled: boolean
   /** Nothing is filtered, so the work can be held against what the plans cost. */
   whole: boolean
+  /** Null while they are read, when they can't be, or when nobody wants to see them here. */
+  plans: PlanLook[] | null
 }) {
-  const now = new Date()
-  const course = useMemo(() => monthCourse(daily, firstDay, new Date()), [daily, firstDay])
+  const course = useMemo(() => monthCourse(daily, firstDay, new Date(read)), [daily, firstDay, read])
   const status = usePolled<StatusJson>(() => codeburn.getPlans(period), [period, refreshToken], { enabled: enabled && whole, memoKey: reportMemoKey('plans', period), cadence: { slowMs: ACT_SLOW_MS } })
   const month = monthName(`${course.month}-01`)
+  // What each tool cost this month says how much is estimated, where nothing is filtered.
+  const known = whole ? status.data?.month?.tools : undefined
+  const money = useCostText(), guess = known && isEstimatedCost(status.data!.month.cost, Object.values(known).reduce((sum, tool) => sum + (tool.excludedFromTotal ? 0 : tool.estimated ?? 0), 0))
+  // Models on this computer cost nothing, which is not the same as an unknown price.
+  const used = daily.filter(day => day.date.startsWith(course.month) && day.calls > 0), free = used.some(day => day.savingsUSD > 0)
   const lastMonth = shiftName(course.month)
   const max = Math.max(course.end, course.before?.at(-1) ?? 0, 0.01)
   const x = (day: number) => day / (course.days - 1) * 300
@@ -177,11 +192,11 @@ export function MonthCard({ daily, firstDay, period, refreshToken, enabled, whol
   const gap = course.beforeByNow ? course.soFar / course.beforeByNow - 1 : null
   const last = today === course.days - 1, ahead = !last && course.basis > 0
   const hint = course.soFar < 0.005 ? '' : [
-    t('next.over.month.soFar', { amount: formatMoney(course.soFar) }),
+    t('next.over.month.soFar', { amount: money(course.soFar, guess) }),
     gap === null ? '' : Math.abs(gap) < 0.03 ? t('next.over.month.same', { month: lastMonth }) : gap >= 9 ? t('next.over.month.times', { times: Math.round(gap + 1), month: lastMonth }) : t(gap > 0 ? 'next.over.month.more' : 'next.over.month.less', { share: percentText(Math.abs(gap)), month: lastMonth }),
   ].filter(Boolean).join(' ')
   return (
-    <Card wide="two" className="fill" title={course.soFar < 0.005 ? t('next.over.month.nothing', { month }) : !ahead ? t('next.over.month.done', { amount: round(course.soFar), month }) : t('next.over.month.title', { amount: round(course.end), month })} hint={hint}>
+    <Card className="fill" title={course.soFar < 0.005 && !free ? t(used.length > 0 ? 'next.over.month.unpriced' : 'next.over.month.nothing', { month }) : !ahead || course.soFar < 0.005 ? t('next.over.month.done', { amount: money(course.soFar, guess, true), month }) : t('next.over.month.title', { amount: money(course.end, guess, true), month })} hint={hint}>
       {(course.soFar >= 0.005 || course.before) && <>
         <div className="cb-course" role="img" aria-label={hint}>
           <svg viewBox={`0 0 300 ${COURSE_HEIGHT}`} preserveAspectRatio="none" aria-hidden="true">
@@ -198,7 +213,7 @@ export function MonthCard({ daily, firstDay, period, refreshToken, enabled, whol
           {ahead && course.soFar >= 0.005 && <li><i className="line" />{t('next.over.month.pace', { count: course.basis })}</li>}
         </ul>
       </>}
-      {whole && <PlanPrice status={status.data} now={now.getTime()} />}
+      {whole && plans && status.data?.month && <PlanWork plans={plans} status={status.data} />}
     </Card>
   )
 }
@@ -208,12 +223,9 @@ const shiftName = (month: string) => {
   return new Date(year, number - 2, 1).toLocaleDateString(localeTag(), { month: 'long' })
 }
 
-/** The tool sends these amounts in the shown currency. A custom plan is a cap somebody set, not a price. */
-function PlanPrice({ status, now }: { status: StatusJson | null; now: number }) {
-  const plans = Object.values(status?.plans ?? (status?.plan ? { one: status.plan } : {})).filter(plan => plan && plan.id !== 'none' && plan.id !== 'custom' && plan.budget > 0 && Date.parse(plan.periodEnd) > now)
-  if (!plans.length) return null
-  const price = plans.reduce((sum, plan) => sum + plan.budget, 0), worth = plans.reduce((sum, plan) => sum + plan.spent, 0)
-  return <p className="cb-hint foot">{t(plans.length === 1 ? 'next.over.month.price.one' : 'next.over.month.price.other', { price: formatConverted(price), count: plans.length, worth: formatConverted(worth) })}</p>
+function PlanWork({ plans, status }: { plans: PlanLook[]; status: StatusJson }) {
+  const rows = worthOf(plans, status, readPrices(), Date.now())
+  return wonOf(rows).all.length > 0 && <p className="cb-hint cb-foot">{worthTitle(rows)}</p>
 }
 
 // --- all computers ---
@@ -232,7 +244,7 @@ export function ComputersCard({ usage }: { usage: CombinedUsage }) {
               : <>
                   <span className="cb-meter" aria-hidden="true"><i style={{ '--v': `${total > 0 ? device.cost / total * 100 : 0}%` }} /></span>
                   <span className="cb-sub">{formatCount(device.sessions, 'session')}</span>
-                  <b className="cb-r">{formatMoney(device.cost)}</b>
+                  <b className="cb-r">{costText(device.cost, isEstimatedCost(device.cost, device.estimatedCostUSD))}</b>
                 </>}
           </div>
         ))}

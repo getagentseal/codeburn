@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -67,6 +67,26 @@ describe('the last answer of a git check', () => {
     await bridge(dir, async () => ({ details: [] })).check('week', 'all')
     expect(await bridge(dir, async () => null, '1.1').saved('week', 'all')).toEqual({ ok: true, value: null })
     expect(await bridge(undefined, async () => null).saved('week', 'all')).toEqual({ ok: true, value: null })
+  })
+
+  it.skipIf(process.platform === 'win32')('is private to the user, also after an older app wrote it readable by others', () => {
+    const dir = tempDir(), file = join(dir, 'yield-results.json'), mode = (path = file) => statSync(path).mode & 0o777
+    const saved = { scope: 'a', at: 'x', appVersion: '1', report: { i: 1 } }
+    writeYield(dir, saved)
+    expect(mode()).toBe(0o600)
+    chmodSync(file, 0o644)
+    expect(readYield(dir, 'a', '1')).toEqual(saved)
+    expect(mode()).toBe(0o600)
+    chmodSync(file, 0o644)
+    writeFileSync(`${file}.tmp`, '', { mode: 0o644 })
+    writeYield(dir, saved)
+    expect(mode()).toBe(0o600)
+    // Not through a link: that would change the rights of whatever it points at.
+    renameSync(file, join(dir, 'other'))
+    chmodSync(join(dir, 'other'), 0o644)
+    symlinkSync(join(dir, 'other'), file)
+    expect(readYield(dir, 'a', '1')).toEqual(saved)
+    expect(mode(join(dir, 'other'))).toBe(0o644)
   })
 
   it('keeps the last six views and survives a broken file', () => {

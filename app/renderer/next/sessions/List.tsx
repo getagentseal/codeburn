@@ -1,18 +1,21 @@
+import type { ReactNode } from 'react'
+
 import { ProviderLogo } from '../../components/ProviderLogo'
-import type { YieldOnRequest } from '../../hooks/useYieldOnRequest'
 import { localeTag, t } from '../../i18n'
 import { formatCompact, formatCount, formatMoney, isEstimatedCost } from '../../lib/format'
 import type { IncludedRow } from '../../lib/investigation'
 import { localDateKey } from '../../lib/period'
 import type { CliError, DateRange, Period, SessionRow } from '../../lib/types'
 import { sessionRowKey } from '../../sections/Sessions'
+import type { Check } from '../check'
 import { shiftDays } from '../frame/dates'
 import { Segments } from '../frame/Segments'
 import { Icon, type IconName } from '../icons'
 import { Card } from '../overview/Card'
-import { asOfText, clockText, longDay, percentText, plainDay, shortDay, weekdayName, whenText } from '../text'
+import { asOfText, clockText, costText, longDay, percentText, plainDay, shortDay, weekdayName, whenText } from '../text'
 import { single } from './why'
 import { allTokens, type Column, COLUMNS, dayKey, firstRows, type Group, GROUPS, groupRows, nameOf, type Outcome, outcomeOf, OUTCOMES, ownPrompts, projectOf, type Results, type RowGroup, type Sort, type ToolName } from './rows'
+import { Stale } from '../notices/Trouble'
 
 const STEP = 120
 const MODELS = 2
@@ -25,11 +28,19 @@ export function OutcomeMark({ outcome }: { outcome: Outcome }) {
 
 const anyEstimated = (entries: readonly IncludedRow[]) => entries.some(({ row }) => isEstimatedCost(row.cost, row.estimatedCost))
 
+const priceless = (row: SessionRow, unpriced: readonly string[]) => !(row.cost > 0) && !(row.savingsUSD > 0) && allTokens(row) > 0 && row.models.some(model => unpriced.includes(model))
+
+/** What several cost together. Null where none of them has a price and one is missing. */
+function sumText(entries: readonly IncludedRow[], unpriced: readonly string[]): string | null {
+  const cost = entries.reduce((sum, entry) => sum + entry.cost, 0)
+  return cost > 0 || !entries.some(({ row }) => priceless(row, unpriced)) ? costText(cost, anyEstimated(entries)) : null
+}
+
 /** What a session cost, with "~" for a guess and words where there is no amount. */
 export function costOf(row: SessionRow, cost: number, unpriced: readonly string[]): { text: string; hint?: string; words?: true } {
-  if (cost > 0 || row.cost > 0) return { text: `${isEstimatedCost(row.cost, row.estimatedCost) ? '~' : ''}${formatMoney(cost)}` }
+  if (cost > 0 || row.cost > 0) return { text: costText(cost, isEstimatedCost(row.cost, row.estimatedCost)) }
   if (row.savingsUSD > 0) return { text: t('next.sess.free'), hint: t('next.sess.free.hint'), words: true }
-  if (allTokens(row) > 0 && row.models.some(model => unpriced.includes(model))) return { text: t('next.sess.unpriced'), hint: t('next.sess.unpriced.hint'), words: true }
+  if (priceless(row, unpriced)) return { text: t('next.sess.unpriced'), hint: t('next.sess.unpriced.hint'), words: true }
   return { text: formatMoney(cost) }
 }
 
@@ -63,8 +74,8 @@ type Props = {
   toolName: ToolName
   unpriced: readonly string[]
   error: CliError | null
-  reading: boolean
   total: number | null
+  covers: ReactNode
   /** Only a part of each session is counted. */
   part: { full: number; unsplit: number } | null
   query: string
@@ -72,7 +83,7 @@ type Props = {
   accounts: ReadonlyArray<readonly [string, string]>
   account: string
   onAccount: (hash: string) => void
-  work: YieldOnRequest
+  work: Check
   results: Results | null
   counts: ReadonlyMap<Outcome, number>
   outcome: Outcome | null
@@ -81,33 +92,36 @@ type Props = {
 }
 
 export function SessionList(props: Props) {
-  const { entries, period, range, group, onGroup, sort, onSort, visible, onVisible, toolName, unpriced, error, reading, total, part, query, onClear, accounts, account, onAccount, work, results, counts, outcome, onOutcome, onOpen } = props
+  const { entries, period, range, group, onGroup, sort, onSort, visible, onVisible, toolName, unpriced, error, total, covers, part, query, onClear, accounts, account, onAccount, work, results, counts, outcome, onOutcome, onOpen } = props
   const today = localDateKey(new Date())
   const cost = entries.reduce((sum, entry) => sum + entry.cost, 0)
   const tokens = entries.reduce((sum, { row }) => sum + allTokens(row), 0)
   const guessed = anyEstimated(entries)
   const missing = total !== null && total - cost > Math.max(1, total * 0.01) ? total - cost : 0
+  const helpers = total === null ? 0 : entries.reduce((sum, { row }) => sum + (row.subagents?.length ?? 0), 0)
   const groups = groupRows(entries, group)
   const shown = firstRows(groups, visible)
   const left = entries.length - shown.reduce((sum, { entries: rows }) => sum + rows.length, 0)
   const columns = COLUMNS.filter(column => column !== 'result' || results !== null)
+  const when = whenText(period, range, null)
   const filtered = !!query || part !== null || outcome !== null
-  const sum = { sessions: formatCount(entries.length, 'session'), amount: `${guessed ? '~' : ''}${formatMoney(cost)}` }
+  const amount = sumText(entries, unpriced), sum = { sessions: formatCount(entries.length, 'session'), amount: amount ?? '', when }
+  const kind = `next.sess.title${filtered ? '.found' : ''}${amount === null ? '.unpriced' : ''}${filtered ? single(entries.length) ? '.one' : '.other' : ''}`
   const hint = entries.length === 0 ? '' : [
-    part && part.full - cost > 0.005 ? t('next.sess.hint.part', { amount: formatMoney(part.full) }) : t('next.sess.hint.tokens', { tokens: formatCompact(tokens) }),
+    part && part.full - cost > 0.005 ? t('next.sess.hint.part', { amount: costText(part.full, guessed) }) : t('next.sess.hint.tokens', { tokens: formatCompact(tokens) }),
     guessed && t('next.sess.hint.estimated'),
     part && part.unsplit > 0 && t(`next.sess.hint.unsplit.${single(part.unsplit) ? 'one' : 'other'}`, { sessions: formatCount(part.unsplit, 'session') }),
-    missing > 0 && t('next.sess.hint.more', { amount: formatMoney(missing) }),
+    missing > 0 && t('next.sess.hint.more', { amount: costText(missing, guessed) }),
+    helpers > 0 && t('next.sess.hint.helpers', { sessions: formatCount(helpers, 'session') }),
   ].filter(Boolean).join(' ')
-  const when = whenText(period, range, null)
-  const nothing = query ? t('next.sess.none.search', { query }) : part ? t('next.sess.none.chosen') : reading ? t('next.over.loading') : t('next.sess.none', { when })
+  const nothing = query ? t('next.sess.none.search', { query }) : t('next.sess.none.chosen')
 
   return (
     <Card
-      title={entries.length === 0 ? nothing : filtered ? t(`next.sess.title.found.${single(entries.length) ? 'one' : 'other'}`, sum) : t('next.sess.title', { ...sum, when })} hint={hint}
+      title={entries.length === 0 ? nothing : t(kind, sum)} hint={hint}
       action={entries.length > 0 && <Segments look="small" label={t('next.sess.group')} options={GROUPS.map(value => ({ value, label: t(`next.sess.group.${value}`) }))} value={group} onChange={onGroup} />}
     >
-      {error && <p className="cb-hint" role="status">{t('shell.stale.refreshFailed')} · {error.message}</p>}
+      {(covers || error) && <div className="cb-lines">{covers}{error && <Stale error={error} />}</div>}
       {entries.length === 0 && onClear && <p><button type="button" className="cb-link" onClick={onClear}>{t(query ? 'next.sess.clear.search' : 'next.sess.clear.chosen')}</button></p>}
       {(entries.length > 0 || account) && (
         <div className="cb-tools">
@@ -121,7 +135,7 @@ export function SessionList(props: Props) {
         </div>
       )}
       {entries.length > 0 && (
-        <table className="cb-table">
+        <table className="cb-table" aria-label={t('next.over.figures.sessions')}>
           <thead>
             <tr>
               {columns.map(column => (
@@ -133,7 +147,7 @@ export function SessionList(props: Props) {
           </thead>
           {shown.map(({ group: of, entries: rows }) => (
             <tbody key={of.key}>
-              {group !== 'none' && <tr className="cb-over"><th colSpan={columns.length} scope="rowgroup"><span className="cb-over-line"><b className="cb-cut">{groupName(of, group, today, toolName)}</b><span className="cb-sub">{t('next.sess.group.sum', { sessions: formatCount(of.entries.length, 'session'), amount: `${anyEstimated(of.entries) ? '~' : ''}${formatMoney(of.cost)}` })}</span></span></th></tr>}
+              {group !== 'none' && <tr className="cb-over"><th colSpan={columns.length} scope="rowgroup"><span className="cb-over-line"><b className="cb-cut">{groupName(of, group, today, toolName)}</b><span className="cb-sub">{t('next.sess.group.sum', { sessions: formatCount(of.entries.length, 'session'), amount: sumText(of.entries, unpriced) ?? t('next.sess.unpriced') })}</span></span></th></tr>}
               {rows.map(entry => <Row key={sessionRowKey(entry.row)} entry={entry} today={today} group={group} results={results} unpriced={unpriced} toolName={toolName} onOpen={onOpen} />)}
             </tbody>
           ))}
@@ -175,13 +189,13 @@ function Row({ entry: { row, cost }, today, group, results, unpriced, toolName, 
       <td className="low">{formatCompact(allTokens(row))}</td>
       <td className="low mid">{row.cacheHitPercent == null ? <span className="cb-sub">{t('next.over.unknown')}</span> : percentText(row.cacheHitPercent / 100)}</td>
       {results !== null && <td>{outcome ? <OutcomeMark outcome={outcome} /> : <span className="cb-sub">{t('next.sess.result.unchecked')}</span>}</td>}
-      <td className="r">{paid.words ? <span className="cb-sub" title={paid.hint}>{paid.text}</span> : <b>{paid.text}</b>}{row.cost - cost > 0.005 && <span className="cb-hint cb-of">{t('next.sess.ofAll', { amount: formatMoney(row.cost) })}</span>}</td>
+      <td className="r">{paid.words ? <span className="cb-sub" title={paid.hint}>{paid.text}</span> : <b>{paid.text}</b>}{row.cost - cost > 0.005 && <span className="cb-hint cb-of">{t('next.sess.ofAll', { amount: costText(row.cost, isEstimatedCost(row.cost, row.estimatedCost)) })}</span>}</td>
     </tr>
   )
 }
 
 /** Git is asked only when somebody wants to know, because it can take minutes. */
-function Shipped({ work, known, counts, outcome, onOutcome }: { work: YieldOnRequest; known: boolean; counts: ReadonlyMap<Outcome, number>; outcome: Outcome | null; onOutcome: (outcome: Outcome | null) => void }) {
+function Shipped({ work, known, counts, outcome, onOutcome }: { work: Check; known: boolean; counts: ReadonlyMap<Outcome, number>; outcome: Outcome | null; onOutcome: (outcome: Outcome | null) => void }) {
   if (!known) {
     return (
       <>
@@ -194,6 +208,7 @@ function Shipped({ work, known, counts, outcome, onOutcome }: { work: YieldOnReq
   return (
     <>
       <Segments look="small" label={t('next.sess.result.filter')} options={options} value={outcome ?? 'all'} onChange={value => onOutcome(value === 'all' ? null : value)} />
+      {(work.running || work.error) && <span className="cb-hint">{asOfText(work.at)}</span>}
       <span className="cb-hint" role="status">{work.running ? t('next.over.result.running') : work.error ? t('next.over.result.failed') : asOfText(work.at)}</span>
       <button type="button" className="cb-link" onClick={work.running ? work.stop : work.request}>{t(work.running ? 'next.over.result.stop' : 'next.over.result.again')}</button>
     </>

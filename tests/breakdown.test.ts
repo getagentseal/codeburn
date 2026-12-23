@@ -11,6 +11,7 @@ import { loadPricing, setLocalModelSavings, setPriceOverrides } from '../src/mod
 import { aggregateModels } from '../src/models-report.js'
 import { rangeOfDays } from '../src/overview-block.js'
 import { clearSessionCache, parseAllSessions } from '../src/parser.js'
+import { helperKinds } from '../src/session-output.js'
 import { buildMenubarPayloadForRange, getDailyCacheConfigHash, type AggregateOpts } from '../src/usage-aggregator.js'
 import { setHome } from './setup/home.js'
 
@@ -36,9 +37,9 @@ async function live(id: string, prompts: Prompt[], o: { config?: string; project
       return [
         JSON.stringify({ ...common, type: 'user', timestamp: new Date(prompt.at - 1000).toISOString(), message: { role: 'user', content: `fix number ${i}` } }),
         ...Array.from({ length: prompt.calls ?? 1 }, (_, n) => JSON.stringify({ ...common, type: 'assistant', timestamp: new Date(prompt.at + n * 1000).toISOString(), message: {
-          type: 'message', role: 'assistant', model: prompt.model ?? 'claude-opus-4-8', id: `${id}-${i}-${n}`,
+          type: 'message', role: 'assistant', model: prompt.model ?? 'claude-opus-4-8', id: `${o.config ?? ''}${name}${id}-${i}-${n}`,
           content: [{ type: 'text', text: 'ok' }, ...(n ? [] : prompt.uses ?? []).map((use, k) => ({ type: 'tool_use', id: `t-${id}-${i}-${k}`, name: use.name, input: use.input ?? {} }))],
-          usage: { input_tokens: prompt.tokens ?? 90000, output_tokens: prompt.tokens ? 0 : 12000 },
+          usage: { input_tokens: Math.max(0, prompt.tokens ?? 90000), output_tokens: prompt.tokens ? 0 : 12000 },
         } })),
       ]
     }),
@@ -164,6 +165,41 @@ describe('status --overview --breakdown', () => {
     expect(fix.top.map(([, value]) => value)).toEqual([sonnet])
   })
 
+  it('tells sessions of one id in two projects apart', async () => {
+    await live('a', [{ at: at(ago(1), '10:00') }], { title: 'Fix the cart' })
+    await live('a', [{ at: at(ago(1), '11:00'), calls: 3, model: 'claude-sonnet-4-5' }], { project: 'site', title: 'Move the shop' })
+    const { down } = await ask(), of = (name: string) => down.splits.project!.rows.find(row => row.name === name)!
+    const listed = (row: { top: Array<[number, number]> }) => row.top.map(([index, value]) => { const [id, , project, projectAt, modelAt, , cost, title] = down.sessions[index]!; return [id, project, down.names[projectAt], down.names[modelAt], cost === value, title] })
+    expect(listed(of('app'))).toEqual([['a', '-w-app', 'app', 'Opus 4.8', true, 'Fix the cart']])
+    expect(listed(of('site'))).toEqual([['a', '-w-site', 'site', 'Sonnet 4.5', true, 'Move the shop']])
+    expect(down.splits.tool!.rows[0]).toMatchObject({ sessions: 2 })
+    expect(listed(down.splits.tool!.rows[0]!)).toHaveLength(2)
+    expect(down.sessions.every(session => session.length === 8)).toBe(true)
+  })
+
+  it('tells sessions of one id in two accounts apart, and says which account each is of', async () => {
+    process.env['CLAUDE_CONFIG_DIRS'] = [join(root, 'home', '.claude'), join(root, 'home', '.claude-work')].join(':')
+    delete process.env['CLAUDE_CONFIG_DIR']
+    await live('a', [{ at: at(ago(1), '10:00') }], { title: 'Fix the cart' })
+    await live('a', [{ at: at(ago(1), '11:00'), calls: 3, model: 'claude-sonnet-4-5' }], { config: '.claude-work' })
+    await live('b', [{ at: at(ago(1), '12:00') }], { config: '.claude-work' })
+    const { down } = await ask(), rows = down.splits.account!.rows
+    const own = (n: number) => rows.map(row => row.top.map(([index, value]) => [down.sessions[index]![0], value, ...down.sessions[index]!.slice(n)]))
+    const [work, home] = rows
+    expect(own(6)).toEqual([
+      [['a', expect.closeTo(work!.cost - CALL, 5), expect.closeTo(work!.cost - CALL, 5), 'fix number 0', work!.key], ['b', CALL, CALL, 'fix number 0']],
+      [['a', CALL, CALL, 'Fix the cart', home!.key]],
+    ])
+    expect(rows.map(row => row.sessions)).toEqual([2, 1])
+  })
+
+  it('keeps a session whose folder changed one session', async () => {
+    await live('a', [{ at: at(ago(1), '10:00'), calls: 2 }, { at: at(ago(1), '11:00'), cwd: '/w/site' }], { title: 'Fix the cart' })
+    const { down } = await ask()
+    expect(down.splits.project!.rows.map(row => [row.name, row.cost, row.sessions, row.top])).toEqual([['app', 2 * CALL, 1, [[0, 2 * CALL]]], ['site', CALL, 1, [[0, CALL]]]])
+    expect(down.sessions).toEqual([['a', 'claude', '-w-app', expect.any(Number), expect.any(Number), expect.any(Number), 3 * CALL, 'Fix the cart']])
+  })
+
   it('names the four largest parts, or all five, and what the others add up to', async () => {
     const prompts = (n: number): Prompt[] => Array.from({ length: n }, (_, i) => ({ at: at(ago(1), `1${i}:00`), branch: `b${i}`, calls: n - i }))
     await live('a', prompts(5))
@@ -233,6 +269,44 @@ describe('status --overview --breakdown', () => {
     expect(down.uses.command.rows[0]).toMatchObject({ known: 20, sessions: 1 })
     // Its helper is part of the session, not one more.
     expect(down.splits.project!.rows[0]).toMatchObject({ sessions: 1, calls: 6, top: [[0, 6 * CALL]] })
+  })
+
+  it('has a helper started without a kind under the kind it ran as, as the list of ten does', async () => {
+    await live('a', [{ at: at(ago(1), '10:00'), uses: [{ name: 'Task', input: { prompt: 'look' } }, { name: 'Agent', input: { subagent_type: 'Explore' } }, { name: 'Agent' }] }])
+    await live('h1', [{ at: at(ago(1), '10:01'), calls: 2 }], { helper: { of: 'a', type: 'general-purpose' } })
+    const { payload, down } = await ask()
+    expect(down.uses.helper.rows.map(row => [row.name, row.uses, row.cost])).toEqual([['general-purpose', 2, 2 * CALL], ['Explore', 1, undefined]])
+    expect(payload.current.subagents.map(({ name, calls }) => [name, calls]).sort()).toEqual([['Explore', 1], ['general-purpose', 2]])
+  })
+
+  it('knows only of Claude Code what a helper without a kind runs as', () => {
+    const kinds = (provider: string, tools: string[], subagentTypes: string[] = []) => helperKinds({ provider, tools, subagentTypes })
+    expect(kinds('claude', ['Agent', 'Read', 'Task', 'TaskCreate'], ['Explore'])).toEqual(['Explore', 'general-purpose'])
+    expect(kinds('claude', ['Agent'], ['Explore'])).toEqual(['Explore'])
+    expect(kinds('kimi', ['Agent', 'Agent'])).toEqual([])
+  })
+
+  it('has a helper on every day it worked, and counts it on the day it was started', async () => {
+    await live('a', [{ at: at(ago(2), '23:50'), uses: [{ name: 'Agent', input: { subagent_type: 'Explore' } }] }])
+    await live('h1', [{ at: at(ago(2), '23:59:50'), calls: 20 }], { helper: { of: 'a', type: 'Explore' } })
+    const one = async (from: number, to = from) => (await ask({ range: rangeOfDays(ago(from), ago(to)), label: '' })).down.uses.helper.rows
+    expect((await one(2)).map(row => [row.name, row.uses, row.cost, row.sessions])).toEqual([['Explore', 1, 10 * CALL, 1]])
+    expect(await one(1)).toEqual([{ name: 'Explore', uses: 0, cost: 10 * CALL, sessions: 1, calls: 0, known: 0, over: [], in: {}, top: [] }])
+    expect((await one(2, 1)).map(row => [row.name, row.uses, row.cost])).toEqual([['Explore', 1, 20 * CALL]])
+  })
+
+  it('counts a skill once for a prompt over midnight, and has what the prompt cost on both days', async () => {
+    await live('a', [{ at: at(ago(2), '23:59:50'), calls: 20, uses: [{ name: 'Skill', input: { skill: 'ship' } }] }])
+    const one = async (from: number, to = from) => (await ask({ range: rangeOfDays(ago(from), ago(to)), label: '' })).down.uses.skill.rows.map(row => [row.name, row.uses, row.cost])
+    expect([await one(2), await one(1), await one(2, 1)]).toEqual([[['ship', 1, 10 * CALL]], [['ship', 0, 10 * CALL]], [['ship', 1, 20 * CALL]]])
+  })
+
+  it('counts the calls that had no model, cost or tokens where there are others', async () => {
+    await live('a', [{ at: at(ago(1), '10:00') }, { at: at(ago(1), '10:05'), model: '<synthetic>', tokens: -1 }])
+    const { block, down } = await ask()
+    expect(block.total.calls).toBe(2)
+    for (const by of ['project', 'folder', 'branch', 'work', 'tool'] as const) expect(down.splits[by]!.rows.map(row => [row.calls, row.sessions]), by).toEqual([[2, 1]])
+    expect(down.splits.model!.rows.map(row => [row.name, row.calls])).toEqual([['Opus 4.8', 1]])
   })
 
   it('sends three hundred names at most, and what the others add up to', async () => {

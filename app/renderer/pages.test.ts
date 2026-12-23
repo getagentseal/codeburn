@@ -10,10 +10,17 @@ import { earlyLoads, isPage, isShown, pageForKey, pageLoads, PAGES } from './pag
 describe('the page list', () => {
   it('gives every page one key, and the keys people know', () => {
     expect(Object.fromEntries(PAGES.map(page => [page.key, page.id]))).toEqual({
-      1: 'overview', 2: 'sessions', 3: 'pullRequests', 4: 'spend', 5: 'optimize', 6: 'models', 7: 'compare', 8: 'plans', 9: 'periods', '.': 'plugins', ',': 'settings', e: 'results',
+      t: 'today', e: 'results', 1: 'overview', 2: 'sessions', 3: 'pullRequests', 4: 'spend', 5: 'optimize', 6: 'models', 7: 'compare', 8: 'plans', 9: 'periods', '.': 'plugins', ',': 'settings',
     })
     expect(pageForKey('9', false)).toBe('periods')
     expect(pageForKey('0', true)).toBeUndefined()
+  })
+
+  it('has Today and Results only in the new design', () => {
+    expect(PAGES.filter(page => !isShown(page.id, false)).map(page => page.id)).toEqual(['today', 'results'])
+    expect(pageForKey('t', true)).toBe('today')
+    expect(pageForKey('e', true)).toBe('results')
+    expect([pageForKey('t', false), pageForKey('e', false)]).toEqual([undefined, undefined])
   })
 
   it('knows its pages and nothing else', () => {
@@ -21,10 +28,8 @@ describe('the page list', () => {
     expect(isPage('constructor')).toBe(false)
   })
 
-  it('has Results in the new design alone, and not in an editor, which answers nothing of it', () => {
-    expect(PAGES.filter(page => !isShown(page.id, false)).map(page => page.id)).toEqual(['results'])
+  it('has no Results in an editor, which answers nothing of it', () => {
     expect(PAGES.every(page => isShown(page.id, true))).toBe(true)
-    expect([pageForKey('e', false), pageForKey('e', true)]).toEqual([undefined, 'results'])
     vi.stubGlobal('window', { codeburn: { host: 'vscode' } })
     expect([isShown('results', true), isShown('plans', true), pageForKey('e', true)]).toEqual([false, true, undefined])
     vi.unstubAllGlobals()
@@ -41,7 +46,7 @@ describe('the page list', () => {
   it('says which filters a page follows', () => {
     const having = (field: 'dated' | 'account' | 'computers') => PAGES.filter(page => page[field]).map(page => page.id)
     expect(having('dated')).toEqual(['overview', 'sessions', 'pullRequests', 'spend', 'models', 'optimize', 'compare'])
-    expect(having('account')).toEqual(['overview', 'pullRequests', 'spend', 'models', 'optimize'])
+    expect(having('account')).toEqual(['today', 'overview', 'sessions', 'pullRequests', 'spend', 'models', 'optimize', 'compare', 'periods'])
     expect(having('computers')).toEqual(['overview'])
     expect(PAGES.filter(page => page.account === 'part').map(page => page.id)).toEqual(['optimize'])
   })

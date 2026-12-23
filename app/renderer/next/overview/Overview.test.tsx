@@ -6,12 +6,18 @@ import type { Polled } from '../../hooks/usePolled'
 import { clearPolledMemo } from '../../hooks/usePolled'
 import { LOCALES, setCurrentLocale } from '../../i18n'
 import { setActiveCurrency } from '../../lib/format'
+import { EMPTY_FILTERS } from '../../lib/investigation'
 import { localDateKey } from '../../lib/period'
 import type { MenubarPayload } from '../../lib/types'
+import { Findings } from '../optimize/Findings'
+import { findingOf, reportSample } from '../optimize/sample'
+import { Place } from '../place'
+import { readChoice } from '../compare/days'
+import { keepPair, readPair } from '../compare/pair'
 import { OverviewPage, type OverviewProps } from './Overview'
 import { sampleBlock, samplePayload, totals } from './sample'
 
-const mocks = vi.hoisted(() => ({ getQuota: vi.fn(), getOptimizeSnapshot: vi.fn(), getActReport: vi.fn(), getPlans: vi.fn(), getYield: vi.fn(), stopYield: vi.fn(async () => true) }))
+const mocks = vi.hoisted(() => ({ getQuota: vi.fn(), getOptimizeSnapshot: vi.fn(), getActReport: vi.fn(), getPlans: vi.fn(), getYield: vi.fn(), getSavedYield: vi.fn(async (): Promise<unknown> => null), stopYield: vi.fn(async () => true) }))
 vi.mock('../../lib/ipc', async orig => ({ ...await orig<typeof import('../../lib/ipc')>(), codeburn: mocks }))
 
 const stored = new Map<string, string>()
@@ -23,7 +29,7 @@ const polled = (data: MenubarPayload | null, over: Partial<Polled<MenubarPayload
 const quota = [{ provider: 'claude', connection: 'connected', planLabel: 'Max', footerLines: [], primary: null, details: [{ label: 'Weekly', percent: 0.9, resetsAt: new Date(2026, 11, 25, 12).toISOString(), windowSeconds: 604_800 }] }]
 
 async function show(overview: MenubarPayload | null, over: Partial<OverviewProps> = {}) {
-  const props: OverviewProps = { period: 'week', provider: 'all', range: null, overview: polled(overview), headline: null, scope: 'local', configSource: null, project: false, ready: true, refreshToken: 0, ways, ...over }
+  const props: OverviewProps = { period: 'week', provider: 'all', range: null, overview: polled(overview), headline: null, scope: 'local', configSource: null, project: false, ready: true, refreshToken: 0, ways, arranging: false, onArranging: vi.fn(), ...over }
   const view = render(<OverviewPage {...props} />)
   await act(async () => { await Promise.resolve() })
   return { ...view, again: (next: Partial<OverviewProps>) => view.rerender(<OverviewPage {...props} {...next} />) }
@@ -41,7 +47,7 @@ beforeEach(() => {
   mocks.getQuota.mockResolvedValue(quota)
   mocks.getOptimizeSnapshot.mockResolvedValue({ scope: 'week', computedAt: NOW.toISOString(), appVersion: 'x', optimize: { findingCount: 4, savingsUSD: 12, topFindings: [{ title: 'Small one', impact: 'low', savingsUSD: 1 }, { title: 'Large one', impact: 'high', savingsUSD: 8, explanation: `Because. ${'Long '.repeat(40)}end. Short.` }, { title: 'Free one', impact: 'low', savingsUSD: 0 }, { title: 'Middle one', impact: 'low', savingsUSD: 3 }] } })
   mocks.getActReport.mockResolvedValue({ totals: { realizedCostUSD: 2.5 } })
-  mocks.getPlans.mockResolvedValue({})
+  mocks.getPlans.mockResolvedValue({ currency: 'USD', month: { cost: 0, savings: 0, calls: 0 } })
 })
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.clearAllMocks() })
 
@@ -52,6 +58,123 @@ const figures = () => document.querySelector('.cb-figures')!.textContent
 /** Name, value and note of the figures, from the first on. */
 const first = (n = 1) => [...document.querySelectorAll('.cb-figures > div')].slice(0, n).map(figure => [...figure.children].map(part => part.textContent))
 const tip = () => document.querySelector('.cb-tip')!.textContent
+
+describe('numbers of the day before', () => {
+  it('count the day that was not read yet neither as nothing used nor towards the end of the month', async () => {
+    const seen = () => [card(/^On course for/).textContent, document.querySelectorAll('.cb-strip [data-mark], .cb-strip i').length]
+    await show(samplePayload(sampleBlock()))
+    const before = seen()
+    cleanup(); clearPolledMemo()
+    vi.setSystemTime(new Date(2026, 11, 23, 8))
+    await show(samplePayload(sampleBlock()))
+    expect(seen()).toEqual(before)
+    cleanup(); clearPolledMemo()
+    vi.setSystemTime(new Date(2027, 0, 2, 8))
+    await show(samplePayload(sampleBlock()))
+    expect(seen()).toEqual([expect.stringContaining('On course for $124 in December'), before[1]])
+  })
+})
+
+describe('work without a price', () => {
+  const daily = (over: object) => Array.from({ length: 5 }, (_, i) => ({ date: `2026-12-${18 + i}`, cost: 0, savingsUSD: 0, calls: 3, ...over })) as MenubarPayload['history']['daily']
+  const shown = async (over: object) => {
+    const data = samplePayload(sampleBlock())
+    await show({ ...data, history: { ...data.history, daily: daily(over) } })
+    return [...document.querySelectorAll('.cb-tile h2, .cb-tile h3')].map(title => title.textContent).find(title => title?.includes('December'))
+  }
+  it('is not called nothing, and free work is not called unknown', async () => {
+    expect(await shown({})).toBe('Nothing used in December has a known price')
+    cleanup(); clearPolledMemo()
+    expect(await shown({ savingsUSD: 2 })).toBe('$0 in December')
+    cleanup(); clearPolledMemo()
+    expect(await shown({ calls: 0 })).toBe('Nothing used in December yet')
+  })
+})
+
+describe('amounts that hold estimates', () => {
+  const SHARE = { providerDetails: [{ id: 'claude', label: 'Claude', cost: 100, estimatedCostUSD: 30 }] }
+  /** Sonnet 5 is estimated, 10 on Wednesday and 20 on Sunday, and so is most of site. */
+  const guessed = (over: object = {}) => {
+    const block = sampleBlock()
+    block.splits.model.rows[1]!.estimated = 30
+    block.splits.project.rows[1]!.estimated = 20
+    return { ...block, estimated: [[1, 10], [5, 20]] as Array<[number, number]>, hours: { ...block.hours, cells: [[1, 9, 30], [1, 10, 20, 10], [3, 10, 20], [5, 15, 20, 20], [7, 11, 10]] as Array<[number, number, number, number?]> }, ...over }
+  }
+  it('are marked wherever they stand, by what is known of the part and else by the whole', async () => {
+    await show(samplePayload(guessed(), SHARE))
+    const chart = card(/^Wednesday cost the most/), columns = [...chart.querySelectorAll('.cb-columns [data-mark]')].map(mark => mark.getAttribute('aria-label')!.split(', ').at(-1))
+    expect(chart.textContent).toContain('Wednesday cost the most, ~$50.00')
+    expect(columns.filter(text => text !== '$0.00')).toEqual(['~$50.00', '$20.00', '~$20.00', '$10.00'])
+    expect(chart.textContent).toContain('Average, ~$12.50 a day')
+    const hours = card(/of the cost falls between/)
+    expect([...hours.querySelectorAll('.cb-hours b')].map(sum => sum.textContent).filter(Boolean)).toEqual(['~$50.00', '$20.00', '~$20.00', '$10.00'])
+    expect(hours.querySelector('.cb-shades')!.textContent).toContain('$30.00 an hour')
+    expect(hours.querySelector('[aria-label$=", 10:00, ~$20.00"]')).not.toBeNull()
+    expect(card(/^On course for ~\$/).textContent).toContain('~$88.00 so far')
+    expect(card(/^api is up \$30.00 while site is down ~\$12.00$/)).toBeTruthy()
+    expect([...document.querySelectorAll('.cb-stop')].map(stop => stop.textContent)).toEqual(expect.arrayContaining(['Opus 5.5$60.00', 'Sonnet 5~$30.00', 'Haiku 4.5$10.00', 'api$70.00', 'site~$25.00', 'Other~$5.00']))
+  })
+  it('are all marked where an older command line tool only knows it of the whole', async () => {
+    await show(samplePayload({ ...guessed(), estimated: undefined }, SHARE))
+    expect(card(/^Wednesday cost the most, ~\$50.00$/).querySelectorAll('[aria-label$="~$20.00"]')).toHaveLength(2)
+  })
+  it('are not marked where nothing is estimated', async () => {
+    await show(samplePayload(sampleBlock()))
+    const page = document.querySelector('.cb-content')!.cloneNode(true) as Element
+    // What could be saved is always a guess.
+    page.querySelector('.cb-saving')!.closest('.cb-tile')!.remove()
+    expect(page.textContent).not.toContain('~$')
+  })
+  it('say it of the month by what its tools cost, and of each computer by its own', async () => {
+    mocks.getPlans.mockResolvedValue({ month: { cost: 88, savings: 0, calls: 9, tools: { claude: { cost: 60, calls: 8 }, cursor: { cost: 28, calls: 1, estimated: 28 } } } })
+    await show(samplePayload(sampleBlock()))
+    expect(await screen.findByText(/^On course for ~\$/)).toBeTruthy()
+    cleanup(); clearPolledMemo()
+    await show(joint({}, { error: undefined, cost: 80, sessions: 3, estimatedCostUSD: 8 }), { scope: 'combined' })
+    expect(card(/computer/i).textContent).toContain('~$80.00')
+    expect(first()[0][1]).toBe('~$180.00')
+  })
+})
+
+describe('the ways to Compare', () => {
+  const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
+  it('lead to the two periods the card is about', async () => {
+    await show(samplePayload(sampleBlock()))
+    press('Compare periods')
+    expect(ways.go).toHaveBeenCalledWith('periods')
+    expect(readChoice()).toMatchObject({ last7: false, before: { from: '2026-12-07', to: '2026-12-14' }, now: { from: '2026-12-15', to: '2026-12-22' } })
+    cleanup(); clearPolledMemo()
+    const block = sampleBlock()
+    await show(samplePayload({ ...block, recent: totals({ from: '2026-12-19', to: '2026-12-22' }), before: { ...block.before!, from: '2026-12-15', to: '2026-12-18' } }))
+    press('Compare periods')
+    expect(readChoice()).toMatchObject({ before: { from: '2026-12-15', to: '2026-12-18' }, now: { from: '2026-12-19', to: '2026-12-22' } })
+  })
+  it('lead to the two models the card names, else to those looked at last', async () => {
+    const block = sampleBlock()
+    keepPair({ a: 'x', b: 'y' })
+    await show(samplePayload(block))
+    press('Compare two')
+    expect(ways.go).toHaveBeenCalledWith('compare')
+    expect(readPair()).toEqual({ a: 'Opus 5.5', b: 'Sonnet 5' })
+    cleanup(); clearPolledMemo()
+    keepPair({ a: 'x', b: 'y' })
+    await show(samplePayload({ ...block, models: [] }))
+    press('Compare two')
+    expect(readPair()).toEqual({ a: 'x', b: 'y' })
+  })
+})
+
+describe('the input from the cache', () => {
+  it('is not recorded, not zero, where the tool says nothing about a cache', async () => {
+    const block = sampleBlock(), bare = { inputTokens: 900, cacheReadTokens: 0, cacheWriteTokens: 0 }
+    const value = () => [...document.querySelectorAll('.cb-figures > div')].map(figure => [...figure.children].map(part => part.textContent)).find(([name]) => name === 'Input from cache')!.slice(1)
+    await show(samplePayload({ ...block, total: { ...block.total, ...bare }, before: { ...block.before!, ...bare } }))
+    expect(value()).toEqual(['Not recorded', ''])
+    cleanup(); clearPolledMemo()
+    await show(samplePayload({ ...block, total: { ...block.total, ...bare, cacheWriteTokens: 100 } }))
+    expect(value()[0]).toBe('0%')
+  })
+})
 
 describe('the first lines', () => {
   it('say what was used, against what, and where the change came from', async () => {
@@ -83,6 +206,16 @@ describe('the first lines', () => {
     expect(first(2)[1]).toEqual(['Model up the most', 'Opus 5.5', '+$30.00 from $30.00'])
     view.again({ overview: polled(samplePayload({ ...block, splits: { ...block.splits, model: { rows: [{ name: 'Opus 5.5', cost: 100, before: { cost: 80 } }], cells: [] } } })) })
     expect(figures()).not.toContain('Top model')
+  })
+
+  it('name no winner among equals', async () => {
+    const block = sampleBlock({ before: null }), { model } = block.splits
+    model.rows = [{ ...model.rows[0]!, name: 'Opus 5.5', cost: 50 }, { ...model.rows[0]!, name: 'Sonnet 5', cost: 50 }]
+    model.cells = [[0, 0, 50, 10], [1, 1, 50, 10]]
+    await show(samplePayload(block))
+    expect(figures()).not.toContain('Top model')
+    expect(screen.queryByText(/cost the most/, { selector: 'h2' })).toBeNull()
+    expect(card(/^Cost per day/)).toBeTruthy()
   })
 
   it('hold a long period against its own halves', async () => {
@@ -163,8 +296,16 @@ describe('the first lines', () => {
   })
 
   it('call a count that misses old sessions at least that many', async () => {
-    await show(samplePayload(sampleBlock(), { sessionCountBasis: 'partial' }))
+    await show(samplePayload(sampleBlock({ total: totals({ everySession: undefined }) }), { sessionCountBasis: 'partial' }))
     expect(document.querySelector('.cb-figures')!.textContent).toContain('≥ 6at most $16.67 a session')
+  })
+
+  it('say the exact count when the sessions there are hold everything, whatever older days recorded', async () => {
+    await show(samplePayload(sampleBlock(), { sessionCountBasis: 'partial' }))
+    expect(figures()).toContain('Sessions6+20% from 5')
+    cleanup(); clearPolledMemo()
+    await show(samplePayload(sampleBlock({ before: totals({ sessions: 5, everySession: undefined }) }), { sessionCountBasis: 'partial' }))
+    expect(figures()).toContain('Sessions6$16.67 a session')
   })
 
   it('explain that subagents count as sessions of their own', async () => {
@@ -223,6 +364,13 @@ describe('the chart', () => {
     seen.mockRestore()
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(document.querySelector('.cb-tip')!.textContent).toBe('')
+  })
+})
+
+describe('the sessions', () => {
+  it('have the names they have everywhere', async () => {
+    await show(samplePayload(sampleBlock()))
+    expect([...document.querySelectorAll('.cb-plane .cb-spot')].map(dot => dot.getAttribute('aria-label')!.split(',')[0])).toEqual(['Fix the login', 'Claude in api', 'Claude in api', 'Claude in site', 'Codex in site', 'Codex'])
   })
 })
 
@@ -357,15 +505,34 @@ describe('what is said about the whole', () => {
 describe('the cards', () => {
   it('put the largest savings first', async () => {
     await show(samplePayload(sampleBlock()))
-    await waitFor(() => expect(card(/Up to \$12\.00 could be saved/)).toBeTruthy())
-    expect([...document.querySelectorAll('.cb-saving li')].map(li => li.textContent)).toEqual(['$8.00Large oneBecause.', '$3.00Middle one', '$1.00Small one'])
+    await waitFor(() => expect(card(/^Largest possible saving: ~\$8\.00$/)).toBeTruthy())
+    expect([...document.querySelectorAll('.cb-saving li')].map(li => li.textContent)).toEqual(['~$8.00Large oneBecause.', '~$3.00Middle one', '~$1.00Small one'])
     expect(document.body.textContent).toContain('3 of 4 ways to spend less, as of 12:00')
+  })
+
+  it('name a saving in the words and the currency of Optimize, and lead to it there', async () => {
+    setCurrentLocale('fr')
+    setActiveCurrency({ code: 'JPY', symbol: '¥', rate: 150 })
+    const findings = [findingOf('unused-mcp', { title: '2 MCP servers never used', estimatedSavingsUSD: 1 }), findingOf('cost-outliers', { title: '3 sessions cost over 2x', estimatedSavingsUSD: 8 })]
+    mocks.getOptimizeSnapshot.mockResolvedValue({ scope: 'week', computedAt: NOW.toISOString(), appVersion: 'x', optimize: { findingCount: 2, savingsUSD: 9, topFindings: findings.map(({ id, title, estimatedSavingsUSD }) => ({ id, title, impact: 'low', savingsUSD: estimatedSavingsUSD, explanation: 'They cost $4.00 each.' })) } })
+    const view = await show(samplePayload(sampleBlock()))
+    const saving = await waitFor(() => card(/^Plus grande économie possible/)), row = saving.querySelector('li')!
+    expect(saving.textContent).not.toMatch(/\$|MCP servers|sessions cost/)
+    fireEvent.click(within(saving).getByRole('button', { name: 'Voir comment' }))
+    expect(ways.go).toHaveBeenCalledWith('optimize')
+    const name = row.querySelector('p')!.textContent!, amount = row.querySelector('b')!.textContent!
+    view.unmount()
+    // Not the first one there, so it is opened by what was pressed.
+    const report = reportSample({ findings: [findingOf('unused-skills', { estimatedSavingsUSD: 20 }), ...findings] })
+    render(<Place on nav={{ section: 'optimize', period: 'week', provider: 'all', range: null, filters: EMPTY_FILTERS, sessionId: null, sort: '', visibleCount: 0 }} filter=""><Findings report={report} sessions={{ listed: () => undefined, nameOf: () => '', open: () => {}, reading: false, unnamed: '' }} /></Place>)
+    expect(document.querySelector('[aria-pressed="true"]')!.textContent).toContain(name)
+    expect(document.querySelector('[aria-pressed="true"] > .r')!.textContent).toBe(amount)
   })
 
   it('open a tool and a project as a filter and everything else as its sessions', async () => {
     await show(samplePayload(sampleBlock()))
     fireEvent.click(screen.getByRole('button', { name: 'Project: api, $70.00' }))
-    expect(ways.project).toHaveBeenCalledWith({ name: 'api', path: '/w/api' })
+    expect(ways.project).toHaveBeenCalledWith({ name: 'api', path: '/w/api', label: 'api' })
     fireEvent.click(screen.getByRole('button', { name: 'Model: Sonnet 5, $30.00' }))
     expect(ways.sessions).toHaveBeenLastCalledWith(expect.objectContaining({ models: ['Sonnet 5'] }))
     fireEvent.click(screen.getByRole('button', { name: /^Fix the login/ }))
@@ -409,18 +576,26 @@ describe('the cards', () => {
     delete (kept as Partial<typeof kept>).getLimitHistory
   })
 
-  it('show what a plan costs in the chosen currency, and a cap somebody set not as a price', async () => {
-    setActiveCurrency({ code: 'EUR', symbol: '€', rate: 0.5 })
-    mocks.getPlans.mockResolvedValue({ plans: { claude: { id: 'claude-max', provider: 'claude', budget: 100, spent: 115, periodEnd: '2027-01-10T00:00:00Z' } } })
-    const view = await show(samplePayload(sampleBlock()))
-    await waitFor(() => expect([...document.querySelectorAll('.foot')].map(foot => foot.textContent).join()).toMatch(/€100.*€115/))
-    view.unmount()
-    clearPolledMemo()
-    mocks.getPlans.mockResolvedValue({ plans: { all: { id: 'custom', provider: 'all', budget: 50, spent: 80, periodEnd: '2027-01-10T00:00:00Z' } } })
-    await show(samplePayload(sampleBlock()))
-    await waitFor(() => expect(mocks.getPlans).toHaveBeenCalledTimes(2))
-    await act(async () => { await Promise.resolve() })
-    expect(document.body.textContent).not.toContain('€80.00')
+  it('say what the plans did in the words of the Plans page, and nothing where a price or the work is missing', async () => {
+    const month = { cost: 210, savings: 0, calls: 9, tools: { claude: { cost: 210, calls: 9 } } }
+    const foot = async (planLabel: string, answer: object) => {
+      cleanup()
+      clearPolledMemo()
+      mocks.getPlans.mockClear()
+      mocks.getQuota.mockResolvedValue([{ ...quota[0], planLabel }])
+      mocks.getPlans.mockResolvedValue(answer)
+      await show(samplePayload(sampleBlock()))
+      await waitFor(() => { expect(mocks.getPlans).toHaveBeenCalled(); expect(document.querySelector('.cb-plan')).not.toBeNull() })
+      await act(async () => { for (let i = 0; i < 8; i++) await Promise.resolve() })
+      return document.querySelector('.cb-course')!.closest('.cb-tile')!.querySelector('.cb-foot')?.textContent
+    }
+    expect(await foot('Max 5x', { currency: 'USD', month })).toBe('Claude Max 5x did 2.1 times its price in work')
+    // "Max" could be either of two plans, and a cap somebody set is no price.
+    expect(await foot('Max', { currency: 'USD', month })).toBeUndefined()
+    expect(await foot('Max', { currency: 'USD', month, plans: { claude: { id: 'custom', provider: 'claude', budget: 50, spent: 80, periodStart: '2026-12-01T00:00:00Z', periodEnd: '2027-01-10T00:00:00Z' } } })).toBeUndefined()
+    expect(await foot('Max 5x', { currency: 'USD', month: { ...month, tools: undefined } })).toBeUndefined()
+    stored.set('codeburn.planPrices', JSON.stringify({ 'claude|max': { amount: 70, currency: 'USD' } }))
+    expect(await foot('Max', { currency: 'USD', month })).toBe('Claude Max did 3.0 times its price in work')
   })
 
   it('list findings nobody can put a price on', async () => {
@@ -441,12 +616,38 @@ describe('the cards', () => {
   })
 
   it('look into git only after a click', async () => {
-    mocks.getYield.mockResolvedValue({ summary: { productive: { costUSD: 80 }, reverted: { costUSD: 5 }, abandoned: { costUSD: 10 }, untracked: { costUSD: 5 }, total: { costUSD: 100, sessions: 6 } }, details: [{ commitCount: 4 }] })
+    mocks.getYield.mockResolvedValue({ period: { end: '2026-12-22T12:00:00' }, summary: { productive: { costUSD: 80 }, reverted: { costUSD: 5 }, abandoned: { costUSD: 10 }, untracked: { costUSD: 5 }, total: { costUSD: 100, sessions: 6 } }, details: [{ commitCount: 4 }] })
     await show(samplePayload(sampleBlock()))
     expect(mocks.getYield).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Look for commits' }))
     await waitFor(() => expect(card(/80% of the cost went into work that shipped/)).toBeTruthy())
     expect(document.querySelector('.cb-figures')!.textContent).toContain('Commits4$25.00 each')
+  })
+
+  it('show what an earlier run of the app kept, with its date, and claim nothing about these days', async () => {
+    mocks.getSavedYield.mockResolvedValueOnce({ at: new Date(2026, 11, 20, 10, 12).toISOString(), report: { period: { end: '2026-12-20T10:12:00' }, summary: { productive: { costUSD: 80 }, reverted: { costUSD: 5 }, abandoned: { costUSD: 10 }, untracked: { costUSD: 5 }, total: { costUSD: 100, sessions: 6 } }, details: [{ commitCount: 4 }] } })
+    await show(samplePayload(sampleBlock()))
+    expect(document.querySelector('.cb-figures')!.textContent).toContain('Commits4$25.00 each, as of Dec 20, 10:12')
+    const result = document.querySelector<HTMLElement>('.cb-result')!
+    expect(result.textContent).toContain('Shipped$80.00, 80%')
+    expect(result.textContent).toContain('as of Dec 20, 10:12')
+    expect(document.body.textContent).not.toContain('of the cost went into work that shipped')
+    mocks.getYield.mockRejectedValue(new Error('no git'))
+    fireEvent.click(within(result).getByRole('button', { name: 'Check again' }))
+    await waitFor(() => expect(result.textContent).toContain('The git history could not be read.'))
+    expect(result.textContent).toContain('as of Dec 20, 10:12')
+  })
+
+  it('says nothing of the saved check where one account or all computers are chosen, for it knows neither', async () => {
+    mocks.getSavedYield.mockResolvedValue({ at: NOW.toISOString(), report: { period: { end: '2026-12-22T12:00:00' }, summary: { productive: { costUSD: 80 }, reverted: { costUSD: 5 }, abandoned: { costUSD: 10 }, untracked: { costUSD: 5 }, total: { costUSD: 100, sessions: 6 } }, details: [{ commitCount: 4 }] } })
+    const said = () => [figures()!.includes('Commits'), document.querySelector('.cb-result, .cb-ask') !== null]
+    const view = await show(samplePayload(sampleBlock()))
+    expect(said()).toEqual([true, true])
+    view.again({ configSource: 'one' })
+    expect(said()).toEqual([false, false])
+    view.again({ scope: 'combined', overview: polled(joint()) })
+    expect(said()).toEqual([false, false])
+    mocks.getSavedYield.mockResolvedValue(null)
   })
 })
 
@@ -470,12 +671,12 @@ describe('numbers that are missing', () => {
     expect(figures()).toContain('75%')
   })
 
-  it('says when a kept total was read, and that a refresh failed', async () => {
+  it('says when a kept total was read, and keeps the numbers when a refresh failed', async () => {
     const headline = { capturedAt: new Date(2026, 11, 17, 9).getTime(), cost: 41 } as OverviewProps['headline']
     const view = await show(null, { overview: polled(null, { loading: true }), headline })
     expect(first(9)).toEqual([['Cost at API prices', '$41.00', expect.stringMatching(/17.*09:00/)]])
     view.again({ overview: polled(samplePayload(sampleBlock()), { error: { kind: 'nonzero', message: 'boom' } }) })
-    expect(screen.getByText(/boom/).getAttribute('role')).toBe('status')
+    expect(screen.queryByText(/boom/)).toBeNull()
     expect(first()[0][1]).toBe('$100.00')
   })
 
@@ -511,6 +712,35 @@ describe('numbers that are missing', () => {
   })
 })
 
+describe('the layout somebody made', () => {
+  const shown = () => [...document.querySelectorAll('[data-card]')].map(slot => slot.getAttribute('data-card'))
+
+  it('is used, and what is hidden is not asked for', async () => {
+    stored.set('codeburn.overviewCards', JSON.stringify({ order: ['hours', 'chart'], hidden: ['plans', 'savings'] }))
+    await show(samplePayload(sampleBlock()))
+    expect(shown().slice(0, 2)).toEqual(['hours', 'chart'])
+    expect(shown()).not.toContain('plans')
+    expect(mocks.getQuota).not.toHaveBeenCalled()
+    expect(mocks.getOptimizeSnapshot).not.toHaveBeenCalled()
+  })
+
+  it('is kept at once, and a card that comes back reads its numbers', async () => {
+    const view = await show(samplePayload(sampleBlock()), { arranging: true })
+    fireEvent.click(screen.getByRole('button', { name: 'Hide Plans and limits' }))
+    expect(shown()).not.toContain('plans')
+    view.unmount()
+    clearPolledMemo()
+    mocks.getQuota.mockClear()
+    await show(samplePayload(sampleBlock()), { arranging: true })
+    expect(shown()).not.toContain('plans')
+    fireEvent.click(screen.getByRole('button', { name: 'Show Plans and limits' }))
+    await act(async () => { await Promise.resolve() })
+    expect(mocks.getQuota).toHaveBeenCalledTimes(1)
+    expect(shown()[1]).toBe('plans')
+    expect(stored.has('codeburn.overviewCards')).toBe(false)
+  })
+})
+
 describe('the languages', () => {
   it.each(LOCALES)('leave no key and no gap on the page in %s', async locale => {
     setCurrentLocale(locale)
@@ -518,6 +748,7 @@ describe('the languages', () => {
     const day = sampleBlock({ total: totals({ from: '2026-12-22' }), before: totals({ from: '2026-12-21', to: '2026-12-21', until: '12:00' }) })
     for (const block of [sampleBlock(), sampleBlock({ recent: totals({ cost: 70 }) }), day, sampleBlock({ before: null, unplaced: { cost: 2 }, flow: { ...sampleBlock().flow, missing: 3 } })]) {
       const view = await show(samplePayload(block, { sessionCountBasis: 'partial' }), block === day ? { period: 'today' } : {})
+      view.again({ arranging: true })
       expect(document.body.textContent).not.toMatch(/next\.over|common\.|\{\w+\}|undefined|NaN|\[object/)
       for (const element of document.querySelectorAll('[aria-label], [title]')) expect(`${element.getAttribute('aria-label')}${element.getAttribute('title')}`).not.toMatch(/next\.over|\{\w+\}|undefined|NaN/)
       view.unmount()

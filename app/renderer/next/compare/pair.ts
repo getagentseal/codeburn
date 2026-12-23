@@ -1,6 +1,7 @@
 import { t } from '../../i18n'
-import { activeRate, formatMoney, isEstimatedCost } from '../../lib/format'
+import { formatMoney, isEstimatedCost, leastMoney, shortMoney } from '../../lib/format'
 import type { CategoryComparison, ComparePrompts, ModelStats, PromptCosts, PromptSession } from '../../lib/types'
+import { kindOfWork } from '../names'
 import { fineMoney } from '../sessions/why'
 import { percentText } from '../text'
 
@@ -38,12 +39,12 @@ export function keepPair(pair: Pair<string>): void {
   try { globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(pair)) } catch { /* storage can be unavailable */ }
 }
 
-/** The chosen two where these days have them, else the ones used the most. */
+/** The chosen two where these days have them, else the ones used the most. Other pages know a model by its name. */
 export function pairOf(models: ModelStats[], chosen: Pair<string> | null): Pair<string> | null {
-  const has = (id: string | undefined) => !!id && models.some(model => model.model === id)
+  const find = (chosen: string | undefined) => (models.find(model => model.model === chosen) ?? models.find(model => chosen && model.name === chosen))?.model
   const next = (not: string | undefined) => models.find(model => model.model !== not)?.model
-  const b = has(chosen?.b) ? chosen!.b : undefined
-  const a = has(chosen?.a) && chosen!.a !== b ? chosen!.a : next(b)
+  const b = find(chosen?.b), first = find(chosen?.a)
+  const a = first && first !== b ? first : next(b)
   const other = b ?? next(a)
   return a && other ? { a, b: other } : null
 }
@@ -69,7 +70,7 @@ export function cheaper(a: number, b: number): Better {
 /** How close two costs are of which neither is called cheaper. The kinds of work can be close where the whole isn't. */
 export function closeText({ a, b }: Pair<number>): string {
   if (cheaper(a, b) !== 'close') return t('next.compare.cheaper.most')
-  return t('next.compare.cheaper.close', { by: Math.max(a, b) < Math.min(a, b) * (1 + CLOSE) ? percentText(CLOSE) : formatMoney(0.01 / activeRate()) })
+  return t('next.compare.cheaper.close', { by: Math.max(a, b) < Math.min(a, b) * (1 + CLOSE) ? percentText(CLOSE) : leastMoney() })
 }
 
 /** Shares of edits, by the percents that are shown. */
@@ -82,7 +83,7 @@ const enough = (costs: PromptCosts) => costs.sessions >= ENOUGH_SESSIONS && cost
 
 export function sharedPrompts({ kinds }: ComparePrompts): Shared[] {
   return kinds.filter(kind => enough(kind.a) && enough(kind.b)).map(({ category, name, a, b }) => ({
-    category, name, value: { a: a.typical!, b: b.typical! }, count: { a: a.prompts, b: b.prompts }, better: cheaper(a.typical!, b.typical!),
+    category, name: kindOfWork(name), value: { a: a.typical!, b: b.typical! }, count: { a: a.prompts, b: b.prompts }, better: cheaper(a.typical!, b.typical!),
   }))
 }
 
@@ -178,7 +179,7 @@ export function timesScale(amounts: number[], rate: number): { at: (amount: numb
   for (const steps of STEPS) {
     ticks = []
     for (let ten = Math.floor(Math.log10(low * rate)); ten <= Math.ceil(Math.log10(high * rate)); ten++) for (const step of steps) {
-      const amount = step * 10 ** ten / rate, text = formatMoney(amount, true)
+      const amount = step * 10 ** ten / rate, text = shortMoney(amount)
       if (amount >= low && amount <= high && text !== formatMoney(0) && text !== ticks.at(-1)?.text) ticks.push({ at: at(amount), text })
     }
     if (ticks.length >= 3) break

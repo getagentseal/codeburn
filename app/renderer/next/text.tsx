@@ -1,7 +1,9 @@
+import { createContext, useContext } from 'react'
+
 import { localeTag, t } from '../i18n'
 import { formatMoney } from '../lib/format'
 import { localDateKey } from '../lib/period'
-import type { DateRange, Period } from '../lib/types'
+import type { DateRange, MenubarPayload, Period } from '../lib/types'
 import { dayOf, rangeText, shiftDays } from './frame/dates'
 
 /** Whole percent. A part of something is never rounded to nothing or to all of it. */
@@ -11,9 +13,27 @@ export function percentText(share: number): string {
   return (shown / 100).toLocaleString(localeTag(), { style: 'percent' })
 }
 
+/** The first of a list in order, unless the second one reads the same: there is no winner among equals. */
+export const ahead = <T,>(list: readonly T[], shown: (one: T) => string): T | undefined => list.length > 1 && shown(list[0]!) === shown(list[1]!) ? undefined : list[0]
+
+/** With "~" where it holds estimates. */
+export const costText = (amount: number, guess: boolean, rounded = false) => {
+  const text = formatMoney(amount, rounded)
+  return guess && /[1-9]/.test(text) ? `~${text}` : text
+}
+
+/** Whether the cost a page is about holds estimates. */
+export const Guess = createContext(false)
+
+/** Where nobody knows how much of a part is estimated, it is marked as the whole is. */
+export function useCostText() {
+  const whole = useContext(Guess)
+  return (amount: number, guess = whole, rounded = false) => costText(amount, guess, rounded)
+}
+
 /** "+$12.00" or "−$12.00". */
-export function changeText(amount: number): string {
-  return `${amount < 0 ? '−' : '+'}${formatMoney(amount)}`
+export function changeText(amount: number, guess = false): string {
+  return `${amount < 0 ? '−' : '+'}${costText(amount, guess)}`
 }
 
 const inWords = (key: string, options: Intl.DateTimeFormatOptions) => dayOf(key).toLocaleDateString(localeTag(), options)
@@ -33,6 +53,15 @@ export function whenText(period: Period, range: DateRange | null, firstDay: stri
   return t(`next.over.when.${period}`)
 }
 
+/** Why a page has nothing to show. The days are only the reason where no filter is on. */
+export function nothingText(data: MenubarPayload | null, range: DateRange | null, filtered: boolean): string {
+  const known = data?.overview?.firstDay
+  if (data?.hydration?.complete === false) return t('next.over.loading')
+  if (known === null) return t('next.over.nothing.ever')
+  if (known && range && range.to < known) return t('next.over.nothing.before', { day: plainDay(known) })
+  return t(filtered ? 'next.over.nothing.filtered' : 'next.over.nothing.period')
+}
+
 /** Where months begin over a stretch of days, at most `most` of them. Past a year, January is named by its year. */
 export function monthMarks(from: string, days: number, most: number): Array<{ at: number; text: string }> {
   const every = [1, 2, 3, 6, 12, 24, 60].find(months => days / 30.4 / months <= most) ?? 120
@@ -49,6 +78,9 @@ export function monthMarks(from: string, days: number, most: number): Array<{ at
 export function dayTick(key: string): string {
   return localeTag() === 'en-US' ? `${weekdayName(key, 'short')} ${dayOf(key).getDate()}` : inWords(key, { weekday: 'short', day: 'numeric' })
 }
+
+/** What a day is called under a chart. A few of them have room for the weekday. */
+export const dayName = (key: string, few = false) => key === localDateKey(new Date()) ? t('next.period.today') : few ? dayTick(key) : shortDay(key)
 
 /** "as of 15:00", with the day when it is not today. */
 export function asOfText(at: number | string | null | undefined): string {

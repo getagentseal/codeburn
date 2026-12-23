@@ -4,9 +4,10 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { setCurrentLocale } from '../../i18n'
 import { setActiveCurrency } from '../../lib/format'
 import type { SessionRow, WhyFinding, YieldJsonReport } from '../../lib/types'
+import { rowForKey, sessionRowKey } from '../../sections/Sessions'
 import { timeTicks } from './PromptChart'
 import { spentAt } from './Replay'
-import { firstRows, groupRows, nameOf, outcomeOf, ownPrompts, readSort, resultsOf, rowForKey, searchRows, sortRows, sortText, typicalIn } from './rows'
+import { firstRows, groupRows, nameOf, outcomeOf, ownPrompts, readSort, resultsOf, searchRows, sortRows, sortText, typicalIn } from './rows'
 import { call, helperOf, rowSample, tool, turnOf, whySample } from './sample'
 import { allOf, callsOf, costByAgent, costParts, fineMoney, helperTree, many, reasonsOf, roomOf, rowsOf, sizeOf, standoutsOf, sum, timeOf, timeParts, usedIn, workedIn } from './why'
 
@@ -39,7 +40,7 @@ describe('what a prompt took', () => {
   it('adds up to the cost of the session without its background calls', () => {
     const why = whySample(), parts = costParts(why.turns)
     expect(sum(parts, part => sum(part.values, value => value))).toBeCloseTo(why.cost - why.backgroundCost! + why.helperCost, 6)
-    expect(parts.map(part => part.name)).toEqual(['Writing', 'Re-reading the conversation', 'Adding to the conversation', 'New input', 'Helpers'])
+    expect(parts.map(part => part.name)).toEqual(['New input', 'Written to cache', 'Read from cache', 'Output', 'Helpers'])
   })
   it('shows what a tool does not split as a part of its own', () => {
     const turn = turnOf(1, T, 'x', [call(0, 1, [1, 1, 1, 1])], { cost: 5, parts: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, webSearch: 0 } })
@@ -275,5 +276,12 @@ describe('the list', () => {
     const child = row({ sessionId: 'child' }), parent = row({ sessionId: 'p', subagents: [child] as SessionRow['subagents'] })
     expect(rowForKey([parent], `claude\0${child.project}\0child`)).toBe(parent)
     expect(rowForKey([parent], 'claude\0x\0child')).toBeUndefined()
+  })
+  it('opens the session of the right account, and one of them when nobody said which', () => {
+    const [work, home, alone] = [row({ sessionId: 'a', account: 'work' }), row({ sessionId: 'a', account: 'home' }), row({ sessionId: 'b' })], rows = [work, home, alone]
+    expect(rows.map(one => rowForKey(rows, sessionRowKey(one)))).toEqual([work, home, alone])
+    expect(new Set(rows.map(sessionRowKey)).size).toBe(3)
+    expect(rowForKey(rows, sessionRowKey({ ...work, account: undefined }))).toBe(work)
+    expect(rowForKey([alone], sessionRowKey({ ...alone, account: 'home' }))).toBe(alone)
   })
 })

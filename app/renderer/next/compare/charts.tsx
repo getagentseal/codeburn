@@ -1,6 +1,6 @@
 import { useMemo, useRef, type CSSProperties } from 'react'
 
-import { axisWidth, Grid, useWidth, type Tick } from '../charts/Columns'
+import { axisWidth, Grid, lettersOf, useWidth, type Tick } from '../charts/Columns'
 import { tipOn, useMarks, walkMarks, type TipText } from '../charts/Tip'
 import { COLORS, SIDES, type Pair } from './pair'
 
@@ -97,10 +97,12 @@ export function Lanes({ label, lanes, ticks: marks }: { label: string; lanes: La
   const room = useWidth(plane), width = room || 600, ticks = spaced(marks, room)
   useMarks(box)
   const tops = useMemo(() => lanes.map(lane => swarm(lane.dots.map(dot => dot.at), width)), [lanes, width])
+  // The last amount stands in the middle under its line, which can be the edge.
+  const beyond = Math.max(0, lettersOf(marks.at(-1)?.text ?? '') * 3.5 - 14)
   const first = lanes.findIndex(lane => lane.dots.length > 0)
   let mark = 0
   return (
-    <div ref={box} className="cb-compare-lanes" role="group" aria-label={label} onKeyDown={event => walkMarks(event)}>
+    <div ref={box} className="cb-compare-lanes" role="group" aria-label={label} onKeyDown={event => walkMarks(event)} style={{ marginRight: beyond }}>
       <div className="cb-compare-lines" aria-hidden="true">{ticks.map(tick => <i key={tick.at} style={{ '--x': `${tick.at * 100}%` }} />)}</div>
       {lanes.map((lane, i) => (
         <div key={lane.key}>

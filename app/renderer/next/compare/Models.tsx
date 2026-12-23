@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, type ReactNode } from 'react'
 
-import { cliErrorDisplay, CliErrorPanel } from '../../components/CliErrorPanel'
+import { CliErrorPanel } from '../../components/CliErrorPanel'
 import { usePolled } from '../../hooks/usePolled'
 import { localeTag, t } from '../../i18n'
 import { activeRate, formatCompact, formatCount, formatMoney } from '../../lib/format'
@@ -14,28 +14,31 @@ import { sessionRowKey } from '../../sections/Sessions'
 import { FigureList, type Figure } from '../Figures'
 import { Segments } from '../frame/Segments'
 import { Icon } from '../icons'
+import { kindOfWork } from '../names'
 import { Card, Ghost, Page } from '../overview/Card'
 import type { Ways } from '../overview/open'
-import { percentText, shortDay } from '../text'
+import { costText, percentText, shortDay } from '../text'
 import { Alike } from './Alike'
 import { Duel, Lanes, Slopes, type DuelRow } from './charts'
 import type { CompareProps } from './Compare'
 import { amountText, answerOf, cheaper, closeText, COLORS, ENOUGH_SESSIONS, guessed, keepPair, mixOf, namesOf, pairOf, perPrompt, priceless, readPair, sharedEdits, sharedPart, sharedPrompts, sessionName, SIDES, steadier, sum, timesScale, typicalSession, unbroken, winsOf, type Pair, type Shared } from './pair'
+import { Stale } from '../notices/Trouble'
+import { useKept } from '../place'
 
 const whole = (n: number) => n.toLocaleString(localeTag())
 
-export function ModelsView({ tabs, period, provider, range, refreshToken, ready, toolName, workName, ways }: Omit<CompareProps, 'view'> & { tabs: ReactNode }) {
+export function ModelsView({ tabs, period, provider, account, range, refreshToken, ready, toolName, workName, covers, nothing, filtered, ways }: Omit<CompareProps, 'view'> & { tabs: ReactNode }) {
   const models = usePolled<ModelStats[]>(
-    () => range ? codeburn.getCompareModels(period, provider, range) : codeburn.getCompareModels(period, provider),
-    [period, provider, range?.from, range?.to, refreshToken],
-    { enabled: ready, memoKey: reportMemoKey('comparemodels', period, provider, range) },
+    () => codeburn.getCompareModels(period, provider, range ?? undefined, false, account),
+    [period, provider, account, range?.from, range?.to, refreshToken],
+    { enabled: ready, memoKey: reportMemoKey('comparemodels', period, provider, range, account ?? '') },
   )
-  const [chosen, setChosen] = useState(readPair)
+  const [chosen, setChosen] = useKept('pair', readPair)
   const list = models.data ?? [], pair = pairOf(list, chosen)
   const report = usePolled<CompareJsonReport>(
-    () => range ? codeburn.getCompare(period, provider, pair!.a, pair!.b, range) : codeburn.getCompare(period, provider, pair!.a, pair!.b),
-    [period, provider, pair?.a, pair?.b, range?.from, range?.to, refreshToken],
-    { enabled: ready && !!pair, memoKey: reportMemoKey('compare-v2', period, provider, range, `${pair?.a}|${pair?.b}`) },
+    () => codeburn.getCompare(period, provider, pair!.a, pair!.b, range ?? undefined, account),
+    [period, provider, account, pair?.a, pair?.b, range?.from, range?.to, refreshToken],
+    { enabled: ready && !!pair, memoKey: reportMemoKey('compare-v2', period, provider, range, `${pair?.a}|${pair?.b}|${account ?? ''}`) },
   )
   // One event for each pair that was on screen.
   const told = useRef('')
@@ -65,23 +68,26 @@ export function ModelsView({ tabs, period, provider, range, refreshToken, ready,
   )
   if (!pair || !report.data) return (
     <Page>
-      <header>{bar}<p className="cb-lead">{list.length ? t('next.compare.one', { model: label.get(list[0]!.model)! }) : t('next.compare.noModels')}</p></header>
+      <header>{bar}<p className="cb-lead">{list.length ? t(filtered ? 'next.compare.one.filtered' : 'next.compare.one', { model: label.get(list[0]!.model)! }) : nothing}</p>{covers}</header>
     </Page>
   )
   const names = { a: label.get(pair.a)!, b: label.get(pair.b)! }
+  // Sessions carry the short name, also where two versions share it. The comparison sends only ids.
+  const inSessions = [...new Set(SIDES.map(side => list.find(model => model.model === pair[side])!.name ?? pair[side]))]
   return (
     <Page>
       <header>
         {bar}
         <Figures report={report.data} names={names} workName={workName} />
-        {error && <p className="cb-hint" role="status">{t('shell.stale.refreshFailed')} · {cliErrorDisplay(error).message}</p>}
+        {covers}
+        {error && <Stale error={error} />}
       </header>
       <div className="cb-halves">
-        <Kinds report={report.data} names={names} workName={workName} ways={ways} />
+        <Kinds report={report.data} names={names} inSessions={inSessions} workName={workName} ways={ways} />
         <Measures report={report.data} names={names} />
       </div>
       {report.data.prompts && <Behind prompts={report.data.prompts} names={names} toolName={toolName} ways={ways} />}
-      <Alike key={`${pair.a}\0${pair.b}`} pair={pair} names={names} period={period} provider={provider} range={range} refreshToken={refreshToken} sessions={report.data.prompts?.sessions} toolName={toolName} ways={ways} />
+      <Alike key={`${pair.a}\0${pair.b}`} pair={pair} names={names} period={period} provider={provider} account={account} range={range} refreshToken={refreshToken} sessions={report.data.prompts?.sessions} toolName={toolName} ways={ways} />
       <All report={report.data} names={names} />
     </Page>
   )
@@ -124,9 +130,9 @@ function Figures({ report, names, workName }: { report: CompareJsonReport; names
 const Legend = ({ names }: { names: Pair<string> }) => <ul className="cb-legend cb-compare-legend">{SIDES.map(side => <li key={side}><i className="cb-dot round" style={{ '--c': COLORS[side] }} /><span className="cb-cut">{names[side]}</span></li>)}</ul>
 
 /** The same kind of work side by side, by what a prompt costs or by how many edits needed no rework. */
-function Kinds({ report, names, workName, ways }: { report: CompareJsonReport; names: Pair<string>; workName: (key: string) => string; ways: Ways }) {
+function Kinds({ report, names, inSessions, workName, ways }: { report: CompareJsonReport; names: Pair<string>; inSessions: string[]; workName: (key: string) => string; ways: Ways }) {
   const { prompts, categories } = report
-  const [asked, setAsked] = useState<'cost' | 'edits'>('cost')
+  const [asked, setAsked] = useKept<'cost' | 'edits'>('asked', 'cost')
   const no = prompts && SIDES.find(which => priceless(prompts, which))
   const by = prompts && !no ? asked : 'edits'
   const rows = by === 'cost' ? sharedPrompts(prompts!) : sharedEdits(categories, workName)
@@ -135,7 +141,7 @@ function Kinds({ report, names, workName, ways }: { report: CompareJsonReport; n
     : !wins ? t(rows.some(row => row.better !== 'close') ? `next.compare.kinds.${by}.each` : `next.compare.kinds.${by}.same`)
       : rows.length === 1 ? t(`next.compare.kinds.${by}.one`, { model: side! })
         : wins.wins === rows.length ? t(`next.compare.kinds.${by}.${rows.length === 2 ? 'both' : 'all'}`, { model: side!, count: rows.length }) : t(`next.compare.kinds.${by}.some`, { model: side!, count: wins.wins, all: rows.length })
-  const thin = (by === 'cost' ? prompts!.kinds.map(({ category, name, a, b }) => ({ category, name, a: a.sessions, b: b.sessions })) : categories.map(row => ({ category: row.category, name: workName(row.category), a: row.editTurnsA, b: row.editTurnsB })))
+  const thin = (by === 'cost' ? prompts!.kinds.map(({ category, name, a, b }) => ({ category, name: kindOfWork(name), a: a.sessions, b: b.sessions })) : categories.map(row => ({ category: row.category, name: workName(row.category), a: row.editTurnsA, b: row.editTurnsB })))
     .filter(kind => kind.a + kind.b > 0 && !rows.some(row => row.category === kind.category))
   const unpriced = by === 'cost' ? sum(prompts!.kinds, kind => kind.a.unpriced + kind.b.unpriced) : 0
   const scale = by === 'cost' ? timesScale(rows.flatMap(row => [row.value.a, row.value.b]), activeRate()) : null
@@ -156,7 +162,7 @@ function Kinds({ report, names, workName, ways }: { report: CompareJsonReport; n
           amount: text(row, which), color: COLORS[which],
         })),
       }),
-      onOpen: () => ways.sessions(unionFilters(categoryFilters(row.category), modelFilters([...new Set([report.modelA, report.modelB].map(model => model.name ?? model.model))]))),
+      onOpen: () => ways.sessions(unionFilters(categoryFilters(row.category), modelFilters(inSessions))),
     }
   })
   return (
@@ -171,23 +177,23 @@ function Kinds({ report, names, workName, ways }: { report: CompareJsonReport; n
       </>}
       {rows.length > 0 && thin.length > 0 && <p className="cb-hint cb-below">{t(`next.compare.kinds.${by}.few`, { kinds: thin.map(kind => kind.name).join(', ') })}</p>}
       {rows.length === 0 && thin.length > 0 && (
-        <table className="cb-table cb-compare-both">
+        <table className="cb-table cb-compare-both" aria-label={title}>
           <thead><tr><th scope="col">{t('next.over.split.work')}</th>{SIDES.map(which => <th key={which} scope="col" className="r"><i className="cb-dot round" style={{ '--c': COLORS[which] }} /> <span className="cb-cut">{names[which]}</span></th>)}</tr></thead>
           <tbody>{thin.sort((x, y) => Math.min(y.a, y.b) - Math.min(x.a, x.b) || y.a + y.b - x.a - x.b).slice(0, 6).map(kind => <tr key={kind.category}><td>{kind.name}</td>{SIDES.map(which => <td key={which} className="r">{formatCount(kind[which], by === 'cost' ? 'session' : 'edit')}</td>)}</tr>)}</tbody>
         </table>
       )}
       {unpriced > 0 && <p className="cb-hint cb-below">{t('next.compare.kinds.unpriced', { prompts: formatCount(unpriced, 'prompt') })}</p>}
+      {by === 'cost' && prompts!.unplaced >= 0.005 && <p className="cb-hint cb-below">{t('next.compare.kinds.unplaced', { amount: formatMoney(prompts!.unplaced) })}</p>}
     </Card>
   )
 }
 
 /** All they did, by the measures the page always had. What they did differs, so none of it is called better. */
 function Measures({ report, names }: { report: CompareJsonReport; names: Pair<string> }) {
-  const { modelA: a, modelB: b } = report
   const told = (label: string) => { const row = [...report.metrics, ...report.workingStyle].find(entry => entry.label === label); return { a: row?.valueA ?? null, b: row?.valueB ?? null } }
   const share = (n: number) => percentText(n / 100), one = (n: number) => n.toLocaleString(localeTag(), { maximumFractionDigits: 1 })
-  const cost = (n: number) => amountText(n)
-  const each: Array<{ key: string; value: Pair<number | null>; text: (n: number) => string }> = [
+  const cost = (n: number, side: 'a' | 'b') => amountText(n, !!report.prompts && guessed(report.prompts, side))
+  const each: Array<{ key: string; value: Pair<number | null>; text: (n: number, side: 'a' | 'b') => string }> = [
     ...(SIDES.some(side => noPrice(report, side)) ? [] : [{ key: 'call', value: hundred(told('Cost / call')), text: cost }, { key: 'edit', value: told('Cost / edit'), text: cost }]),
     { key: 'clean', value: told('One-shot rate'), text: share },
     { key: 'retries', value: hundred(told('Retry rate')), text: one },
@@ -197,7 +203,7 @@ function Measures({ report, names }: { report: CompareJsonReport; names: Pair<st
   ]
   const rows: DuelRow[] = each.flatMap(({ key, value, text }) => {
     if (value.a === null || value.b === null) return []
-    const texts = { a: text(value.a), b: text(value.b) }, name = t(`next.compare.measure.${key}`)
+    const texts = { a: text(value.a, 'a'), b: text(value.b, 'b') }, name = t(`next.compare.measure.${key}`)
     return [{ key, name, at: halfway(value.a, value.b), text: texts, tip: () => ({ name, lines: SIDES.map(side => ({ name: names[side], amount: texts[side], color: COLORS[side] })), note: t(`next.compare.measure.${key}.is`) }) }]
   })
   const call = rows.find(row => row.key === 'call')
@@ -211,26 +217,26 @@ function Measures({ report, names }: { report: CompareJsonReport; names: Pair<st
 
 /** The rest of what the page always had, for who wants to look something up. */
 function All({ report, names }: { report: CompareJsonReport; names: Pair<string> }) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useKept('models.open', false)
   const { modelA: a, modelB: b } = report
   const days = (model: ModelStats) => { const [from, to] = [model.firstSeen, model.lastSeen].map(at => { const when = new Date(at); return Number.isNaN(when.getTime()) ? null : shortDay(localDateKey(when)) }); return !from || !to ? t('next.over.unknown') : from === to ? from : t('next.dates.range', { from, to }) }
   const amount = (key: string, text: (model: ModelStats, side: 'a' | 'b') => string) => [key, text(a, 'a'), text(b, 'b')] as const
   const style = (key: string, label: string) => { const row = report.workingStyle.find(entry => entry.label === label); return [`next.compare.all.${key}`, ...[row?.valueA, row?.valueB].map(value => value == null ? t('next.over.unknown') : percentText(value / 100))] as unknown as readonly [string, string, string] }
   const tables = [
     [
-      amount('next.over.figures.cost', (model, side) => noPrice(report, side) ? t('next.sess.unpriced') : formatMoney(model.cost)), amount('next.over.figures.calls', model => whole(model.calls)),
+      amount('next.over.figures.cost', (model, side) => noPrice(report, side) ? t('next.sess.unpriced') : costText(model.cost, !!report.prompts && guessed(report.prompts, side))), amount('next.over.figures.calls', model => whole(model.calls)),
       amount('next.compare.all.prompts', model => whole(model.totalTurns)), amount('next.compare.all.edits', model => whole(model.editTurns)), style('fast', 'Fast mode usage'), amount('next.compare.all.days', days),
     ],
     [
-      amount('next.over.figures.newInput', model => formatCompact(model.inputTokens)), amount('next.over.figures.output', model => formatCompact(model.outputTokens)),
-      amount('next.over.figures.cacheRead', model => formatCompact(model.cacheReadTokens)), amount('next.over.figures.cacheWrite', model => formatCompact(model.cacheWriteTokens)),
+      amount('next.over.figures.newInput', model => formatCompact(model.inputTokens)), amount('next.over.figures.cacheWrite', model => formatCompact(model.cacheWriteTokens)),
+      amount('next.over.figures.cacheRead', model => formatCompact(model.cacheReadTokens)), amount('next.over.figures.output', model => formatCompact(model.outputTokens)),
       style('corrected', 'Self-correction'), style('helpers', 'Delegation rate'), style('planning', 'Planning rate'),
     ],
   ]
   return (
     <Card className={open ? undefined : 'cb-compare-closed'} title={t('next.compare.all')} hint={t('next.compare.all.hint')} action={<button type="button" className="cb-link" aria-expanded={open} onClick={() => setOpen(!open)}>{t(open ? 'next.compare.alike.hide' : 'next.compare.alike.show')}</button>}>
       {open && <div className="cb-compare-alike">{tables.map((rows, i) => (
-        <div key={i}><table className="cb-table cb-compare-both">
+        <div key={i}><table className="cb-table cb-compare-both" aria-label={t('next.compare.all')}>
           <thead><tr><th scope="col">{t('next.compare.all.what')}</th>{SIDES.map(side => <th key={side} scope="col" className="r"><i className="cb-dot round" style={{ '--c': COLORS[side] }} /> <span className="cb-cut">{names[side]}</span></th>)}</tr></thead>
           <tbody>{rows.map(([key, x, y]) => <tr key={key}><td>{t(key)}</td><td className="r">{x}</td><td className="r">{y}</td></tr>)}</tbody>
         </table></div>
@@ -282,7 +288,7 @@ function Behind({ prompts, names, toolName, ways }: { prompts: NonNullable<Compa
         <Slopes
           label={t('next.compare.mix')} names={names}
           slopes={mix.rows.map(({ category, name, share }, i) => {
-            const own = name ?? t('next.over.other'), text = { a: percentText(share.a), b: percentText(share.b) }
+            const own = name === null ? t('next.over.other') : kindOfWork(name), text = { a: percentText(share.a), b: percentText(share.b) }
             return { key: category ?? '\0', name: own, share, text, rest: category === null, color: category === null || i > 4 ? 'var(--mute)' : `var(--series-${i + 1})`, tip: () => ({ name: own, lines: SIDES.map(side => ({ name: names[side], amount: text[side], color: COLORS[side] })), note: t('next.compare.mix') }) }
           })}
         />

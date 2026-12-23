@@ -1,8 +1,7 @@
 import { useRef } from 'react'
 
 import { t } from '../../i18n'
-import { formatMoney } from '../../lib/format'
-import { longDay, monthMarks, monthName } from '../text'
+import { longDay, monthMarks, monthName, useCostText } from '../text'
 import { tipOn, useMarks, walkMarks } from './Tip'
 
 /** What a month's name takes of the width. */
@@ -17,6 +16,7 @@ export function Strip({ days, from, to, onOpen }: {
 }) {
   const strip = useRef<HTMLDivElement>(null)
   useMarks(strip)
+  const money = useCostText()
   const top = Math.max(0.01, ...days.map(day => day.cost))
   const last = days.length - 1
   const names = monthMarks(days[0].day, days.length, 12).filter(name => name.at < 0.97)
@@ -29,8 +29,8 @@ export function Strip({ days, from, to, onOpen }: {
           {days.map(({ day, cost, used }, i) => (
             <button
               key={day} type="button" data-mark tabIndex={i === last ? 0 : -1} className={day >= from && day <= to ? 'in' : undefined}
-              style={{ '--v': `${cost > 0 ? Math.max(6, cost / top * 100) : 0}%` }} aria-label={`${longDay(day)}, ${formatMoney(cost)}`} aria-disabled={used ? undefined : true} onClick={used ? () => onOpen(day) : undefined}
-              {...tipOn(() => ({ name: longDay(day), amount: formatMoney(cost), note: !used ? t('next.over.dayUnused') : [cost <= 0 && t('next.over.noPrices'), t('next.over.openDay')].filter(Boolean).join('. ') }))}
+              style={{ '--v': `${cost > 0 ? Math.max(6, cost / top * 100) : 0}%` }} aria-label={`${longDay(day)}, ${money(cost)}`} aria-disabled={used ? undefined : true} onClick={used ? () => onOpen(day) : undefined}
+              {...tipOn(() => ({ name: longDay(day), amount: money(cost), note: !used ? t('next.over.dayUnused') : [cost <= 0 && t('next.over.noPrices'), t('next.over.openDay')].filter(Boolean).join('. ') }))}
             />
           ))}
         </div>

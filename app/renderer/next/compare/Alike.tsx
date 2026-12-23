@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 
 import { cliErrorDisplay } from '../../components/CliErrorPanel'
 import { usePolled } from '../../hooks/usePolled'
@@ -11,12 +11,15 @@ import { localDateKey } from '../../lib/period'
 import { reportMemoKey } from '../../lib/reportMemoKey'
 import type { CohortComparisonReport, CohortFacets, CohortModelReport, CohortObservation, CohortStats, ComparePrompts, DateRange, Period } from '../../lib/types'
 import { sessionRowKey } from '../../sections/Sessions'
+import { kindOfWork } from '../names'
 import { Card } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import { percentText, shortDay } from '../text'
 import { Shares } from './charts'
 import { amountText, cheaper, COLORS, ENOUGH_SESSIONS, sessionName, SIDES, sum, timesScale, type Pair } from './pair'
 import { placeNames } from './days'
+import { Stale } from '../notices/Trouble'
+import { useKept } from '../place'
 
 const SIZES = ['small', 'medium', 'large'] as const
 type Size = typeof SIZES[number]
@@ -52,6 +55,7 @@ type AlikeProps = {
   names: Pair<string>
   period: Period
   provider: string
+  account: string | null
   range: DateRange | null
   refreshToken: number
   /** Where the names of the sessions are. */
@@ -62,7 +66,7 @@ type AlikeProps = {
 
 /** Only edits that are alike: one project, one kind of work, one size. Read when it is opened. */
 export function Alike(props: AlikeProps) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useKept('alike', false)
   return (
     <Card className={open ? undefined : 'cb-compare-closed'} title={t('next.compare.alike')} hint={t('next.compare.alike.hint')} action={<button type="button" className="cb-link" aria-expanded={open} onClick={() => setOpen(!open)}>{t(open ? 'next.compare.alike.hide' : 'next.compare.alike.show')}</button>}>
       {open && <Groups {...props} />}
@@ -70,19 +74,19 @@ export function Alike(props: AlikeProps) {
   )
 }
 
-function Groups({ pair, names, period, provider, range, refreshToken, sessions, toolName, ways }: AlikeProps) {
-  const [project, setProject] = useState(''), [category, setCategory] = useState(''), [size, setSize] = useState<Size | ''>('')
+function Groups({ pair, names, period, provider, account, range, refreshToken, sessions, toolName, ways }: AlikeProps) {
+  const [project, setProject] = useKept('alike.project', ''), [category, setCategory] = useKept('alike.work', ''), [size, setSize] = useKept<Size | ''>('alike.size', '')
   const facets = usePolled<CohortFacets>(
-    () => codeburn.getCompareCohortModels(period, provider, range ?? undefined),
-    [period, provider, range?.from, range?.to, refreshToken],
-    { memoKey: reportMemoKey('cohortmodels-v2', period, provider, range) },
+    () => codeburn.getCompareCohortModels(period, provider, range ?? undefined, false, account),
+    [period, provider, account, range?.from, range?.to, refreshToken],
+    { memoKey: reportMemoKey('cohortmodels-v2', period, provider, range, account ?? '') },
   )
   // A project that is gone in these days would find nothing, and nobody could see why.
   const where = facets.data?.projects.some(({ id }) => id === project) ? project : ''
   const report = usePolled<CohortComparisonReport>(
-    () => codeburn.getCompareCohort(period, provider, pair.a, pair.b, range ?? undefined, where ? [where] : undefined, category || undefined),
-    [period, provider, pair.a, pair.b, range?.from, range?.to, where, category, refreshToken],
-    { memoKey: reportMemoKey('cohort-v2', period, provider, range, JSON.stringify([pair.a, pair.b, where, category])) },
+    () => codeburn.getCompareCohort(period, provider, pair.a, pair.b, range ?? undefined, where ? [where] : undefined, category || undefined, false, account),
+    [period, provider, account, pair.a, pair.b, range?.from, range?.to, where, category, refreshToken],
+    { memoKey: reportMemoKey('cohort-v2', period, provider, range, JSON.stringify([pair.a, pair.b, where, category, account])) },
   )
   const { data } = report, error = report.error ?? facets.error
   const sizes = useMemo(() => data && sizesOf([...data.modelA.observations, ...data.modelB.observations]), [data])
@@ -97,21 +101,21 @@ function Groups({ pair, names, period, provider, range, refreshToken, sessions, 
       </select>
       <select className="cb-select" aria-label={t('next.over.split.work')} value={category} onChange={event => setCategory(event.target.value)}>
         <option value="">{t('next.compare.alike.kinds')}</option>
-        {facets.data?.categories.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+        {facets.data?.categories.map(({ id, label }) => <option key={id} value={id}>{kindOfWork(label)}</option>)}
       </select>
       <select className="cb-select" aria-label={t('next.compare.alike.size')} value={only} disabled={!sizes} onChange={event => setSize(event.target.value as Size | '')}>
         <option value="">{t('next.compare.alike.size.any')}</option>
         {sizes && SIZES.map(which => <option key={which} value={which}>{band(which)}</option>)}
       </select>
     </div>
-    {error && <p className="cb-hint cb-compare-old" role="status">{data ? `${t('shell.stale.refreshFailed')} · ` : ''}{cliErrorDisplay(error).message}</p>}
+    {error && (data ? <Stale error={error} className="cb-compare-old" /> : <p className="cb-hint cb-compare-old" role="status">{cliErrorDisplay(error).message}</p>)}
     {data ? <Group data={data} band={only && sizes ? sizes[only] : null} names={names} sessions={sessions} toolName={toolName} places={places} ways={ways} />
       : !error && <div className="cb-ghost" role="status" aria-label={t('next.over.loading')}><i /><i /><i /><i /></div>}
   </>
 }
 
 function Group({ data, band, names, sessions, toolName, places, ways }: { data: CohortComparisonReport; band: VolumeBand | null; names: Pair<string>; sessions: ComparePrompts['sessions'] | undefined; toolName: (id: string) => string; places: Map<string, string>; ways: Ways }) {
-  const [all, setAll] = useState(false)
+  const [all, setAll] = useKept('alike.all', false)
   const side = (model: CohortModelReport) => {
     const { kept, outsideBand, missingMeasure } = applyVolumeBand(model.observations, band)
     return { model, kept, outsideBand, missingMeasure, stats: band ? computeBandCohortStats(model.model, kept) : model.stats }
@@ -172,7 +176,7 @@ function Group({ data, band, names, sessions, toolName, places, ways }: { data: 
           <p className="cb-hint">{t('next.compare.alike.chart')}</p>
         </div>
       )}
-      <div><table className="cb-table cb-compare-both">
+      <div><table className="cb-table cb-compare-both" aria-label={t('next.compare.alike')}>
         <thead><tr><th scope="col">{t('next.compare.alike.one')}</th>{SIDES.map(which => <th key={which} scope="col" className="r"><i className="cb-dot round" style={{ '--c': COLORS[which] }} /> <span className="cb-cut">{names[which]}</span></th>)}</tr></thead>
         <tbody>{rows.map(([key, of]) => <tr key={key}><td>{t(`next.compare.alike.${key}`)}</td>{SIDES.map(which => <td key={which} className="r">{of(both[which].stats)}</td>)}</tr>)}</tbody>
       </table></div>

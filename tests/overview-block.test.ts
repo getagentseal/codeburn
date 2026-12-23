@@ -19,7 +19,7 @@ function day(date: string, cost: number, o: { tokens?: number; models?: Record<s
   return entry
 }
 
-type CallSpec = { at: string; cost: number; tokens?: number; model?: string; tool?: string; estimated?: boolean }
+type CallSpec = { at: string; cost: number; tokens?: number; written?: number; model?: string; tool?: string; estimated?: boolean }
 type TurnSpec = { calls: CallSpec[]; prompt?: string; work?: TaskCategory; branch?: string; edits?: boolean; retries?: number }
 let made = 0
 function session(turns: TurnSpec[], o: { id?: string; title?: string; helper?: boolean } = {}): SessionSummary {
@@ -34,7 +34,7 @@ function session(turns: TurnSpec[], o: { id?: string; title?: string; helper?: b
     modelBreakdown: breakdown, toolBreakdown: {}, mcpBreakdown: {}, bashBreakdown: {}, categoryBreakdown: {} as SessionSummary['categoryBreakdown'], skillBreakdown: {}, subagentBreakdown: {},
     turns: turns.map((t): ClassifiedTurn => ({
       userMessage: t.prompt ?? '', timestamp: t.calls[0]!.at, sessionId: id, category: t.work ?? 'coding', retries: t.retries ?? 0, hasEdits: t.edits ?? false, ...(t.branch ? { gitBranch: t.branch } : {}),
-      assistantCalls: t.calls.map(c => ({ provider: c.tool ?? 'claude', deduplicationKey: c.at, model: c.model ?? 'Opus 4.8', costUSD: c.cost, ...(c.estimated ? { isEstimated: true } : {}), timestamp: c.at, usage: { inputTokens: c.tokens ?? 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, webSearchRequests: 0 } })) as ClassifiedTurn['assistantCalls'],
+      assistantCalls: t.calls.map(c => ({ provider: c.tool ?? 'claude', deduplicationKey: c.at, model: c.model ?? 'Opus 4.8', costUSD: c.cost, ...(c.estimated ? { isEstimated: true } : {}), timestamp: c.at, usage: { inputTokens: c.tokens ?? 0, outputTokens: c.written ?? 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, webSearchRequests: 0 } })) as ClassifiedTurn['assistantCalls'],
     })),
   } as unknown as SessionSummary
 }
@@ -308,6 +308,63 @@ describe('the Overview block', () => {
     expect(total.sessions).toBe(3)
   })
 
+  it('knows when the number of sessions is exact, because those that are still there hold every call of every day', () => {
+    const at = local('2026-12-16', '09:00'), calls = [{ at, cost: 2 }, { at, cost: 1 }]
+    const all = (days: DailyEntry[], over: Partial<OverviewPeriod> = {}) => build({ ...period('2026-12-15', '2026-12-17', days, [project('app', [session([{ calls }])])]), ...over }).total.everySession
+    const of = (date: string, count: number) => ({ ...day(date, 3), calls: count })
+    expect(all([of('2026-12-16', 2)])).toBe(true)
+    expect(all([of('2026-12-16', 3)])).toBeUndefined()
+    expect(all([of('2026-12-15', 1), of('2026-12-16', 1)])).toBeUndefined()
+    expect(all([of('2026-12-16', 2)], { sessions: 2 })).toBeUndefined()
+    const now = period('2026-12-16', '2026-12-16', [day('2026-12-16', 3)]), before = (count: number) => build(now, period('2026-12-15', '2026-12-15', [{ ...day('2026-12-15', 3), calls: count }], [project('app', [session([{ calls: [{ at: local('2026-12-15', '09:00'), cost: 3 }] }])])])).before!.everySession
+    expect([before(1), before(2)]).toEqual([true, undefined])
+  })
+
+  describe('when the sessions of one day were at work', () => {
+    const at = (time: string, on = '2026-12-20') => local(on, time), minute = (time: string, on = '2026-12-20') => Math.floor(Date.parse(at(time, on)) / 60_000)
+    const calls = (...times: string[]): TurnSpec => ({ calls: times.map(time => ({ at: at(time), cost: 1 })) })
+    const course = (sessions: SessionSummary[], from = '2026-12-20', to = from) => build(period(from, to, [day('2026-12-20', 9)], [project('app', sessions)])).sessions.course
+
+    it('leaves out silence of more than a quarter of an hour', () => {
+      expect(course([session([calls('09:00', '09:15', '09:30'), calls('09:46:00', '09:50')])])).toEqual([{ at: ['09:00', '09:30', '09:46', '09:50'].map(time => minute(time)) }])
+      expect(course([session([calls('09:00', '09:15:01')])])).toEqual([{ at: ['09:00', '09:00', '09:15', '09:15'].map(time => minute(time)) }])
+    })
+
+    it('counts what its helpers did, however they are ordered, and keeps the order of the list', () => {
+      const helper = Object.assign(session([calls('09:40', '09:55')], { id: 'a', helper: true }), { lineage: { role: 'child', evidence: 'provider-recorded', parentSessionId: 'main' } as const })
+      const block = build(period('2026-12-20', '2026-12-20', [day('2026-12-20', 9)], [project('app', [session([calls('12:00')], { id: 'small' }), helper, session([calls('09:00', '09:10'), calls('09:25', '10:05')], { id: 'main' })])]))
+      expect(block.sessions.list.map(([id]) => id)).toEqual(['main', 'small'])
+      expect(block.sessions.course).toEqual([{ at: ['09:00', '10:05'].map(time => minute(time)) }, { at: [minute('12:00'), minute('12:00')] }])
+    })
+
+    it('stays inside the day for a prompt that ran past midnight', () => {
+      const late: TurnSpec = { calls: [{ at: at('23:55', '2026-12-19'), cost: 1 }, { at: at('00:06'), cost: 1 }] }
+      expect(course([session([late])])).toEqual([{ at: [minute('00:00'), minute('00:06')] }])
+      const early: TurnSpec = { calls: [{ at: at('23:55'), cost: 1 }, { at: at('00:06', '2026-12-21'), cost: 1 }] }
+      expect(course([session([early])])).toEqual([{ at: [minute('23:55'), minute('23:59')] }])
+      expect(course([session([{ calls: [{ at: at('12:00', '2026-12-19'), cost: 1 }] }, calls('08:00')])])).toEqual([{ at: [minute('08:00'), minute('08:00')] }])
+    })
+
+    it('knows no time for a tool that only knows its days, and says nothing about several days', () => {
+      expect(course([session([{ calls: [{ at: at('00:00'), cost: 1, tool: 'vercel-gateway' }] }])])).toEqual([{ at: [] }])
+      expect(course([session([calls('09:00')])], '2026-12-19', '2026-12-20')).toBeUndefined()
+    })
+
+    it('compares what the reading of a call of its last model cost at first and lately', () => {
+      const run = (costs: number[], model = 'claude-opus-4-8'): TurnSpec => ({ calls: costs.map(cost => ({ at: at('09:00'), cost, tokens: 1000, model })) })
+      const early = [9, 0.1, 0.2, 0.3, 0.1], middle = Array.from({ length: 10 }, () => 5), late = [0.6, 0.7, 0.5, 0, 0.9, 0.6]
+      expect(course([session([run(early), run(middle), run(late)])])![0]!.call).toEqual([0.2, 0.6])
+      expect(course([session([run([9, 9, 9, 9, 9], 'claude-fable-5'), run(early), run(middle), run(late)])])![0]!.call).toEqual([0.2, 0.6])
+      expect(course([session([run(early), run(middle.slice(1)), run(late)])])![0]).not.toHaveProperty('call')
+    })
+
+    it('does not take more writing for a longer conversation', () => {
+      // An Opus 4.8 token written costs five times one read.
+      const run = (count: number, written: number): TurnSpec => ({ calls: Array.from({ length: count }, () => ({ at: at('09:00'), cost: (1000 + 5 * written) / 1000, tokens: 1000, written, model: 'claude-opus-4-8' })) })
+      expect(course([session([run(10, 0), run(10, 1000)])])![0]!.call).toEqual([1, 1])
+    })
+  })
+
   it('marks an estimate, counts the prompts of a person and names the costliest model', () => {
     const at = local('2026-12-20', '09:00')
     const main = { ...session([{ calls: [{ at, cost: 1 }, { at, cost: 3, model: 'Haiku 5.5' }] }, { calls: [{ at, cost: 1 }] }], { id: 'main' }), totalEstimatedCostUSD: 5 }
@@ -332,9 +389,17 @@ describe('the Overview block', () => {
   it('says how much of each name is an estimate, by call', () => {
     const at = local('2026-12-15', '10:00:00')
     const work = session([{ calls: [{ at, cost: 3, model: 'Opus 5' }, { at, cost: 1, estimated: true, model: 'Kimi K3' }] }])
-    const { splits } = build(period('2026-12-15', '2026-12-15', [day('2026-12-15', 4, { models: { 'Opus 5': { cost: 3, tokens: 1 }, 'Kimi K3': { cost: 1, tokens: 1 } }, projects: { app: 4 } })], [project('app', [work])]))
+    const { splits, estimated } = build(period('2026-12-15', '2026-12-15', [day('2026-12-15', 4, { models: { 'Opus 5': { cost: 3, tokens: 1 }, 'Kimi K3': { cost: 1, tokens: 1 } }, projects: { app: 4 } })], [project('app', [work])]))
     expect(splits.model.rows.map(row => [row.name, row.estimated])).toEqual([['Opus 5', undefined], ['Kimi K3', 1]])
     expect(splits.project.rows[0]).toMatchObject({ name: 'app', cost: 4, estimated: 1 })
+    expect(estimated).toEqual([[10, 1]])
+  })
+
+  it('says which days hold estimates, and nothing when none does', () => {
+    const guess = local('2026-12-16', '10:00:00'), sure = local('2026-12-15', '10:00:00')
+    const over = (estimated: boolean) => build(period('2026-12-15', '2026-12-17', [day('2026-12-15', 3), day('2026-12-16', 2)], [project('app', [session([{ calls: [{ at: sure, cost: 3 }, { at: guess, cost: 2, estimated }] }])])]))
+    expect(over(true)).toMatchObject({ estimated: [[1, 2]], hours: { cells: [[0, 10, 3], [1, 10, 2, 2]] } })
+    expect(over(false)).not.toHaveProperty('estimated')
   })
 
   it('names a session without a title by the first prompt somebody typed', () => {

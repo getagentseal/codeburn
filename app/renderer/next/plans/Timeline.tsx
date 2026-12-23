@@ -1,4 +1,4 @@
-import { Fragment, useRef, useState } from 'react'
+import { Fragment, useRef } from 'react'
 
 import { ProviderLogo } from '../../components/ProviderLogo'
 import { t } from '../../i18n'
@@ -6,9 +6,11 @@ import { localDateKey } from '../../lib/period'
 import { tipOn, useMarks, walkMarks } from '../charts/Tip'
 import { useWidth } from '../charts/Columns'
 import { Segments } from '../frame/Segments'
+import { limitName } from '../names'
 import { Card } from '../overview/Card'
 import type { PlanLook } from '../overview/plans'
 import { lookText, plansTitle, REASONS } from '../overview/side'
+import { useKept } from '../place'
 import { clockText, dayTick, momentText, pastText, percentText } from '../text'
 import { keyed, laneOf, marksOf, type Limit } from './rules'
 import { inRow, roomOf, sentences } from './words'
@@ -30,8 +32,8 @@ function moreText({ look, plan }: Limit, now: number): string {
 
 /** Every plan with its limits over the next hours or days. */
 export function Timeline({ plans, limits, silent, chosen, onChoose, now }: { plans: PlanLook[]; limits: Limit[]; /** Plans that report no limits. */ silent: string[]; chosen: string | undefined; onChoose: (key: string) => void; now: number }) {
-  const [ahead, setAhead] = useState<keyof typeof SPANS>('week')
-  const [open, setOpen] = useState<string[]>([])
+  const [ahead, setAhead] = useKept<keyof typeof SPANS>('ahead', 'week')
+  const [open, setOpen] = useKept<string[]>('lanes', [])
   const box = useRef<HTMLDivElement>(null), axis = useRef<HTMLDivElement>(null)
   useMarks(box)
   const span = SPANS[ahead], marks = marksOf(now, span)
@@ -66,10 +68,10 @@ export function Timeline({ plans, limits, silent, chosen, onChoose, now }: { pla
                 return (
                   <button
                     key={limit.key} type="button" data-mark tabIndex={limit.key === chosen ? 0 : -1} aria-pressed={limit.key === chosen} className={limit.first ? 'cb-row cb-plans-lane first' : 'cb-row cb-plans-lane'} onClick={() => onChoose(limit.key)}
-                    aria-label={[plan.name, look.name, used && t('next.plans.used', { share: used }), words, more].filter(Boolean).join(', ')}
-                    {...tipOn(() => ({ name: `${plan.name}, ${look.name}`, amount: used && t('next.plans.used', { share: used }), note: sentences([words, more, plan.readAt !== undefined && !plan.old && t('next.plans.read', { when: pastText(plan.readAt, now) })]) }))}
+                    aria-label={[plan.name, limitName(look.name), used && t('next.plans.used', { share: used }), words, more].filter(Boolean).join(', ')}
+                    {...tipOn(() => ({ name: `${plan.name}, ${limitName(look.name)}`, amount: used && t('next.plans.used', { share: used }), note: sentences([words, more, plan.readAt !== undefined && !plan.old && t('next.plans.read', { when: pastText(plan.readAt, now) })]) }))}
                   >
-                    <span className="who">{limit.first && name}<small className="cb-cut">{look.name}</small></span>
+                    <span className="who">{limit.first && name}<small className="cb-cut">{limitName(look.name)}</small></span>
                     <b className="cb-r">{used}</b>
                     <span className="lane" style={lines}>
                       <span className="cb-ahead">

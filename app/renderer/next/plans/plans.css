@@ -1,6 +1,3 @@
-/* figures with long amounts */
-.cb .cb-plans-long > .cb-figures { --n: 3 !important; }
-.cb .cb-plans-long > .cb-figures > :first-child { grid-column: span var(--first-3, 1); }
 .cb .cb-plans-card > .cb-head:last-child { margin-bottom: 0; }
 
 /* the plans over the next hours or days */
@@ -74,7 +71,7 @@
 .cb .cb-plans-budget > p > b { font-weight: 600; max-width: 100%; }
 .cb .cb-plans-budget > p > .cb-link { margin-left: auto; }
 .cb .cb-plans-budget > small { display: block; margin-top: 6px; font-size: 13px; }
-.cb .cb-plans-add { align-items: flex-end; }
+.cb .cb-plans-add { align-items: flex-end; margin-bottom: var(--space-12); }
 .cb .cb-plans-add label { display: grid; gap: 4px; font-size: 13px; color: var(--sub); }
 .cb .cb-plans-add small { flex-basis: 100%; font-size: 13px; }
 

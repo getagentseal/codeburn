@@ -26,7 +26,7 @@ async function show(answer: MenubarPayload | object | null = fullAnswer(), over:
   if (answer === null) mocks.getBreakdown.mockReturnValue(new Promise(() => {}))
   else if ('current' in answer) mocks.getBreakdown.mockResolvedValue(answer)
   else mocks.getBreakdown.mockRejectedValue(answer)
-  const props: BreakdownProps = { view: 'spend', period: 'week', provider: 'all', range: null, overview: polled(shortAnswer()), configSource: null, project: false, ready: true, refreshToken: 0, ways, ...over }
+  const props: BreakdownProps = { view: 'spend', period: 'week', provider: 'all', range: null, overview: polled(shortAnswer()), configSource: null, project: false, covers: null, ready: true, refreshToken: 0, ways, ...over }
   const view = render(<BreakdownPage {...props} />)
   await act(async () => { await Promise.resolve() })
   return { ...view, again: async (next: Partial<BreakdownProps>) => { view.rerender(<BreakdownPage {...props} {...next} />); await act(async () => { await Promise.resolve() }) } }
@@ -55,7 +55,7 @@ afterEach(() => { cleanup(); vi.useRealTimers(); vi.clearAllMocks() })
 describe('the first lines', () => {
   it('say what was used and what most of it went to', async () => {
     await show()
-    expect(figures()).toEqual([['Cost at API prices', '$100.00', '25% more than the 7 days before ($80.00)'], ['Costliest project', 'api', '70% of the cost'], ['Costliest model', 'Opus 5.5', '60% of the cost'], ['Costliest work', 'Coding', '80% of the cost'], ['Costliest branch', 'main', '70% of the cost']])
+    expect(figures()).toEqual([['Cost at API prices', '$100.00', '25% more than the 7 days before ($80.00)'], ['Costliest project', 'api', '70% of the cost'], ['Costliest model', 'Opus 5.5', '60% of the cost'], ['Costliest work', 'Coding', '80% of the cost'], ['Costliest branch', 'main', 'In api, 70% of the cost']])
   })
   it('leave out the project the page is filtered by', async () => {
     await show(fullAnswer(), { project: true })
@@ -113,6 +113,21 @@ describe('the split', () => {
     expect(areas().map(area => area.getAttribute('aria-label'))).toEqual(['api, $70.00, 70% of the cost, +75%', 'site, $25.00, 25% of the cost, −32%', 'Not recorded, $5.00, 5% of the cost, +67%'])
     expect(areas()[2]!.className).toContain('cb-hatch')
   })
+  it('names kinds of work in the language of the app', async () => {
+    setCurrentLocale('fr')
+    await show()
+    fireEvent.click(within(screen.getByRole('group', { name: 'Répartir par' })).getByRole('button', { name: 'Type de travail' }))
+    expect(rows().map(row => row[0])).toEqual(['Code', 'Débogage'])
+    expect(document.body.textContent).not.toMatch(/Coding|Debugging/)
+  })
+  it('names the tool of a command as the app does, also in the title', async () => {
+    const answer = fullAnswer(), { rows: commands } = answer.overview!.breakdown!.uses.command
+    commands.unshift({ ...commands[0]!, name: 'cursor:edit', uses: 90 })
+    await show(answer)
+    by('Command')
+    expect(title()).toBe('edit (Grok Build) was called the most, 90 times')
+    expect(main().textContent).not.toContain('cursor')
+  })
   it('counts commands, skills and helpers, and never gives them a share of the cost', async () => {
     await show()
     by('Command')
@@ -128,6 +143,17 @@ describe('the split', () => {
     by('Helper')
     expect(title()).toBe('Runs by helper')
     expect(rows().map(row => row[3])).toEqual(['$2.00', ''])
+    expect(one().textContent).not.toContain('No start of it')
+  })
+  it('has a helper that only worked in these days, and says that it was not started in them', async () => {
+    const some = sampleBreakdown()
+    some.uses.helper.rows[1] = { name: 'Plan', uses: 0, cost: 7.5, sessions: 1, calls: 0, known: 0, over: [], in: {}, top: [] }
+    await show(fullAnswer(some))
+    by('Helper')
+    expect(rows()[1]).toEqual(['Plan', '', '1', '$7.50', '', '0'])
+    fireEvent.click(screen.getByRole('button', { name: 'Plan' }))
+    expect(one().textContent).toContain('0 runs')
+    expect(one().textContent).toContain('Its own work cost $7.50. No start of it is recorded here, only its cost.')
   })
   it('gives no change where there is nothing to compare with', async () => {
     await show(fullAnswer(sampleBreakdown(), {}, sampleBlock({ before: null })))
@@ -202,6 +228,7 @@ describe('one name', () => {
     const marks = [...one().querySelectorAll('[data-mark]')]
     expect(marks.map(mark => mark.getAttribute('aria-label'))).toHaveLength(8)
     expect(marks[1]!.getAttribute('aria-label')).toBe('Wednesday, December 16, $50.00')
+    expect([...one().querySelectorAll('.cb-column > span')].at(-1)!.textContent).toBe('Today')
     fireEvent.pointerEnter(marks[0]!)
     expect(tip()).toBe('Tuesday, December 15Nothing used')
   })
@@ -241,6 +268,14 @@ describe('one name', () => {
     some.splits.project!.rows[1]!.estimated = 20
     await show(fullAnswer(some))
     expect(rows().map(row => row.at(-1))).toEqual(['$70.00', '~$25.00', '$5.00'])
+    expect(one().textContent).not.toContain('~$')
+    cleanup(); clearPolledMemo()
+    some.splits.project!.rows[0]!.estimated = 60
+    await show(fullAnswer(some, {}, { ...sampleBlock(), estimated: [[1, 50]] }))
+    expect(one().textContent).toContain('~$70.00 70% of the cost, +75% from ~$40.00')
+    // The list of sessions knows the first and the last to be none.
+    expect([...one().querySelectorAll('.cb-list .r')].map(cell => cell.textContent)).toEqual(['Cost', '$30.00', '~$20.00', '$5.00'])
+    expect([...one().querySelectorAll('.cb-columns [data-mark]')].map(mark => mark.getAttribute('aria-label')!.split(', ').at(-1)).filter(text => text?.includes('$'))).toEqual(['~$50.00', '$20.00'])
   })
 })
 
@@ -250,7 +285,7 @@ describe('the ways on', () => {
   it('filter the app by a project, a tool or an account', async () => {
     await show()
     fireEvent.click(only()!)
-    expect(ways.project).toHaveBeenCalledWith({ name: 'api', path: '/w/api' })
+    expect(ways.project).toHaveBeenCalledWith({ name: 'api', path: '/w/api', label: 'api' })
     fireEvent.click(sessions()!)
     expect(ways.sessions).toHaveBeenLastCalledWith(projectFilters('/w/api'))
     by('Tool')
@@ -288,6 +323,13 @@ describe('the ways on', () => {
     fireEvent.click(screen.getByText('Fix the login'))
     expect(ways.sessions).toHaveBeenCalledWith(sessionFilters({ provider: 'claude', sessionId: 's1' }), 'claude\u0000-w-api\u0000s1')
   })
+  it('open the session of the account it is of, where two have one with the same id', async () => {
+    const some = sampleBreakdown()
+    some.sessions[1] = ['s1', 'claude', '-w-api', 5, 1, 0, 20, '', 'claude-config:2']
+    await show(fullAnswer(some))
+    fireEvent.click(screen.getByText('Claude in api'))
+    expect(ways.sessions).toHaveBeenCalledWith(sessionFilters({ provider: 'claude', sessionId: 's1' }), 'claude\u0000-w-api\u0000s1\u0000claude-config:2')
+  })
   it('compare models, set a price, and open a part of the grid', async () => {
     const some = sampleBreakdown()
     some.models.push(sampleModel('Gateway', 0, { unpriced: true }))
@@ -305,7 +347,7 @@ describe('the ways on', () => {
 describe('the models', () => {
   it('say what they read and wrote and what it cost', async () => {
     await show()
-    expect(card(/^40% of the cost is writing to the cache$/).querySelector('.cb-legend')!.textContent).toBe('New input$20.00, 20%Written to cache$40.00, 40%Read from cache$10.00, 10%Output$30.00, 30%')
+    expect(card(/^40% of the cost is writing to the cache$/).querySelector('.cb-legend')!.textContent).toBe('New input~$20.00, 20%Written to cache~$40.00, 40%Read from cache~$10.00, 10%Output~$30.00, 30%')
     expect(rows('.cb-breakdown-tokens')).toEqual([
       ['Opus 5.5Claude', '100', '100K', '40K', '900K', '50K12K thinking', '', '$60.00'], ['Sonnet 5Claude, Codex', '200', '200K', '80K', '1.8M', '100K', '', '~$30.00'], ['Haiku 4.5Claude', '100', '100K', '40K', '900K', '50K', '', '$10.00'],
     ])
@@ -314,6 +356,15 @@ describe('the models', () => {
   it('tell a free model from one without a price', async () => {
     await show(fullAnswer(sampleBreakdown({ models: [sampleModel('Opus 5.5', 60), sampleModel('Llama', 0, { saved: 2 }), sampleModel('Gateway', 0, { unpriced: true }), sampleModel('Flat', 0)] })))
     expect(rows('.cb-breakdown-tokens').map(row => row.at(-1))).toEqual(['$60.00', 'Free', 'Set a price', '$0.00'])
+  })
+  it('say what they leave out because its session files are gone, and only then', async () => {
+    const left = '$40.00 of the cost comes from sessions whose files are gone, so it is left out here.', said = () => [...document.querySelectorAll('.cb-tile')].filter(tile => tile.textContent!.includes(left)).map(tile => tile.querySelector('table, .cb-breakdown-grid')!.className)
+    await show()
+    expect(document.body.textContent).not.toContain('left out here')
+    cleanup(); clearPolledMemo()
+    const { models, work } = sampleBreakdown()
+    await show(fullAnswer(sampleBreakdown({ models: models.filter(row => row.name === 'Opus 5.5'), work: work.filter(row => row.name === 'Opus 5.5') })))
+    expect(said()).toEqual(['cb-table cb-breakdown-tokens', 'cb-breakdown-grid'])
   })
   it('say that a part can not be split', async () => {
     await show(fullAnswer(sampleBreakdown({ models: [sampleModel('Opus 5.5', 95), sampleModel('Haiku 4.5', 5, { parts: undefined })] })))

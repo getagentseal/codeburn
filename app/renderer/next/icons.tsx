@@ -47,6 +47,7 @@ const GLYPHS = {
   more: <><circle className="in" cx="4.5" cy="10" r="1.5"/><circle className="in" cx="10" cy="10" r="1.5"/><circle className="in" cx="15.5" cy="10" r="1.5"/></>,
   search: <><circle cx="8.75" cy="8.75" r="5.5"/><path d="M12.9 12.9L17 17"/></>,
   filter: <><path d="M3.25 5.5h13.5M6 10h8M8.75 14.5h2.5"/></>,
+  arrange: <><rect className="on" x="3" y="3.5" width="8.5" height="5.5" rx="1.4"/><rect x="14" y="3.5" width="3" height="5.5" rx="1"/><rect x="3" y="11.5" width="3" height="5" rx="1"/><rect x="8.5" y="11.5" width="8.5" height="5" rx="1.4"/></>,
   refresh: <><path d="M16.25 10a6.25 6.25 0 1 1-1.85-4.45l1.85 1.85M16.25 3.5v3.9h-3.9"/></>,
   undo: <><path d="M7 3.75L3.25 7.5 7 11.25M3.5 7.5h8a4.5 4.5 0 0 1 0 9H7.5"/></>,
   swap: <><path d="M3.5 6.75h12.25M12.75 3.75l3 3-3 3M16.5 13.25H4.25M7.25 10.25l-3 3 3 3"/></>,

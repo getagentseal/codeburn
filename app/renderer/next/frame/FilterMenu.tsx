@@ -1,10 +1,11 @@
-import { useEffect, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react'
 
 import { ProviderLogo } from '../../components/ProviderLogo'
 import { projectsLoaded, useProjectChoice, type TransientProject } from '../../components/ProjectScopePicker'
 import type { ProviderOption } from '../../components/ProviderPop'
 import { t } from '../../i18n'
 import type { ClaudeConfigSelector, Scope } from '../../lib/types'
+import { placeNames } from '../compare/days'
 
 /** What the numbers are limited to besides their dates, and how to change it. */
 export type Filters = {
@@ -23,6 +24,8 @@ export type Filters = {
   /** Paired computers can't be filtered by project. */
   scopeLocked?: boolean
   onScope?: (scope: Scope) => void
+  /** The page only knows this computer: all of them can be turned off here, not on. */
+  scopeElsewhere?: boolean
   /** The editor's own scope control. */
   host?: ReactNode
 }
@@ -31,7 +34,10 @@ type Choice = { value: string; label: string; icon?: ReactNode; note?: string; t
 
 export function FilterMenu({ filters }: { filters: Filters }) {
   const { accounts, onAccount, onProject, onScope, host } = filters
-  const second = (accounts && onAccount) || onScope || host
+  // Turned off, the choice stays until the menu is closed: the focus is on it.
+  const [on] = useState(filters.scope === 'combined')
+  const computers = !filters.scopeElsewhere || on ? onScope : undefined
+  const second = (accounts && onAccount) || computers || host
   return (
     <div className="cb-groups">
       <Group
@@ -54,12 +60,12 @@ export function FilterMenu({ filters }: { filters: Filters }) {
             hint={filters.accountInPart ? t('next.filter.accountHint') : undefined}
           />
         )}
-        {onScope && (
+        {computers && (
           <Group
             label={t('next.filter.computers')}
             value={filters.scope ?? 'local'}
             choices={[{ value: 'local', label: t('next.filter.thisComputer') }, ...(filters.scopeLocked ? [] : [{ value: 'combined', label: t('next.filter.allComputers') }])]}
-            onChange={value => onScope(value === 'combined' ? 'combined' : 'local')}
+            onChange={value => computers(value === 'combined' ? 'combined' : 'local')}
             hint={filters.scopeLocked ? t('next.filter.computersLocked') : undefined}
           />
         )}
@@ -71,7 +77,7 @@ export function FilterMenu({ filters }: { filters: Filters }) {
 }
 
 function Projects({ value, onSelect }: { value: TransientProject | null; onSelect: (project: TransientProject | null) => void }) {
-  const choice = useProjectChoice(value, onSelect)
+  const choice = useProjectChoice(value, onSelect, placeNames)
   // Every other choice would wait behind this read, so it starts when someone turns to the projects.
   const ask = () => { if (!choice.asked || choice.failed) choice.load() }
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -101,7 +107,7 @@ function Projects({ value, onSelect }: { value: TransientProject | null; onSelec
 
 /** Exactly one is on. The arrow keys move inside it, Tab goes on to the next.
  *  From its search field, down goes to the first one and Enter chooses it. */
-function Group({ label, value, choices, onChange, onReach, hint, search, wide, autoFocus }: {
+export function Group({ label, value, choices, onChange, onReach, hint, search, wide, autoFocus }: {
   label: string
   value: string
   choices: Choice[]

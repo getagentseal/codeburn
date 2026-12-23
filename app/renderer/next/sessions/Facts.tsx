@@ -6,6 +6,7 @@ import { formatMoney, isEstimatedCost } from '../../lib/format'
 import { codeburn } from '../../lib/ipc'
 import { formatStepDuration } from '../../lib/story'
 import type { SessionDrillRow, SessionRow, SessionWhy } from '../../lib/types'
+import { tokenKinds } from '../kinds'
 import { Card } from '../overview/Card'
 import { percentText, plainDay, shortDay } from '../text'
 import { pullName } from './chips'
@@ -54,7 +55,7 @@ export function Facts({ row, rows, why, results, workName, onOpen, half }: { row
     const paid = list.filter(entry => entry.cost > 0), rest = paid.slice(most)
     return [...paid.slice(0, most).map(entry => `${entry.label} ${amount(entry.cost)}`), ...rest.length ? [`${t('next.sess.fact.others', { count: rest.length })} ${amount(sum(rest, entry => entry.cost))}`] : []].join(', ')
   }
-  const paid = sum(split.categories, entry => entry.cost)
+  const paid = sum(split.categories, entry => entry.cost), names = new Map<string, string>(tokenKinds().map(({ kind, name }) => [kind, name]))
   const part = listDiffers(row, why), models = why && (part || !split.models.length) ? modelsOf(why) : split.models
   const cache = cacheOf(row, why)
   const helpers = [...row.subagents ?? []].sort((a, b) => b.cost - a.cost), sent = why ? why.turns.flatMap(turn => turn.helpers) : []
@@ -82,7 +83,7 @@ export function Facts({ row, rows, why, results, workName, onOpen, half }: { row
   ]
   return (
     <Card wide={half ? 'three' : undefined} title={t('next.sess.facts')} hint={part ? t('next.sess.facts.part', { amount: formatMoney(row.cost) }) : hint}>
-      <dl className="cb-terms">{lines.map(([key, text]) => text && <div key={key}><dt>{t(`next.sess.fact.${key}.name`)}</dt><dd>{text}</dd></div>)}</dl>
+      <dl className="cb-terms">{lines.map(([key, text]) => text && <div key={key}><dt>{names.get(key) ?? t(`next.sess.fact.${key}.name`)}</dt><dd>{text}</dd></div>)}</dl>
     </Card>
   )
 }

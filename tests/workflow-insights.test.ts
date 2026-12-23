@@ -184,9 +184,11 @@ describe('medianTimeToFirstEditMs', () => {
     expect(medianTimeToFirstEditMs([project([mk('a', 10), mk('b', 20), mk('c', 30), mk('d', 40)])])).toBe(25_000)
   })
 
-  it('clamps out-of-order timestamps to zero', () => {
-    const s = session('s1', [turn({ timestamp: '2026-05-05T00:01:00.000Z', calls: [edit('2026-05-05T00:00:00.000Z')] })])
-    expect(medianTimeToFirstEditMs([project([s])])).toBe(0)
+  it('leaves out sessions whose times say nothing: all at one moment, or running backward', () => {
+    const at = (id: string, first: string) => session(id, [turn({ timestamp: '2026-05-05T00:01:00.000Z', calls: [edit(first)] })])
+    const same = at('s1', '2026-05-05T00:01:00.000Z'), back = at('s2', '2026-05-05T00:00:00.000Z')
+    expect(medianTimeToFirstEditMs([project([same, back])])).toBeNull()
+    expect(medianTimeToFirstEditMs([project([same, back, at('s3', '2026-05-05T00:01:20.000Z')])])).toBe(20_000)
   })
 
   it('returns null when no session has an edit', () => {
@@ -210,6 +212,12 @@ describe('aggregateFileChurn', () => {
     const files = aggregateFileChurn([project([s1, s2])])
     expect(files[0]).toEqual({ path: 'src/a.ts', sessions: 2, edits: 3 })
     expect(files[1]).toEqual({ path: 'src/b.ts', sessions: 1, edits: 1 })
+  })
+
+  it('names the project of a file when it is told how', () => {
+    const edited = (id: string, file: string) => session(id, [turn({ sessionId: id, calls: [call({ tools: ['Edit'], toolSequence: editSeq(file) })] })])
+    const files = aggregateFileChurn([project([edited('s1', '/w/api/src/a.ts')], '/w/api'), project([edited('s2', '/w/web/src/a.ts')], '/w/web')], 15, ({ projectPath }) => ({ name: projectPath.split('/').pop()! }))
+    expect(files).toEqual([{ path: 'src/a.ts', sessions: 1, edits: 1, project: 'api' }, { path: 'src/a.ts', sessions: 1, edits: 1, project: 'web' }])
   })
 
   it('breaks a session-count tie by edits then path', () => {

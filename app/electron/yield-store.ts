@@ -1,6 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
+import { writeFileAtomic } from './tray-settings'
+
 /** The last answer of a git check. Usage and repositories go on after it, so
  *  whoever shows it says from when it is and never calls it the answer of now. */
 export type SavedYield = {
@@ -19,9 +21,16 @@ const isSaved = (value: unknown): value is SavedYield => {
   return typeof row?.scope === 'string' && typeof row.at === 'string' && typeof row.appVersion === 'string' && !!row.report
 }
 
-function readAll(dir: string, file: string): SavedYield[] {
+function readAll(dir: string, name: string): SavedYield[] {
+  const file = path.join(dir, name)
   try {
-    const parsed: unknown = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'))
+    // An older app wrote it readable by others. Not through a link: that would change whatever it points at.
+    if (fs.lstatSync(file).isFile()) fs.chmodSync(file, 0o600)
+  } catch {
+    // It is read all the same.
+  }
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(file, 'utf8'))
     return Array.isArray(parsed) ? parsed.filter(isSaved) : []
   } catch {
     return []
@@ -35,10 +44,7 @@ export function readYield(dir: string, scope: string, appVersion: string, file =
 export function writeYield(dir: string, saved: SavedYield, file = FILE): void {
   try {
     const rows = [saved, ...readAll(dir, file).filter(row => row.scope !== saved.scope && row.appVersion === saved.appVersion)].slice(0, MAX_ENTRIES)
-    fs.mkdirSync(dir, { recursive: true })
-    const target = path.join(dir, file), tmp = `${target}.tmp`
-    fs.writeFileSync(tmp, JSON.stringify(rows), 'utf8')
-    fs.renameSync(tmp, target)
+    writeFileAtomic(path.join(dir, file), JSON.stringify(rows), 0o600)
   } catch {
     // Without it the check is only asked for again.
   }

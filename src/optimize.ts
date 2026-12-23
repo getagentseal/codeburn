@@ -14,7 +14,7 @@ import { foldParsedLine, readSessionLines, readSessionFileSync } from './fs-util
 import { discoverAllSessions, providerDisplayName } from './providers/index.js'
 import { parseJsonlLine, shouldSkipLine } from './parser.js'
 import type { DateRange, ParsedApiCall, ProjectSummary, SessionSummary } from './types.js'
-import { billableOutputTokens, cacheWriteCostPerToken, calculateCost, getModelCosts, getShortModelName, pricingModelAt, type ModelCosts } from './models.js'
+import { billableOutputTokens, cacheWriteCostPerToken, calculateCost, getModelCosts, getShortModelName, hasNoPrice, pricingModelAt, type ModelCosts } from './models.js'
 import { formatCost } from './currency.js'
 import { formatTokens } from './format.js'
 import { detectOneHourCacheUnused } from './optimize-one-hour-cache.js'
@@ -526,19 +526,38 @@ export function findingUSD(f: WasteFinding, costRate: number, tokens = f.tokensS
   return f.tokensSaved > 0 ? f.savingsUSD * (tokens / f.tokensSaved) : 0
 }
 
+/// What a session cost, zero on a free model. Undefined when nobody knows its price.
+function knownCost({ totalCostUSD, turns }: SessionSummary): number | undefined {
+  if (totalCostUSD > 0) return totalCostUSD
+  const calls = turns.flatMap(turn => turn.assistantCalls)
+  return calls.length > 0 && !calls.some(hasNoPrice) ? 0 : undefined
+}
+
 /// The blended rate can price a cheap session's tokens above all that session
 /// cost. Its share then ends at its cost, and the finding is the sum of the shares.
 export function capAtSessionCost(f: WasteFinding, projects: ProjectSummary[], costRate: number): WasteFinding {
-  if (f.savingsUSD !== undefined || !f.sessions) return f
-  const costs = new Map(projects.flatMap(p => p.sessions.map(s => [`${p.project}\0${s.sessionId}`, s.totalCostUSD] as const)))
+  if (!f.sessions) return f
+  const costs = new Map(projects.flatMap(p => p.sessions.map(s => [`${p.project}\0${s.sessionId}`, s] as const)))
   let capped = false
   const sessions = f.sessions.map(one => {
-    const usd = (one.tokens ?? 0) * costRate, cost = costs.get(`${one.project}\0${one.sessionId}`) ?? 0
-    if (cost <= 0 || usd <= cost) return { ...one, usd }
+    const session = costs.get(`${one.project}\0${one.sessionId}`), cost = session && knownCost(session)
+    const usd = one.usd ?? (one.tokens ?? 0) * costRate
+    if (f.savingsUSD !== undefined || cost === undefined || usd <= cost) return { ...one, usd, cost }
     capped = true
-    return { ...one, usd: cost }
+    return { ...one, usd: cost, cost }
   })
-  return capped ? { ...f, sessions, savingsUSD: sessions.reduce((sum, one) => sum + one.usd, 0) } : f
+  return { ...f, sessions, ...(capped ? { savingsUSD: sessions.reduce((sum, one) => sum + one.usd, 0) } : {}) }
+}
+
+/// What findings save together. Several can name the same session, which never saves more than it cost.
+export function totalSavingsUSD(findings: WasteFinding[], costRate: number): number {
+  const sessions = new Map<string, { usd: number; cost: number }>()
+  for (const f of findings) for (const { project, sessionId, usd = 0, cost } of f.sessions ?? []) {
+    if (cost === undefined) continue
+    const key = `${project}\0${sessionId}`
+    sessions.set(key, { cost, usd: (sessions.get(key)?.usd ?? 0) + usd })
+  }
+  return findings.reduce((sum, f) => sum + findingUSD(f, costRate), 0) - [...sessions.values()].reduce((sum, { usd, cost }) => sum + Math.max(0, usd - cost), 0)
 }
 
 export function classTotals(findings: WasteFinding[], costRate: number): Record<FindingClass, ClassTotals> {
@@ -558,9 +577,11 @@ export function classTotals(findings: WasteFinding[], costRate: number): Record<
     const tokens = cls === 'fix' ? f.applyTokensSaved ?? f.tokensSaved : f.tokensSaved
     const t = totals[cls]
     t.tokensSaved += tokens
-    t.savingsUSD += findingUSD(f, costRate, tokens)
+    t.savingsUSD += findingUSD(f, costRate, tokens) - findingUSD(f, costRate)
     t.count++
   }
+  // Each class for itself: a session named in two of them is in both.
+  for (const cls of Object.keys(totals) as FindingClass[]) totals[cls].savingsUSD += totalSavingsUSD(findings.filter(f => findingClass(f) === cls), costRate)
   return totals
 }
 
@@ -626,8 +647,9 @@ export type WasteFinding = {
   /// Read through `findingUSD`.
   savingsUSD?: number
   /// The sessions the finding was made in, each with its share: `usd` when
-  /// `savingsUSD` is set, else `tokens` of `tokensSaved`.
-  sessions?: Array<{ project: string; sessionId: string; usd?: number; tokens?: number }>
+  /// `savingsUSD` is set, else `tokens` of `tokensSaved`. `capAtSessionCost`
+  /// adds `usd` to all of them, and the `cost` of the session where it is known.
+  sessions?: Array<{ project: string; sessionId: string; usd?: number; tokens?: number; cost?: number }>
   fix: WasteAction
   trend?: Trend
   apply?: FindingApply
@@ -4820,7 +4842,7 @@ export function renderOptimize(
   }
 
   const totalTokens = findings.reduce((s, f) => s + f.tokensSaved, 0)
-  const totalCost = findings.reduce((s, f) => s + findingUSD(f, costRate), 0)
+  const totalCost = totalSavingsUSD(findings, costRate)
   const pctRaw = periodCost > 0 ? (totalCost / periodCost) * 100 : 0
   const pct = pctRaw >= 1 ? pctRaw.toFixed(0) : pctRaw.toFixed(1)
 
@@ -4871,8 +4893,8 @@ export function renderOptimize(
 // File churn + coaching notes for the workflow-intelligence section. Both are
 // derived from the same parsed projects the detectors already ran on, so this
 // adds no extra file I/O.
-function buildWorkflowReport(projects: ProjectSummary[]): { topReworkedFiles: ReworkedFile[]; coachingNotes: string[] } {
-  const topReworkedFiles = aggregateFileChurn(projects)
+function buildWorkflowReport(projects: ProjectSummary[], placeOf?: Parameters<typeof aggregateFileChurn>[2]): { topReworkedFiles: ReworkedFile[]; coachingNotes: string[] } {
+  const topReworkedFiles = aggregateFileChurn(projects, undefined, placeOf)
   const corrections = scanUserCorrections(projects)
   const coachingNotes = buildCoachingNotes({
     worstOneShot: worstOneShotCategory(projects),
@@ -4907,7 +4929,8 @@ export async function runOptimize(
   const callCount = projects.reduce((s, p) => s + p.totalApiCalls, 0)
 
   if (format === 'json') {
-    console.log(JSON.stringify(buildOptimizeJsonReport(projects, periodLabel, result, dateRange, opts.appliedFixes), null, 2))
+    const { projectPlaces } = await import('./usage-aggregator.js')
+    console.log(JSON.stringify(buildOptimizeJsonReport(projects, periodLabel, result, dateRange, opts.appliedFixes, projectPlaces(projects)), null, 2))
     return
   }
 
@@ -4924,11 +4947,12 @@ export function buildOptimizeJsonReport(
   result: OptimizeResult,
   dateRange?: DateRange,
   appliedFixes?: AppliedFix[],
+  placeOf?: Parameters<typeof aggregateFileChurn>[2],
 ): OptimizeJsonReport {
   const periodCostUSD = projects.reduce((s, p) => s + p.totalCostUSD, 0)
   const calls = projects.reduce((s, p) => s + p.totalApiCalls, 0)
   const potentialSavingsTokens = result.findings.reduce((s, f) => s + f.tokensSaved, 0)
-  const potentialSavingsCostUSD = result.findings.reduce((s, f) => s + findingUSD(f, result.costRate), 0)
+  const potentialSavingsCostUSD = totalSavingsUSD(result.findings, result.costRate)
   const potentialSavingsPercent = periodCostUSD > 0
     ? Math.round((potentialSavingsCostUSD / periodCostUSD) * 1000) / 10
     : null
@@ -4950,9 +4974,7 @@ export function buildOptimizeJsonReport(
       potentialSavingsCostUSD,
       potentialSavingsPercent,
       costRateUSD: result.costRate,
-      measuredSavingsUSD: result.findings
-        .filter(f => findingBasis(f) === 'measured')
-        .reduce((s, f) => s + findingUSD(f, result.costRate), 0),
+      measuredSavingsUSD: totalSavingsUSD(result.findings.filter(f => findingBasis(f) === 'measured'), result.costRate),
       byClass: classTotals(result.findings, result.costRate),
     },
     findings: result.findings.map(f => ({
@@ -4974,7 +4996,7 @@ export function buildOptimizeJsonReport(
         sessionCount: f.sessions.length,
       } : {}),
     })),
-    ...buildWorkflowReport(projects),
+    ...buildWorkflowReport(projects, placeOf),
     modelRecommendations: result.modelRecommendations,
     appliedFixes: appliedFixes?.map(f => ({
       id: f.id,

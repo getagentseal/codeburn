@@ -9,6 +9,7 @@ import { AGGREGATE_ONLY_PROVIDER } from './parser.js'
 import { sessionName } from './session-name.js'
 import { callBillableOutputTokens } from './session-output.js'
 import type { foldedSessionRows } from './sessions-report.js'
+import { partsOf } from './session-why.js'
 import { spendProjectIdentity } from './spend-flow.js'
 import { toolOf } from './tools.js'
 import { CATEGORY_LABELS, type ClassifiedTurn, type DateRange, type ParsedApiCall, type ProjectSummary, type SessionSummary, type TaskCategory } from './types.js'
@@ -24,6 +25,10 @@ const MAX_ROWS = 80
 const MAX_FOLDERS = 20
 const MAX_SESSIONS = 600
 const TITLED_SESSIONS = 120
+/// Silence longer than this inside a session is a pause.
+const PAUSE_MS = 900_000
+/// So many calls at either end say what one costs there.
+const FEW_CALLS = 5
 const WEEKS_ABOVE_DAYS = 60
 const EACH_DAY_UP_TO = 8
 const HALF_DAYS = 92
@@ -66,6 +71,8 @@ export type OverviewTotals = {
   tokens: number
   calls: number
   sessions?: number
+  /// The sessions that are still there hold every call of every day, so `sessions` is exact.
+  everySession?: true
   inputTokens: number
   cacheReadTokens: number
   cacheWriteTokens: number
@@ -87,6 +94,8 @@ export type OverviewBlock = {
   recent?: OverviewTotals
   /// In no bucket: an hour is known only while the session file exists.
   unplaced?: OverviewAmount
+  /// [bucket, the part of its cost that is an estimate]. Absent when nothing is.
+  estimated?: Array<[number, number]>
   splits: { model: OverviewSplit; project: OverviewSplit; tool: OverviewSplit; work: OverviewSplit; branch: OverviewSplit }
   /// [month, tool, cost, estimated part of it]. Only with weeks, which can belong to two months.
   months?: Array<[string, string, number, number]>
@@ -94,11 +103,18 @@ export type OverviewBlock = {
   /// Model to project to kind of work. An index of -1 is all others.
   flow: { models: string[]; projects: string[]; work: string[]; cells: Array<[number, number, number, number]>; missing: number }
   /// Cost by hour of the day: one row for each day in `days`, or, without it, for each weekday from Monday.
-  hours: { from: string; to: string; days?: string[]; cells: Array<[number, number, number]>; missing: number }
+  hours: { from: string; to: string; days?: string[]; cells: Array<[number, number, number, estimated?: number]>; missing: number }
   /// Costliest first. `half` is how many of them make up half of the cost. `helpers` are sessions other
   /// sessions started: part of their row here, but sessions of their own in `total`.
   /// `folders` are the projects as the session list knows them. One of `projects` can join several.
-  sessions: { count: number; cost: number; half: number; helpers: number; tools: string[]; projects: string[]; models: string[]; folders: string[]; list: OverviewSession[] }
+  sessions: {
+    count: number; cost: number; half: number; helpers: number; tools: string[]; projects: string[]; models: string[]; folders: string[]; list: OverviewSession[]
+    /// Only for a single day, in the order of `list`. `at` is when a session and its helpers were at work: starts
+    /// and ends in minutes since 1970, without silence of more than a quarter of an hour, and empty for a tool that
+    /// only knows its days. `call` is what one call of its model paid for reading the conversation at the start of the
+    /// day and what it pays now.
+    course?: Array<{ at: number[]; call?: [number, number] }>
+  }
   /// Only when asked for.
   breakdown?: BreakdownBlock
 }
@@ -415,7 +431,14 @@ function byHour(calls: Call[], splits: Splits): Sum {
   return placed
 }
 
-function totals(period: OverviewPeriod, liveDays: DailyEntry[], input: OverviewInput): OverviewTotals {
+/// Stored days don't say which sessions they had, only how many calls.
+function everySession({ projects, days, sessions }: OverviewPeriod, calls: Call[]): boolean {
+  const found = new Map<string, number>()
+  for (const { day } of calls) found.set(day, (found.get(day) ?? 0) + 1)
+  return sessions === projects.reduce((a, project) => a + project.sessions.length, 0) && days.every(day => (found.get(day.date) ?? 0) >= day.calls)
+}
+
+function totals(period: OverviewPeriod, liveDays: DailyEntry[], calls: Call[], input: OverviewInput): OverviewTotals {
   const rich = input.projectFilter ? liveDays : period.days
   const sum = (days: DailyEntry[], field: 'cost' | 'calls' | 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens' | 'editTurns' | 'oneShotTurns'): number => days.reduce((a, day) => a + day[field], 0)
   return {
@@ -425,7 +448,7 @@ function totals(period: OverviewPeriod, liveDays: DailyEntry[], input: OverviewI
     cost: sum(period.days, 'cost'),
     tokens: rich.reduce((a, day) => a + dayTokens(day), 0),
     calls: sum(period.days, 'calls'),
-    ...(period.sessions === undefined ? {} : { sessions: period.sessions }),
+    ...(period.sessions === undefined ? {} : { sessions: period.sessions, ...(everySession(period, calls) ? { everySession: true } : {}) }),
     inputTokens: sum(rich, 'inputTokens'),
     cacheReadTokens: sum(rich, 'cacheReadTokens'),
     cacheWriteTokens: sum(rich, 'cacheWriteTokens'),
@@ -511,7 +534,7 @@ function flowOf(calls: Call[], total: number): OverviewBlock['flow'] {
 function hoursOf(period: OverviewPeriod, calls: Call[]): OverviewBlock['hours'] {
   const from = toDateString(period.range.start), to = toDateString(period.range.end), count = dayCount(from, to)
   const days = count <= EACH_DAY_UP_TO ? Array.from({ length: count }, (_, i) => shiftDay(from, i)) : undefined
-  const cells = new Map<string, [number, number, number]>()
+  const cells = new Map<string, [number, number, number, number]>()
   let known = 0
   const rows = new Map(days?.map((day, i) => [day, i]))
   for (const call of calls) {
@@ -519,15 +542,44 @@ function hoursOf(period: OverviewPeriod, calls: Call[]): OverviewBlock['hours'] 
     let row = rows.get(call.day)
     if (row === undefined) rows.set(call.day, row = weekday(call.day))
     const id = `${row} ${call.hour}`, held = cells.get(id)
-    if (held) held[2] += call.cost
-    else cells.set(id, [row, call.hour, call.cost])
+    if (held) { held[2] += call.cost; held[3] += call.estimated }
+    else cells.set(id, [row, call.hour, call.cost, call.estimated])
     known += call.cost
   }
   const total = period.days.reduce((a, day) => a + day.cost, 0)
-  return { from, to, ...(days ? { days } : {}), cells: [...cells.values()].sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(([row, hour, cost]) => [row, hour, round(cost)]), missing: round(Math.max(0, total - known)) }
+  return { from, to, ...(days ? { days } : {}), cells: [...cells.values()].sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(([row, hour, cost, estimated]) => estimated ? [row, hour, round(cost), round(estimated)] : [row, hour, round(cost)]), missing: round(Math.max(0, total - known)) }
 }
 
-function sessionsOf(input: OverviewInput): OverviewBlock['sessions'] {
+function stretchesOf(sessions: SessionSummary[], { start, end }: DateRange): number[] {
+  const times = sessions.flatMap(session => session.turns)
+    .filter(turn => !turn.assistantCalls.some(call => call.provider === AGGREGATE_ONLY_PROVIDER))
+    .flatMap(turn => [turn.timestamp, ...turn.assistantCalls.map(call => call.timestamp)]).map(at => Date.parse(at)).filter(at => at > 0).sort((a, b) => a - b)
+  const runs: Array<[number, number]> = []
+  for (const at of times) {
+    const last = runs.at(-1)
+    if (last && at - last[1] <= PAUSE_MS) last[1] = at
+    else runs.push([at, at])
+  }
+  // A prompt that ran past midnight brings its start along.
+  return runs.filter(([from, to]) => to >= start.getTime() && from <= end.getTime())
+    .flatMap(([from, to]) => [Math.max(from, start.getTime()), Math.min(to, end.getTime())]).map(at => Math.floor(at / 60_000))
+}
+
+/// What a call paid for the conversation it was sent, without what it wrote.
+function readingCost(call: ParsedApiCall): number {
+  const parts = partsOf(call), all = Object.values(parts).reduce((sum, part) => sum + part, 0)
+  return all > 0 ? call.costUSD * (parts.input + parts.cacheRead + parts.cacheWrite) / all : 0
+}
+
+/// The middle reading cost of the first and of the last calls of the model it uses now. Helpers have a conversation of their own.
+function callCost(session: SessionSummary): [number, number] | undefined {
+  const calls = session.turns.flatMap(turn => turn.assistantCalls).filter(call => call.costUSD > 0), model = calls.at(-1)?.model
+  const own = calls.filter(call => call.model === model)
+  const middle = (some: ParsedApiCall[]): number => round(some.map(readingCost).sort((a, b) => a - b)[some.length >> 1]!)
+  return own.length < 4 * FEW_CALLS ? undefined : [middle(own.slice(0, FEW_CALLS)), middle(own.slice(-FEW_CALLS))]
+}
+
+function sessionsOf(input: OverviewInput, one: boolean): OverviewBlock['sessions'] {
   const rows = [...input.sessions].sort((a, b) => b.cost - a.cost || b.startedAt.localeCompare(a.startedAt))
   const cost = rows.reduce((a, row) => a + row.cost, 0)
   let half = 0
@@ -546,7 +598,12 @@ function sessionsOf(input: OverviewInput): OverviewBlock['sessions'] {
     if (title) packed.push(title)
     return packed
   })
-  return { count: rows.length, cost: round(cost), half, helpers: rows.reduce((a, row) => a + (row.subagents?.length ?? 0), 0), tools, projects, models, folders, list }
+  const course = one ? rows.slice(0, MAX_SESSIONS).map(row => {
+    const [own, ...helpers] = [row, ...(row.subagents ?? []) as typeof rows].map(({ summary, sessionId }) => summary.sessions.find(session => session.sessionId === sessionId))
+    const call = own && callCost(own)
+    return { at: stretchesOf([own, ...helpers].filter(session => session !== undefined), input.period.range), ...(call ? { call } : {}) }
+  }) : undefined
+  return { ...(course ? { course } : {}), count: rows.length, cost: round(cost), half, helpers: rows.reduce((a, row) => a + (row.subagents?.length ?? 0), 0), tools, projects, models, folders, list }
 }
 
 export function buildOverviewBlock(input: OverviewInput): OverviewBlock {
@@ -564,7 +621,7 @@ export function buildOverviewBlock(input: OverviewInput): OverviewBlock {
   const live = input.projectFilter ? aggregateProjectsIntoDays(period.projects) : []
   const everyCall = callsOf(period, input.breakdown?.accountOf), calls = callsWithin(everyCall, period, input)
   const splits = splitUp(period, calls, live, input, bucketOf, one ? 1 : buckets.length)
-  const total = totals(period, live, input)
+  const total = totals(period, live, everyCall, input)
 
   const part = (whole: OverviewPeriod, a: string, b: string): OverviewPeriod => {
     const inside = (day: string): boolean => day >= a && day <= b
@@ -572,9 +629,10 @@ export function buildOverviewBlock(input: OverviewInput): OverviewBlock {
   }
   const held = (other: OverviewPeriod, field: 'before' | 'recent'): OverviewTotals => {
     const days = input.projectFilter ? aggregateProjectsIntoDays(other.projects).filter(day => other.days.some(own => own.date === day.date)) : []
-    const theirs = splitUp(other, callsWithin(other.projects === period.projects ? everyCall : callsOf(other, input.breakdown?.accountOf), other, input), days, input, () => 0, 1)
+    const theirCalls = other.projects === period.projects ? everyCall : callsOf(other, input.breakdown?.accountOf)
+    const theirs = splitUp(other, callsWithin(theirCalls, other, input), days, input, () => 0, 1)
     for (const name of EVERY) splits[name].compare(theirs[name], field)
-    return totals(other, days, input)
+    return totals(other, days, theirCalls, input)
   }
   const traced = (part: OverviewPeriod): boolean => {
     const a = toDateString(part.range.start), b = toDateString(part.range.end)
@@ -591,9 +649,11 @@ export function buildOverviewBlock(input: OverviewInput): OverviewBlock {
       recent = held(second, 'recent')
     }
   }
+  const placeOf = (call: Call): number | null => one ? call.hour : bucketOf(call.day), guessed = new Map<number, number>()
   for (const call of calls) {
     if (!call.estimated) continue
-    const ids = idsOf(call)
+    const ids = idsOf(call), at = placeOf(call)
+    if (at !== null) guessed.set(at, (guessed.get(at) ?? 0) + call.estimated)
     for (const name of EVERY) { const row = splits[name].rows.get(ids[name]); if (row) row.estimated = (row.estimated ?? 0) + call.estimated }
   }
   if (earlier && input.firstUse) for (const name of ['model', 'project', 'tool', 'work'] as const) for (const [id, row] of splits[name].rows) {
@@ -607,13 +667,14 @@ export function buildOverviewBlock(input: OverviewInput): OverviewBlock {
     firstDay: input.firstDay,
     total, before: earlier, ...(recent ? { recent } : {}),
     ...(placed && (total.cost - placed.cost > 1e-6 || total.tokens - placed.tokens >= 1) ? { unplaced: { cost: round(Math.max(0, total.cost - placed.cost)), tokens: Math.max(0, Math.round(total.tokens - placed.tokens)) } } : {}),
+    ...(guessed.size ? { estimated: [...guessed].map(([bucket, cost]): [number, number] => [bucket, round(cost)]) } : {}),
     splits: { model: splits.model.out(true), project: splits.project.out(false), tool: splits.tool.out(tokens), work: splits.work.out(false), branch: splits.branch.out(true) },
     ...(week ? { months: monthsOf(period, calls) } : {}),
     models: perModel(period),
     flow: flowOf(calls, total.cost),
     hours: input.week ? hoursOf(input.week, callsWithin(callsOf(input.week), input.week, input)) : hoursOf(period, calls),
-    sessions: sessionsOf(input),
+    sessions: sessionsOf(input, one),
   }
-  return input.breakdown ? { ...block, breakdown: buildBreakdown(input, input.breakdown, calls, splits, total, call => one ? call.hour : bucketOf(call.day)) } : block
+  return input.breakdown ? { ...block, breakdown: buildBreakdown(input, input.breakdown, calls, splits, total, placeOf) } : block
 }
 

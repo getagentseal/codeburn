@@ -4,9 +4,10 @@ import { t } from '../../i18n'
 import { formatMoney } from '../../lib/format'
 import { at, context, formatStepDuration, tookOf, type ModelStep } from '../../lib/story'
 import type { WhyAgent, WhyTurn } from '../../lib/types'
+import { tokenKinds } from '../kinds'
 import { percentText } from '../text'
 import { Steps } from './Steps'
-import { asTurn, costByAgent, fineMoney, helperName, HELPERS, helperTime, helperTree, KINDS, lengthOf, many, rowsOf, stateOf, tokensText } from './why'
+import { asTurn, costByAgent, fineMoney, helperName, HELPERS, helperTime, helperTree, lengthOf, many, rowsOf, stateOf, tokensText } from './why'
 
 /** Helpers past these share the color of helpers in the chart. */
 const COLORS = ['var(--series-2)', 'var(--series-3)', 'var(--series-4)']
@@ -43,7 +44,7 @@ function Helper({ turn, helper, inside, color, length, shown, onShow, open, onOp
   const after = (iso: string | null) => Number.isFinite(at(iso) - started) ? t('next.sess.helpers.after', { time: formatStepDuration(Math.max(0, at(iso) - started)) }) : ''
   const calls = helper.steps.filter((step): step is ModelStep => step.kind === 'model'), first = calls[0], read = context(helper.tokens)
   const grown = calls.map(call => tokensText(context(call.tokens)))
-  const paid = KINDS.flatMap(([kind]) => helper.parts[kind] > 0 ? [`${t(`next.sess.kind.${kind}`)} ${fineMoney(helper.parts[kind])}`] : [])
+  const paid = tokenKinds().flatMap(({ kind, name }) => helper.parts[kind] > 0 ? [`${name} ${fineMoney(helper.parts[kind])}`] : [])
   const state = stateOf(helper)
   const life: Array<[name: string, time: string, text: string | false]> = [
     ['handed', after(helper.delegatedAt), helper.taskTokensEst > 0 && t('next.sess.life.handed', { tokens: tokensText(helper.taskTokensEst) })],

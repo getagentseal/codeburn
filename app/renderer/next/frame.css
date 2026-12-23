@@ -1,4 +1,6 @@
 /* Where the parts of the new frame stand. Their look is in system.css. */
+/* However far it is zoomed, nothing stands outside of the window. */
+.win.win-next { min-width: 0; }
 .win-next > .ct > .cb-bar { flex: none; margin: 0 calc(-1 * var(--space-8)); }
 .win-next > .ct > .cb-chips { flex: none; padding-inline: var(--space-20); }
 .win-next > .ct > .body { margin-top: var(--sp-3); }
@@ -24,27 +26,65 @@
   .next-menus > .cb-button { padding-inline: 6px; }
   .next-menus > .cb-button > span { display: none; }
   .cb-bar > .next-title { flex-basis: 170px; }
+  .cb-bar:has([data-arrange]) .cb-segments button { padding-inline: 5px; }
+  .cb-bar:has([data-arrange]) > .next-title { flex-basis: 140px; }
+  .cb-bar:has([data-arrange]) > .next-title p { white-space: normal; }
 }
 
 .next-dates-head { display: flex; align-items: center; margin-bottom: 8px; }
 .next-dates-head p { flex: 1; text-align: center; font-size: 13px; color: var(--sub); }
 
-.cb.next-notices { flex: none; display: grid; gap: 6px; padding: var(--space-8) var(--space-20) 0; }
-.cb.next-notices:not(:has(> *)) { display: none; }
-.next-notices > :is(.update-banner, .budget-banner, .stale-banner) {
-  display: flex; align-items: center; gap: var(--space-6) var(--space-14); min-height: 38px; margin: 0; padding: 5px 14px;
-  border: 0; border-radius: var(--radius-group); background: var(--tile); box-shadow: inset 0 0 0 1px var(--edge);
-  font-size: 14px; font-weight: 400; line-height: 1.45; color: var(--ink);
-}
-.next-notices > .budget-banner.exceeded { color: var(--alert); font-weight: 500; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--alert) 50%, var(--edge)); }
-.next-notices .set-text-button { color: var(--accent-text); }
+/* Pages draw the bar themselves, but the notices stay when the page changes. So
+   they come first in the document and stand below the bar. */
+.win-next > .ct { reading-flow: flex-visual; }
+.win-next > .ct > :is(.switch-line, .cb-bar, .cb-chips) { order: -1; }
+.win-next > .ct > .cb-notices { flex: none; }
+.win-next > .ct > .cb-notices:has(.cb-notice) { padding: var(--space-14) var(--space-20) var(--space-8); }
+.win-next > .ct > .cb-notices:has(.cb-notice) ~ .body { padding-top: 8px; }
+
+/* Six figures in a row leave little room for words. */
+.cb .cb-figures:has(> :nth-child(6)) .word { font-size: 18px; }
+
+/* What is to know about a list, between its title and the list. */
+.cb .cb-lines { display: grid; gap: var(--space-10); margin-bottom: var(--space-16); }
+
+/* Two groups of the filter in one column. */
+.cb-groups > div > :has(> h3) + div { margin-top: var(--space-14); }
 
 /* The Mac draws its window buttons over the sidebar, and the frame moves the window. */
 :root[data-platform='darwin'] .next-sidebar, :root[data-platform='darwin'] .win-next .cb-bar { -webkit-app-region: drag; }
 :root[data-platform='darwin'] :is(.next-sidebar, .cb-bar) :is(button, input, .cb-segments), :root[data-platform='darwin'] .cb-menu { -webkit-app-region: no-drag; }
 :root[data-platform='darwin'] .next-sidebar.narrow { padding-top: 34px; }
 
+/* A window this small is a zoomed one: the sidebar leaves the room to the page, as when it is folded. */
+@media (max-width: 700px) {
+  .next-sidebar { width: var(--sidebar-narrow); }
+  .next-sidebar .cb-page { justify-content: center; }
+  .next-sidebar :is(.cb-page span, .next-fold) { display: none; }
+  :root[data-platform='darwin'] .next-sidebar { padding-top: 40px; }
+  .win-next > .ct > .body:has(> .cb-content) { padding-inline: 16px; }
+  .win-next .cb-bar { padding-inline: var(--space-20); }
+}
+
 @media (forced-colors: active) {
   .cb :is(.cb-page[aria-current], .cb-option[aria-checked=true], .cb-segments [aria-pressed=true]) { outline: 2px solid Highlight; outline-offset: -2px; }
   .cb :is(.cb-button, .cb-chip, .cb-menu, .cb-segments, .cb-tile) { border: 1px solid CanvasText; }
 }
+
+/* What a step was paid for: the plain words under the name, and room between two numbers. */
+.cb .cb-paid small { display: block; padding-left: 12px; font-size: 13px; }
+.cb .cb-paid :is(th, td) + :is(th, td) { padding-left: var(--space-12); white-space: nowrap; }
+
+/* Figures whose numbers need more room than one row has. */
+.cb .cb-figures[data-columns='3'] { --n: 3 !important; }
+.cb .cb-figures[data-columns='3'] > :first-child { grid-column: span var(--first-3, 1); }
+.cb .cb-figures[data-columns='2'] { --n: 2 !important; }
+.cb .cb-figures[data-columns='2'] > :first-child { grid-column: span var(--first-2, 1); }
+.cb .cb-figures[data-columns='1'] { --n: 1 !important; }
+.cb .cb-figures[data-columns='1'] > :first-child { grid-column: auto; }
+
+/* A long name gives way, also in a button. */
+.cb button.cb-named { max-width: 100%; }
+
+/* Work that was taken back is no warning: it has the color of its part in the charts. */
+.cb .cb-came.undone .cb-icon { color: var(--series-2); }

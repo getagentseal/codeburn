@@ -40,12 +40,16 @@ export function Bar({ title, sub, children }: { title: string; sub?: string; chi
   )
 }
 
-export function ViewBar({ title, alone, dated, period, onPeriod, range, onRange, daily, filters, chosen = [], onClear, search }: {
+export function ViewBar({ title, alone, sub, dated, readAt, period, onPeriod, range, onRange, daily, filters, chosen = [], onClear, search, arrange }: {
   title: string
   /** The page shows one thing, which no dates or filters change. Says what stands under the title. */
   alone?: string
+  /** Under the title of a page with days of its own. */
+  sub?: string
   /** False on a page with dates of its own. */
   dated: boolean
+  /** When the numbers on the page were read. Until they are read again, they are about the days up to then. */
+  readAt?: number | null
   period: Period
   onPeriod: (period: Period) => void
   range: DateRange | null
@@ -56,6 +60,8 @@ export function ViewBar({ title, alone, dated, period, onPeriod, range, onRange,
   chosen?: Chip[]
   onClear?: () => void
   search?: { label: string; value: string; onChange: (value: string) => void }
+  /** The cards of the page can be moved. */
+  arrange?: { on: boolean; onChange: (on: boolean) => void }
 }) {
   const chips = alone === undefined ? [...chosen, ...activeFilters(filters)] : []
   const menus = useRef<HTMLDivElement>(null)
@@ -73,7 +79,7 @@ export function ViewBar({ title, alone, dated, period, onPeriod, range, onRange,
 
   return (
     <>
-      <Bar title={title} sub={alone ?? (dated ? viewText(period, range) : undefined)}>
+      <Bar title={title} sub={alone ?? (dated ? viewText(period, range, new Date(readAt ?? Date.now())) : sub)}>
         {dated && alone === undefined && <Segments label={t('next.period.label')} options={PERIODS.map(value => ({ value, label: t(`next.period.${value}`) }))} value={range ? null : period} onChange={onPeriod} />}
         {alone === undefined && <div ref={menus} className="next-menus">
           {dated && (
@@ -85,6 +91,7 @@ export function ViewBar({ title, alone, dated, period, onPeriod, range, onRange,
             {() => <FilterMenu filters={filters} />}
           </MenuButton>
         </div>}
+        {arrange && <button type="button" className="cb-button plain next-only-icon" data-arrange data-on={arrange.on ? '' : undefined} aria-pressed={arrange.on} aria-label={t('next.over.arrange')} title={t('next.over.arrange')} onClick={() => arrange.onChange(!arrange.on)}><Icon name="arrange" /></button>}
         {search && <input type="search" className="cb-field next-search" aria-label={search.label} placeholder={search.label} value={search.value} onChange={event => search.onChange(event.target.value)} />}
       </Bar>
       {chips.length > 0 && (
@@ -106,7 +113,7 @@ function activeFilters({ provider, providerOptions, onProvider, accounts, accoun
   return [
     ...(provider !== 'all' ? [{ id: 'tool', name: providerOptions.find(option => option.value === provider)?.label ?? providerLabel(provider), remove: () => onProvider('all') }] : []),
     ...(account && onAccount ? [{ id: 'account', name: accounts?.options.find(option => option.id === account)?.label ?? t('next.filter.account'), remove: () => onAccount('') }] : []),
-    ...(project && onProject ? [{ id: 'project', name: project.label ?? shortenProjectPath(project.path, 2), remove: () => onProject(null) }] : []),
+    ...(project && onProject ? [{ id: 'project', name: project.label ?? shortenProjectPath(project.path, 1), remove: () => onProject(null) }] : []),
     ...(scope === 'combined' && onScope ? [{ id: 'computers', name: t('next.filter.allComputers'), remove: () => onScope('local') }] : []),
   ]
 }

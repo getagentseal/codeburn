@@ -127,6 +127,8 @@ export type DeviceSummary = {
   cacheCreateTokens: number
   cacheReadTokens: number
   totalTokens: number
+  // The part of `cost` that is an estimate. Absent when nothing is, and from an older command line tool.
+  estimatedCostUSD?: number
 }
 
 export type CombinedUsage = {
@@ -154,6 +156,8 @@ export type ClaudeConfigOption = {
 export type ClaudeConfigSelector = {
   selectedId: string | null
   options: ClaudeConfigOption[]
+  /** The sessions, compare and optimize reports can be limited to one as well. An older tool can't. */
+  reports?: true
 }
 
 export type HydrationState = {
@@ -168,6 +172,8 @@ export type OptimizeBlock = {
   findingCount: number
   savingsUSD: number
   topFindings: Array<{
+    /** What the finding is, in every language the same. Older command line tools don't send it. */
+    id?: string
     title: string
     impact: 'high' | 'medium' | 'low'
     savingsUSD: number
@@ -228,6 +234,8 @@ export type OverviewTotals = {
   tokens: number
   calls: number
   sessions?: number
+  // The sessions that are still there hold every call of every day, so `sessions` is exact.
+  everySession?: true
   inputTokens: number
   cacheReadTokens: number
   cacheWriteTokens: number
@@ -249,6 +257,8 @@ export type OverviewBlock = {
   recent?: OverviewTotals
   // In no bucket: an hour is known only while the session file exists.
   unplaced?: OverviewAmount
+  // [bucket, the part of its cost that is an estimate]. Absent when nothing is, and from an older command line tool.
+  estimated?: Array<[number, number]>
   splits: { model: OverviewSplit; project: OverviewSplit; tool: OverviewSplit; work: OverviewSplit; branch: OverviewSplit }
   // [month, tool, cost, estimated part of it]. Only with weeks, which can belong to two months.
   months?: Array<[string, string, number, number]>
@@ -256,11 +266,18 @@ export type OverviewBlock = {
   // Model to project to kind of work. An index of -1 is all others.
   flow: { models: string[]; projects: string[]; work: string[]; cells: Array<[number, number, number, number]>; missing: number }
   // Cost by hour of the day: one row for each day in `days`, or, without it, for each weekday from Monday.
-  hours: { from: string; to: string; days?: string[]; cells: Array<[number, number, number]>; missing: number }
+  hours: { from: string; to: string; days?: string[]; cells: Array<[number, number, number, estimated?: number]>; missing: number }
   // Costliest first. `half` is how many of them make up half of the cost. `helpers` are sessions other
   // sessions started: part of their row here, but sessions of their own in `total`.
   // `folders` are the projects as the session list knows them. One of `projects` can join several.
-  sessions: { count: number; cost: number; half: number; helpers: number; tools: string[]; projects: string[]; models: string[]; folders: string[]; list: OverviewSession[] }
+  sessions: {
+    count: number; cost: number; half: number; helpers: number; tools: string[]; projects: string[]; models: string[]; folders: string[]; list: OverviewSession[]
+    // Only for a single day, in the order of `list`, and never from a command line tool that predates it. `at` is when
+    // a session and its helpers were at work: starts and ends in minutes since 1970, without silence of more than a
+    // quarter of an hour, and empty for a tool that only knows its days. `call` is what one call of its model paid for
+    // reading the conversation at the start of the day and what it pays now.
+    course?: Array<{ at: number[]; call?: [number, number] }>
+  }
   breakdown?: BreakdownBlock
 }
 
@@ -283,8 +300,8 @@ export type BreakdownRow = OverviewSplit['rows'][number] & BreakdownDetail
 /** `cost` is that of the prompts a skill was used in, or of the work of a helper's own sessions. */
 export type BreakdownUseRow = BreakdownDetail & { name: string; uses: number; cost?: number }
 /** [id, tool, project as the session list knows it, project and model by index in `names` or -1, start in minutes
- *  since 1970, cost, name] */
-export type BreakdownSession = [string, string, string, number, number, number, number, string?]
+ *  since 1970, cost, name, account where another one has a session of the same id] */
+export type BreakdownSession = [string, string, string, number, number, number, number, string?, string?]
 export type BreakdownModel = {
   tool: string; toolName: string; name: string; calls: number
   input: number; output: number; cacheWrite: number; cacheRead: number
@@ -306,10 +323,28 @@ export type BreakdownBlock = {
   work: BreakdownWork[]
 }
 
+// A session written to in the last `windowSeconds`. It can be waiting for its person.
+export type LiveSession = {
+  id: string
+  provider: string
+  claudeConfigSourceId?: string
+  project: string
+  branch: string | null
+  model: string | null
+  // Both null when the session file doesn't say.
+  contextTokens: number | null
+  contextWindow: number | null
+  startedAt: string
+  lastActivityAt: string
+  idleSeconds: number
+}
+
 export type MenubarPayload = {
   generated: string
   /** Only when asked for, and never from a command line tool that predates it. */
   overview?: OverviewBlock
+  /** What is being worked on right now, whatever the filters say. `tools` are the ones whose files show it. */
+  liveSessions?: { windowSeconds: number; tools?: string[]; sessions: LiveSession[] }
   /** Consecutive active days across every provider, independent of the selected
    *  period and provider filter. Omitted by CLIs that predate the field. */
   streak?: number
@@ -713,8 +748,8 @@ export type StatusJson = {
   currency: string
   today: { cost: number; savings: number; calls: number }
   /** `tools`: what each tool's work cost at API prices, in the shown currency, and how much of that is an
-   *  estimate. Absent from older command line tools. */
-  month: { cost: number; savings: number; calls: number; tools?: Record<string, { cost: number; calls: number; estimated?: number }> }
+   *  estimate. One marked `excludedFromTotal` is not in `cost`. Absent from older command line tools. */
+  month: { cost: number; savings: number; calls: number; tools?: Record<string, { cost: number; calls: number; estimated?: number; excludedFromTotal?: true }> }
   localModelSavings?: { today: number; month: number; callsToday: number; callsMonth: number }
   plan?: JsonPlanSummary
   plans?: Partial<Record<PlanProvider, JsonPlanSummary>>
@@ -841,8 +876,8 @@ export type OptimizeJsonReport = {
     sessions?: Array<{ project: string; sessionId: string; savingsUSD: number }>
     sessionCount?: number
   }>
-  /** Files changed again most, relative to their project. */
-  topReworkedFiles?: Array<{ path: string; sessions: number; edits: number }>
+  /** Files changed again most, relative to their project. Older CLIs don't say which project. */
+  topReworkedFiles?: Array<{ path: string; sessions: number; edits: number; project?: string }>
   /** Still-applied fixes, re-measured on every run. Absent on older CLIs. */
   appliedFixes?: Array<{
     id: string
@@ -916,6 +951,8 @@ export type SessionRow = {
   branches?: string[]
   // The project as the Overview names it. Older CLIs omit it.
   place?: { key: string; name: string }
+  // The account it ran under, only where another account has a session of the same id.
+  account?: string
   project: string
   provider: string
   models: string[]
@@ -1152,6 +1189,8 @@ export type ComparePrompts = {
   kinds: Array<{ category: string; name: string; a: PromptCosts; b: PromptCosts }>
   /** The newest 600 of `count`. */
   sessions: Record<'a' | 'b', { count: number; list: PromptSession[] }>
+  /** What helpers cost whose prompt nobody recorded, in none of the numbers above. */
+  unplaced: number
 }
 export type CompareJsonReport = {
   period: { label: string; provider: string }
@@ -1587,7 +1626,7 @@ export type ProjectFilter = { project: string[]; exclude: string[] }
 
 export type ProjectRow = { name: string; path: string; cost: number; sessions: number; checkouts?: Array<{ path: string; cost: number; matchedByFolderName?: boolean }>; checkoutCount?: number; temporary?: boolean }
 
-export type ProjectsReport = { projects: ProjectRow[] }
+export type ProjectsReport = { projects: ProjectRow[]; overview?: { cost: number; estimatedCost?: number } }
 
 export type IdeCommand = { section?: string; period?: string; refresh?: boolean }
 
@@ -1648,24 +1687,24 @@ export interface CodeburnBridge {
    *  that predate the direct-download update link. */
   readonly arch?: string
   getModels(period: Period, provider: string, byTask: boolean, range?: DateRange, background?: boolean): Promise<ModelReportRow[]>
-  getSessions(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<SessionRow[]>
+  getSessions(period: Period, provider: string, range?: DateRange, background?: boolean, configSource?: string | null): Promise<SessionRow[]>
   /** Session rows with per-turn contribution segments (`sessions --contributions`).
    *  Same population and filtering semantics as getSessions; additive fields only. */
-  getSessionsContributions(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<SessionDrillRow[]>
+  getSessionsContributions(period: Period, provider: string, range?: DateRange, background?: boolean, configSource?: string | null): Promise<SessionDrillRow[]>
   /** One Claude Code session's cost diagnosis, read on demand (`sessions --id <id> --why`). */
   /** The contributions report of one session. Empty when it isn't in these days; an older command line tool refuses it. */
-  getSessionParts(id: string, period: Period, provider: string, range?: DateRange): Promise<SessionDrillRow[]>
+  getSessionParts(id: string, period: Period, provider: string, range?: DateRange, configSource?: string | null): Promise<SessionDrillRow[]>
   getSessionWhy(id: string): Promise<SessionWhy>
-  getCompareModels(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<ModelStats[]>
-  getCompare(period: Period, provider: string, modelA: string, modelB: string, range?: DateRange): Promise<CompareJsonReport>
+  getCompareModels(period: Period, provider: string, range?: DateRange, background?: boolean, configSource?: string | null): Promise<ModelStats[]>
+  getCompare(period: Period, provider: string, modelA: string, modelB: string, range?: DateRange, configSource?: string | null): Promise<CompareJsonReport>
   /** Cohort mode facets: models, canonical projects, activity categories. */
-  getCompareCohortModels(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<CohortFacets>
+  getCompareCohortModels(period: Period, provider: string, range?: DateRange, background?: boolean, configSource?: string | null): Promise<CohortFacets>
   /** Cohort mode report; projects contains exact ids from CohortFacets. */
-  getCompareCohort(period: Period, provider: string, modelA: string, modelB: string, range?: DateRange, projects?: string[], category?: string, background?: boolean): Promise<CohortComparisonReport>
+  getCompareCohort(period: Period, provider: string, modelA: string, modelB: string, range?: DateRange, projects?: string[], category?: string, background?: boolean, configSource?: string | null): Promise<CohortComparisonReport>
   /** Compare periods (B minus A). Both ranges are required local YYYY-MM-DD keys. */
-  getPeriodCompare(rangeA: DateRange, rangeB: DateRange, provider: string, background?: boolean): Promise<PeriodDiffReport>
+  getPeriodCompare(rangeA: DateRange, rangeB: DateRange, provider: string, background?: boolean, configSource?: string | null): Promise<PeriodDiffReport>
   /** Sessions behind one project/model contribution, joined across A and B. */
-  getPeriodCompareSessions(rangeA: DateRange, rangeB: DateRange, provider: string, dimension: PeriodDimension, key: string): Promise<PeriodSessionDiff>
+  getPeriodCompareSessions(rangeA: DateRange, rangeB: DateRange, provider: string, dimension: PeriodDimension, key: string, configSource?: string | null): Promise<PeriodSessionDiff>
   getYield(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<YieldJsonReport>
   /** End the running `getYield` process, if any. */
   stopYield(): Promise<void>
@@ -1682,7 +1721,7 @@ export interface CodeburnBridge {
   getSpendFlow(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<SpendFlow>
   /** Spend per canonical project × branch (`spend --format branch-json`). */
   getBranchSpend(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<BranchSpendReport>
-  getOptimizeReport(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<OptimizeJsonReport>
+  getOptimizeReport(period: Period, provider: string, range?: DateRange, background?: boolean, configSource?: string | null): Promise<OptimizeJsonReport>
   /** The once-a-day optimize scan for this query scope, cached on disk.
    *  `maxAgeMs` 0 forces a recompute. Optional so an older preload degrades to
    *  no coach figures rather than throwing. */

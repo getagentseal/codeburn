@@ -3,7 +3,7 @@ import type { MenubarPayload, OverviewBlock, OverviewRow, OverviewTotals } from 
 // Invented numbers for the tests of this folder.
 
 export const totals = (over: Partial<OverviewTotals> = {}): OverviewTotals => ({
-  from: '2026-12-15', to: '2026-12-22', cost: 100, tokens: 1_000_000, calls: 200, sessions: 6,
+  from: '2026-12-15', to: '2026-12-22', cost: 100, tokens: 1_000_000, calls: 200, sessions: 6, everySession: true,
   inputTokens: 100_000, cacheReadTokens: 700_000, cacheWriteTokens: 100_000, outputTokens: 100_000, editTurns: 40, oneShotTurns: 30, ...over,
 })
 

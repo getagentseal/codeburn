@@ -24,7 +24,7 @@ const many = (rows: Pull[]) => samplePulls({ rows, attributedCost: rows.reduce((
 
 let width = 0
 function show(data: MenubarPayload | null = payload(), over: Partial<PullsProps> = {}) {
-  const props: PullsProps = { overview: polled(data), period: 'week', provider: 'all', range: null, account: null, onAccount, ways, ...over }
+  const props: PullsProps = { overview: polled(data), period: 'week', provider: 'all', range: null, account: null, onAccount, covers: null, nothing: 'Nothing here.', ways, ...over }
   const view = render(<PullsPage {...props} />)
   return { ...view, again: (next: Partial<PullsProps>) => view.rerender(<PullsPage {...props} {...next} />) }
 }
@@ -98,11 +98,9 @@ describe('the figures', () => {
     expect(figures()[2]).toEqual(['After the first review', 'Nothing', '0% of the pull request cost'])
   })
 
-  it('give a long amount more room', () => {
-    const view = show()
-    expect(document.querySelector('.cb-pulls-roomy')).toBeNull()
-    view.again({ overview: polled(payload(many([merged, { ...open, cost: 1_234_567 }]))) })
-    expect(document.querySelector('.cb-pulls-roomy')).toBeTruthy()
+  it('say when the usual cost is not known', () => {
+    show(payload(many([open])))
+    expect(figures().map(figure => figure[1])).toContain("Can't tell")
   })
 
   it('mark an estimate', () => {
@@ -118,8 +116,8 @@ describe('the figures', () => {
   })
 
   it('say that only this computer is counted when several are shown', () => {
-    show({ ...payload(), combined: { perDevice: [], combined: {} } } as unknown as MenubarPayload)
-    expect(text()).toContain('Only the sessions on this computer are counted here.')
+    show({ ...payload(), combined: { perDevice: [], combined: {} } } as unknown as MenubarPayload, { covers: <p>One computer</p> })
+    expect(document.querySelector('header .cb-pulls-roomy + p, header .cb-figures + p, header div + p')!.textContent).toBe('One computer')
     expect(text()).toContain('Cost on this computer$100.00')
     expect(text()).not.toContain('Cost on the Overview')
   })
@@ -425,7 +423,7 @@ describe('without anything to show', () => {
   it('keeps the older numbers when a refresh fails', () => {
     show(null, { overview: polled(payload(), { error: { kind: 'nonzero', message: 'boom' } as never }) })
     expect(rows()).toHaveLength(3)
-    expect(screen.getByRole('status').textContent).toMatch(/^Refresh failed/i)
+    expect(screen.getByRole('status').textContent).toMatch(/^The last update didn't work/)
   })
 
   it('tells nothing used from no pull request', async () => {
@@ -435,7 +433,7 @@ describe('without anything to show', () => {
     await waitFor(() => expect(text()).toContain('There are 3 over all time. Choose “All” at the top to see them.'))
     expect(mocks.getOverview.mock.calls).toEqual([['lifetime', 'all', undefined, undefined, true, undefined, true]])
     view.again({ overview: polled(payload(undefined, { pullRequests: undefined, cost: 0, calls: 0 })) })
-    expect(text()).toContain('Nothing used in these days.')
+    expect(text()).toContain('Nothing here.')
     expect(text()).not.toContain('No pull request')
     expect(text()).not.toContain('over all time')
   })

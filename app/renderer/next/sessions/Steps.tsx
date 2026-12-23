@@ -3,8 +3,9 @@ import { useState } from 'react'
 import { t } from '../../i18n'
 import { added, context, formatStepDuration, requestsOf, span, toolName, type ModelStep, type ToolStep } from '../../lib/story'
 import type { WhyStep, WhyTurn } from '../../lib/types'
+import { KIND_COLORS, kindName } from '../kinds'
 import { percentText } from '../text'
-import { fineMoney, helperName, HELPERS, KINDS, lengthOf, many, rowsOf, stateOf, sum, tokensText, VERBS, type StepRow } from './why'
+import { fineMoney, helperName, HELPERS, lengthOf, many, paidKinds, rowsOf, stateOf, sum, tokensText, VERBS, type StepRow } from './why'
 
 const SHOWN = 300
 
@@ -90,17 +91,17 @@ function Call({ step, last }: { step: ModelStep; last: boolean }) {
   const read = context(step.tokens), time = formatStepDuration(span(step)), asked = step.toolCalls ?? 0
   const share = step.cachedPct != null ? step.cachedPct / 100 : read > 0 ? step.tokens.cacheRead / read : null
   const known = step.basis !== 'unpriced' && step.basis !== 'included'
-  const rows = [...KINDS.map(([kind, color]) => ({ name: t(`next.sess.kind.${kind}`), color, tokens: step.tokens[kind], cost: step.parts[kind] })), ...step.parts.webSearch > 0 ? [{ name: t('next.sess.kind.webSearch'), color: 'var(--series-rest)', tokens: null, cost: step.parts.webSearch }] : []]
+  const rows = [...paidKinds().map(({ kind, ...one }) => ({ ...one, tokens: step.tokens[kind], cost: step.parts[kind] })), ...step.parts.webSearch > 0 ? [{ name: kindName('web'), hint: undefined, color: KIND_COLORS.web, tokens: null, cost: step.parts.webSearch }] : []]
   return (
     <>
       <p>
         {step.failure ? t('next.sess.call.failed', { model: step.model, time, reason: t(`next.sess.call.reason.${step.failure === 'API error' ? 'error' : step.failure}`) }) : asked > 0 ? many('call.asked', asked, { model: step.model, time }) : t(step.answer || last ? 'next.sess.call.answer' : 'next.sess.call.none', { model: step.model, time })}
         {share !== null && ` ${t('next.sess.call.cache', { share: percentText(share) })}`}
       </p>
-      <table className="cb-paid">
+      <table className="cb-paid" aria-label={t('next.sess.paid')}>
         <thead><tr><th>{t('next.sess.paid')}</th><th>{t('next.sess.col.tokens')}</th><th>{t('next.sess.col.cost')}</th></tr></thead>
         <tbody>
-          {rows.map(row => <tr key={row.name}><td><i className="cb-dot" style={{ '--c': row.color }} /> {row.name}</td><td>{row.tokens === null ? '' : tokensText(row.tokens)}</td><td>{known ? fineMoney(row.cost) : ''}</td></tr>)}
+          {rows.map(row => <tr key={row.name}><td><i className="cb-dot" style={{ '--c': row.color }} /> {row.name}{row.hint && <small className="cb-sub"> {row.hint}</small>}</td><td>{row.tokens === null ? '' : tokensText(row.tokens)}</td><td>{known ? fineMoney(row.cost) : ''}</td></tr>)}
           <tr><td>{t('next.sess.total')}</td><td>{tokensText(sum(rows, row => row.tokens ?? 0))}</td><td>{costText(step)}</td></tr>
         </tbody>
       </table>

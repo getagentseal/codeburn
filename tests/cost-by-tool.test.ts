@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import type { DailyEntry } from '../src/daily-cache.js'
+import { DAILY_CACHE_VERSION, currentTzKey, toDateString, type DailyEntry } from '../src/daily-cache.js'
 import type { ProjectSummary } from '../src/types.js'
-import { costByTool } from '../src/usage-aggregator.js'
+import { costByTool, getDailyCacheConfigHash } from '../src/usage-aggregator.js'
 
 vi.setConfig({ testTimeout: 120_000 })
 
@@ -32,6 +32,24 @@ it('adds up each tool over the days, with the part that is an estimate', () => {
   expect(costByTool({ days: [day({ claude: { cost: 4, calls: 2 }, grok: { cost: 1, calls: 1 } }), day({ grok: { cost: 7, calls: 3 } })], liveProjects })).toEqual({
     claude: { cost: 4, calls: 2, estimated: 0.5 }, grok: { cost: 8, calls: 4, estimated: 3 },
   })
+})
+
+it('marks what is not in the total, unless only that is asked for', () => {
+  const days = [{ providers: { claude: { cost: 4, calls: 2 }, 'vercel-gateway': { cost: 20, calls: 50 } } }] as unknown as DailyEntry[]
+  expect(costByTool({ days, liveProjects: [] })).toEqual({ claude: { cost: 4, calls: 2, estimated: 0 }, 'vercel-gateway': { cost: 20, calls: 50, estimated: 0, excludedFromTotal: true } })
+  expect(costByTool({ days, liveProjects: [] }, 'vercel-gateway')['vercel-gateway']).not.toHaveProperty('excludedFromTotal')
+})
+
+// On the first of a month it has no earlier day.
+it.skipIf(new Date().getDate() === 1)('does not add up to more than the month in the status report', () => {
+  const now = new Date(), date = toDateString(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1))
+  const zero = { savingsUSD: 0, sessions: 1, inputTokens: 1000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, editTurns: 0, oneShotTurns: 0, models: {}, categories: {}, projects: {} }
+  mkdirSync(join(home, 'cache'), { recursive: true })
+  writeFileSync(join(home, 'cache', `daily-cache.v${DAILY_CACHE_VERSION}.json`), JSON.stringify({
+    version: DAILY_CACHE_VERSION, savingsConfigHash: getDailyCacheConfigHash(), tzKey: currentTzKey(), lastComputedDate: date, complete: true,
+    days: [{ date, ...zero, cost: 24, calls: 52, carried: true, providers: { claude: { ...zero, cost: 4, calls: 2 }, 'vercel-gateway': { ...zero, cost: 20, calls: 50 } } }],
+  }))
+  expect(JSON.parse(run('status', '--format', 'json')).month).toMatchObject({ cost: 4, calls: 2, tools: { claude: { cost: 4, calls: 2 }, 'vercel-gateway': { cost: 20, calls: 50, excludedFromTotal: true } } })
 })
 
 it('is in the status report, adds up to the month, and agrees with the plan of a tool', () => {

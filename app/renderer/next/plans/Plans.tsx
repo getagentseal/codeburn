@@ -14,6 +14,7 @@ import type { ActionResult, Period, PlanProvider, ProviderName, QuotaProvider, S
 import { planSummaries, useStableQuota } from '../../sections/Plans'
 import { FigureList, type Figure } from '../Figures'
 import { Bar } from '../frame/Bar'
+import { limitName } from '../names'
 import { Card, Ghost, Page } from '../overview/Card'
 import { planLooks, type PlanLook } from '../overview/plans'
 import { useLimitHistory } from '../overview/side'
@@ -26,17 +27,17 @@ import { priceKey, readPrices, writePrices } from './prices'
 import { drawnOf, limitsOf, restOf, shortOf, worthOf, type Short, type Worth } from './rules'
 import { Timeline } from './Timeline'
 import { inRow, sentences, shownText } from './words'
+import { Stale } from '../notices/Trouble'
+import { useKept } from '../place'
 
 const HOUR = 3_600_000
-/** Letters a figure has room for when all of them stand in one row. */
-const LONG = 10
 
 export type PlansProps = { period: Period; refreshToken?: number; userRefreshToken?: number; onConfigMutated?: () => void; ready?: boolean }
 
 export function PlansPage({ period, refreshToken = 0, userRefreshToken = 0, onConfigMutated, ready = true }: PlansProps) {
   const [disabled, setDisabled] = useState(readDisabledProviders)
   const [typed, setTyped] = useState(readPrices)
-  const [chosen, setChosen] = useState<string>()
+  const [chosen, setChosen] = useKept<string | undefined>('plan', undefined)
   // A login is read again only when somebody asks for it: that can bring up a question of the system.
   const [asked, setAsked] = useState(0)
   const lastAsked = useRef(`${userRefreshToken}:${asked}`)
@@ -97,7 +98,7 @@ export function PlansPage({ period, refreshToken = 0, userRefreshToken = 0, onCo
       <Bar title={t('shell.nav.plans')} sub={last ? t('next.plans.read', { when: pastText(last, now) }) : undefined} />
       <div className={motionClass('body', 'section-fade')}>
         <Page>
-          {figures.length > 0 && <header className={figures.some(figure => figure.value.length > LONG) ? 'cb-plans-long' : undefined}><FigureList figures={figures} />{amounts.error && status && <p className="cb-hint" role="status">{t('shell.stale.refreshFailed')} · {amounts.error.message}</p>}</header>}
+          {figures.length > 0 && <header><FigureList figures={figures} />{amounts.error && status && <Stale error={amounts.error} />}</header>}
           {reading ? <Ghost label={t('next.over.plans.loading')} /> : !quota ? <Card className="cb-plans-card" title={t('next.over.plans.failed')} hint={t('next.over.plans.again')} action={failed} />
             : plans.length > 0 && <Timeline plans={plans} limits={limits} silent={worth.filter(row => row.added).map(row => row.name)} chosen={limit?.key} onChoose={setChosen} now={now} />}
           {limit && <Detail key={limit.key} limit={limit} kept={history !== null} wide={beside(paid && !few)} now={now} />}
@@ -138,12 +139,12 @@ export function figuresOf(plans: PlanLook[], { counts, short, first, next }: Sho
     })
   }
   if (first) {
-    const { look, plan } = first, name = `${plan.name}, ${look.name}`
+    const { look, plan } = first, name = `${plan.name}, ${limitName(look.name)}`
     figures.push(look.rank === 1
       ? { name: t('next.plans.figures.first'), value: momentText(look.at!, now), note: t('next.plans.figures.before', { name, time: longText(look.resets! - look.at!) }) }
       : { name: t(look.at === null ? 'next.over.plans.usedUp' : 'next.plans.figures.until'), value: look.at === null ? percentText(1) : momentText(look.at, now), note: name })
   }
-  if (all) figures.push(next ? { name: t('next.plans.figures.next'), value: momentText(next.look.resets!, now), note: `${next.plan.name}, ${next.look.name}` } : { name: t('next.plans.figures.next'), value: t('next.plans.figures.unknown'), note: t('next.plans.figures.noReset') })
+  if (all) figures.push(next ? { name: t('next.plans.figures.next'), value: momentText(next.look.resets!, now), note: `${next.plan.name}, ${limitName(next.look.name)}` } : { name: t('next.plans.figures.next'), value: t('next.plans.figures.unknown'), note: t('next.plans.figures.noReset') })
   if (!status || !worth.length) return figures
 
   const paid = worth.filter(row => row.missing !== 'joined'), known = paid.filter(row => row.price), listed = known.filter(row => row.price!.from).length, bare = paid.length - known.length

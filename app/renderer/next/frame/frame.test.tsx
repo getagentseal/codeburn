@@ -4,7 +4,9 @@ import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { projectScopeOptions } from '../../components/ProjectScopePicker'
 import type { DailyHistoryEntry, DateRange } from '../../lib/types'
+import { placeNames } from '../compare/days'
 import { HistoryContext, ViewBar } from './Bar'
 import { DateMenu } from './DateMenu'
 import { lastDayOf, rangeText, shiftMonths, viewText } from './dates'
@@ -144,7 +146,8 @@ describe('the top bar', () => {
   })
 
   it('names no dates and offers none on a page with dates of its own', () => {
-    render(bar({}, { dated: false }))
+    render(bar({}, { dated: false, sub: 'Tuesday' }))
+    expect(screen.getByText('Tuesday')).toBeInTheDocument()
     expect(screen.queryByText(/ to /)).toBeNull()
     expect(screen.queryByRole('group', { name: 'Period' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Choose date range' })).toBeNull()
@@ -166,7 +169,7 @@ describe('the top bar', () => {
       provider: 'claude', account: 'b', accounts: { selectedId: 'b', options: [{ id: 'b', label: 'Work', path: '/b' }] }, project: { name: 'site', path: '/w/site' }, scope: 'combined',
     })
     render(<ViewBar title="Sessions" dated period="week" onPeriod={() => {}} range={null} onRange={() => {}} daily={[]} filters={on} />)
-    for (const name of ['Claude', 'Work', 'w/site', 'All computers']) fireEvent.click(screen.getByRole('button', { name: `Remove ${name}` }))
+    for (const name of ['Claude', 'Work', 'site', 'All computers']) fireEvent.click(screen.getByRole('button', { name: `Remove ${name}` }))
     expect(on.onProvider).toHaveBeenCalledWith('all')
     expect(on.onAccount).toHaveBeenCalledWith('')
     expect(on.onProject).toHaveBeenCalledWith(null)
@@ -222,7 +225,7 @@ describe('Segments', () => {
 
 describe('the filter menu', () => {
   const search = () => screen.getByRole('searchbox', { name: 'Search projects' })
-  const openMenu = async () => { fireEvent.click(screen.getByRole('button', { name: 'Filter' })); fireEvent.pointerEnter(search().parentElement!); await screen.findByRole('radio', { name: 'w/api' }) }
+  const openMenu = async () => { fireEvent.click(screen.getByRole('button', { name: 'Filter' })); fireEvent.pointerEnter(search().parentElement!); await screen.findByRole('radio', { name: 'api' }) }
 
   // First in this group: the list is kept for as long as the app runs.
   it('asks for the projects only when someone turns to them', async () => {
@@ -231,7 +234,7 @@ describe('the filter menu', () => {
     expect(screen.getByText('Point here or search to see your projects')).toBeInTheDocument()
     expect(mocks.getUnfilteredProjects).not.toHaveBeenCalled()
     act(() => search().focus())
-    expect(await screen.findByRole('radio', { name: 'w/api' })).toBeInTheDocument()
+    expect(await screen.findByRole('radio', { name: 'api' })).toBeInTheDocument()
     expect(mocks.getUnfilteredProjects).toHaveBeenCalledOnce()
     expect(screen.queryByText('Point here or search to see your projects')).toBeNull()
   })
@@ -242,10 +245,10 @@ describe('the filter menu', () => {
     await openMenu()
     fireEvent.change(search(), { target: { value: 'sit' } })
     fireEvent.keyDown(search(), { key: 'Enter' })
-    expect(onProject).toHaveBeenCalledWith({ name: 'site', path: '/w/site' })
+    expect(onProject).toHaveBeenCalledWith({ name: 'site', path: '/w/site', label: 'site' })
     act(() => search().focus())
     fireEvent.keyDown(search(), { key: 'ArrowDown' })
-    expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'w/site' }))
+    expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'site' }))
     fireEvent.keyDown(document.activeElement!, { key: 'Enter' })
     expect(onProject).toHaveBeenCalledOnce()
   })
@@ -264,10 +267,10 @@ describe('the filter menu', () => {
     render(bar(chosen))
     await openMenu()
     fireEvent.click(screen.getByRole('radio', { name: /Codex/ }))
-    fireEvent.click(screen.getByRole('radio', { name: 'w/api' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'api' }))
     fireEvent.click(screen.getByRole('radio', { name: 'All computers' }))
     expect(chosen.onProvider).toHaveBeenCalledWith('codex')
-    expect(chosen.onProject).toHaveBeenCalledWith({ name: 'api', path: '/w/api' })
+    expect(chosen.onProject).toHaveBeenCalledWith({ name: 'api', path: '/w/api', label: 'api' })
     expect(chosen.onScope).toHaveBeenCalledWith('combined')
   })
 
@@ -276,7 +279,12 @@ describe('the filter menu', () => {
     await openMenu()
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search projects' }), { target: { value: 'sit' } })
     const projects = within(screen.getByRole('radiogroup', { name: 'Project' }))
-    expect(projects.getAllByRole('radio').map(el => el.textContent)).toEqual(['w/site'])
+    expect(projects.getAllByRole('radio').map(el => el.textContent)).toEqual(['site'])
+  })
+
+  it('names a project as the pages do, with more of its path only where two share a name', () => {
+    const rows = ['/work/api', '/home/me/play/api', '/work/web'].map((path, i) => ({ name: path, path, cost: 9 - i, sessions: 2 }))
+    expect(projectScopeOptions(rows as never, { project: [], exclude: [] }, placeNames).map(option => option.label)).toEqual(['work/api', 'play/api', 'web'])
   })
 
   it('says why other computers cannot be added while projects are filtered', async () => {
@@ -380,7 +388,8 @@ describe('the sidebar', () => {
     const { onNavigate, container } = show()
     const pages = [...container.querySelectorAll<HTMLElement>('.cb-page:not(.quiet)')]
     pages.forEach(page => fireEvent.click(page))
-    expect(onNavigate.mock.calls.map(([id]) => id)).toEqual(['overview', 'spend', 'sessions', 'pullRequests', 'optimize', 'compare', 'results', 'plans', 'plugins', 'settings'])
+    expect(onNavigate.mock.calls.map(([id]) => id)).toEqual(['today', 'overview', 'spend', 'sessions', 'pullRequests', 'optimize', 'compare', 'results', 'plans', 'plugins', 'settings'])
+    expect(screen.getByRole('button', { name: 'Today' })).toHaveAttribute('title', expect.stringMatching(/T$/))
     expect(pages.every(page => page.querySelector('svg'))).toBe(true)
     expect(screen.getByRole('button', { name: 'Results' }).title).toMatch(/^Results\W+(Ctrl\+)?E$/)
     expect(container.querySelectorAll('[aria-current=page]')).toHaveLength(1)

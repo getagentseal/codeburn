@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { YieldOnRequest } from '../../hooks/useYieldOnRequest'
+import type { Check } from '../check'
 import { LOCALES, setCurrentLocale } from '../../i18n'
 import { setActiveCurrency } from '../../lib/format'
 import { EMPTY_FILTERS } from '../../lib/investigation'
@@ -14,14 +14,14 @@ import { SessionPage, type SessionPageProps } from './Session'
 const mocks = vi.hoisted(() => ({ getSessionWhy: vi.fn(), getSessionParts: vi.fn(), openExternal: vi.fn(async () => {}) }))
 vi.mock('../../lib/ipc', async orig => ({ ...await orig<typeof import('../../lib/ipc')>(), codeburn: mocks }))
 
-const work = { report: null, at: null, running: false, error: null, request: vi.fn(), stop: vi.fn() } as unknown as YieldOnRequest
+const work = { report: null, at: null, running: false, error: null, request: vi.fn(), stop: vi.fn(), old: false } as unknown as Check
 const write = vi.fn(async (_text: string) => {})
 let calm = true
 
 async function show(why: SessionWhy | null = whySample(), over: Partial<SessionPageProps> = {}) {
   if (why) mocks.getSessionWhy.mockResolvedValue(why)
   const row = over.row ?? rowSample()
-  const props: SessionPageProps = { row, rows: [row], filters: EMPTY_FILTERS, toolName: id => id === 'claude' ? 'Claude' : id, workName: key => key[0]!.toUpperCase() + key.slice(1), work, results: null, unpriced: [], period: 'week', provider: 'all', range: null, onBack: vi.fn(), onOpen: vi.fn(), ...over }
+  const props: SessionPageProps = { row, rows: [row], filters: EMPTY_FILTERS, toolName: id => id === 'claude' ? 'Claude' : id, workName: key => key[0]!.toUpperCase() + key.slice(1), work, results: null, unpriced: [], period: 'week', provider: 'all', limit: null, range: null, onBack: vi.fn(), onOpen: vi.fn(), ...over }
   const view = render(<SessionPage {...props} />)
   await act(async () => { await Promise.resolve(); await Promise.resolve() })
   return { ...view, props, again: (next: Partial<SessionPageProps>) => view.rerender(<SessionPage {...props} {...next} />) }
@@ -279,7 +279,7 @@ describe('each prompt', () => {
     await show(why)
     const rows = () => [...document.querySelectorAll('.cb-paid tbody tr')].map(line => [...(line as HTMLTableRowElement).cells].map(cell => cell.textContent!.trim()))
     fireEvent.click(document.querySelector('[data-step="0"]')!)
-    expect(rows()).toEqual([['Writing', '700', ''], ['Re-reading the conversation', '12K', ''], ['Adding to the conversation', '32K', ''], ['New input', '4K', ''], ['Total', '48.7K', 'No price']])
+    expect(rows()).toEqual([['New input', '4K', ''], ['Written to cache Adding to the conversation', '32K', ''], ['Read from cache Re-reading the conversation', '12K', ''], ['Output Writing', '700', ''], ['Total', '48.7K', 'No price']])
     fireEvent.click(document.querySelector('[data-step="5"]')!)
     expect(rows().at(-1)).toEqual(['Total', '60.1K', '$0.05'])
     expect(document.querySelectorAll('.cb-inside')).toHaveLength(1)
@@ -458,7 +458,7 @@ describe('the rest', () => {
     const full = rowSample(), bare = { ...full, contributions: undefined } as SessionDrillRow
     mocks.getSessionParts.mockResolvedValue([full])
     await show(whySample(), { row: bare })
-    expect(mocks.getSessionParts).toHaveBeenCalledWith(full.sessionId, 'week', 'all', undefined)
+    expect(mocks.getSessionParts).toHaveBeenCalledWith(full.sessionId, 'week', 'all', undefined, null)
     expect(facts().Work).toBe('Debugging $0.84 (60%), Coding $0.56 (40%)')
     cleanup()
     mocks.getSessionParts.mockRejectedValue({ kind: 'nonzero', message: 'unknown option' })
@@ -483,7 +483,17 @@ describe('the rest', () => {
     await show(whySample(), { row: full, rows: [full, { ...rowSample(), sessionId: 'parent-1', provider: 'claude', project: '/p' }], onOpen })
     press('parent-1')
     expect(onOpen).toHaveBeenCalledWith('claude\0/p\0parent-1')
+    cleanup()
+    await show(whySample(), { row: { ...full, account: 'home' }, rows: [full, ...['work', 'home'].map(account => ({ ...rowSample(), sessionId: 'parent-1', provider: 'claude', project: '/p', account }))], onOpen })
+    press('parent-1')
+    expect(onOpen).toHaveBeenLastCalledWith('claude\0/p\0parent-1\0home')
     expect(props.onOpen).not.toHaveBeenCalled()
+  })
+  it('takes the parts of the same account only', async () => {
+    const full = { ...rowSample(), account: 'home' }
+    mocks.getSessionParts.mockResolvedValue([{ ...full, account: 'work' }])
+    await show(whySample(), { row: { ...full, contributions: undefined } as SessionDrillRow })
+    expect(facts()).not.toHaveProperty('Work')
   })
   it('takes the parts of the same tool only', async () => {
     const full = rowSample()
@@ -543,7 +553,7 @@ describe('without steps', () => {
     expect(document.querySelector('.cb-ghost, .cb-prompts, .cb-reasons')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Replay this session' })).toBeNull()
     expect(document.body.textContent).toContain('cursor')
-    expect(facts().Written).toContain('tokens')
+    expect(facts().Output).toContain('tokens')
   })
   it('says what to do about it when the app knows', async () => {
     mocks.getSessionWhy.mockRejectedValue({ kind: 'not-found', message: 'spawn codeburn ENOENT' })

@@ -10,7 +10,7 @@ import { Card } from '../overview/Card'
 import type { Worth } from '../plans/rules'
 import { inRow, sentences, shownText } from '../plans/words'
 import { addsUp, moneyText, type Pulls } from '../pulls/rules'
-import { monthName } from '../text'
+import { costText, monthName } from '../text'
 import { monthOf, toolsOf, workOf, type Did, type Merged, type Worked } from './rules'
 import { counted as pulled } from '../pulls/words'
 import { counted, countTicks, whole } from './words'
@@ -33,7 +33,7 @@ export function MergedCard({ pulls, merged: { months, undated }, go }: { pulls: 
       hint={last ? sentences([t('next.results.merged.average'), before && t('next.results.merged.before', { amount: text(before), month: monthName(before.month) }), !this_.count && t('next.results.merged.yet', { month: monthName(this_.month) })]) : t('next.results.merged.unpriced')}
     >
       {months.length > 1 && (last ? <Course months={months} label={t('next.results.merged.count')} /> : <Counts months={months} label={t('next.results.merged.count')} />)}
-      <p className={months.length > 1 ? 'cb-hint cb-results-foot' : 'cb-hint'}>
+      <p className={months.length > 1 ? 'cb-hint cb-foot' : 'cb-hint'}>
         {sentences([
           months.length > 1 ? last && t('next.results.merged.under') : t('next.results.merged.first', { merged: pulled('count.merged', this_.count), month: monthName(this_.month) }),
           t('next.results.merged.known'), last && priceless > 0 && counted('merged.priceless', priceless), undated > 0 && counted('merged.undated', undated),
@@ -102,12 +102,12 @@ export function PlansCard({ months, did, worth, why, filtered, now, go }: { mont
   const month = monthName(monthOf(now)), latest = work.at(-1)
   if (!did && !latest) return <Card title={t(months ? 'next.results.plans.nothing' : 'next.over.old.title')} hint={months ? why : t('next.over.old.hint')} action={open} />
   const names = (missing: Worth['missing']) => { const all = worth.filter(row => row.missing === missing).map(row => row.name); return all.length ? inRow(all) : undefined }
-  const bare = names('price'), idle = names('work'), shared = names('shared'), guess = did?.guess ? '~' : ''
+  const bare = names('price'), idle = names('work'), shared = names('shared')
   const who = did && did.rows.length === 1 ? [did.rows[0]!.name, ...did.rows[0]!.also ?? []] : []
   const title = did
-    ? t(`next.results.plans.${did.says}.${who.length ? 'one' : did.rows.length < did.of ? 'some' : 'all'}`, { name: inRow(who), count: whole(did.rows.length), all: whole(did.of), amount: guess + shownText(Math.abs(did.work - did.price)) })
-    : latest!.cost > 0 ? t('next.results.plans.work', { amount: costText(latest!), month }) : t('next.results.plans.months')
-  const hint = did ? t(did.renewed ? 'next.results.plans.renewed' : 'next.results.plans.sofar', { work: guess + shownText(did.work), price: shownText(did.price), month }) : why
+    ? t(`next.results.plans.${did.says}.${who.length ? 'one' : did.rows.length < did.of ? 'some' : 'all'}`, { name: inRow(who), count: whole(did.rows.length), all: whole(did.of), amount: costText(toUsd(Math.abs(did.work - did.price)), did.guess) })
+    : latest!.cost > 0 ? t('next.results.plans.work', { amount: workedText(latest!), month }) : t('next.results.plans.months')
+  const hint = did ? t(did.renewed ? 'next.results.plans.renewed' : 'next.results.plans.sofar', { work: costText(toUsd(did.work), did.guess), price: shownText(did.price), month }) : why
   const foot = sentences([
     !!did && work.length > 1 && t('next.results.plans.past'),
     !!did && work.length > 1 && did.rows.length <= NAMES && t('next.results.plans.tools', { names: inRow(did.rows.flatMap(row => [row.name, ...row.also ?? []])) }),
@@ -117,19 +117,19 @@ export function PlansCard({ months, did, worth, why, filtered, now, go }: { mont
   return (
     <Card className="fill" title={title} hint={hint} action={open}>
       {work.length > 1 ? <Work work={work} price={did && !did.renewed ? toUsd(did.price) : null} /> : did && <Pair did={did} />}
-      {foot && <p className="cb-hint cb-results-foot">{foot}</p>}
+      {foot && <p className="cb-hint cb-foot">{foot}</p>}
     </Card>
   )
 }
 
-const costText = ({ cost, estimated }: Worked) => `${isEstimatedCost(cost, estimated) ? '~' : ''}${formatMoney(cost)}`
+const workedText = ({ cost, estimated }: Worked) => costText(cost, isEstimatedCost(cost, estimated))
 
 /** The price stands on this month alone: nobody here knows what was paid before. */
 function Work({ work, price }: { work: Worked[]; price: number | null }) {
   const ticks = moneyTicks(Math.max(price ?? 0, ...work.map(({ cost }) => cost))), top = ticks.at(-1)!.at || 1
   const over = price !== null && price > work.at(-1)!.cost && (price - work.at(-1)!.cost) / top < 0.12
   const columns = work.map((month, i) => {
-    const now = i === work.length - 1, name = monthName(month.month), amount = costText(month), paid = now && price !== null ? formatMoney(price) : null
+    const now = i === work.length - 1, name = monthName(month.month), amount = workedText(month), paid = now && price !== null ? formatMoney(price) : null
     return {
       key: month.month, values: [month.cost], sum: month.cost, amount: now && over ? '' : amount, tick: monthName(month.month, 'short'), now,
       label: [name, amount, paid && `${t('next.plans.legend.price')} ${paid}`].filter(Boolean).join(', '),
@@ -150,7 +150,7 @@ function Work({ work, price }: { work: Worked[]; price: number | null }) {
 /** Without earlier months: the work beside the price. */
 function Pair({ did }: { did: Did }) {
   const top = Math.max(did.work, did.price)
-  const rows = [{ name: t('next.plans.legend.work'), amount: did.work, text: `${did.guess ? '~' : ''}${shownText(did.work)}`, color: 'var(--accent)' }, { name: t('next.plans.legend.price'), amount: did.price, text: shownText(did.price), color: 'var(--series-4)' }]
+  const rows = [{ name: t('next.plans.legend.work'), amount: did.work, text: costText(toUsd(did.work), did.guess), color: 'var(--accent)' }, { name: t('next.plans.legend.price'), amount: did.price, text: shownText(did.price), color: 'var(--series-4)' }]
   return (
     <dl className="cb-results-pair">
       {rows.map(row => <div key={row.name}><dt>{row.name}</dt><dd>{row.text}</dd><dd aria-hidden="true"><i style={{ '--v': `${row.amount / top * 100}%`, '--c': row.color }} /></dd></div>)}

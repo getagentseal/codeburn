@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 
-import { CliErrorPanel, cliErrorDisplay } from '../../components/CliErrorPanel'
+import { CliErrorPanel } from '../../components/CliErrorPanel'
 import type { Polled } from '../../hooks/usePolled'
 import { localeTag, t } from '../../i18n'
 import { estimatedPortion, formatCount, isEstimatedCost } from '../../lib/format'
@@ -10,12 +10,14 @@ import type { DateRange, MenubarPayload, Period } from '../../lib/types'
 import { FigureList, type Figure } from '../Figures'
 import { Card, Ghost, Page } from '../overview/Card'
 import type { Ways } from '../overview/open'
-import { percentText, plainDay, whenText } from '../text'
+import { percentText, whenText } from '../text'
 import { RestCard, RoundsCard, TimeCard } from './cards'
 import { PullList } from './List'
 import { addsUp, moneyText, restOf, sumsOf, timeText, type Pulls } from './rules'
 import { counted } from './words'
 import './pulls.css'
+import { Stale } from '../notices/Trouble'
+import { useKept } from '../place'
 
 export type PullsProps = {
   overview: Polled<MenubarPayload>
@@ -25,12 +27,15 @@ export type PullsProps = {
   /** The chosen Claude account. */
   account: string | null
   onAccount: (id: string) => void
+  covers: ReactNode
+  /** Why there is nothing, when there is nothing. */
+  nothing: string
   ways: Ways
 }
 
-export function PullsPage({ overview, period, provider, range, account, onAccount, ways }: PullsProps) {
+export function PullsPage({ overview, period, provider, range, account, onAccount, covers, nothing, ways }: PullsProps) {
   const { data, error } = overview
-  const [chosen, setChosen] = useState<{ url: string; from?: 'chart' } | null>(null)
+  const [chosen, setChosen] = useKept<{ url: string; from?: 'chart' } | null>('pull', null)
 
   const page = useRef<HTMLDivElement>(null), cleared = useRef(false), narrowed = provider !== 'all' || !!account
   // The button that was pressed is gone with its card.
@@ -57,8 +62,8 @@ export function PullsPage({ overview, period, provider, range, account, onAccoun
   }
 
   const pulls = data.current.pullRequests, when = whenText(period, range, data.overview?.firstDay ?? null)
-  const failed = error && <p className="cb-hint" role="status">{t('shell.stale.refreshFailed')} · {cliErrorDisplay(error).message}</p>
-  if (!pulls?.rows.length) return <Page ref={page}>{failed && <header>{failed}</header>}<None data={data} period={period} range={range} when={when} /></Page>
+  const failed = error && <Stale error={error} />
+  if (!pulls?.rows.length) return <Page ref={page}>{(covers || failed) && <header>{covers}{failed}</header>}<None data={data} period={period} range={range} when={when} nothing={nothing} /></Page>
 
   // While sessions are still being read, what is missing isn't gone.
   const rest = data.hydration?.complete === false ? null : restOf(pulls, data.current.cost, data.overview)
@@ -68,7 +73,7 @@ export function PullsPage({ overview, period, provider, range, account, onAccoun
     <Page ref={page}>
       <header>
         <Figures pulls={pulls} total={data.overview?.total.cost ?? data.current.cost} when={when} />
-        {data.combined && <p className="cb-hint">{t('next.pulls.here')}</p>}
+        {covers}
         {failed}
       </header>
       <PullList pulls={pulls} chosen={chosen} onChoose={url => setChosen(url === null ? null : { url })} unpriced={unpriced} ways={ways} />
@@ -99,17 +104,16 @@ function Figures({ pulls, total, when }: { pulls: Pulls; total: number; when: st
     { name: t('next.pulls.figures.sessions'), value: moneyText(pulls.distinctCost), note: formatCount(pulls.distinctSessions, 'session') },
     { name: t('next.pulls.figures.count'), value: whole(rows.length), note: states },
   ]
-  // Six in a row leave too little room for a long amount.
-  return <div className={figures.some(figure => figure.value.length > 8) ? 'cb-pulls-roomy' : undefined}><FigureList figures={figures} /></div>
+  return <FigureList figures={figures} />
 }
 
 /** Nothing used, nothing read yet, or nothing that named a pull request: three different things. */
-function None({ data, period, range, when }: { data: MenubarPayload; period: Period; range: DateRange | null; when: string }) {
-  const reading = data.hydration?.complete === false, known = data.overview?.firstDay ?? null
+function None({ data, period, range, when, nothing }: { data: MenubarPayload; period: Period; range: DateRange | null; when: string; nothing: string }) {
+  const reading = data.hydration?.complete === false
   const used = data.current.calls > 0 || data.current.cost > 0
   const ever = useEver(used && !reading && !range && period !== 'lifetime')
   if (reading) return <Ghost label={t('next.over.loading')} />
-  if (!used) return <header><p className="cb-lead">{t(!known ? 'next.over.nothing.ever' : range && range.to < known ? 'next.over.nothing.before' : 'next.over.nothing.period', known ? { day: plainDay(known) } : undefined)}</p></header>
+  if (!used) return <header><p className="cb-lead">{nothing}</p></header>
   return (
     <Card title={t('next.pulls.none', { when })} hint={t('next.pulls.none.how')}>
       {!!ever && <p>{counted('none.ever', ever, { all: t('next.period.lifetime') })}</p>}

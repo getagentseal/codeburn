@@ -1,11 +1,10 @@
-import { useState } from 'react'
-
 import { localeTag, t } from '../../i18n'
 import { formatCompact, formatCount, formatMoney } from '../../lib/format'
 import { trackEvent } from '../../lib/track'
 import type { OptimizeJsonReport } from '../../lib/types'
 import { en } from '../../i18n/catalog'
 import { Card } from '../overview/Card'
+import { useKept } from '../place'
 import { percentText, shortDay } from '../text'
 import { dayKey, projectOf } from '../sessions/rows'
 import { fineMoney, single } from '../sessions/why'
@@ -15,9 +14,9 @@ import { type Finding, firstOf, foundIn, groupsOf, sized, stepText } from './sto
 
 const SHOWN = 6
 
-const own = (kind: 'name' | 'why', finding: Finding) => `next.optimize.${kind}.${finding.id}`
 /** A finding this version of the app has no words for keeps those of the command line tool. */
-export const findingName = (id: string | null, other: string) => `next.optimize.name.${id}` in en ? t(`next.optimize.name.${id}`) : other
+const inWords = (kind: 'name' | 'why') => (id: string | null | undefined, other: string) => `next.optimize.${kind}.${id}` in en ? t(`next.optimize.${kind}.${id}`) : other
+export const findingName = inWords('name'), findingWhy = inWords('why')
 export const guess = (amount: number) => amount < 0.005 ? fineMoney(amount) : `~${formatMoney(amount)}`
 /** Without a price there are only tokens to save. */
 const sizeText = (finding: Finding) => finding.estimatedSavingsUSD > 0 ? guess(finding.estimatedSavingsUSD) : finding.tokensSaved > 0 ? t('next.optimize.tokens', { tokens: formatCompact(finding.tokensSaved) }) : ''
@@ -25,7 +24,7 @@ const sizeText = (finding: Finding) => finding.estimatedSavingsUSD > 0 ? guess(f
 export function Findings({ report, sessions }: { report: OptimizeJsonReport; sessions: SessionWays }) {
   const { findings, summary } = report
   const groups = groupsOf(findings)
-  const [chosen, setChosen] = useState<string | null>(null)
+  const [chosen, setChosen] = useKept<string | null>('finding', null)
   const finding = findings.find(one => one.id === chosen) ?? groups[0]?.findings[0]
   if (!finding) return <Card className="cb-optimize-alone" title={t('next.optimize.finds.none')} hint={t('next.optimize.finds.none.hint', { sessions: formatCount(summary.sessions, 'session') })} />
   return (
@@ -60,9 +59,9 @@ function weightText(finding: Finding, cost: number): string {
 
 function Detail({ finding, sessions }: { finding: Finding; sessions: SessionWays }) {
   const { fix } = finding
-  const [all, setAll] = useState(false)
+  const [all, setAll] = useKept(`finding.${finding.id}.all`, false)
   const found = foundIn(finding, sessions.listed), shown = all ? found : firstOf(found, SHOWN)
-  const known = own('why', finding) in en
+  const why = findingWhy(finding.id, '')
   const sent = (finding.sessions ?? []).length, unsent = (finding.sessionCount ?? 0) - sent
   const rest = finding.estimatedSavingsUSD - found.reduce((sum, one) => sum + one.saves, 0)
   const step = fix.type === 'paste' ? fix.destination ?? 'manual' : fix.type
@@ -70,7 +69,7 @@ function Detail({ finding, sessions }: { finding: Finding; sessions: SessionWays
   return (
     <section className="cb-optimize-detail" aria-label={findingName(finding.id, finding.title)}>
       <h3 className="cb-h">{findingName(finding.id, finding.title)}</h3>
-      {known && <p className="cb-hint">{t(own('why', finding))}</p>}
+      {why && <p className="cb-hint">{why}</p>}
       {sized(finding) && <>
         <p className="cb-optimize-amount"><b>{sizeText(finding)}</b> <span className="cb-sub">{finding.estimatedSavingsUSD > 0 && finding.tokensSaved > 0 ? t('next.optimize.could.tokens', { tokens: formatCompact(finding.tokensSaved) }) : t('next.optimize.could')}</span></p>
         <p className="cb-hint">{t(`next.optimize.basis.${finding.basis}`)}</p>

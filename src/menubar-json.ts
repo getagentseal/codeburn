@@ -142,7 +142,7 @@ export type ProviderCost = {
   /** Portion of `cost` priced from estimates (live parse only). Absent when zero. */
   estimatedCostUSD?: number
 }
-import { findingUSD, type OptimizeResult } from './optimize.js'
+import { findingUSD, totalSavingsUSD, type OptimizeResult } from './optimize.js'
 import { getCurrency } from './currency.js'
 import type { OverviewBlock } from './overview-block.js'
 import type { GranularHistory } from './granular-history.js'
@@ -220,6 +220,8 @@ export type DeviceSummary = {
   cacheCreateTokens: number
   cacheReadTokens: number
   totalTokens: number
+  /// Portion of `cost` priced from estimated tokens. Absent when nothing is.
+  estimatedCostUSD?: number
 }
 
 export type CombinedUsage = {
@@ -258,6 +260,8 @@ export type ClaudeConfigOption = {
 export type ClaudeConfigSelector = {
   selectedId: string | null
   options: ClaudeConfigOption[]
+  /** The sessions, compare, compare-periods and optimize reports can be limited to one as well. */
+  reports?: true
 }
 
 /// How much of the corpus is behind the numbers in this payload (#1110).
@@ -537,6 +541,7 @@ export type MenubarPayload = {
     findingCount: number
     savingsUSD: number
     topFindings: Array<{
+      id?: string
       title: string
       impact: 'high' | 'medium' | 'low'
       savingsUSD: number
@@ -681,8 +686,12 @@ function buildOptimize(optimize: OptimizeResult | null): MenubarPayload['optimiz
     return { findingCount: 0, savingsUSD: 0, topFindings: [] }
   }
   const { findings, costRate } = optimize
-  const totalSavingsUSD = findings.reduce((s, f) => s + findingUSD(f, costRate), 0)
-  const topFindings = findings.slice(0, TOP_FINDINGS_LIMIT).map(f => ({
+  const sent = findings.slice(0, TOP_FINDINGS_LIMIT)
+  // They come by urgency, and the app names the largest one.
+  const largest = findings.reduce((most, f) => findingUSD(f, costRate) > findingUSD(most, costRate) ? f : most)
+  if (!sent.includes(largest)) sent[sent.length - 1] = largest
+  const topFindings = sent.map(f => ({
+    id: f.id,
     title: f.title,
     impact: f.impact,
     savingsUSD: findingUSD(f, costRate),
@@ -690,7 +699,7 @@ function buildOptimize(optimize: OptimizeResult | null): MenubarPayload['optimiz
   }))
   return {
     findingCount: findings.length,
-    savingsUSD: totalSavingsUSD,
+    savingsUSD: totalSavingsUSD(findings, costRate),
     topFindings,
   }
 }

@@ -78,6 +78,8 @@ export type Basis = {
   even: boolean
   /** Why no difference is named: a period has no record, cost without its sessions, or calls without a price. */
   unsure: 'unknown' | 'gone' | 'unpriced' | null
+  /** The day the numbers were read. */
+  today: string
 }
 
 export function basisOf(report: PeriodDiffReport, today = localDateKey(new Date())): Basis {
@@ -91,7 +93,7 @@ export function basisOf(report: PeriodDiffReport, today = localDateKey(new Date(
   const before = half('A'), now = half('B'), both = [before, now]
   const from = before.range.from > now.range.from ? before.range.from : now.range.from, to = before.range.to < now.range.to ? before.range.to : now.range.to
   return {
-    before, now, overlap: from <= to ? { from, to } : null,
+    today, before, now, overlap: from <= to ? { from, to } : null,
     even: before.known === now.known && !before.running && !now.running,
     unsure: both.some(({ known }) => known === 0) ? 'unknown'
       : both.some(({ gone, cost }) => gone > TOO_MUCH * (gone + cost)) ? 'gone'

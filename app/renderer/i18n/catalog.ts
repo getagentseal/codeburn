@@ -35,6 +35,9 @@ import { nextCompare } from './catalogs/nextCompare'
 import { nextPlans } from './catalogs/nextPlans'
 import { nextSettings } from './catalogs/nextSettings'
 import { nextPlugins } from './catalogs/nextPlugins'
+import { nextToday } from './catalogs/nextToday'
+import { nextFirst } from './catalogs/nextFirst'
+import { nextNames } from './catalogs/nextNames'
 import { nextResults } from './catalogs/nextResults'
 
 const SECTIONS: SectionCatalog[] = [
@@ -63,6 +66,9 @@ const SECTIONS: SectionCatalog[] = [
   nextPlans,
   nextSettings,
   nextPlugins,
+  nextToday,
+  nextFirst,
+  nextNames,
   nextResults,
 ]
 

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { clearPolledMemo } from '../../hooks/usePolled'
@@ -8,10 +8,11 @@ import { setCurrentLocale } from '../../i18n'
 import { setActiveCurrency } from '../../lib/format'
 import { EMPTY_FILTERS, type InvestigationFilters } from '../../lib/investigation'
 import type { SessionDrillRow, YieldJsonReport } from '../../lib/types'
+import { Place } from '../place'
 import { rowSample, whySample } from './sample'
 import { SessionsPage, type SessionsProps } from './Sessions'
 
-const mocks = vi.hoisted(() => ({ getSessions: vi.fn(), getSessionsContributions: vi.fn(), getSessionWhy: vi.fn(), getSessionParts: vi.fn(), getYield: vi.fn(), stopYield: vi.fn(async () => true), openExternal: vi.fn() }))
+const mocks = vi.hoisted(() => ({ getSessions: vi.fn(), getSessionsContributions: vi.fn(), getSessionWhy: vi.fn(), getSessionParts: vi.fn(), getYield: vi.fn(), getSavedYield: vi.fn(async (): Promise<unknown> => null), stopYield: vi.fn(async () => true), openExternal: vi.fn() }))
 vi.mock('../../lib/ipc', async orig => ({ ...await orig<typeof import('../../lib/ipc')>(), codeburn: mocks }))
 
 const NOW = new Date(2026, 11, 22, 12)
@@ -28,8 +29,9 @@ function Host({ start = {}, seen }: { start?: Partial<SessionsProps>; seen?: (op
   const [filters, setFilters] = useState<InvestigationFilters>(start.filters ?? EMPTY_FILTERS), [query, setQuery] = useState(start.query ?? ''), [open, setOpen] = useState<string | null>(start.open ?? null), [sort, setSort] = useState(start.sort ?? 'cost'), [visible, setVisible] = useState(start.visible ?? 60)
   const last = useRef<string | null>(null)
   if (open) last.current = open
-  const props: SessionsProps = { period: 'week', provider: 'all', range: null, refreshToken: 0, ready: true, tools: TOOLS, workName: key => key === 'debugging' ? 'Debugging' : key, unpriced: [], total: null, reading: false, ...start, filters, onFilters: setFilters, query, onQuery: setQuery, open, onOpen: key => { seen?.(key); setOpen(key) }, onGone: () => { gone(); setOpen(null) }, sort, onSort: setSort, visible, onVisible: setVisible }
-  return <><input aria-label="bar" onChange={event => { setQuery(event.target.value); setOpen(null) }} /><button type="button" onClick={() => setOpen(last.current)}>forward</button><div className="body"><SessionsPage {...props} /></div></>
+  const props: SessionsProps = { period: 'week', provider: 'all', account: null, covers: null, range: null, refreshToken: 0, ready: true, tools: TOOLS, workName: key => key === 'debugging' ? 'Debugging' : key, unpriced: [], total: null, nothing: 'Nothing here.', ...start, filters, onFilters: setFilters, query, onQuery: setQuery, open, onOpen: key => { seen?.(key); setOpen(key) }, onGone: () => { gone(); setOpen(null) }, sort, onSort: setSort, visible, onVisible: setVisible }
+  const nav = useMemo(() => ({ section: 'sessions' as const, period: 'week' as const, provider: 'all', range: null, filters, sessionId: open, sort, visibleCount: visible }), [filters, open, sort, visible])
+  return <Place on nav={nav} filter=""><div className="ct"><input aria-label="bar" onChange={event => { setQuery(event.target.value); setOpen(null) }} /><button type="button" onClick={() => setOpen(last.current)}>forward</button><div className="body"><SessionsPage {...props} /></div></div></Place>
 }
 async function show(rows: SessionDrillRow[] | null, start: Partial<SessionsProps> = {}, seen?: (open: string | null) => void) {
   if (rows) { mocks.getSessions.mockResolvedValue(rows); mocks.getSessionsContributions.mockResolvedValue(rows) }
@@ -41,7 +43,7 @@ const title = () => document.querySelector('.cb-tile h2')!.textContent
 const names = () => [...document.querySelectorAll('[data-session]')].map(name => name.textContent)
 const line = (name: string) => screen.getByRole('button', { name }).closest('tr')!
 const cells = (name: string) => [...line(name).cells].map(cell => cell.textContent)
-const report = (details: Array<[string, YieldJsonReport['details'][number]['category']]>) => ({ details: details.map(([sessionId, category]) => ({ sessionId, project: '-Users-alex-code-api', category, commitCount: 2, cost: 1 })) }) as unknown as YieldJsonReport
+const report = (details: Array<[string, YieldJsonReport['details'][number]['category']]>) => ({ period: { end: '2026-12-22T12:00:00' }, details: details.map(([sessionId, category]) => ({ sessionId, project: '-Users-alex-code-api', category, commitCount: 2, cost: 1 })) }) as unknown as YieldJsonReport
 
 beforeEach(() => {
   id = 0
@@ -101,6 +103,14 @@ describe('the list', () => {
     await show([row({ cost: 90 }), row({ title: 'Fix login', cost: 4 })], { total: 100, query: 'login' })
     expect(document.querySelector('.cb-tile .cb-hint')!.textContent).not.toContain('$96.00')
   })
+  it('says how many more sessions the Overview counts because helpers ran them', async () => {
+    const subagents = [row({ title: 'Child' }), row({ title: 'Child 2' })] as SessionDrillRow['subagents']
+    await show([row({ subagents }), row({ title: 'Fix login' })], { total: 2 })
+    expect(document.querySelector('.cb-tile .cb-hint')!.textContent).toContain('The Overview also counts 2 sessions that helpers ran for these.')
+    cleanup(); clearPolledMemo()
+    await show([row({ title: 'Fix login', subagents }), row()], { total: 2, query: 'login' })
+    expect(document.querySelector('.cb-tile .cb-hint')!.textContent).not.toContain('Overview')
+  })
   it('shows more on request and says how many are left', async () => {
     await show(Array.from({ length: 200 }, () => row()), { visible: 60 })
     expect(names()).toHaveLength(60)
@@ -139,7 +149,7 @@ describe('the list', () => {
   })
   it('asks for a chosen day that lies outside the days of the page', async () => {
     await show([rowSample()], { filters: { ...EMPTY_FILTERS, days: ['2026-11-02'] }, range: { from: '2026-12-01', to: '2026-12-05' } })
-    expect(mocks.getSessionsContributions).toHaveBeenCalledWith('week', 'all', { from: '2026-11-02', to: '2026-12-05' })
+    expect(mocks.getSessionsContributions).toHaveBeenCalledWith('week', 'all', { from: '2026-11-02', to: '2026-12-05' }, false, null)
   })
   it('lets someone choose one of their accounts', async () => {
     const identity = (hash: string) => ({ hash, label: `${hash}@example.com` }) as SessionDrillRow['identity']
@@ -172,12 +182,24 @@ describe('the list', () => {
     await waitFor(() => expect(document.body.textContent).toContain('broken pipe'))
     expect(names()).toEqual([])
   })
-  it('says that nothing was used, or that files are still being read', async () => {
-    await show([])
-    expect([title(), document.querySelector('table')]).toEqual(['No sessions in the last 7 days', null])
+  it('has no price for sessions whose price is unknown, not zero', async () => {
+    const odd = () => row({ cost: 0, models: ['mystery-coder-9'], savingsUSD: 0 })
+    const sums = () => [title(), document.querySelector('.cb-over .cb-sub')!.textContent]
+    await show([odd(), odd()], { unpriced: ['mystery-coder-9'] })
+    expect(sums()).toEqual(['2 sessions in the last 7 days, without a known price', '2 sessions, No price'])
     cleanup(); clearPolledMemo()
-    await show([], { reading: true })
-    expect(title()).not.toContain('No sessions')
+    await show([odd()], { unpriced: ['mystery-coder-9'], query: 'session' })
+    expect(title()).toBe('1 session found, without a known price')
+    cleanup(); clearPolledMemo()
+    await show([odd(), row()], { unpriced: ['mystery-coder-9'] })
+    expect(sums()).toEqual(['2 sessions in the last 7 days, $1.00 at API prices', '2 sessions, $1.00'])
+    cleanup(); clearPolledMemo()
+    await show([odd()], {})
+    expect(sums()[0]).toBe('1 session in the last 7 days, $0.00 at API prices')
+  })
+  it('says why there is nothing, in the words of the other pages', async () => {
+    await show([])
+    expect([document.querySelector('header .cb-lead')!.textContent, document.querySelector('.cb-tile')]).toEqual(['Nothing here.', null])
   })
 })
 
@@ -204,6 +226,17 @@ describe('what shipped', () => {
     await check(rows, report([[rows[0]!.sessionId, 'productive']]))
     fireEvent.click(screen.getByRole('button', { name: 'Session 1' }))
     await waitFor(() => expect(document.querySelector('.cb-figures')!.textContent).toContain('ResultShipped2 commits'))
+  })
+  it('is known from an earlier run of the app, with its date', async () => {
+    const rows = [row(), row({ cost: 2 })]
+    mocks.getSavedYield.mockResolvedValueOnce({ at: '2026-12-20T10:12:00', report: { ...report([[rows[0]!.sessionId, 'productive']]), period: { end: '2026-12-20T10:12:00' } } })
+    await show(rows)
+    await waitFor(() => expect(screen.getByRole('columnheader', { name: 'Result' })).toBeInTheDocument())
+    expect(document.querySelector('.cb-tools')!.textContent).toContain('as of Dec 20, 10:12')
+    expect(['Session 1', 'Session 2'].map(name => cells(name).at(-2))).toEqual(['Shipped', 'Not checked'])
+    fireEvent.click(screen.getByRole('button', { name: 'Session 1' }))
+    await waitFor(() => expect(document.querySelector('.cb-figures')!.textContent).toContain('ResultShipped2 commitsas of Dec 20, 10:12'))
+    expect(mocks.getYield).not.toHaveBeenCalled()
   })
 })
 

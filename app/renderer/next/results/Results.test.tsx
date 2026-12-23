@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clearPolledMemo } from '../../hooks/usePolled'
 import { LOCALES, setCurrentLocale } from '../../i18n'
 import { setActiveCurrency } from '../../lib/format'
+import { EMPTY_FILTERS } from '../../lib/investigation'
+import type { NavState } from '../../lib/navHistory'
 import type { LinesReport, QuotaProvider, ResultsJson, StatusJson } from '../../lib/types'
+import { Place } from '../place'
 import { PlansPage } from '../plans/Plans'
 import type { Pull, Pulls } from '../pulls/rules'
 import { ResultsPage, type ResultsProps } from './Results'
@@ -242,6 +245,23 @@ describe('the check', () => {
     expect(bridge.getLines).toHaveBeenCalledTimes(1)
   })
 
+  it('show again what is left out when one comes back to the page', async () => {
+    const report = sampleReport()
+    checked({ ...report, leftOut: { ...report.leftOut, lines: 5 } })
+    const nav = (section: NavState['section']): NavState => ({ section, period: 'week', provider: 'all', range: null, filters: EMPTY_FILTERS, sessionId: null, sort: 'cost', visibleCount: 60 })
+    const [results, plans] = [nav('results'), nav('plans')]
+    const at = (place: NavState) => <Place on nav={place} filter=""><div className="ct">{place === results && <ResultsPage period="week" onNavigate={go} />}</div></Place>
+    const view = render(at(results)), details = () => document.querySelector('details')!
+    await settle()
+    expect(details().open).toBe(false)
+    details().open = true
+    fireEvent(details(), new Event('toggle'))
+    view.rerender(at(plans))
+    view.rerender(at(results))
+    await settle()
+    expect(details().open).toBe(true)
+  })
+
   it('can be stopped, and keeps the answer before', async () => {
     let fail = (_: unknown) => {}
     checked(sampleReport())
@@ -254,6 +274,15 @@ describe('the check', () => {
     await act(async () => { fail({ kind: 'nonzero', message: 'stopped' }) })
     expect(text()).not.toContain('could not be read')
     expect(card(/^Lines still in your code/).textContent).toContain('Last check: Dec 22, 09:05')
+  })
+
+  it('says of an earlier check that it misses what changed since, until it runs again', async () => {
+    checked(sampleReport())
+    await show()
+    expect(card(/^Lines still in your code/).textContent).toContain("Last check: Dec 22, 09:05. What changed since then isn't in it")
+    await click('Check again')
+    expect(card(/^Lines still in your code/).textContent).toContain('Last check: Dec 22, 12:00')
+    expect(text()).not.toContain('What changed since')
   })
 
   it('takes no answer that comes after it was stopped', async () => {
