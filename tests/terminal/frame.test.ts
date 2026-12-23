@@ -161,7 +161,7 @@ describe('what the screens say', () => {
   })
 
   it('has every tab of the breakdown on a line that is just wide enough', () => {
-    for (const width of [160, 80, 64]) expect(lines(draw({ page: 'breakdown' }, width, 30)), String(width)).toMatch(/Project .*Model .*Tool .*Activity .*Branch .*Day .*Actions .*Other/)
+    for (const width of [160, 80, 64, 60, 56]) expect(lines(draw({ page: 'breakdown' }, width, 30)), String(width)).toMatch(/Project .*Model .*Tool .*(Activity|Work) .*Branch .*Day .*Actions .*Other/)
   })
 
   it('says what the chosen finding would save, beside the button that fixes it', () => {
