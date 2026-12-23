@@ -3045,7 +3045,7 @@ async function scanProjectDirs(
       : `slug:${dirName}`
     const fileProject: CallProject = { key: projectKey, path: projectPath, name: projectName }
     const mcpInv = cachedFile.mcpInventory.length > 0 ? cachedFile.mcpInventory : undefined
-    const titledPrs = cachedFile.prLinks?.length ? prTitles(cachedFile.turns.map(turn => ({ refs: turn.prRefs, commands: turn.calls.flatMap(callCommands) }))) : undefined
+    const titledPrs = cachedFile.prLinks?.length ? prTitles(cachedFile.turns.map(turn => ({ refs: turn.prRefs, prompt: turn.userMessage, commands: turn.calls.flatMap(callCommands) }))) : undefined
     const decorate = (session: SessionSummary): SessionSummary => {
       if (cachedFile.workingDirectory && !isCoworkSession(cachedFile.workingDirectory, filePath)) {
         session.workingDirectory = cachedFile.workingDirectory

@@ -402,6 +402,16 @@ describe('the title of a pull request', () => {
     expect(prTitles(turns)).toEqual({ [pr(5)]: 'Of someone else', [pr(8)]: 'Renamed', [pr(9)]: 'Second', [pr(10)]: 'Again' })
   })
 
+  it('is never that of a pull request in another repository, or of one the prompt already named', () => {
+    const other = 'https://github.com/other/repo/pull/5'
+    const read = (...turns: Array<{ refs?: string[]; prompt?: string; commands: string[] }>) => prTitles(turns)
+    expect(read({ refs: [pr(5)], commands: ['gh pr create -R other/repo --title "Elsewhere"', 'gh pr edit 5 --repo=other/repo --title "There"', `gh pr edit ${other} -t "By address"`] })).toEqual({})
+    expect(read({ refs: [pr(5), other], commands: ['gh pr create -R other/repo -t "There"', 'gh pr create --repo O/R -t "Here"'] })).toEqual({ [pr(5)]: 'Here', [other]: 'There' })
+    expect(read({ refs: [pr(5), other], commands: ['gh pr create -t "One"', 'gh pr create -t "Two"'] })).toEqual({})
+    expect(read({ refs: [pr(5)], prompt: `Go on with ${pr(5)}`, commands: ['gh pr create --title "Failed, there is one"'] })).toEqual({})
+    expect(read({ refs: [pr(5), pr(50)], prompt: `As in ${pr(5)}`, commands: ['gh pr create --title "The new one"'] })).toEqual({ [pr(50)]: 'The new one' })
+  })
+
   it('reads a long command in a moment', () => {
     const started = performance.now()
     for (const part of ['"', "' ", '\\', '$(', 'gh pr create ', '<<E ']) titleOf(`gh pr create ${part.repeat(16_000 / part.length)}`)

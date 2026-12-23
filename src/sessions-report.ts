@@ -1223,7 +1223,7 @@ export function buildPrAttribution(projects: ProjectSummary[]): PrAttribution {
   for (const session of linked) {
     const tc = turnCommands(session)
     turnCmds.set(session, tc)
-    Object.assign(titles, session.prTitles ?? prTitles(session.turns.map((turn, i) => ({ refs: turn.prRefs, commands: tc[i]!.cmds.map(({ cmd }) => cmd) }))))
+    Object.assign(titles, session.prTitles ?? prTitles(session.turns.map((turn, i) => ({ refs: turn.prRefs, prompt: turn.userMessage, commands: tc[i]!.cmds.map(({ cmd }) => cmd) }))))
     matchSessionCreates(session, tc, sig)
   }
   // ponytail: a head branch reused by two PRs maps to neither.
