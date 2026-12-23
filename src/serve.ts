@@ -292,7 +292,7 @@ const SERVE_OPTIONS: Readonly<Record<string, Readonly<Record<string, ServeOption
     '--format': 'value', '--scope': 'value', '--provider': 'value', '--project': 'value',
     '--exclude': 'value', '--period': 'value', '--day': 'value', '--from': 'value',
     '--to': 'value', '--days': 'value', '--no-optimize': 'flag', '--no-timeline': 'flag',
-    '--no-pull-requests': 'flag', '--overview': 'flag', '--claude-config-source': 'value',
+    '--no-pull-requests': 'flag', '--overview': 'flag', '--breakdown': 'flag', '--claude-config-source': 'value',
   },
   overview: {
     '-p': 'value', '--period': 'value', '--from': 'value', '--to': 'value',
