@@ -2460,6 +2460,15 @@ final class AppStore {
         )
     }
 
+    /// When the recent pace fills this window before it resets.
+    func capacityDockRunsOutAt(_ window: QuotaSummary.Window, for provider: CapacityDockProvider) -> Date? {
+        guard let filter = provider.legacyFilter,
+              case let .runsOut(at) = quotaForecast(
+                  provider: filter.rawValue, label: window.label, resetsAt: window.resetsAt
+              ) else { return nil }
+        return at
+    }
+
     func capacityDockQuotaSummary(for provider: CapacityDockProvider) -> QuotaSummary? {
         if let filter = provider.legacyFilter {
             return quotaSummary(for: filter)

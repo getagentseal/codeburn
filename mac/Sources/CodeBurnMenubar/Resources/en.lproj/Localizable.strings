@@ -526,6 +526,8 @@
 "Appearance" = "Appearance";
 "Gauge shape" = "Gauge shape";
 "Full" = "Full";
+"Show reset time" = "Show reset time";
+"Shown under each gauge at a size of %lld%% or larger." = "Shown under each gauge at a size of %lld%% or larger.";
 "Dock providers" = "Dock providers";
 "Connect a provider from its sidebar page to make it available here." = "Connect a provider from its sidebar page to make it available here.";
 "Needs attention" = "Needs attention";
