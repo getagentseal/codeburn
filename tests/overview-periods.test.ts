@@ -157,10 +157,15 @@ describe('status --overview in every period', () => {
       expectWhole(overview!, current.cost, name)
       await expectEarlier(overview!, { claudeConfigSourceId }, name)
     }
-    // Days whose files are gone do not say whose they were, so the account is known from its oldest session on.
+    // The account is known from its oldest session on.
     expect((await ask(getDateRange('week'), { claudeConfigSourceId, overview: true })).overview).toMatchObject({ firstDay: ago(9), before: null })
     await live('oldest', [one(ago(35), '10:01:00')], { config: 'work' })
-    expect((await ask(getDateRange('week'), { claudeConfigSourceId, overview: true })).overview).toMatchObject({ firstDay: ago(35), before: { cost: 2 * CALL } })
+    // Days whose files are gone do not say whose they were.
+    expect((await ask(getDateRange('week'), { claudeConfigSourceId, overview: true })).overview).toMatchObject({ firstDay: ago(35), before: null })
+    await store([gone(ago(80), [['claude', 'Opus 4.8', 5]]), gone(ago(17), [['claude', 'Opus 4.8', 20]])])
+    const { overview } = await ask(getDateRange('week'), { claudeConfigSourceId, overview: true })
+    expect(overview).toMatchObject({ firstDay: ago(35), before: { cost: 2 * CALL } })
+    expect(Object.values(overview!.splits).flatMap(split => split.rows).filter(row => row.isNew)).toEqual([])
   })
 
   it.each([['everything', {}, 4], ['one project', { project: ['app'] }, 4], ['the gateway alone', { provider: 'vercel-gateway' }, 40]] as Array<[string, AggregateOpts, number]>)('leaves out of the tools what is left out of the total: %s', async (name, opts, cost) => {
@@ -203,6 +208,31 @@ describe('status --overview against the time before', () => {
     expect(whole.total.cost).toBeGreaterThan(4 * CALL)
     expect(whole.before).toMatchObject({ cost: CALL })
     expect(whole.before).not.toHaveProperty('until')
+  })
+
+  it('holds this month against the last one, and 7 days that begin with the month against the 7 before', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 11, 8, 12))
+    await store([gone('2026-10-01', [['claude', 'Opus 4.8', 1]]), gone('2026-11-02', [['claude', 'Opus 4.8', 100]]), gone('2026-11-24', [['claude', 'Opus 4.8', 70]]), gone('2026-12-03', [['claude', 'Opus 4.8', 20]])])
+    expect((await ask(getDateRange('week'), { overview: true })).overview!.before).toMatchObject({ from: '2026-11-23', to: '2026-11-30', cost: 70 })
+    expect((await ask(getDateRange('month'), { overview: 'month' })).overview!.before).toMatchObject({ from: '2026-11-01', to: '2026-11-08', cost: 100 })
+  })
+
+  it('compares a project with nothing over days that never stored projects', async () => {
+    const without = gone(ago(9), [['claude', 'Opus 4.8', 300]])
+    delete without.projects
+    for (const slice of Object.values(without.providers)) delete slice.projects
+    const days = [gone(ago(60), [['claude', 'Opus 4.8', 1]]), gone(ago(12), [['claude', 'Opus 4.8', 2]]), gone(ago(3), [['claude', 'Opus 4.8', 100]])]
+    await store(days)
+    for (const opts of [{}, { provider: 'claude' }]) expect((await ask(getDateRange('week'), { ...opts, project: ['app'], overview: true })).overview!.before).toMatchObject({ cost: 2 })
+    await store([...days, without])
+    for (const opts of [{}, { provider: 'claude' }]) expect((await ask(getDateRange('week'), { ...opts, project: ['app'], overview: true })).overview!.before).toBeNull()
+    expect((await ask(getDateRange('week'), { overview: true })).overview!.before).toMatchObject({ cost: 302 })
+  })
+
+  it('knows no day from a broken clock', async () => {
+    await store([gone('1970-01-01', [['claude', 'Opus 4.8', 1]]), gone('2018-01-01', [['claude', 'Opus 4.8', 1]]), gone(ago(3), [['claude', 'Opus 4.8', 5]])])
+    expect((await ask(getDateRange('lifetime'), { overview: true })).overview).toMatchObject({ firstDay: ago(3), before: null })
   })
 
   it('says nothing about yesterday so far once its sessions are gone', async () => {

@@ -120,7 +120,7 @@ describe('status --overview', () => {
   })
 
   it('compares a project with the time before it by what the machine has seen, not the project', async () => {
-    const { overview } = await ask(getDateRange('week'), { overview: true, project: ['app'] })
+    const { overview } = await ask({ range: rangeOfDays(ago(9), ago(8)), label: '' }, { overview: true, project: ['app'] })
     expect(overview!.firstDay).toBe(ago(80))
     expect(overview!.before!.cost).toBe(8)
   })

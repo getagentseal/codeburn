@@ -14,7 +14,8 @@ export type Ways = {
 /** What a click on a name does: a tool or project filters the page, anything else
  *  opens its sessions. */
 export function wayTo(by: SplitBy, row: OverviewBlock['splits'][SplitBy]['rows'][number] | undefined, ways: Ways): { open: () => void; filters: boolean } | undefined {
-  if (!row || row.name === null) return undefined
+  // A name that is gone in these days would open an empty list.
+  if (!row || row.name === null || !(row.cost > 0 || row.tokens)) return undefined
   const { name } = row
   const key = row.key ?? name
   const sessions = (filters: InvestigationFilters) => ({ open: () => ways.sessions(filters), filters: false })

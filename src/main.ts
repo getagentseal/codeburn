@@ -1365,7 +1365,7 @@ program
         // Only when skipped, so the default query key (and every stored
         // snapshot written under it) stays exactly as before the flag existed.
         ...(opts.pullRequests === false ? { pullRequests: false } : {}),
-        ...(opts.overview ? { overview: true } : {}),
+        ...(opts.overview ? { overview: !daysSelection && !customRange && !daySelection && opts.period === 'month' ? 'month' as const : true } : {}),
       }
       // The selector renders source labels/options derived from ordered Claude
       // roots, including idle sources. Config order can change those labels

@@ -20,7 +20,7 @@ export function sampleBlock(over: Partial<OverviewBlock> = {}): OverviewBlock {
         cells: [[1, 0, 40, 400_000], [1, 1, 10, 100_000], [3, 0, 20, 200_000], [5, 1, 20, 200_000], [7, 2, 10, 100_000]],
       },
       project: {
-        rows: [row('api', 70, 40, { key: '/w/api' }), row('site', 25, 40, { key: '/w/site' }), row(null, 5, 0)],
+        rows: [row('api', 70, 40, { key: '/w/api' }), row('site', 25, 37, { key: '/w/site' }), row(null, 5, 3)],
         cells: [[1, 0, 50, 0], [3, 0, 20, 0], [5, 1, 20, 0], [7, 1, 5, 0], [7, 2, 5, 0]],
       },
       tool: { rows: [row('Claude', 90, 80, { key: 'claude', tokens: 900_000 }), row('Codex', 10, 0, { key: 'codex', tokens: 100_000, isNew: true })], cells: [[1, 0, 50, 500_000], [3, 0, 20, 200_000], [5, 0, 20, 200_000], [7, 1, 10, 100_000]] },
@@ -38,7 +38,7 @@ export function sampleBlock(over: Partial<OverviewBlock> = {}): OverviewBlock {
     flow: { models: ['Opus 5.5', 'Sonnet 5', 'Haiku 4.5'], projects: ['api', 'site'], work: ['Coding', 'Debugging'], cells: [[0, 0, 0, 60], [1, 0, 1, 10], [1, 1, 0, 20], [2, 1, 1, 5], [2, -1, 1, 5]], missing: 0 },
     hours: { from: '2026-12-15', to: '2026-12-22', days: DAYS, cells: [[1, 9, 30], [1, 10, 20], [3, 10, 20], [5, 15, 20], [7, 11, 10]], missing: 0 },
     sessions: {
-      count: 6, cost: 100, half: 2, tools: ['claude', 'codex'], projects: ['api', 'site'], models: ['Opus 5.5', 'Sonnet 5', 'Haiku 4.5'], folders: ['-w-api', '-w-site'],
+      count: 6, cost: 100, half: 2, helpers: 0, tools: ['claude', 'codex'], projects: ['api', 'site'], models: ['Opus 5.5', 'Sonnet 5', 'Haiku 4.5'], folders: ['-w-api', '-w-site'],
       list: [['s1', 0, 0, 0, start('2026-12-16', 9), 30, 12, 0, 0, 'Fix the login'], ['s2', 0, 0, 0, start('2026-12-16', 10), 20, 9, 0, 0], ['s3', 0, 0, 0, start('2026-12-18', 10), 20, 8, 0, 0], ['s4', 0, 1, 1, start('2026-12-20', 15), 20, 20, 0, 1], ['s5', 1, 1, 2, start('2026-12-22', 11), 5, 3, 1, 1], ['s6', 1, -1, 2, start('2026-12-22', 11), 5, 2, 1, 1]],
     },
     ...over,

@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react'
 import { t } from '../../i18n'
 import { formatCompact, formatMoney, moneyTicks } from '../../lib/format'
 import { tightTicks } from '../../lib/chartAxis'
-import { contiguousDailyWindow, dataStartKey, localDateKey } from '../../lib/period'
+import { contiguousDailyWindow, localDateKey } from '../../lib/period'
 import type { DailyHistoryEntry, OverviewBlock } from '../../lib/types'
 import { Columns, type ColumnMark } from '../charts/Columns'
 import { Strip } from '../charts/Strip'
@@ -13,7 +13,7 @@ import { dayTick, longDay, plainDay, shortDay, weekdayName } from '../text'
 import { Card } from './Card'
 import { tipOn } from '../charts/Tip'
 import { wayTo, type Ways } from './open'
-import { averageOf, colorsOf, columnsOf, hasTokens, partsOf, peakOf, SPLITS, type Measure, type Part, type SplitBy } from './story'
+import { averageOf, colorsOf, columnsOf, hasTokens, mostlyKnown, partsOf, peakOf, SPLITS, type Measure, type Part, type SplitBy } from './story'
 
 const STRIP_DAYS = 366
 
@@ -45,9 +45,8 @@ export function ChartCard({ block, whole, daily, wide, ways }: {
   const parts = useMemo(() => partsOf(by, split, colorsOf(by, split, whole?.splits[by])), [by, split, whole])
   const columns = useMemo(() => columnsOf(block, by, measure, parts), [block, by, measure, parts])
   const strip = useMemo(() => {
-    const first = dataStartKey(daily)
-    const from = first && (first > shiftDays(today, 1 - STRIP_DAYS) ? first : shiftDays(today, 1 - STRIP_DAYS))
-    return from && from < today ? contiguousDailyWindow(daily, from, today).map(day => ({ day: day.date, cost: day.cost })) : null
+    const from = daily.reduce((first, day) => day.date < first ? day.date : first, today), oldest = shiftDays(today, 1 - STRIP_DAYS)
+    return from < today ? contiguousDailyWindow(daily, from > oldest ? from : oldest, today).map(day => ({ day: day.date, cost: day.cost, used: day.cost > 0 || day.calls > 0 })) : null
   }, [daily, today])
 
   const live = parts.parts.map((part, i) => ({ part, i })).filter(({ i }) => columns.some(column => column.values[i] > 0))
@@ -57,11 +56,14 @@ export function ChartCard({ block, whole, daily, wide, ways }: {
   const ticks = measure === 'cost' ? moneyTicks(top) : tightTicks(top).map(at => ({ at, text: formatCompact(at) }))
   const few = columns.length <= 8
 
+  const per = t(`next.over.chart.per.${measure}.${bucket}`)
+  const unplaced = block.unplaced?.[measure] ?? 0
   const title = () => {
-    if (!peak) return t('next.over.chart.none')
+    if (!peak) return t(columns.some(column => column.used) ? 'next.over.noPrices' : 'next.over.chart.none')
+    if (!mostlyKnown(unplaced, block.total[measure])) return per
     const { at, sum } = peak.column
     const when: Record<string, string> = bucket === 'hour' ? { from: `${at}:00`, to: `${Number(at) + 1}:00` } : { day: bucket === 'day' ? longDay(String(at)) : plainDay(String(at)) }
-    if (peak.alone) return t(`next.over.chart.only.${bucket}`, when)
+    if (peak.alone && !unplaced) return t(`next.over.chart.only.${bucket}`, when)
     // Eight days hold one weekday twice.
     const how = bucket === 'day' && few && !columns.some(column => column !== peak.column && column.sum > 0 && weekdayName(String(column.at)) === weekdayName(String(at))) ? 'weekday' : bucket
     return upper(t(`next.over.chart.${measure}.${how}`, { ...when, ...(how === 'weekday' ? { day: weekdayName(String(at)) } : {}), amount: amount(sum) }))
@@ -70,21 +72,21 @@ export function ChartCard({ block, whole, daily, wide, ways }: {
   const marks = columns.map((column, i): ColumnMark => {
     const at = column.at
     const name = typeof at === 'number' ? t('next.over.chart.hours', { from: `${at}:00`, to: `${at + 1}:00` }) : bucket === 'week' ? t('next.over.chart.weekOf', { day: plainDay(at) }) : longDay(at)
-    const onOpen = bucket === 'day' && typeof at === 'string' && columns.length > 1 && !column.unknown ? () => ways.day(at) : undefined
+    const onOpen = bucket === 'day' && typeof at === 'string' && columns.length > 1 && column.used ? () => ways.day(at) : undefined
     return {
       key: at, values: column.values, sum: column.sum, amount: amount(column.sum), tick: tick(at), now: at === today,
       label: column.unknown ? `${name}, ${t('next.over.dayUnknown')}` : `${name}, ${amount(column.sum)}`, onOpen,
       tip: () => ({
         name, amount: amount(column.sum),
         lines: live.filter(({ i }) => column.values[i] > 0).map(({ part, i }) => ({ name: nameOf(part), amount: amount(column.values[i]), color: part.color, hatched: part.row === undefined })),
-        note: column.unknown ? t('next.over.dayUnknown') : onOpen && t('next.over.openDay'),
+        note: column.unknown ? t('next.over.dayUnknown') : !column.used ? t('next.over.dayUnused') : [column.sum <= 0 && t('next.over.noPrices'), onOpen && t('next.over.openDay')].filter(Boolean).join('. '),
       }),
     }
   })
 
   return (
     <Card
-      wide={wide} title={title()} hint={t(`next.over.chart.per.${measure}.${bucket}`)}
+      wide={wide} title={title()} hint={title() === per ? undefined : per}
       action={<Segments
         look="small" label={t('next.over.chart.measure')} value={measure} onChange={value => choose({ measure: value })}
         options={[

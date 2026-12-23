@@ -1,7 +1,8 @@
 import { useMemo } from 'react'
 
 import { localeTag, t } from '../../i18n'
-import { formatCount, formatMoney, moneyTicks } from '../../lib/format'
+import { formatCount, formatMoney, isEstimatedCost, moneyTicks } from '../../lib/format'
+import { localDateKey } from '../../lib/period'
 import { sessionFilters } from '../../lib/investigation'
 import type { OverviewBlock, OverviewSession } from '../../lib/types'
 import type { YieldOnRequest } from '../../hooks/useYieldOnRequest'
@@ -14,7 +15,7 @@ import { asOfText, changeText, clockText, dayTick, monthMarks, percentText, shor
 import { Card } from './Card'
 import { nameOf } from './ChartCard'
 import { wayTo, type Ways } from './open'
-import { colorsOf, hourGrid, modelRows, movesOf, promptPrices, rowId, shippedOf, streamOf, type Compared, type Moves, type SplitBy, type Stop } from './story'
+import { colorsOf, hourGrid, modelRows, mostlyKnown, movesOf, promptPrices, rowId, shippedOf, streamOf, type Compared, type Moves, type SplitBy, type Stop } from './story'
 
 // ————— what changed —————
 
@@ -53,6 +54,7 @@ export function Changes({ block, compared, than, dims, ways }: { block: Overview
 }
 
 function changesTitle(moves: Moves): string {
+  if (moves.unsure) return t('next.over.moves.title')
   const named = moves.rows.filter(move => move.name !== undefined)
   const up = named.find(move => move.by > 0), down = named.find(move => move.by < 0), big = named[0]
   if (!big) return t('next.over.moves.title')
@@ -65,21 +67,24 @@ function changesTitle(moves: Moves): string {
 // ————— how few sessions carry the cost —————
 
 const MINUTE = 60_000
+const DAY = 86_400_000
 
 export function SessionDots({ block, ways }: { block: OverviewBlock; ways: Ways }) {
   const { sessions, total, firstDay } = block
   const { list, count, half } = sessions
   const first = firstDay && firstDay > total.from && firstDay <= total.to ? firstDay : total.from
   const one = first === total.to
-  const start = dayOf(first).getTime(), end = dayOf(shiftDays(total.to, 1)).getTime()
-  const hours = list.map(session => (session[4] * MINUTE - start) / 3_600_000)
-  const from = one ? start + Math.max(0, Math.floor(Math.min(8, ...hours))) * 3_600_000 : start
-  const to = one ? start + Math.min(24, Math.ceil(Math.max(20, ...hours))) * 3_600_000 : end
-  const at = (time: number) => Math.min(1, Math.max(0, (time - from) / (to - from)))
-  const days = Math.round((end - start) / 86_400_000)
+  const daysSince = (key: string) => Math.round((dayOf(key).getTime() - dayOf(first).getTime()) / DAY)
+  const days = daysSince(total.to) + 1
+  // By the clock on the wall: a day the clocks change has 23 or 25 hours, and the names below stay where they are.
+  const hourOf = (minutes: number) => { const when = new Date(minutes * MINUTE); return daysSince(localDateKey(when)) * 24 + when.getHours() + when.getMinutes() / 60 }
+  const hours = list.map(session => hourOf(session[4]))
+  const from = one ? Math.max(0, Math.floor(Math.min(8, ...hours))) : 0
+  const to = one ? Math.min(24, Math.ceil(Math.max(20, ...hours))) : days * 24
+  const at = (hour: number) => Math.min(1, Math.max(0, (hour - from) / (to - from)))
 
   const names: Array<{ at: number; text: string }> = []
-  if (one) for (let time = start; time <= to; time += 3 * 3_600_000) { if (time >= from) names.push({ at: at(time), text: `${(time - start) / 3_600_000}:00` }) }
+  if (one) for (let hour = Math.ceil(from / 3) * 3; hour <= to; hour += 3) names.push({ at: at(hour), text: `${hour}:00` })
   else if (days > 62) names.push(...monthMarks(first, days, 6))
   else for (let i = 0; i < days; i += days <= 8 ? Math.ceil(days / 4) : days <= 31 ? 7 : 14) {
     const day = shiftDays(first, i)
@@ -93,24 +98,29 @@ export function SessionDots({ block, ways }: { block: OverviewBlock; ways: Ways 
     const open = () => ways.sessions(sessionFilters({ provider: tool, sessionId: id }), `${tool}\u0000${sessions.folders[folder]}\u0000${id}`)
     const amount = `${estimated ? '~' : ''}${formatMoney(cost)}`
     return {
-      key: `${tool}\u0000${id}\u0000${i}`, x: at(minutes * MINUTE), cost, big: i < half, label: `${name}, ${amount}`, onOpen: open,
+      key: `${tool}\u0000${id}\u0000${i}`, x: at(hours[i]), cost, big: i < half, label: `${name}, ${amount}`, onOpen: open,
       tip: () => ({ name, amount, note: [title && project, sessions.models[model], prompts > 0 && formatCount(prompts, 'prompt'), `${begun.toLocaleDateString(localeTag(), { day: 'numeric', month: 'short' })} ${clockText(begun)}`].filter(Boolean).join(', ') }),
     }
   })
   const top = Math.max(0, ...list.map((session: OverviewSession) => session[5]))
   const border = half > 0 && half < list.length && list[half - 1][5] > list[half][5] ? (list[half - 1][5] + list[half][5]) / 2 : null
   const numbers = (n: number) => formatCount(n, 'session')
+  const missing = Math.max(0, total.cost - sessions.cost)
+  const share = list.slice(0, half).reduce((sum, session) => sum + session[5], 0) / Math.max(total.cost, sessions.cost)
+  const known = mostlyKnown(missing, total.cost), halved = known && share < 0.55
+  const parts = { few: half.toLocaleString(localeTag()), all: numbers(count), share: percentText(share) }
   return (
     <Card
-      wide="three" className="fill" title={half === 1 ? t('next.over.sessions.one') : t('next.over.sessions.half', { few: half.toLocaleString(localeTag()), all: numbers(count) })} hint={t('next.over.sessions.hint')}
+      wide="three" className="fill" title={!known ? t('next.over.sessions.plain') : half === 1 ? t(halved ? 'next.over.sessions.one' : 'next.over.sessions.onePart', parts) : t(halved ? 'next.over.sessions.half' : 'next.over.sessions.part', parts)} hint={t('next.over.sessions.hint')}
       action={<button type="button" className="cb-link" onClick={() => ways.go('sessions')}>{t('next.over.seeAll')}</button>}
     >
       <Dots label={t('next.over.sessions.hint')} dots={dots} ticks={moneyTicks(top)} names={names} border={border} />
       <ul className="cb-legend">
-        <li><i className="cb-dot round" style={{ '--c': 'var(--accent)' }} />{t('next.over.sessions.big')}</li>
-        <li><i className="cb-dot round" style={{ '--c': 'var(--series-4)' }} />{t('next.over.sessions.rest', { sessions: numbers(count - half) })}</li>
+        <li><i className="cb-dot round" style={{ '--c': 'var(--accent)' }} />{halved ? t('next.over.sessions.big') : t('next.over.sessions.costly', { sessions: numbers(half) })}</li>
+        <li><i className="cb-dot round" style={{ '--c': 'var(--series-4)' }} />{t(halved ? 'next.over.sessions.rest' : 'next.over.sessions.others', { sessions: numbers(count - half) })}</li>
         {list.length < count && <li className="cb-sub">{t('next.over.sessions.costliest', { count: list.length.toLocaleString(localeTag()) })}</li>}
       </ul>
+      {missing > total.cost / 100 && <p className="cb-hint cb-below">{t('next.over.flow.missing', { amount: formatMoney(missing) })}</p>}
     </Card>
   )
 }
@@ -123,7 +133,7 @@ export function FlowCard({ block, whole, outcome, ways }: { block: OverviewBlock
   const stream = useMemo(() => streamOf(flow, name => colors.get(name)), [flow, colors])
   const shipped = outcome?.report ? shippedOf(outcome.report) : null
   if (!stream.stops.length) return null
-  const total = stream.trips.reduce((sum, trip) => sum + trip.cost, 0)
+  const total = stream.trips.reduce((sum, trip) => sum + trip.cost, 0) + flow.missing
   const titles = (['model', 'project', 'work'] as const).map(by => t(`next.over.split.${by}`))
   const way = (stop: Stop) => {
     if (stop.name === null) return undefined
@@ -178,10 +188,12 @@ export function ModelsCard({ block, whole, unpriced, ways }: { block: OverviewBl
   if (!rows.length) return null
   const colors = colorsOf('model', block.splits.model, whole?.splits.model)
   const prices = promptPrices(block)
+  const guess = (row: { cost: number; estimated?: number } | undefined) => row && isEstimatedCost(row.cost, row.estimated) ? '~' : ''
   const title = prices.kind === 'none' ? t('next.over.models.title')
-    : prices.kind === 'one' ? t('next.over.models.one', { model: prices.name, amount: formatMoney(prices.cost) })
+    : prices.kind === 'one' ? t('next.over.models.one', { model: prices.name, amount: guess(rows.find(row => row.name === prices.name)) + formatMoney(prices.cost) })
       : prices.kind === 'same' ? t('next.over.models.same')
-        : t('next.over.models.apart', { high: prices.high, low: prices.low, times: prices.times.toLocaleString(localeTag(), { maximumFractionDigits: 1, minimumFractionDigits: prices.times < 10 ? 1 : 0 }) })
+        : prices.kind === 'sameTwo' ? t('next.over.models.sameTwo', { high: prices.high, low: prices.low })
+          : t('next.over.models.apart', { high: prices.high, low: prices.low, times: prices.times.toLocaleString(localeTag(), { maximumFractionDigits: 1, minimumFractionDigits: prices.times < 10 ? 1 : 0 }) })
   return (
     <Card wide="three" title={title} hint={t('next.over.models.hint')} action={rows.length > 1 && <button type="button" className="cb-link" onClick={() => ways.go('compare')}>{t('next.over.models.compare')}</button>}>
       <table className="cb-table cb-models">
@@ -193,8 +205,8 @@ export function ModelsCard({ block, whole, unpriced, ways }: { block: OverviewBl
                 <button type="button" className="cb-named" onClick={wayTo('model', row, ways)!.open}><i className="cb-dot" style={{ '--c': colors.get(row.name) ?? 'var(--series-rest)' }} /><b className="cb-cut">{row.name}</b></button>
                 {row.work && <p className="cb-hint cb-cut">{t('next.over.models.work', { work: row.work.name, share: percentText(row.work.share) })}</p>}
               </td>
-              <td className="r">{(row.estimated ?? 0) > row.cost / 2 ? '~' : ''}{formatMoney(row.cost)}</td>
-              <td className="r">{row.perPrompt === null ? <span className="cb-sub">{t('next.over.models.helper')}</span> : formatMoney(row.perPrompt)}</td>
+              <td className="r">{guess(row)}{formatMoney(row.cost)}</td>
+              <td className="r">{row.perPrompt === null ? <span className="cb-sub">{t('next.over.models.helper')}</span> : guess(row) + formatMoney(row.perPrompt)}</td>
               <td className="r">{row.firstTry === null ? <span className="cb-sub">{t('next.over.models.noEdits')}</span> : percentText(row.firstTry)}</td>
             </tr>
           ))}
@@ -215,7 +227,7 @@ export function HoursCard({ block, ways }: { block: OverviewBlock; ways: Ways })
   const grid = useMemo(() => hourGrid(block), [block])
   if (!grid) return null
   const { best } = grid
-  const title = t('next.over.hours.title', { share: percentText(best.share), from: `${best.from}:00`, to: `${best.from + 3}:00` })
+  const title = grid.missing ? t('next.over.hours.plain') : t('next.over.hours.title', { share: percentText(best.share), from: `${best.from}:00`, to: `${best.from + 3}:00` })
   const one = block.total.from === block.total.to
   return (
     <Card wide="three" className="fill" title={title} hint={t(!block.hours.days ? 'next.over.hours.weekdays' : one ? 'next.over.hours.week' : 'next.over.hours.days')}>

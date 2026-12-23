@@ -27,6 +27,13 @@ describe('what a period is held against', () => {
     expect(than('2026-03-31', '2026-02-28')).toEqual({ kind: 'wholeMonth', month: '2026-02-01' })
   })
 
+  it('names a month only for the month of the menu, from its second day on', () => {
+    const first = sampleBlock({ total: totals({ from: '2027-01-01', to: '2027-01-01' }), before: totals({ from: '2026-12-31', to: '2026-12-31', until: '12:00' }) })
+    expect(comparedOf(first, 'month', null)!.than).toEqual({ kind: 'yesterday', time: '12:00' })
+    const month = sampleBlock({ total: totals({ from: '2026-12-01', to: '2026-12-22' }), before: totals({ from: '2026-11-09', to: '2026-11-30' }) })
+    expect(comparedOf(month, 'month', { from: '2026-12-01', to: '2026-12-22' })!.than).toEqual({ kind: 'daysBefore', days: 22 })
+  })
+
   it('holds the last months of a long period against the ones before', () => {
     const long = comparedOf(sampleBlock({ recent: totals({ cost: 70 }) }), 'lifetime', null)!
     expect([long.than.kind, long.now.cost]).toEqual(['halves', 70])
@@ -93,6 +100,15 @@ describe('the chart', () => {
 })
 
 describe('what changed', () => {
+  it('is unsure when what nobody can name moved as much as the rest', () => {
+    const odd = sampleBlock({ total: totals({ cost: 106 }), before: totals({ cost: 100 }) })
+    const moves = (nameless: [number, number]) => {
+      odd.splits.project.rows = [{ name: 'api', key: 'a', cost: 51, before: { cost: 50 } }, { name: 'site', key: 's', cost: 46, before: { cost: 50 } }, { name: null, cost: nameless[0], before: { cost: nameless[1] } }]
+      return movesOf(odd, 'project', comparedOf(odd, 'week', null)!).unsure
+    }
+    expect([moves([9, 0]), moves([9, 9])]).toEqual([true, false])
+  })
+
   it('lists the largest moves first and adds up to the whole change', () => {
     const moves = movesOf(block, 'model', compared)
     expect(moves.rows.map(move => [move.name, move.by])).toEqual([['Opus 5.5', 30], ['Sonnet 5', -15], ['Haiku 4.5', 5]])
@@ -163,6 +179,9 @@ describe('models side by side', () => {
     expect(promptPrices(few)).toEqual({ kind: 'one', name: 'Opus 5.5', cost: 1 })
     const near = sampleBlock(); near.models[1].promptCost = 57
     expect(promptPrices(near)).toEqual({ kind: 'same' })
+    near.splits.model.rows[2].cost = 5
+    near.models[2] = { ...near.models[2], prompts: 500, promptCost: 5 }
+    expect(promptPrices(near)).toEqual({ kind: 'sameTwo', high: 'Opus 5.5', low: 'Sonnet 5' })
     expect(promptPrices(sampleBlock({ models: [] }))).toEqual({ kind: 'none' })
   })
 })
@@ -185,6 +204,12 @@ describe('when the work happens', () => {
     expect(many('2026-12-09')).toBe(20)
   })
 
+  it('counts what has no hour into the whole', () => {
+    const missing = (cost: number) => hourGrid(sampleBlock({ hours: { ...block.hours, missing: cost } }))!
+    expect(missing(5).best.share).toBeCloseTo(80 / 105)
+    expect([missing(5).missing, missing(60).missing]).toEqual([false, true])
+  })
+
   it('says nothing without a single hour', () => {
     expect(hourGrid(sampleBlock({ hours: { from: '2026-12-15', to: '2026-12-22', days: [], cells: [], missing: 100 } }))).toBeNull()
   })
@@ -197,6 +222,12 @@ describe('where the month ends', () => {
   it('adds the median of the last seven used days for each day left', () => {
     const course = monthCourse([...daily(1, 30, '2026-11', 2), ...daily(1, 21, '2026-12', 4), { date: '2026-12-22', cost: 400 } as DailyHistoryEntry], '2026-06-01', now)
     expect([course.soFar, course.end, course.beforeByNow, course.before!.at(-1)]).toEqual([484, 484 + 9 * 4, 44, 60])
+  })
+
+  it('draws no forecast from one or two days, and says on how many it rests', () => {
+    const course = (days: number) => monthCourse(daily(23 - days, 22, '2026-12', 4), '2026-12-01', now)
+    expect([1, 2, 3, 9].map(days => course(days).basis)).toEqual([0, 0, 3, 7])
+    expect([course(2).end, course(3).end]).toEqual([8, 12 + 9 * 4])
   })
 
   it('does not hold it against a month that was recorded in part', () => {

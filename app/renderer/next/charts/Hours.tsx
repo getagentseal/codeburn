@@ -1,9 +1,11 @@
+import { useRef } from 'react'
+
 import { t } from '../../i18n'
 import { formatMoney } from '../../lib/format'
 import type { HourGrid } from '../overview/story'
 import { localDateKey } from '../../lib/period'
 import { dayTick, longDay, weekdayName } from '../text'
-import { tipOn, walkMarks } from './Tip'
+import { tipOn, useMarks, walkMarks } from './Tip'
 
 const clock = (hour: number) => `${hour}:00`
 /** A Monday, to name weekdays by. */
@@ -11,11 +13,13 @@ const MONDAY = '2026-01-05'
 
 /** A row for each day, or for each weekday on average, and a cell for each hour. */
 export function Hours({ label, grid, onOpen }: { label: string; grid: HourGrid; onOpen: (day: string) => void }) {
+  const cells = useRef<HTMLDivElement>(null)
+  useMarks(cells)
   const today = localDateKey(new Date())
-  const inBest = (hour: number) => hour >= grid.best.from && hour < grid.best.from + 3
+  const inBest = (hour: number) => !grid.missing && hour >= grid.best.from && hour < grid.best.from + 3
   return (
     <>
-      <div className="cb-hours" role="group" aria-label={label} style={{ '--n': grid.hours.length, '--rows': grid.rows.length }} onKeyDown={event => walkMarks(event, grid.hours.length)}>
+      <div ref={cells} className="cb-hours" role="group" aria-label={label} style={{ '--n': grid.hours.length, '--rows': grid.rows.length }} onKeyDown={event => walkMarks(event, grid.hours.length)}>
         {grid.rows.map((row, i) => {
           const day = row.day
           const name = day ?? MONDAY.slice(0, 8) + String(5 + row.weekday!).padStart(2, '0')
@@ -23,15 +27,16 @@ export function Hours({ label, grid, onOpen }: { label: string; grid: HourGrid; 
             <span key={`${i}n`} aria-hidden="true">{day ? day === today ? t('next.period.today') : dayTick(day) : weekdayName(name, 'short')}</span>,
             <div key={`${i}c`}>
               {row.cells.map((cost, j) => {
+                const open = day && row.sum > 0 ? () => onOpen(day) : undefined
                 const hour = grid.hours[j]
                 const title = `${day ? longDay(day) : weekdayName(name)}, ${clock(hour)}`
                 const amount = formatMoney(cost)
-                const said = { role: 'button' as const, 'data-mark': true, tabIndex: i || j ? -1 : 0, 'aria-label': `${title}, ${amount}`, 'aria-disabled': day ? undefined : true }
+                const said = { role: 'button' as const, 'data-mark': true, tabIndex: i || j ? -1 : 0, 'aria-label': `${title}, ${amount}`, 'aria-disabled': open ? undefined : true }
                 return (
                   <i
                     key={hour} {...said} style={{ '--v': `${cost > 0 ? Math.max(6, Math.round(cost / grid.max * 100)) : 0}%` }}
-                    onClick={day ? () => onOpen(day) : undefined} onKeyDown={day ? event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpen(day) } } : undefined}
-                    {...tipOn(() => ({ name: title, amount, note: day ? t('next.over.openDay') : t('next.over.hours.average') }))}
+                    onClick={open} onKeyDown={open && (event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open() } })}
+                    {...tipOn(() => ({ name: title, amount, note: !day ? t('next.over.hours.average') : t(open ? 'next.over.openDay' : 'next.over.dayUnused') }))}
                   />
                 )
               })}

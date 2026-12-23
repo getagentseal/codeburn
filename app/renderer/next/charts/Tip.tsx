@@ -1,10 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type KeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type KeyboardEvent, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 
 export type TipLine = { name: string; amount: string; color: string; hatched?: boolean }
 export type TipText = { name: string; amount?: string; lines?: TipLine[]; note?: string }
 
-type Shown = TipText & { at: DOMRect }
+type Shown = TipText & { at: DOMRect; mark: Element }
 
 const EDGE = 8
 const OFFSET = 10
@@ -23,15 +23,23 @@ const subscribe = (listener: () => void) => {
 
 export const hideTip = () => { if (shown) set(null) }
 
+// The keyboard scrolls the page to the mark it lands on, which must not close that mark's tip.
+const onScroll = () => {
+  const at = shown?.mark === document.activeElement ? shown?.mark.getBoundingClientRect() : undefined
+  if (shown && at && at.bottom > 0 && at.top < window.innerHeight) set({ ...shown, at })
+  else hideTip()
+}
+
 /** What a mark needs to show `text` under the pointer and with the keyboard. */
 export function tipOn(text: () => TipText) {
-  const show = (event: { currentTarget: Element }) => set({ ...text(), at: event.currentTarget.getBoundingClientRect() })
+  const show = (event: { currentTarget: Element }) => set({ ...text(), at: event.currentTarget.getBoundingClientRect(), mark: event.currentTarget })
   return { onPointerEnter: show, onFocus: show, onPointerLeave: hideTip, onBlur: hideTip }
 }
 
 /** Draws the tip of the mark that is pointed at. Marks say the same in their own label. */
 export function TipLayer() {
   const tip = useSyncExternalStore(subscribe, () => shown)
+  useLayoutEffect(() => { if (shown && !shown.mark.isConnected) hideTip() })
   const box = useRef<HTMLDivElement>(null)
 
   useLayoutEffect(() => {
@@ -45,10 +53,10 @@ export function TipLayer() {
 
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') hideTip() }
-    document.addEventListener('scroll', hideTip, true)
+    document.addEventListener('scroll', onScroll, true)
     document.addEventListener('keydown', onKey)
     return () => {
-      document.removeEventListener('scroll', hideTip, true)
+      document.removeEventListener('scroll', onScroll, true)
       document.removeEventListener('keydown', onKey)
       hideTip()
     }
@@ -68,6 +76,18 @@ export function TipLayer() {
     </div>,
     document.body,
   )
+}
+
+/** Keeps a chart one stop for Tab when an answer brings other marks, and closes the
+ *  tip of a mark that is gone. */
+export function useMarks(ref: RefObject<HTMLElement | null>): void {
+  useLayoutEffect(() => {
+    if (shown && !shown.mark.isConnected) hideTip()
+    const marks = [...ref.current?.querySelectorAll<HTMLElement>('[data-mark]') ?? []]
+    const stops = marks.filter(mark => mark.tabIndex === 0)
+    const stop = stops.find(mark => mark === document.activeElement) ?? stops[0] ?? marks[0]
+    if (stops.length !== 1) for (const mark of marks) mark.tabIndex = mark === stop ? 0 : -1
+  })
 }
 
 /** The marks of a chart are one stop for Tab, and the arrows walk over them. The

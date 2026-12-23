@@ -15,9 +15,18 @@ describe('how a limit will end', () => {
 
   it.each([
     ['without a length', limit(0.9, 20)], ['without a reset', limit(0.9, null, WEEK)], ['right after it started', limit(0.4, WEEK * 0.98, WEEK)],
-    ['after a reset nobody read yet', limit(0.9, -1, WEEK)], ['with a reset further off than it is long', limit(0.9, WEEK * 2, WEEK)], ['for one busy hour of a short one', limit(0.6, 4, 5)],
+    ['with a reset further off than it is long', limit(0.9, WEEK * 2, WEEK)], ['for one busy hour of a short one', limit(0.6, 4, 5)],
   ])('makes no forecast %s', (_, window) => {
     expect(lookAt(window, NOW)).toMatchObject({ rank: 3, end: window.percent })
+  })
+
+  it('knows a short one that will not last, once little is left', () => {
+    expect(lookAt(limit(0.95, 4, 5), NOW)).toMatchObject({ rank: 1 })
+    expect(lookAt(limit(0.95, 0.1, 5), NOW)).toMatchObject({ rank: 2 })
+  })
+
+  it('knows nothing about one that started again since it was read, not even when it was used up', () => {
+    for (const used of [0.4, 1]) expect(lookAt(limit(used, -1, WEEK), NOW)).toMatchObject({ rank: 3, passed: true, used: 0 })
   })
 
   it('knows a limit that is used up', () => {
@@ -40,6 +49,12 @@ describe('the plans in order', () => {
     const quota = [plan('codex', [], { connection: 'disconnected' }), plan('claude', [], { connection: 'keychainUnchecked' })]
     expect(planLooks(quota, new Set(['codex']), NOW)).toEqual([])
     expect(planLooks(quota, new Set(['claude']), NOW)).toEqual([expect.objectContaining({ id: 'claude', reason: 'unchecked' })])
+  })
+
+  it('makes no forecast from numbers a failed reading left behind, but what is used up stays used up', () => {
+    const plans = planLooks([plan('claude', [limit(0.5, WEEK * 0.75, WEEK), limit(1, 5, WEEK)], { connection: 'transientFailure' }), plan('codex', [limit(0.1, WEEK * 0.25, WEEK)], { connection: 'stale' })], new Set(), NOW)
+    expect(plans.map(entry => [entry.old, entry.looks.map(look => look.rank)])).toEqual([[true, [0, 3]], [true, [3]]])
+    expect(planCounts(plans)).toMatchObject({ gone: 1, lasting: 0, unknown: 1 })
   })
 
   it('names the tool once', () => {

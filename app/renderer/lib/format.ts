@@ -56,7 +56,10 @@ export function formatMoney(n: number, rounded = false): string {
 
 /** Round steps for a money axis, in the shown currency: raw-USD values with their labels. */
 export function moneyTicks(top: number): Array<{ at: number; text: string }> {
-  return tightTicks(top * activeCurrency.rate).map(value => ({
+  const shown = top * activeCurrency.rate, cents = Math.max(1, Math.ceil(shown * 25))
+  // Steps below a whole cent would repeat the same label.
+  const steps = shown > 0 && shown <= 0.125 ? [0, 1, 2, 3, 4].map(i => i * cents / 100) : tightTicks(shown)
+  return steps.map(value => ({
     at: value / activeCurrency.rate,
     text: `${activeCurrency.symbol}${value >= 10_000 ? formatCompact(value) : value.toLocaleString(localeTag(), value % 1 ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : {})}`,
   }))

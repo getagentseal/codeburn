@@ -284,8 +284,10 @@ describe('createBridgeHandlers (IPC wiring)', () => {
     expect(res).toEqual({ ok: true, value: { current: { cost: 12.34 } } })
   })
 
-  it('asks a command line tool that predates --overview again without it, and only once', async () => {
-    const calls: string[][] = []
+  it('asks a command line tool that predates --overview without it, and tries again five minutes later', async () => {
+    const calls: string[][] = [], now = vi.spyOn(Date, 'now')
+    const start = Date.now()
+    now.mockReturnValue(start)
     const spawnCli = vi.fn(async (args: string[]) => {
       calls.push(args)
       if (args.includes('--overview')) throw new CliError('nonzero', "error: unknown option '--overview'")
@@ -296,6 +298,10 @@ describe('createBridgeHandlers (IPC wiring)', () => {
     expect(await ask()).toEqual({ ok: true, value: { current: { cost: 1 } } })
     expect(await ask()).toEqual({ ok: true, value: { current: { cost: 1 } } })
     expect(calls.map(args => args.includes('--overview'))).toEqual([true, false, false])
+    now.mockReturnValue(start + 5 * 60_000)
+    await ask()
+    expect(calls.map(args => args.includes('--overview'))).toEqual([true, false, false, true, false])
+    now.mockRestore()
   })
 
   it('adds --provider and --by-task when requested', async () => {

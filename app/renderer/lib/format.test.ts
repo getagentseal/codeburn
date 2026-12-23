@@ -1,9 +1,17 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { formatCompact, formatConverted, formatCount, formatDayLong, formatDayShort, formatDuration, formatUsd, setActiveCurrency } from './format'
+import { formatCompact, formatConverted, formatCount, formatDayLong, formatDayShort, formatDuration, formatUsd, moneyTicks, setActiveCurrency } from './format'
 
 describe('currency-aware formatting', () => {
   afterEach(() => setActiveCurrency({ code: 'USD', symbol: '$', rate: 1 }))
+
+  it('labels no two lines of a scale the same, however small the amounts', () => {
+    for (const top of [0, 0.003, 0.02, 0.06, 0.12, 0.13, 0.4, 7, 1234]) {
+      const ticks = moneyTicks(top), labels = ticks.map(tick => tick.text)
+      expect(new Set(labels).size).toBe(labels.length)
+      expect(ticks.at(-1)!.at).toBeGreaterThanOrEqual(top)
+    }
+  })
 
   it('formats raw USD with the default USD currency', () => {
     expect(formatUsd(12.34)).toBe('$12.34')

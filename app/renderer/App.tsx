@@ -889,7 +889,8 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   }
 
   const overviewWays: Ways = {
-    sessions: (filters, sessionId) => investigate({ filters, sessionId }),
+    // A click there is about what it says. Filters left over from an earlier one would narrow it unseen.
+    sessions: (filters, sessionId) => commitNav({ section: 'sessions', filters, sessionId: sessionId ?? null, visibleCount: INITIAL_VISIBLE }),
     day: day => commitNav({ range: { from: day, to: day } }),
     tool: onProviderSelect,
     ...(codeburn.setTransientProject ? { project: selectProject } : {}),

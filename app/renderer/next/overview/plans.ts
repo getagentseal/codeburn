@@ -11,17 +11,21 @@ export type Look = {
   rank: Rank
   /** When it runs out, for rank 1. Else when it starts again, if that is known. */
   at: number | null
+  /** It started again after it was read, so what is used now is unknown. */
+  passed?: true
 }
-export type PlanLook = { id: QuotaProvider['provider']; name: string; looks: Look[]; waiting?: true; reason?: 'unchecked' | 'denied' | 'failed' }
+export type PlanLook = { id: QuotaProvider['provider']; name: string; looks: Look[]; waiting?: true; /** The last reading failed, these are the numbers before it. */ old?: true; reason?: 'unchecked' | 'denied' | 'failed' }
 
 // The rules of computePace in src/quota.ts, which the app can't import.
 const TOO_EARLY = 0.03
 const SHORT_WINDOW_MS = 6 * 3_600_000
+const NEARLY = 0.9
 
 export function lookAt(window: QuotaWindow, now: number): Look {
   const name = window.name ?? window.label
   const used = Math.min(1, Math.max(0, window.percent))
   const resets = window.resetsAt ? Date.parse(window.resetsAt) : NaN
+  if (resets <= now) return { name, used: 0, end: 0, rank: 3, at: null, passed: true }
   const at = resets > now ? resets : null
   if (used >= 1) return { name, used, end: 1, rank: 0, at }
   const length = (window.windowSeconds ?? 0) * 1000
@@ -30,8 +34,8 @@ export function lookAt(window: QuotaWindow, now: number): Look {
   if (at === null || !length || passed / length < TOO_EARLY) return { name, used, end: used, rank: 3, at }
   const end = used / (passed / length)
   if (end <= 1) return { name, used, end, rank: 2, at }
-  // One busy hour says nothing about a window this short.
-  if (length <= SHORT_WINDOW_MS) return { name, used, end: used, rank: 3, at }
+  // One busy hour says nothing about a window this short, unless little is left.
+  if (length <= SHORT_WINDOW_MS && used < NEARLY) return { name, used, end: used, rank: 3, at }
   return { name, used, end, rank: 1, at: now + (1 - used) / (used / passed) }
 }
 
@@ -47,10 +51,14 @@ export function planLooks(quota: QuotaProvider[], usedTools: ReadonlySet<string>
     if (plan.connection === 'disconnected' || (plan.connection === 'keychainUnchecked' && !usedTools.has(plan.provider))) continue
     const short = PROVIDER_NAMES[plan.provider]
     const label = plan.planLabel?.trim()
-    const looks = (plan.details.length ? plan.details : plan.primary ? [plan.primary] : []).filter(window => Number.isFinite(window.percent)).map(window => lookAt(window, now)).sort(worse)
+    const looks = (plan.details.length ? plan.details : plan.primary ? [plan.primary] : []).filter(window => Number.isFinite(window.percent)).map(window => lookAt(window, now))
+    const old = looks.length > 0 && plan.connection !== 'connected'
+    // More can have been used since. What is used up stays so until it starts again.
+    if (old) for (const look of looks) if (look.rank) Object.assign(look, { rank: 3, end: look.used })
+    looks.sort(worse)
     const reason = looks.length ? undefined : REASONS[plan.connection]
     plans.push({
-      id: plan.provider, looks, ...(plan.connection === 'loading' && !looks.length ? { waiting: true as const } : {}), ...(reason ? { reason } : {}),
+      id: plan.provider, looks, ...(plan.connection === 'loading' && !looks.length ? { waiting: true as const } : {}), ...(old ? { old } : {}), ...(reason ? { reason } : {}),
       name: !label ? short : label.toLowerCase().includes(short.toLowerCase()) ? label : `${short} ${label}`,
     })
   }

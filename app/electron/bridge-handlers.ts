@@ -483,6 +483,7 @@ const CONTRIBUTION_PARTS = 8
  * cannot tell the two apart.
  */
 const OVERVIEW_BLOCK = '--overview'
+const BLOCK_AGAIN_MS = 5 * 60_000
 const EXPORT_SAVED_MARKER = 'Exported ('
 const EXPORT_PATH_SEPARATOR = ') to: '
 const EXPORT_NOTHING_WRITTEN = 'Nothing to export: no usage in the export window, or the project filter hides all of it.'
@@ -690,14 +691,15 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
   // `background` (renderer prefetch only) drops this fetch to background priority
   // so it yields the CLI's run slots to any interactive poll or click. Optional
   // and defaulting to interactive, so an older preload that omits it is unchanged.
-  let knowsBlock = true
+  /** When the installed tool last refused the block. It is asked again later, for it may have been updated. */
+  let refusedBlock = -Infinity
   const getOverview: Handler = async (period: string, provider: string, range?: DateRange, configSource?: string | null, isBackground?: boolean, scope?: string, pullRequests?: boolean, block?: boolean) => {
     coldStartBegan ??= Date.now()
     const lane = isBackground ? background(period === 'lifetime' && !range && pullRequests === true) : undefined
     const startedAt = Date.now()
     let args: string[] | undefined
     try {
-      args = buildOverviewArgs(period, provider, range, configSource, scope, false, pullRequests === true, block === true && knowsBlock)
+      args = buildOverviewArgs(period, provider, range, configSource, scope, false, pullRequests === true, block === true && Date.now() - refusedBlock >= BLOCK_AGAIN_MS)
       if (overviewWarmed) return { ok: true, value: trackProviderIssues(await deps.spawnCli(args, lane)) }
       const value = trackProviderIssues(await deps.spawnCli(args, {
         timeoutMs: WARMUP_TIMEOUT_MS,
@@ -713,7 +715,7 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
       if (err instanceof Superseded) return { ok: false, error: toEnvelopeError(err) }
       // A command line tool installed on its own can be older than this app.
       if (args?.includes(OVERVIEW_BLOCK) && err instanceof Error && err.message.includes(`unknown option '${OVERVIEW_BLOCK}'`)) {
-        knowsBlock = false
+        refusedBlock = Date.now()
         return getOverview(period, provider, range, configSource, isBackground, scope, pullRequests)
       }
       const error = coldError(err)

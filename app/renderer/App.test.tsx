@@ -23,6 +23,7 @@ vi.stubGlobal('localStorage', {
 })
 
 const mocks = vi.hoisted(() => ({
+  getSessionsContributions: vi.fn<(...args: unknown[]) => Promise<unknown[]>>(async () => []),
   getOverview: vi.fn<(period: string, provider: string, range?: DateRange, configSource?: string | null, background?: boolean, scope?: string, pullRequests?: boolean, block?: boolean) => Promise<MenubarPayload>>(),
   getSpendFlow: vi.fn<(period: string, provider: string, range?: DateRange, background?: boolean) => Promise<SpendFlow>>(),
   getBranchSpend: vi.fn<(period: string, provider: string, range?: DateRange, background?: boolean) => Promise<BranchSpendReport>>(),
@@ -1002,7 +1003,7 @@ describe('the new design', () => {
     localStorage.setItem('codeburn.design', 'next')
     setPlatform('darwin')
   })
-  afterEach(() => { clearPlatform() })
+  afterEach(() => { clearPlatform(); localStorage.removeItem('codeburn.design') })
 
   const turn = (design: 'today' | 'next') => act(() => {
     localStorage.setItem('codeburn.design', design)
@@ -1058,6 +1059,21 @@ describe('the new design', () => {
     await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('30days', 'codex', undefined, undefined, undefined, undefined, false, true))
     turn('today')
     expect(container.querySelector('.cb-lead')).toBeNull()
+  })
+
+  it('opens a session without the filters of an earlier click', async () => {
+    mocks.getOverview.mockResolvedValue(samplePayload(sampleBlock()))
+    mocks.getSessions.mockResolvedValue(sessionRows(3))
+    const { container } = render(<App />)
+    await waitFor(() => expect(container.querySelector('.cb-lead')?.textContent).toContain('$100.00'))
+    fireEvent.click(screen.getByRole('button', { name: 'Model: Sonnet 5, $30.00' }))
+    const kept = () => localStorage.getItem('codeburn.navState.v1')
+    await waitFor(() => expect(kept()).toContain('Sonnet 5'))
+    fireEvent.keyDown(document, { key: '1', metaKey: true })
+    await waitFor(() => expect(container.querySelector('.cb-lead')).not.toBeNull())
+    fireEvent.click(screen.getByRole('button', { name: /^Fix the login/ }))
+    await waitFor(() => expect(kept()).toContain('s1'))
+    expect(kept()).not.toContain('Sonnet 5')
   })
 
   it('filters by account from the menu and shows it as a chip that takes it off again', async () => {

@@ -4,7 +4,7 @@ import { ProviderLogo } from '../../components/ProviderLogo'
 import { useOptimizeSnapshot } from '../../hooks/useOptimizeSnapshot'
 import { usePolled } from '../../hooks/usePolled'
 import { localeTag, t } from '../../i18n'
-import { formatCount, formatMoney } from '../../lib/format'
+import { formatConverted, formatCount, formatMoney } from '../../lib/format'
 import { codeburn } from '../../lib/ipc'
 import { readDisabledProviders } from '../../lib/providers'
 import { ACT_SLOW_MS } from '../../lib/refreshCadence'
@@ -20,12 +20,12 @@ import { monthCourse } from './story'
 // ————— plans —————
 
 /** Null while the limits are read, empty for someone without a plan. */
-export function usePlanLooks(usedTools: ReadonlySet<string>, refreshToken: number): PlanLook[] | null {
+export function usePlanLooks(usedTools: ReadonlySet<string>, refreshToken: number): PlanLook[] | 'failed' | null {
   const disabled = readDisabledProviders()
   const key = `quota|${[...disabled].sort().join(',')}`
   const polled = usePolled<QuotaProvider[]>(() => codeburn.getQuota(false, disabled), [refreshToken, key], { memoKey: key })
   const quota = useStableQuota(polled.data)
-  if (!quota) return polled.error ? [] : null
+  if (!quota) return polled.error ? 'failed' : null
   return planLooks(quota, usedTools, Date.now())
 }
 
@@ -40,7 +40,9 @@ function plansTitle(plans: PlanLook[]): string {
   return t('next.over.plans.last') + more
 }
 
-function lookText(look: Look, now: number): string {
+function lookText(look: Look, now: number, old?: true): string {
+  if (look.passed) return t('next.over.plans.passed')
+  if (old && look.rank) return t('next.over.plans.old')
   if (look.at === null) return look.rank === 0 ? t('next.over.plans.usedUp') : t('next.over.plans.noReset')
   return t(look.rank === 0 ? 'next.over.plans.usedUntil' : look.rank === 1 ? 'next.over.plans.runsOut' : 'next.over.plans.resets', { when: momentText(look.at, now) })
 }
@@ -49,11 +51,13 @@ const REASONS = { unchecked: 'next.over.plans.unchecked', denied: 'next.over.pla
 /** So few plans have room for all their limits. */
 const ROOMY = 2
 
-export function PlansCard({ plans, ways }: { plans: PlanLook[]; ways: Ways }) {
+export function PlansCard({ plans, ways }: { plans: PlanLook[] | 'failed'; ways: Ways }) {
   const now = Date.now()
+  const all = <button type="button" className="cb-link" onClick={() => ways.go('plans')}>{t('next.over.seeAll')}</button>
+  if (plans === 'failed') return <Card wide="two" className="behind fill" title={t('next.over.plans.failed')} hint={t('next.over.plans.again')} action={all} />
   const read = plans.some(plan => plan.looks.length > 0)
   return (
-    <Card wide="two" className="behind fill" title={plansTitle(plans)} hint={read && t('next.over.plans.hint')} action={<button type="button" className="cb-link" onClick={() => ways.go('plans')}>{t('next.over.seeAll')}</button>}>
+    <Card wide="two" className="behind fill" title={plansTitle(plans)} hint={read && t('next.over.plans.hint')} action={all}>
       <ul className="cb-scroll">
         {plans.map(plan => {
           const looks = plans.length <= ROOMY ? plan.looks : plan.looks.slice(0, 1)
@@ -63,15 +67,15 @@ export function PlansCard({ plans, ways }: { plans: PlanLook[]; ways: Ways }) {
               <span className="cb-mark"><ProviderLogo provider={plan.id} /></span>
               <div>
                 <b className="cb-cut">{plan.name}</b>
-                <small className={first?.rank === 1 || first?.rank === 0 ? 'alert' : undefined}>{first ? lookText(first, now) : t(plan.waiting ? 'next.over.plans.waiting' : REASONS[plan.reason ?? 'failed'])}</small>
+                <small className={first?.rank === 1 || first?.rank === 0 ? 'alert' : undefined}>{first ? lookText(first, now, plan.old) : t(plan.waiting ? 'next.over.plans.waiting' : REASONS[plan.reason ?? 'failed'])}</small>
               </div>
-              {first && <b>{percentText(first.used)}</b>}
+              {first && !first.passed && <b>{percentText(first.used)}</b>}
               {looks.map((look, i) => (
                 <div key={`${look.name}${i}`} className="limit">
-                  <span className={look.rank === 0 ? 'cb-meter over' : look.rank === 1 ? 'cb-meter alert' : 'cb-meter'} role="img" aria-label={t('next.over.plans.meter', { limit: look.name, used: percentText(look.used) })}>
+                  <span className={look.rank === 0 ? 'cb-meter over' : look.rank === 1 ? 'cb-meter alert' : 'cb-meter'} role="img" aria-label={look.passed ? `${look.name}, ${t('next.over.plans.passed')}` : t('next.over.plans.meter', { limit: look.name, used: percentText(look.used) })}>
                     <i className="later" style={{ '--v': `${Math.min(1, look.end) * 100}%` }} /><i style={{ '--v': `${look.used * 100}%` }} />
                   </span>
-                  <small className="cb-cut">{i ? `${look.name}, ${percentText(look.used)}` : look.name}</small>
+                  <small className="cb-cut">{i && !look.passed ? `${look.name}, ${percentText(look.used)}` : look.name}</small>
                 </div>
               ))}
             </li>
@@ -85,6 +89,18 @@ export function PlansCard({ plans, ways }: { plans: PlanLook[]; ways: Ways }) {
 // ————— what could be saved —————
 
 const WAYS = 3
+const SHORT = 200
+
+/** As many whole sentences as fit in a few lines. */
+function shortened(text: string): string {
+  const [first, ...more] = text.split(/(?<=[.!?]) (?=[A-Z])/)
+  let kept = first
+  for (const next of more) {
+    if (kept.length + next.length >= SHORT) break
+    kept += ` ${next}`
+  }
+  return kept
+}
 
 export function SavingsCard({ snapshot, wide, localSavings, refreshToken, enabled, ways }: {
   snapshot: ReturnType<typeof useOptimizeSnapshot>
@@ -102,16 +118,18 @@ export function SavingsCard({ snapshot, wide, localSavings, refreshToken, enable
   const found = data?.optimize
   const top = [...found?.topFindings ?? []].sort((a, b) => b.savingsUSD - a.savingsUSD).slice(0, WAYS)
   const more = found && found.findingCount > top.length
-  const hint = !found ? '' : [top.length ? more ? t('next.over.save.some', { shown: top.length, all: found.findingCount }) : t('next.over.save.all') : '', asOfText(data?.computedAt)].filter(Boolean).join(', ')
+  // What a finding saves is not always known.
+  const free = !!found && found.savingsUSD < 0.005 && top.length > 0
+  const hint = !found ? '' : [more ? t('next.over.save.some', { shown: top.length, all: found.findingCount }) : top.length && !free ? t('next.over.save.all') : '', asOfText(data?.computedAt)].filter(Boolean).join(', ')
   return (
     <Card
-      wide={wide} className="fill" title={!found ? t(error ? 'next.over.save.failed' : 'next.over.save.unknown') : found.savingsUSD >= 0.005 ? t('next.over.save.title', { amount: formatMoney(found.savingsUSD) }) : t('next.over.save.none')} hint={hint}
+      wide={wide} className="fill" title={!found ? t(error ? 'next.over.save.failed' : 'next.over.save.unknown') : found.savingsUSD >= 0.005 ? t('next.over.save.title', { amount: formatMoney(found.savingsUSD) }) : t(free ? 'next.over.save.all' : 'next.over.save.none')} hint={hint}
       action={<button type="button" className="cb-link" onClick={() => ways.go('optimize')}>{t('next.over.save.how')}</button>}
     >
       {top.length > 0 && (
         <ul className="cb-saving">
           {top.map((finding, i) => (
-            <li key={i}><b>{finding.savingsUSD >= 0.005 ? formatMoney(finding.savingsUSD) : ''}</b><div><p>{finding.title}</p>{finding.explanation && <p className="cb-clip">{finding.explanation}</p>}</div></li>
+            <li key={i}><b>{finding.savingsUSD >= 0.005 ? formatMoney(finding.savingsUSD) : ''}</b><div><p>{finding.title}</p>{finding.explanation && <p>{shortened(finding.explanation)}</p>}</div></li>
           ))}
         </ul>
       )}
@@ -148,19 +166,19 @@ export function MonthCard({ daily, firstDay, period, refreshToken, enabled, whol
   const line = (sums: number[]) => sums.slice(0, course.days).map((sum, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)} ${y(sum).toFixed(1)}`).join('')
   const today = course.now.length - 1
   const gap = course.beforeByNow ? course.soFar / course.beforeByNow - 1 : null
-  const last = today === course.days - 1
+  const last = today === course.days - 1, ahead = !last && course.basis > 0
   const hint = course.soFar < 0.005 ? '' : [
     t('next.over.month.soFar', { amount: formatMoney(course.soFar) }),
     gap === null ? '' : Math.abs(gap) < 0.03 ? t('next.over.month.same', { month: lastMonth }) : gap >= 9 ? t('next.over.month.times', { times: Math.round(gap + 1), month: lastMonth }) : t(gap > 0 ? 'next.over.month.more' : 'next.over.month.less', { share: percentText(Math.abs(gap)), month: lastMonth }),
   ].filter(Boolean).join(' ')
   return (
-    <Card wide="two" className="fill" title={course.soFar < 0.005 ? t('next.over.month.nothing', { month }) : last ? t('next.over.month.done', { amount: round(course.soFar), month }) : t('next.over.month.title', { amount: round(course.end), month })} hint={hint}>
+    <Card wide="two" className="fill" title={course.soFar < 0.005 ? t('next.over.month.nothing', { month }) : !ahead ? t('next.over.month.done', { amount: round(course.soFar), month }) : t('next.over.month.title', { amount: round(course.end), month })} hint={hint}>
       {(course.soFar >= 0.005 || course.before) && <>
         <div className="cb-course" role="img" aria-label={hint}>
           <svg viewBox={`0 0 300 ${COURSE_HEIGHT}`} preserveAspectRatio="none" aria-hidden="true">
             {course.before && <path d={line(course.before)} style={{ '--c': 'var(--series-4)' }} />}
             <path d={line(course.now)} style={{ '--c': 'var(--accent)' }} />
-            {!last && course.soFar >= 0.005 && <path className="ahead" d={`M${x(today).toFixed(1)} ${y(course.soFar).toFixed(1)}L300 ${y(course.end).toFixed(1)}`} style={{ '--c': 'var(--accent)' }} />}
+            {ahead && course.soFar >= 0.005 && <path className="ahead" d={`M${x(today).toFixed(1)} ${y(course.soFar).toFixed(1)}L300 ${y(course.end).toFixed(1)}`} style={{ '--c': 'var(--accent)' }} />}
           </svg>
           <i style={{ '--x': `${x(today) / 3}%`, '--y': `${course.soFar / max * COURSE_TOP / COURSE_HEIGHT * 100}%` }} />
         </div>
@@ -168,7 +186,7 @@ export function MonthCard({ daily, firstDay, period, refreshToken, enabled, whol
         <ul className="cb-legend">
           <li><i className="cb-dot" style={{ '--c': 'var(--accent)' }} />{month}</li>
           {course.before && <li><i className="cb-dot" style={{ '--c': 'var(--series-4)' }} />{lastMonth}</li>}
-          {!last && course.soFar >= 0.005 && <li><i className="line" />{t('next.over.month.pace')}</li>}
+          {ahead && course.soFar >= 0.005 && <li><i className="line" />{t('next.over.month.pace', { count: course.basis })}</li>}
         </ul>
       </>}
       {whole && <PlanPrice status={status.data} now={now.getTime()} />}
@@ -181,11 +199,12 @@ const shiftName = (month: string) => {
   return new Date(year, number - 2, 1).toLocaleDateString(localeTag(), { month: 'long' })
 }
 
+/** The tool sends these amounts in the shown currency. A custom plan is a cap somebody set, not a price. */
 function PlanPrice({ status, now }: { status: StatusJson | null; now: number }) {
-  const plans = Object.values(status?.plans ?? (status?.plan ? { one: status.plan } : {})).filter(plan => plan && plan.id !== 'none' && plan.budget > 0 && Date.parse(plan.periodEnd) > now)
+  const plans = Object.values(status?.plans ?? (status?.plan ? { one: status.plan } : {})).filter(plan => plan && plan.id !== 'none' && plan.id !== 'custom' && plan.budget > 0 && Date.parse(plan.periodEnd) > now)
   if (!plans.length) return null
   const price = plans.reduce((sum, plan) => sum + plan.budget, 0), worth = plans.reduce((sum, plan) => sum + plan.spent, 0)
-  return <p className="cb-hint foot">{t(plans.length === 1 ? 'next.over.month.price.one' : 'next.over.month.price.other', { price: round(price), count: plans.length, worth: formatMoney(worth) })}</p>
+  return <p className="cb-hint foot">{t(plans.length === 1 ? 'next.over.month.price.one' : 'next.over.month.price.other', { price: formatConverted(price), count: plans.length, worth: formatConverted(worth) })}</p>
 }
 
 // ————— all computers —————

@@ -32,12 +32,12 @@ async function store(days: DailyEntry[]): Promise<void> {
   await writeFile(join(root, 'cache', `daily-cache.v${DAILY_CACHE_VERSION}.json`), JSON.stringify(cache))
 }
 
-async function live(id: string, prompts: Array<{ asked: number; answered: number; text?: string }>, config = '.claude'): Promise<void> {
-  const dir = join(root, 'home', config, 'projects', 'app')
+async function live(id: string, prompts: Array<{ asked: number; answered: number; text?: string }>, config = '.claude', cwd = '/w/app'): Promise<void> {
+  const dir = join(root, 'home', config, 'projects', cwd.slice(1).replaceAll('/', '-'))
   await mkdir(dir, { recursive: true })
   await writeFile(join(dir, `${id}.jsonl`), prompts.flatMap(({ asked, answered, text }, i) => [
-    JSON.stringify({ sessionId: id, cwd: '/w/app', type: 'user', timestamp: new Date(asked).toISOString(), message: { role: 'user', content: text ?? 'fix it' } }),
-    JSON.stringify({ sessionId: id, cwd: '/w/app', type: 'assistant', timestamp: new Date(answered).toISOString(), message: { type: 'message', role: 'assistant', model: 'claude-opus-4-8', id: `${id}-${i}`, content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 90000, output_tokens: 12000 } } }),
+    JSON.stringify({ sessionId: id, cwd, type: 'user', timestamp: new Date(asked).toISOString(), message: { role: 'user', content: text ?? 'fix it' } }),
+    JSON.stringify({ sessionId: id, cwd, type: 'assistant', timestamp: new Date(answered).toISOString(), message: { type: 'message', role: 'assistant', model: 'claude-opus-4-8', id: `${id}-${i}`, content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 90000, output_tokens: 12000 } } }),
   ]).join('\n') + '\n')
 }
 
@@ -72,6 +72,17 @@ describe('status --overview at the edges', () => {
     const { overview, current } = await ask(getDateRange('week'))
     expect(current.topProjects.map(p => [p.name, p.cost])).toEqual([['app', 15]])
     expect(overview.splits.project.rows).toEqual([{ name: 'app', key: '/w/one/app', cost: 15 }, expect.objectContaining({ key: '/w/two/app', cost: 0, before: { cost: 4 } })])
+  })
+
+  it('tells two projects of one name apart, everywhere the same way', async () => {
+    await store([gone(ago(2), 10, 'app', '/w/one/app'), gone(ago(3), 5, 'app', '/v/one/app'), gone(ago(10), 4, 'app', '/u/one/app'), gone(ago(30), 1)])
+    const at = local(ago(1), '10:00')
+    await live('mine', [{ asked: at, answered: at }], '.claude', '/w/one/app')
+    await live('theirs', [{ asked: at, answered: at }], '.claude', '/v/one/app')
+    const { overview } = await ask(getDateRange('week'))
+    expect(overview.splits.project.rows.map(row => [row.name, row.key])).toEqual([['w/one/app', '/w/one/app'], ['v/one/app', '/v/one/app'], ['u/one/app', '/u/one/app']])
+    expect([...overview.flow.projects].sort()).toEqual(['v/one/app', 'w/one/app'])
+    expect([...overview.sessions.projects].sort()).toEqual(['v/one/app', 'w/one/app'])
   })
 
   it('reads one Claude folder whose prompt began before the period', async () => {

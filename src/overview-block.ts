@@ -31,8 +31,8 @@ const EACH_DAY_UP_TO = 8
 const HALF_DAYS = 92
 /// Six months run from 181 to 215 days, by the calendar. They are always held against their own halves.
 const LONGEST_COMPARED = 180
-/// No tool CodeBurn reads is older. An earlier day comes from a broken clock, and the chart does not start there.
-const FIRST_POSSIBLE_DAY = '2020-01-01'
+/// No tool CodeBurn reads is older. An earlier day comes from a broken clock, and nothing starts there.
+export const FIRST_POSSIBLE_DAY = '2020-01-01'
 
 export type OverviewAmount = { cost: number; tokens?: number }
 export type OverviewRow = OverviewAmount & {
@@ -95,9 +95,10 @@ export type OverviewBlock = {
   flow: { models: string[]; projects: string[]; work: string[]; cells: Array<[number, number, number, number]>; missing: number }
   /// Cost by hour of the day: one row for each day in `days`, or, without it, for each weekday from Monday.
   hours: { from: string; to: string; days?: string[]; cells: Array<[number, number, number]>; missing: number }
-  /// Costliest first. `half` is how many of them make up half of the cost.
+  /// Costliest first. `half` is how many of them make up half of the cost. `helpers` are sessions other
+  /// sessions started: part of their row here, but sessions of their own in `total`.
   /// `folders` are the projects as the session list knows them. One of `projects` can join several.
-  sessions: { count: number; cost: number; half: number; tools: string[]; projects: string[]; models: string[]; folders: string[]; list: OverviewSession[] }
+  sessions: { count: number; cost: number; half: number; helpers: number; tools: string[]; projects: string[]; models: string[]; folders: string[]; list: OverviewSession[] }
 }
 
 export type OverviewPeriod = {
@@ -125,8 +126,11 @@ export type OverviewInput = {
   /// Held out of the total, so also out of the tools.
   excludedTool: string | null
   toolNames: ReadonlyMap<string, string>
-  /// The first day each name was used, on the whole machine.
-  firstUse: Record<'model' | 'project' | 'tool' | 'work', ReadonlyMap<string, string>>
+  /// The first day each name was used, on the whole machine. Null when nobody knows.
+  firstUse: Record<'model' | 'project' | 'tool' | 'work', ReadonlyMap<string, string>> | null
+  /// What a day cost without a trace of whether it belongs to the chosen account or project, so it is in no total.
+  /// Days with much of it are held against nothing: they would look cheaper than they were.
+  untraced: ReadonlyMap<string, number>
 }
 
 type Sum = { cost: number; tokens: number }
@@ -159,10 +163,11 @@ function dayCount(from: string, to: string): number {
 }
 const weekday = (day: string): number => { const [y, m, d] = day.split('-').map(Number); return (new Date(y!, m! - 1, d!).getDay() + 6) % 7 }
 
-/// The days a period is held against. Null for a period with no fair counterpart before it.
-export function daysBefore(from: string, to: string, today: string): { from: string; to: string } | null {
+/// The days a period is held against: this month against the same days of the last one, anything else against as
+/// many days right before it. Null for a period with no fair counterpart.
+export function daysBefore(from: string, to: string, thisMonth = false): { from: string; to: string } | null {
   const days = dayCount(from, to)
-  if (to === today && from.endsWith('-01') && from.slice(0, 7) === today.slice(0, 7) && days > 1) {
+  if (thisMonth && days > 1) {
     const last = shiftDay(from, -1)
     const start = `${last.slice(0, 7)}-01`
     const end = shiftDay(start, days - 1)
@@ -433,6 +438,19 @@ function perModel(period: OverviewPeriod): OverviewBlock['models'] {
   })
 }
 
+/// Names for projects by their folder, each with as many of its folders in front as tell it from the others.
+export function apart(names: ReadonlyMap<string, string>): Map<string, string> {
+  const same = new Map<string, string[]>()
+  for (const [key, name] of names) same.set(name, [...same.get(name) ?? [], key])
+  const tail = (key: string, n: number): string => key.split(/[\\/]/).filter(Boolean).slice(-n).join('/')
+  return new Map([...names].map(([key, name]) => {
+    const others = same.get(name)!.filter(other => other !== key), parts = key.split(/[\\/]/).filter(Boolean).length
+    if (!others.length) return [key, name]
+    for (let n = name.split('/').length + 1; n <= parts; n++) if (others.every(other => tail(other, n) !== tail(key, n))) return [key, tail(key, n)]
+    return [key, key]
+  }))
+}
+
 function flowOf(calls: Call[], total: number): OverviewBlock['flow'] {
   const cells = new Map<string, { at: [string, string, string]; cost: number }>()
   const sums = [new Map<string, number>(), new Map<string, number>(), new Map<string, number>()] as const
@@ -509,7 +527,7 @@ function sessionsOf(input: OverviewInput): OverviewBlock['sessions'] {
     if (title) packed.push(title)
     return packed
   })
-  return { count: rows.length, cost: round(cost), half, tools, projects, models, folders, list }
+  return { count: rows.length, cost: round(cost), half, helpers: rows.reduce((a, row) => a + (row.subagents?.length ?? 0), 0), tools, projects, models, folders, list }
 }
 
 export function buildOverviewBlock(input: OverviewInput): OverviewBlock {
@@ -539,13 +557,19 @@ export function buildOverviewBlock(input: OverviewInput): OverviewBlock {
     for (const name of SPLITS) splits[name].compare(theirs[name], field)
     return totals(other, days, input)
   }
+  const traced = (part: OverviewPeriod): boolean => {
+    const a = toDateString(part.range.start), b = toDateString(part.range.end)
+    const lost = [...input.untraced].reduce((sum, [day, cost]) => day >= a && day <= b ? sum + cost : sum, 0)
+    return lost <= Math.max(0.005, part.days.reduce((sum, day) => sum + day.cost, 0) / 100)
+  }
   let earlier: OverviewTotals | null = null, recent: OverviewTotals | undefined
-  if (before && input.firstDay && input.firstDay <= toDateString(before.range.start)) earlier = held(before, 'before')
+  if (before && input.firstDay && input.firstDay <= toDateString(before.range.start) && traced(before) && traced(period)) earlier = held(before, 'before')
   else if (dayCount(from, to) > LONGEST_COMPARED) {
     const half = Math.min(HALF_DAYS, Math.floor(dayCount(from, to) / 2)), mid = shiftDay(to, 1 - half), oldest = shiftDay(mid, -half)
-    if (input.firstDay && input.firstDay <= oldest) {
-      earlier = held(part(period, oldest, shiftDay(mid, -1)), 'before')
-      recent = held(part(period, mid, to), 'recent')
+    const first = part(period, oldest, shiftDay(mid, -1)), second = part(period, mid, to)
+    if (input.firstDay && input.firstDay <= oldest && traced(first) && traced(second)) {
+      earlier = held(first, 'before')
+      recent = held(second, 'recent')
     }
   }
   for (const call of calls) {
@@ -553,7 +577,7 @@ export function buildOverviewBlock(input: OverviewInput): OverviewBlock {
     const ids = idsOf(call)
     for (const name of SPLITS) { const row = splits[name].rows.get(ids[name]); if (row) row.estimated = (row.estimated ?? 0) + call.estimated }
   }
-  if (earlier) for (const name of ['model', 'project', 'tool', 'work'] as const) for (const [id, row] of splits[name].rows) {
+  if (earlier && input.firstUse) for (const name of ['model', 'project', 'tool', 'work'] as const) for (const [id, row] of splits[name].rows) {
     if (row.name !== null && row.cost > 0 && (input.firstUse[name].get(id) ?? '') >= (recent?.from ?? from)) row.isNew = true
   }
   const placed = one ? byHour(calls, splits) : null

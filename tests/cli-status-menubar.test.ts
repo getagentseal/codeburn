@@ -317,6 +317,21 @@ describe('codeburn status --format menubar-json', () => {
     }
   })
 
+  it('holds this month against the same days of the last one, and the same dates against the days right before', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codeburn-menubar-overview-month-'))
+    try {
+      const projectDir = join(home, '.claude', 'projects', 'myapp')
+      await mkdir(projectDir, { recursive: true })
+      await writeFile(join(projectDir, 'session.jsonl'), ['2026-09-20', '2026-11-05', '2026-12-20'].flatMap((day, i) => [userLine('s1', `${day}T12:00:00Z`), assistantLine('s1', `${day}T12:01:00Z`, `msg-${i}`)]).join('\n'))
+      const now = { TZ: 'UTC', CODEBURN_TEST_NOW_MS: String(Date.parse('2026-12-22T12:00:00Z')) }
+      const before = (...args: string[]) => (JSON.parse(runCli(['status', '--format', 'menubar-json', '--no-optimize', '--overview', ...args], home, now).stdout) as { overview: { before: object } }).overview.before
+      expect(before('--period', 'month')).toMatchObject({ from: '2026-11-01', to: '2026-11-22' })
+      expect(before('--from', '2026-12-01', '--to', '2026-12-22')).toMatchObject({ from: '2026-11-09', to: '2026-11-30' })
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
   it('filters menubar payloads to a selected review day with --day', async () => {
     const home = await mkdtemp(join(tmpdir(), 'codeburn-menubar-day-'))
 

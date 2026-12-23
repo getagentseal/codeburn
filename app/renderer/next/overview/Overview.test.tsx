@@ -6,6 +6,7 @@ import type { Polled } from '../../hooks/usePolled'
 import { clearPolledMemo } from '../../hooks/usePolled'
 import { LOCALES, setCurrentLocale } from '../../i18n'
 import { setActiveCurrency } from '../../lib/format'
+import { localDateKey } from '../../lib/period'
 import type { MenubarPayload } from '../../lib/types'
 import { OverviewPage, type OverviewProps } from './Overview'
 import { sampleBlock, samplePayload, totals } from './sample'
@@ -38,11 +39,17 @@ beforeEach(() => {
   setCurrentLocale('en')
   setActiveCurrency({ code: 'USD', symbol: '$', rate: 1 })
   mocks.getQuota.mockResolvedValue(quota)
-  mocks.getOptimizeSnapshot.mockResolvedValue({ scope: 'week', computedAt: NOW.toISOString(), appVersion: 'x', optimize: { findingCount: 4, savingsUSD: 12, topFindings: [{ title: 'Small one', impact: 'low', savingsUSD: 1 }, { title: 'Large one', impact: 'high', savingsUSD: 8, explanation: 'Because.' }, { title: 'Free one', impact: 'low', savingsUSD: 0 }, { title: 'Middle one', impact: 'low', savingsUSD: 3 }] } })
+  mocks.getOptimizeSnapshot.mockResolvedValue({ scope: 'week', computedAt: NOW.toISOString(), appVersion: 'x', optimize: { findingCount: 4, savingsUSD: 12, topFindings: [{ title: 'Small one', impact: 'low', savingsUSD: 1 }, { title: 'Large one', impact: 'high', savingsUSD: 8, explanation: `Because. ${'Long '.repeat(40)}end. Short.` }, { title: 'Free one', impact: 'low', savingsUSD: 0 }, { title: 'Middle one', impact: 'low', savingsUSD: 3 }] } })
   mocks.getActReport.mockResolvedValue({ totals: { realizedCostUSD: 2.5 } })
   mocks.getPlans.mockResolvedValue({})
 })
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.clearAllMocks() })
+
+const combo = (over: object = {}, away: object = { error: 'timeout' }) => ({ perDevice: [{ id: 'a', name: 'Desk', local: true, cost: 100, sessions: 6 }, { id: 'b', name: 'Away', cost: 0, sessions: 0, ...away }], combined: { cost: 180, calls: 300, sessions: 9, inputTokens: 1, outputTokens: 1, cacheCreateTokens: 1, cacheReadTokens: 1, totalTokens: 4000, deviceCount: 2, reachableCount: 1, ...over } })
+const joint = (over?: object, away?: object, block = sampleBlock(), current = {}) => ({ ...samplePayload(block, current), combined: combo(over, away) }) as unknown as MenubarPayload
+const none = totals({ cost: 0, calls: 0, tokens: 0, sessions: 0 })
+const figures = () => document.querySelector('.cb-figures')!.textContent
+const tip = () => document.querySelector('.cb-tip')!.textContent
 
 describe('the first lines', () => {
   it('say what was used, against what, and where the change came from', async () => {
@@ -64,7 +71,6 @@ describe('the first lines', () => {
   })
 
   it('tell an empty computer from an empty period and an empty filter', async () => {
-    const none = totals({ cost: 0, calls: 0, tokens: 0, sessions: 0 })
     const view = await show(samplePayload(sampleBlock({ total: none, firstDay: null }), { cost: 0, calls: 0 }))
     expect(lead()).toContain('Nothing used yet')
     const overview = polled(samplePayload(sampleBlock({ total: none }), { cost: 0, calls: 0 }))
@@ -76,15 +82,50 @@ describe('the first lines', () => {
     expect(document.querySelector('.cb-figures')).toBeNull()
   })
 
-  it('do not call an unpriced model free', async () => {
-    await show(samplePayload(sampleBlock({ total: totals({ cost: 0 }), before: null }), { cost: 0 }))
-    expect(lead()).toContain('1M tokens')
-    expect(lead()).not.toContain('$0')
+  it('do not call an unpriced model free, nor a free one unpriced', async () => {
+    const block = sampleBlock({ total: totals({ cost: 0 }), before: null }), unpricedModels = [{ model: 'mystery-1', calls: 9, tokens: 1_000_000 }]
+    const view = await show(samplePayload(block, { cost: 0, unpricedModels }))
+    const unpriced = lead()
+    expect(unpriced).toContain('1M tokens')
+    expect(document.body.textContent).not.toContain('$0')
+    view.again({ overview: polled(samplePayload(block, { cost: 0, unpricedModels, localModelSavings: { totalUSD: 3, calls: 5, byModel: [], byProvider: [] } })) })
+    expect(lead()).toBe('You used 1M tokens in the last 7 days.')
+    expect(unpriced).not.toBe(lead())
+  })
+
+  it('say in the chart that there was use without a price', async () => {
+    const block = sampleBlock({ total: totals({ cost: 0 }), before: null })
+    for (const split of Object.values(block.splits)) split.cells = split.cells.map(([bucket, row, , tokens]) => [bucket, row, 0, tokens])
+    await show(samplePayload(block, { cost: 0 }))
+    fireEvent.click(screen.getByRole('button', { name: 'Project' }))
+    expect(card(/Nothing here has a known price/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Model' }))
+  })
+
+  it('wait for the first reading instead of calling the computer empty', async () => {
+    await show({ ...samplePayload(sampleBlock({ total: none, firstDay: null, before: null }), { cost: 0, calls: 0 }), hydration: { complete: false, indexedFiles: 3, totalFiles: 900 } } as unknown as MenubarPayload)
+    expect(lead()).toBe('Reading your sessions')
+    expect(document.querySelectorAll('.cb-ghost').length).toBeGreaterThan(0)
+  })
+
+  it('never round a change to nothing left or to no change', async () => {
+    await show(samplePayload(sampleBlock({ total: totals({ sessions: 1004, calls: 3 }), before: totals({ sessions: 1000, calls: 1000, cost: 80 }) }), { sessions: 1004 }))
+    expect(figures()).toContain('Sessions1,004About the same as before')
+    expect(figures()).not.toContain('100%')
   })
 
   it('call a count that misses old sessions at least that many', async () => {
     await show(samplePayload(sampleBlock(), { sessionCountBasis: 'partial' }))
     expect(document.querySelector('.cb-figures')!.textContent).toContain('≥ 6at most $16.67 a session')
+  })
+
+  it('explain that subagents count as sessions of their own', async () => {
+    const block = sampleBlock()
+    await show(samplePayload({ ...block, sessions: { ...block.sessions, helpers: 2 } }))
+    const figure = document.querySelector<HTMLElement>('.cb-figures dd')!
+    act(() => figure.focus())
+    expect(document.querySelector('.cb-tip')!.textContent).toContain('Includes 2 sessions run by subagents.')
+    expect(figure.getAttribute('aria-description')).toBe('Includes 2 sessions run by subagents.')
   })
 })
 
@@ -124,8 +165,144 @@ describe('the chart', () => {
     fireEvent.keyDown(marks[0], { key: 'End' })
     expect(document.activeElement).toBe(marks.at(-1))
     expect(document.querySelector('.cb-tip')!.textContent).toContain('$10.00')
+    act(() => { document.dispatchEvent(new Event('scroll')) })
+    expect(document.querySelector('.cb-tip')!.textContent).toBe('')
+    const seen = vi.spyOn(marks.at(-1)!, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 10, 20, 200))
+    fireEvent.keyDown(marks.at(-1)!, { key: 'Home' })
+    fireEvent.keyDown(marks[0], { key: 'End' })
+    act(() => { document.dispatchEvent(new Event('scroll')) })
+    expect(document.querySelector('.cb-tip')!.textContent).toContain('$10.00')
+    seen.mockRestore()
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(document.querySelector('.cb-tip')!.textContent).toBe('')
+  })
+})
+
+describe('a chart that gets other numbers', () => {
+  const stops = (chart: string) => [...document.querySelectorAll<HTMLElement>(`${chart} [data-mark]`)].filter(mark => mark.tabIndex === 0).length
+  const CHARTS = ['.cb-stream', '.cb-hours', '.cb-plane', '.cb-columns', '.cb-strip']
+
+  it('stays one stop for Tab, also when the mark with the focus is gone', async () => {
+    const view = await show(samplePayload(sampleBlock()))
+    for (const chart of CHARTS) {
+      const mark = document.querySelector<HTMLElement>(`${chart} [data-mark]`)!
+      act(() => mark.focus())
+      fireEvent.keyDown(mark, { key: 'End' })
+    }
+    expect(CHARTS.map(stops)).toEqual([1, 1, 1, 1, 1])
+    const block = sampleBlock(), data = samplePayload(block)
+    block.flow = { ...block.flow, cells: [[0, 0, 0, 60]] }
+    block.hours = { ...block.hours, from: '2026-12-22', days: ['2026-12-22'], cells: [[0, 11, 10]] }
+    block.sessions = { ...block.sessions, list: block.sessions.list.slice(0, 4), count: 4 }
+    block.buckets = block.buckets.slice(0, 5)
+    data.history.daily = data.history.daily.slice(0, 40)
+    view.again({ overview: polled(data) })
+    expect(CHARTS.map(stops)).toEqual([1, 1, 1, 1, 1])
+  })
+
+  it('closes the tip of a mark that is gone', async () => {
+    const view = await show(samplePayload(sampleBlock()))
+    fireEvent.pointerEnter(screen.getByRole('button', { name: 'Wednesday, December 16, $50.00' }))
+    expect(tip()).toContain('$50.00')
+    view.again({ overview: polled(null, { loading: true }) })
+    expect(tip()).toBe('')
+  })
+
+  it('opens only days something was used on, priced or not', async () => {
+    const block = sampleBlock(), data = samplePayload(block)
+    block.splits.model.cells.push([2, 0, 0, 5000])
+    data.history.daily = data.history.daily.map((day, i) => i === 49 ? { ...day, cost: 0, calls: 40 } : i === 48 ? { ...day, cost: 0, calls: 0 } : day)
+    await show(data)
+    const press = (name: string) => { const mark = [...document.querySelectorAll<HTMLElement>('[data-mark]')].find(found => found.getAttribute('aria-label') === name)!; fireEvent.pointerEnter(mark); fireEvent.click(mark); return tip() }
+    expect(press('Tuesday, December 15, $0.00')).toContain('Nothing used')
+    expect(ways.day).not.toHaveBeenCalled()
+    expect(press('Thursday, December 17, $0.00')).toContain('Nothing here has a known price')
+    expect(ways.day).toHaveBeenLastCalledWith('2026-12-17')
+    const strip = (day: RegExp) => { const mark = [...document.querySelectorAll<HTMLElement>('.cb-strip button')].find(found => day.test(found.getAttribute('aria-label')!))!; fireEvent.pointerEnter(mark); fireEvent.click(mark); return tip() }
+    expect(strip(/December 20/)).toContain('Nothing here has a known price')
+    expect(ways.day).toHaveBeenLastCalledWith('2026-12-20')
+    ways.day.mockClear()
+    const quiet = [...document.querySelectorAll<HTMLElement>('.cb-hours [data-mark]')].find(mark => mark.getAttribute('aria-label')!.includes('December 17'))!
+    fireEvent.click(quiet)
+    fireEvent.keyDown(quiet, { key: 'Enter' })
+    expect(strip(/December 19/)).toContain('Nothing used')
+    expect(ways.day).not.toHaveBeenCalled()
+  })
+
+  it('keeps the strip for someone who works every day', async () => {
+    const data = samplePayload(sampleBlock())
+    data.history.daily = Array.from({ length: 365 }, (_, i) => ({ ...data.history.daily[0], date: localDateKey(new Date(2026, 11, 22 - 364 + i, 12)) }))
+    await show(data)
+    expect(document.querySelectorAll('.cb-strip button')).toHaveLength(365)
+  })
+
+  it('names no peak when most of the money has no day', async () => {
+    const block = sampleBlock({ total: totals({ cost: 300 }), unplaced: { cost: 200, tokens: 0 } })
+    await show(samplePayload(block, { cost: 300 }))
+    expect(screen.queryByText(/cost the most/, { selector: 'h2' })).toBeNull()
+    expect(screen.getAllByText('Cost per day')).toHaveLength(1)
+  })
+})
+
+describe('what is said about the whole', () => {
+  it('names no reason for a change when what moved is not known', async () => {
+    const block = sampleBlock()
+    block.splits.project.rows = [{ name: 'api', key: '/w/api', cost: 100, before: { cost: 0 } }, { name: null, cost: 0, before: { cost: 80 } }]
+    await show(samplePayload(block))
+    expect(card(/What changed/).textContent).toContain('Not recorded')
+    expect(lead()!.length).toBeGreaterThan(0)
+    expect(document.querySelector('header')!.textContent).not.toContain('Most of the rise')
+  })
+
+  it('draws no forecast on the first day', async () => {
+    const data = samplePayload(sampleBlock({ firstDay: '2026-12-22', before: null })), lines = () => document.querySelector('.cb-course')!.closest('.cb-tile')!
+    data.history.daily = data.history.daily.slice(-1)
+    const view = await show(data)
+    expect(lines().textContent).not.toMatch(/course|pace/i)
+    view.again({ overview: polled(samplePayload(sampleBlock())) })
+    expect(lines().textContent).toMatch(/On course for.*At the pace of the last 7 active days/)
+  })
+
+  it('counts what nobody recorded, and says nothing when that is much', async () => {
+    const block = sampleBlock({ total: totals({ cost: 1000 }) })
+    block.sessions = { ...block.sessions, count: 4, cost: 40, half: 1, list: block.sessions.list.slice(0, 4).map((session, i) => Object.assign([...session], { 5: i ? 5 : 25 }) as typeof session) }
+    block.hours = { ...block.hours, cells: [[1, 9, 40]], missing: 960 }
+    block.flow = { ...block.flow, cells: [[0, 0, 0, 40]], missing: 960 }
+    await show(samplePayload(block, { cost: 1000 }))
+    expect(card(/What each session cost/).textContent).toContain('$960.00')
+    expect(card(/Cost by time of day/)).toBeTruthy()
+    fireEvent.pointerEnter(document.querySelector('.cb-stop')!)
+    expect(tip()).toContain('4%')
+    expect(tip()).not.toContain('100%')
+  })
+
+  it('says half only when it is about half', async () => {
+    const block = sampleBlock()
+    const cost = (...costs: number[]) => { block.sessions = { ...block.sessions, half: 1, count: 4, list: block.sessions.list.slice(0, 4).map((session, i) => Object.assign([...session], { 5: costs[i] }) as typeof session) }; return samplePayload({ ...block }) }
+    const view = await show(cost(97, 1, 1, 1))
+    expect(card(/One session made up 97% of the cost/).textContent).toContain('The others, 3 sessions')
+    view.again({ overview: polled(cost(50, 20, 20, 10)) })
+    expect(card(/half of the cost/i).textContent).toContain('3 sessions')
+  })
+
+  it('puts a session where the clock on the wall stood', async () => {
+    const zone = process.env.TZ
+    process.env.TZ = 'America/New_York' // Its clocks went back at 2:00 on November 1, 2026.
+    try {
+      const block = sampleBlock({ total: totals({ from: '2026-11-01', to: '2026-11-01' }) })
+      block.sessions = { ...block.sessions, count: 4, list: block.sessions.list.slice(0, 4).map(session => Object.assign([...session], { 4: new Date(2026, 10, 1, 14).getTime() / 60_000 }) as typeof session) }
+      await show(samplePayload(block), { range: { from: '2026-11-01', to: '2026-11-01' } })
+      expect(document.querySelector<HTMLElement>('.cb-spot')!.style.getPropertyValue('--x')).toBe('50%')
+    } finally { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone }
+  })
+
+  it('marks estimates by the rule of the rest of the app, also in the price of a prompt', async () => {
+    const block = sampleBlock()
+    block.splits.model.rows[0].estimated = 0.5; block.splits.model.rows[1].estimated = 3
+    await show(samplePayload(block))
+    const rows = [...document.querySelectorAll('.cb-models tbody tr')].map(row => row.textContent!)
+    expect(rows[0]).not.toContain('~')
+    expect(rows[1].match(/~/g)).toHaveLength(2)
   })
 })
 
@@ -157,6 +334,53 @@ describe('the cards', () => {
     await waitFor(() => expect(document.querySelector('.cb-plan')).toBeNull())
   })
 
+  it('say how old limits are, and that they could not be read', async () => {
+    const reset = (day: number) => ({ label: 'Weekly', percent: 0.4, resetsAt: new Date(2026, 11, day, 11).toISOString(), windowSeconds: 604_800 })
+    for (const [answer, text] of [[{ details: [reset(22)] }, 'Started again, not read since'], [{ details: [reset(25)], connection: 'transientFailure' }, 'Old numbers, the last reading failed']] as const) {
+      clearPolledMemo()
+      mocks.getQuota.mockResolvedValue([{ ...quota[0], ...answer }])
+      const view = await show(samplePayload(sampleBlock()))
+      await waitFor(() => expect(document.querySelector('.cb-tile.behind')!.textContent).toContain(text))
+      expect(document.querySelector('.cb-tile.behind h2')!.textContent).not.toMatch(/last/i)
+      view.unmount()
+    }
+    clearPolledMemo()
+    mocks.getQuota.mockRejectedValue(new Error('x'))
+    await show(samplePayload(sampleBlock()))
+    await waitFor(() => expect(card(/could not be read/)).toBeTruthy())
+  })
+
+  it('show what a plan costs in the chosen currency, and a cap somebody set not as a price', async () => {
+    setActiveCurrency({ code: 'EUR', symbol: '€', rate: 0.5 })
+    mocks.getPlans.mockResolvedValue({ plans: { claude: { id: 'claude-max', provider: 'claude', budget: 100, spent: 115, periodEnd: '2027-01-10T00:00:00Z' } } })
+    const view = await show(samplePayload(sampleBlock()))
+    await waitFor(() => expect([...document.querySelectorAll('.foot')].map(foot => foot.textContent).join()).toMatch(/€100.*€115/))
+    view.unmount()
+    clearPolledMemo()
+    mocks.getPlans.mockResolvedValue({ plans: { all: { id: 'custom', provider: 'all', budget: 50, spent: 80, periodEnd: '2027-01-10T00:00:00Z' } } })
+    await show(samplePayload(sampleBlock()))
+    await waitFor(() => expect(mocks.getPlans).toHaveBeenCalledTimes(2))
+    await act(async () => { await Promise.resolve() })
+    expect(document.body.textContent).not.toContain('€80.00')
+  })
+
+  it('list findings nobody can put a price on', async () => {
+    mocks.getOptimizeSnapshot.mockResolvedValue({ scope: 'week', computedAt: NOW.toISOString(), appVersion: 'x', optimize: { findingCount: 2, savingsUSD: 0, topFindings: [{ title: 'Trim the file', impact: 'high', savingsUSD: 0 }, { title: 'Drop a server', impact: 'low', savingsUSD: 0 }] } })
+    await show(samplePayload(sampleBlock()))
+    await waitFor(() => expect(card(/Ways to spend less/).textContent).toContain('Trim the file'))
+    expect(document.body.textContent).not.toContain('Nothing to save')
+  })
+
+  it('open nothing for a name that is gone', async () => {
+    const block = sampleBlock({ before: totals({ cost: 200 }) })
+    block.splits.project.rows.splice(2, 0, { name: 'gone', key: '/w/gone', cost: 0, before: { cost: 60 } })
+    await show(samplePayload(block))
+    const row = [...document.querySelectorAll<HTMLElement>('.cb-moves .cb-row')].find(found => found.textContent!.includes('gone'))!
+    expect(row.tagName).not.toBe('BUTTON')
+    fireEvent.click(row)
+    expect(ways.project).not.toHaveBeenCalled()
+  })
+
   it('look into git only after a click', async () => {
     mocks.getYield.mockResolvedValue({ summary: { productive: { costUSD: 80 }, reverted: { costUSD: 5 }, abandoned: { costUSD: 10 }, untracked: { costUSD: 5 }, total: { costUSD: 100, sessions: 6 } }, details: [{ commitCount: 4 }] })
     await show(samplePayload(sampleBlock()))
@@ -168,14 +392,32 @@ describe('the cards', () => {
 })
 
 describe('numbers that are missing', () => {
-  it('waits for the charts of kept numbers, and asks for an update when they never come', async () => {
-    const old = samplePayload(undefined)
-    const view = await show(old, { overview: polled(old, { loading: true }) })
-    expect(document.querySelectorAll('.cb-ghost').length).toBeGreaterThan(0)
+  it('waits for the charts of kept numbers, asks for them once, and for an update when they never come', async () => {
+    const old = samplePayload(undefined), refresh = vi.fn()
+    const view = await show(old, { overview: polled(old, { loading: true, refresh }) })
+    const ghosts = () => document.querySelectorAll('.cb-ghost').length
+    expect(ghosts()).toBeGreaterThan(0)
     expect(lead()).toBe('You used $100.00 at API prices in the last 7 days.')
-    view.again({ overview: polled(old) })
+    expect(refresh).not.toHaveBeenCalled()
+    view.again({ overview: polled(old, { refresh }) })
+    view.again({ overview: polled(old, { refresh }) })
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(ghosts()).toBeGreaterThan(0)
+    view.again({ overview: polled(old, { refresh, error: { kind: 'nonzero', message: 'boom' } }) })
+    expect(screen.queryByText(/Update the command line tool/)).toBeNull()
+    view.again({ overview: polled({ ...old }, { refresh }) })
     expect(card(/Update the command line tool/)).toBeTruthy()
-    expect(document.querySelector('.cb-figures')!.textContent).toContain('75%')
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(figures()).toContain('75%')
+  })
+
+  it('says when a kept total was read, and that a refresh failed', async () => {
+    const headline = { capturedAt: new Date(2026, 11, 17, 9).getTime(), cost: 41 } as OverviewProps['headline']
+    const view = await show(null, { overview: polled(null, { loading: true }), headline })
+    expect(document.querySelector('header')!.textContent).toMatch(/\$41\.00.*17/)
+    view.again({ overview: polled(samplePayload(sampleBlock()), { error: { kind: 'nonzero', message: 'boom' } }) })
+    expect(screen.getByText(/boom/).getAttribute('role')).toBe('status')
+    expect(lead()).toContain('$100.00')
   })
 
   it('starts no more work after a timeout until numbers arrive', async () => {
@@ -185,13 +427,28 @@ describe('numbers that are missing', () => {
     await waitFor(() => expect(mocks.getOptimizeSnapshot).toHaveBeenCalled())
   })
 
+  it('starts none either while the next try runs over the old numbers', async () => {
+    const data = samplePayload(sampleBlock())
+    const view = await show(data, { ready: false })
+    view.again({ ready: true, overview: polled(data, { error: { kind: 'timeout', message: 'x' } }) })
+    view.again({ ready: true, overview: polled(data, { loading: true }) })
+    await act(async () => { await Promise.resolve() })
+    expect(mocks.getOptimizeSnapshot).not.toHaveBeenCalled()
+    view.again({ ready: true, overview: polled({ ...data }) })
+    await waitFor(() => expect(mocks.getOptimizeSnapshot).toHaveBeenCalled())
+  })
+
   it('shows the sum of several computers without a comparison', async () => {
-    const data = { ...samplePayload(sampleBlock()), combined: { perDevice: [{ id: 'a', name: 'Desk', local: true, cost: 100, sessions: 6 }, { id: 'b', name: 'Away', cost: 0, sessions: 0, error: 'timeout' }], combined: { cost: 180, calls: 300, sessions: 9, inputTokens: 1, outputTokens: 1, cacheCreateTokens: 1, cacheReadTokens: 1, totalTokens: 4, deviceCount: 2, reachableCount: 1 } } } as unknown as MenubarPayload
-    await show(data, { scope: 'combined' })
-    expect(lead()).toContain('$180.00')
+    const view = await show(joint(), { scope: 'combined' })
+    expect(lead()).toBe('The computers that answered used $180.00 at API prices in the last 7 days.')
+    expect(figures()).not.toContain('Sessions')
     expect(lead()).not.toContain('more than')
     expect(card(/By computer/).textContent).toContain('Away')
     expect(screen.queryByRole('button', { name: 'Look for commits' })).toBeNull()
+    view.again({ scope: 'combined', overview: polled(joint({}, {}, sampleBlock(), { topModels: [{ name: 'Opus 5.5', cost: 170, estimatedCostUSD: 170 }] })) })
+    expect(lead()).toMatch(/^(?!The computers that answered).*~\$180\.00/)
+    view.again({ scope: 'combined', overview: polled(joint({ cost: 0 }, {}, sampleBlock({ total: none, before: null }), { cost: 0, calls: 0 })) })
+    expect(lead()).toBe('You used 4K tokens in the last 7 days.')
   })
 })
 

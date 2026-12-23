@@ -1,4 +1,6 @@
-import { tipOn, walkMarks, type TipText } from './Tip'
+import { useRef } from 'react'
+
+import { tipOn, useMarks, walkMarks, type TipText } from './Tip'
 import { axisWidth, Grid, type Tick } from './Columns'
 
 export type Dot = { key: string; x: number; cost: number; big: boolean; label: string; tip: () => TipText; onOpen: () => void }
@@ -13,10 +15,12 @@ export function Dots({ label, dots, ticks, names, border }: {
   border: number | null
 }) {
   const top = ticks.at(-1)?.at || 1
+  const plane = useRef<HTMLDivElement>(null)
+  useMarks(plane)
   return (
     <div className="cb-chart grow" style={{ '--axis': `${axisWidth(ticks)}px` }}>
       <Grid ticks={ticks} />
-      <div className={dots.length > 150 ? 'cb-plane many' : 'cb-plane'} role="group" aria-label={label} onKeyDown={event => walkMarks(event)}>
+      <div ref={plane} className={dots.length > 150 ? 'cb-plane many' : 'cb-plane'} role="group" aria-label={label} onKeyDown={event => walkMarks(event)}>
         {border !== null && <i className="half" style={{ '--y': `${border / top * 100}%` }} />}
         {dots.map((dot, i) => (
           <button

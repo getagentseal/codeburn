@@ -8,6 +8,9 @@ export const SPLITS: readonly SplitBy[] = ['model', 'project', 'tool', 'branch',
 
 /** Two amounts closer than this are called about the same. */
 const SAME = 0.03
+/** With more than this missing, nothing is said about the whole. */
+const MISSING = 0.1
+export const mostlyKnown = (missing: number, total: number) => missing <= total * MISSING
 const COLORS = 5
 
 // ————— what is compared with what —————
@@ -33,7 +36,7 @@ export function comparedOf(block: OverviewBlock, period: Period, range: DateRang
   if (!before || before.cost < 0.005) return null
   if (recent) return { now: recent, before, than: { kind: 'halves' } }
   const days = daysFrom(total.from, total.to)
-  const than: Than = !range && period === 'month'
+  const than: Than = !range && period === 'month' && days > 1
     ? { kind: Number(before.to.slice(8)) < Number(total.to.slice(8)) ? 'wholeMonth' : 'month', month: before.from }
     : days === 1
       ? before.until ? { kind: 'yesterday', time: before.until } : { kind: 'dayBefore' }
@@ -108,13 +111,15 @@ export type Column = {
   sum: number
   /** Before anything was recorded. */
   unknown?: boolean
+  /** Something was used, even if it has no price. */
+  used: boolean
 }
 
 /** One column for each hour, day or week. Hours without use at the ends are left out. */
 export function columnsOf(block: OverviewBlock, by: SplitBy, measure: Measure, parts: ReturnType<typeof partsOf>): Column[] {
   const { bucket, buckets, firstDay } = block
   const columns = buckets.map((at): Column => ({
-    at, values: parts.parts.map(() => 0), sum: 0,
+    at, values: parts.parts.map(() => 0), sum: 0, used: false,
     ...(typeof at === 'string' && firstDay && (bucket === 'week' ? shiftDays(at, 6) : at) < firstDay ? { unknown: true } : {}),
   }))
   for (const [index, row, cost, tokens] of block.splits[by].cells) {
@@ -124,6 +129,7 @@ export function columnsOf(block: OverviewBlock, by: SplitBy, measure: Measure, p
     column.values[parts.partOf(row)] += value
     column.sum += value
   }
+  for (const [index, , cost, tokens] of block.splits.model.cells) if (columns[index] && (cost > 0 || tokens > 0)) columns[index].used = true
   if (bucket !== 'hour') return columns
   const used = columns.filter(column => column.sum > 0).map(column => Number(column.at))
   return columns.filter(column => Number(column.at) >= Math.min(8, ...used) && Number(column.at) <= Math.max(18, ...used))
@@ -179,10 +185,10 @@ export function movesOf(block: OverviewBlock, by: SplitBy, compared: Compared): 
   if (others) others.by = others.now - others.before
   const ways = [...moved.map(move => move.by), tail ? now(tail) - (tail.before?.cost ?? 0) : 0]
   const nameless = all.find(move => move.name === undefined)
+  const up = ways.reduce((a, by) => a + Math.max(0, by), 0), down = ways.reduce((a, by) => a + Math.max(0, -by), 0)
   return {
-    rows: shown, others,
-    up: ways.reduce((a, by) => a + Math.max(0, by), 0), down: ways.reduce((a, by) => a + Math.max(0, -by), 0),
-    unsure: !!nameless && (nameless.before > compared.before.cost * 0.1 || nameless.now > compared.now.cost * 0.1),
+    rows: shown, others, up, down,
+    unsure: !!nameless && !(mostlyKnown(nameless.before, compared.before.cost) && mostlyKnown(nameless.now, compared.now.cost) && mostlyKnown(Math.abs(nameless.by), Math.max(up, down))),
   }
 }
 
@@ -289,20 +295,26 @@ export function modelRows(block: OverviewBlock): ModelRow[] {
 }
 
 /** Only models with a fair part of the cost and enough prompts are held against each other. */
-export function promptPrices(block: OverviewBlock): { kind: 'none' } | { kind: 'one'; name: string; cost: number } | { kind: 'same' } | { kind: 'apart'; high: string; low: string; times: number } {
+export function promptPrices(block: OverviewBlock): { kind: 'none' } | { kind: 'one'; name: string; cost: number } | { kind: 'same' } | { kind: 'sameTwo'; high: string; low: string } | { kind: 'apart'; high: string; low: string; times: number } {
   const total = block.total.cost
   const prompts = new Map(block.models.map(model => [model.name, model.prompts]))
-  const fair = modelRows(block).filter(row => row.perPrompt && row.cost > total * 0.08 && prompts.get(row.name)! >= 5).sort((a, b) => b.perPrompt! - a.perPrompt!)
+  const rows = modelRows(block)
+  const fair = rows.filter(row => row.perPrompt && row.cost > total * 0.08 && prompts.get(row.name)! >= 5).sort((a, b) => b.perPrompt! - a.perPrompt!)
   const high = fair[0], low = fair.at(-1)
   if (!high || !low) return { kind: 'none' }
   if (high === low) return { kind: 'one', name: high.name, cost: high.perPrompt! }
   const times = high.perPrompt! / low.perPrompt!
-  return times < 1.15 ? { kind: 'same' } : { kind: 'apart', high: high.name, low: low.name, times }
+  const close = (a: number, b: number) => a / b < 1.15 && b / a < 1.15
+  if (close(times, 1)) {
+    if (rows.every(row => row.perPrompt === null || (close(row.perPrompt, high.perPrompt!) && close(row.perPrompt, low.perPrompt!)))) return { kind: 'same' }
+    return fair.length === 2 ? { kind: 'sameTwo', high: high.name, low: low.name } : { kind: 'none' }
+  }
+  return { kind: 'apart', high: high.name, low: low.name, times }
 }
 
 // ————— when —————
 
-export type HourGrid = { hours: number[]; rows: Array<{ day?: string; weekday?: number; cells: number[]; sum: number }>; max: number; best: { from: number; share: number } }
+export type HourGrid = { hours: number[]; rows: Array<{ day?: string; weekday?: number; cells: number[]; sum: number }>; max: number; best: { from: number; share: number }; missing: boolean }
 
 /** One row for each day, or the average of each weekday when there are many days. */
 export function hourGrid(block: OverviewBlock): HourGrid | null {
@@ -325,17 +337,18 @@ export function hourGrid(block: OverviewBlock): HourGrid | null {
     rows[row].cells[hour - first] += value
     rows[row].sum += value
   }
+  const whole = total + hours.missing
   let best = { from: first, share: 0 }
   for (const hour of span.slice(0, -2)) {
-    const share = (all[hour] + all[hour + 1] + all[hour + 2]) / total
+    const share = (all[hour] + all[hour + 1] + all[hour + 2]) / whole
     if (share > best.share) best = { from: hour, share }
   }
-  return { hours: span, rows, max: Math.max(...rows.flatMap(row => row.cells)), best }
+  return { hours: span, rows, max: Math.max(...rows.flatMap(row => row.cells)), best, missing: !mostlyKnown(hours.missing, whole) }
 }
 
 // ————— this month —————
 
-export type MonthCourse = { month: string; days: number; now: number[]; before: number[] | null; soFar: number; end: number; beforeByNow: number | null }
+export type MonthCourse = { month: string; days: number; now: number[]; before: number[] | null; soFar: number; end: number; beforeByNow: number | null; /** How many used days the forecast rests on. Too few make none. */ basis: number }
 
 function median(values: number[]): number {
   if (!values.length) return 0
@@ -343,6 +356,9 @@ function median(values: number[]): number {
   const middle = Math.floor(sorted.length / 2)
   return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2
 }
+
+const PACE_DAYS = 7
+const FEWEST_PACE_DAYS = 3
 
 /** Where this month ends if its remaining days cost the median of the last seven used ones. */
 export function monthCourse(daily: DailyHistoryEntry[], firstDay: string | null, now: Date): MonthCourse {
@@ -358,9 +374,11 @@ export function monthCourse(daily: DailyHistoryEntry[], firstDay: string | null,
   // A month recorded only in part is no measure.
   const other = firstDay && firstDay <= `${before}-01` ? running(before, lastDayOf(before)) : null
   const known = other && other.at(-1)! > 0 ? other : null
+  const basis = Math.min(PACE_DAYS, daily.length)
   return {
     month, days, now: own, before: known, soFar,
-    end: soFar + median(daily.slice(-7).map(day => day.cost)) * Math.max(0, days - now.getDate()),
+    end: soFar + (basis < FEWEST_PACE_DAYS ? 0 : median(daily.slice(-PACE_DAYS).map(day => day.cost)) * Math.max(0, days - now.getDate())),
+    basis: basis < FEWEST_PACE_DAYS ? 0 : basis,
     beforeByNow: known ? known[Math.min(own.length, known.length) - 1] : null,
   }
 }

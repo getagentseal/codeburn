@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 
-import { tipOn, walkMarks, type TipText } from './Tip'
+import { tipOn, useMarks, walkMarks, type TipText } from './Tip'
 
 export type Tick = { at: number; text: string }
 export type ColumnMark = {
@@ -55,6 +55,7 @@ export function Columns({ label, columns, colors, ticks, average, from }: {
   average: number | null
 }) {
   const row = useRef<HTMLDivElement>(null)
+  useMarks(row)
   const top = ticks.at(-1)?.at || 1
   const room = useWidth(row) / columns.length
   const longest = Math.max(...columns.map(column => column.tick.length)) * LETTER + (columns.length > 8 ? 20 : 6)
