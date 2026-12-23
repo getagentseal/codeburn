@@ -737,6 +737,14 @@ describe('detectLowWorthSessions', () => {
     expect(detectLowWorthSessions([only('copilot-rollup:s1')])).not.toBeNull()
   })
 
+  it('takes no day of an imported bill for a session without edits', () => {
+    const day = (deduplicationKey: string) => projectWithLowWorthSessions([lowWorthSession(80, 0, {
+      turns: [lowWorthTurn({ hasEdits: false, assistantCalls: [{ ...reliabilityCall({}), deduplicationKey }] })],
+    })])
+    expect(detectLowWorthSessions([day('cursor-import:ab12')])).toBeNull()
+    expect(detectLowWorthSessions([day('cursor:host:ab12')])).not.toBeNull()
+  })
+
   it('returns null for cheap sessions', () => {
     const project = projectWithLowWorthSessions([
       lowWorthSession(1.99, 0, { turns: [lowWorthTurn({ hasEdits: false })] }),
