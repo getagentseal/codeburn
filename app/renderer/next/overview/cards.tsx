@@ -4,6 +4,7 @@ import { localeTag, t } from '../../i18n'
 import { formatCount, formatMoney, isEstimatedCost, moneyTicks } from '../../lib/format'
 import { localDateKey } from '../../lib/period'
 import { sessionFilters } from '../../lib/investigation'
+import { providerLabel } from '../../lib/providers'
 import type { OverviewBlock, OverviewSession } from '../../lib/types'
 import { Dots } from '../charts/Dots'
 import { Hours } from '../charts/Hours'
@@ -11,6 +12,7 @@ import { Stream } from '../charts/Stream'
 import { tipOn } from '../charts/Tip'
 import type { Check } from '../check'
 import { dayOf, shiftDays } from '../frame/dates'
+import { nameOf as sessionName } from '../today/words'
 import { asOfText, changeText, clockText, dayTick, monthMarks, percentText, shortDay } from '../text'
 import { Card } from './Card'
 import { nameOf } from './ChartCard'
@@ -95,8 +97,7 @@ export function SessionDots({ block, ways }: { block: OverviewBlock; ways: Ways 
   const dots = list.map((session, i) => {
     const [id, , , model, minutes, cost, prompts, estimated, folder, title] = session
     const project = sessions.projects[session[2]], begun = new Date(minutes * MINUTE)
-    const name = title ?? project ?? t('next.over.sessions.untitled')
-    const tool = sessions.tools[session[1]]
+    const tool = sessions.tools[session[1]], name = sessionName({ title, tool, project }, providerLabel)
     const open = () => ways.sessions(sessionFilters({ provider: tool, sessionId: id }), `${tool}\u0000${sessions.folders[folder]}\u0000${id}`)
     const amount = `${estimated ? '~' : ''}${formatMoney(cost)}`
     return {

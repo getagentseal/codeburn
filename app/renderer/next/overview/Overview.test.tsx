@@ -240,6 +240,13 @@ describe('the chart', () => {
   })
 })
 
+describe('the sessions', () => {
+  it('have the names they have everywhere', async () => {
+    await show(samplePayload(sampleBlock()))
+    expect([...document.querySelectorAll('.cb-plane .cb-spot')].map(dot => dot.getAttribute('aria-label')!.split(',')[0])).toEqual(['Fix the login', 'Claude in api', 'Claude in api', 'Claude in site', 'Codex in site', 'Codex'])
+  })
+})
+
 describe('a chart that gets other numbers', () => {
   const stops = (chart: string) => [...document.querySelectorAll<HTMLElement>(`${chart} [data-mark]`)].filter(mark => mark.tabIndex === 0).length
   const CHARTS = ['.cb-stream', '.cb-hours', '.cb-plane', '.cb-columns', '.cb-strip']
