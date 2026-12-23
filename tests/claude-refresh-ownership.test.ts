@@ -17,7 +17,7 @@ vi.mock('../src/fs-utils.js', async (importOriginal) => {
 })
 
 import { buildOptimizeJsonReport, detectSessionOutliers, findContextBloatCandidates, findLowWorthCandidates } from '../src/optimize.js'
-import { clearSessionCache, parseAllSessions, withColdFirstPaintFloor } from '../src/parser.js'
+import { clearSessionCache, isSessionHydrationComplete, parseAllSessions, withColdFirstPaintFloor } from '../src/parser.js'
 import { clearLoadCacheMemo, clearShardMemo } from '../src/session-cache.js'
 import type { DateRange, ProjectSummary } from '../src/types.js'
 
@@ -218,17 +218,43 @@ describe.each(VARIANTS)('a message belongs to the session it was written in ($ol
     expect(bySession(await load())).toEqual({ [older]: ['m1'], [newer]: ['f1'] })
   })
 
-  it('also when the first start puts off the old session and shows its fork at once', async () => {
+  it('also when the first start puts off the old session and shows its forks at once', async () => {
     const long = new Date('2026-05-01T10:00:01Z')
     await write(newer, ...as(older, ROWS), ...as(newer, FORKED))
+    await write('3-third', ...as(older, ROWS), ...as('3-third', [prompt('2026-05-01T12:30:00Z', 'again'), reply('g1', '2026-05-01T12:30:01Z')]))
     await write(older, ...as(older, ROWS))
     await write('other', ...as('other', [prompt('2026-04-01T10:00:00Z', 'other'), reply('o1', '2026-04-01T10:00:01Z')]))
     await utimes(join(dir, `${older}.jsonl`), long, long)
     await utimes(join(dir, 'other.jsonl'), long, long)
     const paint = await withColdFirstPaintFloor(new Date('2026-05-10T00:00:00Z'), () => load())
-    expect(bySession(paint.result)).toEqual({ [older]: ['m1'], [newer]: ['f1'] })
-    expect(paint.deferredFiles).toBe(1)
-    expect(bySession(await load())).toEqual({ [older]: ['m1'], [newer]: ['f1'], other: ['o1'] })
+    expect(bySession(paint.result)).toEqual({ [older]: ['m1'], [newer]: ['f1'], '3-third': ['g1'] })
+    expect([paint.deferredFiles, isSessionHydrationComplete()]).toEqual([1, false])
+    expect(bySession(await load())).toEqual({ [older]: ['m1'], [newer]: ['f1'], '3-third': ['g1'], other: ['o1'] })
+  })
+
+  it('and that start is a full one when nothing is put off after all, whatever the old session was split into', async () => {
+    const long = new Date('2026-05-01T10:01:00Z')
+    const helper = join('subagents', 'agent-x1'), side = { isSidechain: true, agentId: 'x1' }
+    for (const id of [older, newer]) await mkdir(join(dir, id, 'subagents'), { recursive: true })
+    await write(older, ...as(older, ROWS))
+    await write(join(older, helper), ...as(older, [reply('h1', '2026-05-01T10:01:00Z')], side))
+    for (const file of [older, join(older, helper)]) await utimes(join(dir, `${file}.jsonl`), long, long)
+    await write(newer, ...as(older, ROWS), ...as(newer, FORKED))
+    await write(join(newer, helper), ...as(older, [reply('h1', '2026-05-01T10:01:00Z')], side), ...as(newer, [reply('h2', '2026-05-01T11:40:00Z')], side))
+    await write('3-third', ...as(older, ROWS), ...as('3-third', [prompt('2026-05-01T12:30:00Z', 'again'), reply('g1', '2026-05-01T12:30:01Z')]))
+    const paint = await withColdFirstPaintFloor(new Date('2026-05-10T00:00:00Z'), () => load())
+    expect(calls(paint.result)).toEqual(['f1=10', 'g1=10', 'h1=10', 'h2=10', 'm1=10'])
+    expect(bySession(paint.result)).toMatchObject({ [older]: ['m1'], [newer]: ['f1'], '3-third': ['g1'] })
+    expect([paint.deferredFiles, isSessionHydrationComplete()]).toEqual([0, true])
+  })
+
+  it('while a fork that only grows makes nothing be read early', async () => {
+    await write(newer, ...as(older, ROWS), ...as(newer, FORKED))
+    await load()
+    await write(older, ...as(older, ROWS))
+    await utimes(join(dir, `${older}.jsonl`), new Date('2026-05-01T10:00:01Z'), new Date('2026-05-01T10:00:01Z'))
+    await append(newer, ...as(newer, [reply('f2', '2026-05-01T11:40:00Z')]))
+    expect((await withColdFirstPaintFloor(new Date('2026-05-10T00:00:00Z'), () => load())).deferredFiles).toBe(1)
   })
 
   // A dashboard's paint puts off old sessions that are saved already, too.
@@ -251,6 +277,30 @@ describe.each(VARIANTS)('a message belongs to the session it was written in ($ol
     await write(newer, ...as(id, [...ROWS, ...more]), ...as(newer, FORKED))
     expect((await withColdFirstPaintFloor(new Date('2026-06-10T00:00:00Z'), () => load(range), true, true)).deferredFiles).toBe(2)
     expect(calls(await load())).toEqual(['f1=10', 'm1=10', ...grew ? ['m2=10'] : [], 'o1=10'])
+  })
+
+  // `third` is a fork of `newer`, which is a fork of `older`.
+  const third = '3-third'
+  const LAST = [prompt('2026-05-01T12:30:00Z', 'again'), reply('g1', '2026-05-01T12:30:01Z')]
+  const settle = () => new Promise(resolve => setTimeout(resolve, 15))
+  it.each([
+    ['named its original on the copied rows', older, newer],
+    ['put its own id on the copied rows', third, third],
+  ])('through a fork of a fork that %s', async (_what, first, second) => {
+    await write(older, ...as(older, ROWS))
+    await settle()
+    await write(newer, ...as(older, ROWS), ...as(newer, FORKED))
+    await settle()
+    await write(third, ...as(first, ROWS), ...as(second, FORKED), ...as(third, LAST))
+    expect(bySession(await load())).toEqual({ [older]: ['m1'], [newer]: ['f1'], [third]: ['g1'] })
+  })
+
+  it('through a fork of a fork whose files were restored in the other order', async () => {
+    for (const rows of [[third, as(older, ROWS), as(newer, FORKED), as(third, LAST)], [newer, as(older, ROWS), as(newer, FORKED)], [older, as(older, ROWS)]] as const) {
+      await write(rows[0], ...rows.slice(1).flat())
+      await settle()
+    }
+    expect(bySession(await load())).toEqual({ [older]: ['m1'], [newer]: ['f1'], [third]: ['g1'] })
   })
 
   it('and a fork nothing was said in is no session', async () => {

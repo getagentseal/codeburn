@@ -2442,27 +2442,47 @@ function sessionOfPath(filePath: string): string {
 
 const COPY_HEAD_BYTES = 64 * 1024
 
-/// The other session a transcript's first rows were written in, when they still name it.
-function copiedFrom(filePath: string): string | undefined {
+/// The other sessions a transcript's first rows were written in, when they still name them.
+function copiedFrom(filePath: string): string[] {
   try {
-    const named = /"sessionId":"([^"]+)"/.exec(readTextHeadSync(filePath, COPY_HEAD_BYTES).toString('utf8'))?.[1]
-    return named === sessionOfPath(filePath) ? undefined : named
+    const own = sessionOfPath(filePath)
+    const named = readTextHeadSync(filePath, COPY_HEAD_BYTES).toString('utf8').matchAll(/"sessionId":"([^"]+)"/g)
+    return [...new Set([...named].map(m => m[1]!))].filter(id => id !== own)
   } catch {
-    return undefined
+    return []
   }
 }
 
 /// A fork starts with a copy of its parent's rows, and the first file read owns
-/// a message. Originals go first: a copied row can still name the session it was
-/// written in, and where a fork put its own id on them, the older file is the original.
+/// a message. Originals go first: the older file is the original, unless a copied
+/// row still names the session it was written in.
 async function originalsFirst<T extends { filePath: string }>(files: T[]): Promise<T[]> {
   if (files.length < 2) return files
-  const ranked = await mapWithConcurrency(files, FS_SCAN_CONCURRENCY, async file => ({
+  const byAge = await mapWithConcurrency(files, FS_SCAN_CONCURRENCY, async file => ({
     file,
-    copied: copiedFrom(file.filePath) !== undefined,
+    from: copiedFrom(file.filePath),
     born: await stat(file.filePath).then(info => info.birthtimeMs, () => Infinity),
   }))
-  return ranked.sort((a, b) => Number(a.copied) - Number(b.copied) || (a.born < b.born ? -1 : a.born > b.born ? 1 : 0)).map(one => one.file)
+  byAge.sort((a, b) => a.born < b.born ? -1 : a.born > b.born ? 1 : 0)
+  const waiting = new Map<string, typeof byAge>()
+  for (const one of byAge) {
+    const of = sessionOfPath(one.file.filePath), group = waiting.get(of)
+    if (group) group.push(one)
+    else waiting.set(of, [one])
+  }
+  const ordered: T[] = [], placed = new Set<T>()
+  const place = ({ file, from }: typeof byAge[number]): void => {
+    if (placed.has(file)) return
+    placed.add(file)
+    for (const original of from) {
+      const group = waiting.get(original)
+      waiting.delete(original)
+      group?.forEach(place)
+    }
+    ordered.push(file)
+  }
+  byAge.forEach(place)
+  return ordered
 }
 
 async function scanProjectDirs(
@@ -2581,13 +2601,12 @@ async function scanProjectDirs(
   }
   discoverProgress.finish()
   // The original of a fork that is read now can't wait: the fork would own its messages for good.
-  if (putOff.size > 0) for (const { filePath, append } of changedFiles) {
-    const original = append ? undefined : copiedFrom(filePath)
-    for (const file of original === undefined ? [] : putOff.get(original) ?? []) {
+  if (putOff.size > 0) for (const { filePath, append } of changedFiles) for (const original of append ? [] : copiedFrom(filePath)) {
+    for (const file of putOff.get(original) ?? []) {
       undoDeferral(file.filePath)
       changedFiles.push(file)
     }
-    if (original !== undefined) putOff.delete(original)
+    putOff.delete(original)
   }
   for (const { append } of [...putOff.values()].flat()) if (append) savedPutOff.push(append)
 
