@@ -88,6 +88,19 @@ describe('a frame on its way to the terminal', () => {
     expect(sent[2]!.match(/\x1b\[\d+;1H/g)).toHaveLength(3)
   })
 
+  it('erases what a narrower window left beside a line, and starts from an empty screen once its size stays', () => {
+    const sent: string[] = [], painter = new Painter(text => sent.push(text)), erased = (text: string): number => (text.match(/\x1b\[\d+;1H\x1b\[2K/g) ?? []).length
+    painter.draw(screenWith('one'))
+    painter.draw(screenWith('two'))
+    painter.forget()
+    painter.draw(screenWith('two'))
+    painter.wipe()
+    painter.draw(screenWith('two'))
+    painter.draw(screenWith('one'))
+    expect(sent.map(erased)).toEqual([3, 0, 3, 3, 0])
+    expect(sent.map(text => text.includes('\x1b[2J'))).toEqual([false, false, false, true, false])
+  })
+
   it('never passes on what could steer the terminal', () => {
     const line = encodeLine(screenWith('a\x1b[31mb\x07\x9b').cells[1]!, 'full').replace(/\x1b\[[\d;]*[mGK]/g, '')
     expect(line).toBe('a[31mb')

@@ -58,6 +58,7 @@ export function findAnything(ctx: Context, text: string, room: number): Found[] 
   const always: Found[] = [
     ...TABS.map(({ page, name, key }): Found => ({ name, kind: 'page', key, action: { do: 'go', page } })),
     { name: 'Read the limits again', kind: 'action', key: 'r', action: READ_LIMITS.action },
+    { name: 'Hide or show panels', kind: 'action', key: 'h', action: { do: 'open', overlay: { kind: 'menu', menu: 'panels' } } },
     { name: 'Change the colors', kind: 'action', key: 't', action: { do: 'open', overlay: { kind: 'menu', menu: 'theme' } } },
     { name: 'Mouse and keys', kind: 'action', key: '?', action: { do: 'open', overlay: { kind: 'help' } } },
     { name: 'Mouse on or off', kind: 'action', key: 'm', action: { do: 'effect', effect: { run: 'toggleMouse' } } },

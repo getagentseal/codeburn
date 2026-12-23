@@ -1,19 +1,20 @@
 /// One split of the cost as a full table, with the chosen row in detail; or what the agents did.
 
 import type { PeriodView, SessionView, SplitRow } from '../data/period.js'
-import { countOrCompact } from '../draw/numbers.js'
-import { bar, chip, figure, FIGURE_HEIGHT, figureWidth, list, panel } from '../draw/parts.js'
+import { compact, countOrCompact } from '../draw/numbers.js'
+import { bar, chip, figure, FIGURE_HEIGHT, figureWidth, list, panel, type PanelOptions } from '../draw/parts.js'
 import type { Area } from '../draw/screen.js'
 import { textWidth } from '../draw/text.js'
 import { makerTone } from '../draw/theme.js'
-import { amount, type Context, fullAmount, knowsModels, sessionName, shownPeriod, waiting, WIDTH, worksWith } from '../panels/context.js'
-import { chartPanel } from '../panels/chart.js'
-import { canFilter, changeText, type Fact, isFilterable, SPLIT_TONES, splitFacts, splitPanel, splitRowId, splitRowName } from '../panels/splits.js'
-import { ACTION_MEASURES, measurePanel, OTHER_MEASURES, workflowPanel } from '../panels/work.js'
+import { amount, atLeast, byTokens, type Context, fullSize, knowsModels, sessionName, shownPeriod, sizeOf, sizeText, sizeTone, waiting, WIDTH, worksWith } from '../panels/context.js'
+import { drawLines, heightOf, type Line, linesOf, longPage } from '../panels/long.js'
+import { sessionPanel, tokenFigure } from '../panels/sessions.js'
+import { canFilter, changeText, type Fact, isFilterable, SPLIT_TONES, splitFacts, splitPanel, splitRowId, splitRowName, splitRowsOf } from '../panels/splits.js'
+import { ACTION_MEASURES, measurePanel, measureRows, OTHER_MEASURES, WORKFLOW_ROWS, workflowPanel } from '../panels/work.js'
 import { type BreakdownTab, BREAKDOWN_TABS, type SplitId } from '../state.js'
 
 const TAB_LABELS: Record<BreakdownTab, string> = { project: 'Project', model: 'Model', tool: 'Tool', work: 'Activity', branch: 'Branch', actions: 'Actions', other: 'Other' }
-const LOWEST_CHART = 7, HIGHEST_MEASURE = 9
+const LOWEST_LIST = 6, MOST_ROWS = 10
 
 export function breakdownPage(ctx: Context, area: Area): void {
   const { screen, state } = ctx, period = shownPeriod(ctx)
@@ -23,14 +24,30 @@ export function breakdownPage(ctx: Context, area: Area): void {
     return
   }
   if (state.tab === 'actions' || state.tab === 'other') { measures(ctx, area, state.tab); return }
-  const split = state.tab, tabs = tabsOf(state.tab, area.w), rows = period?.rows[split] ?? []
+  const split = state.tab, tabs = tabsOf(state.tab, area.w), { rows, ctx: sized } = period ? splitRowsOf(ctx, period, split) : { rows: [], ctx }
   const chosen = rows.find(row => splitRowId(split, row) === state.pick) ?? rows[0], side = area.w >= WIDTH.roomy, needed = rows.length + 3
+  const own = period && chosen ? sessionsOf(ctx, period, split, chosen) : null, isListed = side && own !== null && area.h >= 5 + LOWEST_LIST
   const table: Area = side
-    ? { ...area, w: Math.floor(area.w * 0.6), h: area.h - needed >= LOWEST_CHART ? Math.max(5, needed) : area.h }
+    ? { ...area, w: Math.floor(area.w * 0.6), h: isListed ? Math.max(5, Math.min(needed, Math.floor(area.h * 0.55))) : area.h }
     : { ...area, h: Math.max(5, Math.min(needed, Math.floor(area.h * 0.55))) }
-  splitPanel(ctx, table, split, { tabs, heads: true, trend: side && split !== 'work', barRoom: 16, chosen: chosen ? splitRowId(split, chosen) : '' })
-  if (side && table.h < area.h) chartPanel(ctx, { ...table, y: area.y + table.h, h: area.h - table.h })
-  if (period && chosen) rowDetails(ctx, side ? { ...area, x: area.x + table.w, w: area.w - table.w } : { ...area, y: area.y + table.h, h: area.h - table.h }, period, split, chosen)
+  splitPanel(ctx, table, split, { tabs, heads: true, note: !period ? '' : byTokens(sized) ? `${atLeast(ctx, period.tokensAtLeast)}${compact(rows.reduce((sum, row) => sum + (row.tokens?.sum ?? 0), 0))} tokens` : atLeast(ctx, period.atLeast) + ctx.data.money.full(period.cost), trend: side && split !== 'work', barRoom: 16, chosen: chosen ? splitRowId(split, chosen) : '' })
+  if (!period || !chosen) return
+  if (isListed) rowSessions(ctx, { ...table, y: area.y + table.h, h: area.h - table.h }, period, split, chosen, own)
+  rowDetails(sized, side ? { ...area, x: area.x + table.w, w: area.w - table.w } : { ...area, y: area.y + table.h, h: area.h - table.h }, period, split, chosen, isListed)
+}
+
+/// The sessions behind a row, the largest first. Null where a session does not say what it belongs to.
+function sessionsOf(ctx: Context, period: PeriodView, split: SplitId, row: SplitRow): SessionView[] | null {
+  if (!isFilterable(split)) return null
+  return period.sessionList.filter(session => split === 'model' ? worksWith(session, row.name!) : session[split] === row.name).sort((a, b) => (sizeOf(ctx, b) ?? -1) - (sizeOf(ctx, a) ?? -1))
+}
+
+const allSessions = (split: SplitId, row: SplitRow): PanelOptions['open'] => canFilter(split, row) ? { action: { do: 'go', page: 'sessions', filter: { [split]: row.name! } }, tip: `Sessions of ${splitRowName(row)}` } : undefined
+
+function rowSessions(ctx: Context, area: Area, period: PeriodView, split: SplitId, row: SplitRow, own: SessionView[]): void {
+  const title = `Sessions of ${splitRowName(row)}`, open = allSessions(split, row)
+  if (split !== 'model' || knowsModels(ctx, period)) sessionPanel(ctx, area, { title, open, id: TOP_LIST, rows: own, isOneProject: split === 'project' })
+  else waiting(ctx, panel(ctx.screen, area, 'pink', { title, open }), `details:${period.id}`)
 }
 
 function tabsOf(active: BreakdownTab, width: number): Array<{ label: string; active: boolean; action: { do: 'tab'; tab: BreakdownTab } }> {
@@ -44,46 +61,44 @@ function measures(ctx: Context, area: Area, tab: 'actions' | 'other'): void {
     if (!active) screen.click({ x, y: area.y, w: textWidth(label) + 2, h: 1 }, action, `Show ${label.toLowerCase()}`)
     x = screen.put(x, area.y, ` ${label} `, active ? 'teal' : 'sub', { bold: active, underline: active && screen.coarse })
   }
-  const across = area.w >= WIDTH.roomy ? 3 : area.w >= WIDTH.paired ? 2 : 1, down = Math.ceil(ids.length / across), width = Math.floor(area.w / across)
-  const height = Math.max(3, Math.min(HIGHEST_MEASURE, Math.floor((area.h - 1) / down)))
-  ids.forEach((id, i) => {
-    const column = i % across, last = i === ids.length - 1 || column === across - 1
-    const part = { x: area.x + column * width, y: area.y + 1 + Math.floor(i / across) * height, w: last ? area.w - column * width : width, h: height }
-    if (part.y + part.h > area.y + area.h) return
-    if (id === 'workflow') workflowPanel(ctx, part)
-    else measurePanel(ctx, part, id)
-  })
-  const left = area.h - 1 - down * height
-  if (left >= LOWEST_CHART) chartPanel(ctx, { ...area, y: area.y + 1 + down * height, h: left })
+  const linesWith = (most: number): Line[] => linesOf(ids.map(id => ({
+    rows: id === 'workflow' ? WORKFLOW_ROWS : Math.min(most, measureRows(ctx, id)),
+    draw: (own: Context, part: Area) => id === 'workflow' ? workflowPanel(own, part) : measurePanel(own, part, id),
+  })), area.w >= WIDTH.roomy ? 3 : area.w >= WIDTH.paired ? 2 : 1), below = { ...area, y: area.y + 1, h: area.h - 1 }
+  // Where all of them fit, long lists scroll by themselves. Where not, the page scrolls, so each list stands in full.
+  const fitting = linesWith(MOST_ROWS), lines = heightOf(fitting) <= below.h ? fitting : linesWith(Infinity)
+  longPage(ctx, below, tab, heightOf(lines), (own, whole) => drawLines(own, whole, lines))
 }
 
-function rowDetails(ctx: Context, area: Area, period: PeriodView, split: SplitId, row: SplitRow): void {
+function rowDetails(ctx: Context, area: Area, period: PeriodView, split: SplitId, row: SplitRow, isListed: boolean): void {
   if (area.h < 3) return
-  const { screen, data } = ctx, filterable = canFilter(split, row), name = splitRowName(row)
-  const open = filterable ? { action: { do: 'go', page: 'sessions', filter: { [split]: row.name! } } as const, tip: `Sessions of ${name}` } : undefined
+  const { screen, data } = ctx, inTokens = byTokens(ctx), name = splitRowName(row), open = isListed ? undefined : allSessions(split, row)
   const room = panel(screen, area, SPLIT_TONES[split], { title: screen.cut(name, area.w - (open ? 24 : 6)), note: open ? 'all sessions' : '', noteOpen: open }), end = room.y + room.h
   const change = changeText(ctx, row), large = room.h >= 14 && !screen.chars.plain && row.cost !== null && !row.estimated && !row.atLeast
   let y = room.y
-  if (large) {
+  if (inTokens && row.tokens?.kinds && room.h >= 6) y = tokenFigure(ctx, { ...room, h: end - y }, row.tokens.sum, row.tokens.kinds)
+  else if (large && !inTokens) {
     const text = data.money.fit(row.cost!, room.w - (change ? textWidth(change) + 3 : 0), figureWidth), x = figure(screen, room.x, y, text, 'gold')
     if (change) screen.put(x + 2, y + 1, change, 'sub')
     screen.click({ x: room.x, y, w: figureWidth(text), h: FIGURE_HEIGHT }, null, `${name}, ${data.money.full(row.cost!)}`, { glow: 'none' })
     y += FIGURE_HEIGHT + 1
   } else {
-    const x = screen.put(room.x, y, amount(ctx, row), row.cost === null ? 'sub' : 'gold', { bold: true })
-    if (change) screen.put(x + 2, y, change, 'sub')
+    const x = screen.put(room.x, y, sizeText(ctx, row) + (inTokens ? ' tokens' : ''), sizeTone(ctx, row), { bold: true })
+    if (change && !inTokens) screen.put(x + 2, y, change, 'sub')
     y++
   }
 
-  const own = isFilterable(split) ? period.sessionList.filter(session => split === 'model' ? worksWith(session, row.name!) : session[split] === row.name) : null
+  const own = sessionsOf(ctx, period, split, row)
   const complete = period.sessionCount === period.sessionList.length, known = split !== 'model' || knowsModels(ctx, period)
-  const facts: Fact[] = [...splitFacts(period, split, row, countOrCompact), ...(own?.length && complete && known ? [[String(own.length), own.length === 1 ? 'session' : 'sessions'] as Fact] : [])]
+  const facts: Fact[] = [...(inTokens && row.cost ? [[amount(ctx, row), 'at API prices'] as Fact] : []), ...splitFacts(period, split, row, countOrCompact), ...(own?.length && complete && known ? [[String(own.length), own.length === 1 ? 'session' : 'sessions'] as Fact] : [])]
   const next = factLines(ctx, { ...room, y, h: end - y }, facts)
   y = next > y && room.h >= 8 ? next + 1 : next
   if (!own || y >= end) return
   if (!known) { waiting(ctx, { ...room, y, h: end - y }, `details:${period.id}`); return }
-  if (room.h >= 14 && row.cost !== null) y = madeOf(ctx, { ...room, y, h: end - y }, row.cost, own, split === 'model' ? 'project' : 'model')
-  if (y < end - 1 && room.h >= 14 && own.length) screen.put(room.x, y++, 'Most expensive sessions', SPLIT_TONES[split], { bold: true })
+  const size = sizeOf(ctx, row)
+  if (room.h >= 14 && size !== null) y = madeOf(ctx, { ...room, y, h: end - y }, size, own, split === 'model' ? 'project' : 'model')
+  if (isListed) return
+  if (y < end - 1 && room.h >= 14 && own.length) screen.put(room.x, y++, inTokens ? 'Largest sessions' : 'Most expensive sessions', SPLIT_TONES[split], { bold: true })
   sessionRows(ctx, { ...room, y, h: end - y }, own)
 }
 
@@ -104,17 +119,17 @@ const MADE_OF = 5
 /// Which models a project used, or which projects a model worked for. Only a session with one model can say so: one with
 /// several has one cost for all of them, which is in the rest, as is the cost of sessions whose files are gone.
 function madeOf(ctx: Context, area: Area, total: number, sessions: SessionView[], by: 'project' | 'model'): number {
-  const { screen, data } = ctx, sums = new Map<string, number>()
-  for (const session of sessions) if (session.models?.length === 1 && session.cost) { const name = session[by] ?? 'Not recorded'; sums.set(name, (sums.get(name) ?? 0) + session.cost) }
-  const named = [...sums].sort((a, b) => b[1] - a[1]).slice(0, MADE_OF - 1), rest = total - named.reduce((sum, [, cost]) => sum + cost, 0)
+  const { screen, data } = ctx, inTokens = byTokens(ctx), least = inTokens ? 1 : 0.005, sums = new Map<string, number>()
+  for (const session of sessions) { const size = sizeOf(ctx, session); if (session.models?.length === 1 && size) { const name = session[by] ?? 'Not recorded'; sums.set(name, (sums.get(name) ?? 0) + size) } }
+  const named = [...sums].sort((a, b) => b[1] - a[1]).slice(0, MADE_OF - 1), rest = total - named.reduce((sum, [, size]) => sum + size, 0)
   // A stored day can know less than its sessions, when those were priced again later.
-  if (!named.length || rest <= -0.005) return area.y
-  const rows = rest >= 0.005 ? [...named, ['The rest', rest] as const] : named, most = Math.max(...rows.map(([, cost]) => cost))
-  rows.forEach(([name, cost], i) => {
-    const text = data.money.fit(cost, 11)
-    bar(screen, area.x, area.y + i, 10, cost / most)
+  if (!named.length || rest <= -least) return area.y
+  const rows = rest >= least ? [...named, ['The rest', rest] as const] : named, most = Math.max(...rows.map(([, size]) => size))
+  rows.forEach(([name, size], i) => {
+    const text = inTokens ? compact(size) : data.money.fit(size, 11)
+    bar(screen, area.x, area.y + i, 10, size / most)
     screen.put(area.x + 12, area.y + i, screen.cut(name, area.w - 14 - textWidth(text)), i === named.length ? 'sub' : by === 'model' ? makerTone(name) : 'ink')
-    screen.putRight(area.x + area.w, area.y + i, text, 'gold')
+    screen.putRight(area.x + area.w, area.y + i, text, inTokens ? 'ink' : 'gold')
   })
   return area.y + rows.length + 1
 }
@@ -123,10 +138,9 @@ const TOP_LIST = 'top-sessions'
 
 function sessionRows(ctx: Context, area: Area, sessions: SessionView[]): void {
   if (area.h < 1) return
-  const rows = [...sessions].sort((a, b) => (b.cost ?? -1) - (a.cost ?? -1))
-  list(ctx.screen, area, rows, {
+  list(ctx.screen, area, sessions, {
     id: TOP_LIST, scroll: ctx.state.scroll[TOP_LIST] ?? 0, name: session => sessionName(session, ctx.now), rowId: session => session.key, nameTone: session => session.title ? 'ink' : 'sub',
-    columns: [{ text: session => amount(ctx, session, area.w), tone: session => session.cost === null ? 'sub' : 'gold' }],
-    open: session => ({ action: { do: 'open', overlay: { kind: 'session', key: session.key } }, tip: sessionName(session, ctx.now) + fullAmount(ctx, session.cost) }),
+    columns: [{ text: session => sizeText(ctx, session, area.w), tone: session => sizeTone(ctx, session) }],
+    open: session => ({ action: { do: 'open', overlay: { kind: 'session', key: session.key } }, tip: sessionName(session, ctx.now) + fullSize(ctx, session) }),
   })
 }

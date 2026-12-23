@@ -2,21 +2,21 @@
 
 import { isPartOfProjects } from '../data/data.js'
 import type { SplitRow } from '../data/period.js'
-import { isShort, type PlanView } from '../data/plans.js'
+import { isShort, type PlanView, wasAsked } from '../data/plans.js'
 import { MONTH_NAMES, shortMoment } from '../draw/numbers.js'
 import { bar, panel } from '../draw/parts.js'
 import type { Area } from '../draw/screen.js'
 import { textWidth } from '../draw/text.js'
 import { amount, atLeast, type Context, roundAmount, WIDTH } from '../panels/context.js'
-import { invitePlans, limitBar, planVerdict, usedText, usedTone } from '../panels/plans.js'
+import { invitePlans, limitBar, planLink, planVerdict, usedText, usedTone } from '../panels/plans.js'
 
-const CARDS_LIST = 'plan-cards', LOWEST_CARD = 5, LONGEST_BAR = 60
+const CARDS_LIST = 'plan-cards', LOWEST_CARD = 5, NARROWEST_CARD = 38, LONGEST_BAR = 60
 
 export function plansPage(ctx: Context, area: Area): void {
   const { screen, state, plans } = ctx
   if (!plans.length) { invitePlans(ctx, panel(screen, { ...area, h: Math.min(5, area.h) }, 'orange', { title: 'Plans' })); return }
-  const across = area.w >= WIDTH.wide ? 4 : area.w >= WIDTH.roomy ? 3 : area.w >= WIDTH.paired ? 2 : 1, down = Math.ceil(plans.length / across), width = Math.floor(area.w / across)
-  const height = Math.max(LOWEST_CARD, Math.min(Math.max(...plans.map(plan => plan.limits.length)) + 3, Math.floor(area.h / down)))
+  const across = Math.max(1, Math.min(4, plans.length, Math.floor(area.w / NARROWEST_CARD))), down = Math.ceil(plans.length / across), width = Math.floor(area.w / across)
+  const height = Math.max(LOWEST_CARD, Math.min(Math.max(...plans.map(plan => limitsOnCard(plan).length)) + 3, Math.floor(area.h / down)))
   const visible = Math.max(1, Math.floor(area.h / height)), last = Math.max(0, down - visible)
   const picked = plans.findIndex(plan => plan.id === state.pick), top = Math.min(state.scroll[CARDS_LIST] ?? (picked < 0 ? 0 : Math.max(0, Math.floor(picked / across) - visible + 1)), last)
   plans.slice(top * across, (top + visible) * across).forEach((plan, i) => {
@@ -27,6 +27,9 @@ export function plansPage(ctx: Context, area: Area): void {
   const used = Math.min(down, visible) * height
   if (area.h - used >= LOWEST_CARD) worthPanel(ctx, { ...area, y: area.y + used, h: area.h - used })
 }
+
+/// What is left in a pool inside the plan is a detail, shown with all its limits.
+const limitsOnCard = (plan: PlanView): PlanView['limits'] => plan.limits.filter(limit => limit.part !== 'pool')
 
 /// The month's work with a plan's tool. Null when two plans share the tool, because nobody can tell them apart.
 function monthOf(ctx: Context, plan: PlanView): SplitRow | null {
@@ -39,33 +42,35 @@ function planCard(ctx: Context, area: Area, plan: PlanView): void {
   const { screen, state, now } = ctx, tone = isShort(plan.limits[0]) ? 'red' : 'orange', month = monthOf(ctx, plan), says = plan.limits.length ? planVerdict(plan, now) : '', room = area.w - textWidth(says) - (says ? 10 : 6)
   const inside = panel(screen, area, tone, { title: screen.cut(plan.name, Math.max(12, room)), note: says, noteTone: tone === 'red' ? 'red' : 'sub' })
   if (plan.id === state.pick) screen.put(area.x, area.y, screen.chars.dot, tone, { bold: true })
-  screen.click(area, month?.name ? { do: 'go', page: 'sessions', period: 'month', filter: { tool: month.name } } : { do: 'open', overlay: { kind: 'plan', id: plan.id } },
-    month?.name ? `Sessions with ${month.name}` : plan.problem ?? `Limits of ${plan.name}`, { glow: 'frame', row: { list: CARDS_LIST, id: plan.id } })
+  const { action, tip } = planLink(plan, { action: { do: 'open', overlay: { kind: 'plan', id: plan.id } }, tip: plan.problem ?? `All limits of ${plan.name}` })
+  screen.click(area, action, tip, { glow: 'frame', row: { list: CARDS_LIST, id: plan.id } })
 
   const right = inside.x + inside.w, names = 11, resets = inside.w >= 34 ? 11 : 0, bars = inside.w - names - resets - 6
-  const lines = Math.max(1, inside.h - 1)
-  plan.limits.slice(0, lines).forEach((limit, i) => {
+  const lines = Math.max(1, inside.h - 1), limits = limitsOnCard(plan)
+  limits.slice(0, lines).forEach((limit, i) => {
     const y = inside.y + i
     screen.put(inside.x, y, screen.cut(limit.label, names - 1), 'sub')
     if (bars >= 3) limitBar(ctx, inside.x + names, y, bars, limit)
     screen.putRight(right - resets, y, usedText(limit), usedTone(limit), { bold: true })
     if (resets) screen.putRight(right, y, limit.resetsAt ? screen.cut(shortReset(limit.resetsAt, now), resets - 1) : '?', 'mute')
   })
-  if (!plan.limits.length) screen.put(inside.x, inside.y, screen.cut(plan.problem ?? 'no limits known', inside.w), 'sub')
-  if (inside.h - 1 < Math.max(1, Math.min(plan.limits.length, lines))) return
+  if (!plan.limits.length) screen.put(inside.x, inside.y, screen.cut(!wasAsked(plan) ? 'click to read its limits' : plan.problem ?? 'no limits known', inside.w), 'sub')
+  if (inside.h - 1 < Math.max(1, Math.min(limits.length, lines))) return
   worthLine(ctx, { ...inside, y: inside.y + inside.h - 1, h: 1 }, plan, month)
 }
 
 const shortReset = (date: Date, now: Date): string => date <= now ? 'reset' : shortMoment(date, now)
 
 function worthLine(ctx: Context, area: Area, plan: PlanView, month: SplitRow | null): void {
-  const { screen } = ctx, pays = plan.price === null ? '' : `pay ${roundAmount(ctx, plan.price)}`
+  const { screen } = ctx, pays = plan.price === null ? '' : `${wasAsked(plan) ? 'pay' : 'you entered'} ${roundAmount(ctx, plan.price)}`
   let x = screen.put(area.x, area.y, screen.cut(pays, area.w), 'sub')
   if (!month) return
   const text = month.cost === null ? 'work has no price' : `${pays ? 'work' : 'Work'} worth `
   if (x + 2 + textWidth(text) > area.x + area.w) return
+  const start = x
   x = screen.put(x, area.y, `${pays ? ', ' : ''}${text}`, 'sub')
   if (month.cost !== null) screen.put(x, area.y, screen.cut(atLeast(ctx, ctx.data.reading !== null) + amount(ctx, month, area.w), area.x + area.w - x), 'gold')
+  if (month.name) screen.click({ x: start, y: area.y, w: area.x + area.w - start, h: 1 }, { do: 'go', page: 'sessions', period: 'month', filter: { tool: month.name } }, `Sessions with ${month.name}`)
 }
 
 function worthPanel(ctx: Context, area: Area): void {

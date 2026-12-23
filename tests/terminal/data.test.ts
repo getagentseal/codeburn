@@ -3,12 +3,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { getConfigDir } from '../../src/config.js'
 import { agentsFrom, coreLoads, usedFromVmStat } from '../../src/terminal/data/computer.js'
 import { type Data, emptyData, EVERYTHING, type Need, needs, periodNeed, type Scope } from '../../src/terminal/data/data.js'
 import { inBucket, periodView, withSessionDetails } from '../../src/terminal/data/period.js'
-import { limitView, newerPlans, type PlanReading, planViews, windowSeconds } from '../../src/terminal/data/plans.js'
+import { limitView, newerPlans, type PlanReading, planViews, readPlansFrom, windowSeconds, withToolsInUse } from '../../src/terminal/data/plans.js'
 import { Server } from '../../src/terminal/data/server.js'
 import { Store } from '../../src/terminal/data/store.js'
+import { saveChoices, savedChoices } from '../../src/terminal/io/colors.js'
 import { initialState, type State } from '../../src/terminal/state.js'
 import { at, fullData, NOW, payload, PLANS } from './fixture.js'
 
@@ -43,6 +45,16 @@ describe('a period', () => {
     const session = withSessionDetails(view, [row]).sessionList.find(other => other.id === 'c')!
     expect(session).toMatchObject({ title: 'Found later', minutes: 100, cacheHit: null })
     expect([12, 13, 14, 15, 16].map(hour => inBucket(session, hour, '2026-03-18'))).toEqual([false, true, true, true, false])
+  })
+
+  it('takes the tokens and the sessions beyond the costliest ones from the session report', () => {
+    const view = periodView('today', payload())!, [first] = fullData().details.today!, more = { ...first!, sessionId: 'z', provider: 'codex', title: 'A small one', cost: 0.02, turns: 5, subagents: [{ turns: 3 }] as never }
+    const { sessionList, rows } = withSessionDetails(view, [first!, more, { ...more, sessionId: 'y', project: '/w/quiet/place', models: ['local-model'], cost: 0 }])
+    expect(sessionList).toHaveLength(6)
+    expect(sessionList.find(session => session.id === 'z')).toMatchObject({ title: 'A small one', tool: 'codex', project: 'atlas', cost: 0.02, prompts: 2, tokens: { sum: 1_980_000 } })
+    expect(sessionList.find(session => session.id === 'y')).toMatchObject({ project: 'place', cost: 0 })
+    expect(rows.project.find(row => row.name === 'atlas')!.tokens!.sum).toBe(2 * 1_980_000)
+    expect(rows.project.find(row => row.name !== 'atlas')!.tokens).toBeNull()
   })
 
   it('keeps the two parts of a session apart that worked in two folders', () => {
@@ -130,14 +142,73 @@ describe('plans', () => {
   })
 })
 
+describe('what is said about a plan', () => {
+  const reading = (id: string, windows: Array<[string, number]>, change: Partial<PlanReading> = {}): PlanReading => ({ id, name: id, tool: id, readAt: NOW, problem: null, price: null, windows: windows.map(([label, usedPct]) => ({ label, usedPct, resetsAt: at(21, 9).toISOString() })), ...change })
+  const first = (...windows: Array<[string, number]>) => planViews([reading('claude', windows)], NOW)[0]!.limits[0]!
+
+  it('is said about the limits of the whole plan, never about a part', () => {
+    expect(first(['API', 100], ['Monthly', 36])).toMatchObject({ label: 'Monthly', used: 0.36 })
+    expect(first(['Weekly · Opus', 100], ['Weekly', 40])).toMatchObject({ label: 'Weekly' })
+    expect(first(['Spark · 5-hour', 100], ['5-hour', 4])).toMatchObject({ label: '5-hour' })
+    expect(first(['Weekly', 40], ['Monthly · 9 / 9 credits · limit reached', 100])).toMatchObject({ outlook: 'usedUp' })
+    expect(planViews([reading('cursor', [['API', 100], ['Monthly', 36]])], NOW)[0]!.limits[1]).toMatchObject({ label: 'API', used: 1, outlook: 'unknown' })
+    // Nothing but parts: then the fullest one counts.
+    expect(first(['Flash', 20], ['Pro', 100])).toMatchObject({ label: 'Pro', outlook: 'usedUp' })
+  })
+
+  const month = { ...fullData().periods.month!, cost: 100, rows: { ...fullData().periods.month!.rows, tool: [['Claude', 'claude', 90], ['Grok Build', 'grok', 6], ['Codex', 'codex', 4]].map(([name, key, cost]) => ({ ...fullData().periods.month!.rows.tool[0]!, name: name as string, key: key as string, cost: cost as number })) } }
+  const shown = (...plans: PlanReading[]): Array<[string, boolean]> => withToolsInUse(plans, month).map(plan => [plan.name, plan.isIdle === true])
+
+  it('names a tool somebody works with whose limits were never read', () => {
+    expect(shown()).toEqual([['Claude', false], ['Grok Build', false]])
+    // Two readers are one tool, and 4% of a month is no plan to miss.
+    expect(shown(reading('cursor', [['Monthly', 36]], { tool: 'grok' }))).toEqual([['cursor', false], ['Claude', false]])
+    expect(withToolsInUse([], undefined)).toEqual([])
+  })
+
+  it('sets a plan apart that is only a price beside the one that is read', () => {
+    const price = reading('plan:grok', [], { tool: 'grok', readAt: null, price: 300 }), claude = reading('claude', [['Weekly', 1]])
+    expect(shown(claude, price, reading('cursor', [['Monthly', 36]], { tool: 'grok' }))).toEqual([['claude', false], ['plan:grok', true], ['cursor', false]])
+    expect(shown(claude, price)).toEqual([['claude', false], ['plan:grok', false]])
+  })
+
+  it('says that a tool could not answer only where somebody works with it', () => {
+    for (const away of ['signedOut', 'notRunning'] as const) {
+      const out = (tool: string): PlanReading => reading(tool, [], { readAt: null, away })
+      expect(shown(out('claude'), out('codex'), out('grok'))).toEqual([['claude', false], ['grok', false]])
+    }
+  })
+
+  it('keeps the reason of a tool that was asked while its app was closed', async () => {
+    const row = { id: 'antigravity', name: 'Antigravity', available: false, windows: [], state: 'appNotRunning', message: 'Open Antigravity.' }
+    const [plan] = await readPlansFrom({ providers: [row] } as unknown as Parameters<typeof readPlansFrom>[0], NOW)
+    expect(plan).toMatchObject({ name: 'Antigravity', problem: 'Open Antigravity.', away: 'notRunning' })
+    const old = { at: '2026-03-10T10:00:00Z', windows: [{ label: 'Weekly', usedPct: 4, resetsAt: null }] }
+    expect((await readPlansFrom({ providers: [{ ...row, lastReading: old }] } as unknown as Parameters<typeof readPlansFrom>[0], NOW))[0]!.away).toBeUndefined()
+  })
+
+  it('takes the tokens of a tool without a price for its share', () => {
+    const tool = (tokens: number) => ({ ...month, tokens: { input: 1_000, output: 0, read: 0, written: 0 }, rows: { ...month.rows, tool: [{ ...month.rows.tool[2]!, cost: null, tokens: { sum: tokens, kinds: null } }] } })
+    expect(withToolsInUse([], tool(400)).map(plan => plan.name)).toEqual(['Codex'])
+    expect(withToolsInUse([], tool(10))).toEqual([])
+  })
+})
+
 describe('what to ask for', () => {
-  const ask = (state: Partial<State>, data: Data = emptyData(), scope = EVERYTHING): Need[] => needs({ ...initialState(), ...state }, { ...data, scope }, { small: false, wide: false, session: null, now: NOW })
+  const ask = (state: Partial<State>, data: Data = emptyData(), scope = EVERYTHING): Need[] => needs({ ...initialState(), ...state }, { ...data, scope }, { small: false, session: null, now: NOW })
   const keys = (list: Need[]): string[] => list.map(need => need.key)
 
   it('starts with what is on screen and asks for each thing once', () => {
     expect(keys(ask({ page: 'optimize', period: 'week' })).slice(0, 3)).toEqual(['period:today', 'period:week', 'findings'])
     for (const page of ['overview', 'plans', 'compare', 'sessions'] as const) { const all = keys(ask({ page, period: 'month' }, fullData())); expect(new Set(all).size, page).toBe(all.length) }
     expect(keys(ask({ page: 'compare' }, fullData()))).toContain('pair:claude-opus-4-8:gpt-5.5')
+  })
+
+  it('reads all of the past for the menu that lists every tool', () => {
+    const asked = (overlay: State['overlay'], scope: Partial<Scope> = {}): boolean => needs({ ...initialState(), overlay }, { ...emptyData(), scope: { ...EVERYTHING, ...scope } }, { small: false, session: null, now: NOW }).some(need => need.key === 'period:lifetime')
+    expect(asked({ kind: 'menu', menu: 'tool' })).toBe(true)
+    expect(asked({ kind: 'menu', menu: 'theme' })).toBe(false)
+    expect(asked({ kind: 'menu', menu: 'tool' }, { custom: { from: '2026-03-01', to: '2026-03-02', name: '1 to 2 Mar' } })).toBe(false)
   })
 
   it('reads nothing ahead while older files are still being read, and asks again soon', () => {
@@ -163,7 +234,8 @@ describe('what to ask for', () => {
     idle.current.calls = idle.overview!.total.calls = 0
     const data = fullData({ periods: { ...fullData().periods, today: periodView('today', idle)! } }), week = ask({}, data).find(need => need.key === 'period:week')!
     expect(week.maxAge).toBeLessThan(Infinity)
-    expect(keys(needs(initialState(), data, { small: false, wide: true, session: null, now: NOW }))).toContain('shell:week')
+    expect(needs(initialState(), data, { small: true, session: null, now: NOW }).find(need => need.key === 'period:week')!.maxAge).toBeLessThan(Infinity)
+    expect(keys(needs(initialState(), data, { small: false, session: null, now: NOW }))).toContain('shell:week')
   })
 })
 
@@ -323,4 +395,16 @@ it('says how long the time before a chosen range is', () => {
   expect(periodView('custom', answer)!.change!.than).toBe('the day before')
   answer.overview!.total.from = '2026-03-09'
   expect(periodView('custom', answer)!.change!.than).toBe('the 10 days before')
+})
+
+describe('what was chosen', () => {
+  it('is kept for the next time, and nothing else in that file is believed', async () => {
+    expect(await savedChoices()).toEqual({ theme: 'ember', unit: 'cost', hidden: [] })
+    await saveChoices({ ...initialState(), theme: 'forest', unit: 'tokens', hidden: ['plans', 'skills'] })
+    expect(await savedChoices()).toEqual({ theme: 'forest', unit: 'tokens', hidden: ['plans', 'skills'] })
+    for (const [text, hidden] of [['{"hidden":["gone","shell","shell",7]}', ['shell']], ['{"hidden":"plans"}', []], ['{"theme":"toString"}', []], ['not json', []]] as const) {
+      await writeFile(join(getConfigDir(), 'terminal.json'), text)
+      expect(await savedChoices(), text).toEqual({ theme: 'ember', unit: 'cost', hidden })
+    }
+  })
 })

@@ -23,7 +23,7 @@ export type Click = Area & {
 }
 /// A list the wheel scrolls. `top` is the first line on screen, `last` the furthest it can be, `page` how many lines
 /// are shown, `ids` every entry in its order, `across` how many of them stand in one line.
-export type Wheel = Area & { list: string; top: number; last: number; page: number; ids: string[]; across?: number }
+export type Wheel = Area & { list: string; top: number; last: number; page: number; ids: string[]; across?: number; rows?: Click[] }
 
 export type Characters = {
   plain: boolean
@@ -62,7 +62,8 @@ export class Screen {
   clicks: Click[] = []
   wheels: Wheel[] = []
 
-  constructor(readonly width: number, readonly height: number, readonly theme: Theme, readonly chars: Characters) {
+  /// `isLong` is a whole page of which the window shows a part. Lists on it do not scroll, the page does.
+  constructor(readonly width: number, readonly height: number, readonly theme: Theme, readonly chars: Characters, readonly isLong = false) {
     this.cells = Array.from({ length: height }, () => Array.from({ length: width }, () => BLANK))
   }
 
@@ -110,6 +111,16 @@ export class Screen {
 
   click(area: Area, action: Action | null, tip: string, more: { glow?: Glow; row?: Click['row'] } = {}): void {
     this.clicks.push({ ...area, action, tip, glow: 'row', ...more })
+  }
+
+  /// Copies what fits into `area` of a longer page, from its line `top` on.
+  show(page: Screen, area: Area, top: number): void {
+    for (let i = 0; i < area.h; i++) this.cells[area.y + i] = page.cells[top + i]!.map(cell => cell)
+    for (const click of page.clicks) {
+      const from = Math.max(click.y, top), to = Math.min(click.y + click.h, top + area.h)
+      if (from < to) this.clicks.push({ ...click, y: from - top + area.y, h: to - from })
+    }
+    for (const wheel of page.wheels) if (wheel.y < top + area.h && wheel.y + wheel.h > top) this.wheels.push({ ...wheel, y: wheel.y - top + area.y })
   }
 
   /// A box on top: nothing below it can be clicked or scrolled any more.

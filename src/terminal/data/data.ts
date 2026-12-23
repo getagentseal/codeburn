@@ -30,7 +30,6 @@ export type Data = {
   yesterday: { day: string; costs: number[] } | null
   /// Null until CodeBurn has looked for running sessions.
   live: LiveSession[] | null
-  quarters: Array<{ start: Date; cost: number }>
   /// When each period on hand was read.
   readAt: Partial<Record<PeriodId, Date>>
   plans: PlanReading[]
@@ -64,7 +63,7 @@ export const isPart = (scope: Scope): boolean => scope.provider !== 'all' || isP
 
 export function emptyData(scope: Scope = EVERYTHING): Data {
   return {
-    money: createMoney({ symbol: '$', rate: 1, digits: 2 }), periods: {}, details: {}, shell: {}, daily: new Map(), yesterday: null, live: null, quarters: [], readAt: {}, plans: [], computer: null,
+    money: createMoney({ symbol: '$', rate: 1, digits: 2 }), periods: {}, details: {}, shell: {}, daily: new Map(), yesterday: null, live: null, readAt: {}, plans: [], computer: null,
     findings: null, models: null, comparisons: {}, insights: {}, reading: null, empty: false, scope, failures: {},
   }
 }
@@ -105,17 +104,14 @@ function takePeriod(period: PeriodId, data: Data, answer: unknown, now: Date): P
     readAt: { ...data.readAt, [period]: now },
     empty: payload.overview!.firstDay === null && view.calls === 0 && !isPart(data.scope),
     reading: hydration && hydration.totalFiles > hydration.indexedFiles ? { done: hydration.indexedFiles, total: hydration.totalFiles } : null,
-    ...(period === 'today' ? {
-      live: payload.liveSessions?.sessions ?? null,
-      quarters: (payload.history.timeline?.points ?? []).map(point => ({ start: new Date(point.timestamp), cost: point.cost })),
-    } : {}),
+    ...(period === 'today' ? { live: payload.liveSessions?.sessions ?? null } : {}),
   }
 }
 
 export function periodNeed(period: PeriodId, scope: Scope, maxAge: number): Need {
   return {
     key: `period:${period}`, maxAge, take: (data, answer, now) => takePeriod(period, data, answer, now),
-    args: ['status', '--format', 'menubar-json', ...periodArgs(period, scope), '--overview', '--no-optimize', '--no-pull-requests', ...(period === 'today' ? [] : ['--no-timeline']), ...scopeArgs(scope)],
+    args: ['status', '--format', 'menubar-json', ...periodArgs(period, scope), '--overview', '--no-optimize', '--no-pull-requests', '--no-timeline', ...scopeArgs(scope)],
   }
 }
 
@@ -195,7 +191,7 @@ export function shownPeriodId({ state, data }: { state: State; data: Data }): Pe
 }
 
 /// What is on screen, in the order it is needed. What is only read ahead comes last.
-export function needs(state: State, data: Data, view: { small: boolean; wide: boolean; session: SessionView | null; now: Date }): Need[] {
+export function needs(state: State, data: Data, view: { small: boolean; session: SessionView | null; now: Date }): Need[] {
   // `state` is the one the window shows, so a small view already asks for today only.
   const { scope } = data, again = scope.refreshSeconds > 0 ? scope.refreshSeconds * 1000 : Infinity
   const watching = again < Infinity && (view.small || state.page === 'live')
@@ -206,7 +202,7 @@ export function needs(state: State, data: Data, view: { small: boolean; wide: bo
     return data.reading ? { ...need, maxAge: PART_AGE, soon: true } : { ...need, maxAge: Math.min(usual, BUSY_AGE) }
   }
   const list: Need[] = [read('today', watching ? LIVE_AGE : again)]
-  if (period !== 'today' && !view.small) list.push(read(period, again))
+  if (period !== 'today') list.push(read(period, again))
   if (page === 'plans' || page === 'overview') list.push(read('month', again))
   if (view.session && isExplained(view.session)) list.push(insightNeed(view.session, view.now))
   if (page === 'optimize') list.push(findingsNeed(scope))
@@ -215,10 +211,12 @@ export function needs(state: State, data: Data, view: { small: boolean; wide: bo
     const pair = comparedModels(state, data)
     if (pair) list.push(pairNeed(pair[0].model, pair[1].model, scope))
   }
+  // Its menu lists the tools used at any time.
+  if (state.overlay?.kind === 'menu' && state.overlay.menu === 'tool' && !scope.custom) list.push(read('lifetime', Infinity))
   if (data.reading) return list
   if (state.chart === 'total' && period === 'today') list.push(yesterdayNeed(scope, view.now))
   if (page === 'sessions' || page === 'overview' || page === 'live' || page === 'breakdown') list.push(detailsNeed(period, scope, again))
-  if ((page === 'breakdown' && state.tab === 'actions') || (page === 'overview' && view.wide)) list.push(shellNeed(period, scope, again))
+  if ((page === 'overview' && !state.hidden.includes('shell')) || (page === 'breakdown' && state.tab === 'actions')) list.push(shellNeed(period, scope, again))
   list.push(findingsNeed(scope), ...AHEAD.map(id => read(id, Infinity)))
   return list.filter((need, i) => list.findIndex(other => other.key === need.key) === i)
 }

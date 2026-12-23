@@ -13,13 +13,19 @@ export type SplitId = typeof SPLITS[number]
 export type BreakdownTab = SplitId | 'actions' | 'other'
 export const BREAKDOWN_TABS: readonly BreakdownTab[] = [...SPLITS, 'actions', 'other']
 
+/// What the Overview shows below its figures, in its order. Each can be hidden.
+export const PANELS = ['chart', 'plans', 'project', 'model', 'work', 'tool', 'sessions', 'tools', 'shell', 'servers', 'skills'] as const
+export type PanelId = typeof PANELS[number]
+
 export type SessionFilter = { project?: string; model?: string; tool?: string }
 export const SORTS = ['time', 'cost', 'title', 'project', 'model', 'prompts'] as const
 export type SortKey = typeof SORTS[number]
+/// What lists, bars and the chart count.
+export type Unit = 'cost' | 'tokens'
 /// The hour or the day of one bar in the chart.
 export type BucketId = number | string
 
-export type MenuId = 'period' | 'more' | 'theme' | 'tool' | 'left' | 'right'
+export type MenuId = 'period' | 'more' | 'theme' | 'tool' | 'panels' | 'left' | 'right'
 export type Overlay =
   | { kind: 'menu'; menu: MenuId }
   | { kind: 'help' }
@@ -51,6 +57,8 @@ export type State = Place & {
   sort: SortKey
   reversed: boolean
   chart: 'bars' | 'total'
+  unit: Unit
+  hidden: readonly PanelId[]
   /// The finding whose details are shown. Null is the first one.
   finding: string | null
   compareTab: 'results' | 'habits'
@@ -68,6 +76,8 @@ export type Action =
   | { do: 'period'; period: PeriodId }
   | { do: 'tab'; tab: BreakdownTab }
   | { do: 'chart'; chart: State['chart'] }
+  | { do: 'unit'; unit: Unit }
+  | { do: 'hide'; hidden: readonly PanelId[] }
   | { do: 'compareTab'; tab: State['compareTab'] }
   | { do: 'compare'; side: 'left' | 'right'; model: string }
   | { do: 'filter'; filter: SessionFilter; bucket: BucketId | null }
@@ -77,7 +87,7 @@ export type Action =
   | { do: 'finding'; id: string }
   | { do: 'theme'; theme: ThemeId }
   | { do: 'scroll'; list: string; to: number }
-  | { do: 'select'; list: string; id: string; to?: number }
+  | { do: 'select'; list: string; id: string; scroll?: State['scroll'] }
   | { do: 'point'; x: number; y: number }
   | { do: 'open'; overlay: Overlay }
   | { do: 'close' }
@@ -86,12 +96,14 @@ export type Action =
   | { do: 'effect'; effect: Effect }
 
 const MOST_STEPS_BACK = 20
+/// What a page that scrolls as a whole keeps its place under, with its name.
+export const LONG_PAGE = 'page-'
 export const SESSIONS_LIST = 'sessions-table', FINDINGS_LIST = 'findings'
 
-export function initialState(start: Partial<Pick<State, 'period' | 'theme'>> = {}): State {
+export function initialState(start: Partial<Pick<State, 'period' | 'theme' | 'unit' | 'hidden'>> = {}): State {
   return {
     page: 'overview', period: 'today', tab: 'project', filter: {}, bucket: null, search: '', pick: null, scroll: {},
-    back: [], overlay: null, typing: false, sort: 'time', reversed: false, chart: 'bars', finding: null, compareTab: 'results', left: null, right: null,
+    back: [], overlay: null, typing: false, sort: 'time', reversed: false, chart: 'bars', unit: 'cost', hidden: [], finding: null, compareTab: 'results', left: null, right: null,
     theme: 'ember', selected: null, mouse: null, message: '', ...start,
   }
 }
@@ -110,12 +122,18 @@ function goBack(state: State): State {
 function go(state: State, target: Extract<Action, { do: 'go' }>): State {
   const { do: _, sort, ...place } = target
   const moved = target.page !== state.page
-  const list = target.page === 'sessions' ? { filter: {}, bucket: null, search: '' } : {}
   return {
-    ...state, ...list, ...place, overlay: null, typing: false,
+    ...state, filter: {}, bucket: null, search: '', ...place, overlay: null, typing: false,
     ...(moved ? { back: [...state.back, placeOf(state)].slice(-MOST_STEPS_BACK), scroll: {}, reversed: false, sort: sort ?? 'time' } : {}),
   }
 }
+
+/// Other figures put the rows of a list in another order, and leave the panels of a page where they are.
+const ofPages = (scroll: State['scroll']): State['scroll'] => Object.fromEntries(Object.entries(scroll).filter(([list]) => list.startsWith(LONG_PAGE)))
+
+/// The pages with something to count in dollars or in tokens.
+export const UNIT_PAGES: readonly PageId[] = ['overview', 'live', 'sessions', 'breakdown']
+export const otherUnit = ({ unit }: State): Action => ({ do: 'unit', unit: unit === 'cost' ? 'tokens' : 'cost' })
 
 /// The button that opened a menu or the keys closes them again.
 const isSameBox = (open: Overlay | null, asked: Overlay): boolean =>
@@ -126,19 +144,22 @@ export function reduce(before: State, action: Action): State {
   if (action.do === 'point') return { ...before, mouse: { x: action.x, y: action.y }, selected: null }
   if (action.do === 'scroll') return { ...before, scroll: { ...before.scroll, [action.list]: action.to } }
   if (action.do === 'select') {
-    const scroll = action.to === undefined ? before.scroll : { ...before.scroll, [action.list]: action.to }
+    const scroll = { ...before.scroll, ...action.scroll }
     // On the two pages with details beside a list, choosing a row shows it, and it stays shown when the keys move on.
     const shown = action.list === SESSIONS_LIST ? { pick: action.id } : action.list === FINDINGS_LIST ? { finding: action.id } : {}
     return { ...before, ...shown, selected: { list: action.list, id: action.id }, mouse: null, scroll }
   }
 
-  const keepsRow = action.do === 'say' || action.do === 'close' || action.do === 'back' || (action.do === 'open' && action.overlay.kind === 'session')
+  const keepsRow = action.do === 'say' || action.do === 'close' || action.do === 'back' || action.do === 'hide' || (action.do === 'open' && action.overlay.kind === 'session')
   const state: State = { ...before, message: '', selected: keepsRow ? before.selected : null }
   switch (action.do) {
     case 'go': return go(state, action)
-    case 'period': return { ...state, period: action.period, bucket: null, scroll: {}, overlay: null }
+    case 'period': return { ...state, period: action.period, bucket: null, scroll: ofPages(state.scroll), overlay: null }
     case 'tab': return { ...state, tab: action.tab, pick: null }
     case 'chart': return { ...state, chart: action.chart, overlay: null }
+    case 'unit': return { ...state, unit: action.unit, scroll: ofPages(state.scroll), overlay: null }
+    // The menu stays open: often more than one goes.
+    case 'hide': return { ...state, hidden: action.hidden }
     case 'compareTab': return { ...state, compareTab: action.tab }
     case 'compare': return { ...state, [action.side]: action.model, overlay: null }
     case 'filter': return { ...state, filter: action.filter, bucket: action.bucket, overlay: null, scroll: {} }
@@ -147,7 +168,12 @@ export function reduce(before: State, action: Action): State {
     case 'pick': return { ...state, pick: action.id }
     case 'finding': return { ...state, finding: action.id, scroll: {} }
     case 'theme': return { ...state, theme: action.theme, overlay: null }
-    case 'open': return { ...state, overlay: isSameBox(state.overlay, action.overlay) ? null : action.overlay }
+    case 'open': {
+      if (isSameBox(state.overlay, action.overlay)) return { ...state, overlay: null }
+      // What this menu hides is on the first page, so it opens there.
+      const at = action.overlay.kind === 'menu' && action.overlay.menu === 'panels' ? go(state, { do: 'go', page: 'overview' }) : state
+      return { ...at, overlay: action.overlay }
+    }
     case 'close': return { ...state, overlay: null }
     case 'back': return goBack(state)
     // It can come at any time, so it leaves an open box and its text alone.

@@ -35,15 +35,3 @@ export class DotCanvas {
     })
   }
 }
-
-/// Values over time as a filled area.
-export function filled(screen: Screen, area: Area, values: number[]): void {
-  const canvas = new DotCanvas(screen, area), most = Math.max(...values, 1e-9)
-  for (let column = 0; column < canvas.columns; column++) {
-    const value = values[Math.min(values.length - 1, Math.floor(column * values.length / canvas.columns))] ?? 0
-    const height = value > 0 ? Math.max(1, Math.round(value / most * canvas.rows)) : 0
-    for (let i = 0; i < height; i++) canvas.set(column, canvas.rows - 1 - i)
-  }
-  for (let x = 0; x < area.w; x++) screen.put(area.x + x, area.y + area.h - 1, screen.chars.plain ? '_' : '⣀', 'track')
-  canvas.draw((_, row) => screen.theme.heat((area.h - row - 0.5) / area.h), () => '#')
-}

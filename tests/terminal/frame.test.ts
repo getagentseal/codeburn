@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { type Data, emptyData, EVERYTHING } from '../../src/terminal/data/data.js'
-import { periodView } from '../../src/terminal/data/period.js'
+import { periodView, withSessionDetails } from '../../src/terminal/data/period.js'
 import { planViews } from '../../src/terminal/data/plans.js'
 import { createMoney } from '../../src/terminal/draw/numbers.js'
 import { FULL_CHARACTERS, PLAIN_CHARACTERS, type Screen } from '../../src/terminal/draw/screen.js'
@@ -10,7 +10,7 @@ import { createTheme, THEMES, type ThemeId } from '../../src/terminal/draw/theme
 import { frame, shownState } from '../../src/terminal/frame.js'
 import { encodeLine } from '../../src/terminal/io/paint.js'
 import { isSmall } from '../../src/terminal/panels/context.js'
-import { BREAKDOWN_TABS, initialState, type MenuId, PAGES, reduce, type State } from '../../src/terminal/state.js'
+import { BREAKDOWN_TABS, initialState, type MenuId, PAGES, type PanelId, PANELS, reduce, type State } from '../../src/terminal/state.js'
 import { at, fullData, type Made, NOW, payload, PLANS, SESSIONS } from './fixture.js'
 
 const DATA = fullData()
@@ -20,7 +20,7 @@ function draw(change: Partial<State>, width: number, height: number, data: Data 
 }
 const lines = (screen: Screen): string => screen.text().join('\n')
 
-const MENUS: MenuId[] = ['period', 'more', 'theme', 'tool', 'left', 'right']
+const MENUS: MenuId[] = ['period', 'more', 'theme', 'tool', 'panels', 'left', 'right']
 const STATES: Array<[string, Partial<State>]> = [
   ...PAGES.map((page): [string, Partial<State>] => [page, { page }]),
   ...BREAKDOWN_TABS.map((tab): [string, Partial<State>] => [`breakdown ${tab}`, { page: 'breakdown', tab, period: '30days' }]),
@@ -106,13 +106,14 @@ describe('what the screens say', () => {
   it('marks what is not known instead of showing zero', () => {
     const screen = lines(draw({ page: 'sessions' }, 120, 34, { ...DATA, periods: { today: periodView('today', payload({ unpriced: ['local-model'] }))! } }))
     expect(screen).toMatch(/Fix the login redirect.*no price/)
-    expect(screen).toContain('≥ $10.00 today')
+    expect(screen).toMatch(/4 sessions .*≥ \$10\.00/)
     expect(lines(draw({ page: 'overview' }, 120, 34, { ...DATA, live: null }))).toContain('? limits not read')
   })
 
   it('counts a part as a part while files are still being read', () => {
-    const data = { ...DATA, reading: { done: 199, total: 200 }, periods: { today: periodView('today', payload({ hydration: { indexedFiles: 199, totalFiles: 200 } }))! } }, screen = lines(draw({}, 120, 34, data))
-    expect(screen).toContain('≥ $10.00 today.')
+    const data = { ...DATA, reading: { done: 199, total: 200 }, periods: { today: periodView('today', payload({ hydration: { indexedFiles: 199, totalFiles: 200 } }))! } }, screen = lines(draw({}, 120, 30, data))
+    expect(screen).toContain('≥ $10.00')
+    expect(lines(draw({ unit: 'tokens' }, 120, 30, data))).toMatch(/≥ 4\.0M.*≥ 40\.0K/)
     expect(screen).toContain('Reading older days')
     expect(screen).toContain('99%')
   })
@@ -154,11 +155,11 @@ describe('what the numbers cover', () => {
   })
 
   it('leaves out what runs in other projects than the one asked for', () => {
-    const other = { ...DATA.live![0]!, id: 'elsewhere', project: 'harbor' }, live = [...DATA.live!, other]
+    const other = { ...DATA.live![0]!, id: 'elsewhere', project: 'lighthouse' }, live = [...DATA.live!, other]
     expect(lines(draw({ page: 'live' }, 120, 34, { ...DATA, live }))).toContain('Live 2')
     const part = lines(draw({ page: 'live' }, 120, 34, { ...DATA, live, scope: { ...EVERYTHING, project: ['atlas'] } }))
     expect(part).toContain('Live 1')
-    expect(part).not.toContain('harbor')
+    expect(part).not.toContain('lighthouse')
   })
 
   it('gives a running session its cost of today or says that there is none yet', () => {
@@ -172,7 +173,7 @@ describe('what the numbers cover', () => {
   it('compares the first day of a month with a day, not with a month', () => {
     const answer = payload({ before: 40 })
     answer.overview!.before = { ...answer.overview!.before!, from: '2026-02-28', to: '2026-02-28' }
-    expect(draw({ period: 'month' }, 120, 34, { ...DATA, periods: { ...DATA.periods, month: periodView('month', answer)! } }).text()[2]).toContain('75% less than the day before')
+    expect(draw({ period: 'month' }, 120, 34, { ...DATA, periods: { ...DATA.periods, month: periodView('month', answer)! } }).text().join('\n')).toContain('▼ 75% on the day before')
   })
 
   it('says so when some cost has no hour', () => {
@@ -185,10 +186,11 @@ describe('what the numbers cover', () => {
   it('shows every day in the chart, several to a bar where there is no room for each', () => {
     const buckets = Array.from({ length: 60 }, (_, i) => { const day = new Date(2026, 0, 18 + i); return `2026-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}` })
     const data = { ...DATA, periods: { ...DATA.periods, all: periodView('all', payload({ buckets, models: { 'Opus 4.8': buckets.map((_, i) => i === 0 ? 90 : 1) } }))! } }
-    const narrow = draw({ period: 'all' }, 112, 34, data), wide = draw({ period: 'all' }, 200, 45, data)
-    expect(lines(wide)).toContain('most Sun 18 Jan $90.00')
-    expect(lines(narrow)).toContain('Every 2 days')
-    expect(lines(narrow)).toContain('most 18 Jan to 19 Jan $91.00')
+    const narrow = draw({ period: 'all' }, 112, 34, data), wide = draw({ period: 'all' }, 290, 45, data)
+    const pointed = (screen: Screen, width: number, height: number): string => { const y = screen.text().findIndex(line => /\$9[02]\.00 +█/.test(line)); return lines(draw({ period: 'all', mouse: { x: screen.text()[y]!.indexOf('█'), y } }, width, height, data)) }
+    expect(pointed(wide, 290, 45)).toContain('Sun 18 Jan $90.00')
+    expect(lines(narrow)).toContain('Every 3 days')
+    expect(pointed(narrow, 112, 34)).toContain('18 Jan to 20 Jan $92.00')
     expect(narrow.clicks.filter(click => click.action?.do === 'go' && click.action.bucket !== undefined)).toEqual([])
   })
 
@@ -196,14 +198,15 @@ describe('what the numbers cover', () => {
     const answer = payload({ buckets: Array.from({ length: 80 }, (_, i) => { const day = new Date(2024, 4, 27 + i * 7); return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}` }), models: { 'Opus 4.8': Array.from({ length: 80 }, (_, i) => i === 79 ? 9 : 1) } })
     answer.overview!.bucket = 'week'
     answer.overview!.total.to = '2025-12-03'
-    expect(lines(draw({ period: 'custom' }, 120, 34, { ...DATA, periods: { ...DATA.periods, custom: periodView('custom', answer)! } }))).toContain('most 24 Nov to 3 Dec $10.00')
+    const data = { ...DATA, periods: { ...DATA.periods, custom: periodView('custom', answer)! } }, text = draw({ period: 'custom' }, 190, 34, data).text(), y = text.findIndex(line => line.includes('$10.00')), x = text[y]!.slice(0, 95).lastIndexOf('█')
+    expect(lines(draw({ period: 'custom', mouse: { x, y } }, 190, 34, data))).toContain('24 Nov to 3 Dec $10.00')
   })
 
   it('gives a model only what is its own in a session with several', () => {
     const own = DATA.periods.today!, sessionList = own.sessionList.map(session => session.id === 'c' ? { ...session, model: 'Opus 4.8', models: ['Opus 4.8', 'Sonnet 5'] } : session)
     const text = lines(draw({ page: 'breakdown', tab: 'model', pick: 'model:Sonnet 5:' }, 160, 45, { ...DATA, periods: { ...DATA.periods, today: { ...own, sessionList } } }))
     // Its only session had another model too, so nobody can say where its cost belongs.
-    expect(text).toMatch(/Sonnet 5 ─[^]*1 session[^]*Most expensive sessions/)
+    expect(text).toMatch(/Sonnet 5 ─[^]*1 session/)
     expect(text).not.toMatch(/▆ +atlas +[$]1[.]50/)
     expect(lines(draw({ page: 'breakdown', tab: 'model', pick: 'model:Opus 4.8:' }, 160, 45))).toMatch(/atlas +[$]6[.]40/)
   })
@@ -235,17 +238,260 @@ describe('what the numbers cover', () => {
     const old = { ...DATA, readAt: { today: at(18, 14, 5) } }
     expect(draw({}, 120, 34, old).text().at(-1)).toContain('Figures from 14:05')
     expect(draw({}, 120, 34, { ...old, failures: { 'period:today': 'gone' } }).text().at(-1)).toContain('reading again failed')
-    expect(lines(draw({ page: 'live' }, 120, 34, old))).toContain('the hour before 14:05')
-    expect(lines(draw({ page: 'live' }, 120, 34, { ...DATA, readAt: { today: NOW } }))).toContain('last hour')
   })
 })
 
-describe('plans that last', () => {
-  it('are only called so when each of their limits is known to last, with the age of an old reading', () => {
-    const lasting = { ...PLANS[0]!, windows: [{ label: '5-hour', usedPct: 10, resetsAt: at(18, 17).toISOString() }] }, headline = (plan: typeof lasting): string => draw({}, 120, 34, { ...DATA, plans: [plan] }).text()[2]!
-    expect(headline(lasting)).toContain('All your plans last.')
-    expect(headline({ ...lasting, windows: [...lasting.windows, { label: 'Fable', usedPct: 98, resetsAt: at(20, 9).toISOString() }] })).not.toContain('last.')
-    expect(headline({ ...lasting, readAt: at(18, 13) })).toContain('All your plans last (read 13:00).')
+describe('plans', () => {
+  const window = (label: string, usedPct: number): typeof PLANS[number]['windows'][number] => ({ label, usedPct, resetsAt: at(29, 9).toISOString() })
+  const pools = { ...PLANS[0]!, id: 'cursor', name: 'Grok Build Pro', windows: [window('Monthly', 36), window('Auto', 33), window('API', 100)] }
+
+  it('are not used up when only a pool or a model of theirs is', () => {
+    const data = { ...DATA, plans: [pools] }
+    for (const [width, height] of [[190, 50], [120, 34], [80, 24], [60, 30], [44, 40]] as const) {
+      const text = lines(draw({}, width, height, data)) + lines(draw({ page: 'plans' }, width, height, data))
+      expect(text, `${width} by ${height}`).toContain('36%')
+      expect(text, `${width} by ${height}`).not.toMatch(/used up|100%|back /)
+    }
+    expect(lines(draw({ page: 'plans', overlay: { kind: 'plan', id: 'cursor' } }, 120, 34, data))).toMatch(/API.*[^]*100%/)
+  })
+
+  it('leave out one that nobody uses, but not on their own page', () => {
+    const plans = planViews([pools, { id: 'plan:grok', name: 'Dear Plan', tool: 'grok', readAt: null, windows: [], problem: 'limits not read yet', price: 300, isIdle: true }], NOW)
+    const text = (page: State['page']): string => lines(frame({ ...initialState(), page }, DATA, { width: 120, height: 34, theme: createTheme('ember', 'full', null), chars: FULL_CHARACTERS, now: NOW, plans, mouse: true }))
+    expect(text('overview')).not.toContain('Dear Plan')
+    expect(text('plans')).toMatch(/Dear Plan[^]*you entered \$300/)
+  })
+
+  it('say why a tool could not answer', () => {
+    const plan = (away: 'signedOut' | 'notRunning'): Data['plans'][number] => ({ id: away, name: away, tool: 'claude', readAt: null, windows: [], problem: 'Open it first.', price: null, away })
+    const screen = draw({}, 120, 34, { ...DATA, plans: [plan('signedOut'), plan('notRunning')] })
+    expect(lines(screen)).toMatch(/signedOut.*no login found[^]*notRunning.*app not open/)
+    expect(screen.clicks.some(click => click.tip === 'notRunning: Open it first.')).toBe(true)
+  })
+
+  it('ask for limits nobody has read when they are clicked', () => {
+    const screen = draw({}, 120, 34, { ...DATA, plans: [{ id: 'not-asked:claude', name: 'Claude', tool: 'claude', readAt: null, windows: [], problem: 'limits not read yet', price: null }] })
+    expect(lines(screen)).toContain('click to read')
+    expect(screen.clicks.find(click => click.tip === 'Read the limits of Claude')?.action).toEqual({ do: 'effect', effect: { run: 'readLimits' } })
+  })
+})
+
+describe('a window of any size', () => {
+  const OWN = DATA.periods.today!, FULL = { ...DATA, shell: { today: [{ name: 'npm', calls: 5 }, { name: 'git', calls: 3 }] } }
+  const TABLES = ['Plans', 'By project', 'By model', 'By activity', 'By tool', 'Sessions', 'Agent tools', 'Shell commands', 'MCP servers', 'Skills and agents']
+  /// In the order of `PANELS`. A figure is named Sessions too, so that one is told by its rows.
+  const TITLES = [/By hour/, /─ Plans ─/, /By project/, /By model/, /By activity/, /By tool/, /Fix the login redirect/, /Agent tools/, /Shell commands/, /MCP servers/, /Skills and agents/]
+  /// Every line of a page, from its top to its end.
+  function whole(change: Partial<State>, width: number, height: number, data: Data = FULL): string[] {
+    const seen: string[] = []
+    for (let to = 0; ;) {
+      const scroll = Object.fromEntries(['overview', 'narrow', 'actions', 'other'].map(name => [`page-${name}`, to]))
+      const screen = draw({ ...change, scroll }, width, height, data), page = screen.wheels.find(wheel => wheel.rows), text = screen.text()
+      if (!page) return text
+      expect(page.top, `${width} by ${height}`).toBe(to)
+      for (let y = 0; y < page.h; y++) seen[to + y] = text[page.y + y]!
+      if (to === page.last) return seen
+      to = Math.min(page.last, to + page.page)
+    }
+  }
+
+  it('reaches every table, in the same order', () => {
+    for (const width of [36, 44, 55, 56, 66, 75, 76, 90, 100, 111, 112, 130, 149, 150, 190, 220]) {
+      for (const height of [14, 20, 24, 31, 32, 45, 60]) {
+        const text = whole({}, width, height).join('\n'), name = `${width} by ${height}`, places = TABLES.map(title => text.lastIndexOf(`─ ${title} ─`))
+        expect(places.filter(place => place < 0), `${name}: ${TABLES.filter((_, i) => places[i]! < 0).join()}`).toEqual([])
+        expect(places, name).toEqual([...places].sort((a, b) => a - b))
+        expect(text, name).toMatch(/(By hour|Every \d hours) /)
+        expect(text, name).toContain('npm')
+      }
+    }
+  })
+
+  it('is as sound with any panel hidden, and with all of them', () => {
+    for (const hidden of [...PANELS.map(id => [id]), ['chart', 'project', 'work', 'sessions', 'skills'], PANELS] as PanelId[][]) {
+      for (const [width, height] of [[50, 40], [66, 30], [80, 24], [112, 34], [160, 50]] as const) {
+        const name = `${width} by ${height} without ${hidden.join()}`, text = whole({ hidden }, width, height).join('\n')
+        expectSound(draw({ hidden }, width, height, FULL), name)
+        TITLES.forEach((title, i) => expect(title.test(text), `${name}: ${title.source}`).toBe(!hidden.includes(PANELS[i]!)))
+      }
+    }
+  })
+
+  it('says how many rows a table left out', () => {
+    const project = Array.from({ length: 14 }, (_, i) => ({ ...OWN.rows.project[0]!, name: `place ${i}`, key: `/w/${i}`, cost: 20 - i })), data = { ...FULL, periods: { ...DATA.periods, today: { ...OWN, rows: { ...OWN.rows, project } } } }
+    for (const [width, height] of [[50, 40], [80, 24], [112, 30]] as const) {
+      const text = whole({}, width, height, data).join('\n'), shown = project.filter(row => new RegExp(`${row.name} `).test(text)).length
+      expect(shown, `${width}`).toBeGreaterThan(4)
+      expect(text, `${width}`).toContain(` ${14 - shown} more `)
+    }
+    // Hidden sessions leave their lines to it.
+    expect(lines(draw({ hidden: ['sessions'] }, 160, 45, data))).toMatch(/place 0 [^]*place 13 /)
+    expect(lines(draw({}, 160, 45, data))).not.toContain('place 9 ')
+  })
+
+  it('leaves nothing out of the lists that have no other page', () => {
+    const shell = { today: Array.from({ length: 40 }, (_, i) => ({ name: `command-${i}-`, calls: 90 - i })) }, helpers = Array.from({ length: 25 }, (_, i) => ({ name: `helper-${i}-`, cost: 30 - i }))
+    const data = { ...FULL, shell, periods: { ...DATA.periods, today: { ...OWN, helpers } } }
+    for (const [width, height] of [[80, 20], [120, 24], [56, 14]] as const) {
+      for (const [tab, name, count] of [['actions', 'command', 40], ['other', 'helper', 25]] as const) {
+        const { wheels } = draw({ page: 'breakdown', tab }, width, height, data), at = `${tab} at ${width} by ${height}`
+        if (wheels.some(wheel => wheel.rows)) expect(new Set(whole({ page: 'breakdown', tab }, width, height, data).join().match(new RegExp(`${name}-\\d+-`, 'g'))).size, at).toBe(count)
+        else expect(wheels.some(wheel => wheel.ids.length === count), at).toBe(true)
+      }
+    }
+  })
+
+  it('says in the narrow view that its lists are not from today', () => {
+    const idle = payload()
+    idle.current.calls = idle.overview!.total.calls = 0
+    const data = { ...FULL, periods: { ...DATA.periods, today: periodView('today', idle)! } }
+    expect(whole({}, 50, 24, data).join('\n')).toMatch(/today[^]*The last 7 days[^]*Every 2 days[^]*By project/)
+    expect(whole({}, 50, 24).join('\n')).not.toContain('The last 7 days')
+  })
+
+  it('keeps the bars of the chart apart, equally wide and evenly named', () => {
+    const buckets = Array.from({ length: 30 }, (_, i) => { const day = new Date(2026, 1, 17 + i); return `2026-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}` })
+    const month = periodView('30days', payload({ buckets, models: { 'Opus 4.8': buckets.map((_, i) => 60 + i) } }))!, data = { ...FULL, periods: { ...DATA.periods, '30days': month } }
+    for (let width = 56; width <= 230; width++) {
+      const text = draw({ period: '30days' }, width, 40, data).text(), top = text.findIndex(line => /By day|Every \d+ days/.test(line)), end = width < 76 ? width : Math.floor(width / 2)
+      const bars = [...text[top + 3]!.slice(0, end).matchAll(/█+/g)], names = [...text[top + 4]!.slice(0, end).matchAll(/\d+ [A-Z][a-z]+/g)], apart = (all: RegExpMatchArray[]): number[] => [...new Set(all.slice(1).map((one, i) => one.index! - all[i]!.index!))]
+      expect(new Set(bars.map(bar => bar[0].length)).size, `${width}: widths`).toBe(1)
+      expect(apart(bars).length, `${width}: gaps`).toBe(1)
+      expect(apart(names).length, `${width}: names`).toBeLessThanOrEqual(1)
+      expect(names.length, `${width}: names`).toBeGreaterThan(1)
+      expect(bars.length, `${width}`).toBeGreaterThanOrEqual(10)
+    }
+  })
+
+  it('rounds the top of the chart instead of cutting it', () => {
+    const buckets = Array.from({ length: 24 }, (_, hour) => hour), data = { ...FULL, periods: { ...DATA.periods, today: periodView('today', payload({ buckets, models: { 'Opus 4.8': buckets.map(hour => hour === 11 ? 138.95 : 0) } }))! } }
+    expect(lines(draw({}, 160, 50, data))).toMatch(/\$139 .*█/)
+  })
+
+  it('has nothing on it that does not work', () => {
+    const own = draw({}, 50, 40).clicks.filter(click => click.action?.do === 'chart')
+    expect(own).toHaveLength(1)
+    expect(lines(draw({ chart: 'total' }, 50, 40))).not.toEqual(lines(draw({}, 50, 40)))
+  })
+})
+
+describe('at first sight', () => {
+  it('a chart takes no more than a strip, and Live has none', () => {
+    for (const [width, height] of [[220, 70], [160, 50], [100, 30]] as const) {
+      const text = draw({}, width, height).text(), top = text.findIndex(line => line.includes('By hour')), end = text.findIndex((line, y) => y > top && line.startsWith('╰'))
+      expect(end - top + 1, `${width} by ${height}`).toBeLessThanOrEqual(6)
+    }
+    expect(lines(draw({ page: 'live' }, 160, 50))).not.toMatch(/last hour|per minute|By hour/)
+    expect(lines(draw({ page: 'breakdown' }, 160, 50))).not.toContain('By hour')
+  })
+
+  it('a session without a title says its project once', () => {
+    const row = draw({}, 160, 50).text().find(line => line.includes('13:30'))!
+    expect(row.match(/atlas/g)).toHaveLength(1)
+    expect(draw({ page: 'breakdown', pick: 'project:atlas:' }, 160, 50).text().find(line => line.includes('13:30'))).toContain('No title')
+  })
+
+  it('no context is fuller than full', () => {
+    const live = [{ ...DATA.live![0]!, contextTokens: 210_000 }]
+    expect(lines(draw({ page: 'live' }, 120, 34, { ...DATA, live }))).toMatch(/context +210\.0K tokens/)
+  })
+})
+
+describe('a tool that says what it cost, but counts no tokens', () => {
+  const sessions = [{ id: 'a', title: 'Counted work', project: 'atlas', model: 'Opus 4.8', cost: 6, prompts: 2, start: at(18, 9) }, { id: 'k', title: 'Uncounted work', project: 'harbor', model: 'house-model', tool: 'housetool', cost: 40, prompts: 3, start: at(18, 11) }]
+  function day(made: typeof sessions): Data {
+    const answer = payload({ sessions: made, models: Object.fromEntries(made.map(({ model, cost }) => [model, Array.from({ length: 24 }, (_, hour) => hour === 9 ? cost : 0)])), projects: Object.fromEntries(made.map(({ project, cost }) => [project, cost])) })
+    const block = answer.overview!, isCounted = (i: number): boolean => made[i]!.id === 'a', all = made.length > 1 ? 1_000_000 : 0
+    Object.assign(block.total, { inputTokens: 0, outputTokens: 0, cacheWriteTokens: 0, cacheReadTokens: all })
+    block.splits.tool.rows.forEach((row, i) => Object.assign(row, { cost: made[i]!.cost, tokens: isCounted(i) ? all : 0 }))
+    block.splits.model.rows.forEach((row, i) => { row.tokens = isCounted(i) ? all : 0 })
+    for (const cell of block.splits.model.cells) cell[3] = isCounted(cell[1]) ? all : 0
+    answer.current.topModels.forEach((model, i) => Object.assign(model, { inputTokens: 0, outputTokens: 0, cacheWriteTokens: 0, cacheReadTokens: isCounted(i) ? all : 0 }))
+    const report = made.map((session, i) => ({ sessionId: session.id, project: session.project, provider: session.tool ?? 'claude', cost: session.cost, isEstimated: false, turns: 1, startedAt: session.start.toISOString(), endedAt: session.start.toISOString(), models: [session.model], title: session.title, durationMs: 60_000, cacheHitPercent: null, inputTokens: 0, outputTokens: 0, cacheWriteTokens: 0, cacheReadTokens: isCounted(i) ? all : 0 }))
+    return { ...DATA, live: [], periods: { ...DATA.periods, today: withSessionDetails(periodView('today', answer)!, report) }, details: { today: report } }
+  }
+  const shown = (change: Partial<State>, data: Data): string => lines(draw({ ...change, unit: 'tokens' }, 160, 50, data))
+
+  it('is listed with a question mark beside those that do', () => {
+    const data = day(sessions), text = shown({}, data)
+    for (const name of ['housetool', 'harbor', 'house-model', 'Uncounted work']) expect(text, name).toMatch(new RegExp(`${name}.* \\? `))
+    // In large figures: at least 1.0M, and nobody knows how much of it went in.
+    expect(text).toMatch(/─ In ─[^]*│ ≥ ▄▄ [^]*│ \? /)
+    for (const tab of ['project', 'model', 'tool'] as const) expect(shown({ page: 'breakdown', tab }, data), tab).toMatch(/≥ 1\.0M tokens/)
+    expect(shown({ page: 'breakdown', tab: 'other' }, data)).toMatch(/New input.* \? /)
+    expect(shown({ overlay: { kind: 'session', key: 'k harbor' } }, data)).not.toMatch(/ 0 +tokens/)
+  })
+
+  it('is shown in dollars where it is the only one', () => {
+    const text = shown({}, day(sessions.slice(1)))
+    expect(text).toMatch(/By hour[^]{0,400}\$40/)
+    expect(text).toMatch(/housetool.*\$40\.00/)
+    expect(text).not.toMatch(/─ (In|Out) [^]*─ (In|Out) [^]*│ +0 +│/)
+  })
+})
+
+describe('tokens', () => {
+  const tokens = (change: Partial<State>, width = 160, height = 50, data = DATA): string => lines(draw({ ...change, unit: 'tokens' }, width, height, data))
+
+  it('stand for dollars on every first view, by kind', () => {
+    const text = tokens({}, 100, 30)
+    expect(text).toMatch(/Tokens.*In .*Out .*From cache[^]*4\.0M.*40\.0K.*60\.0K.*3\.6M/)
+    expect(text.split('\n').filter(line => line.includes('$')).every(line => /Coding|Exploration|Testing/.test(line))).toBe(true)
+    expect(tokens({ page: 'sessions' }, 190)).toMatch(/in +out +cached +written +started +tokens[^]*Add a map.*12\.0K +24\.0K +1\.8M +144\.0K +09:12 +2\.0M/)
+  })
+
+  it('come first where there are most of them', () => {
+    const rows = DATA.periods.today!.rows, few = rows.model.map((row, i) => ({ ...row, tokens: { sum: i * 1_000_000, kinds: null } }))
+    const text = tokens({ page: 'breakdown', tab: 'model' }, 160, 45, { ...DATA, periods: { ...DATA.periods, today: { ...DATA.periods.today!, rows: { ...rows, model: few } } } })
+    expect(text).toMatch(/Sonnet 5.*2\.0M[^]*GPT-5\.5.*1\.0M/)
+  })
+
+  it('are what the chart shows and the last column sorts by', () => {
+    const own = DATA.periods.today!, buckets = own.buckets.map((bucket, hour) => ({ ...bucket, tokens: hour === 11 ? 7_700_000 : 0 })), sessionList = own.sessionList.map(session => session.id === 'c' ? { ...session, tokens: { sum: 9_900_000, kinds: null } } : session)
+    const data = { ...DATA, periods: { ...DATA.periods, today: { ...own, buckets, sessionList } } }
+    expect(tokens({}, 160, 50, data)).toMatch(/By hour[^]{0,400}7\.7M/)
+    expect(tokens({ page: 'sessions', sort: 'cost' }, 160, 50, data)).toMatch(/9\.9M[^]*2\.0M/)
+  })
+
+  it('that no row can claim are said, and what nobody counts stays in dollars', () => {
+    // 18 prompts of 165K tokens each, of 4.0M in all.
+    expect(tokens({ page: 'breakdown' })).toMatch(/atlas.*2\.5M[^]*harbor-with-a-long-name.*495\.0K[^]*Not recorded.*1\.0M/)
+    expect(tokens({})).toMatch(/By activity ─+ cost ─/)
+    expect(tokens({ page: 'breakdown', tab: 'work' })).toMatch(/Coding.*\$6\.00/)
+  })
+
+  it('of a project are not known before its sessions are read', () => {
+    const data = { ...DATA, details: {}, periods: { today: periodView('today', payload())! } }
+    expect(tokens({ page: 'breakdown' }, 160, 50, data)).toContain('Reading...')
+    expect(tokens({ page: 'sessions' }, 160, 50, data)).toMatch(/Add a map.* \?/)
+  })
+
+  it('marks a cost that is only a part or an estimate, as everywhere', () => {
+    const today = { ...DATA.periods.today!, atLeast: true, estimated: true }, data = { ...DATA, periods: { ...DATA.periods, today: { ...today, rows: { ...today.rows, project: today.rows.project.map(row => ({ ...row, atLeast: true })) } } } }
+    expect(tokens({}, 160, 50, data)).toContain('≥ ~$10.00 at API prices')
+    expect(tokens({ page: 'breakdown' }, 160, 50, data)).toContain('≥ $7.00 at API prices')
+  })
+})
+
+describe('the tool menu', () => {
+  it('counts a tool as used that has a session, even one without a cost and without tokens', () => {
+    const today = DATA.periods.today!, data = { ...DATA, periods: { ...DATA.periods, today: { ...today, rows: { ...today.rows, tool: today.rows.tool.filter(row => row.name !== 'codex') } } } }
+    expect(draw({ overlay: { kind: 'menu', menu: 'tool' } }, 120, 34, data).clicks.map(click => click.tip)).toContain('codex')
+  })
+
+  it('lists every tool found, and opens the past of one not used in this time', () => {
+    const screen = draw({ page: 'sessions', overlay: { kind: 'menu', menu: 'tool' } }, 120, 34), other = screen.clicks.find(click => click.tip.startsWith('Kimi Code'))
+    expect(lines(screen)).toMatch(/All tools[^]*Claude[^]*codex[^]*opencode/)
+    // All of the past is read, and Kimi Code is not in it.
+    expect(other).toBeUndefined()
+    const unread = { ...DATA, periods: { today: DATA.periods.today! } }
+    expect(draw({ page: 'sessions', overlay: { kind: 'menu', menu: 'tool' } }, 120, 34, unread).clicks.find(click => click.tip.startsWith('Kimi Code'))?.action).toEqual({ do: 'go', page: 'sessions', period: 'lifetime', filter: { tool: 'Kimi Code' } })
+  })
+
+  it('says what is left of a tool whose files are gone', () => {
+    const lifetime = DATA.periods.lifetime!, tool = [...lifetime.rows.tool, { ...lifetime.rows.tool[0]!, name: 'Old Tool', key: 'old', cost: 12.5 }], data = { ...DATA, periods: { ...DATA.periods, lifetime: { ...lifetime, rows: { ...lifetime.rows, tool } } } }
+    expect(lines(draw({ page: 'sessions', period: 'lifetime', filter: { tool: 'Old Tool' } }, 120, 34, data))).toContain('The files of these sessions are gone. Their cost was kept: $12.50')
+    expect(lines(draw({ page: 'sessions', period: 'today', overlay: { kind: 'menu', menu: 'tool' } }, 120, 34, data))).toContain('Old Tool')
   })
 })
 

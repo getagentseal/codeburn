@@ -125,6 +125,6 @@ export function makerTone(name: string): Tone {
 }
 
 const WORK_TONES: Record<string, Tone> = {
-  Coding: 'blue', Debugging: 'red', Exploration: 'teal', Refactoring: 'amber', 'Feature Dev': 'green', Conversation: 'sub', Testing: 'purple', Planning: 'pink', Delegation: 'violet',
+  Coding: 'blue', Debugging: 'orange', Exploration: 'teal', Refactoring: 'amber', 'Feature Dev': 'green', Conversation: 'sub', Testing: 'purple', Planning: 'pink', Delegation: 'violet',
 }
 export const workTone = (name: string): Tone => WORK_TONES[name] ?? 'ink'

@@ -16,6 +16,8 @@ function scaled(value: number, unit: string): string {
 }
 
 export type Money = {
+  /// Units of the shown currency in one US dollar.
+  rate: number
   /// Every digit: $1,013, $12.40, <$0.01
   full: (usd: number) => string
   /// From 100,000 up a short form: $124K, $1.24M
@@ -37,7 +39,7 @@ export function createMoney({ symbol, rate, digits }: { symbol: string; rate: nu
     return symbol + (value >= 999.5e6 ? scaled(value / 1e9, 'B') : value >= 999_500 ? scaled(value / 1e6, 'M') : scaled(value / 1e3, 'K'))
   }
   const fit = (usd: number, room: number, measure = textWidth): string => measure(full(usd)) <= room ? full(usd) : short(usd)
-  return { full, short, fit }
+  return { rate, full, short, fit }
 }
 
 export const count = (value: number): string => grouped(value)

@@ -1,12 +1,12 @@
 /// Where the money went: by project, model, tool, kind of work or branch.
 
-import type { PeriodView, SplitRow } from '../data/period.js'
-import { percent } from '../draw/numbers.js'
+import { type PeriodView, rowsByTokens, type SplitRow, type TokenKinds, type Tokens } from '../data/period.js'
+import { compact, percent } from '../draw/numbers.js'
 import { type Column, list, panel, type PanelOptions } from '../draw/parts.js'
 import type { Area } from '../draw/screen.js'
 import { makerTone, type Tone, workTone } from '../draw/theme.js'
 import type { Action, SplitId } from '../state.js'
-import { amount, type Context, fullAmount, shownPeriod, waiting } from './context.js'
+import { byTokens, type Context, fullSize, inCost, knowsModels, shownPeriod, sizeOf, sizeText, sizeTone, waiting } from './context.js'
 
 export const SPLIT_TITLES: Record<SplitId, string> = { project: 'By project', model: 'By model', tool: 'By tool', work: 'By activity', branch: 'By branch' }
 export const SPLIT_TONES: Record<SplitId, Tone> = { project: 'green', model: 'purple', tool: 'teal', work: 'amber', branch: 'violet' }
@@ -37,39 +37,57 @@ export function changeText(ctx: Context, row: SplitRow): string {
   return Math.abs(row.change) < 0.005 ? 'same' : `${row.change > 0 ? chars.up : chars.down} ${ctx.data.money.short(Math.abs(row.change))}`
 }
 
+const KIND_HEADS: Array<[head: string, kind: keyof TokenKinds, leaves: number]> = [['in', 'input', 4], ['out', 'output', 5], ['cached', 'read', 6], ['written', 'written', 8]]
+/// The four kinds a sum of tokens is made of, as columns of a table.
+export const kindColumns = <Row extends { tokens: Tokens | null }>(rows: Row[]): Array<Column<Row>> => rows.some(row => row.tokens?.kinds)
+  ? KIND_HEADS.map(([head, kind, leaves]) => ({ head, leaves, text: row => row.tokens?.kinds ? compact(row.tokens.kinds[kind]) : '' })) : []
+
+/// The rows of a split as they are counted now. Nobody counts tokens by kind of work, so those stay in dollars.
+export function splitRowsOf(ctx: Context, period: PeriodView, split: SplitId): { rows: SplitRow[]; ctx: Context } {
+  const rows = byTokens(ctx) ? rowsByTokens(period, split) : null
+  return rows ? { rows, ctx } : { rows: period.rows[split], ctx: inCost(ctx) }
+}
+
 export type SplitOptions = {
   tabs?: PanelOptions['tabs']
+  /// The whole table. Without it a row is a bar, a name and its cost.
   heads?: boolean
+  note?: string
   trend?: boolean
   barRoom?: number
   /// Set on Breakdown: a click shows the details beside the list instead of leaving the page.
   chosen?: string
 }
 
-export function splitPanel(ctx: Context, area: Area, split: SplitId, options: SplitOptions = {}): { bar: number } {
-  const { screen, state } = ctx, period = shownPeriod(ctx), picking = options.chosen !== undefined
-  const room = panel(screen, area, SPLIT_TONES[split], options.tabs ? { tabs: options.tabs } : { title: SPLIT_TITLES[split], open: { action: { do: 'go', page: 'breakdown', tab: split }, tip: `Open ${SPLIT_TITLES[split].toLowerCase()}` } })
+export function splitPanel(given: Context, area: Area, split: SplitId, options: SplitOptions = {}): { bar: number } {
+  const { screen, state } = given, period = shownPeriod(given), picking = options.chosen !== undefined
+  const { rows, ctx } = period ? splitRowsOf(given, period, split) : { rows: [], ctx: given }, inTokens = byTokens(ctx), note = options.note ?? (byTokens(given) && !inTokens && rows.length ? 'cost' : '')
+  const more = { action: { do: 'go', page: 'breakdown', tab: split } as const, tip: `Open ${SPLIT_TITLES[split].toLowerCase()}` }
+  const room = panel(screen, area, SPLIT_TONES[split], options.tabs ? { tabs: options.tabs, note } : { note, title: SPLIT_TITLES[split], open: more })
   if (!period) { waiting(ctx, room, `period:${state.period}`); return { bar: 0 } }
-  const rows = period.rows[split]
+  if (byTokens(given) && !inTokens && split === 'project' && !knowsModels(ctx, period)) { waiting(ctx, room, `details:${period.id}`); return { bar: 0 } }
   if (!rows.length) { screen.put(room.x, room.y, screen.cut('Nothing used in this time', room.w), 'sub'); return { bar: 0 } }
 
-  const most = Math.max(...rows.map(row => row.cost ?? 0), 0.01), heads = options.heads
-  const columns: Array<Column<SplitRow>> = [
-    { text: row => changeText(ctx, row), leaves: 2, head: period.change ? 'change' : undefined },
-    ...(options.trend ? [{ text: (row: SplitRow) => trendText(row.trend, screen.chars.eighths), leaves: 3, head: 'trend', tone: 'blue' as const }] : []),
+  const most = Math.max(...rows.map(row => sizeOf(ctx, row) ?? 0), 0.01), heads = options.heads, all = inTokens ? rows.reduce((sum, row) => sum + (row.tokens?.sum ?? 0), 0) : period.cost
+  const details: Array<Column<SplitRow>> = [
+    ...(inTokens ? kindColumns(rows) : [{ text: (row: SplitRow) => changeText(ctx, row), leaves: 2, head: period.change ? 'change' : undefined }]),
+    ...(options.trend && !inTokens ? [{ text: (row: SplitRow) => trendText(row.trend, screen.chars.eighths), leaves: 3, head: 'trend', tone: 'blue' as const }] : []),
     // Each cost is rounded on its own, so all of it can be a hair less than the total.
-    { text: row => row.cost === null || !period.cost ? '?' : percent(period.cost - row.cost < 0.005 ? 1 : row.cost / period.cost), leaves: 1, head: 'share' },
-    { text: row => amount(ctx, row, room.w), tone: row => row.cost === null ? 'sub' : 'gold', head: 'cost' },
+    { text: row => { const size = sizeOf(ctx, row); return size === null || !all ? '?' : percent(all - size < 0.005 ? 1 : size / all) }, leaves: 1, head: 'share' },
+  ]
+  const columns: Array<Column<SplitRow>> = [
+    ...(heads ? details : []),
+    { text: row => sizeText(ctx, row, room.w), tone: row => sizeTone(ctx, row), head: ctx.state.unit },
   ]
   return list(screen, room, rows, {
-    id: `${state.page}-${split}`, scroll: state.scroll[`${state.page}-${split}`] ?? 0, columns, heads, barRoom: options.barRoom,
+    id: `${state.page}-${split}`, scroll: state.scroll[`${state.page}-${split}`] ?? 0, columns, heads, barRoom: options.barRoom, more,
     name: splitRowName,
     rowId: row => splitRowId(split, row),
     nameTone: row => row.name === null || row.key === null ? 'sub' : split === 'work' ? workTone(row.name) : 'ink',
-    bar: row => (row.cost ?? 0) / most,
+    bar: row => (sizeOf(ctx, row) ?? 0) / most,
     dot: split === 'model' || split === 'tool' ? row => makerTone(row.name ?? '') : undefined,
     chosen: picking ? row => splitRowId(split, row) === options.chosen : undefined,
-    open: row => ({ action: splitAction(split, row, picking), tip: (picking || !canFilter(split, row) ? splitRowName(row) : `Sessions of ${row.name}`) + fullAmount(ctx, row.cost) }),
+    open: row => ({ action: splitAction(split, row, picking), tip: (picking || !canFilter(split, row) ? splitRowName(row) : `Sessions of ${row.name}`) + fullSize(ctx, row) }),
   })
 }
 

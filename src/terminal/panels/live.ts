@@ -1,8 +1,7 @@
 /// What is running at this moment, and how busy the computer is with it.
 
 import type { ComputerView } from '../data/computer.js'
-import { clock, compact, dayKey, duration, moment, percent, plural } from '../draw/numbers.js'
-import { filled } from '../draw/dots.js'
+import { compact, dayKey, duration, moment, percent, plural } from '../draw/numbers.js'
 import { bar, dot, panel } from '../draw/parts.js'
 import type { Area } from '../draw/screen.js'
 import { textWidth } from '../draw/text.js'
@@ -15,7 +14,6 @@ import { amount, type Context } from './context.js'
 export const RUN_CARD_HEIGHT = 5
 /// An answer that takes longer than this to grow is rather a pause.
 const QUIET_AFTER_SECONDS = 90
-const MINUTE = 60_000
 
 /// What a running session did in one period. In two folders it is two rows, and only one of them is running.
 function sessionOf(run: LiveSession, sessions: SessionView[] = []): SessionView | undefined {
@@ -59,34 +57,10 @@ function contextLine({ screen }: Context, area: Area, run: LiveSession): void {
   const right = area.x + area.w
   screen.put(area.x, area.y, 'context', 'sub')
   if (run.contextTokens === null) { screen.putRight(right, area.y, 'not known', 'mute'); return }
-  const share = run.contextWindow ? run.contextTokens / run.contextWindow : null, of = run.contextWindow ? `${compact(run.contextTokens)} of ${compact(run.contextWindow)}` : compact(run.contextTokens)
-  const room = area.w - 8 - 6 - (area.w >= 44 ? textWidth(of) + 2 : 0)
-  bar(screen, area.x + 8, area.y, Math.max(5, room), share ?? 0)
-  screen.putRight(area.x + 8 + Math.max(5, room) + 5, area.y, share === null ? '?' : percent(share), 'ink')
-  if (area.w >= 44) screen.putRight(right, area.y, of, 'mute')
-}
-
-const QUARTERS_SHOWN = 24, STILL_NOW = 2 * MINUTE
-
-/// CodeBurn keeps the cost of every quarter of an hour. Finer would be invented.
-export function recentCostPanel(ctx: Context, area: Area): void {
-  const { screen, data } = ctx, { money } = data, read = data.readAt.today ?? ctx.now
-  // Nothing is known about the time since the last reading, so an old one ends the chart.
-  const isNow = ctx.now.getTime() - read.getTime() < STILL_NOW, now = isNow ? ctx.now : read
-  const quarter = (time: number): number => Math.floor(time / (15 * MINUTE)), current = quarter(now.getTime())
-  const known = new Map(data.quarters.map(({ start, cost }) => [quarter(start.getTime()), cost]))
-  const midnight = quarter(new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()), count = Math.min(QUARTERS_SHOWN, current - midnight + 1)
-  const values = Array.from({ length: count }, (_, i) => known.get(current - count + 1 + i) ?? 0)
-  const hour = values.slice(-4).reduce((sum, cost) => sum + cost, 0), most = Math.max(...values)
-  const room = panel(screen, area, 'blue', { title: area.w >= 60 ? 'Cost, every 15 minutes' : 'Every 15 minutes', note: `${isNow ? 'last hour' : `the hour before ${clock(now)}`} ${(area.w < 60 ? money.short : money.full)(hour)}` })
-  if (!data.periods.today) { screen.put(room.x, room.y, 'Reading...', 'sub'); return }
-  const axis = textWidth(money.short(most)) + 1, labels = room.h > 3 ? 1 : 0, plot = { x: room.x + axis, y: room.y, w: room.w - axis, h: room.h - labels }
-  screen.putRight(plot.x - 1, room.y, money.short(most), 'mute')
-  filled(screen, plot, values)
-  if (!labels) return
-  const y = plot.y + plot.h, ago = duration(count * 15)
-  screen.put(plot.x, y, isNow ? `${ago} ago` : clock(new Date((current - count + 1) * 15 * MINUTE)), 'mute')
-  screen.putRight(plot.x + plot.w, y, isNow ? 'now' : clock(now), 'mute')
+  // More than the window holds means that the model has a larger window than CodeBurn knows.
+  const share = run.contextWindow && run.contextTokens <= run.contextWindow ? run.contextTokens / run.contextWindow : null
+  if (share !== null) bar(screen, area.x + 8, area.y, Math.max(5, area.w - 14), share)
+  screen.putRight(right, area.y, share === null ? `${compact(run.contextTokens)} tokens` : percent(share), 'ink')
 }
 
 const one = (value: number): string => value.toFixed(1)

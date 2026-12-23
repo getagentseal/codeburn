@@ -153,6 +153,8 @@ export type ListOptions<Row> = {
   barRoom?: number
   dot?: (row: Row) => Tone
   chosen?: (row: Row) => boolean
+  /// Where the rest is, for a list that can't scroll.
+  more?: Link
   open?: (row: Row) => { action: Action; tip: string }
 }
 
@@ -175,7 +177,7 @@ function fittingNames(screen: Screen, names: string[], room: number): (name: str
 export function list<Row>(screen: Screen, area: Area, rows: Row[], options: ListOptions<Row>): { bar: number } {
   const heads = options.heads ? 1 : 0, shown = area.h - heads, first = area.y + heads
   if (shown < 1) return { bar: 0 }
-  const top = Math.max(0, Math.min(options.scroll, rows.length - shown)), visible = rows.slice(top, top + shown)
+  const top = screen.isLong ? 0 : Math.max(0, Math.min(options.scroll, rows.length - shown)), visible = rows.slice(top, top + shown)
   const dots = options.dot ? 2 : 0, ids = distinct(rows.map(options.rowId ?? options.name))
   let columns = options.columns.map(column => ({ ...column, room: Math.max(options.heads ? textWidth(column.head ?? '') : 0, ...rows.map(row => textWidth(column.text(row)))) })).filter(column => column.room > 0)
   let bars = options.bar ? Math.max(SHORTEST_BAR, Math.min(options.barRoom ?? 14, Math.floor(area.w * 0.26))) : 0
@@ -218,6 +220,12 @@ export function list<Row>(screen: Screen, area: Area, rows: Row[], options: List
     const { action, tip } = options.open?.(row) ?? { action: null, tip: options.name(row) }
     screen.click({ x: area.x - 1, y, w: area.w + 2, h: 1 }, action, tip, { row: { list: options.id, id: ids[top + i]!, chosen: options.chosen?.(row) } })
   })
+  if (screen.isLong) {
+    // On the frame below the last row.
+    const text = ` ${rows.length - shown} more `, x = end - textWidth(text)
+    if (rows.length > shown && options.more) { screen.put(x, area.y + area.h, text, 'sub'); screen.click({ x, y: area.y + area.h, w: textWidth(text), h: 1 }, options.more.action, options.more.tip) }
+    return { bar: bars }
+  }
   scrollbar(screen, { x: area.x + area.w + 1, y: first, w: 1, h: shown }, options.id, top, rows.length)
   screen.wheels.push({ x: area.x - 2, y: area.y - 1, w: area.w + 4, h: area.h + 2, list: options.id, top, last: Math.max(0, rows.length - shown), page: shown, ids })
   return { bar: bars }

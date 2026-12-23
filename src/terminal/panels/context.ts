@@ -1,9 +1,9 @@
 /// What every panel and page gets to draw with, and the questions several of them ask.
 
 import { type Data, isPart, shownPeriodId } from '../data/data.js'
-import { inBucket, periodName, type PeriodView, type SessionView } from '../data/period.js'
+import { inBucket, periodName, type PeriodView, type SessionView, type Tokens } from '../data/period.js'
 import type { PlanView } from '../data/plans.js'
-import { clock, dateOf, dayKey, dayMonth, hourLabel, weekday } from '../draw/numbers.js'
+import { clock, compact, count, dateOf, dayKey, dayMonth, hourLabel, weekday } from '../draw/numbers.js'
 import type { Area, Screen } from '../draw/screen.js'
 import type { BucketId, PeriodId, SessionFilter, State } from '../state.js'
 
@@ -11,7 +11,7 @@ export type Context = { screen: Screen; state: State; data: Data; plans: PlanVie
 
 /// Window widths at which the layout changes.
 export const WIDTH = { wide: 150, roomy: 112, paired: 76, small: 56, least: 36 } as const
-export const HEIGHT = { small: 20, strip: 7, slim: 12 } as const
+export const HEIGHT = { small: 14, strip: 7, slim: 12 } as const
 /// A narrow or low window gets a view of its own, made for a split beside a coding agent.
 export const isSmall = (width: number, height: number): boolean => width < WIDTH.small || height < HEIGHT.small
 
@@ -43,6 +43,20 @@ export function amount(ctx: Context, row: { cost: number | null; estimated?: boo
 
 /// The full amount for the bottom line, where a narrow list shows a short one.
 export const fullAmount = (ctx: Context, cost: number | null): string => cost !== null && ctx.data.money.short(cost) !== ctx.data.money.full(cost) ? `, ${ctx.data.money.full(cost)}` : ''
+
+type Sized = { cost: number | null; tokens: Tokens | null; estimated?: boolean; atLeast?: boolean }
+type Counting = { state: Pick<State, 'unit'> }
+
+export const byTokens = ({ state }: Counting): boolean => state.unit === 'tokens'
+export const inCost = (ctx: Context): Context => ({ ...ctx, state: { ...ctx.state, unit: 'cost' } })
+/// What a list is about, dollars or tokens: for its bars, its order and its last column. Null when not known.
+export const sizeOf = (ctx: Counting, row: Sized): number | null => byTokens(ctx) ? row.tokens?.sum ?? null : row.cost
+export function sizeText(ctx: Context, row: Sized, room = Infinity): string {
+  if (!byTokens(ctx)) return amount(ctx, row, room)
+  return row.tokens ? (row.estimated ? '~' : '') + compact(row.tokens.sum) : '?'
+}
+export const sizeTone = (ctx: Context, row: Sized): 'sub' | 'ink' | 'gold' => sizeOf(ctx, row) === null ? 'sub' : byTokens(ctx) ? 'ink' : 'gold'
+export const fullSize = (ctx: Context, row: Sized): string => !byTokens(ctx) ? fullAmount(ctx, row.cost) : row.tokens ? `, ${count(row.tokens.sum)} tokens` : ''
 
 /// "$200" instead of "$200.00", for prices and the zero of an axis.
 export const roundAmount = ({ data }: Context, usd: number): string => data.money.short(usd).replace(/\.0+$/, '')
@@ -90,7 +104,7 @@ export function listedSessions(ctx: Pick<Context, 'state' | 'data'>): SessionVie
   const rows = period.sessionList.filter(session => matches(session, state.filter) && (state.bucket === null || inBucket(session, state.bucket, period.to)) && found(session))
   const text = (key: 'title' | 'project' | 'model') => (a: SessionView, b: SessionView): number => Number(a[key] === null) - Number(b[key] === null) || (a[key] ?? '').localeCompare(b[key] ?? '')
   const order: Record<State['sort'], (a: SessionView, b: SessionView) => number> = {
-    time: (a, b) => b.start.getTime() - a.start.getTime(), cost: (a, b) => (b.cost ?? -1) - (a.cost ?? -1), prompts: (a, b) => b.prompts - a.prompts,
+    time: (a, b) => b.start.getTime() - a.start.getTime(), cost: (a, b) => (sizeOf(ctx, b) ?? -1) - (sizeOf(ctx, a) ?? -1), prompts: (a, b) => b.prompts - a.prompts,
     title: text('title'), project: text('project'), model: text('model'),
   }
   rows.sort(order[state.sort])

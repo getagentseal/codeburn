@@ -1,4 +1,4 @@
-/// One whole frame: the tab bar, the headline, a page, the bottom line, and a box on top. Drawn from the state and
+/// One whole frame: the tab bar, a page, the bottom line, and a box on top. Drawn from the state and
 /// the data alone, so the same input always gives the same frame.
 
 import { type Data, shownPeriodId } from './data/data.js'
@@ -20,10 +20,11 @@ import { plansPage } from './pages/plans.js'
 import { sessionsPage } from './pages/sessions.js'
 import { lowPage, narrowPage } from './pages/small.js'
 import { type Context, HEIGHT, isSmall, nameOfPeriod, onlyTool, sessionByKey, WIDTH } from './panels/context.js'
-import { headline } from './panels/headline.js'
+import { headline, needsHeadline } from './panels/headline.js'
 import { runningSessions } from './panels/live.js'
+import { pageWheel } from './panels/long.js'
 import { invitePlans, READ_LIMITS } from './panels/plans.js'
-import { type Action, canGoBack, initialState, type PageId, PERIODS, type State } from './state.js'
+import { type Action, canGoBack, initialState, otherUnit, type PageId, PERIODS, type State, UNIT_PAGES } from './state.js'
 import { TABS } from './tabs.js'
 
 export type View = { width: number; height: number; theme: Theme; chars: Characters; now: Date; plans: PlanView[]; mouse: boolean }
@@ -36,7 +37,7 @@ const WITHOUT_PERIOD: PageId[] = ['live', 'plans', 'optimize', 'compare']
 
 /// The state as a window of this size can show it. Small views have one page, and Live is always about today.
 export function shownState(state: State, width: number, height: number): State {
-  if (isSmall(width, height)) return { ...initialState({ theme: state.theme }), scroll: state.scroll, overlay: state.overlay, selected: state.selected, mouse: state.mouse, message: state.message }
+  if (isSmall(width, height)) return { ...initialState({ theme: state.theme }), chart: state.chart, unit: state.unit, hidden: state.hidden, scroll: state.scroll, overlay: state.overlay, selected: state.selected, mouse: state.mouse, message: state.message }
   return state.page === 'live' && state.period !== 'today' ? { ...state, period: 'today' } : state
 }
 
@@ -50,11 +51,12 @@ export function frame(given: State, data: Data, view: View): Screen {
   }
 
   let hidden = 0
-  if (small) hidden = data.empty ? nothingPage(ctx, body) : width < WIDTH.small ? narrowPage(ctx, body) : lowPage(ctx, body)
+  if (small && !data.empty && width < WIDTH.small) narrowPage(ctx, body)
+  else if (small) hidden = data.empty ? nothingPage(ctx, body) : lowPage(ctx, body)
   else {
     topBar(ctx)
-    const top = height >= 30 ? 1 : 0, page = { x: 0, y: 2 + top, w: width, h: height - 3 - top }
-    headline(ctx, { ...body, y: 1 + top, h: 1 })
+    const line = height >= 30 ? 2 : 1, isSaid = needsHeadline(ctx), top = isSaid ? line + 1 : line, page = { x: 0, y: top, w: width, h: height - 1 - top }
+    if (isSaid) headline(ctx, { ...body, y: line, h: 1 })
     if (data.empty && state.page !== 'plans') nothingPage(ctx, page)
     else PAGES[state.page](ctx, page)
   }
@@ -128,6 +130,8 @@ function buttons(ctx: Context, small: boolean): Button[] {
     ...(canGoBack(state) ? [{ key: 'b', label: 'Back', action: { do: 'back' } as const, tip: 'One step back' }] : []),
     ...(small ? [] : [{ key: '/', label: 'Find', action: { do: 'open', overlay: { kind: 'find', text: '', index: 0 } } as const, tip: 'Find anything' }]),
     ...(!small && wide && (state.page === 'overview' || state.page === 'sessions') ? [{ key: 'p', label: state.filter.tool ?? onlyTool(ctx) ?? 'All tools', action: { do: 'open', overlay: { kind: 'menu', menu: 'tool' } } as const, tip: 'Show one tool' }] : []),
+    ...(!small && UNIT_PAGES.includes(state.page) ? [{ key: 'u', label: state.unit === 'cost' ? 'Tokens' : 'Cost', action: otherUnit(state), tip: state.unit === 'cost' ? 'Count in tokens: in, out and cache' : 'Count in dollars at API prices' }] : []),
+    ...(state.page === 'overview' && (!small || width < WIDTH.small) ? [{ key: 'h', label: 'Panels', action: { do: 'open', overlay: { kind: 'menu', menu: 'panels' } } as const, tip: state.hidden.length ? `${state.hidden.length} hidden. Choose what is shown here` : 'Choose what is shown here' }] : []),
     ...(state.page === 'plans' ? [{ key: 'r', label: 'Read again', ...READ_LIMITS }] : []),
     ...(finding?.class === 'fix' ? [{ key: 'f', label: 'Fix it', ...fixAction(finding) }] : []),
     ...(width >= WIDTH.roomy && !small ? [{ key: 't', label: 'Colors', action: { do: 'open', overlay: { kind: 'menu', menu: 'theme' } } as const }] : []),
@@ -137,14 +141,15 @@ function buttons(ctx: Context, small: boolean): Button[] {
 }
 
 function bottomBar(ctx: Context, view: View, tip: string, small: boolean, hidden: number): void {
-  const { screen, state, data } = ctx, y = screen.height - 1, all = buttons(ctx, small), width = all.reduce((sum, { key, label }) => sum + textWidth(key) + (label ? textWidth(label) + 1 : 0) + 3, -1)
+  const { screen, state, data } = ctx, { chars } = screen, y = screen.height - 1, all = buttons(ctx, small), width = all.reduce((sum, { key, label }) => sum + textWidth(key) + (label ? textWidth(label) + 1 : 0) + 3, -1)
   screen.fill({ x: 0, y, w: screen.width, h: 1 })
   let x = screen.width - width
   const room = x - 2
   for (const { key, label, action, tip: says } of all) x = chip(screen, x, y, label, { action, tip: says ?? label }, { key })
   if (state.message || tip) { screen.put(1, y, screen.cut(state.message || tip, room), state.message ? 'ink' : 'sub'); return }
   if (data.reading) { readingLine(ctx, { x: 1, y, w: room, h: 1 }, data.reading); return }
-  const says = oldFigures(ctx) || (hidden ? `${hidden} more running` : small ? screen.width < WIDTH.small ? 'wider: all pages' : 'taller: all pages'
+  const page = pageWheel(screen), rest = page && page.last > page.top ? `${chars.down} ${page.last - page.top} more ${page.last - page.top === 1 ? 'line' : 'lines'}` : ''
+  const says = oldFigures(ctx) || (rest ? screen.width >= WIDTH.roomy ? `${rest}, scroll or press Space` : rest : hidden ? `${hidden} more running` : small ? screen.width < WIDTH.small ? 'wider: all pages' : 'taller: all pages'
     : state.page === 'plans' && view.plans.length ? 'thick: used, thin: by the reset at this pace'
       : screen.width >= 100 ? view.mouse ? 'Click, scroll, or use the keys' : 'Mouse is off, m turns it on' : '')
   if (textWidth(says) <= room) screen.put(1, y, says, 'sub')

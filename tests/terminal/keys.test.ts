@@ -48,6 +48,36 @@ describe('the keys', () => {
     expect([window.press(RIGHT).state.period, window.press(LEFT, LEFT).state.period]).toEqual(['week', 'lifetime'])
   })
 
+  it('turn dollars into tokens and back, where there are any', () => {
+    const window = new Window({}, 160, 50)
+    expect(window.press('u').state.unit).toBe('tokens')
+    expect(window.press('v').status).toContain('No tabs here.')
+    expect(window.click('Count in dollars at API prices').state.unit).toBe('cost')
+    expect(window.press('l', 'u').state.unit).toBe('cost')
+    expect(window.status).toContain('u turns')
+  })
+
+  it('hide and show the panels of the first page, one after the other', () => {
+    const window = new Window({ page: 'sessions' }, 160, 50).press('h')
+    expect(window.state).toMatchObject({ page: 'overview', overlay: { kind: 'menu', menu: 'panels' } })
+    window.click('Hide By activity').click('Hide Plans')
+    expect(window.state.overlay).not.toBeNull()
+    expect(window.press(ESCAPE).text).not.toMatch(/─ (By activity|Plans) ─/)
+    expect(window.text).toMatch(/By hour[^]*By project[^]*By model[^]*By tool[^]*Agent tools/)
+    expect(window.click('2 hidden. Choose what is shown here').click('Show By activity').press(ESCAPE).text).toContain('─ By activity ─')
+    expect(window.press('h').click('Show all').press('h').text).toContain('─ Plans ─')
+    expect(window.press('h', '\t', DOWN, ENTER).state.hidden).toEqual(['plans'])
+    expect(window.press(ENTER).state.hidden).toEqual([])
+  })
+
+  it('leave a search and a filter on the page they belong to', () => {
+    const window = new Window({}, 160, 50), all = window.text
+    window.press('s').click('Search titles, projects, models and tools').press('login', ENTER).press('v')
+    expect(window.state.search).toBe('login')
+    expect(window.click('Go to Overview').text.split('\n').slice(2, -1)).toEqual(all.split('\n').slice(2, -1))
+    expect(window.press('b').state).toMatchObject({ page: 'sessions', search: 'login' })
+  })
+
   it('go back step by step, through what was open and where it was scrolled', () => {
     const window = new Window({ period: 'week' }).press('s', '/', 'login', ESCAPE)
     expect(window.state).toMatchObject({ page: 'sessions', overlay: null })
@@ -99,6 +129,64 @@ describe('the keys', () => {
     const window = new Window({}, 160, 50), lists = new Set<string>()
     for (let i = 0; i < 14; i++) lists.add(window.press('\t').state.selected!.list)
     expect([...lists]).toEqual([...new Set(window.screen.clicks.flatMap(click => click.row ? [click.row.list] : []))])
+  })
+
+  it('walk down a page longer than the window, list by list and row by row', () => {
+    const all = (press: string, times: number): Set<string> => { const window = new Window({}, 80, 24), lists = new Set<string>(); for (let i = 0; i < times; i++) { const chosen = window.press(press).state.selected; if (chosen) lists.add(chosen.list) } return lists }
+    const lists = [...new Set(new Window({}, 160, 60).screen.clicks.flatMap(click => click.row ? [click.row.list] : []))].sort()
+    expect([...all('\t', 40)].sort()).toEqual(lists)
+    expect([...all('\x1b[Z', 40)].sort()).toEqual(lists)
+    expect([...all(DOWN, 200)].at(-1)).toBe('measure-skills')
+    const window = new Window({}, 80, 24)
+    for (let i = 0; i < 200; i++) {
+      window.press(DOWN)
+      const { list, id } = window.state.selected!
+      if (window.screen.clicks.some(click => click.row?.list === list && click.row.id === id)) continue
+      window.press(DOWN)
+      expect(window.screen.clicks.some(click => click.row?.list === window.state.selected!.list && click.row.id === window.state.selected!.id)).toBe(true)
+    }
+    expect(window.text).toContain('Skills and agents')
+  })
+
+  it('show the whole list they go to, or as much of it as there is room for', () => {
+    for (const [width, height] of [[80, 24], [120, 34], [50, 30], [66, 17]] as const) {
+      for (const key of ['\t', '\x1b[Z']) {
+        const window = new Window({}, width, height)
+        for (let i = 0; i < 14; i++) {
+          const { list } = window.press(key).state.selected!, page = window.screen.wheels.find(wheel => wheel.rows)!, own = page.rows!.filter(click => click.row!.list === list)
+          const seen = window.screen.clicks.filter(click => click.row?.list === list), name = `${list} at ${width} by ${height}`
+          expect(seen.length, name).toBe(Math.min(own.length, page.page - 1))
+          expect(seen[0]!.y, `${name}: its title`).toBeGreaterThan(page.y)
+        }
+      }
+    }
+  })
+
+  it('reach every plan, also where the page scrolls', () => {
+    const data = fullData(), plans = Array.from({ length: 7 }, (_, i) => ({ ...data.plans[0]!, id: `p${i}`, name: `Plan ${i}` })), seen = new Set<string>()
+    const window = new Window({}, 120, 24, { ...data, plans }).press('\t')
+    for (let i = 0; i < 12 && window.state.selected?.list === 'plans'; i++) { seen.add(window.state.selected.id); window.press(DOWN) }
+    expect(seen.size).toBe(7)
+  })
+
+  it('leave each long page where it was, when the figures change or another one is shown', () => {
+    const window = new Window({}, 80, 24).press(' ', 'u'), kept = window.state.scroll['page-overview']
+    expect(kept).toBeGreaterThan(0)
+    expect(window.press(RIGHT).state.scroll).toEqual({ 'page-overview': kept })
+    const tabs = new Window({ page: 'breakdown', tab: 'actions' }, 66, 20).press('G')
+    expect(tabs.text).toContain('How it went')
+    expect(tabs.press('v').text).toMatch(/Tokens/)
+    // Made narrow, the window starts with today's cost.
+    const narrow = new Window({ ...tabs.state, tab: 'actions' }, 50, 24)
+    expect(narrow.text).toContain('today')
+  })
+
+  it('turn a long page by its height, to its end and back', () => {
+    const window = new Window({}, 80, 24), first = window.text
+    expect(window.press(' ').text).not.toBe(first)
+    expect(window.press('G').text).toContain('Skills and agents')
+    expect(window.status).not.toContain('more line')
+    expect(window.press('g').text).toBe(first)
   })
 
   it('read a long finding to its end', () => {
@@ -174,6 +262,18 @@ describe('the mouse', () => {
     if (list) expect(Object.keys(window.send({ kind: 'mouse', what: 'wheelDown', x: list.x, y: list.y }).state.scroll)).toEqual([list.list])
   })
 
+  it('hits what it shows on a page that was scrolled', () => {
+    const window = new Window({}, 80, 24), start = window.screen.text()
+    window.send({ kind: 'mouse', what: 'wheelDown', x: 10, y: 12 })
+    const y = window.screen.text().findIndex(line => line.includes('GPT-5.5')), x = window.screen.text()[y]!.indexOf('GPT-5.5')
+    expect(start.findIndex(line => line.includes('GPT-5.5'))).toBe(y + 3)
+    window.send({ kind: 'mouse', what: 'press', x, y })
+    expect(window.state).toMatchObject({ page: 'sessions', filter: { model: 'GPT-5.5' } })
+    const chart = new Window({}, 60, 24).send({ kind: 'mouse', what: 'wheelDown', x: 10, y: 12 }), bar = chart.screen.text().findIndex(line => line.includes('█'))
+    chart.send({ kind: 'mouse', what: 'move', x: chart.screen.text()[bar]!.indexOf('█'), y: bar })
+    expect(chart.text).toMatch(/\d\d:00.*\$\d+\.\d\d ─╮/)
+  })
+
   it('narrows the sessions to one bar of the chart, and lets go of it again', () => {
     const window = new Window({}, 160, 50), bar = window.screen.clicks.find(click => click.action?.do === 'go' && click.action.bucket === 11)!
     window.send({ kind: 'mouse', what: 'press', x: bar.x, y: bar.y })
@@ -197,8 +297,21 @@ describe('what changes something', () => {
 })
 
 describe('a small window', () => {
+  it('hides panels where it is narrow, and says so where it has none to hide', () => {
+    expect(new Window({}, 48, 40).press('h').click('Hide By project').press(ESCAPE, 'G').text).not.toContain('By project')
+    expect(new Window({}, 120, 12).press('h').status).toContain('Make the window taller')
+  })
+
+  it('has tabs that work', () => {
+    const window = new Window({}, 48, 40), before = window.text
+    window.send({ kind: 'mouse', what: 'press', ...window.screen.clicks.find(click => click.action?.do === 'chart')! })
+    expect(window.state.chart).toBe('total')
+    expect(window.text).not.toBe(before)
+  })
+
   it('says why a page does not open instead of doing nothing', () => {
     expect(new Window({}, 48, 40).press('s').status).toContain('Make the window wider')
+    expect(new Window({}, 48, 40).press('u').text).toMatch(/atlas.*2\.5M/)
     expect(new Window({}, 120, 12).press('s').status).toContain('Make the window taller')
   })
 })

@@ -1,6 +1,6 @@
 /// Plans: how much is used, and whether it lasts.
 
-import { isShort, type LimitView, type PlanView } from '../data/plans.js'
+import { isShort, type LimitView, type PlanView, wasAsked } from '../data/plans.js'
 import { moment, percent, shortMoment } from '../draw/numbers.js'
 import { bar, chip, panel, paragraph } from '../draw/parts.js'
 import type { Area } from '../draw/screen.js'
@@ -64,22 +64,30 @@ export function invitePlans(ctx: Context, area: Area): void {
 }
 
 const PLANS_LIST = 'plans'
+const AWAY = { signedOut: ['no login found', 'no login'], notRunning: ['app not open', 'not open'] }
+
+/// The page Plans has them all.
+export const plansAtHand = ({ plans }: Context): PlanView[] => plans.filter(plan => !plan.isIdle)
+
+/// A click on a plan nobody has asked about yet asks.
+export const planLink = (plan: PlanView, usual: { action: Action; tip: string }): { action: Action; tip: string } => wasAsked(plan) ? usual : { ...READ_LIMITS, tip: `Read the limits of ${plan.name}` }
 
 export function planPanel(ctx: Context, area: Area, options: { box?: boolean } = {}): void {
-  const { screen, state, plans, now } = ctx
+  const { screen, state, now } = ctx, plans = plansAtHand(ctx)
   const room = panel(screen, area, 'orange', { title: 'Plans', open: options.box ? undefined : { action: { do: 'go', page: 'plans' }, tip: 'Open Plans' }, note: readNote(plans, now), noteOpen: READ_LIMITS })
   if (!plans.length) { invitePlans(ctx, room); return }
   const last = Math.max(0, plans.length - room.h), top = Math.min(state.scroll[PLANS_LIST] ?? 0, last), tight = room.w < 46
-  const names = Math.min(Math.max(...plans.map(plan => textWidth(plan.name))), room.w >= 50 ? 20 : 13), notes = tight ? 9 : 17, bars = Math.min(26, room.w - names - notes - 7)
+  const names = Math.min(Math.max(...plans.map(plan => textWidth(plan.name))), room.w >= 50 ? 20 : 15), notes = tight ? 9 : 17, bars = Math.min(26, room.w - names - notes - 7)
   plans.slice(top, top + room.h).forEach((plan, i) => {
     const limit = plan.limits[0], y = room.y + i, short = isShort(limit), used = room.x + room.w - notes - 1
     screen.put(room.x, y, screen.cut(plan.name, names), 'ink', { bold: short })
     if (bars >= 5) limitBar(ctx, room.x + names + 1, y, bars, limit)
     screen.putRight(used, y, usedText(limit), usedTone(limit))
-    const note = limit ? tight ? shortNote(limit, now) : limitNote(limit, now) : tight ? 'not read' : 'limits not read'
+    const note = limit ? tight ? shortNote(limit, now) : limitNote(limit, now) : plan.away ? AWAY[plan.away][tight ? 1 : 0] : tight ? 'not read' : wasAsked(plan) ? 'limits not read' : 'click to read'
     screen.put(used + 1, y, screen.cut(note, notes), short ? 'red' : 'sub')
     const action: Action = options.box ? { do: 'open', overlay: { kind: 'plan', id: plan.id } } : { do: 'go', page: 'plans', pick: plan.id }
-    screen.click({ x: room.x - 1, y, w: room.w + 2, h: 1 }, action, plan.problem ? `${plan.name}: ${plan.problem}` : `Open ${plan.name}`, { row: { list: PLANS_LIST, id: plan.id } })
+    const link = planLink(plan, { action, tip: plan.problem ? `${plan.name}: ${plan.problem}` : `Open ${plan.name}` })
+    screen.click({ x: room.x - 1, y, w: room.w + 2, h: 1 }, link.action, link.tip, { row: { list: PLANS_LIST, id: plan.id } })
   })
   screen.wheels.push({ ...area, list: PLANS_LIST, top, last, page: room.h, ids: plans.map(plan => plan.id) })
   if (last > 0) {

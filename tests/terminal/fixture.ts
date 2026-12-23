@@ -64,12 +64,13 @@ export function payload({ buckets = [...Array(24).keys()], models, sessions = SE
     currency: { code: 'USD', symbol: '$', rate: 1 },
     current: {
       cost: total, calls: totals.calls, sessions: sessions.length, sessionCountBasis: 'identity', oneShotRate: 0.8,
-      topModels: names.map(name => ({ name, cost: sum(byModel[name]!), calls: 300, inputTokens: 100, cacheReadTokens: 900, cacheWriteTokens: 0 })),
+      topModels: names.map(name => ({ name, cost: sum(byModel[name]!), calls: 300, inputTokens: 100, outputTokens: 50, cacheReadTokens: 900, cacheWriteTokens: 0 })),
       topActivities: [{ name: 'Coding', cost: total * 0.6, turns: 20, oneShotRate: 0.8 }], unpricedModels: unpriced.map(model => ({ model, calls: 3, tokens: 5_000 })),
+      providerDetails: [...tools.map(tool => ({ id: tool, label: tool === 'claude' ? 'Claude' : tool, cost: 1, calls: 1, hasUsage: true })), { id: 'kimicode', label: 'Kimi Code', cost: 0, calls: 0, hasUsage: false }],
       tools: usage(['Bash', 'Read', 'Edit', 'Write', 'WebSearch']), mcpServers: usage(['browser', 'issue-tracker-with-a-long-name']), skills: [{ name: 'review', turns: 4, cost: 1 }], subagents: [{ name: 'explorer', calls: 9, cost: 1.1 }],
       workflow: { corrections: 3, correctionRate: 0.06, medianTimeToFirstEditMs: 240_000 }, topReworkedFiles: [{ path: 'src/map.ts', edits: 7, sessions: 2 }], identities: [{ label: 'ada', cost: total }], pricingCoverage: 0.98,
     },
-    history: { daily: [{ date: '2026-03-17', cost: 8 }, { date: '2026-03-18', cost: total }], timeline: { points: Array.from({ length: 20 }, (_, i) => ({ timestamp: at(18, 10, i * 15).toISOString(), cost: i % 5 })) } },
+    history: { daily: [{ date: '2026-03-17', cost: 8 }, { date: '2026-03-18', cost: total }] },
     liveSessions: { windowSeconds: 300, sessions: [{ id: 'a', provider: 'claude', project: 'atlas', branch: 'feat/map-view', model: 'Opus 4.8', contextTokens: 120_000, contextWindow: 200_000, startedAt: at(18, 9, 12).toISOString(), lastActivityAt: NOW.toISOString(), idleSeconds: 4 }] },
     overview: block, ...(hydration ? { hydration: { complete: false, ...hydration } } : {}),
   } as unknown as MenubarPayload
@@ -87,11 +88,11 @@ const model = (name: string, cost: number): NonNullable<Data['models']>[number] 
 
 /// Everything read: what a window looks like after a minute.
 export function fullData(change: Partial<Data> = {}): Data {
-  const report = SESSIONS.map(session => ({ sessionId: session.id!, project: session.project!, models: [session.model!], title: session.title ?? '', endedAt: new Date(session.start!.getTime() + 40 * 60_000).toISOString(), durationMs: 40 * 60_000, cacheHitPercent: 91 }))
+  const report = SESSIONS.map(session => ({ sessionId: session.id!, project: session.project!, provider: session.tool ?? 'claude', cost: session.cost, isEstimated: false, turns: session.prompts!, startedAt: session.start!.toISOString(), models: [session.model!], title: session.title ?? '', endedAt: new Date(session.start!.getTime() + 40 * 60_000).toISOString(), durationMs: 40 * 60_000, cacheHitPercent: 91, inputTokens: session.prompts! * 1_000, outputTokens: session.prompts! * 2_000, cacheReadTokens: session.prompts! * 150_000, cacheWriteTokens: session.prompts! * 12_000 }))
   const view = (id: PeriodId, made?: Made) => withSessionDetails(periodView(id, payload(made))!, report)
   const days = view('30days', { buckets: DAYS, models: { 'Opus 4.8': DAYS.map((_, i) => i % 7 * 31.5), 'GPT-5.5': DAYS.map((_, i) => i % 3) } })
   return {
-    ...emptyData(), plans: PLANS, live: payload().liveSessions!.sessions, quarters: payload().history.timeline!.points.map(point => ({ start: new Date(point.timestamp), cost: point.cost })),
+    ...emptyData(), plans: PLANS, live: payload().liveSessions!.sessions,
     periods: { today: view('today'), week: { ...days, id: 'week' }, '30days': days, month: { ...days, id: 'month' }, all: { ...days, id: 'all' }, lifetime: { ...days, id: 'lifetime' } },
     details: { today: report, week: report, '30days': report, month: report, all: report, lifetime: report },
     shell: { today: [{ name: 'npm', calls: 80 }, { name: 'git', calls: 41 }] }, daily: new Map([['2026-03-17', 8]]), yesterday: { day: '2026-03-17', costs: Array.from({ length: 24 }, (_, hour) => hour / 10) },

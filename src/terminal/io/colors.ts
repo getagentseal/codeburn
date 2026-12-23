@@ -1,4 +1,4 @@
-/// What this terminal can show, and the color set chosen before.
+/// What this terminal can show, and what was chosen before: the color set, and dollars or tokens.
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -6,6 +6,7 @@ import chalk from 'chalk'
 import { getConfigDir } from '../../config.js'
 import { type Characters, FULL_CHARACTERS, PLAIN_CHARACTERS } from '../draw/screen.js'
 import { type ColorDepth, type Look, THEMES, type ThemeId } from '../draw/theme.js'
+import { PANELS, type State } from '../state.js'
 
 type Env = Record<string, string | undefined>
 
@@ -30,15 +31,17 @@ export function lookFromEnv(env: Env = process.env): Look | null {
 
 const settingsPath = (): string => join(getConfigDir(), 'terminal.json')
 
-export async function savedTheme(): Promise<ThemeId> {
+export type Choices = Pick<State, 'theme' | 'unit' | 'hidden'>
+
+export async function savedChoices(): Promise<Choices> {
   try {
-    const { theme } = JSON.parse(await readFile(settingsPath(), 'utf8')) as { theme?: string }
-    if (theme && Object.hasOwn(THEMES, theme)) return theme as ThemeId
+    const { theme, unit, hidden } = JSON.parse(await readFile(settingsPath(), 'utf8')) as { theme?: string; unit?: string; hidden?: unknown }
+    return { theme: theme && Object.hasOwn(THEMES, theme) ? theme as ThemeId : 'ember', unit: unit === 'tokens' ? 'tokens' : 'cost', hidden: Array.isArray(hidden) ? PANELS.filter(panel => hidden.includes(panel)) : [] }
   } catch { /* nothing chosen yet */ }
-  return 'ember'
+  return { theme: 'ember', unit: 'cost', hidden: [] }
 }
 
-export async function saveTheme(theme: ThemeId): Promise<void> {
+export async function saveChoices({ theme, unit, hidden }: Choices): Promise<void> {
   await mkdir(getConfigDir(), { recursive: true })
-  await writeFile(settingsPath(), `${JSON.stringify({ theme }, null, 2)}\n`)
+  await writeFile(settingsPath(), `${JSON.stringify({ theme, unit, hidden }, null, 2)}\n`)
 }

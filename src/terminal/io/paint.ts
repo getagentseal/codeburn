@@ -55,16 +55,23 @@ export function encodeLine(line: Cell[], depth: ColorDepth): string {
 
 export class Painter {
   private lines: string[] = []
+  private isWiped = false
 
   constructor(private readonly write: (text: string) => void) {}
 
   /// Forgets what is on screen, so the next frame is sent whole.
   forget(): void { this.lines = [] }
 
+  /// The same from an empty screen. It can flash, so not while a window is being pulled larger or smaller.
+  wipe(): void { this.forget(); this.isWiped = true }
+
   draw(screen: Screen): void {
     const lines = screen.cells.map(line => encodeLine(line, screen.theme.depth))
-    const changed = lines.flatMap((line, y) => line === this.lines[y] ? [] : `\x1b[${y + 1};1H${line}`)
+    // Beside its last column a narrowed terminal can still show what stood there when it was wider, until that is erased.
+    const erase = this.lines.length ? '' : '\x1b[2K'
+    const changed = lines.flatMap((line, y) => line === this.lines[y] ? [] : `\x1b[${y + 1};1H${erase}${line}`)
+    if (changed.length) this.write(BSU + (this.isWiped ? '\x1b[2J' : '') + changed.join('') + ESU)
     this.lines = lines
-    if (changed.length) this.write(BSU + changed.join('') + ESU)
+    this.isWiped = false
   }
 }
