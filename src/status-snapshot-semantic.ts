@@ -51,7 +51,9 @@ import { DAILY_CACHE_VERSION } from './daily-cache.js'
 // v22: listedSessions counts the sessions as the sessions list shows them, with helpers as part of theirs,
 // and medianPromptToFirstEditMs measures the first edit from its own prompt.
 // v23: pullRequests rows carry the title of the pull request.
-export const STATUS_SNAPSHOT_RENDER_VERSION = 23
+// v25: listedSessions has a helper that went on in a forked session once, medianPromptToFirstEditMs counts past what a helper reported
+// and a period's start, and pullRequests rows have the commands after a `<<` and those that name a pull request by its address.
+export const STATUS_SNAPSHOT_RENDER_VERSION = 25
 
 /// The semantic key recorded on every status snapshot. A snapshot whose stored
 /// key differs (an older render revision, or a different daily-cache version)
