@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { setCurrentLocale } from '../../i18n'
 import { setActiveCurrency } from '../../lib/format'
 import { sampleBlock } from '../overview/sample'
-import { addsUp, costText, DAY, endOf, idsOf, looseOf, median, otherWork, restOf, roundGroups, roundsOf, sessionsOf, splitOf, stateOf, storyOf, sumsOf, timeLine, timeText, titleOf, tookOf } from './rules'
+import { addsUp, costText, DAY, endOf, idsOf, looseOf, median, otherWork, restOf, roundGroups, roundsOf, sessionsOf, splitOf, stateOf, storyOf, sumsOf, timeLine, timeText, tookOf } from './rules'
 import { closed, merged, mergedAfter, open, pullOf, runOf, samplePulls } from './sample'
 
 beforeEach(() => { setCurrentLocale('en'); setActiveCurrency({ code: 'USD', symbol: '$', rate: 1 }) })
@@ -55,13 +55,6 @@ describe('what is known about one', () => {
     expect(idsOf([merged, open])(merged)).toEqual({ repo: 'api', number: '#12' })
     expect(idsOf([merged, other])(other)).toEqual({ repo: 'zeta/api', number: '#9' })
     expect(idsOf([pullOf({ label: 'a link' })])(pullOf({ label: 'a link' }))).toEqual({ repo: 'a link', number: '' })
-  })
-
-  it('is called like the session that opened it, else like the costliest', () => {
-    expect(titleOf(merged)).toBe('Fix the login')
-    expect(titleOf(pullOf({ runList: [runOf('a', 1, { name: 'Small' }), runOf('b', 5, { name: 'Large' }), runOf('c', 9)] }))).toBe('Large')
-    expect(titleOf(pullOf({ runList: [runOf('b', 5, { name: 'Large' }), runOf('a', 1, { name: 'Small', link: 'opened' })] }))).toBe('Small')
-    expect(titleOf(pullOf())).toBeUndefined()
   })
 
   it('has one line for a session and its helpers', () => {

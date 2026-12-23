@@ -12,7 +12,7 @@ import type { PlanLook } from '../overview/plans'
 import { lookText, plansTitle, REASONS } from '../overview/side'
 import { comparedOf, shippedOf, trendOf } from '../overview/story'
 import { useKept } from '../place'
-import { idsOf, timeText, titleOf, type Pull } from '../pulls/rules'
+import { idsOf, timeText, type Pull } from '../pulls/rules'
 import { stateText } from '../pulls/words'
 import { outcomeOf, resultsOf } from '../sessions/rows'
 import { ahead, asOfText, clockText, costText, helpersText, longDay, pastText, percentText } from '../text'
@@ -181,10 +181,10 @@ export function WaitingCard({ rows, failed, onAll }: { rows: Pull[] | null; fail
       {waiting.length > 0 && (
         <div className="cb-list" style={{ '--cols': 'minmax(0, 1fr) max-content' }}>
           {waiting.slice(0, WAITING).map(pull => {
-            const { repo, number } = ids(pull), title = titleOf(pull), opened = Date.parse(pull.openedAt ?? '')
+            const { repo, number } = ids(pull), opened = Date.parse(pull.openedAt ?? '')
             return (
               <button key={pull.url} type="button" className="cb-row" title={t(pull.url.startsWith('https://github.com/') ? 'next.pulls.one.github' : 'next.pulls.one.browser')} onClick={() => void codeburn.openExternal(pull.url)}>
-                <span className="cb-today-name"><b className="cb-cut">{title ?? `${repo} ${number}`}</b><small className="cb-cut">{[title && `${repo} ${number}`, pull.state === 'draft' && stateText(pull)].filter(Boolean).join(', ')}</small></span>
+                <span className="cb-today-name"><b className="cb-cut">{`${repo} ${number}`.trim()}</b>{pull.state === 'draft' && <small className="cb-cut">{stateText(pull)}</small>}</span>
                 <span className="r cb-sub">{!Number.isNaN(opened) && t('next.today.pulls.age', { time: timeText(Date.now() - opened) })}</span>
               </button>
             )

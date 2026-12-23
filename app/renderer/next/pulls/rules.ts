@@ -70,12 +70,6 @@ export function idsOf(rows: readonly Pull[]): (pull: Pull) => { repo: string; nu
   }
 }
 
-/** Nothing here knows its title: the session that opened it says best what it is about, else the one with most of the cost. */
-export function titleOf(pull: Pull): string | undefined {
-  const opened = runs(pull).find(run => run.link === 'opened' && run.name)
-  return opened?.name ?? [...sessionsOf(pull)].sort((a, b) => b.cost - a.cost).find(session => session.name)?.name
-}
-
 // --- its sessions and what happened, by time ---
 
 const REASONS = ['opened', 'gh-pr', 'pushed-head', 'named', 'carried'] as const

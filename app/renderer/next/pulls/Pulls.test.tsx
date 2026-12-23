@@ -128,10 +128,17 @@ describe('the list', () => {
     show()
     expect(screen.getByRole('heading', { level: 2, name: 'api #12 cost the most, $40.00' })).toBeTruthy()
     expect(cells()).toEqual([
-      ['api#12Fix the loginMerged Dec 17, 2 follow-up rounds', '$10.00', '$40.00'],
+      ['api#12Merged Dec 17, 2 follow-up rounds', '$10.00', '$40.00'],
       ['site#3Closed Dec 19, no follow-ups', 'Nothing', '$18.00'],
       ['api#9Last seen open, no follow-ups', 'No review seen', '$10.00'],
     ])
+  })
+
+  it('calls none by the name of a session, which stands only at its work', () => {
+    show()
+    const name = 'Fix the login'
+    expect(document.querySelector('.cb-pulls-list')!.textContent).not.toContain(name)
+    expect([...one().querySelectorAll('*')].filter(part => part.children.length === 0 && part.textContent === name).map(part => part.closest('li')?.className)).toEqual(['work'])
   })
 
   it('keeps what is not known apart from nothing', () => {

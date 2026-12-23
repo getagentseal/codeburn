@@ -11,7 +11,7 @@ import { setActiveCurrency } from '../../lib/format'
 import type { DateRange, MenubarPayload, OverviewBlock } from '../../lib/types'
 import { OverviewPage } from '../overview/Overview'
 import { totals } from '../overview/sample'
-import { closed, open, pullOf } from '../pulls/sample'
+import { closed, open, pullOf, runOf } from '../pulls/sample'
 import { at, dayBlock, dayPayload, liveOne, NOW, pastBlock, TODAY, YESTERDAY } from './sample'
 import { TodayPage } from './Today'
 
@@ -462,10 +462,10 @@ describe('yesterday in short', () => {
 
 describe('the pull requests', () => {
   it('are those last seen open, the oldest first, and open in the browser', async () => {
-    answer(pastPayload(), pullsPayload([open, closed, pullOf({ url: 'https://github.com/acme/web/pull/1', label: 'acme/web#1', state: 'draft', openedAt: new Date(2026, 11, 2, 12).toISOString() })]))
+    answer(pastPayload(), pullsPayload([open, closed, pullOf({ runList: [runOf('s1', 1, { name: 'Fix the login', link: 'opened' })], url: 'https://github.com/acme/web/pull/1', label: 'acme/web#1', state: 'draft', openedAt: new Date(2026, 11, 2, 12).toISOString() })]))
     await show()
     const waiting = card('2 pull requests last seen open')
-    expect([...waiting.querySelectorAll('.cb-row')].map(row => row.textContent)).toEqual([expect.stringMatching(/web #1.*draft.*opened 20 days ago$/i), expect.stringMatching(/api #9.*opened 4 days ago$/)])
+    expect([...waiting.querySelectorAll('.cb-row')].map(row => row.textContent)).toEqual([expect.stringMatching(/^web #1.*draft.*opened 20 days ago$/i), expect.stringMatching(/^api #9opened 4 days ago$/)])
     fireEvent.click(waiting.querySelector('.cb-row')!)
     expect(mocks.openExternal).toHaveBeenCalledWith('https://github.com/acme/web/pull/1')
     fireEvent.click(within(waiting).getByRole('button', { name: 'See all' }))
