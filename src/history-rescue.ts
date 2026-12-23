@@ -262,8 +262,8 @@ export function callsView(calls: ParsedProviderCall[]): ConversationView {
 /// (BOOKKEEPING left out); `ids/<id>` marks it held, so the same history
 /// evicted again, by two processes, a retried save or a later run, is kept
 /// once. Never throws: an entry that cannot be kept is lost as before and
-/// counted in `failed.jsonl`.
-export async function rescueEntries(cacheDir: string, entries: Iterable<EvictedEntry>): Promise<void> {
+/// counted in `failed.jsonl`. Returns whether all that could be read are held.
+export async function rescueEntries(cacheDir: string, entries: Iterable<EvictedEntry>): Promise<boolean> {
   const pending = new Map<string, { origin: Omit<EvictedEntry, 'read'>; text: string }>()
   for (const { read, ...origin } of entries) {
     try {
@@ -274,16 +274,17 @@ export async function rescueEntries(cacheDir: string, entries: Iterable<EvictedE
       await noteFailure(cacheDir, origin, err)
     }
   }
-  if (pending.size === 0) return
+  if (pending.size === 0) return true
   const at = new Date().toISOString()
   try {
     await prepare(cacheDir)
   } catch (err) {
     for (const { origin } of pending.values()) await noteFailure(cacheDir, origin, err)
-    return
+    return false
   }
-  for (const id of pending.keys()) if (existsSync(join(rescueRoot(cacheDir), 'ids', id))) pending.delete(id)
-  if (pending.size === 0) return
+  const isHeld = (id: string) => existsSync(join(rescueRoot(cacheDir), 'ids', id))
+  for (const id of pending.keys()) if (isHeld(id)) pending.delete(id)
+  if (pending.size === 0) return true
   let batch: Held[] = []
   let bytes = 0
   for (const [id, { origin, text }] of pending) {
@@ -299,6 +300,7 @@ export async function rescueEntries(cacheDir: string, entries: Iterable<EvictedE
     bytes += size
   }
   if (batch.length > 0) await keepBatch(cacheDir, at, batch)
+  return [...pending.keys()].every(isHeld)
 }
 
 // A batch that cannot be written is retried an entry at a time, so one entry

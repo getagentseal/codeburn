@@ -259,7 +259,7 @@ describe('versioned cache file + legacy adoption', () => {
   }
 
   it('writes and reads the version-suffixed directory, never the legacy name', async () => {
-    expect(basename(sessionCacheDir())).toBe(`session-cache.v${CACHE_VERSION}`)
+    expect(basename(sessionCacheDir())).toMatch(new RegExp(`^session-cache\\.v${CACHE_VERSION}-[0-9a-f]{8}$`))
     await saveCache(validCache())
     expect(existsSync(sessionCacheDir())).toBe(true)
     expect(existsSync(join(TMP_DIR, 'session-cache.json'))).toBe(false)

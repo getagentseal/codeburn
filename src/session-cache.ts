@@ -1,5 +1,5 @@
-import { readFile, stat, open, rename, unlink, readdir, mkdir, rm, type FileHandle } from 'fs/promises'
-import { existsSync, readFileSync, unlinkSync } from 'fs'
+import { copyFile, link, readFile, stat, open, rename, unlink, readdir, mkdir, rm, type FileHandle } from 'fs/promises'
+import { constants, existsSync, readFileSync, unlinkSync } from 'fs'
 import { createHash, randomBytes } from 'crypto'
 import { basename, dirname, join, relative } from 'path'
 import { StringDecoder } from 'string_decoder'
@@ -284,6 +284,17 @@ export const CACHE_VERSION = 10
 // be: different binaries (an old launchd menubar, a newer desktop app) each own
 // a distinct layout and can never clobber each other's incompatible schema.
 const CACHE_DIR_NAME = `session-cache.v${CACHE_VERSION}`
+// Versions that parse differently each keep a directory and locks of their own,
+// named after what they parse with (see sessionCacheDir). Up to 0.9.29 they
+// shared the plain name, and each dropped the sections the other had just
+// parsed. A layout bump has to migrate from the newest of these directories.
+const VERSION_DIR = new RegExp(`^session-cache\\.v${CACHE_VERSION}(-[0-9a-f]{8})?$`)
+// The days this version ran on since the version of a directory last did, kept in
+// that directory: its first line is the envelope they were counted from. Days of
+// use are counted, not time, so a break or a wrong clock retires nothing. A
+// version that runs sweeps the file from its own directory.
+const UNUSED_DAYS_FILE = 'unused-days'
+const UNUSED_DAYS_MAX = 14
 // The v9 month shards and the v8 provider shards, each read once by a lossless
 // re-layout.
 const MONTH_SHARD_DIR_NAME = 'session-cache.v9'
@@ -821,9 +832,10 @@ function getLegacyCachePath(): string {
   return join(getCodeburnCacheDir(), LEGACY_CACHE_FILE)
 }
 
-/** Absolute path of the active (version-suffixed) session cache directory. */
+/** Absolute path of the session cache directory of this parse version. */
 export function sessionCacheDir(): string {
-  return join(getCodeburnCacheDir(), CACHE_DIR_NAME)
+  const parsers = createHash('sha256').update(JSON.stringify([PROVIDER_PARSE_VERSIONS, PROVIDER_ENV_VARS])).digest('hex').slice(0, 8)
+  return join(getCodeburnCacheDir(), `${CACHE_DIR_NAME}-${parsers}`)
 }
 
 // A provider's envelope entry names its index; the index names the provider's
@@ -2061,10 +2073,12 @@ export async function loadCache(scope?: CacheLoadScope, dropStale = false, only?
   if (process.env['CODEBURN_CACHE_SCOPE'] === 'all') scope = undefined
   const dir = sessionCacheDir()
   let envelope = await readEnvelope(dir)
+  copyCutShort = false
+  if (!envelope && await startFromNewestVersion(dir)) envelope = await readEnvelope(dir)
   if (!envelope && only) return emptyCache()
   if (!envelope) {
     // A process that loses the re-layout race reads the winner's publish.
-    await migrateMonthShardCache(dir)
+    if (!await migrateMonthShardCache(dir)) await startFromNewestVersion(dir)
     envelope = await readEnvelope(dir)
   }
   if (!envelope) return afterMissingShardCache()
@@ -2216,6 +2230,136 @@ async function loadProvider(state: CacheState, provider: string, section: Provid
   }
 }
 
+// The directories of the other versions that parse into this layout, most
+// recently saved first.
+async function otherVersionDirs(dir: string): Promise<string[]> {
+  const found: Array<{ dir: string; at: number }> = []
+  for (const name of await readdir(dirname(dir)).catch(() => [] as string[])) {
+    const other = join(dirname(dir), name)
+    if (!VERSION_DIR.test(name) || other === dir) continue
+    const saved = await stat(join(other, ENVELOPE_FILE)).catch(() => null)
+    if (saved) found.push({ dir: other, at: saved.mtimeMs })
+  }
+  return found.sort((a, b) => b.at - a.at).map(other => other.dir)
+}
+
+// The first run of a version starts from a copy of the newest directory there
+// is: sections it parses the same way are reused, and the others are read again,
+// keeping what only a cache still holds. Another process can publish to that
+// directory meanwhile and delete files not copied yet, so a pass only counts
+// when the envelope is still the one it began with. File names are never reused,
+// so the next pass copies just the new ones, and those that could not be read.
+// What is still missing after the last pass is read again from its source. A copy
+// cut short, by a full disk say, is left to a later run, and this one saves nothing:
+// it would replace the copy with the little it has read itself.
+let copyCutShort = false
+async function startFromNewestVersion(dir: string): Promise<boolean> {
+  copyCutShort = false
+  const from = (await otherVersionDirs(dir))[0]
+  const own = join(dir, ENVELOPE_FILE)
+  if (!from || existsSync(own)) return false
+  try {
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+    for (let pass = 1; ; pass++) {
+      const envelope = await readEnvelope(from)
+      if (!envelope) return false
+      let missed = false
+      for (const meta of Object.values(envelope.providers)) {
+        const pieces = (await readIndex(from, meta.index))?.pieces
+        if (!pieces) missed = true
+        for (const name of [meta.index, ...Object.values(pieces ?? {}).flatMap(piece => [piece, keysFileName(piece)])]) {
+          if (!await copyCacheFile(join(from, name), join(dir, name))) missed = true
+        }
+      }
+      if (pass < 10 && (missed || (await readEnvelope(from))?.nonce !== envelope.nonce)) {
+        await new Promise(resolve => { setTimeout(resolve, 10 * pass) })
+        continue
+      }
+      const providers = Object.entries(envelope.providers).map(([provider, meta]): [string, EnvelopeProvider] =>
+        [provider, meta.envFingerprint === computeEnvFingerprint(provider) ? meta : { ...meta, complete: undefined }])
+      await writeFileOnce(own, JSON.stringify({ ...envelope, complete: false, providers: Object.fromEntries(providers) }))
+      return true
+    }
+  } catch {
+    copyCutShort = true
+    return false
+  }
+}
+
+// Linked, as a rename would replace what a faster process of the same version has
+// saved since. Not every file system has links.
+async function writeFileOnce(path: string, payload: string): Promise<void> {
+  const staged = `${path}.${randomBytes(8).toString('hex')}.tmp`
+  await writeFileAtomic(staged, payload)
+  try {
+    await link(staged, path)
+  } catch {
+    if (!existsSync(path)) await rename(staged, path)
+  }
+  await unlink(staged).catch(() => {})
+}
+
+// Returns whether `to` holds the file. A full disk ends the copy.
+async function copyCacheFile(from: string, to: string): Promise<boolean> {
+  if (existsSync(to)) return true
+  const temp = `${to}.${randomBytes(8).toString('hex')}.tmp`
+  try {
+    await copyFile(from, temp, constants.COPYFILE_FICLONE)
+    await rename(temp, to)
+    return true
+  } catch (err) {
+    await unlink(temp).catch(() => {})
+    if ((err as NodeJS.ErrnoException).code === 'ENOSPC') throw err
+    return false
+  }
+}
+
+// True on the first run of a day, once this version ran on UNUSED_DAYS_MAX
+// others and the version of `other` on none.
+async function isOutOfUse(other: string): Promise<boolean> {
+  const nonce = (await readEnvelope(other))?.nonce
+  if (!nonce) return false
+  const path = join(other, UNUSED_DAYS_FILE)
+  const [countedFrom, ...counted] = (await readFile(path, 'utf-8').catch(() => '')).split('\n')
+  const days = new Set(countedFrom === nonce ? counted : [])
+  const today = new Date().toISOString().slice(0, 10)
+  if (days.has(today)) return false
+  days.add(today)
+  await writeFileAtomic(path, [nonce, ...days].join('\n')).catch(() => {})
+  return days.size > UNUSED_DAYS_MAX
+}
+
+// Delete the directory of a version out of use, once what may be the last copy
+// is in the rescue area, whatever this version holds itself: entries whose
+// source is gone or has been cut shorter, and those of tools that prune their
+// own history. The directory stays when one cannot be read or kept.
+async function retireVersionDir(old: string): Promise<void> {
+  const envelope = await readEnvelope(old)
+  if (!envelope) return
+  for (const [provider, meta] of Object.entries(envelope.providers)) {
+    const base = await readIndex(old, meta.index)
+    if (!base) return
+    const last = new Map<string, Array<[string, IndexRow]>>()
+    for (const [path, row] of base.rows) {
+      const durable = meta.durable || isDurableCachedSource(provider, path, (row.flags & ROW_DURABLE) !== 0)
+      const source = durable ? null : await stat(path).catch(() => null)
+      if (!source || source.size < row.fingerprint.sizeBytes) pushTo(last, row.day, [path, row])
+    }
+    const entries: EvictedEntry[] = []
+    for (const [day, rows] of last) {
+      const texts = await readMemberTexts(join(old, base.pieces[day] ?? ''), rows)
+      for (const [path] of rows) {
+        const text = texts.get(path)
+        if (text === undefined) return
+        entries.push({ tool: provider, family: 'session-cache', version: CACHE_VERSION, path, reason: 'superseded', read: () => text })
+      }
+    }
+    if (!await rescueEntries(dirname(old), entries)) return
+  }
+  if ((await readEnvelope(old))?.nonce !== envelope.nonce) return
+  await retryCacheFileMutation(() => rm(old, { recursive: true, force: true }))
+}
+
 // The piece directory is absent/unreadable. Prefer a LOSSLESS re-layout of the
 // newest prior layout that is present (v9 is handled by loadCache itself, then
 // v8 provider shards, then the v7 single file — all hold the current turn shape,
@@ -2348,6 +2492,7 @@ async function migrateMonthShardCache(dir: string): Promise<boolean> {
       await yieldToEventLoop()
     }
     if (await readEnvelope(dir)) throw new Error('another process published first')
+    if (!existsSync(join(v9, ENVELOPE_FILE))) throw new Error('another version moved the shards first')
     const envelope: CacheEnvelope = { version: CACHE_VERSION, complete: prior.complete === true, nonce: randomBytes(8).toString('hex'), providers }
     await writeFileAtomic(join(dir, ENVELOPE_FILE), JSON.stringify(envelope))
   } catch {
@@ -2762,6 +2907,7 @@ function entryContinues(provider: string, before: CachedFile, after: CachedFile 
 
 export async function saveCache(cache: SessionCache, verifyStillOwner?: () => Promise<boolean>): Promise<boolean> {
   const dir = sessionCacheDir()
+  if (copyCutShort) throw new Error('the first copy of the session cache was cut short')
   if (!existsSync(dir)) await mkdir(dir, { recursive: true, mode: 0o700 })
   const state = stateOf(cache)
 
@@ -3174,6 +3320,9 @@ export async function cleanupOrphanedTempFiles(): Promise<void> {
         if (now - s.mtimeMs > UNREFERENCED_SHARD_MAX_AGE_MS) await retireOldLayout(old, version, () => rm(old, { recursive: true, force: true }))
       } catch {}
     }
+    for (const other of await otherVersionDirs(dir)) {
+      if (await isOutOfUse(other)) await retireVersionDir(other)
+    }
   }
 
   try {
@@ -3182,6 +3331,7 @@ export async function cleanupOrphanedTempFiles(): Promise<void> {
         await unlinkIfOlderThan(join(dir, entry), TEMP_FILE_MAX_AGE_MS, now)
         continue
       }
+      if (entry === UNUSED_DAYS_FILE) await unlink(join(dir, entry))
       if (!envelope || referenced.has(entry)) continue
       await unlinkIfOlderThan(join(dir, entry), UNREFERENCED_SHARD_MAX_AGE_MS, now)
     }
@@ -3191,14 +3341,13 @@ export async function cleanupOrphanedTempFiles(): Promise<void> {
 // ── Hydration Lock ─────────────────────────────────────────────────────
 //
 // Advisory, cross-process coordination for the expensive cold hydration. When
-// two live processes (e.g. an old launchd menubar and the desktop app) both
+// two live processes of one version (e.g. the menubar and the desktop app) both
 // cold-start against the same cache dir, without this they each parse full
 // history and race their writes. The first to arrive creates the lock and
 // hydrates; a second live process waits for release, then reads the now-warm
 // cache instead of re-parsing. It is strictly an optimization: on any
 // uncertainty we proceed with the parse, so it can never wedge a cold start.
 
-const HYDRATION_LOCK_FILE = 'hydrating.lock'
 const LOCK_FRESH_MS = 15 * 60_000
 const LOCK_WAIT_MAX_MS = 10 * 60_000
 const LOCK_POLL_MS = 250
@@ -3209,7 +3358,7 @@ export type HydrationHandle = { waited: boolean; release: () => Promise<void> }
 const NOOP_HANDLE: HydrationHandle = { waited: false, release: async () => {} }
 
 function lockPath(): string {
-  return join(getCodeburnCacheDir(), HYDRATION_LOCK_FILE)
+  return `${sessionCacheDir()}.hydrating.lock`
 }
 
 // Our own pid never counts as a foreign holder: a same-process lock is either
