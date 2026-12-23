@@ -288,6 +288,8 @@ export type ClassifiedTurn = ParsedTurn & {
   /// holds the turn's first call carries the turn's weight; this one only cost
   /// (it reads as no edits and no retries).
   projectContinuation?: boolean
+  /// When a turn that was cut to a period or a filter began: its `timestamp` is then that of the first call left.
+  promptedAt?: string
 }
 
 export type SessionSourceMetadata = {

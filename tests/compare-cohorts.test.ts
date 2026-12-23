@@ -150,6 +150,10 @@ describe('extractCohortObservations', () => {
     helper.sessions[0]!.lineage = { role: 'child', evidence: 'provider-recorded', parentSessionId: 'main' }
     const edits = extractCohortObservations({ projects: [app, helper] }).perModel.get('model-a')!
     expect(edits.map(({ project, sessionId, listed }) => [project, sessionId, listed])).toEqual([['app', 'main', undefined], ['site', 'helper', { project: 'app', sessionId: 'main' }]])
+    // Also where the session itself went on in another project: the list has it once.
+    const moved = makeProject('main', [makeTurn('model-a', 1)], 'docs')
+    for (const project of [app, moved]) project.sessions[0]!.projectSplit = { primaryProject: 'app', primaryProjectPath: '/work/app', primary: project === app }
+    expect(extractCohortObservations({ projects: [app, moved, helper] }).perModel.get('model-a')!.map(({ listed }) => listed)).toEqual([undefined, undefined, { project: 'app', sessionId: 'main' }])
   })
 
   it('retains supplementary spend and tokens without giving it behavioral ownership', () => {

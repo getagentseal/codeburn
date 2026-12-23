@@ -2,6 +2,8 @@
 // Only a command is cached, never its result, so a failed push or merge still
 // counts.
 
+import { BASH_COMMAND_CAP } from './types.js'
+
 // A description names its PR with a `PR` prefix or a /pull/N URL. A bare `#22`
 // is too often an issue, a worker number, or the PR a fix grew out of.
 const NAMED_PR_RE = /\bPR\s*#?(\d{1,6})\b|github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/g
@@ -39,14 +41,40 @@ const GH_PR_RE = new RegExp(String.raw`${AT_CMD}gh\s+pr\s+([a-z-]+)([^|;&\n]*)`,
 const PR_ARG_VERBS = new Set(['view', 'diff', 'checkout', 'checks', 'merge', 'review', 'edit', 'comment', 'close', 'reopen', 'ready'])
 const READ_VERBS = new Set(['view', 'diff', 'checkout', 'review'])
 const PR_URL_RE = /github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/
-// Searching a file for a PR's address does nothing to the PR.
-const ASKS_GITHUB_RE = new RegExp(String.raw`${AT_CMD}(?:gh|curl)\s`)
+// Searching for a PR's address or writing it down does nothing to the PR.
+const ONLY_TEXT_RE = new RegExp(String.raw`(?:${AT_CMD}(?:[ef]?grep|rg|ag|sed|awk|echo|printf)|${GIT}(?:grep|commit|log(?=[^|;&\n]*--grep)))\s(?:"(?:\\[\s\S]|\$(?!\()|[^"\\$])*"|'[^']*'|[^"'|;&\n])*`, 'g')
 const API_PR_RE = /\/pulls?\/(\d+)\b/g
 
 // A here-document's body is text being written (a test, a page), not a command
-// that ran; one the cache cut off has no end. The rest of its first line runs.
-const HEREDOC_RE = /((?<!<)<<(?!<)-?[ \t]*(['"]?)([\w-]+)\2[^\n]*)[\s\S]*?(?:\n[ \t]*\3[ \t]*(?=\n|$)|$)/g
-const ran = (cmd: string): string => cmd.includes('<<') && cmd.includes('\n') ? cmd.replace(HEREDOC_RE, '$1') : cmd
+// that ran, unless a shell reads it. `<<` alone can be a shift, a stream or
+// quoted text, so one without its end counts only where the cache cut the
+// command off and its word looks like one.
+const HEREDOC_RE = /(?<!<)<<(?!<)(-?)[ \t]*(?:(['"])([^\n]+?)\2|\\?([^\s'"\\;&|<>()]+))/g
+const SHELL_RE = /(?:^|[\s"'/])(?:ba|z|da|k)?sh(?:\s+-s\s.*|(?:\s+-\S+|\s+pipefail)*)["']?\s*$|^\s*ssh(?:\s+-\w+)*\s+[^\s-]\S*\s*$/
+
+function ran(cmd: string): string {
+  if (!cmd.includes('<<') || !cmd.includes('\n')) return cmd
+  const lines = cmd.split('\n'), kept: string[] = []
+  // A line that also closes a `$(` still ends one for some shells.
+  const ends = lines.map(text => text.trimEnd().split(')')[0]!)
+  const tabbed = ends.map(text => text.replace(/^\t+/, '')), indented = ends.map(text => text.trimStart())
+  for (let i = 0; i < lines.length;) {
+    const line = lines[i++]!
+    kept.push(line)
+    for (const m of line.matchAll(HEREDOC_RE)) {
+      const word = m[3] ?? m[4]!
+      let end = (m[1] ? tabbed : ends).indexOf(word, i)
+      if (end < 0) end = indented.indexOf(word, i)
+      if (end < 0 && cmd.length >= BASH_COMMAND_CAP && (m[2] || /^[A-Z_]/.test(word))) end = lines.length
+      if (end < 0) continue
+      const reader = line.slice(0, m.index).split(/[;&|]/).pop()!, piped = /^[^;&|]*\|([^;&]*)/.exec(line.slice(m.index + m[0].length))?.[1]
+      if (SHELL_RE.test(reader) || (piped && SHELL_RE.test(piped))) continue
+      i = end
+      if (i === lines.length) break
+    }
+  }
+  return kept.join('\n')
+}
 
 const unquote = (s: string): string => s.replace(/"[^"]*"|'[^']*'/g, ' ')
 
@@ -122,43 +150,55 @@ function* words(text: string): Generator<string | undefined> {
 const TITLED_RE = new RegExp(String.raw`${AT_CMD}gh\s+pr\s+(create|edit)(?=\s)`, 'g')
 
 /// What PRs were called when they were opened or renamed, by URL. `turns` in order, `refs` the PRs each one was on:
-/// a create is paired with the one that is new in its turn, several with several by number.
-export function prTitles(turns: Iterable<{ refs?: readonly string[]; commands: readonly string[] }>): Record<string, string> {
+/// a create is paired with the one that is new in its turn, several with several by number. One the `prompt` names
+/// was there before.
+export function prTitles(turns: Iterable<{ refs?: readonly string[]; prompt?: string; commands: readonly string[] }>): Record<string, string> {
   const titles: Record<string, string> = {}, seen = new Set<string>()
   const numberOf = (url: string): number => Number(PR_URL_RE.exec(url)?.[3])
-  for (const { refs = [], commands } of turns) {
-    const fresh = refs.filter(url => !seen.has(url)).sort((a, b) => numberOf(a) - numberOf(b))
-    for (const url of fresh) seen.add(url)
-    const created: Array<string | undefined> = [], renamed: Array<[number, string]> = []
+  const repoOf = (url: string): string | undefined => PR_URL_RE.exec(url)?.slice(1, 3).join('/').toLowerCase()
+  for (const { refs = [], prompt = '', commands } of turns) {
+    const old = new Set([...prompt.matchAll(new RegExp(PR_URL_RE.source, 'g'))].map(m => `https://${m[0]}`))
+    const fresh = refs.filter(url => !seen.has(url) && !old.has(url)).sort((a, b) => numberOf(a) - numberOf(b))
+    for (const url of refs) seen.add(url)
+    const created: Array<{ title?: string; repo?: string }> = [], renamed: Array<{ number: number; title: string; repo?: string }> = []
     for (const cmd of commands) {
       if (!cmd.includes('gh pr')) continue
       const text = ran(cmd)
       for (const m of text.matchAll(TITLED_RE)) {
         const args = [...words(text.slice(m.index + m[0].length))]
-        const at = args.findIndex(arg => arg === '--title' || arg === '-t'), joined = args.find(arg => arg?.startsWith('--title='))
-        const title = (at >= 0 ? args[at + 1] : joined?.slice('--title='.length))?.replace(/\s+/g, ' ').trim().slice(0, 300) || undefined
-        if (m[1] === 'create') created.push(title)
-        else if (title && args[0]) renamed.push([Number(PR_URL_RE.exec(args[0])?.[3] ?? args[0].replace('#', '')), title])
+        const option = (name: string, short: string): string | undefined => {
+          const at = args.findIndex(arg => arg === name || arg === short)
+          return at >= 0 ? args[at + 1] : args.find(arg => arg?.startsWith(`${name}=`))?.slice(name.length + 1)
+        }
+        const title = option('--title', '-t')?.replace(/\s+/g, ' ').trim().slice(0, 300) || undefined
+        const repo = option('--repo', '-R')?.split('/').slice(-2).join('/').toLowerCase()
+        if (m[1] === 'create') created.push({ title, repo })
+        else if (title && args[0]) renamed.push({ number: Number(PR_URL_RE.exec(args[0])?.[3] ?? args[0].replace('#', '')), title, repo: repoOf(args[0]) ?? repo })
       }
     }
-    // One that failed was run again.
-    const own = fresh.length === 1 ? created.slice(-1) : fresh.length === created.length ? created : []
-    own.forEach((title, i) => { if (title) titles[fresh[i]!] = title })
-    for (const [number, title] of renamed) {
-      const named = [...seen].filter(url => numberOf(url) === number)
+    for (const repo of new Set(fresh.map(repoOf))) {
+      const urls = fresh.filter(url => repoOf(url) === repo)
+      const own = created.filter(one => one.repo ? one.repo === repo : urls.length === fresh.length)
+      // One that failed was run again.
+      const paired = urls.length === 1 ? own.slice(-1) : urls.length === own.length ? own : []
+      paired.forEach(({ title }, i) => { if (title) titles[urls[i]!] = title })
+    }
+    for (const { number, title, repo } of renamed) {
+      const named = [...seen].filter(url => numberOf(url) === number && (!repo || repoOf(url) === repo))
       if (named.length === 1) titles[named[0]!] = title
     }
   }
   return titles
 }
 
-/// PR numbers a command names: `gh pr <verb> N`, a PR URL or an API path it asks GitHub for.
+/// PR numbers a command names: `gh pr <verb> N`, a PR URL or an API path, unless it only searches for that or writes it down.
 export function prNumbersIn(cmd: string): Set<number> {
   const out = new Set<number>()
   for (const c of ghPrCommands(cmd)) if (c.number !== undefined) out.add(c.number)
-  if (!cmd.includes('/pull') || !ASKS_GITHUB_RE.test(ran(cmd))) return out
-  for (const m of ran(cmd).matchAll(API_PR_RE)) out.add(Number(m[1]))
-  for (const m of ran(cmd).matchAll(new RegExp(PR_URL_RE.source, 'g'))) out.add(Number(m[3]))
+  if (!cmd.includes('/pull')) return out
+  const text = ran(cmd).replace(ONLY_TEXT_RE, ' ')
+  for (const m of text.matchAll(API_PR_RE)) out.add(Number(m[1]))
+  for (const m of text.matchAll(new RegExp(PR_URL_RE.source, 'g'))) out.add(Number(m[3]))
   return out
 }
 

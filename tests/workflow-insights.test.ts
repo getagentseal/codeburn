@@ -182,6 +182,16 @@ describe('medianTimeToFirstEditMs', () => {
     expect(medianTimeToFirstEditMs([project([cut])], true)).toBeNull()
   })
 
+  it('takes what a tool sent in between, like the report of a helper, for no prompt', () => {
+    const asked = turn({ userMessage: 'fix the bug', timestamp: '2026-05-05T10:00:00.000Z', calls: [call({ timestamp: '2026-05-05T10:01:00.000Z' })] })
+    const sent = (userMessage: string) => turn({ userMessage, timestamp: '2026-05-05T10:20:00.000Z', calls: [edit('2026-05-05T10:21:00.000Z')] })
+    const from = (...turns: ClassifiedTurn[]) => medianTimeToFirstEditMs([project([session('s1', turns)])], true)
+    expect(from(asked, sent('<task-notification>\n<task-id>x</task-id>\n</task-notification>'))).toBe(21 * 60_000)
+    expect(from(asked, sent('This session is being continued from a previous conversation that ran out of context.'))).toBe(21 * 60_000)
+    expect(from(asked, sent('<command-name>/fix</command-name>'))).toBe(60_000)
+    expect(from(sent('<task-notification>\n<task-id>x</task-id>\n</task-notification>'))).toBeNull()
+  })
+
   it('excludes sessions with no edits (not counted as zero)', () => {
     const withEdit = session('s1', [turn({ timestamp: '2026-05-05T00:00:00.000Z', calls: [edit('2026-05-05T00:00:20.000Z')] })])
     const noEdit = session('s2', [turn({ timestamp: '2026-05-05T00:00:00.000Z', calls: [call({ tools: ['Read'], timestamp: '2026-05-05T00:05:00.000Z' })] })])

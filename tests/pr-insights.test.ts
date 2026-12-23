@@ -3,14 +3,15 @@ import { appendFile, mkdtemp, mkdir, writeFile, rm } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
 
-import { parseAllSessions, clearSessionCache } from '../src/parser.js'
+import { parseAllSessions, clearSessionCache, filterProjectsByDateRange } from '../src/parser.js'
 import { loadPricing } from '../src/models.js'
 import { nameRuns } from '../src/session-name.js'
 import { buildPrAttribution, foldedSessionRows } from '../src/sessions-report.js'
 import { buildMenubarPayloadForRange } from '../src/usage-aggregator.js'
 import { buildSessionWhy } from '../src/session-why.js'
 import { createHead, ghPrCommands, isCommit, isPush, namedPr, prNumbersIn, prTitles, pushes, readsCode, rounds } from '../src/pr-signals.js'
-import type { ProjectSummary } from '../src/types.js'
+import { BASH_COMMAND_CAP, type ProjectSummary } from '../src/types.js'
+import { medianTimeToFirstEditMs } from '../src/workflow-insights.js'
 
 // One orchestrator session in the shape Claude Code writes it: pr-link entries,
 // Agent spawns with their results, subagent transcripts whose first user line is
@@ -232,6 +233,15 @@ describe('local PR signals', () => {
     expect(nameRuns(rows, [])).toEqual(rows)
   })
 
+  it('counts the first edit from its prompt also when the period starts in between', async () => {
+    const at = (time: string) => `2026-10-12T${time}:00.000Z`, day = (from: string, to: string) => ({ start: new Date(at(from)), end: new Date(at(to)) })
+    await writeFile(join(configDir, 'projects', 'prins-proj', 'late.jsonl'), user(at('11:50'), 'fix the bug') + asst(at('11:55'), []) + asst(at('12:05'), []) + asst(at('12:10'), [{ name: 'Edit', input: { file_path: `${CWD}/a.ts`, old_string: 'a', new_string: 'b' } }]))
+    clearSessionCache()
+    const cut = await parseAllSessions(day('12:00', '13:00'), 'all'), whole = await parseAllSessions(day('11:00', '13:00'), 'all')
+    expect([cut, filterProjectsByDateRange(filterProjectsByDateRange(whole, day('11:52', '13:00')), day('12:00', '13:00'))].map(projects => medianTimeToFirstEditMs(projects, true))).toEqual([20 * 60_000, 20 * 60_000])
+    expect(cut[0]!.sessions[0]!.turns[0]!.timestamp).toBe(at('12:05'))
+  })
+
   it('says how long the first edit took, from the start and from its own prompt', async () => {
     const at = '2026-10-10T11:00:00.000Z'
     await appendFile(join(configDir, 'projects', 'prins-proj', `${PARENT}.jsonl`), user(at, 'now change it') + asst('2026-10-10T11:02:00.000Z', [{ name: 'Edit', input: { file_path: `${CWD}/a.ts`, old_string: 'a', new_string: 'b' } }]))
@@ -286,7 +296,8 @@ describe('pr-signals command reading', () => {
 
   it('takes no command and no PR from a file that a command writes', () => {
     const script = ["cat > a.test.ts <<'E'", "bash('gh pr close 11')", 'then gh pr merge 11, git push origin fix/y, git commit, git diff', "const url = 'https://github.com/o/r/pull/11'", 'E'].join('\n')
-    for (const cmd of [script, script.slice(0, -2)]) {
+    const cutOff = (cmd: string) => cmd.padEnd(BASH_COMMAND_CAP, 'x\n').slice(0, BASH_COMMAND_CAP)
+    for (const cmd of [script, script.replaceAll('\n', '\r\n'), cutOff(script.slice(0, -2)), cutOff(`cat > a <<A - <<'E'\nx\nA\n${script.slice(script.indexOf('\n') + 1, -2)}`)]) {
       expect([...prNumbersIn(cmd)]).toEqual([])
       expect([ghPrCommands(cmd), pushes(cmd), isCommit(cmd), readsCode(cmd)]).toEqual([[], [], false, false])
     }
@@ -297,6 +308,75 @@ describe('pr-signals command reading', () => {
     expect([...prNumbersIn('U=https://github.com/o/r/pull/16; gh pr view $U')]).toEqual([16])
     expect([...prNumbersIn('curl -s https://api.github.com/repos/o/r/pulls/17')]).toEqual([17])
     expect(isCommit("git commit -F - <<'E'\nfix: x\nE")).toBe(true)
+  })
+
+  it.each([
+    'git fetch origin refs/pull/12/head:pr-12',
+    'git merge refs/pull/12/head',
+    'git log refs/pull/12/head | grep fix',
+    '/opt/homebrew/bin/gh api repos/o/r/pulls/12',
+    'gh.exe api repos/o/r/pulls/12',
+    'curl.exe -s https://api.github.com/repos/o/r/pulls/12',
+    '"$GH" api repos/o/r/pulls/12',
+    'hub checkout https://github.com/o/r/pull/12',
+    'wget -qO- https://github.com/o/r/pull/12.diff',
+    'open https://github.com/o/r/pull/12',
+    './scripts/review-pr.sh https://github.com/o/r/pull/12',
+    'echo "$(gh api repos/o/r/pulls/12)"',
+    `grep -c 'a"b' x; gh api repos/o/r/pulls/12`,
+  ])('has the pull request a command works on: %s', cmd => {
+    expect([...prNumbersIn(cmd)]).toEqual([12])
+  })
+
+  it.each([
+    'grep "o/r/pull/12" log; gh auth status',
+    'gh auth status && rg -n "a|github.com/o/r/pull/12" src',
+    'curl -s x.dev | grep -E "say \\"|/pull/12"',
+    'git log --oneline --grep "o/r/pull/12"; curl x.dev',
+    'git -C app grep -n /pull/12; gh auth status',
+    'git commit -m "Follows https://github.com/o/r/pull/12; see there" && gh pr create --fill',
+    'echo "https://github.com/o/r/pull/12" >> notes; gh auth status',
+    `sed -i 's|x|https://github.com/o/r/pull/12|' CHANGELOG.md && gh auth status`,
+    "gh auth status; cat > a.md <<'E'\nhttps://github.com/o/r/pull/12\nE",
+  ])('has none for a command that only looks for its address or writes it down: %s', cmd => {
+    expect([...prNumbersIn(cmd)]).toEqual([])
+  })
+
+  const NEXT = 'git push origin fix/x\ngh pr merge 12 --squash'
+  it.each([
+    ['a shift', `size=$((1 << 20))\n${NEXT}`],
+    ['a shift in a script', `python3 -c "\nx = 1 << n\nprint(x)"\n${NEXT}`],
+    ['a stream in a search', `grep -rn "cout << value" src\n${NEXT}`],
+    ['the sign in a message', `git commit -m "Handle << in the lexer"\n${NEXT}`],
+    ['a here-string', `cat <<< EOF\n${NEXT}`],
+    ['a here-document with Windows line ends', `cat > a <<'EOF'\r\nx\r\nEOF\r\n${NEXT.replace('\n', '\r\n')}\r\n`],
+    ['one that is closed with what follows', `git commit -m "$(cat <<'EOF'\nfix: x\nEOF)" && ${NEXT}`],
+    ['one closed after tabs, before one that is not', `cat > a <<-EOF\n\tgh pr merge 13\n\tEOF\n${NEXT}\ncat > b <<EOF\nx\nEOF`],
+    ['a shell that reads it', `bash <<'EOF'\n${NEXT}\nEOF`],
+    ['a shell with options that reads it', `cd app && sudo /bin/bash -euo pipefail -s <<EOF 2>&1 | tail -3\n${NEXT}\nEOF`],
+    ['a shell it is piped into', `cat <<'EOF' | bash -s -- --now\n${NEXT}\nEOF`],
+    ['a shell on another machine', `ssh -T box 'bash -s' <<'EOF'\ncat > a <<'E'\ngh pr merge 13\nE\n${NEXT}\nEOF`],
+    ['another machine', `ssh box <<EOF\n${NEXT}\nEOF`],
+  ])('still sees the commands after %s', (_what, cmd) => {
+    const numbers = (text: string) => ghPrCommands(text).map(c => c.number)
+    expect([pushes(cmd), numbers(cmd)]).toEqual([[['fix/x']], [12]])
+    const long = cmd.replace('git push', `: ${'x'.repeat(BASH_COMMAND_CAP)}\ngit push`)
+    expect([pushes(long), numbers(long)]).toEqual([[['fix/x']], [12]])
+  })
+
+  it.each([
+    ['a word with a backslash', `cat > t.sh <<\\EOF\ngh pr merge 13\nEOF`],
+    ['a word with a dot', `cat > t.sh <<'END.SH'\ngh pr merge 13\nEND.SH`],
+    ['a word with a space', `cat > t.sh <<"END OF"\ngh pr merge 13\nEND OF`],
+    ['a second one on its line', `diff <(cat <<A) <(cat <<B)\nx\nA\ngh pr merge 13\nB`],
+    ['its own end word further in', `cat > t.sh <<'EOF'\n  EOF\ngh pr merge 13\nEOF`],
+    ['an end that is further in', `cat > t.sh <<'EOF'\n  gh pr merge 13\n  EOF`],
+  ])('takes no command from a here-document with %s', (_what, cmd) => {
+    expect(ghPrCommands(`${cmd}\n${NEXT}`).map(c => c.number)).toEqual([12])
+  })
+
+  it('still sees the commands after a shift by a constant', () => {
+    expect(pushes(`echo $((1 << BITS))\n${NEXT}`)).toEqual([['fix/x']])
   })
 
   it('leaves a link the tool made as that when a helper only wrote its address into a test', async () => {
@@ -362,6 +442,16 @@ describe('the title of a pull request', () => {
       { commands: ['gh pr edit 8 --title "Renamed"', `gh pr edit ${pr(5)} -t "Of someone else"`, 'gh pr edit 77 --title "Never seen"', 'gh pr edit --title "No number"'] },
     ]
     expect(prTitles(turns)).toEqual({ [pr(5)]: 'Of someone else', [pr(8)]: 'Renamed', [pr(9)]: 'Second', [pr(10)]: 'Again' })
+  })
+
+  it('is never that of a pull request in another repository, or of one the prompt already named', () => {
+    const other = 'https://github.com/other/repo/pull/5'
+    const read = (...turns: Array<{ refs?: string[]; prompt?: string; commands: string[] }>) => prTitles(turns)
+    expect(read({ refs: [pr(5)], commands: ['gh pr create -R other/repo --title "Elsewhere"', 'gh pr edit 5 --repo=other/repo --title "There"', `gh pr edit ${other} -t "By address"`] })).toEqual({})
+    expect(read({ refs: [pr(5), other], commands: ['gh pr create -R other/repo -t "There"', 'gh pr create --repo O/R -t "Here"'] })).toEqual({ [pr(5)]: 'Here', [other]: 'There' })
+    expect(read({ refs: [pr(5), other], commands: ['gh pr create -t "One"', 'gh pr create -t "Two"'] })).toEqual({})
+    expect(read({ refs: [pr(5)], prompt: `Go on with ${pr(5)}`, commands: ['gh pr create --title "Failed, there is one"'] })).toEqual({})
+    expect(read({ refs: [pr(5), pr(50)], prompt: `As in ${pr(5)}`, commands: ['gh pr create --title "The new one"'] })).toEqual({ [pr(50)]: 'The new one' })
   })
 
   it('reads a long command in a moment', () => {

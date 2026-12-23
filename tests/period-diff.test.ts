@@ -135,6 +135,15 @@ describe('buildPeriodDiffReport — acceptance fixture', () => {
     expect(diffSessions(projectsA, projectsB, 'model', 'model-y', true)).toMatchObject([{ sessionId: 'main', name: 'The search', costA: 4, costB: 11 }])
   })
 
+  it('lists one session of each account where two have the same id, as the session list does', () => {
+    const of = (id: string, costUSD: number) => ({ ...makeSession({ sessionId: 'shared', costUSD, calls: 1 }), source: { id, label: id, path: id, kind: 'claude-config' as const } })
+    const projectsA = [makeProject('/work/app', [of('one', 3)])], projectsB = [makeProject('/work/app', [of('one', 4), of('two', 5)])]
+    expect(buildPeriodDiffReport({ provider: 'all', rangeA: RANGE_A, rangeB: RANGE_B, projectsA, projectsB }).listedSessions).toEqual({ A: 1, B: 2 })
+    const rows = diffSessions(projectsA, projectsB, 'project', '/work/app', true)
+    expect(rows).toMatchObject([{ costA: 0, costB: 5 }, { costA: 3, costB: 4 }])
+    expect(new Set(rows.map(row => row.identity)).size).toBe(2)
+  })
+
   it('adds multiple summaries of the same canonical project instead of overwriting', () => {
     const one = makeProject('/work/app', [makeSession({ sessionId: 'one', costUSD: 3, calls: 1 })])
     const two = makeProject('/work/app', [makeSession({ sessionId: 'two', costUSD: 5, calls: 1 })])
@@ -335,6 +344,8 @@ describe('sessions spanning the A/B boundary', () => {
     expect(diffSessions(projectsA, projectsB, 'project', '/home')).toMatchObject([{ sessionId: 'moved-1', costA: 30, costB: 5 }])
     const unsplitA = [makeProject('/home', [makeSession({ sessionId: 'moved-1', model: 'model-x', costUSD: 30, calls: 1 })])]
     expect(diffSessions(unsplitA, projectsB, 'project', '/home')).toMatchObject([{ sessionId: 'moved-1', costA: 30, costB: 5 }])
+    expect(diffSessions(projectsA, projectsB, 'model', 'model-x', true)).toMatchObject([{ sessionId: 'moved-1', costA: 40, costB: 55 }])
+    expect(buildPeriodDiffReport({ provider: 'all', rangeA: RANGE_A, rangeB: RANGE_B, projectsA, projectsB }).listedSessions).toEqual({ A: 1, B: 1 })
   })
 
   it('drills by model across projects and by project across models', () => {

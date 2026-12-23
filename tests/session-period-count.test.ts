@@ -135,6 +135,10 @@ describe('buildPayloadProjects session counts', () => {
     const rowOf = rowFinder(foldedSessionRows(mergeProjectSplits(live)))
     expect(buildPayloadProjects(live, null, '/Users/synthetic', null, undefined, rowOf)[0]).toMatchObject({ sessions: 4, listedSessions: 2 })
     expect(buildPayloadProjects(live, null, '/Users/synthetic')[0]).not.toHaveProperty('listedSessions')
+    // Only saved days know this project: how many it had, but not how the list would show them.
+    const gone = buildPayloadProjects([], [cacheDay('2026-09-02', 1, 0.006, path)], '/Users/synthetic', undefined, undefined, rowOf)[0]
+    expect(gone).toMatchObject({ sessions: 1 })
+    expect(gone).not.toHaveProperty('listedSessions')
   })
 
   it('same-provider distinct session ids stay two', () => {
