@@ -63,7 +63,7 @@ function Course({ months, label }: { months: Merged[]; label: string }) {
   // Where the line rises on, a number above its dot would stand in the line.
   const under = months.map(({ cost }, i) => {
     const near = [months[i - 1]?.cost, months[i + 1]?.cost].filter(next => next != null)
-    return cost !== null && cost / top > 0.14 && near.reduce((sum, next) => sum + next - cost, 0) > 0
+    return cost !== null && cost / top > 0.12 && near.reduce((sum, next) => sum + next - cost, 0) > 0
   })
   const x = (i: number) => (i + 0.5) / months.length * 100, y = (cost: number) => 100 - cost / top * 100
   const line = months.map(({ cost }, i) => cost === null ? '' : `${months[i - 1]?.cost == null ? 'M' : 'L'}${x(i)} ${y(cost)}`).join('')

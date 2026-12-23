@@ -182,7 +182,7 @@ describe('the lines', () => {
   })
 
   it('name what is not on main and what is left out', async () => {
-    checked(sampleReport({ notOnMain: { commits: 1, added: 1_200 }, leftOut: { lines: 1, sessions: 2, commits: { dropped: 0, 'no-main': 0, 'partial-clone': 0, gone: 1, unreadable: 0, unclear: 0, time: 4 } } }))
+    checked(sampleReport({ notOnMain: { commits: 1, added: 1_200 }, leftOut: { lines: 1, sessions: 2, commits: { others: 0, dropped: 0, 'no-main': 0, 'partial-clone': 0, gone: 1, unreadable: 0, unclear: 0, time: 4 } } }))
     await show()
     expect(terms()['Not on the main branch']).toBe('1,200 lines in 1 commit, not counted until they are merged')
     const left = screen.getByText('What is left out').closest('details')!
@@ -561,7 +561,7 @@ describe('the page', () => {
 
   it.each(LOCALES)('is whole in %s, without a key or a hole', async locale => {
     setCurrentLocale(locale)
-    checked(sampleReport({ notOnMain: { commits: 1, added: 9 }, leftOut: { lines: 1, sessions: 2, commits: { dropped: 1, 'no-main': 1, 'partial-clone': 2, gone: 1, unreadable: 2, unclear: 1, time: 4 } } }))
+    checked(sampleReport({ notOnMain: { commits: 1, added: 9 }, leftOut: { lines: 1, sessions: 2, commits: { others: 1, dropped: 1, 'no-main': 1, 'partial-clone': 2, gone: 1, unreadable: 2, unclear: 1, time: 4 } } }))
     await show({ filtered: true })
     expect(text()).not.toMatch(/next\.|undefined|NaN|[{}]/)
     expect(text()).not.toMatch(/[\u2013\u2014]/)

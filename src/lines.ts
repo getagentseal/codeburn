@@ -14,8 +14,10 @@ import { computeYield, isPartialClone, judgeKnownCommits, listGit, mainTips, YIE
 /** All repositories together get this long after the commits are found; the ones not reached are left out and named as such. */
 const READING_MS = 4 * 60_000
 const MONTHS = 12
+/** The session's own commit call made it, or it was only made while the session ran. */
+const MADE_HERE: readonly YieldEvidence[] = ['recorded', 'confirmed', 'commit-call'], BY_TIME: readonly YieldEvidence[] = ['time-window', 'family']
 
-export const LINES_LEFT_OUT = ['dropped', 'no-main', 'partial-clone', 'gone', 'unreadable', 'unclear', 'time'] as const
+export const LINES_LEFT_OUT = ['others', 'dropped', 'no-main', 'partial-clone', 'gone', 'unreadable', 'unclear', 'time'] as const
 export type LinesLeftOut = typeof LINES_LEFT_OUT[number]
 
 type Count = { commits: number; added: number }
@@ -101,8 +103,10 @@ export async function computeLines(range: DateRange, provider = 'all', include: 
     leftOut: { lines: 0, commits: left, sessions: [...verdicts.values()].filter(isUnnamed).length },
   }
 
+  const others = byOthers(all)
+  unread.push({ reason: 'others', shas: [...others].map(entry => entry.sha) })
   const repos: Array<{ repo: string; entries: Entry[]; tips: Array<{ sha: string; at: number }> }> = []
-  for (const [repo, entries] of groupBy(all, entry => entry.repo)) {
+  for (const [repo, entries] of groupBy(all.filter(entry => !others.has(entry)), entry => entry.repo)) {
     try {
       const tips = isPartialClone(repo) ? null : mainTips(repo)
       if (tips?.length) {
@@ -175,6 +179,7 @@ export async function computeLines(range: DateRange, provider = 'all', include: 
 }
 
 const LEFT_OUT_WORDS: Record<LinesLeftOut, string> = {
+  'others': 'that someone else made while a session ran',
   'dropped': 'that no branch has any more and that were not found on main',
   'no-main': 'in repositories with no main branch',
   'partial-clone': 'in partial clones, which do not hold every file',
@@ -210,6 +215,36 @@ export function formatLines(report: LinesReport): string {
     ...left.length > 0 ? ['', 'Not counted:', ...left.map(text => `  ${text}`)] : [],
     '',
   ].join('\n')
+}
+
+/**
+ * Those tied to a session by nothing but the time and written by someone else.
+ * Whose computer this is: the name and email git has here, and those of the
+ * commits that sessions are known to have made themselves.
+ */
+function byOthers(all: readonly Entry[]): Set<Entry> {
+  const people = new Map<Entry, { email: string; name: string }>()
+  const emails = new Set<string>(), names = new Set<string>()
+  for (const [repo, entries] of groupBy(all, entry => entry.repo)) {
+    try {
+      for (const [key, known] of [['user.email', emails], ['user.name', names]] as const) known.add(listGit(['config', '--default', '', '--get', key], repo).toLowerCase())
+      const authors = new Map(listGit(['log', '--no-walk=unsorted', '--stdin', '--format=%H%x1f%ae%x1f%an%x1f%ce'], repo, entries.map(entry => `${entry.sha}\n`).join('')).split('\n').map(line => {
+        const [sha = '', ...person] = line.toLowerCase().split('\x1f')
+        return [sha, person] as const
+      }))
+      for (const entry of entries) {
+        const [email = '', name = '', committer] = authors.get(entry.sha) ?? []
+        people.set(entry, { email, name })
+        if (MADE_HERE.includes(entry.route) && committer === email) {
+          emails.add(email)
+          names.add(name)
+        }
+      }
+    } catch { /* counted as what stops its lines from being read */ }
+  }
+  for (const known of [emails, names]) known.delete('')
+  if (emails.size + names.size === 0) return new Set()
+  return new Set([...people].filter(([entry, { email, name }]) => BY_TIME.includes(entry.route) && !emails.has(email) && !names.has(name)).map(([entry]) => entry))
 }
 
 /** A commit that is not on main waits for it while a branch still has it. One only the reflog has was dropped, or replaced: an amend and a rebase keep the time it was written. */

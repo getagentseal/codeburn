@@ -22,7 +22,7 @@
 .cb .cb-results-course .cb-column > span { text-align: center; }
 .cb .cb-results-course .cb-column small { display: block; font-size: 12px; line-height: 15px; color: var(--sub); font-weight: 400; }
 .cb .cb-results-course .cb-column[aria-current] > span { border-bottom: 0; }
-.cb .cb-results-course em { bottom: calc(var(--up) + 8px); }
+.cb .cb-results-course em { bottom: calc(var(--up) + 8px); text-shadow: 0 0 2px var(--tile), 0 0 2px var(--tile), 0 0 3px var(--tile); }
 .cb .cb-results-course em.under { bottom: calc(var(--up) - 24px); }
 .cb .cb-results-course s { position: absolute; left: 50%; bottom: var(--up); width: 8px; height: 8px; margin: 0 0 -4px -4px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--tile); }
 .cb .cb-results-course .cb-column:hover s { box-shadow: 0 0 0 2px var(--ink); }

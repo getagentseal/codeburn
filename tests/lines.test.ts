@@ -247,10 +247,35 @@ it('says what it could not count, and counts none of it as removed', async () =>
   expect(report).toMatchObject({
     added: 10, present: 10, commits: 1, repositories: 1,
     notOnMain: { commits: 1, added: 7 },
-    leftOut: { lines: 100, sessions: 1, commits: { dropped: 1, 'no-main': 1, 'partial-clone': 1, gone: 0, unreadable: 0, unclear: 0, time: 0 } },
+    leftOut: { lines: 100, sessions: 1, commits: { others: 0, dropped: 1, 'no-main': 1, 'partial-clone': 1, gone: 0, unreadable: 0, unclear: 0, time: 0 } },
   })
   const text = formatLines(report)
   for (const line of ['1 commit not on main yet, with 7 lines', '1 commit that no branch has any more and that were not found on main', '1 commit in repositories with no main branch', '1 commit in partial clones', '100 lines in lock, copied-in, generated and very large files', '1 session that changed files']) expect(text).toContain(line)
+})
+
+it('leaves out what someone else made while a session ran, unless more than the time ties it to the session', async () => {
+  const dir = repo()
+  const by = (name: string, day: string, file: string, count: number, email = `${name}@example.com`) => {
+    writeFileSync(join(dir, file), `${file}\n`.repeat(count))
+    git(dir, ['add', '-A'])
+    git(dir, ['-c', `user.name=${name}`, '-c', `user.email=${email}`, 'commit', '-q', '-m', `work of ${day}`], `${day}T10:30:00Z`)
+    return git(dir, ['rev-parse', 'HEAD'])
+  }
+  commit(dir, '2026-04-10', { 'mine.ts': 10 })
+  by('colleague', '2026-04-11', 'theirs.ts', 100)
+  // The same person under GitHub's address for them, and under another name.
+  by('T', '2026-04-12', 'web.ts', 3, '1+t@users.noreply.github.com')
+  by('other name', '2026-04-13', 'old.ts', 4, 'T@example.com')
+  // No setting has this one, but a commit the session is known to have made does.
+  const recorded = by('helper', '2026-04-14', 'h1.ts', 5)
+  by('helper', '2026-04-15', 'h2.ts', 5)
+  const made = session('five', '2026-04-14')
+  Object.assign(made.turns[0]!.assistantCalls[0]!, { toolSequence: [[{ tool: 'Bash', command: 'git commit', commits: [recorded] }]], timestamp: '2026-04-14T10:29:59.000Z' })
+  use([[dir, [session('one', '2026-04-10'), session('two', '2026-04-11'), session('three', '2026-04-12'), session('four', '2026-04-13'), made, session('six', '2026-04-15')]]])
+  const report = await lines()
+  expect(report.byEvidence).toMatchObject({ recorded: { commits: 1 }, 'time-window': { commits: 4 } })
+  expect(report).toMatchObject({ added: 27, commits: 5, leftOut: { commits: { others: 1 } } })
+  expect(formatLines(report)).toContain('1 commit that someone else made while a session ran')
 })
 
 it('takes helpers for a part of the session that started them', async () => {

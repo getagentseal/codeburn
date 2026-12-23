@@ -16,7 +16,7 @@ Written    Commits           Lines   Still on main
 Total           98          21,775          19,292   88%
 ```
 
-**Which commits.** The commits `codeburn yield` credits to a session, by the same rules and with the same evidence ([Track what shipped](yield.md)). A commit that a session made counts with everything in it: when it is the squash of a branch, also what others wrote there, and when it took over somebody's open pull request, that work too as soon as main has it. One that is credited by time alone can be a colleague's that was pulled while the session ran. The JSON gives commits and lines for each kind of evidence in `byEvidence`; the text names the share that rests on time alone.
+**Which commits.** The commits `codeburn yield` credits to a session, by the same rules and with the same evidence ([Track what shipped](yield.md)). A commit that a session made counts with everything in it: when it is the squash of a branch, also what others wrote there, and when it took over somebody's open pull request, that work too as soon as main has it. One that is credited by time alone counts only when its author is you: the name or email git is set to use, or one that a commit a session itself made has. A commit you made by hand while a session ran can still be among them. The JSON gives commits and lines for each kind of evidence in `byEvidence`; the text names the share that rests on time alone.
 
 **Which lines.** The lines a commit added, counted when the commit is on main. A line is still there when `git blame -w` on main gives it to that commit. So:
 
@@ -29,6 +29,7 @@ Total           98          21,775          19,292   88%
 
 **What is left out of both numbers.** What can't be known never counts as removed. The report lists:
 
+- commits that someone else made while a session ran, such as a colleague's you pulled or merged, when only the time ties them to it;
 - commits that are not on main yet, with their lines;
 - commits that no branch has any more and that were not found on main, such as those of a branch that was given up, or edited by hand while it was squashed and then deleted. One that was amended or rebased is not listed, since the new one counts for it;
 - lines in lock files, copied-in packages (`node_modules`, `vendor`, `third_party`, `dist` and the like), generated files (`*.min.js`, `*.pb.go`, `*.generated.*`, snapshots, whatever `.gitattributes` marks as `linguist-generated`, `linguist-vendored`, `-diff` or Git LFS), and files that gained more than 10,000 lines in one commit. Binary files, symbolic links and submodules have no lines;
