@@ -25,7 +25,8 @@ function Board({ ids, start, on = true, kept = true }: { ids: CardId[]; start: L
   const [layout, setLayout] = useState(start), [arranging, setArranging] = useState(on)
   return <CardBoard cards={ids.map(id => ({ id, card: <section className="cb-tile"><button type="button">open {id}</button></section> }))} layout={layout} kept={kept} onLayout={next => { onLayout(next); setLayout(next) }} arranging={arranging} onArranging={setArranging} />
 }
-const show = (ids: CardId[] = ['chart', 'plans', 'savings', 'month'], start = FIRST_LAYOUT, on = true) => { const view = render(<Board ids={ids} start={start} on={on} />); lay(); return view }
+const ALL: Layout = { order: CARDS, hidden: [] }
+const show = (ids: CardId[] = ['chart', 'plans', 'savings', 'month'], start = ALL, on = true) => { const view = render(<Board ids={ids} start={start} on={on} />); lay(); return view }
 const order = () => [...document.querySelectorAll('[data-card]')].map(slot => slot.getAttribute('data-card'))
 const grab = (name: RegExp) => screen.getByRole('button', { name })
 const said = () => screen.getByRole('status').textContent
@@ -40,6 +41,19 @@ describe('reading', () => {
     expect(order()).toEqual(['month', 'chart'])
     expect(screen.queryByRole('button', { name: /place/ })).toBeNull()
     expect(screen.getByText('open chart').closest('[inert]')).toBeNull()
+  })
+
+  it('offers the hidden cards that have something to show below the others, one click away', () => {
+    show(['chart', 'flow', 'models'], FIRST_LAYOUT, false)
+    expect(order()).toEqual(['chart'])
+    expect([...screen.getByRole('group', { name: 'More cards' }).querySelectorAll('button')].map(button => button.textContent)).toEqual(['Where the cost went', 'Models compared'])
+    fireEvent.click(screen.getByRole('button', { name: 'Show Models compared' }))
+    expect(order()).toEqual(['chart', 'models'])
+    expect(onLayout).toHaveBeenLastCalledWith({ order: CARDS, hidden: ['flow', 'hours'] })
+    expect(document.activeElement).toBe(document.querySelector('[data-card=models]'))
+    expect(said()).toBe('Models compared is shown')
+    fireEvent.click(screen.getByRole('button', { name: 'Show Where the cost went' }))
+    expect(screen.queryByRole('group', { name: 'More cards' })).toBeNull()
   })
 
   it('leads back when every card is hidden', () => {
@@ -95,7 +109,7 @@ describe('arranging with the keyboard', () => {
   })
 
   it('offers the original layout only when it differs', () => {
-    show()
+    show(undefined, FIRST_LAYOUT)
     expect(screen.queryByRole('button', { name: 'Original layout' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Hide This month' }))
     fireEvent.click(screen.getByRole('button', { name: 'Original layout' }))

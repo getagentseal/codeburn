@@ -1113,7 +1113,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
                   ...(page.account ? { accounts: knownAccounts.current, account: claudeConfigSource, onAccount: onConfigSelect, accountInPart: page.account === 'part' } : {}),
                   project: transientProject, onProject: codeburn.setTransientProject && !codeburn.ideScope ? selectProject : undefined,
                   scope: allComputers ? 'combined' : 'local', scopeLocked: projectFiltered || transientProject !== null, onScope: onScopeChange, scopeElsewhere: !page.computers,
-                  host: codeburn.ideScope ? <IdeScopePicker scope={codeburn.ideScope} /> : undefined,
+                  host: codeburn.ideScope?.label ? <IdeScopePicker scope={codeburn.ideScope} /> : undefined,
                 }}
               />
             ) : <TopBar

@@ -26,24 +26,34 @@
 .next-title { display: flex; align-items: center; gap: var(--space-10); }
 .next-history { display: flex; flex: none; margin-left: -7px; }
 .cb-bar > .next-title { flex: 1 1 210px; }
-.next-menus { display: flex; flex: none; gap: 12px; }
+.next-menus { display: flex; flex: none; gap: 8px; }
 .next-only-icon { padding-inline: 6px; }
+.next-named { gap: 6px; }
+.next-named > .cb-icon:first-child { display: none; }
+.next-named > span + .cb-icon { width: 13px; height: 13px; margin-right: -3px; color: var(--sub); }
 .next-search { flex: 1 1 110px; max-width: 230px; text-overflow: ellipsis; }
 .win-next > .ct { container: next-main / inline-size; }
-@container next-main (max-width: 1010px) {
-  .cb-bar:has(.next-search) .next-menus > .cb-button { padding-inline: 6px; }
-  .cb-bar:has(.next-search) .next-menus > .cb-button > span { display: none; }
+@container next-main (max-width: 1035px) {
+  .cb-bar:has(.next-search) .next-named > :is(span, span + .cb-icon) { display: none; }
+  .cb-bar:has(.next-search) .next-named > .cb-icon:first-child { display: block; }
+  .cb-bar:has(.next-search) .next-named { padding-inline: 6px; }
+}
+@container next-main (max-width: 955px) {
+  .next-named > :is(span, span + .cb-icon) { display: none; }
+  .next-named > .cb-icon:first-child { display: block; }
+  .next-named { padding-inline: 6px; }
+  .cb-bar:has(.next-search) .cb-segments button { padding-inline: 7px; }
 }
 @container next-main (max-width: 890px) {
   .cb-bar .cb-segments button { padding-inline: 7px; }
   .cb-bar:has(.next-search) .cb-segments button { padding-inline: 5px; }
-  .next-menus > .cb-button { padding-inline: 6px; }
-  .next-menus > .cb-button > span { display: none; }
   .cb-bar > .next-title { flex-basis: 140px; }
   .cb-bar > .next-title p { white-space: normal; }
 }
 @container next-main (max-width: 760px) {
-  .cb-bar .cb-segments button { padding-inline: 5px; }
+  .cb-bar { column-gap: var(--space-8); }
+  .next-menus { gap: 6px; }
+  .cb-bar .cb-segments button { padding-inline: 4px; }
 }
 
 .next-dates-head { display: flex; align-items: center; margin-bottom: 8px; }

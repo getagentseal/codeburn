@@ -133,6 +133,17 @@ const bar = (more: Partial<Filters> = {}, props: Partial<Parameters<typeof ViewB
 )
 
 describe('the top bar', () => {
+  // First of all that open this menu: the list is kept for as long as the app runs.
+  it('asks for the projects only when their menu opens', async () => {
+    render(bar())
+    fireEvent.click(screen.getByRole('button', { name: 'Tools' }))
+    expect(mocks.getUnfilteredProjects).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Projects' }))
+    expect(await screen.findByRole('radio', { name: 'api' })).toBeInTheDocument()
+    expect(mocks.getUnfilteredProjects).toHaveBeenCalledOnce()
+    expect(document.activeElement).toBe(screen.getByRole('searchbox', { name: 'Search projects' }))
+  })
+
   it('marks the period, and none of them while own dates are chosen', () => {
     const onPeriod = vi.fn()
     const { rerender } = render(bar({}, { onPeriod }))
@@ -151,7 +162,7 @@ describe('the top bar', () => {
     expect(screen.queryByText(/ to /)).toBeNull()
     expect(screen.queryByRole('group', { name: 'Period' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Choose date range' })).toBeNull()
-    expect(screen.getByRole('button', { name: 'Filter' })).toBeInTheDocument()
+    for (const name of ['Projects', 'Tools']) expect(screen.getByRole('button', { name })).toBeInTheDocument()
   })
 
   it('goes back and forward only where there is something to go to', () => {
@@ -179,8 +190,12 @@ describe('the top bar', () => {
   it('shows no account and no computers on a page that follows neither', () => {
     render(bar({ account: 'b', scope: 'combined', onAccount: undefined, onScope: undefined }))
     expect(screen.queryByRole('button', { name: /^Remove/ })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
-    expect(screen.getAllByRole('radiogroup').map(el => el.getAttribute('aria-label'))).toEqual(['Tool', 'Project'])
+    const groups = () => screen.getAllByRole('radiogroup').map(el => el.getAttribute('aria-label'))
+    fireEvent.click(screen.getByRole('button', { name: 'Tools' }))
+    expect(groups()).toEqual(['Tool'])
+    fireEvent.click(screen.getByRole('button', { name: 'Tools' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Projects' }))
+    expect(groups()).toEqual(['Project'])
   })
 
   it('never shows an inner name on a chip', () => {
@@ -198,7 +213,24 @@ describe('the top bar', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove Claude' }))
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Remove All computers' }))
     fireEvent.click(document.activeElement!)
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Filter' }))
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Tools' }))
+  })
+
+  it('marks the menu whose filter is on', () => {
+    const marked = () => ['Projects', 'Tools'].filter(name => screen.getByRole('button', { name }).hasAttribute('data-on'))
+    const { rerender } = render(bar())
+    expect(marked()).toEqual([])
+    rerender(bar({ provider: 'claude' }))
+    expect(marked()).toEqual(['Tools'])
+    rerender(bar({ account: 'b' }))
+    expect(marked()).toEqual(['Tools'])
+    rerender(bar({ project: { name: 'site', path: '/w/site' } }))
+    expect(marked()).toEqual(['Projects'])
+    rerender(bar({ scope: 'combined' }))
+    expect(marked()).toEqual(['Projects'])
+    // Said by a chip, but not chosen here.
+    rerender(bar({ scope: 'combined', scopeElsewhere: true }))
+    expect(marked()).toEqual([])
   })
 
   it('shows no chips while nothing is filtered', () => {
@@ -223,30 +255,21 @@ describe('Segments', () => {
   })
 })
 
-describe('the filter menu', () => {
+describe('the menus of projects and tools', () => {
   const search = () => screen.getByRole('searchbox', { name: 'Search projects' })
-  const openMenu = async () => { fireEvent.click(screen.getByRole('button', { name: 'Filter' })); fireEvent.pointerEnter(search().parentElement!); await screen.findByRole('radio', { name: 'api' }) }
-
-  // First in this group: the list is kept for as long as the app runs.
-  it('asks for the projects only when someone turns to them', async () => {
-    render(bar())
-    fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
-    expect(screen.getByText('Point here or search to see your projects')).toBeInTheDocument()
-    expect(mocks.getUnfilteredProjects).not.toHaveBeenCalled()
-    act(() => search().focus())
-    expect(await screen.findByRole('radio', { name: 'api' })).toBeInTheDocument()
-    expect(mocks.getUnfilteredProjects).toHaveBeenCalledOnce()
-    expect(screen.queryByText('Point here or search to see your projects')).toBeNull()
-  })
+  const openProjects = async () => { fireEvent.click(screen.getByRole('button', { name: 'Projects' })); await screen.findByRole('radio', { name: 'api' }) }
+  const openTools = () => { fireEvent.click(screen.getByRole('button', { name: 'Tools' })) }
 
   it('goes from the search field to the first project with down, and chooses it with Enter', async () => {
     const onProject = vi.fn()
     render(bar({ onProject }))
-    await openMenu()
+    await openProjects()
     fireEvent.change(search(), { target: { value: 'sit' } })
     fireEvent.keyDown(search(), { key: 'Enter' })
     expect(onProject).toHaveBeenCalledWith({ name: 'site', path: '/w/site', label: 'site' })
-    act(() => search().focus())
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await openProjects()
+    fireEvent.change(search(), { target: { value: 'sit' } })
     fireEvent.keyDown(search(), { key: 'ArrowDown' })
     expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'site' }))
     fireEvent.keyDown(document.activeElement!, { key: 'Enter' })
@@ -256,19 +279,24 @@ describe('the filter menu', () => {
   it('says so where a page follows the account only in part', () => {
     const accounts = { selectedId: null, options: [{ id: 'b', label: 'Work', path: '/b' }] }
     const { rerender } = render(bar({ accounts }))
-    fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
+    openTools()
     expect(screen.queryByText(/still show all accounts/)).toBeNull()
     rerender(bar({ accounts, accountInPart: true }))
     expect(screen.getByText(/still show all accounts/)).toBeInTheDocument()
   })
 
-  it('chooses a tool, a project and the computers', async () => {
+  it('chooses a tool, a project and the computers, and closes after each', async () => {
     const chosen = { onProvider: vi.fn(), onProject: vi.fn(), onScope: vi.fn() }
     render(bar(chosen))
-    await openMenu()
-    fireEvent.click(screen.getByRole('radio', { name: /Codex/ }))
-    fireEvent.click(screen.getByRole('radio', { name: 'api' }))
-    fireEvent.click(screen.getByRole('radio', { name: 'All computers' }))
+    const choose = (name: string | RegExp) => { fireEvent.click(screen.getByRole('radio', { name })); expect(screen.queryByRole('dialog')).toBeNull() }
+    openTools()
+    choose(/Codex/)
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Tools' }))
+    await openProjects()
+    choose('api')
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Projects' }))
+    await openProjects()
+    choose('All computers')
     expect(chosen.onProvider).toHaveBeenCalledWith('codex')
     expect(chosen.onProject).toHaveBeenCalledWith({ name: 'api', path: '/w/api', label: 'api' })
     expect(chosen.onScope).toHaveBeenCalledWith('combined')
@@ -276,7 +304,7 @@ describe('the filter menu', () => {
 
   it('finds a project by its name', async () => {
     render(bar())
-    await openMenu()
+    await openProjects()
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search projects' }), { target: { value: 'sit' } })
     const projects = within(screen.getByRole('radiogroup', { name: 'Project' }))
     expect(projects.getAllByRole('radio').map(el => el.textContent)).toEqual(['site'])
@@ -289,22 +317,31 @@ describe('the filter menu', () => {
 
   it('says why other computers cannot be added while projects are filtered', async () => {
     render(bar({ scopeLocked: true }))
-    await openMenu()
+    await openProjects()
     expect(screen.queryByRole('radio', { name: 'All computers' })).toBeNull()
     expect(screen.getByText(/^Paired computers send totals/)).toBeInTheDocument()
   })
 
-  it('offers accounts only when there are some, and no projects in an editor', async () => {
-    render(bar({ onProject: undefined }))
-    fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
+  it('offers accounts only when there are some, and in an editor its own places', () => {
+    const { rerender } = render(bar({ onProject: undefined, host: <p>This workspace</p> }))
+    openTools()
     expect(screen.queryByRole('radiogroup', { name: 'Claude account' })).toBeNull()
+    openTools()
+    fireEvent.click(screen.getByRole('button', { name: 'Projects' }))
+    expect(screen.getByText('This workspace')).toBeInTheDocument()
     expect(screen.queryByRole('radiogroup', { name: 'Project' })).toBeNull()
+    // No workspace is open: only the computers are left, and the button says so.
+    rerender(bar({ onProject: undefined }))
+    expect(screen.queryByRole('button', { name: 'Projects' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Computers' })).toBeInTheDocument()
+    rerender(bar({ onProject: undefined, scopeElsewhere: true }))
+    expect(screen.queryByRole('button', { name: 'Computers' })).toBeNull()
   })
 
   it('takes the focus, moves with the arrows inside a group, and gives it back on Escape', async () => {
     const user = userEvent.setup({ advanceTimers: () => {} })
     render(bar())
-    await openMenu()
+    openTools()
     expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'All tools' }))
     await user.keyboard('{ArrowUp}')
     expect(document.activeElement).toBe(screen.getByRole('radio', { name: /Codex/ }))
@@ -312,24 +349,24 @@ describe('the filter menu', () => {
     expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'Claude' }))
     await user.keyboard('{Escape}')
     expect(screen.queryByRole('dialog')).toBeNull()
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Filter' }))
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Tools' }))
   })
 
   it('stands behind its button for the Tab key', async () => {
     const user = userEvent.setup({ advanceTimers: () => {} })
     render(<>{bar()}<input aria-label="after" /></>)
-    const button = screen.getByRole('button', { name: 'Filter' })
-    await openMenu()
-    act(() => screen.getByRole('radio', { name: 'All projects' }).focus())
+    const button = screen.getByRole('button', { name: 'Tools' })
+    openTools()
     await user.keyboard('{Tab}')
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'after' }))
-    await openMenu()
+    openTools()
     await user.keyboard('{Shift>}{Tab}{/Shift}')
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(document.activeElement).toBe(button)
-    await openMenu()
+    await openProjects()
     await user.keyboard('{Tab}')
+    expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'All projects' }))
     expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
 
@@ -347,7 +384,7 @@ describe('the filter menu', () => {
     try {
       at(236)
       const { container } = render(bar())
-      await openMenu()
+      await openProjects()
       const { style } = screen.getByRole('dialog')
       expect([style.left, style.top, style.maxHeight]).toEqual(['236px', '46px', `${window.innerHeight - 54}px`])
       at(900)
@@ -363,14 +400,14 @@ describe('the filter menu', () => {
 
   it('closes on a click beside it', async () => {
     render(<>{bar()}<p>beside</p></>)
-    await openMenu()
+    await openProjects()
     fireEvent.mouseDown(screen.getByText('beside'))
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
   it('closes when the focus goes elsewhere, and leaves it there', async () => {
     render(<>{bar()}<input aria-label="elsewhere" /></>)
-    await openMenu()
+    await openProjects()
     const other = screen.getByRole('textbox', { name: 'elsewhere' })
     act(() => other.focus())
     expect(screen.queryByRole('dialog')).toBeNull()

@@ -7,7 +7,7 @@ import type { DailyHistoryEntry, DateRange, Period } from '../../lib/types'
 import { Icon } from '../icons'
 import { DateMenu } from './DateMenu'
 import { viewText } from './dates'
-import { FilterMenu, type Filters } from './FilterMenu'
+import { ProjectMenu, ToolMenu, type Filters } from './FilterMenu'
 import { Popover } from './Popover'
 import { Segments } from './Segments'
 
@@ -64,11 +64,13 @@ export function ViewBar({ title, alone, sub, dated, readAt, period, onPeriod, ra
   arrange?: { on: boolean; onChange: (on: boolean) => void }
 }) {
   const chips = alone === undefined ? [...chosen, ...activeFilters(filters)] : []
+  const { project, onProject, host, provider, account, onAccount, scope, scopeElsewhere, onScope } = filters
+  const places = !!onProject || !!host, computers = !!onScope && !scopeElsewhere
   const menus = useRef<HTMLDivElement>(null)
   const chipRow = useRef<HTMLDivElement>(null)
   const removed = useRef<number | null>(null)
 
-  // The chip that had the focus is gone: the next one gets it, or the menu they came from.
+  // The chip that had the focus is gone: the next one gets it, or the last menu.
   useEffect(() => {
     if (removed.current === null) return
     const left = chipRow.current?.querySelectorAll('button')
@@ -87,8 +89,13 @@ export function ViewBar({ title, alone, sub, dated, readAt, period, onPeriod, ra
               {close => <DateMenu value={range} daily={daily} onSelect={next => { onRange(next); close() }} />}
             </MenuButton>
           )}
-          <MenuButton label={t('next.filter.label')} on={chips.length > 0} icon="filter" named>
-            {() => <FilterMenu filters={filters} />}
+          {(places || computers) && (
+            <MenuButton label={t(places ? 'next.filter.projects' : 'next.filter.computers')} on={(!!project && !!onProject) || (computers && scope === 'combined')} icon={places ? 'project' : 'device'} named>
+              {close => <ProjectMenu filters={filters} close={close} />}
+            </MenuButton>
+          )}
+          <MenuButton label={t('next.filter.tools')} on={provider !== 'all' || (!!account && !!onAccount)} icon="tool" named>
+            {close => <ToolMenu filters={filters} close={close} />}
           </MenuButton>
         </div>}
         {arrange && <button type="button" className="cb-button plain next-only-icon" data-arrange data-on={arrange.on ? '' : undefined} aria-pressed={arrange.on} aria-label={t('next.over.arrange')} title={t('next.over.arrange')} onClick={() => arrange.onChange(!arrange.on)}><Icon name="arrange" /></button>}
@@ -118,7 +125,7 @@ function activeFilters({ provider, providerOptions, onProvider, accounts, accoun
   ]
 }
 
-function MenuButton({ label, icon, named, on, children }: { label: string; icon: 'calendar' | 'filter'; named?: boolean; on: boolean; children: (close: () => void) => ReactNode }) {
+function MenuButton({ label, icon, named, on, children }: { label: string; icon: 'calendar' | 'project' | 'tool' | 'device'; /** Its name stands on it, where the bar has room. */ named?: boolean; on: boolean; children: (close: () => void) => ReactNode }) {
   const [open, setOpen] = useState(false)
   const button = useRef<HTMLButtonElement>(null)
   const close = useCallback(() => setOpen(false), [])
@@ -127,16 +134,16 @@ function MenuButton({ label, icon, named, on, children }: { label: string; icon:
       <button
         ref={button}
         type="button"
-        className={named ? 'cb-button plain' : 'cb-button plain next-only-icon'}
+        className={named ? 'cb-button plain next-named' : 'cb-button plain next-only-icon'}
         data-on={on ? '' : undefined}
         aria-label={label}
-        title={named ? undefined : label}
+        title={label}
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => setOpen(value => !value)}
       >
         <Icon name={icon} />
-        {named && <span>{label}</span>}
+        {named && <><span>{label}</span><Icon name="expand" /></>}
       </button>
       {open && <Popover anchor={button} label={label} onClose={close}>{children(close)}</Popover>}
     </>

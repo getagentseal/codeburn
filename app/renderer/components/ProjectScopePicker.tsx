@@ -60,17 +60,13 @@ function loadCatalog(): Promise<ProjectRow[]> {
   return catalog
 }
 
-export const projectsLoaded = () => catalog !== null
-
 /** The projects to choose from. `load` runs when the list opens. */
 export function useProjectChoice(value: TransientProject | null, onSelect: (project: TransientProject | null) => void, namesOf?: NamesOf) {
   const [options, setOptions] = useState<Array<DropdownOption & { name: string }> | null>(null)
-  const [asked, setAsked] = useState(false)
   const [failed, setFailed] = useState(false)
   const [query, setQuery] = useState('')
 
   const load = () => {
-    setAsked(true)
     setFailed(false)
     void Promise.all([loadCatalog(), codeburn.getProjectFilter()])
       .then(([projects, filter]) => setOptions(projectScopeOptions(projects, filter, namesOf)))
@@ -102,7 +98,7 @@ export function useProjectChoice(value: TransientProject | null, onSelect: (proj
     onSelect({ name: option.name, path: option.value, ...(named ? { label: option.label } : {}) })
   }
 
-  return { value: value?.path ?? ALL, list, footer, query, setQuery, asked, failed, load, pick }
+  return { value: value?.path ?? ALL, list, footer, query, setQuery, load, pick }
 }
 
 /** Scopes every report to one project until cleared or the app restarts. */

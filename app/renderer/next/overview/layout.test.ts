@@ -43,9 +43,14 @@ describe('the kept layout', () => {
     expect(keepLayout(layout)).toBe(true)
     expect(readLayout()).toEqual(layout)
     expect(isFirst(layout)).toBe(false)
-    keepLayout(FIRST_LAYOUT)
+    keepLayout({ order: CARDS, hidden: [...FIRST_LAYOUT.hidden].reverse() })
     expect(stored.has(KEY)).toBe(false)
     expect(readLayout()).toEqual(FIRST_LAYOUT)
+  })
+
+  it('keeps that somebody shows every card, and what an earlier version kept', () => {
+    keepLayout({ order: CARDS, hidden: [] })
+    expect(readLayout()).toEqual({ order: CARDS, hidden: [] })
   })
 
   it('says when it could not be saved', () => {

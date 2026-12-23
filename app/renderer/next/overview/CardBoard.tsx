@@ -56,7 +56,9 @@ export function CardBoard({ cards, layout, kept, onLayout, arranging, onArrangin
     // Before anything slides: a card on its way would be taken for one that is in sight.
     if (focusNext.current) {
       const slot = focusNext.current === 'done' ? undefined : slots.current.get(focusNext.current)
-      const next = slot?.querySelector<HTMLElement>('.cb-grab') ?? bar.current?.querySelector<HTMLElement>('.cb-button')
+      const next = slot?.querySelector<HTMLElement>('.cb-grab') ?? bar.current?.querySelector<HTMLElement>('.cb-button') ?? slot
+      // Read, not moved: nothing on the card itself takes the focus.
+      if (next && next === slot) slot.tabIndex = -1
       focusNext.current = null
       if (motionEnabled()) slot?.getAnimations().forEach(animation => animation.cancel())
       next?.focus({ preventScroll: true })
@@ -218,6 +220,9 @@ export function CardBoard({ cards, layout, kept, onLayout, arranging, onArrangin
     say(id, order)
   }
 
+  const more = hidden.filter(id => byId.has(id))
+  const chip = (id: CardId) => <button key={id} type="button" className="cb-chip" aria-label={t('next.over.arrange.show', { name: cardName(id) })} onClick={() => show(id)}><span className="cb-cut">{cardName(id)}</span><Icon name="add" /></button>
+
   return (
     <div className="cb-arrange">
       {arranging && (
@@ -226,7 +231,7 @@ export function CardBoard({ cards, layout, kept, onLayout, arranging, onArrangin
           {hidden.length > 0 && (
             <div role="group" aria-label={t('next.over.arrange.hidden')}>
               <span className="cb-sub" aria-hidden="true">{t('next.over.arrange.hidden')}</span>
-              {hidden.map(id => <button key={id} type="button" className="cb-chip" aria-label={t('next.over.arrange.show', { name: cardName(id) })} onClick={() => show(id)}><span className="cb-cut">{cardName(id)}</span><Icon name="add" /></button>)}
+              {hidden.map(chip)}
             </div>
           )}
           {!isFirst(layout) && <button type="button" className="cb-link" onClick={() => { focusNext.current = 'done'; onLayout(FIRST_LAYOUT); setSaid(t('next.over.arrange.isFirst')) }}>{t('next.over.arrange.reset')}</button>}
@@ -248,6 +253,12 @@ export function CardBoard({ cards, layout, kept, onLayout, arranging, onArrangin
           </div>
         ))}
       </div>
+      {!arranging && shown.length > 0 && more.length > 0 && (
+        <div className="cb-arrange-more" role="group" aria-label={t('next.over.more')}>
+          <span className="cb-sub" aria-hidden="true">{t('next.over.more')}</span>
+          {more.map(chip)}
+        </div>
+      )}
       <span className="sr-only" role="status">{said}</span>
     </div>
   )

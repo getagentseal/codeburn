@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { DailyHistoryEntry, YieldJsonReport } from '../../lib/types'
 import { sampleBlock, totals } from './sample'
-import { averageOf, colorsOf, columnsOf, comparedOf, hourGrid, modelRows, monthCourse, movesOf, partsOf, peakOf, promptPrices, reasonOf, shippedOf, streamOf, trendOf, type SplitBy } from './story'
+import { averageOf, colorsOf, columnsOf, comparedOf, hourGrid, modelRows, monthCourse, movesOf, partsOf, peakOf, promptPrices, shippedOf, streamOf, trendOf, type SplitBy } from './story'
 
 const block = sampleBlock()
 const compared = comparedOf(block, 'week', null)!
@@ -124,13 +124,6 @@ describe('what changed', () => {
     const moves = movesOf({ ...block, splits: { ...block.splits, project: { rows, cells: [], others: { count: 3, cost: 4, before: { cost: 1 } } } } }, 'project', compared)
     expect(moves.rows).toHaveLength(5)
     expect(moves.others).toEqual({ count: 7, before: 1, now: 15 + 14 + 13 + 12 + 4, by: 57 })
-  })
-
-  it('names a reason only when it is one', () => {
-    expect(reasonOf(movesOf(block, 'model', compared), true)).toMatchObject({ name: 'Opus 5.5', by: 30, before: 30 })
-    expect(reasonOf(movesOf(block, 'model', compared), false)).toMatchObject({ name: 'Sonnet 5', by: -15 })
-    const nameless = sampleBlock(); nameless.splits.project.rows[2] = { name: null, cost: 30, before: { cost: 0 } }
-    expect(reasonOf(movesOf(nameless, 'project', compared), true)).toBeNull()
   })
 
   it('uses the last months, not the whole, for a long period', () => {

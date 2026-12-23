@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type KeyboardEvent, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 
-export type TipLine = { name: string; amount: string; color: string; hatched?: boolean }
+export type TipLine = { name: string; amount: string; /** Absent where nothing is drawn in it. */ color?: string; hatched?: boolean }
 export type TipText = { name: string; amount?: string; lines?: TipLine[]; note?: string }
 
 type Shown = TipText & { at: DOMRect; mark: Element }
@@ -68,7 +68,7 @@ export function TipLayer() {
         {tip && <>
           <b><span>{tip.name}</span><span>{tip.amount}</span></b>
           {tip.lines?.map((line, i) => (
-            <p key={i}><i className={line.hatched ? 'cb-dot cb-hatch' : 'cb-dot'} style={{ '--c': line.color }} /><span>{line.name}</span><span>{line.amount}</span></p>
+            <p key={i} className={line.color ? undefined : 'plain'}>{line.color && <i className={line.hatched ? 'cb-dot cb-hatch' : 'cb-dot'} style={{ '--c': line.color }} />}<span>{line.name}</span><span>{line.amount}</span></p>
           ))}
           {tip.note && <small>{tip.note}</small>}
         </>}

@@ -1210,6 +1210,7 @@ describe('the new design', () => {
   })
 
   it('opens a session without the filters of an earlier click', async () => {
+    localStorage.setItem('codeburn.overviewCards', '{"order":[],"hidden":[]}')
     mocks.getOverview.mockResolvedValue(samplePayload(sampleBlock()))
     mocks.getSessions.mockResolvedValue(sessionRows(3))
     const { container } = render(<App />)
@@ -1228,11 +1229,11 @@ describe('the new design', () => {
     mocks.getOverview.mockResolvedValue(withConfigs(overviewPayload()))
     render(<App />)
     await waitFor(() => expect(mocks.getOverview).toHaveBeenCalled())
-    await screen.findByRole('button', { name: 'Filter' })
+    await screen.findByRole('button', { name: 'Tools' })
     const body = document.querySelector('.ct .body')!
     body.scrollTop = 300
     fireEvent.scroll(body)
-    fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Tools' }))
     fireEvent.click(await screen.findByRole('radio', { name: 'Default Claude' }))
     expect(document.querySelector('.ct .body')!.scrollTop).toBe(0)
     await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('30days', 'all', undefined, CONFIG_A, undefined, undefined, false, true))
@@ -1280,7 +1281,8 @@ describe('the new design', () => {
     expect(await screen.findByRole('button', { name: /^Refresh, refreshed/ })).toBeInTheDocument()
   })
 
-  const filterMenu = () => fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
+  const toolMenu = () => fireEvent.click(screen.getByRole('button', { name: 'Tools' }))
+  const projectMenu = () => fireEvent.click(screen.getByRole('button', { name: 'Projects' }))
   const chips = () => screen.queryAllByRole('button', { name: /^Remove / }).map(chip => chip.textContent)
   const asked = () => { const [period, provider, range, account, , scope, , block] = mocks.getOverview.mock.lastCall!; expect(block).toBe(true); return [period, provider, range, account, scope] }
 
@@ -1289,10 +1291,11 @@ describe('the new design', () => {
     await waitFor(() => expect(asked()).toEqual(['30days', 'all', undefined, undefined, undefined]))
     fireEvent.click(screen.getByRole('button', { name: '7 days' }))
     await waitFor(() => expect(asked()).toEqual(['week', 'all', undefined, undefined, undefined]))
-    filterMenu()
+    toolMenu()
     fireEvent.click(await screen.findByRole('radio', { name: /Codex/ }))
     await waitFor(() => expect(asked()).toEqual(['week', 'codex', undefined, undefined, undefined]))
     expect(chips()).toEqual(['Codex'])
+    projectMenu()
     fireEvent.click(screen.getByRole('radio', { name: 'All computers' }))
     await waitFor(() => expect(asked()).toEqual(['week', 'all', undefined, undefined, 'combined']))
     expect(chips()).toEqual(['All computers'])
@@ -1301,11 +1304,11 @@ describe('the new design', () => {
   it('limits everything to a project, and then to this computer', async () => {
     render(<App />)
     await waitFor(() => expect(mocks.getOverview).toHaveBeenCalled())
-    filterMenu()
-    act(() => screen.getByRole('searchbox', { name: 'Search projects' }).focus())
+    projectMenu()
     fireEvent.click(await screen.findByRole('radio', { name: 'site' }))
     await waitFor(() => expect(mocks.setTransientProject).toHaveBeenLastCalledWith('/w/site'))
     await waitFor(() => expect(chips()).toEqual(['site']))
+    projectMenu()
     expect(screen.queryByRole('radio', { name: 'All computers' })).toBeNull()
   })
 
@@ -1313,7 +1316,7 @@ describe('the new design', () => {
     mocks.getProjectFilter.mockResolvedValue({ project: [], exclude: ['secret'] })
     render(<App />)
     await waitFor(() => expect(mocks.getOverview).toHaveBeenCalled())
-    filterMenu()
+    projectMenu()
     await waitFor(() => expect(screen.queryByRole('radio', { name: 'All computers' })).toBeNull())
     expect(screen.getByRole('radio', { name: 'This computer' })).toBeInTheDocument()
   })
@@ -1334,7 +1337,7 @@ describe('the new design', () => {
     dates()
     await waitFor(() => expect(bars()).toBe(1))
     dates()
-    filterMenu()
+    projectMenu()
     fireEvent.click(screen.getByRole('radio', { name: 'All computers' }))
     await waitFor(() => expect(chips()).toEqual(['All computers']))
     dates()
@@ -1343,14 +1346,14 @@ describe('the new design', () => {
   })
 
   it.each([
-    ['2', 'Sessions', ['Default Claude'], ['Tool', 'Claude account', 'Project']],
-    ['3', 'Pull Requests', ['Default Claude'], ['Tool', 'Claude account', 'Project']],
-    ['4', 'Breakdown', ['Default Claude'], ['Tool', 'Claude account', 'Project']],
-    ['5', 'Optimize', ['Default Claude'], ['Tool', 'Claude account', 'Project']],
-    ['6', 'Breakdown', ['Default Claude'], ['Tool', 'Claude account', 'Project']],
-    ['7', 'Compare', ['Default Claude'], ['Tool', 'Claude account', 'Project']],
-    ['9', 'Compare', ['Default Claude'], ['Tool', 'Claude account', 'Project']],
-  ])('shows on the page behind ⌘%s only the filters it follows', async (key, title, chip, groups) => {
+    ['2', 'Sessions', ['Default Claude'], ['Tool', 'Claude account'], ['Project']],
+    ['3', 'Pull Requests', ['Default Claude'], ['Tool', 'Claude account'], ['Project']],
+    ['4', 'Breakdown', ['Default Claude'], ['Tool', 'Claude account'], ['Project']],
+    ['5', 'Optimize', ['Default Claude'], ['Tool', 'Claude account'], ['Project']],
+    ['6', 'Breakdown', ['Default Claude'], ['Tool', 'Claude account'], ['Project']],
+    ['7', 'Compare', ['Default Claude'], ['Tool', 'Claude account'], ['Project']],
+    ['9', 'Compare', ['Default Claude'], ['Tool', 'Claude account'], ['Project']],
+  ])('shows on the page behind ⌘%s only the filters it follows', async (key, title, chip, tools, projects) => {
     localStorage.setItem('codeburn.claudeConfigSource', CONFIG_A)
     mocks.getOverview.mockResolvedValue(withConfigs(overviewPayload()))
     render(<App />)
@@ -1358,9 +1361,13 @@ describe('the new design', () => {
     fireEvent.keyDown(document, { key, metaKey: true })
     expect((await screen.findByRole('heading', { level: 1 })).textContent?.toLowerCase()).toBe(title.toLowerCase())
     expect(chips()).toEqual(chip)
-    filterMenu()
-    expect(screen.getAllByRole('radiogroup').map(group => group.getAttribute('aria-label'))).toEqual(groups)
+    const groups = () => screen.getAllByRole('radiogroup').map(group => group.getAttribute('aria-label'))
+    toolMenu()
+    expect(groups()).toEqual(tools)
     expect(screen.queryAllByText(/still show all accounts/)).toHaveLength(key === '5' ? 1 : 0)
+    toolMenu()
+    projectMenu()
+    expect(groups()).toEqual(projects)
   })
 
   it.each([
@@ -1406,14 +1413,11 @@ describe('the new design', () => {
       await waitFor(() => expect([key, said()]).toEqual([key, 1]))
       expect(chips()).toEqual(['All computers'])
     }
-    filterMenu()
-    const here = screen.getByRole('radio', { name: 'This computer' })
-    here.focus()
-    fireEvent.click(here)
-    expect([chips(), said(), document.activeElement]).toEqual([[], 0, here])
-    filterMenu()
-    filterMenu()
+    projectMenu()
     expect(screen.queryByRole('radio', { name: 'This computer' })).toBeNull()
+    projectMenu()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove All computers' }))
+    expect([chips(), said()]).toEqual([[], 0])
   })
 
   it('says the same on every page without numbers, and blames the days only without a filter', async () => {
@@ -1432,8 +1436,7 @@ describe('the new design', () => {
     }
     await waitFor(() => expect(lead()).toBeTruthy())
     await all('Nothing used in these days.')
-    filterMenu()
-    act(() => screen.getByRole('searchbox', { name: 'Search projects' }).focus())
+    projectMenu()
     fireEvent.click(await screen.findByRole('radio', { name: 'site' }))
     await waitFor(() => expect(chips()).toEqual(['site']))
     await all('Nothing matches in these days. Remove a filter to see more.')
@@ -1464,14 +1467,16 @@ describe('the new design', () => {
     mocks.getOverview.mockResolvedValue(withConfigs(overviewPayload()))
     render(<App />)
     await waitFor(() => expect(mocks.getOverview).toHaveBeenCalled())
-    filterMenu()
+    toolMenu()
     const work = await screen.findByRole('radio', { name: 'Default Claude' })
     mocks.getOverview.mockReturnValue(new Promise(() => {}))
     work.focus()
     fireEvent.click(work)
     await waitFor(() => expect(asked()).toEqual(['30days', 'all', undefined, CONFIG_A, undefined]))
-    expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'Default Claude' }))
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Tools' }))
     expect(chips()).toEqual(['Default Claude'])
+    toolMenu()
+    expect(screen.getByRole('radio', { name: 'Default Claude' })).toBeChecked()
   })
 
   it('names the kind of filter until the name of a saved account is known', async () => {
@@ -1485,14 +1490,16 @@ describe('the new design', () => {
     mocks.getOverview.mockResolvedValue(withConfigs(overviewPayload()))
     render(<App />)
     await waitFor(() => expect(mocks.getOverview).toHaveBeenCalled())
-    filterMenu()
+    toolMenu()
     fireEvent.click(await screen.findByRole('radio', { name: /Codex/ }))
+    projectMenu()
     fireEvent.click(screen.getByRole('radio', { name: 'All computers' }))
     await waitFor(() => expect(chips()).toEqual(['All computers']))
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     await waitFor(() => expect(asked()).toEqual(['30days', 'codex', undefined, undefined, undefined]))
     expect(chips()).toEqual(['Codex'])
 
+    toolMenu()
     fireEvent.click(await screen.findByRole('radio', { name: 'Default Claude' }))
     await waitFor(() => expect(chips()).toEqual(['Default Claude']))
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))

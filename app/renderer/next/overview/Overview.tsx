@@ -11,7 +11,7 @@ import type { CombinedUsage, DateRange, MenubarPayload, OverviewBlock, Period, S
 import type { TipLine } from '../charts/Tip'
 import { useCheck, type Check } from '../check'
 import { tokenKinds } from '../kinds'
-import { ahead, asOfText, changeText, helpersText, monthName, nothingText, pastText, percentText, useCostText, whenText } from '../text'
+import { ahead, asOfText, helpersText, monthName, nothingText, pastText, percentText, useCostText, whenText } from '../text'
 import { ChartCard } from './ChartCard'
 import { FigureList, type Figure } from '../Figures'
 import { Card, Ghost, Page } from './Card'
@@ -20,7 +20,7 @@ import { Changes, changesOf, FlowCard, HoursCard, ModelsCard, SessionDots } from
 import { keepLayout, readLayout, type CardId, type Layout } from './layout'
 import type { Ways } from './open'
 import { ComputersCard, MonthCard, PlansCard, SavingsCard, usePlanLooks } from './side'
-import { comparedOf, estimatedOf, modelRows, movesOf, reasonOf, shippedOf, trendOf, type Compared, type SplitBy, type Than } from './story'
+import { comparedOf, estimatedOf, modelRows, shippedOf, trendOf, type Compared, type SplitBy, type Than } from './story'
 
 const FREE: readonly SplitBy[] = ['project', 'model', 'tool', 'work']
 
@@ -73,7 +73,7 @@ export function OverviewPage({ period, provider, range, overview, whole, headlin
     if (error) return <CliErrorPanel error={error} subject={t('common.subject.usage')} />
     return (
       <Page>
-        <header>{headline ? <FigureList figures={[{ name: t('next.over.figures.cost'), value: formatMoney(headline.cost), note: asOfText(headline.capturedAt) }]} /> : <div className="cb-ghost"><i /><i /></div>}</header>
+        <header>{headline ? <FigureList lead figures={[{ name: t('next.over.figures.cost'), value: formatMoney(headline.cost), note: asOfText(headline.capturedAt) }]} /> : <div className="cb-ghost"><i /><i /></div>}</header>
         <Ghosts />
       </Page>
     )
@@ -112,7 +112,7 @@ export function OverviewPage({ period, provider, range, overview, whole, headlin
       <header>
         {nothing
           ? <p className="cb-lead">{nothingText(data, range, filtered)}</p>
-          : <Figures data={data} block={block} compared={compared} cost={cost} when={whenText(period, range, known)} dims={dims} combined={combined} check={combined || configSource ? null : outcome} />}
+          : <Figures data={data} block={block} compared={compared} cost={cost} when={whenText(period, range, known)} combined={combined} check={combined || configSource ? null : outcome} asks={!wanted('flow')} />}
       </header>
       {coming || reading
         ? <>{combined && <ComputersCard usage={combined} />}<Ghosts /></>
@@ -133,16 +133,17 @@ export function thanText(than: Than): string {
   return t(`next.over.than.${than.kind}`)
 }
 
-export function Figures({ data, block, compared, cost, when, dims, combined: computers, check, few }: {
+export function Figures({ data, block, compared, cost, when, combined: computers, check, asks, few }: {
   data: MenubarPayload
   block: OverviewBlock | undefined
   compared: Compared | null
   cost: number
   when: string
-  dims: SplitBy[]
   /** Totals of several computers: nothing beside them is known. */
   combined: CombinedUsage | undefined
   check: Check | null
+  /** Nothing else on the page offers to look for the commits. */
+  asks?: boolean
   /** Only what was used and what came of it. */
   few?: true
 }) {
@@ -181,15 +182,19 @@ export function Figures({ data, block, compared, cost, when, dims, combined: com
   const cache = cached(own), edits = clean(own) ?? (block || combined ? null : current.oneShotRate)
   // A tool that keeps no record of its cache reads as not recorded, not as zero.
   const kinds: TipLine[] = tokenKinds().filter(({ kind }) => cache !== null || kind === 'input' || kind === 'output').map(({ kind, name, color }) => ({ name, amount: formatCompact(own[`${kind}Tokens`]), color }))
-  const shipped = check?.report && shippedOf(check.report), old = shipped && check!.old ? pastText(check!.at!, Date.now()) : null
+  const matched = check?.report && shippedOf(check.report)
+  // Without one session tied to a repository, no commit is not the same as none.
+  const shipped = matched && (matched.commits > 0 || matched.known > 0) ? matched : null, old = shipped && check!.old ? pastText(check!.at!, Date.now()) : null
   const helpers = combined ? 0 : block?.sessions.helpers ?? 0
   const more = [listed === undefined && helpers > 0 && t('next.over.figures.helpers', { sessions: formatCount(helpers, 'session') }), partial && sessionCountHelp()].filter(Boolean).join(' ')
   const perSession = (!partial && before?.everySession && from(sessions, listed === undefined ? before.sessions : before.listedSessions, whole)) || (total.cost > 0 ? each(total.cost, money) : '')
   const sessionsText = sessions || !partial
     ? { value: `${partial ? '≥ ' : ''}${whole(sessions)}`, note: listed !== undefined && helpers > 0 ? <>{perSession}<br />{helpersText(helpers)}</> : perSession }
     : { value: t('next.over.unknown'), words: true as const, note: '' }
-  /** What was used, what changed it the most, and which model did the most of it. */
-  const costFigures = (): Figure[] => {
+  const cachedText = cache === null ? t(own.inputTokens > 0 ? 'next.over.unknown' : 'next.over.figures.none') : percentText(cache)
+  /** Without a cost, or without anything to say beside it, the use itself is what there is to see. */
+  const rest = !few && (!!combined || cost <= 0)
+  const costFigure = (): Figure[] => {
     const name = t('next.over.figures.cost')
     if (cost <= 0 && tokens > 0) {
       // Models on this computer cost nothing, which is not the same as an unknown price.
@@ -202,24 +207,38 @@ export function Figures({ data, block, compared, cost, when, dims, combined: com
 
     const trend = compared && trendOf(compared.now.cost, compared.before.cost)
     const by = trend && (trend.kind === 'times' ? Math.round(trend.by).toLocaleString(localeTag()) : percentText(trend.by))
-    const mover = trend && trend.kind !== 'same' && dims[0] ? reasonOf(movesOf(block!, dims[0], compared), trend.kind !== 'less') : null
-    const top = block && ahead(block.splits.model.rows.filter(row => row.name !== null && row.cost > 0), row => formatMoney(row.cost))
+    return [{
+      name, value, note: trend ? t(`next.over.figures.cost.${halves ? 'halves.' : ''}${trend.kind}`, { by: by!, than: thanText(compared.than), before: money(compared.before.cost, guess) }) : when,
+      ...(few || rest ? {} : { lines: [{ name: t('next.over.figures.calls'), amount: whole(calls) }, { name: t('next.over.tokens'), amount: formatCompact(tokens) }, { name: t('next.over.figures.cached'), amount: cachedText }] }),
+      ...(guess ? { more: t('next.over.figures.cost.estimated', { amount: formatMoney(estimated) }) } : {}),
+    }]
+  }
+  const topFigure = (): Figure[] => {
+    const top = !combined && cost > 0 && block && ahead(block.splits.model.rows.filter(row => row.name !== null && row.cost > 0), row => formatMoney(row.cost))
     const share = top ? top.cost / block!.total.cost : 1
-    return [
-      { name, value, note: trend ? t(`next.over.figures.cost.${halves ? 'halves.' : ''}${trend.kind}`, { by: by!, than: thanText(compared.than), before: money(compared.before.cost, guess) }) : when, ...(guess ? { more: t('next.over.figures.cost.estimated', { amount: formatMoney(estimated) }) } : {}) },
-      ...(mover ? [{ name: t(`next.over.figures.${mover.by > 0 ? 'up' : 'down'}.${dims[0]}`), value: mover.name!, named: true as const, note: t('next.over.figures.from', { change: changeText(mover.by, mover.guess), before: halves ? thanText(compared!.than) : money(mover.before, mover.guess) }) }] : []),
-      ...(top && share < 0.995 ? [{ name: t('next.over.figures.top'), value: top.name!, named: true as const, note: t('next.over.ofCost', { share: percentText(share) }) }] : []),
-    ]
+    return top && share < 0.995 ? [{ name: t('next.over.figures.top'), value: top.name!, named: true, note: t('next.over.ofCost', { share: percentText(share) }) }] : []
+  }
+  const commitsFigure = (): Figure[] => {
+    const name = t('next.over.figures.commits'), offered = !!asks && !few && cost > 0
+    const state = check?.running ? t('next.over.result.looking') : check?.error ? t('next.over.result.failed') : ''
+    const ask = check && offered && <button type="button" className="cb-link" onClick={check.running ? check.stop : check.request}>{t(check.running ? 'next.over.result.stop' : check.error || check.report ? 'next.over.result.again' : 'next.over.result.check')}</button>
+    if (shipped) {
+      const said = shipped.perCommit === null ? old ? asOfText(check!.at) : '' : t(old ? 'next.over.figures.perCommit.old' : 'next.over.figures.perCommit', { amount: money(shipped.perCommit), when: old ?? '' })
+      return [{ name, value: whole(shipped.commits), note: ask && (old || state) ? <>{said}{state && <><br />{state}</>}<br />{ask}</> : said }]
+    }
+    if (!ask) return []
+    return [{ name, value: t(check.report ? 'next.over.result.unclear' : 'next.sess.result.unchecked'), words: true, note: <>{state || (check.report && t('next.over.result.none'))} {ask}</> }]
   }
   const figures: Figure[] = [
-    ...costFigures(),
+    ...costFigure(),
     // The same session can be on two computers, so nobody knows how many there are.
     ...(combined ? [] : [{ name: t('next.over.figures.sessions'), ...sessionsText, ...(more ? { more } : {}) }]),
-    ...(few ? [] : [{ name: t('next.over.figures.calls'), value: whole(calls), note: from(calls, before?.calls, whole) || each(calls, n => whole(Math.round(n))) }]),
-    { name: t('next.over.tokens'), value: formatCompact(tokens), note: from(tokens, before?.tokens, formatCompact) || each(tokens, formatCompact), lines: kinds },
-    ...(few ? [] : [{ name: t('next.over.figures.cached'), value: cache === null ? t(own.inputTokens > 0 ? 'next.over.unknown' : 'next.over.figures.none') : percentText(cache), ...(cache === null ? { words: true as const } : {}), note: points(cache, cached(before)) }]),
+    ...topFigure(),
+    ...(rest ? [{ name: t('next.over.figures.calls'), value: whole(calls), note: from(calls, before?.calls, whole) || each(calls, n => whole(Math.round(n))) }] : []),
+    ...(rest || few ? [{ name: t('next.over.tokens'), value: formatCompact(tokens), note: from(tokens, before?.tokens, formatCompact) || each(tokens, formatCompact), lines: kinds }] : []),
+    ...(rest ? [{ name: t('next.over.figures.cached'), value: cachedText, ...(cache === null ? { words: true as const } : {}), note: points(cache, cached(before)) }] : []),
     ...(combined || few ? [] : [{ name: t('next.over.figures.clean'), value: edits === null ? t('next.over.figures.none') : percentText(edits), ...(edits === null ? { words: true as const } : {}), note: rework >= 0.005 ? t('next.over.figures.rework', { amount: money(rework) }) : points(edits, clean(before)) }]),
-    ...(shipped ? [{ name: t('next.over.figures.commits'), value: whole(shipped.commits), note: shipped.perCommit === null ? old ? asOfText(check!.at) : '' : t(old ? 'next.over.figures.perCommit.old' : 'next.over.figures.perCommit', { amount: money(shipped.perCommit), when: old ?? '' }) }] : []),
+    ...commitsFigure(),
   ]
-  return <FigureList figures={figures} />
+  return <FigureList figures={figures} lead={!few && cost > 0} />
 }

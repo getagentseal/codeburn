@@ -113,7 +113,7 @@ export function TodayPage({ provider, overview, configSource, project, computers
       <header>
         {unread ? <p className="cb-lead">{t('next.today.unread', { day: longDay(day) })}</p> : nothing
           ? <p className="cb-lead">{t(reading ? 'next.over.loading' : !first ? 'next.over.nothing.ever' : filtered ? 'next.over.nothing.filtered' : 'next.today.nothing')}</p>
-          : <Figures data={data} block={block} compared={block ? comparedOf(block, 'today', null) : null} cost={cost} when="" dims={[]} combined={undefined} check={configSource ? null : outcomes.today} few />}
+          : <Figures data={data} block={block} compared={block ? comparedOf(block, 'today', null) : null} cost={cost} when="" combined={undefined} check={configSource ? null : outcomes.today} few />}
         {computers && <p className="cb-hint">{t('next.pulls.here')}</p>}
       </header>
       {((!nothing && !unread) || pastUsed) && (

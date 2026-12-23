@@ -28,11 +28,11 @@ export function useRoom() {
 }
 
 /** The numbers at the top of a page. One row, or two full ones: the first figure takes the room that is left over. */
-export function FigureList({ figures }: { figures: Figure[] }) {
-  const columns = figures.length > 6 ? Math.ceil(figures.length / 2) : figures.length
+export function FigureList({ figures, lead }: { figures: Figure[]; /** The first one is large, the others small beside it. */ lead?: boolean }) {
+  const columns = lead ? figures.length + 1 : figures.length > 6 ? Math.ceil(figures.length / 2) : figures.length
   const first = (of: number) => of - (figures.length - 1) % of
   return (
-    <dl ref={useRoom()} className="cb-figures" style={{ '--n': columns, '--first': first(columns), '--first-3': first(3), '--first-2': first(2) }}>
+    <dl ref={useRoom()} className={lead ? 'cb-figures lead' : 'cb-figures'} style={{ '--n': columns, '--first': first(columns), '--first-3': first(3), '--first-2': first(2) }}>
       {figures.map(figure => (
         <div key={figure.name}>
           <dt>{figure.name}</dt>

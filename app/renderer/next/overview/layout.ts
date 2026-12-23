@@ -17,18 +17,20 @@ export type CardId = keyof typeof SIZES
 export const CARDS = Object.keys(SIZES) as CardId[]
 
 export type Layout = { order: CardId[]; hidden: CardId[] }
-export const FIRST_LAYOUT: Layout = { order: CARDS, hidden: [] }
+/** What people come back for. The rest is offered below it. */
+export const FIRST_LAYOUT: Layout = { order: CARDS, hidden: ['flow', 'models', 'hours'] }
 
 const KEY = 'codeburn.overviewCards'
 
 export function readLayout(): Layout {
   try {
     const kept = JSON.parse(localStorage.getItem(KEY) ?? 'null') as Partial<Record<keyof Layout, unknown>> | null
+    if (!Array.isArray(kept?.order)) return FIRST_LAYOUT
     const known = (list: unknown) => CARDS.filter(id => Array.isArray(list) && list.includes(id)).sort((a, b) => (list as CardId[]).indexOf(a) - (list as CardId[]).indexOf(b))
-    const order = known(kept?.order)
+    const order = known(kept.order)
     // A card that came with a later version stands behind the one it follows in the first order.
     CARDS.forEach((id, at) => { if (!order.includes(id)) order.splice(at ? order.indexOf(CARDS[at - 1]!) + 1 : 0, 0, id) })
-    return { order, hidden: known(kept?.hidden) }
+    return { order, hidden: known(kept.hidden) }
   } catch {
     return FIRST_LAYOUT
   }
@@ -45,7 +47,7 @@ export function keepLayout(layout: Layout): boolean {
   }
 }
 
-export const isFirst = ({ order, hidden }: Layout) => hidden.length === 0 && order.join() === CARDS.join()
+export const isFirst = ({ order, hidden }: Layout) => CARDS.filter(id => hidden.includes(id)).join() === FIRST_LAYOUT.hidden.join() && order.join() === CARDS.join()
 
 export function movedBeside(order: CardId[], id: CardId, target: CardId, side: 'before' | 'after'): CardId[] {
   const others = order.filter(other => other !== id)

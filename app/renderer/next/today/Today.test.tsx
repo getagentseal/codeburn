@@ -81,7 +81,7 @@ describe('the figures', () => {
   it('hold the cost against yesterday by the same time', async () => {
     await show()
     expect(figures().slice(0, 1)).toEqual([['Cost at API prices', '$44.00', '100% more than yesterday by 12:00 ($22.00)']])
-    expect(figures().map(([name]) => name)).toEqual(['Cost at API prices', 'Top model by cost', 'Sessions', 'Tokens'])
+    expect(figures().map(([name]) => name)).toEqual(['Cost at API prices', 'Sessions', 'Top model by cost', 'Tokens'])
     expect(document.querySelector('.cb-lead')).toBeNull()
   })
 
@@ -101,8 +101,9 @@ describe('the figures', () => {
     render(<OverviewPage period="today" provider="all" range={null} overview={polled(data)} headline={null} scope="local" configSource={null} project={false} ready arranging={false} onArranging={() => {}} refreshToken={0} ways={ways} />)
     await act(async () => { await Promise.resolve() })
     const theirs = figures()
-    for (const figure of ours) expect(theirs).toContainEqual(figure)
-    expect(theirs.length).toBeGreaterThan(ours.length)
+    // There the tokens are in the tip of the cost.
+    expect(ours.filter(([name]) => name !== 'Tokens')).toEqual(theirs.slice(0, 3))
+    expect(theirs.map(([name]) => name)).toContain('Edits without rework')
   })
 
   it('say that other computers are left out', async () => {
