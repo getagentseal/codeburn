@@ -11,7 +11,7 @@ import { isProxiedPath } from '../models.js'
 import { inferSessionProvider } from '../session-output.js'
 import { resolveWorkUnits, workUnitSessionKey } from '../work-units.js'
 import { assertHttps } from './discovery.js'
-import { ledgerKeySet, appendToLedger, type LedgerEntry } from './ledger.js'
+import { ledgerKeySet, readLedger, appendToLedger, type LedgerEntry } from './ledger.js'
 import {
   buildOtlpPayload,
   batchCalls,
@@ -100,6 +100,15 @@ const RECONCILING_PROVIDERS = new Set(['copilot'])
  *     cached rows are pruned, the rollup stops being dropped and serves again
  *     under a key that was never sent. Past settle, it pushes on top.
  *
+ * A session with usage records serves neither: its calls carry their own usage,
+ * under their per-turn keys. Only a record no message owns has a new key,
+ *
+ *   records     `copilot:<sid>:record:<source sid>:<sequence>:<usage id>`
+ *
+ * and a rollup or row sent earlier already held it, unless the call was made
+ * after the newest one sent. The same goes for a compaction row kept beside
+ * records. A per-turn call sent before without its input is not sent again.
+ *
  * So: whichever shape a session was first synced in, it stays in, and the
  * other is frozen for that session permanently. Growth WITHIN the sent shape
  * is unaffected — a resumed session's new rows and residuals still push if the
@@ -111,7 +120,7 @@ const RECONCILING_PROVIDERS = new Set(['copilot'])
  * copy is cleared too — otherwise it produces exactly the doubling this
  * avoids.
  */
-type CopilotShape = 'rollup' | 'reconciled'
+type CopilotShape = 'rollup' | 'reconciled' | 'records'
 
 /** Which shape a key belongs to; null for anything reconciliation never rewrites. */
 function keyShape(key: string): CopilotShape | null {
@@ -123,6 +132,7 @@ function keyShape(key: string): CopilotShape | null {
   // touches.
   if (key.includes(':shutdown-residual:')) return 'reconciled'
   if (key.includes(':shutdown:')) return 'rollup'
+  if (key.includes(':record:')) return 'records'
   return null
 }
 
@@ -137,16 +147,18 @@ function keySessionId(key: string): string | null {
   return null
 }
 
-function syncedShapes(sentKeys: ReadonlySet<string>): Map<string, Set<CopilotShape>> {
-  const bySession = new Map<string, Set<CopilotShape>>()
-  for (const key of sentKeys) {
+/** The shapes each session was sent in, and the time of its newest rollup or row sent. */
+function syncedShapes(ledger: readonly LedgerEntry[]): Map<string, { shapes: Set<CopilotShape>; until: number }> {
+  const bySession = new Map<string, { shapes: Set<CopilotShape>; until: number }>()
+  for (const { key, ts } of ledger) {
     const shape = keyShape(key)
     if (!shape) continue
     const sid = keySessionId(key)
     if (!sid) continue
-    const set = bySession.get(sid) ?? new Set<CopilotShape>()
-    set.add(shape)
-    bySession.set(sid, set)
+    const synced = bySession.get(sid) ?? { shapes: new Set<CopilotShape>(), until: -Infinity }
+    synced.shapes.add(shape)
+    if (shape !== 'records') synced.until = Math.max(synced.until, Date.parse(ts) || Infinity)
+    bySession.set(sid, synced)
   }
   return bySession
 }
@@ -302,8 +314,10 @@ export function collectUnsentCalls(projects: ProjectSummary[], now: number = Dat
     if (newest !== null && newest > settleCutoff) unsettled.add(key)
   }
 
-  const sent = ledgerKeySet()
-  const shapes = syncedShapes(sent)
+  const ledger = readLedger()
+  const sent = new Set(ledger.map(e => e.key))
+  const synced = syncedShapes(ledger)
+  const recorded = new Set(allCalls.filter(c => c.call.usageRecord).map(c => c.sessionId))
 
   // Only the reconciliation OUTPUT is frozen, and only into the shape the
   // session was NOT first synced in. Per-turn calls (`copilot:<sid>:<msgId>`)
@@ -312,8 +326,10 @@ export function collectUnsentCalls(projects: ProjectSummary[], now: number = Dat
     if (!RECONCILING_PROVIDERS.has(c.call.provider)) return false
     const shape = keyShape(c.call.deduplicationKey)
     if (!shape) return false
-    const already = shapes.get(c.sessionId)
-    return already !== undefined && !already.has(shape)
+    const already = synced.get(c.sessionId)
+    if (already === undefined || already.shapes.has(shape)) return false
+    // Beside usage records, no rollup or row sent before holds a later call.
+    return !recorded.has(c.sessionId) || !(Date.parse(c.call.timestamp) > already.until)
   }
 
   const isHeld = (c: CallWithSession): boolean =>

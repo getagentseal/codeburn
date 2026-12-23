@@ -532,9 +532,13 @@ import type { DateRange, ProjectSummary } from './types.js'
 // v111: OpenCode and KiloCode turns take their category from the MCP calls made
 // inside code mode, and no longer from built-in tools misread as MCP calls. Only
 // the activity split moves; call counts are unchanged, so no
-// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed. v110 is held by another
-// change.
-export const DAILY_CACHE_VERSION = 111
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed. v110 was never used.
+// v112: a Copilot CLI call counts from its own usage record (#2109). A saved day
+// could miss the input of a session that never shut down, hold a shutdown total
+// on top of the calls it sums, or hold a forked session's copied calls again.
+// Calls can fall, so copilot is re-derived once (see
+// PENDING_REDERIVE_PROVIDER_VERSIONS).
+export const DAILY_CACHE_VERSION = 112
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
@@ -562,8 +566,9 @@ const PENDING_REDERIVE_PROVIDER_VERSIONS: Readonly<Record<string, number>> = {
   // move one call across midnight. 75: chat sessions that also ran on the
   // agent host are no longer counted from the journal. 79: the transcript of
   // a chat the trace database also holds is no longer an extra call. 86: the
-  // events of one API call are one call.
-  copilot: 86,
+  // events of one API call are one call. 112: a call a forked session copied,
+  // or a store row saved after its shutdown, is no longer counted again.
+  copilot: 112,
   // Codex response records replace stale/zero token_count twins and can
   // legitimately reduce counts as well as recover missing usage. 79: a
   // turn-start rate-limit ping is no longer an estimated call. A day whose
