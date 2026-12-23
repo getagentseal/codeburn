@@ -1,4 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import http from 'node:http'
+import https from 'node:https'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -6,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as cli from '../src/quota/antigravity.js'
 import * as electron from '../app/electron/quota/antigravity.js'
 import { collectQuota, renderQuotaTable, toCommandProvider } from '../src/quota/index.js'
+import { generateIdentity } from '../src/sharing/identity.js'
 
 const fixture = (name: string) => JSON.parse(readFileSync(new URL(`./fixtures/antigravity-quota-216/${name}.json`, import.meta.url), 'utf8'))
 const summary = fixture('summary')
@@ -21,6 +25,10 @@ const execFile: cli.ExecFileFn = async file => ({
 const desktop = { ...electron, fetchAntigravityQuota: async (deps: Parameters<typeof electron.fetchAntigravityQuota>[0]) => (await electron.fetchAntigravityQuota(deps)).quota }
 
 describe.each([['CLI', cli], ['Electron', desktop]] as const)('%s Antigravity 2.16 quota', (_name, reader) => {
+  // The desktop reader looks for agy in these folders, and must not start the one on this machine.
+  beforeEach(() => { vi.stubEnv('CODEBURN_PATH_DIRS', '') })
+  afterEach(() => { vi.unstubAllEnvs() })
+
   it('decodes the captured response envelope, direct fractions, and reset times', () => {
     const windows = reader.decodeAntigravitySummary(summary)
     expect(windows.map(window => window.label)).toEqual([
@@ -132,6 +140,28 @@ describe.each([['CLI', cli], ['Electron', desktop]] as const)('%s Antigravity 2.
     const quota = await reader.fetchAntigravityQuota({ execFile, request, platform: 'darwin', findAgy: () => null })
     expect(quota.details).toHaveLength(4)
     expect(quota.planLabel).toBe(label)
+  })
+
+  it.each([['a TLS port that refuses', true], ['a plain HTTP port', false]])('sends no plain HTTP to a TLS port: %s', async (_case, secure) => {
+    const { key, cert } = await generateIdentity('agy')
+    let plainRequests = 0
+    const refuse: http.RequestListener = (_req, res) => { res.writeHead(401).end('{}') }
+    const answer: http.RequestListener = (_req, res) => { res.end(JSON.stringify(summary)) }
+    const server = secure
+      ? https.createServer({ key, cert }, refuse).on('tlsClientError', () => { plainRequests++ })
+      : http.createServer(answer)
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const listing: cli.ExecFileFn = async file => ({
+        stdout: /(^|\/)ps$/.test(file) ? appLine : `server 1234 user 12u IPv4 0x1 0t0 TCP 127.0.0.1:${(server.address() as AddressInfo).port} (LISTEN)\n`,
+      })
+      const quota = await reader.fetchAntigravityQuota({ execFile: listing, platform: 'darwin', findAgy: () => null })
+      expect(quota.connection).toBe(secure ? 'disconnected' : 'connected')
+      expect(plainRequests).toBe(0)
+    } finally {
+      server.closeAllConnections()
+      await new Promise(resolve => server.close(resolve))
+    }
   })
 
   it('falls back to the captured label-based status when the summary has no quota', async () => {
@@ -370,6 +400,18 @@ describe('Antigravity CLI usage is started at most once every five minutes', () 
     expect(second.state).toBeUndefined()
     expect(second.message).toBeUndefined()
     expect(first.notes).toEqual(['Source: Antigravity CLI'])
+  })
+
+  it('a repeated reading keeps each window\'s full name', async () => {
+    runAgy.mockImplementation(async () => ({ stdout: JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups: [
+      { name: 'Claude and GPT models', buckets: [{ id: '3p-5h', name: 'Five Hour Limit Remaining', remaining_fraction: 0.9 }] },
+      { name: 'x'.repeat(60), buckets: [{ id: 'w', name: 'y'.repeat(60), remaining_fraction: 0.5 }] },
+    ] } } }), stderr: '', code: 0, timedOut: false }))
+    const labels = async (at: number) => (await readAt(minutes(at))).providers[0]!.windows.map(w => w.label)
+    const first = await labels(0)
+    expect(first).toEqual([`${'x'.repeat(40)} · ${'y'.repeat(40)}`, 'Claude and GPT models · Five Hour Limit Remaining'])
+    expect(await labels(4)).toEqual(first)
+    expect(runAgy).toHaveBeenCalledTimes(1)
   })
 
   it('a read after five minutes starts it again', async () => {

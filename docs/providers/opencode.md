@@ -57,6 +57,19 @@ None.
 
 Per `<sessionId>:<messageId>`.
 
+## Plan quota and Capacity Dock
+
+CodeBurn reads OpenCode session history to report token usage and costs. A
+successful `codeburn doctor --provider opencode --json` check confirms that
+CodeBurn can find sessions and parse a sample. It does not confirm access to
+subscription limits or reset times.
+
+CodeBurn currently has no quota reader for OpenCode or OpenCode Go, so
+`codeburn quota --format json` omits OpenCode from `providers`. The Windows
+Capacity Dock uses that list to display rings, so it shows no OpenCode ring.
+Changing `OPENCODE_DATA_DIR` changes where CodeBurn looks for sessions and
+cannot enable quota reporting.
+
 ## Billing routes
 
 OpenCode stores the transport in each assistant message's `providerID`. CodeBurn
@@ -97,6 +110,32 @@ this shared provider-field mapping changes, so warm and cold reads agree.
   `clickup_clickup_get_task`). The provider normalizes those to CodeBurn's
   canonical `mcp__<server>__<tool>` names before aggregation so shared MCP
   panels and `optimize` findings count OpenCode usage.
+- The direct name does not say where the server name ends, so it is split at
+  the first underscore: server `my_server` shows as `my`. A plugin's own tool
+  still looks like a server when its name has an underscore or, in 2.x code
+  mode, a namespace.
+- OpenCode's own tools can have the same shape (`apply_patch`, `plan_exit`,
+  `opencode_session_search`). They are listed in
+  `src/providers/opencode-tools.ts`, taken from the names the OpenCode and
+  KiloCode sources register, and are never MCP servers. The `opencode`,
+  `automation`, `machine`, `browser` and `console_watch` tools count as built in
+  only for sessions from a 2.x store. When OpenCode adds a built-in tool with an
+  underscore outside its `opencode` namespace, add it there. An MCP tool whose
+  full name equals a listed one counts as the built-in, because the stored name
+  is the same.
+- **Code mode.** OpenCode 2.x runs MCP tools from a script unless the server
+  sets `codemode: false`; 1.x and KiloCode have the same mode. The stored tool
+  call is then `execute`, and the calls the script made are in
+  `state.metadata.toolCalls` as `{ tool, status, input }`, in every storage
+  format. `tool` is `<server>.<tool>` for an MCP call, so the server name is
+  whole here unless it contains `__`. Each one counts once for its server,
+  whatever its status, next to the `execute` call. A script that moved to the
+  background stores no list, so its calls are not counted. A name without a dot
+  is not counted: it is a built-in, a plugin's own tool, or, rarely, a tool of a
+  `codemode: false` server called by its direct name.
+- Built-in tools a script calls (`read`, `edit`, `shell`) are not counted under
+  their own names. That would add to edit counts, shell commands and activity,
+  and releases of OpenCode only allow it with the `full_codemode` flag.
 
 ## When fixing a bug here
 

@@ -94,6 +94,8 @@ export type CachedCall = {
   apiCallId?: string
   interactionKey?: string
   helperRun?: string
+  usageRecord?: string
+  olderRun?: true
   // Copilot store rows, at serve time only: the served call the row pairs with.
   twinOf?: string
   // Hermes observation-time deltas persist this so a warm read does not
@@ -144,6 +146,14 @@ export type FileFingerprint = {
   sizeBytes: number
 }
 
+/** Cache identity for a source whose provider supplies its own row-level
+ *  version instead of a physical file's stat (many sessions in one SQLite
+ *  store). `mtimeMs` is the row's own timestamp, so the date floor and the
+ *  first-paint deferral judge the session, not the store that holds it. */
+export function fingerprintFromSourceVersion(version: number): FileFingerprint {
+  return { dev: 0, ino: version, mtimeMs: version, sizeBytes: 0 }
+}
+
 export type CachedFile = {
   fingerprint: FileFingerprint
   lastCompleteLineOffset?: number
@@ -153,6 +163,10 @@ export type CachedFile = {
   canonicalProjectName?: string
   mcpInventory: string[]
   turns: CachedTurn[]
+  // Claude Code only: the prompt the transcript stops in while no call of it is in
+  // `turns` (no reply yet, or only replies another transcript owns). An append
+  // that starts with a reply continues it.
+  openTurn?: Omit<CachedTurn, 'calls' | 'spawnToolUseIds'>
   // Claude Code only: for a subagent transcript (`subagents/.../agent-*.jsonl`),
   // the `agentType` from its sibling `.meta.json` (e.g. `workflow-subagent`,
   // `Explore`, `general-purpose`). Drives the Claude-scoped agent-type breakdown.
@@ -165,8 +179,8 @@ export type CachedFile = {
   // fingerprint. Cached so we don't re-read + re-throw it on every refresh; it
   // is re-parsed when the file changes (fingerprint differs) and, for provider
   // sources, once a day after `failedAt`, so a repair that keeps size and
-  // mtime is still picked up. Carries no turns, except for a durable
-  // provider, whose earlier turns stay. (issue #441 follow-up)
+  // mtime is still picked up. Carries no turns, except for a durable provider
+  // or a Claude file that grew, whose earlier turns stay. (issue #441 follow-up)
   failed?: boolean
   failedAt?: string
   // Network sources: consecutive refreshes whose fetch failed retryably. At
@@ -361,7 +375,7 @@ export const PROVIDER_ENV_VARS: Record<string, string[]> = {
   grokbot: ['CODEBURN_GROKBOT_DIR', 'APPDATA'],
   crush: ['XDG_DATA_HOME', 'CRUSH_GLOBAL_DATA', 'LOCALAPPDATA'],
   warp: ['WARP_DB_PATH', 'XDG_STATE_HOME', 'LOCALAPPDATA'],
-  antigravity: ['CODEBURN_CACHE_DIR'],
+  antigravity: ['APPDATA', 'CODEBURN_CACHE_DIR'],
   'kilo-code': ['XDG_DATA_HOME'],
   kimi: ['KIMI_SHARE_DIR', 'KIMI_MODEL_NAME'],
   kiro: ['KIRO_HOME'],
@@ -371,6 +385,7 @@ export const PROVIDER_ENV_VARS: Record<string, string[]> = {
   'ibm-bob': ['XDG_CONFIG_HOME', 'APPDATA'],
   quickdesk: ['QUICKWORK_HOME'],
   kimicode: ['KIMI_CODE_HOME'],
+  pi: ['PI_CODING_AGENT_DIR', 'PI_CODING_AGENT_SESSION_DIR'],
   zerostack: ['ZS_DATA_DIR', 'XDG_DATA_HOME'],
   // The gateway credential is a deliberate user override and MUST move the
   // fingerprint: a read-only refresh (the refresh-lock fallback) serves the
@@ -440,7 +455,10 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // metadata. Cached calls hold no effort, so they must re-parse to gain it.
   // background-calls-v1: usage in Claude Code's saved running total that no
   // transcript row records becomes calls of its own.
-  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1-recorded-commits-v1-printed-commits-v1-long-commands-v1-git-own-options-v1-result-flags-edit-paths-v1-recorded-effort-v1-background-calls-v1',
+  // empty-copy-v1: a copy of a message written without its usage is dropped.
+  // one-owner-v1: a message two transcripts hold is saved under one of them only,
+  // and a prompt read before its reply starts its own turn.
+  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1-recorded-commits-v1-printed-commits-v1-long-commands-v1-git-own-options-v1-result-flags-edit-paths-v1-recorded-effort-v1-background-calls-v1-empty-copy-v1-one-owner-v1',
   // reported-cost-v1: a request's recorded `cost` is kept through the cache
   // instead of being re-priced from tokens on every read.
   cline: 'worktree-project-grouping-v1-reported-cost-v1',
@@ -607,7 +625,7 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // cli-call-project-v1: CLI calls keep the session's project name.
   // cli-compactions-v1: a CLI session keeps the stamp of each compaction its
   // journal records, and a prompt's first call the time the prompt was sent.
-  copilot: 'cli-shutdown-cost-v1-skills-source-provenance-v1-session-store-v3-chatsession-otel-skills-v1-otel-trace-metadata-once-v1-transcript-unknown-usage-v1-otel-workspace-project-v1-journal-request-input-v1-tokenless-turns-v1-store-row-output-v1-jetbrains-opus-4-7-v1-chatsession-agent-totals-v1-otel-cache-inclusive-input-v1-legacy-estimated-reasoning-in-output-v1-journal-auto-model-v1-jetbrains-guid-case-v1-multiline-bash-v1-api-call-ids-v1-cli-tool-steps-v1-helper-run-v1-cli-call-project-v1-cli-compactions-v1',
+  copilot: 'cli-shutdown-cost-v1-skills-source-provenance-v1-session-store-v3-chatsession-otel-skills-v1-otel-trace-metadata-once-v1-transcript-unknown-usage-v1-otel-workspace-project-v1-journal-request-input-v1-tokenless-turns-v1-store-row-output-v1-jetbrains-opus-4-7-v1-chatsession-agent-totals-v1-otel-cache-inclusive-input-v1-legacy-estimated-reasoning-in-output-v1-journal-auto-model-v1-jetbrains-guid-case-v1-multiline-bash-v1-api-call-ids-v1-cli-tool-steps-v1-helper-run-v1-cli-call-project-v1-cli-compactions-v1-usage-records-v1',
   // authoritative-usage-v4: persist one Grok session call from top-level
   // authoritative totals, use modelUsage only for priced attribution, clamp
   // reasoning per record, and label mixed sessions estimated.
@@ -695,13 +713,18 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // costUSD: undefined, so they must re-parse once.
   // fork-dedup-v1 (#1986): a fork no longer counts the history it copied from
   // its parent, so cached forks hold calls that must leave.
-  pi: 'cwd-project-path-v1-project-group-by-abs-v1-reported-cost-v1-multiline-bash-v1-fork-dedup-v1',
+  // usage-entry-v1 (#1987): counts Pi's cache warming (`usage` entries), so
+  // cached sessions must re-parse to gain it.
+  // fork-copies-v1 (#2016): a fork keeps the calls it copied, and the serve step
+  // drops them, so forks cached without their copies must re-parse to gain them.
+  pi: 'cwd-project-path-v1-project-group-by-abs-v1-reported-cost-v1-multiline-bash-v1-fork-dedup-v1-usage-entry-v1-fork-copies-v1',
   // project-group-by-abs-v1: shared Pi/OMP serve grouping uses abs identity.
   // model-usage-v1: counts OMP side calls (`model_usage` entries: find, judge,
   // cache warming), so cached sessions must re-parse to gain them.
   // fork-dedup-v1 (#1986): as for pi, also for forks and clones that name the
   // parent by session id.
-  omp: 'nested-agent-v1-reported-cost-v2-cwd-project-path-v1-project-group-by-abs-v1-model-usage-v1-multiline-bash-v1-fork-dedup-v1',
+  // fork-copies-v1 (#2016): as for pi.
+  omp: 'nested-agent-v1-reported-cost-v2-cwd-project-path-v1-project-group-by-abs-v1-model-usage-v1-multiline-bash-v1-fork-dedup-v1-fork-copies-v1',
   // archived-subtree-v1 (#1362): the subtree walk no longer filters
   // `time_archived IS NULL`. An archived ROOT self-heals — it was evicted as an
   // undiscovered non-durable source and comes back new — but a root whose CHILD
@@ -727,11 +750,13 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // totals only when the copy counted there recorded usage.
   // rollup-not-a-call-v1: session totals beside calls the session already has
   // are supplementary accounting, not a request.
+  // code-mode-mcp-v1: MCP calls made inside code mode are listed, and built-in
+  // tools with an underscore in their name are not MCP tools.
   // cached-prompt-v1: promptTokenCount includes the cached tokens, which
   // were billed again as fresh input.
   // output-thoughts-v1: thoughts already inside candidates are not added again.
   qwen: 'cached-prompt-v1-output-thoughts-v1-multiline-bash-v1',
-  opencode: 'session-model-v1-archived-subtree-v1-billing-routes-v2-v2-legacy-union-v1-unknown-usage-v1-vertex-fallback-cost-v1-multiline-bash-v1-session-part-v1-part-totals-v1-seen-usage-v1-rollup-not-a-call-v1',
+  opencode: 'session-model-v1-archived-subtree-v1-billing-routes-v2-v2-legacy-union-v1-unknown-usage-v1-vertex-fallback-cost-v1-multiline-bash-v1-session-part-v1-part-totals-v1-seen-usage-v1-rollup-not-a-call-v1-code-mode-mcp-v1',
   // snapshot-db-v1: sessions.db estimates are replaced on re-parse, so an
   // estimate superseded by metrics no longer stays cached beside them.
   quickdesk: 'emf-sqlite-v2-est-cost-snapshot-db-v1',
@@ -747,15 +772,18 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // on that folder instead of a path decoded from the wd_ directory name.
   // tool-sequence-v1: calls carry each tool call's path and shell command, so
   // optimize sees commits/PRs and retries per file. Costs are unchanged.
-  kimicode: 'wire-usage-v1-est-cost-session-lineage-capture-v1-cwd-project-v1-tool-sequence-v1-multiline-bash-v1',
+  // usage-record-model-v1: a usage.record's own `kimi-code/<id>` alias names
+  // the call when the wire holds no llm.request for it, so those calls carry a
+  // priced model instead of `kimicode-unknown`.
+  kimicode: 'wire-usage-v1-est-cost-session-lineage-capture-v1-cwd-project-v1-tool-sequence-v1-usage-record-model-v1-multiline-bash-v1',
   // subagent-session-id-v1: subagent wire logs take `<session>/<subagent>` as
   // their session id, so cached subagents merged across sessions re-parse.
   kimi: 'subagent-session-id-v1-multiline-bash-v1',
   // archived-subtree-v1: KiloCode shares the SQLite parser and the same schema.
   // billing-routes-v2: its warm cache must move with both shared route fields.
-  // part-totals-v1, seen-usage-v1, rollup-not-a-call-v1: same shared parser
-  // changes as opencode.
-  'kilo-code': 'worktree-project-grouping-v1-session-model-v1-archived-subtree-v1-billing-routes-v2-v2-legacy-union-v1-unknown-usage-v1-vertex-fallback-cost-v1-reported-cost-v1-multiline-bash-v1-session-part-v1-part-totals-v1-seen-usage-v1-rollup-not-a-call-v1',
+  // part-totals-v1, seen-usage-v1, rollup-not-a-call-v1, code-mode-mcp-v1: same
+  // shared parser changes as opencode.
+  'kilo-code': 'worktree-project-grouping-v1-session-model-v1-archived-subtree-v1-billing-routes-v2-v2-legacy-union-v1-unknown-usage-v1-vertex-fallback-cost-v1-reported-cost-v1-multiline-bash-v1-session-part-v1-part-totals-v1-seen-usage-v1-rollup-not-a-call-v1-code-mode-mcp-v1',
   // billing-cost-v1: Warp's own billing record (total_provider_cost_in_cents,
   // total_charged_usage, credits_spent) now rides on each call as
   // `costFromBilling` and is preserved by providerCallToCachedCall. Entries
@@ -1106,6 +1134,11 @@ export function cacheHiddenFingerprint(cache: SessionCache, provider: string, pa
   return hiddenOf(stateOf(cache), cache, provider)?.get(path)?.fingerprint
 }
 
+/** The hidden files that carry PR links: their entry is kept once the source is gone. */
+export function cacheHiddenPrPaths(cache: SessionCache, provider: string): string[] {
+  return [...hiddenOf(stateOf(cache), cache, provider) ?? []].flatMap(([path, row]) => (row.flags & ROW_PR) !== 0 ? [path] : [])
+}
+
 /** The dedup keys of hidden files, per turn. A transcript parsed now can replay
  *  their message ids (a fork or resume of an old session), and the cached copy
  *  must win, as it does for every loaded month. */
@@ -1436,6 +1469,8 @@ function validateCall(c: unknown): c is CachedCall {
     && isOptionalString(o['apiCallId'])
     && isOptionalString(o['interactionKey'])
     && isOptionalString(o['helperRun'])
+    && isOptionalString(o['usageRecord'])
+    && (o['olderRun'] === undefined || o['olderRun'] === true)
     && isOptionalString(o['twinOf'])
     && isStringArray(o['tools'])
     && isStringArray(o['bashCommands'])
@@ -1462,7 +1497,7 @@ function validateCall(c: unknown): c is CachedCall {
     && validateUsage(o['usage'])
 }
 
-function validateTurn(t: unknown): t is CachedTurn {
+function validateOpenTurn(t: unknown): boolean {
   if (!t || typeof t !== 'object') return false
   const o = t as Record<string, unknown>
   return typeof o['timestamp'] === 'string'
@@ -1470,7 +1505,12 @@ function validateTurn(t: unknown): t is CachedTurn {
     && typeof o['userMessage'] === 'string'
     && isOptionalString(o['gitBranch'])
     && (o['prRefs'] === undefined || isStringArray(o['prRefs']))
-    && (o['spawnToolUseIds'] === undefined || isStringArray(o['spawnToolUseIds']))
+}
+
+function validateTurn(t: unknown): t is CachedTurn {
+  if (!validateOpenTurn(t)) return false
+  const o = t as Record<string, unknown>
+  return (o['spawnToolUseIds'] === undefined || isStringArray(o['spawnToolUseIds']))
     && Array.isArray(o['calls'])
     && (o['calls'] as unknown[]).every(validateCall)
 }
@@ -1499,6 +1539,7 @@ function validateCachedFile(f: unknown): f is CachedFile {
     && isOptionalLineage(o['lineage'])
     && isOptionalString(o['retainedSince'])
     && isOptionalBool(o['durable'])
+    && (o['openTurn'] === undefined || validateOpenTurn(o['openTurn']))
     && Array.isArray(o['turns'])
     && (o['turns'] as unknown[]).every(validateTurn)
 }

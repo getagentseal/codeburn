@@ -4,7 +4,7 @@ GitHub Copilot Chat (CLI, VS Code core chat sessions, VS Code extension transcri
 
 - **Source:** `src/providers/copilot.ts`
 - **Loading:** eager (`src/providers/index.ts:3`)
-- **Test:** `tests/providers/copilot.test.ts`
+- **Test:** `tests/providers/copilot.test.ts`, `tests/copilot-usage-records.test.ts`
 
 ## Where it reads from
 
@@ -38,6 +38,63 @@ The fields are alternatives, never summed. `copilotCredits` rides as `nanoAiu`, 
 A chat session that also ran on the agent host is counted once, from the agent host. At serve time, a journal request is left out when a session with exactly the same id has billed usage on the agent-host side: a session-state `events.jsonl` call with tokens or `nanoAiu`, or a session-store row. A session-state file with no usage yet keeps the journal. VS Code 1.141 does not save agent-host sessions as full journals (only an index entry), so this guards a shape not seen on real data.
 
 In plan credits, a chat-session request is rated on its own: a request with `copilotCredits` counts as exact, one without keeps its token estimate, so a session spanning the Copilot Chat 0.69 upgrade is not billed whole. `sessionCopilotCredits` is a running session total and is not read. `result.metadata.summaries[]` holds only compaction text (`toolCallRoundId`, `text`); compaction usage reaches the request's own usage fields, so it adds nothing. Input-only and credits-only requests count; rows without reported usage remain skipped rather than estimated from text.
+
+## Usage records (Copilot CLI)
+
+Recent CLI versions write one `session.usage_record` event per model call, just
+before the call's `assistant.message`. It holds everything that call used, so it
+is the only source of usage from the first one on (#2109).
+
+```
+data.usage: model, inputTokens (cache-inclusive), outputTokens, cacheReadTokens,
+            cacheWriteTokens, reasoningTokens, duration, apiCallId,
+            accounting { sourceSessionId, sequence, usageId },
+            copilotUsage { totalNanoAiu }
+```
+
+- **One record, one call.** The record goes to the `assistant.message` events
+  with its `apiCallId`, whichever is written first; the first of them holds the
+  usage. A record and a message that both lack the id pair by order. The call
+  keeps the message's key (`copilot:<sessionId>:<messageId>`), tools, prompt and
+  turn, and takes the record's model, time, tokens and `duration`. An event copied from
+  another session counts at its `occurredAt`. A record without a readable time takes
+  its message's.
+- **Cost.** `totalNanoAiu` above 0 is the bill (credits x $0.01); otherwise the
+  call is priced from its tokens. Plan credits rate each recorded call on its own, so
+  one without `totalNanoAiu` is an estimate beside exact ones.
+- **A record no message owns** (a title, a reply stopped early) is a call of the
+  prompt it ran in, under `copilot:<sessionId>:record:<source>:<sequence>:<usage id>`.
+  One that used nothing is skipped. A read that falls between a record and its
+  message stores such a call; the message replaces it when a report is built.
+- **A later message without a record** adds its tools, but no usage and no call.
+- **A run without records after one that had them** comes from an older CLI, such as
+  the one VS Code bundles (1.0.65 writes none), resuming the session. A run ends at a
+  shutdown or a resume. Its messages and shutdown total count as in a session without
+  records; its store rows do not.
+- **Shutdown totals and store rows add nothing** from the first record on. A
+  store row up to two minutes earlier is dropped only when a recorded call used
+  exactly the same. A `compaction` row is kept unless a recorded call matches it,
+  because it is not confirmed that every compaction writes a record.
+- **Sessions that began on an older CLI** keep their shutdown totals and store
+  rows from before the first record. Sessions without records are read as before.
+- **Copies count once.** A fork starts with its parent's events, and a helper's
+  events can be copied to the session that started it. Each record names the
+  session that made the call, and counts there; when that session is not stored,
+  it counts in the first session by id. This is decided when a report is built.
+- **Split journals.** A long journal is moved to `events.<n>.jsonl`, and the new
+  `events.jsonl` starts with a `session.journal_link` to it. The archives are read
+  first, oldest to newest, and the events the new file repeats (`checkpoint: true`)
+  are skipped. When the archive is gone they are read, except a message whose record
+  is not repeated. A link is followed only to a lower-numbered archive in the same folder.
+
+Known limits:
+
+- A fork without records still counts its copied calls again, and so does the part
+  of a fork from before the first record.
+- A session whose files were deleted before CodeBurn read its records keeps what
+  the cache holds.
+- The shapes above come from the CLI's published event types and from made-up
+  sessions; no real session with records was available.
 
 ## VS Code agent host (Copilot CLI engine)
 
@@ -105,8 +162,8 @@ names the project), and write no `assistant_usage_events` rows. Copilot CLI
   call; its type is the `agentType` of the `subagent.started` whose
   `toolCallId` equals the message's `parentToolCallId`. An `abort` with reason
   `user_initiated` marks the last call of the turn it names as interrupted.
-- **Exact after the session ends.** The `session.shutdown` rollup is the only
-  token record. When no `assistant.message` in a leg carried `outputTokens`, the
+- **Exact after the session ends.** Without usage records, the `session.shutdown`
+  rollup is the only token record. When no `assistant.message` in a leg carried `outputTokens`, the
   rollup call carries that leg's output as well as input and cache. It also
   carries `modelMetrics[model].totalNanoAiu` (per-leg delta) as `nanoAiu`, which
   makes the session's Copilot credits exact. `totalNanoAiu` is a running bill
@@ -115,8 +172,8 @@ names the project), and write no `assistant_usage_events` rows. Copilot CLI
   one was available.
   On the real test session (gpt-5-mini) the token cost at list rates matched
   `totalNanoAiu` to the last digit.
-- **Live sessions.** Token counts and credits for VS Code Copilot sessions appear
-  when the session ends. Until then the requests show as calls with no tokens
+- **Live sessions.** Without usage records, token counts and credits for VS Code
+  Copilot sessions appear when the session ends. Until then the requests show as calls with no tokens
   and $0. `session.usage_checkpoint` events carry a running `totalNanoAiu` but
   no tokens; they are not read, so credits come from one place only.
 - **With session-store rows** (CLI 1.0.8x), the rows replace the rollup and
@@ -277,7 +334,7 @@ see the #927 ruling in `src/session-cache.ts`).
   null or 0 is priced from its tokens. This holds for cached rows whose store
   is gone too.
 
-  These CLI session-store rows, the `session.shutdown` rollup's
+  These CLI session-store rows, usage records, the `session.shutdown` rollup's
   `totalNanoAiu` (CLI and VS Code agent host) and `copilotCredits` on VS Code
   chat-session requests (Copilot Chat 0.69 on) are the only local sources that
   carry an exact credit figure. Older chat sessions, transcripts, the OTel
@@ -324,7 +381,11 @@ see the #927 ruling in `src/session-cache.ts`).
   rollup that starts serving again once the 90-day age-out prunes them. That is
   a bounded under-count at the receiver in place of an unbounded over-count;
   `codeburn sync reset --confirm` re-pushes everything under the new breakdown
-  for anyone who can clear the receiver too.
+  for anyone who can clear the receiver too. A call with a usage record keeps its
+  message's key, so one already sent is not sent again: a call sent by an older
+  version without its input stays that way at the receiver until a reset. A
+  record no message owns is not sent when a rollup or row of its session, sent
+  earlier, is as late or later, because that one already held it.
 - **Requires Node 22+** (`node:sqlite`), same as the OTel source.
 
 ## JetBrains IDEs (IntelliJ, PyCharm, …)
@@ -557,7 +618,7 @@ None for the JSONL sources. The OTel and session-store sources use the durable c
 
 ## Deduplication
 
-Legacy JSONL and transcript sessions dedupe per `messageId`. Core chat sessions dedupe per `copilot-chatsession:<sessionId>:<requestId>`, and are not discovered when an OTel source is present. Session-store rows dedupe per `copilot-store:<sessionId>:<rowId>:<hash>` (the hash covers `created_at`, token counts, and model, so a same-path DB reset reusing AUTOINCREMENT ids cannot alias a different request onto a cached key); shutdown rollups per `copilot:<sessionId>:shutdown:<model>:<n>`, with serve-time residuals synthesized (never cached) under `copilot:<sessionId>:shutdown-residual:<model>:<leg>`. JetBrains `.db` turns dedupe per `copilot:jb:<conversationId>:<turnIndex>` (a per-conversation index, plus reply-content dedup within each conversation). These sources otherwise touch disjoint locations from the VS Code / CLI sources.
+Legacy JSONL and transcript sessions dedupe per `messageId`. Core chat sessions dedupe per `copilot-chatsession:<sessionId>:<requestId>`, and are not discovered when an OTel source is present. Session-store rows dedupe per `copilot-store:<sessionId>:<rowId>:<hash>` (the hash covers `created_at`, token counts, and model, so a same-path DB reset reusing AUTOINCREMENT ids cannot alias a different request onto a cached key); usage records no message owns per `copilot:<sessionId>:record:<source>:<sequence>:<usage id>`; shutdown rollups per `copilot:<sessionId>:shutdown:<model>:<n>`, with serve-time residuals synthesized (never cached) under `copilot:<sessionId>:shutdown-residual:<model>:<leg>`. JetBrains `.db` turns dedupe per `copilot:jb:<conversationId>:<turnIndex>` (a per-conversation index, plus reply-content dedup within each conversation). These sources otherwise touch disjoint locations from the VS Code / CLI sources.
 
 If a workspace hash contains at least one `chatSessions/*.jsonl` or flat `chatSessions/*.json` file, the provider skips that hash's legacy `GitHub.copilot-chat/transcripts/` directory. The core chat session journal is the modern token-bearing source for the same conversations, so reading both would inflate call counts.
 

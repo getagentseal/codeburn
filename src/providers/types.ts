@@ -31,6 +31,11 @@ export type SessionSource = {
   // estimates are superseded once metrics land). Orphan handling still
   // follows the provider.
   durable?: boolean
+  // Providers that pack many logical sessions into one physical file can pin
+  // each session's cache identity to a row-level version. The file's mtime
+  // then cannot invalidate every session when any one of them is written, and
+  // the date floor judges this session by its own clock instead of the file's.
+  sourceVersion?: number
 }
 
 // Thrown by a parser whose source is temporarily unreadable (a network fetch
@@ -121,6 +126,12 @@ export type ParsedProviderCall = {
   interactionKey?: string
   // Copilot CLI helper calls: an opaque id of the helper run that made the call.
   helperRun?: string
+  // Copilot CLI: the session.usage_record this call's usage comes from, named
+  // alike in every session that holds a copy of it.
+  usageRecord?: string
+  // Copilot CLI: a shutdown rollup of a run without usage records, in a session
+  // that had them before.
+  olderRun?: true
   // Copilot session-store billing metadata. total_nano_aiu is the request's
   // charged AI-credit amount in nano-AIU (1e9 nano-AIU = 1 credit = $0.01);
   // plan math sums finite nanoAiu. request_multiplier stays capture-only

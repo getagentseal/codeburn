@@ -20,11 +20,12 @@ Subscription tracking for Claude Pro, Claude Max, Cursor Pro, Copilot (AI credit
 
 ## Provider quota
 
-`codeburn quota` reads how much of each provider's plan you have already spent, from the credentials the tools themselves keep on this machine. Claude, Codex, Gemini, GitHub Copilot and Kimi are read from their own signed-in sessions; Antigravity is read from its local language server.
+`codeburn quota` reads how much of each provider's plan you have already spent, from the credentials the tools themselves keep on this machine. Claude, Codex, Gemini, GitHub Copilot and Kimi are read from their own signed-in sessions; Antigravity is read from its local language server or, when that gives no reading, from `agy usage`, which CodeBurn starts at most once every five minutes.
 
 ```bash
 codeburn quota               # table of every provider and its windows
 codeburn quota --format json # machine-readable, pipe to jq
+codeburn quota --provider codex # one provider only
 ```
 
 Providers you are not signed in to are listed with `available: false` and no error. Reads run in parallel with a short per-provider timeout, and the command always exits 0 so a status bar or tray can poll it safely.

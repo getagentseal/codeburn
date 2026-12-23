@@ -195,6 +195,8 @@ export type ParsedApiCall = {
   generationMs?: number
   /// Copilot CLI: an opaque id of the helper run that made this call.
   helperRun?: string
+  // Copilot CLI: the usage record this call's figures come from.
+  usageRecord?: string
   /// Copilot store rows: the key of the served call this row is the record of.
   twinOf?: string
   /// Supplementary accounting: this call's tokens/cost are real but the call is

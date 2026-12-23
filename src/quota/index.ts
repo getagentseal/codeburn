@@ -27,7 +27,7 @@ import { fetchGeminiQuota } from './gemini.js'
 import { fetchGrokQuota } from './grok.js'
 import { fetchGrokbotQuota, grokbotInstalled } from './grokbot.js'
 import { fetchKimiQuota } from './kimi.js'
-import { CLAUDE_ACCOUNT_KEY, MAX_READING_AGE_MS, loadLastReadings, saveLastReadings, toLastReading, type LastReading } from './last-reading.js'
+import { CLAUDE_ACCOUNT_KEY, MAX_READING_AGE_MS, loadLastReadings, lockLastReadings, saveLastReadings, toLastReading, type LastReading } from './last-reading.js'
 import { KEYCHAIN_TIMEOUT_MS, readKeychainPassword, type KeychainOutcome } from './security.js'
 import { footerHasStep, type ProviderName, type QuotaProvider } from './types.js'
 import type { DateRange } from '../types.js'
@@ -131,6 +131,9 @@ const READERS: { id: ProviderName; name: string; read: ProviderReader }[] = [
   { id: 'devin', name: 'Devin', read: async () => (await fetchDevinQuota()).quota },
   { id: 'commandcode', name: 'Command Code', read: async signal => (await fetchCommandCodeQuota({ signal })).quota },
 ]
+
+/** What `codeburn quota --provider` takes. */
+export const QUOTA_PROVIDER_IDS: string[] = READERS.map(entry => entry.id)
 
 /** Grok Bot is an optional desktop app rather than a signed-in account. With
  *  the app absent its reader would still answer — with the Cursor allowance of
@@ -340,8 +343,9 @@ export async function collectQuota(options: {
   timeoutMs?: number
   /** 'list' (default): identity only, no per-directory reads or parse. 'full': read each
    *  directory's own windows and today. The Windows dock passes 'full' only while its
-   *  claudeProfiles preference is 'separate', so a combined rail costs nothing extra. */
-  claudeProfileDetail?: 'list' | 'full'
+   *  claudeProfiles preference is 'separate', so a combined rail costs nothing extra.
+   *  'none': no Claude folder is looked for, for a run that reads another provider alone. */
+  claudeProfileDetail?: 'none' | 'list' | 'full'
   /** Overridable so tests can pin the profile windows without credentials. */
   claudeProfileReader?: (source: ClaudeConfigSource, signal: AbortSignal) => Promise<QuotaProvider>
   /** Overridable so tests can answer today totals without a parse. */
@@ -355,7 +359,7 @@ export async function collectQuota(options: {
   const detail = options.claudeProfileDetail ?? 'list'
   // Profiles exist only when two or more config directories are really on disk; a missing
   // directory in CLAUDE_CONFIG_DIRS is not a profile.
-  const discovered = await claudeAccounts().catch(() => [])
+  const discovered = detail === 'none' ? [] : await claudeAccounts().catch(() => [])
   const sources = discovered.filter(source => existsSync(source.path))
   const profileSources = sources.length > 1 ? sources : []
   // The claude row reads the first configured directory, so that directory's profile is
@@ -457,9 +461,12 @@ export async function collectQuota(options: {
       zaiRow.notes = [...(zaiRow.notes ?? []), 'A ZCode app login is also connected; it reads the same z.ai plan endpoint and is hidden as a duplicate.']
     }
   }
-  const remembered = options.remember
-    ? await rememberReadings(providers, claudeProfiles ?? [], discovered[0], profileSources.length > 0, options.now?.() ?? new Date()).catch(() => [])
-    : []
+  let remembered: RememberedAccount[] = []
+  if (options.remember) {
+    const lock = await lockLastReadings()
+    remembered = await rememberReadings(providers, claudeProfiles ?? [], discovered[0], profileSources.length > 0, options.now?.() ?? new Date(), lock !== null).catch(() => [])
+    await lock?.release()
+  }
   const report: QuotaReport = claudeProfiles === undefined ? { providers } : { providers, claudeProfiles }
   if (remembered.length > 0) report.claudeAccounts = remembered
   return report
@@ -467,7 +474,12 @@ export async function collectQuota(options: {
 
 /** What `codeburn quota` asks for. Each Claude folder's own login is read for the table only when a person
  *  runs it in a terminal; any other table run reads what origin/main read: the first folder alone. */
-export function quotaCommandOptions(opts: { json: boolean; claudeProfiles?: boolean; tty: boolean }): Parameters<typeof collectQuota>[0] {
+export function quotaCommandOptions(opts: { json: boolean; claudeProfiles?: boolean; tty: boolean; provider?: string }): Parameters<typeof collectQuota>[0] {
+  const { provider, ...rest } = opts
+  if (provider && provider !== 'all') {
+    const readers = availableReaders().filter(entry => entry.id === provider)
+    return { ...quotaCommandOptions(rest), readers, ...(provider === 'claude' ? {} : { claudeProfileDetail: 'none' as const }) }
+  }
   if (opts.json) return { claudeProfileDetail: opts.claudeProfiles ? 'full' : 'list', remember: true }
   return opts.tty
     ? { claudeProfileDetail: 'full', claudeToday: async () => new Map(), remember: true }
@@ -485,6 +497,7 @@ async function rememberReadings(
   firstSource: ClaudeConfigSource | undefined,
   severalFolders: boolean,
   now: Date,
+  canSave: boolean,
 ): Promise<RememberedAccount[]> {
   const [{ readings, writable }, config, log] = await Promise.all([loadLastReadings(), readConfig(), readIdentityLog().catch(() => null)])
   const claude: { row: QuotaCommandProvider | ClaudeProfileReport; sourceId: string; path: string }[] = [
@@ -536,7 +549,7 @@ async function rememberReadings(
     }
   }
   // A cache folder that cannot be written loses only the new readings, not this run's account labels.
-  if (changed && writable) await saveLastReadings(readings).catch(() => {})
+  if (changed && writable && canSave) await saveLastReadings(readings).catch(() => {})
   if (claude.length === 0) return []
   const current = new Set([...markers.values()].filter((m): m is string => !!m))
   const everyFolderKnown = claude.every(({ row, path }) => row.windows !== undefined && markers.get(path))

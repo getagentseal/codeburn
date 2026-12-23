@@ -120,23 +120,26 @@ export function copilotCreditSpend(projects: ProjectSummary[]): CopilotCreditSpe
   forEachPlanSession(projects, calls => {
     // A VS Code chat-session request's copilotCredits bills that request
     // alone, so a session that spans the Copilot Chat 0.69 upgrade keeps an
-    // estimate for its older requests. Agent-host figures bill the session.
-    const isChatRequest = (call: ParsedApiCall) => call.deduplicationKey.startsWith('copilot-chatsession:')
-    const chatRated = calls.filter(call => call.provider === 'copilot' && isChatRequest(call) && isFiniteNanoAiu(call.nanoAiu))
-    const chatUnrated = calls.filter(call => call.provider === 'copilot' && isChatRequest(call) && !isFiniteNanoAiu(call.nanoAiu))
-    for (const call of chatRated) nanoSum += call.nanoAiu!
-    for (const call of chatUnrated) estimatedUsd += call.costUSD
-    ratedCalls += behavioralCallCount(chatRated)
-    unratedCalls += behavioralCallCount(chatUnrated)
-    const copilot = calls.filter(call => call.provider === 'copilot' && !isChatRequest(call))
+    // estimate for its older requests. So does a CLI call's usage record. Other
+    // agent-host figures bill the session.
+    const hasRecords = calls.some(call => call.usageRecord)
+    const hasOwnBill = (call: ParsedApiCall) => call.usageRecord !== undefined || call.deduplicationKey.startsWith('copilot-chatsession:')
+    const ownRated = calls.filter(call => call.provider === 'copilot' && hasOwnBill(call) && isFiniteNanoAiu(call.nanoAiu))
+    const ownUnrated = calls.filter(call => call.provider === 'copilot' && hasOwnBill(call) && !isFiniteNanoAiu(call.nanoAiu))
+    for (const call of ownRated) nanoSum += call.nanoAiu!
+    for (const call of ownUnrated) estimatedUsd += call.costUSD
+    ratedCalls += behavioralCallCount(ownRated)
+    unratedCalls += behavioralCallCount(ownUnrated)
+    const copilot = calls.filter(call => call.provider === 'copilot' && !hasOwnBill(call))
     if (copilot.length === 0) return
     const primaryNano = copilot.filter(call => !call.supplementaryAccounting && isFiniteNanoAiu(call.nanoAiu))
     const suppNano = copilot.filter(call => call.supplementaryAccounting && isFiniteNanoAiu(call.nanoAiu))
     // Store rows are the bill whether paired (supplementary) or not. A rollup
     // is counted only when nothing behavioral carries nanoAiu, so a paired
-    // rollup cannot double the credits.
+    // rollup cannot double the credits. In a session with usage records, a
+    // rollup that is still served covers calls no other row does.
     const counted = primaryNano.length > 0
-      ? [...primaryNano, ...suppNano.filter(call => call.deduplicationKey.startsWith('copilot-store:'))]
+      ? [...primaryNano, ...suppNano.filter(call => hasRecords || call.deduplicationKey.startsWith('copilot-store:'))]
       : suppNano
     for (const call of counted) nanoSum += call.nanoAiu!
     const unrated = copilot.filter(call => !isFiniteNanoAiu(call.nanoAiu))

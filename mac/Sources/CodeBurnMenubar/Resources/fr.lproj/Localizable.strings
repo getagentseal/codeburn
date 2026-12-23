@@ -431,7 +431,9 @@
 "%1$@ · hits 100%% %2$@" = "%1$@ · atteint 100%% %2$@";
 "%@ · lasts until reset" = "%@ · tient jusqu'à la réinitialisation";
 "%1$@ · %2$@ at reset" = "%1$@ · %2$@ à la réinitialisation";
-"On pace: %1$@ at reset · hits 100%% %2$@" = "En rythme : %1$@ à la réinitialisation · atteint 100%% %2$@";
+"On average: %@ at reset" = "En moyenne : %@ à la réinitialisation";
+"%1$@ · at recent pace, 100%% %2$@" = "%1$@ · au rythme récent, 100%% %2$@";
+"%@ · at recent pace, lasts until reset" = "%@ · au rythme récent, tient jusqu'à la réinitialisation";
 "Based on last cycle: %@" = "D'après le dernier cycle : %@";
 "in %lldm" = "dans %lldmin";
 "in %lldh" = "dans %lldh";

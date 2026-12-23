@@ -758,6 +758,11 @@ const BUILTIN_ALIASES: Record<string, string> = {
   // Kimi Code wires report the bare `k3` id in llm.request.model; without an
   // alias those calls priced at $0 and the provider looked absent in the UI.
   'k3':                            'kimi-k3',
+  // K3.1 Pro is recorded by its bare id too (Kimi Code's `kimi-code/k3.1-pro`
+  // alias leaf, OpenCode's Kimi plan), and the catalog indexes it with the
+  // vendor prefix.
+  'k3.1-pro':                      'kimi-k3.1-pro',
+  'k3.1-pro-highspeed':            'kimi-k3.1-pro-highspeed',
   // Kimi desktop/IDE embedded runtime serves `k3-agent` / `k2d6-agent`.
   'k3-agent':                      'kimi-k3',
   'k2d6-agent':                    'kimi-k2p6',

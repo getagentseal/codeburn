@@ -305,6 +305,7 @@ export function nodeManagerDirs(): string[] {
     '/usr/local/bin',
     join(home, '.volta', 'bin'),
     join(home, '.npm-global', 'bin'),
+    join(home, '.local', 'bin'),
     join(home, '.asdf', 'shims'),
   ]
   const nvmDir = process.env.NVM_DIR || join(home, '.nvm')
@@ -439,7 +440,7 @@ export function spawnSpecFor(target: CliTarget, args: string[]): SpawnSpec {
   return { bin: target.bin, args, env: spawnEnvFor(target.bin) }
 }
 
-function isExecutableFile(p: string): boolean {
+export function isExecutableFile(p: string): boolean {
   try {
     if (!statSync(p).isFile()) return false
     accessSync(p, constants.X_OK)

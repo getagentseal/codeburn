@@ -208,6 +208,7 @@ function buildRecordRows(projects: ProjectSummary[], split = false): Row[] {
             estimated: call.isEstimated ? true : undefined,
             unpriced: isUnpriced(call.model, call.costUSD) ? true : undefined,
             retained: session.retained ? true : undefined,
+            totalOutputTokens: callBillableOutputTokens(call),
             ...(hasPriceDiscounts() ? { listCost: call.listCostUSD !== undefined ? convertCost(call.listCostUSD) : undefined } : {}),
             ...(split ? { identity: session.identity?.label } : {}),
           })
@@ -433,6 +434,8 @@ function buildReadme(periods: PeriodExport[]): string {
     '  activity.csv          Time spent per task category (Coding, Debugging, Exploration, etc.).',
     '  models.csv            Spend per model with token totals and cache usage.',
     '  records.csv           One row per served call, with optional subagentType and model.',
+    '                        outputTokens and reasoningTokens are as the tool logged them;',
+    '                        totalOutputTokens counts reasoning once and adds up to the daily totals.',
     '                        supplementary marks accounting-only rows: recovered tokens/cost that',
     '                        are not distinct requests. estimated marks costs priced from',
     '                        estimated or missing token counts; unpriced marks $0 rows whose',

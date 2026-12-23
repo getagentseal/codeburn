@@ -2073,12 +2073,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   }
 
   const home = homedir()
-  const friendlyFromPath = (path: string | undefined, fallback: string): string => {
-    if (!path) return fallback
-    if (path === home || path === home + '/') return 'Home'
-    return path.split('/').filter(Boolean).pop() || fallback
-  }
-  const friendlyProject = (p: ProjectSummary) => friendlyFromPath(p.projectPath || p.project, p.project)
+  const friendlyProject = (p: ProjectSummary) => displayBasename(p.projectPath || p.project, p.project, home)
 
   // Project totals come from the SAME day set as the headline when a cache
   // day set exists, so carried days count here too. Join is by case-preserving

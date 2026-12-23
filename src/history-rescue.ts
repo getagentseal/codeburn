@@ -180,11 +180,11 @@ async function claim(cacheDir: string, id: string): Promise<boolean> {
 
 // What a cache stores about its source file rather than about the session:
 // the file's identity and size (fingerprint, dev, ino, mtimeMs, sizeBytes),
-// where to resume reading it (lastCompleteLineOffset, resumeOffset,
+// where to resume reading it (lastCompleteLineOffset, openTurn, resumeOffset,
 // resumeState, resumeCallCount), and when it was last kept or failed
 // (retainedSince, failedAt, retryableFailures). Two parses of the same history
 // differ only here, so none of it takes part in an entry's identity.
-const BOOKKEEPING = ['fingerprint', 'dev', 'ino', 'mtimeMs', 'sizeBytes', 'lastCompleteLineOffset', 'resumeOffset', 'resumeState', 'resumeCallCount', 'retainedSince', 'failedAt', 'retryableFailures']
+const BOOKKEEPING = ['fingerprint', 'dev', 'ino', 'mtimeMs', 'sizeBytes', 'lastCompleteLineOffset', 'openTurn', 'resumeOffset', 'resumeState', 'resumeCallCount', 'retainedSince', 'failedAt', 'retryableFailures']
 
 function historyId(origin: Omit<EvictedEntry, 'read'>, text: string): string {
   const entry = JSON.parse(text) as Record<string, unknown>

@@ -327,7 +327,7 @@ describe.skipIf(process.platform === 'win32')('a CodeBurn killed while agy runs'
     return { attempt, starts, read, readAndKill }
   }
 
-  it('leaves an attempt on record, so the next run starts no second agy, and a verified leftover is ended', async () => {
+  it('leaves an attempt on record, so the next run waits for it and starts no second agy, and a verified leftover is ended', async () => {
     const { attempt, starts, read, readAndKill } = setup('verified')
     const { pid, grandchild } = await readAndKill()
     expect(alive(pid)).toBe(true)
@@ -336,14 +336,14 @@ describe.skipIf(process.platform === 'win32')('a CodeBurn killed while agy runs'
     const soon = await read(0)
     expect(starts()).toEqual([pid])
     expect(alive(pid)).toBe(true)
-    expect(soon.footerLines.join(' ')).toMatch(/^CodeBurn started the Antigravity CLI at .+ and it has not answered yet\. Run this again after .+\.$/)
+    expect(soon.footerLines.join(' ')).toMatch(/^The Antigravity CLI did not answer within 10 seconds/)
 
     const later = await read(60_000)
     expect(await waitFor(() => !alive(pid) && !alive(grandchild), 5_000)).toBe(true)
     expect(starts()).toEqual([pid])
     expect(attempt()).toMatchObject({ outcome: 'timedOut' })
     expect(later.footerLines.join(' ')).toMatch(/^The Antigravity CLI did not answer within 10 seconds/)
-  }, 30_000)
+  }, 60_000)
 
   it('leaves a process it cannot verify alone and still starts no second agy', async () => {
     const { attempt, starts, read, readAndKill } = setup('unverified')

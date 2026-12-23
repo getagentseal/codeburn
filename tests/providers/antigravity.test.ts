@@ -3,7 +3,7 @@ import { tmpdir } from 'os'
 import { join, resolve } from 'path'
 import { fileURLToPath, pathToFileURL } from 'url'
 import { createRequire } from 'node:module'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { isSqliteAvailable } from '../../src/sqlite.js'
 import {
@@ -319,6 +319,30 @@ describe('antigravity provider helpers', () => {
     expect(antigravityAppDataDirFromSourcePath(
       'C:\\Users\\Admin\\.gemini\\antigravity-ide\\implicit\\session.pb',
     )).toBe('antigravity-ide')
+  })
+
+  it('discovers Orca sessions under roaming AppData on Windows', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codeburn-orca-'))
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    try {
+      Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+      vi.stubEnv('HOME', home)
+      vi.stubEnv('USERPROFILE', home)
+      const roaming = join(home, 'redirected')
+      vi.stubEnv('APPDATA', roaming)
+      const dir = join(roaming, 'orca', 'agy-sessions', 'abc123', 'conversations')
+      await mkdir(dir, { recursive: true })
+      const path = join(dir, 'session.db')
+      await writeFile(path, '')
+
+      expect(await discoverAntigravitySessionSources()).toContainEqual({
+        path, project: 'antigravity-cli', provider: 'antigravity',
+      })
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      vi.unstubAllEnvs()
+      await rm(home, { recursive: true, force: true })
+    }
   })
 
   it('discovers legacy .pb files and Antigravity 2 .db files only', async () => {

@@ -485,7 +485,7 @@ async function readTranscript(filePath: string): Promise<Read> {
   // other injected messages; fold those into the prompt they arrived under so
   // the list is the prompts a person typed. Every call still lands in one turn.
   const deduped = dedupeStreamingMessageIds(compacted)
-  r.background = [...(await claudeBackgroundCalls(filePath, deduped, sessionMeta)).values()].flat()
+  r.background = [...(await claudeBackgroundCalls(filePath, compacted, deduped, sessionMeta)).values()].flat()
   for (const t of groupIntoTurns(deduped, new Set(), toolMeta)) {
     const prev = r.turns.at(-1)
     if (prev && r.systemTs.has(t.timestamp)) prev.assistantCalls.push(...t.assistantCalls)
