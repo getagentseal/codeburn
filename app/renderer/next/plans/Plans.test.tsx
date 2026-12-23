@@ -76,14 +76,14 @@ describe('the figures', () => {
       'Runs out first': ['Wed 09:00', 'Claude Max 5x, Weekly · Opus, 3 days before it resets'],
       'Next reset': ['14:00', 'Claude Max 5x, 5-hour'],
       'You pay': ['$100.00', 'A month, for one plan. At US list prices. 1 without a price'],
-      'Work at API prices': ['$489.39', 'December so far'],
+      'Work at API prices': ['$489.39', 'Only tools with a plan, December so far'],
     })
   })
 
   it('say how much is used when there is one plan, and what is not known', async () => {
     bridge.getQuota!.mockResolvedValue([plan('codex', 'Plus', [limit('Weekly', 0.2, null)])])
     await show()
-    expect(figures()).toEqual({ Used: ['20%', 'Codex Plus, Weekly'], 'Next reset': ['Not known', 'No plan says when'], 'You pay': ['Not known', 'Set a price below'], 'Work at API prices': ['$124.69', 'December so far'] })
+    expect(figures()).toEqual({ Used: ['20%', 'Codex Plus, Weekly'], 'Next reset': ['Not known', 'No plan says when'], 'You pay': ['Not known', 'Set a price below'], 'Work at API prices': ['$124.69', 'Only tools with a plan, December so far'] })
   })
 
   it('never call an unknown plan fine', async () => {
