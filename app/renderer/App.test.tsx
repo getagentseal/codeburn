@@ -1055,6 +1055,28 @@ describe('the new design', () => {
     expect(mocks.getSpendFlow).toHaveBeenCalledTimes(loads)
   })
 
+  it('lets a git check go on behind another period, and has its answer when one comes back', async () => {
+    __resetPolledMemo()
+    mocks.stopYield.mockResolvedValue(undefined)
+    let done: (value: unknown) => void = () => {}
+    mocks.getYield.mockReset().mockImplementation(() => new Promise(resolve => { done = resolve }))
+    mocks.getSessions.mockResolvedValue(sessionRows(2))
+    render(<App />)
+    await screen.findAllByText('$12.34')
+    fireEvent.keyDown(document, { key: '2', metaKey: true })
+    fireEvent.click(await screen.findByRole('button', { name: 'Look for commits' }))
+    expect(mocks.getYield).toHaveBeenCalledWith('30days', 'all')
+    fireEvent.click(screen.getByRole('button', { name: '7 days' }))
+    expect(await screen.findByRole('button', { name: 'Look for commits' })).toBeInTheDocument()
+    done({ period: { end: new Date().toISOString() }, summary: { total: { costUSD: 1 } }, details: [{ sessionId: 'nobody', project: 'x', category: 'productive', commitCount: 1 }] })
+    await act(async () => { await Promise.resolve() })
+    expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '30 days' }))
+    expect(await screen.findByRole('button', { name: 'Check again' })).toBeInTheDocument()
+    expect(mocks.stopYield).not.toHaveBeenCalled()
+    expect(mocks.getYield).toHaveBeenCalledTimes(1)
+  })
+
   it('draws its own Sessions, where a search leaves the open one, and the open one stays in the design of before', async () => {
     mocks.getSessions.mockResolvedValue(sessionRows(3).map((row, i) => ({ ...row, title: `Task ${i}` })))
     const { container } = render(<App />)

@@ -477,7 +477,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   useLayoutEffect(() => {
     void codeburn.setSelection?.(period, provider, rangeFrom && rangeTo ? { from: rangeFrom, to: rangeTo } : undefined).catch(() => {})
   }, [period, provider, rangeFrom, rangeTo])
-  useEffect(() => stopYield, [period, provider, rangeFrom, rangeTo])
+  useEffect(() => next ? undefined : stopYield, [next, period, provider, rangeFrom, rangeTo])
   const activeOverviewKey = overviewMemoKey(provider, period, customRange, claudeConfigSource, scope, new Date())
   // Provider membership is period/range-specific. Keep the catalog tied to the
   // exact unscoped local overview that produced it so a scoped view cannot leak
