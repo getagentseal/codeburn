@@ -1100,6 +1100,16 @@ describe('the new design', () => {
     expect(other.container.querySelector('.cb-tile .cb-hint')!.textContent).not.toContain('The Overview counts')
   })
 
+  it.each(['its own', 'the ones an older tool gives'])('says how old the numbers of the Breakdown are, %s', async kind => {
+    mocks.getOverview.mockResolvedValue(samplePayload(sampleBlock()))
+    if (kind === 'its own') mocks.getBreakdown.mockResolvedValueOnce(samplePayload(sampleBlock()))
+    const { container } = render(<App />)
+    await screen.findByRole('heading', { level: 1, name: 'Overview' })
+    fireEvent.keyDown(document, { key: '4', metaKey: true })
+    await waitFor(() => expect(mocks.getBreakdown).toHaveBeenCalled())
+    await waitFor(() => expect(container.querySelector('.next-refresh')!.textContent).toMatch(/^refreshed/))
+  })
+
   it('asks for the chosen dates', async () => {
     render(<App />)
     await waitFor(() => expect(mocks.getOverview).toHaveBeenCalled())

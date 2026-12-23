@@ -101,8 +101,14 @@ describe('the figures', () => {
   it('give a long amount more room', () => {
     const view = show()
     expect(document.querySelector('.cb-pulls-roomy')).toBeNull()
-    view.again({ overview: polled(payload(many([merged, { ...open, cost: 1_234_567 }]))) })
+    view.again({ overview: polled(payload(many([merged, { ...open, cost: 12_345_678 }]))) })
     expect(document.querySelector('.cb-pulls-roomy')).toBeTruthy()
+  })
+
+  it('stay in one row when only a few of them are there', () => {
+    show(payload(many([open])))
+    expect(figures().map(figure => figure[1])).toContain("Can't tell")
+    expect(document.querySelector('.cb-pulls-roomy')).toBeNull()
   })
 
   it('mark an estimate', () => {

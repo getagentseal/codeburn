@@ -60,6 +60,7 @@ import { chosenChips } from './next/sessions/chips'
 import { SessionsPage } from './next/sessions/Sessions'
 import { SettingsPage } from './next/settings/Settings'
 import { installReel } from './next/reel'
+import { reportMemoKey } from './lib/reportMemoKey'
 import { earlyLoads, isPage, pageForKey, pageLoads, type Section, pageOf } from './pages'
 import { persistRefreshValue, readRefreshValue, resolveCadenceMs, useOnBattery, RefreshCadenceContext, type RefreshCadence } from './lib/refreshCadence'
 import { OverviewContent, type InvestigateRequest } from './sections/Overview'
@@ -988,7 +989,10 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   const refreshing = usePolledInFlight() || overview.switching || (!!headlineSnapshot && overview.loading)
   const pageReportKeys = selectedReportMemoKeys(section, period, provider, customRange, activeOverviewKey)
   // The new sidebar always says how old the numbers are, also on Settings and Plugins, which have none.
-  const selectedReportKeys = next && pageReportKeys.length === 0 ? [activeOverviewKey] : pageReportKeys
+  // Its Breakdown has a report of its own, and stands on the overview's numbers until that one is here.
+  const breakdownKey = reportMemoKey('breakdown', period, provider, customRange, claudeConfigSource ?? '')
+  const ownReportKeys = section !== 'spend' && section !== 'models' ? pageReportKeys : polledMemoTimestamp(breakdownKey) != null ? [breakdownKey] : []
+  const selectedReportKeys = !next ? pageReportKeys : ownReportKeys.length > 0 ? ownReportKeys : [activeOverviewKey]
   const selectedReportTimestamps = selectedReportKeys.map(polledMemoTimestamp)
   const reportLastSuccessAt = selectedReportKeys.length > 0 && selectedReportTimestamps.every((value): value is number => value != null)
     ? Math.min(...selectedReportTimestamps)
