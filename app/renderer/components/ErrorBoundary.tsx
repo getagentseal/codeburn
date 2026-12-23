@@ -2,7 +2,7 @@ import { Component, type ErrorInfo, type ReactNode } from 'react'
 
 import { t } from '../i18n'
 
-type Props = { children: ReactNode }
+type Props = { children: ReactNode; /** What stands there instead of the card below. */ fallback?: (error: Error, stack: string | null) => ReactNode }
 type State = { error: Error | null; stack: string | null }
 
 /**
@@ -26,6 +26,7 @@ export class ErrorBoundary extends Component<Props, State> {
   render(): ReactNode {
     const { error, stack } = this.state
     if (!error) return this.props.children
+    if (this.props.fallback) return this.props.fallback(error, stack)
     return (
       <div className="error-boundary">
         <div className="panel error-card">

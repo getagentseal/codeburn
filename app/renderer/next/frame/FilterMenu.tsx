@@ -101,7 +101,7 @@ function Projects({ value, onSelect }: { value: TransientProject | null; onSelec
 
 /** Exactly one is on. The arrow keys move inside it, Tab goes on to the next.
  *  From its search field, down goes to the first one and Enter chooses it. */
-function Group({ label, value, choices, onChange, onReach, hint, search, wide, autoFocus }: {
+export function Group({ label, value, choices, onChange, onReach, hint, search, wide, autoFocus }: {
   label: string
   value: string
   choices: Choice[]

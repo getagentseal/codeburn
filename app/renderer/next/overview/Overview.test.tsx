@@ -470,12 +470,12 @@ describe('numbers that are missing', () => {
     expect(figures()).toContain('75%')
   })
 
-  it('says when a kept total was read, and that a refresh failed', async () => {
+  it('says when a kept total was read, and keeps the numbers when a refresh failed', async () => {
     const headline = { capturedAt: new Date(2026, 11, 17, 9).getTime(), cost: 41 } as OverviewProps['headline']
     const view = await show(null, { overview: polled(null, { loading: true }), headline })
     expect(first(9)).toEqual([['Cost at API prices', '$41.00', expect.stringMatching(/17.*09:00/)]])
     view.again({ overview: polled(samplePayload(sampleBlock()), { error: { kind: 'nonzero', message: 'boom' } }) })
-    expect(screen.getByText(/boom/).getAttribute('role')).toBe('status')
+    expect(screen.queryByText(/boom/)).toBeNull()
     expect(first()[0][1]).toBe('$100.00')
   })
 

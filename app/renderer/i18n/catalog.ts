@@ -35,6 +35,7 @@ import { nextCompare } from './catalogs/nextCompare'
 import { nextPlans } from './catalogs/nextPlans'
 import { nextSettings } from './catalogs/nextSettings'
 import { nextPlugins } from './catalogs/nextPlugins'
+import { nextFirst } from './catalogs/nextFirst'
 
 const SECTIONS: SectionCatalog[] = [
   common,
@@ -62,6 +63,7 @@ const SECTIONS: SectionCatalog[] = [
   nextPlans,
   nextSettings,
   nextPlugins,
+  nextFirst,
 ]
 
 function merge(pick: (s: SectionCatalog) => Record<string, string>): Record<string, string> {

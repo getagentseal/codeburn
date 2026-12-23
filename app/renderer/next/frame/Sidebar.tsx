@@ -1,12 +1,12 @@
 import { useState } from 'react'
 
-import { AboutModal } from '../../components/AboutModal'
 import { chord, useSidebarCollapsed } from '../../components/Sidebar'
 import { t } from '../../i18n'
 import { displayVersion } from '../../lib/platform'
 import { useRefreshedLabel, type Refreshed } from '../../lib/refreshed'
 import { PAGES, pageOf, type Section } from '../../pages'
 import { Icon, type IconName } from '../icons'
+import { About } from '../notices/About'
 
 /** What happened, what to do about it, the app itself. */
 const GROUPS: Section[][] = [
@@ -33,7 +33,7 @@ export function Sidebar({ active, onNavigate, refreshed, onRefresh }: {
   onRefresh: () => void
 }) {
   const [narrow, setNarrow] = useSidebarCollapsed()
-  const [aboutOpens, setAboutOpens] = useState(0)
+  const [about, setAbout] = useState(false)
   const fold = narrow ? t('shell.sidebar.expand') : t('shell.sidebar.collapse')
   return (
     <>
@@ -55,13 +55,13 @@ export function Sidebar({ active, onNavigate, refreshed, onRefresh }: {
             <span className="cb-cut">{pageName(id)}</span>
           </button>
         )))}
-        <button type="button" className="cb-page quiet" aria-label={t('shell.sidebar.about')} title={t('shell.sidebar.about')} onClick={() => setAboutOpens(opens => opens + 1)}>
+        <button type="button" className="cb-page quiet" aria-label={t('shell.sidebar.about')} title={t('shell.sidebar.about')} onClick={() => setAbout(true)}>
           <Icon name="info" />
           <span className="cb-cut">{t('shell.sidebar.about')} {displayVersion()}</span>
         </button>
         <RefreshButton refreshed={refreshed} onRefresh={onRefresh} />
       </nav>
-      {aboutOpens > 0 ? <AboutModal openKey={String(aboutOpens)} onClose={() => setAboutOpens(0)} /> : null}
+      {about && <About onClose={() => setAbout(false)} />}
     </>
   )
 }
