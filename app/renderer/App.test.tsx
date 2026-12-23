@@ -1370,6 +1370,8 @@ describe('the new design', () => {
       expect(complete).not.toHaveBeenCalled()
       fireEvent.click(screen.getByRole('button', { name: 'Skip' }))
       fireEvent.click(screen.getByRole('switch'))
+      // A click right after the question came up is the second half of a double click.
+      await act(() => new Promise(resolve => setTimeout(resolve, 650)))
       fireEvent.click(screen.getByRole('button', { name: 'Get started' }))
       expect(complete.mock.calls).toEqual([[false]])
       unmount()

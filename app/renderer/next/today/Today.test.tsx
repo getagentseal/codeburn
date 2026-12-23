@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Polled } from '../../hooks/usePolled'
 import { clearPolledMemo } from '../../hooks/usePolled'
 import { LOCALES, setCurrentLocale } from '../../i18n'
+import { RefreshCadenceContext } from '../../lib/refreshCadence'
 import { setActiveCurrency } from '../../lib/format'
 import type { DateRange, MenubarPayload } from '../../lib/types'
 import { OverviewPage } from '../overview/Overview'
@@ -42,14 +43,15 @@ function Kept(props: Omit<Props, 'picked' | 'onPicked'>) {
   return <TodayPage {...props} picked={picked} onPicked={onPicked} />
 }
 
-async function show(data: MenubarPayload | null = dayPayload(), over: Partial<Omit<Props, 'picked' | 'onPicked'>> = {}) {
+async function show(data: MenubarPayload | null = dayPayload(), over: Partial<Omit<Props, 'picked' | 'onPicked'>> = {}, intervalMs: number | null = 60_000) {
   const props = {
     provider: 'all', overview: polled(data), configSource: null, project: false, computers: false, ready: true, refreshToken: 0, memoKey: (...parts: unknown[]) => JSON.stringify(parts), toolName: (id: string) => NAMES[id] ?? id, onSession, onPulls, ways, ...over,
   }
-  const view = render(<Kept {...props} />)
+  const page = (next: Partial<typeof props> = {}) => <RefreshCadenceContext.Provider value={{ value: '1m', setValue: () => {}, intervalMs }}><Kept {...props} {...next} /></RefreshCadenceContext.Provider>
+  const view = render(page())
   const settle = () => act(async () => { for (let i = 0; i < 20; i++) await Promise.resolve() })
   await settle()
-  return { ...view, again: async (next: Partial<Props>) => { view.rerender(<Kept {...props} {...next} />); await settle() } }
+  return { ...view, again: async (next: Partial<Props>) => { view.rerender(page(next)); await settle() } }
 }
 
 const figures = () => [...document.querySelectorAll('.cb-figures > div')].map(figure => [...figure.children].map(part => part.textContent))
@@ -336,6 +338,16 @@ describe('which plan has room', () => {
     expect(ways.go).toHaveBeenCalledWith('plans')
   })
 
+  it('shows the limit that keeps a plan from being told', async () => {
+    const early = plan('claude', 0.2, 'Max')
+    // Five hours that began an hour ago, more than half used.
+    early.details.push({ label: '5-hour', percent: 0.6, resetsAt: new Date(2026, 11, 22, 16).toISOString(), windowSeconds: 18_000 })
+    mocks.getQuota.mockResolvedValue([early, plan('codex', 0.2, 'Plus')])
+    await show()
+    const rows = [...card(/room/).querySelectorAll('li')].map(row => row.textContent)
+    expect(rows[1]).toMatch(/^Claude Max.*60% used5-hour$/)
+  })
+
   it('is no card without a plan, and says when the plans could not be read', async () => {
     await show()
     expect(titles().filter(title => /plan|room/i.test(title!))).toEqual([])
@@ -535,7 +547,7 @@ describe('the clock', () => {
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
     vi.setSystemTime(NOW)
     const overview = polled(dayPayload())
-    await show(null, { overview })
+    await show(null, { overview }, null)
     expect(titles()).toContain('1 session active in the last 10 minutes')
     act(() => { vi.advanceTimersByTime(11 * 60_000) })
     expect(titles()).toContain('1 session was active at 12:00')
@@ -552,6 +564,18 @@ describe('the clock', () => {
     await view.again({ overview: polled(dayPayload(fresh, { generated: new Date().toISOString() })) })
     const asked = mocks.getOverview.mock.calls.filter(([period]) => period === 'today').map(call => call[2] as DateRange)
     expect(asked).toEqual([{ from: YESTERDAY, to: YESTERDAY }, { from: '2026-12-23', to: '2026-12-23' }])
+  })
+
+  it('forgets on the next day which one was chosen', async () => {
+    const view = await show()
+    fireEvent.click(screen.getByRole('button', { name: 'Yesterday' }))
+    expect(titles()[0]).toBe("api took 75% of yesterday's cost")
+    await view.again({ overview: polled(dayPayload()) })
+    expect(titles()[0]).toBe("api took 75% of yesterday's cost")
+    vi.setSystemTime(new Date(2026, 11, 23, 12))
+    const fresh = dayBlock({ total: totals({ from: '2026-12-23', to: '2026-12-23', cost: 44 }) })
+    await view.again({ overview: polled(dayPayload(fresh, { generated: new Date().toISOString() })) })
+    expect(titles()[0]).toBe("api took 82% of today's cost")
   })
 
   it('keeps the numbers of today when they can\'t be refreshed', async () => {

@@ -61,7 +61,7 @@ function Reading({ progress, slow, onRetry }: { progress: Progress; slow: boolea
   const files = active === 'claude' && claudeTotal > 0
   const count = (n: number) => n.toLocaleString(localeTag())
   const box = useRef<HTMLDivElement>(null)
-  useAlone(box)
+  useAlone(box, true)
   return (
     <div ref={box} className="cb cb-first-cover reading" tabIndex={-1}>
       <p className="sr-only" role="status">{t(slow ? 'next.first.read.slow' : 'next.first.read.any')}</p>
