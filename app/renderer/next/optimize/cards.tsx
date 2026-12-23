@@ -11,7 +11,7 @@ import { Card } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import { useKept } from '../place'
 import { dayKey } from '../sessions/rows'
-import { costText, Guess, shortDay } from '../text'
+import { costText, Guess, percentText, shortDay } from '../text'
 import { CopyText } from './CopyText'
 import { changedAgain, firstOf, type Fix, reworkOf, type ReworkBy, roughIn } from './story'
 
@@ -57,8 +57,10 @@ export function FixesCard({ fixes, act }: { fixes: Fix[]; act: ActReportJson | n
   const most = Math.max(...fixes.map(fix => Math.max(fix.expected, fix.saved ?? 0)))
   if (!fixes.length) return <Card className="cb-optimize-alone" title={t('next.optimize.fixes.none')} hint={t('next.optimize.fixes.none.hint')} />
   const shown = all ? fixes : firstOf(fixes, ROWS), judged = fixes.some(fix => fix.saved !== null)
+  const reading = act === undefined && fixes.some(fix => fix.state === 'pending')
+  const title = reading || judged || fixes.some(fix => fix.state === 'compared') ? 'title' : fixes.some(fix => ['young', 'waiting', 'pending'].includes(fix.state)) ? 'young' : 'nothing'
   return (
-    <Card title={saved >= 0.005 ? t('next.optimize.fixes.saved', { amount: formatMoney(saved) }) : t(judged ? 'next.optimize.fixes.title' : 'next.optimize.fixes.young')} hint={judged ? t(roughIn(fixes) ? 'next.optimize.fixes.rough' : 'next.optimize.fixes.hint') : undefined}>
+    <Card title={saved >= 0.005 ? t('next.optimize.fixes.saved', { amount: formatMoney(saved) }) : t(`next.optimize.fixes.${title}`)} hint={judged ? t(roughIn(fixes) ? 'next.optimize.fixes.rough' : 'next.optimize.fixes.hint') : undefined}>
       <div className="cb-list fold cb-optimize-fixes" style={{ '--cols': 'minmax(0, 1fr) minmax(90px, 160px) max-content', '--fold': 'minmax(0, 1fr) max-content' }}>
         {shown.map(fix => {
           const day = dayKey(fix.at), kind = t(`next.optimize.fixed.${fix.kind}`), named = kind !== `next.optimize.fixed.${fix.kind}`
@@ -66,7 +68,7 @@ export function FixesCard({ fixes, act }: { fixes: Fix[]; act: ActReportJson | n
             <div key={fix.id} className="cb-row">
               <span>
                 <b>{named ? kind : fix.text ?? fix.kind}</b>
-                <small>{[day && shortDay(day), t(`next.optimize.fix.${fix.state}`), fix.few && t('next.optimize.fix.few')].filter(Boolean).join(', ')}</small>
+                <small>{[day && shortDay(day), !(reading && fix.state === 'pending') && t(`next.optimize.fix.${fix.state}`), fix.few && t('next.optimize.fix.few')].filter(Boolean).join(', ')}</small>
                 {named && fix.text && <small className="cb-cut" lang="en">{fix.text}</small>}
               </span>
               <span className="pic">
@@ -76,9 +78,9 @@ export function FixesCard({ fixes, act }: { fixes: Fix[]; act: ActReportJson | n
                   </span>
                 )}
                 {fix.saved !== null ? <small className="r">{t('next.optimize.fix.of', { saved: formatCompact(fix.saved), expected: formatCompact(fix.expected) })}</small>
-                  : fix.note && (fix.state === 'compared' || fix.state === 'unmeasurable') ? <small lang="en">{fix.note}</small> : fix.state !== 'pending' && <small>{t(`next.optimize.fix.${fix.state}.why`)}</small>}
+                  : fix.state !== 'pending' && <small>{fix.clean ? t('next.optimize.fix.compared.clean', { before: percentText(fix.clean[0]), after: percentText(fix.clean[1]) }) : t(`next.optimize.fix.${fix.state}.why`)}</small>}
               </span>
-              <CopyText look="link" label={t('next.optimize.fix.undo')} text={fix.undo} tip={() => ({ name: fix.undo, note: t('next.optimize.step.safe.command') })} />
+              {fix.state === 'undone' ? <span /> : <CopyText look="link" label={t('next.optimize.fix.undo')} text={fix.undo} tip={() => ({ name: fix.undo, note: t('next.optimize.step.safe.command') })} />}
             </div>
           )
         })}

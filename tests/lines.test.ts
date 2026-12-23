@@ -52,6 +52,10 @@ const session = (id: string, day: string, extra: Partial<SessionSummary> = {}): 
   turns: [{ userMessage: '', timestamp: `${day}T10:00:00.000Z`, sessionId: id, category: 'coding', retries: 0, hasEdits: true, assistantCalls: [{ provider: 'claude', timestamp: `${day}T10:00:00.000Z`, toolSequence: [] }] }] as unknown as SessionSummary['turns'],
   modelBreakdown: {}, toolBreakdown: {}, mcpBreakdown: {}, bashBreakdown: {}, categoryBreakdown: {} as SessionSummary['categoryBreakdown'], skillBreakdown: {}, subagentBreakdown: {}, ...extra,
 })
+/** One that edited a file in a folder that is no longer there. */
+const elsewhere = (id: string, day: string, extra: Partial<SessionSummary> = {}) => session(id, day, {
+  turns: [{ userMessage: '', timestamp: `${day}T10:00:00.000Z`, sessionId: id, category: 'coding', retries: 0, hasEdits: true, assistantCalls: [{ provider: 'claude', timestamp: `${day}T10:00:00.000Z`, toolSequence: [[{ tool: 'Edit', file: join(root, 'no-such-folder', 'x', 'a.ts') }]] }] }] as unknown as SessionSummary['turns'], ...extra,
+})
 const use = (projects: Array<[path: string, SessionSummary[]]>) => sessions.mockResolvedValue(projects.map(([projectPath, list]) => ({ project: projectPath.split('/').pop()!, projectPath, sessions: list })) as unknown as ProjectSummary[])
 const lines = (...rest: [provider?: string, include?: string[], exclude?: string[]]) => computeLines(linesRange(NOW), rest[0], rest[1], rest[2], NOW)
 
@@ -237,7 +241,7 @@ it('says what it could not count, and counts none of it as removed', async () =>
     [main, [session('one', '2026-04-10'), session('two', '2026-04-11'), session('three', '2026-04-12')]],
     [other, [session('four', '2026-04-10')]],
     [partial, [session('five', '2026-04-10')]],
-    [join(root, 'no-such-folder'), [session('six', '2026-04-10', { turns: [{ userMessage: '', timestamp: '2026-04-10T10:00:00.000Z', sessionId: 'six', category: 'coding', retries: 0, hasEdits: true, assistantCalls: [{ provider: 'claude', timestamp: '2026-04-10T10:00:00.000Z', toolSequence: [[{ tool: 'Edit', file: join(root, 'no-such-folder', 'x', 'a.ts') }]] }] }] as unknown as SessionSummary['turns'] })]],
+    [join(root, 'no-such-folder'), [elsewhere('six', '2026-04-10')]],
   ])
   const report = await lines()
   expect(report).toMatchObject({
@@ -247,6 +251,18 @@ it('says what it could not count, and counts none of it as removed', async () =>
   })
   const text = formatLines(report)
   for (const line of ['1 commit not on main yet, with 7 lines', '1 commit that no branch has any more and that were not found on main', '1 commit in repositories with no main branch', '1 commit in partial clones', '100 lines in lock, copied-in, generated and very large files', '1 session that changed files']) expect(text).toContain(line)
+})
+
+it('takes helpers for a part of the session that started them', async () => {
+  const dir = repo(), gone = join(root, 'no-such-folder')
+  const helper = (id: string, of: string) => elsewhere(id, '2026-04-10', { lineage: { role: 'child', parentSessionId: of, evidence: 'provider-recorded' } })
+  commit(dir, '2026-03-10', { 'old.ts': 5 })
+  commit(dir, '2026-04-10', { 'a.ts': 10 })
+  use([[dir, [session('one', '2026-04-10')]], [gone, [elsewhere('six', '2026-04-10'), helper('agent-1', 'six'), helper('agent-2', 'agent-1'), helper('agent-3', 'one')]]])
+  expect((await computeYield(linesRange(NOW))).details.filter(detail => detail.category === 'untracked')).toHaveLength(4)
+  expect(await lines()).toMatchObject({ added: 10, commits: 1, leftOut: { sessions: 1 } })
+  use([[gone, [elsewhere('six', '2026-04-10'), elsewhere('seven', '2026-04-10')]]])
+  expect((await lines()).leftOut.sessions).toBe(2)
 })
 
 it('does not list a commit that was amended, since the new one counts for it', async () => {

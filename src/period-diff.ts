@@ -4,7 +4,9 @@ import { CATEGORY_LABELS, type DateRange, type ParsedApiCall, type ProjectSummar
 import { behavioralCallWeight } from './behavioral-weight.js'
 import { FIRST_POSSIBLE_DAY } from './overview-block.js'
 import { buildPeriodData, canonicalSessionCountKey } from './usage-aggregator.js'
+import { mergeProjectSplits } from './parser.js'
 import { sessionName } from './session-name.js'
+import { foldedSessionRows, rowFinder } from './sessions-report.js'
 import { inferSessionProvider, sessionTool } from './session-output.js'
 import { readersOf, toolOf } from './tools.js'
 import { spendProjectIdentity } from './spend-flow.js'
@@ -140,6 +142,8 @@ export type PeriodDiffReport = {
   /// days(B) − days(A); 0 when the ranges are equally long.
   durationDeltaDays: number
   totals: TotalsDiff
+  /// The rows of the sessions list in each range. A helper is part of the session that started it.
+  listedSessions: { A: number; B: number }
   /// Same global difference seen per project. Lenses are never summed together:
   /// each one alone reconciles the global diff (before display rounding).
   projects: Contribution[]
@@ -361,6 +365,8 @@ function normalize(numeratorA: number, numeratorB: number, denominatorA: number,
   return { a, b, diff: delta, pct: pct(delta, a) }
 }
 
+const rowsOf = (projects: ProjectSummary[]) => foldedSessionRows(mergeProjectSplits(projects))
+
 function normalizedView(totalsA: PeriodTotals, totalsB: PeriodTotals, rangeA: PeriodRangeInfo, rangeB: PeriodRangeInfo): NormalizedView {
   return {
     perDay: normalize(totalsA.cost, totalsB.cost, rangeA.days, rangeB.days),
@@ -548,6 +554,7 @@ export function buildPeriodDiffReport(args: {
     overlapDays: overlapDays(args.rangeA, args.rangeB),
     durationDeltaDays: infoB.days - infoA.days,
     totals: diffTotals(totalsA, totalsB),
+    listedSessions: { A: rowsOf(args.projectsA).length, B: rowsOf(args.projectsB).length },
     projects: projectContributions(args.projectsA, args.projectsB),
     models: modelContributions(args.projectsA, args.projectsB),
     tools: byCall.tool,
@@ -569,12 +576,14 @@ export function buildPeriodDiffReport(args: {
 /// Sessions behind one contribution, joined across A and B on the canonical
 /// session identity (provider + project path + sessionId). Costs are each
 /// range's post-slice session totals, so a session with activity on both sides
-/// of the boundary appears once with a cost in each column.
+/// of the boundary appears once with a cost in each column. `listed` joins what helpers did to the session that
+/// started them, as the sessions list does.
 export function diffSessions(
   projectsA: ProjectSummary[],
   projectsB: ProjectSummary[],
   dimension: DiffDimension,
   key: string,
+  listed = false,
 ): SessionDiffRow[] {
   type Acc = { provider: string; sessionId: string; project: string; title?: string; name?: string; place: string; startedAt?: string; costA: number; costB: number; callsA: number; callsB: number; estimatedA: number; estimatedB: number }
   const accs = new Map<string, Acc>()
@@ -588,6 +597,7 @@ export function diffSessions(
   }
 
   const fold = (projects: ProjectSummary[], side: 'A' | 'B') => {
+    const rows = listed ? rowsOf(projects) : [], find = rowFinder(rows)
     for (const project of projects) {
       for (const session of project.sessions) {
         // Model lens: attribute the MODEL's slice of the session (its
@@ -604,14 +614,15 @@ export function diffSessions(
           if (!sums.has(key)) continue
           own = sums.get(key)!
         }
-        const splitId = `${inferSessionProvider(session)}\0${session.sessionId}`
-        const identity = splitIds.has(splitId) ? `${splitId}\0split` : canonicalSessionCountKey(session, project.projectPath)
+        const row = rows[find(session)], shown = row?.session ?? session, place = row?.summary ?? project
+        const splitId = `${inferSessionProvider(shown)}\0${shown.sessionId}`
+        const identity = splitIds.has(splitId) ? `${splitId}\0split` : canonicalSessionCountKey(shown, place.projectPath)
         const acc = accs.get(identity) ?? {
-          provider: sessionTool(session),
-          sessionId: session.sessionId,
-          project: project.project,
-          place: spendProjectIdentity(project).label,
-          title: session.title,
+          provider: sessionTool(shown),
+          sessionId: shown.sessionId,
+          project: row?.project ?? project.project,
+          place: spendProjectIdentity(place).label,
+          title: shown.title,
           costA: 0,
           costB: 0,
           callsA: 0,
@@ -622,9 +633,9 @@ export function diffSessions(
         acc[`cost${side}`] += own.cost
         acc[`calls${side}`] += own.calls
         acc[`estimated${side}`] += own.estimated
-        if (!acc.title && session.title) acc.title = session.title
-        acc.name ??= sessionName(session.title, session)
-        if (session.firstTimestamp && !(acc.startedAt && acc.startedAt <= session.firstTimestamp)) acc.startedAt = session.firstTimestamp
+        if (!acc.title && shown.title) acc.title = shown.title
+        acc.name ??= sessionName(shown.title, shown)
+        if (shown.firstTimestamp && !(acc.startedAt && acc.startedAt <= shown.firstTimestamp)) acc.startedAt = shown.firstTimestamp
         accs.set(identity, acc)
       }
     }

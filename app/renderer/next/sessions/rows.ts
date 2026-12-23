@@ -3,6 +3,8 @@ import { shortenProjectPath } from '../../lib/format'
 import type { IncludedRow } from '../../lib/investigation'
 import { localDateKey } from '../../lib/period'
 import type { SessionRow, YieldCategory, YieldJsonReport } from '../../lib/types'
+import { sessionRowKey } from '../../sections/Sessions'
+import { unnamedText } from '../text'
 
 // --- what became of the work ---
 
@@ -32,7 +34,20 @@ export const projectKey = (row: SessionRow) => row.place?.key ?? row.project
 
 /** Its own title, else what was asked first, else where it ran. */
 export function nameOf(row: SessionRow, tool: ToolName): string {
-  return row.title || row.opening || t('next.sess.unnamed', { tool: tool(row.provider), project: projectOf(row) })
+  return row.title || row.opening || unnamedText(row.sessionId, tool(row.provider), projectOf(row))
+}
+
+/** One key for each row. The days of an imported bill all have the same id. */
+export function rowKeys(rows: SessionRow[]): Map<SessionRow, string> {
+  const copies = new Map<string, number>(), used = new Set<string>()
+  for (const row of rows) copies.set(sessionRowKey(row), (copies.get(sessionRowKey(row)) ?? 0) + 1)
+  return new Map(rows.map(row => {
+    const plain = sessionRowKey(row)
+    let key = copies.get(plain)! > 1 ? `${plain}\0${row.startedAt}` : plain
+    while (used.has(key)) key += '+'
+    used.add(key)
+    return [row, key]
+  }))
 }
 
 export const allTokens = (row: SessionRow) => row.inputTokens + row.outputTokens + row.cacheReadTokens + row.cacheWriteTokens

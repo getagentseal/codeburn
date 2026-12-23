@@ -270,6 +270,13 @@ describe('what the plans did', () => {
     expect(screen.getByText('No work recorded on this computer in these days: Codex Plus')).toBeTruthy()
   })
 
+  it('never calls a little work none', async () => {
+    bridge.getPlans!.mockResolvedValue(status({}, { claude: { cost: 0.8, calls: 1 } }))
+    await show()
+    expect(document.querySelector('.cb-plans-worth')!.textContent).toMatch(/\$0\.80under 0\.1×$/)
+    expect(titles()).toContain('Claude Max 5x did under 1% of its price in work so far')
+  })
+
   it('has the amounts of the old page', async () => {
     const plans = { cursor: summary('cursor-pro', 'cursor', 20, 14.58), grok: summary('supergrok', 'grok', 30, 408), antigravity: summary('custom', 'antigravity', 40, 51.02, { projectedMonthEnd: 71.9 }) }
     bridge.getPlans!.mockResolvedValue(status({ plans }))

@@ -3,7 +3,7 @@ import { formatMoney, isEstimatedCost, leastMoney, shortMoney } from '../../lib/
 import type { CategoryComparison, ComparePrompts, ModelStats, PromptCosts, PromptSession } from '../../lib/types'
 import { kindOfWork } from '../names'
 import { fineMoney } from '../sessions/why'
-import { percentText } from '../text'
+import { percentText, unnamedText } from '../text'
 
 /** Under five sessions a typical cost says nothing, and under twenty edits a share of them doesn't either. */
 export const ENOUGH_SESSIONS = 5
@@ -39,10 +39,12 @@ export function keepPair(pair: Pair<string>): void {
   try { globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(pair)) } catch { /* storage can be unavailable */ }
 }
 
-/** The chosen two where these days have them, else the ones used the most. Other pages know a model by its name. */
+/** The chosen two where these days have them, else the ones used for the most edits. Other pages know a model by its name. */
 export function pairOf(models: ModelStats[], chosen: Pair<string> | null): Pair<string> | null {
   const find = (chosen: string | undefined) => (models.find(model => model.model === chosen) ?? models.find(model => chosen && model.name === chosen))?.model
-  const next = (not: string | undefined) => models.find(model => model.model !== not)?.model
+  // The list is by cost, where an imported bill can come first. It says nothing about the work, so there is nothing to compare.
+  const used = [...models].sort((a, b) => b.editTurns - a.editTurns)
+  const next = (not: string | undefined) => used.find(model => model.model !== not)?.model
   const b = find(chosen?.b), first = find(chosen?.a)
   const a = first && first !== b ? first : next(b)
   const other = b ?? next(a)
@@ -132,7 +134,7 @@ export function middleOf(values: number[]): number | null {
 }
 
 /** Its title or first prompt, else where it ran. */
-export const sessionName = (session: Pick<PromptSession, 'name' | 'provider' | 'place'>, toolName: (id: string) => string) => session.name || t('next.sess.unnamed', { tool: toolName(session.provider), project: session.place })
+export const sessionName = (session: Pick<PromptSession, 'name' | 'sessionId' | 'provider' | 'place'>, toolName: (id: string) => string) => session.name || unnamedText(session.sessionId, toolName(session.provider), session.place)
 
 export const perPrompt = (session: PromptSession) => session.cost / session.prompts
 

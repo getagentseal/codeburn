@@ -337,6 +337,16 @@ describe('collectSessionMeta', () => {
     expect(meta.isSidechain).toBe(true)
   })
 
+  it('prefers the title Claude shows over its own suggestion, whichever was written last', () => {
+    const meta = emptySessionMeta()
+    collectSessionMeta({ type: 'ai-title', aiTitle: 'Suggested' } as JournalEntry, meta)
+    collectSessionMeta({ type: 'custom-title', customTitle: 'Copied from the forked session' } as JournalEntry, meta)
+    collectSessionMeta({ type: 'custom-title', customTitle: ' Billing webhooks ' } as JournalEntry, meta)
+    collectSessionMeta({ type: 'custom-title', customTitle: ' ' } as JournalEntry, meta)
+    collectSessionMeta({ type: 'ai-title', aiTitle: 'Suggested again' } as JournalEntry, meta)
+    expect(meta.title).toBe('Billing webhooks')
+  })
+
   it('leaves fields empty for a session with no meta entries', () => {
     const meta = emptySessionMeta()
     collectSessionMeta({ type: 'user', message: { role: 'user', content: 'hi' } } as JournalEntry, meta)

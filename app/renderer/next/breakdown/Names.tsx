@@ -11,7 +11,7 @@ import { Columns, type ColumnMark } from '../charts/Columns'
 import { wayTo, type Ways } from '../overview/open'
 import type { Compared } from '../overview/story'
 import { useKept } from '../place'
-import { costText, dayName, Guess, longDay, percentText, plainDay, useCostText } from '../text'
+import { costText, dayName, Guess, longDay, percentText, plainDay, unnamedText, useCostText } from '../text'
 import { Areas, TONES } from './Areas'
 import { areasOf, inOverview, isUse, leadOf, ROWS, seriesOf, sorted, toneOf, type Item, type Listing, type Sort, type SortBy, type Tone } from './rows'
 import { amountOf, nameText, shiftText, unitName, unitText, usesText, wholeText } from './words'
@@ -210,7 +210,7 @@ function One({ listing, data, block, compared, than, coming, missing, ways, item
             const where = down.names[projectAt], listed = block.sessions.list.find(session => session[0] === id && block.sessions.tools[session[1]] === tool)
             return (
               <button key={index} type="button" className="cb-row" onClick={() => ways.sessions(sessionFilters({ provider: tool, sessionId: id }), sessionRowKey({ provider: tool, project: place, sessionId: id, account }))}>
-                <span><b className="cb-cut">{title || (where ? t('next.sess.unnamed', { tool: toolName(tool), project: where }) : t('next.over.sessions.untitled'))}</b><small className="cb-cut">{[by !== 'project' && title && where, by !== 'model' && down.names[modelAt], minutes > 0 && new Date(minutes * 60_000).toLocaleDateString(localeTag(), { day: 'numeric', month: 'short' })].filter(Boolean).join(', ')}</small></span>
+                <span><b className="cb-cut">{title || (where ? unnamedText(id, toolName(tool), where) : t('next.over.sessions.untitled'))}</b><small className="cb-cut">{[by !== 'project' && title && where, by !== 'model' && down.names[modelAt], minutes > 0 && new Date(minutes * 60_000).toLocaleDateString(localeTag(), { day: 'numeric', month: 'short' })].filter(Boolean).join(', ')}</small></span>
                 <span className="r">{unitText(inside, value, listed ? !!listed[7] : guess)}</span>
               </button>
             )

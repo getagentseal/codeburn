@@ -57,13 +57,14 @@ describe('the figures', () => {
     await show()
     expect(figures()).toEqual([
       ['Largest possible saving', '~$10.00', 'Prompts above the long context price line'], ['Spent on rework', '$12.00', '12% of the cost'], ['Prompts correcting it', '6%', 'of your prompts'],
-      ['Time to the first edit', '1m 43s', 'in a typical session'], ['Saved by your fixes', '~$1.73', 'estimated, last 30 days at most'],
+      ['Time to the first edit', '1m 43s', 'from its prompt, in a typical session'], ['Saved by your fixes', '~$1.73', 'estimated, last 30 days at most'],
     ])
   })
 
   it('leave out what is not known, and never call an unread share zero', async () => {
     mocks.getOptimizeReport.mockResolvedValue(reportSample({ findings: [], appliedFixes: undefined }))
-    await show(payload({ workflow: { corrections: 0, correctionRate: null, medianTimeToFirstEditMs: null } }))
+    // An older command line tool only knows how long after the start of the session it was.
+    await show(payload({ workflow: { corrections: 0, correctionRate: null, medianTimeToFirstEditMs: 13_000_000 } }))
     expect(figures().map(figure => figure[0])).toEqual(['Spent on rework'])
   })
 
@@ -461,7 +462,7 @@ describe('the fixes', () => {
     const fixes = card('Your fixes saved about $1.73 so far')
     expect(fixes.textContent).toContain('Some are rough')
     expect(fixes.textContent).toContain('Dec 10, worked, rough so far')
-    expect(fixes.textContent).toContain('compared, not in tokensquality regression, consider undo: one-shot rate 92.0% -> 71.0%')
+    expect(fixes.textContent).toContain('compared, not in tokensEdits without rework: 92% before, 71% since.')
     expect(fixes.textContent).toContain('The command codeburn act report shows what was compared.')
     expect(figures().at(-1)).toEqual(['Saved by your fixes', '~$1.73', 'rough estimate, last 30 days at most'])
   })
@@ -484,11 +485,30 @@ describe('the fixes', () => {
     expect(figures().map(figure => figure[0])).not.toContain('Saved by your fixes')
   })
 
+  it('say nothing about a result while it is being read', async () => {
+    mocks.getOptimizeReport.mockResolvedValue(reportSample({ appliedFixes: reportSample().appliedFixes!.map(fix => ({ ...fix, verdict: 'pending' as const })) }))
+    mocks.getActReport.mockReturnValue(new Promise(() => {}))
+    await show()
+    expect(card('What your fixes did').textContent).not.toContain('no result yet')
+  })
+
   it('claim nothing before there is a result', async () => {
     mocks.getOptimizeReport.mockResolvedValue(reportSample({ appliedFixes: reportSample().appliedFixes!.slice(1) }))
     mocks.getActReport.mockResolvedValue({ totals: { realizedCostUSD: 0, measuredActions: 0 }, actions: [] })
     await show()
     expect(card('Your fixes have no result yet').querySelector('.cb-legend')).toBeNull()
+  })
+
+  it('say in plain words why there never will be one, and undo nothing twice', async () => {
+    const fix = reportSample().appliedFixes![0]
+    const action = { date: '', kind: '', description: '', confidence: null }
+    mocks.getOptimizeReport.mockResolvedValue(reportSample({ appliedFixes: [{ ...fix, id: 'a', verdict: 'pending', appliedAt: '2026-12-10T08:00:00Z' }, { ...fix, id: 'b', verdict: 'pending', kind: 'shell-config', appliedAt: '2026-12-09T08:00:00Z' }] }))
+    mocks.getActReport.mockResolvedValue(actSample({ totals: { realizedCostUSD: 0, measuredActions: 0 }, actions: [{ ...action, id: 'a', status: 'reverted', note: 'reverted by user: an archived item was moved back into place' }, { ...action, id: 'b', status: 'not-measurable', note: 'not measurable: bash result token sizes are not retained in the summary' }] }))
+    await show()
+    expect(rows(card('No result for your fixes'))).toEqual([
+      ['Removed unused servers', 'Dec 10, undone since', 'What it had taken out is back.'],
+      ['Changed the shell settings', "Dec 9, can't be measured", 'There is nothing to compare it with.', 'Copy undo'],
+    ])
   })
 
   it('say how fixes come here when none was made, and nothing to an older command line tool', async () => {

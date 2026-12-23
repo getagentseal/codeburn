@@ -1657,7 +1657,7 @@ function familyKeys(sessions: SessionSummary[]): string[] {
   })
 }
 
-export async function computeYield(range: DateRange, provider: string = 'all', projectFilter?: string[], excludeFilter?: string[], onCredit?: (credit: Credit) => void): Promise<YieldSummary> {
+export async function computeYield(range: DateRange, provider: string = 'all', projectFilter?: string[], excludeFilter?: string[], onCredit?: (credit: Credit) => void, onVerdict?: (family: string, verdict: SessionYield) => void): Promise<YieldSummary> {
   yieldStartedAt = Date.now()
   const parsed = await parseAllSessions(range, provider)
   await reportUnmatchedProjectPatterns(parsed, projectFilter, excludeFilter, () => cachedProjectIdentitiesForRange(range))
@@ -2152,7 +2152,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     if (state) add(state === 'unmerged' ? summary.abandoned.unmerged! : summary.abandoned.noCommit!)
     if (category !== 'ambiguous' && category !== 'untracked') add(summary[category].byEvidence![evidence ?? 'none'])
 
-    summary.details.push({
+    const detail: SessionYield = {
       sessionId: member.session.sessionId,
       project: member.project,
       cost,
@@ -2162,7 +2162,9 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       ...(reason ? { reason } : { basis }),
       ...(state ? { state } : {}),
       ...(evidence ? { evidence } : {}),
-    })
+    }
+    summary.details.push(detail)
+    onVerdict?.(key, detail)
   }
 
   saveAnswers(listings)

@@ -106,16 +106,18 @@ export function reworkOf(tax: MenubarPayload['current']['retryTax'], by: ReworkB
 
 type AppliedFix = NonNullable<OptimizeJsonReport['appliedFixes']>[number]
 export type FixState = 'worked' | 'partial' | 'no-effect' | 'young' | 'waiting' | 'undone' | 'compared' | 'unmeasurable' | 'pending'
-export type Fix = { id: string; kind: string; text: string | null; at: string; undo: string; state: FixState; expected: number; saved: number | null; few: boolean; note: string | null }
+export type Fix = { id: string; kind: string; text: string | null; at: string; undo: string; state: FixState; expected: number; saved: number | null; few: boolean; /** Edits without rework before it and since, as shares. */ clean: [before: number, since: number] | null }
 
 const PENDING: Record<NonNullable<ActReportJson['actions']>[number]['status'], FixState> = { pending: 'waiting', reverted: 'undone', 'not-measurable': 'unmeasurable', measured: 'compared' }
 
 /** The newest first. Why a fix has no result yet is only in the report of the fixes, which leaves out those younger than three days. */
 export function fixesOf(applied: AppliedFix[], act: ActReportJson | null): Fix[] {
-  return applied.map(fix => {
+  return applied.filter(fix => !fix.temporary).map(fix => {
     const action = act?.actions?.find(one => one.id === fix.id)
+    const rates = /one-shot rate ([\d.]+)% -> ([\d.]+)%/.exec(action?.note ?? '')
+    const clean: Fix['clean'] = rates && [Number(rates[1]) / 100, Number(rates[2]) / 100]
     const state = fix.verdict !== 'pending' ? fix.verdict : action ? PENDING[action.status] : act?.actions ? 'young' : 'pending'
-    return { id: fix.id, kind: fix.kind, text: action?.description || null, at: fix.appliedAt, undo: fix.undoCommand, state, expected: fix.estimatedTokens, saved: fix.verdict === 'pending' ? null : fix.realizedTokens, few: action?.confidence === 'low', note: action?.note?.replace(/^not measurable: /, '') || null }
+    return { id: fix.id, kind: fix.kind, text: action?.description || null, at: fix.appliedAt, undo: fix.undoCommand, state, expected: fix.estimatedTokens, saved: fix.verdict === 'pending' ? null : fix.realizedTokens, few: action?.confidence === 'low', clean }
   }).sort((a, b) => a.at < b.at ? 1 : -1)
 }
 

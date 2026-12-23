@@ -120,7 +120,7 @@ function figuresOf(guessed: boolean, report: OptimizeJsonReport | null, { cost, 
     ...(top ? [{ name: t('next.optimize.figures.largest'), value: top.estimatedSavingsUSD < 0.005 ? `<${leastMoney()}` : guess(top.estimatedSavingsUSD), note: findingName(top.id, top.title) }] : []),
     ...(cost > 0 ? [{ name: t('next.optimize.figures.rework'), value: costText(totalUSD, guessed), note: totalUSD > 0 ? t('next.over.ofCost', { share: percentText(totalUSD / cost) }) : edits === 0 ? t('next.optimize.figures.rework.none') : unpricedModels?.length ? t('next.optimize.rework.unpriced') : '' }] : []),
     ...(workflow && workflow.correctionRate !== null ? [{ name: t('next.optimize.figures.corrected'), value: workflow.corrections ? percentText(workflow.correctionRate) : '0', note: t(workflow.corrections ? 'next.optimize.figures.corrected.of' : 'next.optimize.figures.corrected.none'), more: t('next.optimize.figures.corrected.how') }] : []),
-    ...(workflow && workflow.medianTimeToFirstEditMs !== null ? [{ name: t('next.optimize.figures.first'), value: formatStepDuration(workflow.medianTimeToFirstEditMs), note: t('next.optimize.figures.first.note') }] : []),
+    ...(workflow?.medianPromptToFirstEditMs ? [{ name: t('next.optimize.figures.first'), value: formatStepDuration(workflow.medianPromptToFirstEditMs), note: t('next.optimize.figures.first.note') }] : []),
     ...(saved >= 0.005 ? [{ name: t('next.optimize.figures.saved'), value: `~${formatMoney(saved)}`, note: t(rough ? 'next.optimize.figures.saved.rough' : 'next.optimize.figures.saved.note') }] : []),
   ]
 }

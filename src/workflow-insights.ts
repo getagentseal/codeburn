@@ -75,10 +75,13 @@ function callHasEditTools(tools: string[]): boolean {
 /// Per-session ms from the session's first turn to the first assistant call
 /// that used an edit-family tool. Returns null for sessions that never edited,
 /// so those are excluded from the median rather than counted as zero.
-export function sessionTimeToFirstEditMs(session: ProjectSummary['sessions'][number]): number | null {
+/// `sincePrompt` counts from the prompt that led to it instead: not the earlier
+/// questions, the waiting for the person, or a start the period cuts off.
+export function sessionTimeToFirstEditMs(session: ProjectSummary['sessions'][number], sincePrompt = false): number | null {
   const startMs = Date.parse(session.turns[0]?.timestamp ?? '')
   if (Number.isNaN(startMs)) return null
   for (const turn of session.turns) {
+    const fromMs = !sincePrompt ? startMs : turn.userMessage.trim() ? Date.parse(turn.timestamp) : NaN
     for (const call of turn.assistantCalls) {
       if (!callHasEditTools(call.tools)) continue
       const editMs = Date.parse(call.timestamp)
@@ -88,17 +91,17 @@ export function sessionTimeToFirstEditMs(session: ProjectSummary['sessions'][num
       if (Number.isNaN(editMs)) return null
       // Some tools keep one time for a whole turn, and resumed transcripts can
       // run backward. How long the edit took is unknown then, not zero.
-      return editMs > startMs ? editMs - startMs : null
+      return editMs > fromMs ? editMs - fromMs : null
     }
   }
   return null
 }
 
-export function medianTimeToFirstEditMs(projects: ProjectSummary[]): number | null {
+export function medianTimeToFirstEditMs(projects: ProjectSummary[], sincePrompt = false): number | null {
   const samples: number[] = []
   for (const project of userStartedProjects(projects)) {
     for (const session of project.sessions) {
-      const ms = sessionTimeToFirstEditMs(session)
+      const ms = sessionTimeToFirstEditMs(session, sincePrompt)
       if (ms !== null) samples.push(ms)
     }
   }

@@ -97,11 +97,11 @@ describe('the figures', () => {
   it('never call lines all there, or none of them, that are not', async () => {
     checked(reportOf({ '2026-12': { added: 10_000, left: [9_999] } }))
     const view = await show()
-    expect(figures()[0]![1]).not.toBe('100%')
+    expect(figures()[0]![1]).toBe('99%')
     view.unmount(); clearPolledMemo()
     checked(reportOf({ '2026-12': { added: 10_000, left: [1] } }))
     await show()
-    expect(figures()[0]![1]).not.toBe('0%')
+    expect(figures()[0]![1]).toBe('under 1%')
   })
 
   it('name the month of the last price, and a first month alone', async () => {
@@ -133,6 +133,13 @@ describe('the lines', () => {
     expect(own.querySelectorAll('path')[1]).not.toHaveClass('dim')
     fireEvent.pointerLeave(own.querySelectorAll('path')[1]!)
     expect(own.querySelector('.dim')).toBeNull()
+  })
+
+  it.each([[60, false], [1, true], [0, false]])('leave room for a share in words (%i of 1,000 lines left)', async (left, words) => {
+    checked(reportOf({ '2026-10': { added: 1000, left: [900, 700, left] }, '2026-12': { added: 300, left: [270] } }))
+    await show()
+    expect(document.querySelector('.cb-results-strata')!.classList.contains('words')).toBe(words)
+    expect(marks(card(/^Lines still/))[0]).toBe(`October, ${words ? 'under 1' : left / 10}%, ${left} of 1,000 lines still there`)
   })
 
   it('draw each layer from the start of its month to the day of the check', async () => {

@@ -12,7 +12,7 @@ import { Segments } from '../frame/Segments'
 import { Card, Ghost, Page } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import { thanText } from '../overview/Overview'
-import { comparedOf, trendOf, type Compared } from '../overview/story'
+import { comparedOf, goneCost, trendOf, type Compared } from '../overview/story'
 import { costText, nothingText, percentText, whenText } from '../text'
 import './breakdown.css'
 import { NotesCard, TokensCard, WorkCard } from './Models'
@@ -77,7 +77,7 @@ export function BreakdownPage({ view, period, provider, range, overview, configS
   const compared = comparedOf(block, period, range), when = whenText(period, range, firstDay), than = compared ? thanText(compared.than) : ''
   const listing = by && listOf(by, data, compared)
   const down = block.breakdown
-  const known = down?.models.reduce((sum, row) => sum + row.cost, 0) ?? 0, lost = known < total.cost * 0.995 ? total.cost - known : 0
+  const known = down?.models.reduce((sum, row) => sum + row.cost, 0) ?? 0, lost = known < total.cost * 0.995 ? goneCost(block, known) : 0
   return (
     <Page guess={isEstimatedCost(total.cost, estimatedPortion(data.current))}>
       <header><Figures data={data} compared={compared} than={than} when={when} project={project} />{covers}{status}</header>

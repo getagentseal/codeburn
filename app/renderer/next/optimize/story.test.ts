@@ -91,9 +91,13 @@ describe('fixes', () => {
     expect(Object.fromEntries(fixesOf(['a', 'b', 'c', 'd', 'e'].map(id => fix(id, 'pending')), act).map(one => [one.id, [one.state, one.saved]]))).toEqual({ a: ['young', null], b: ['waiting', null], c: ['undone', null], d: ['unmeasurable', null], e: ['compared', null] })
   })
 
-  it('carry the reason of the report', () => {
+  it('carry what was compared', () => {
     const act = actSample({ actions: [{ ...action('a', 'not-measurable'), note: 'not measurable: empty baseline' }, { ...action('b', 'measured'), note: 'one-shot rate 92.0% -> 71.0%' }] })
-    expect(fixesOf([fix('a', 'pending'), fix('b', 'pending', '2026-12-09T08:00:00Z')], act).map(one => one.note)).toEqual(['empty baseline', 'one-shot rate 92.0% -> 71.0%'])
+    expect(fixesOf([fix('a', 'pending'), fix('b', 'pending', '2026-12-09T08:00:00Z')], act).map(one => one.clean)).toEqual([null, [0.92, 0.71]])
+  })
+
+  it('leave out what was tried in a temporary folder', () => {
+    expect(fixesOf([fix('a', 'worked'), { ...fix('b', 'pending'), temporary: true }], null).map(one => one.id)).toEqual(['a'])
   })
 
   it('are rough only where something was saved on little use', () => {

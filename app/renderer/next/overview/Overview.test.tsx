@@ -290,8 +290,8 @@ describe('the first lines', () => {
   })
 
   it('never round a change to nothing left or to no change', async () => {
-    await show(samplePayload(sampleBlock({ total: totals({ sessions: 1004, calls: 3 }), before: totals({ sessions: 1000, calls: 1000, cost: 80 }) }), { sessions: 1004 }))
-    expect(figures()).toContain('Sessions1,004About the same as before')
+    await show(samplePayload(sampleBlock({ total: totals({ sessions: 1008, calls: 3 }), before: totals({ sessions: 1000, calls: 1000, cost: 80 }) }), { sessions: 1008 }))
+    expect(figures()).toContain('Sessions1,008About the same as before')
     expect(figures()).not.toContain('100%')
   })
 
@@ -308,7 +308,22 @@ describe('the first lines', () => {
     expect(figures()).toContain('Sessions6$16.67 a session')
   })
 
-  it('explain that subagents count as sessions of their own', async () => {
+  it('count the sessions the way the sessions list does, and name the helpers beside them', async () => {
+    const block = sampleBlock({ total: totals({ sessions: 46, listedSessions: 4 }), before: totals({ cost: 80, sessions: 5, listedSessions: 5 }) }), sessions = { ...block.sessions, helpers: 42 }
+    await show(samplePayload({ ...block, sessions }))
+    expect(figures()).toContain('Sessions4−20% from 542 helpers')
+    expect(screen.getByText('Sessions', { selector: 'dt' }).nextElementSibling!.getAttribute('aria-description')).toBeNull()
+    cleanup(); clearPolledMemo()
+    await show(samplePayload({ ...block, before: null, sessions: { ...sessions, helpers: 1 } }))
+    expect(figures()).toContain('Sessions4$25.00 a session1 helper')
+    expect(figures()).toContain('$25.00 a session')
+    cleanup(); clearPolledMemo()
+    // The files of all of them are gone.
+    await show(samplePayload({ ...block, total: totals({ sessions: 46, listedSessions: 0, everySession: undefined }) }, { sessionCountBasis: 'partial' }))
+    expect(figures()).toContain('SessionsNot recordedModel calls')
+  })
+
+  it('explain that subagents count as sessions of their own with an older command line tool', async () => {
     const block = sampleBlock()
     await show(samplePayload({ ...block, sessions: { ...block.sessions, helpers: 2 } }))
     const figure = screen.getByText('Sessions', { selector: 'dt' }).nextElementSibling as HTMLElement
@@ -454,9 +469,19 @@ describe('what is said about the whole', () => {
     const data = samplePayload(sampleBlock({ firstDay: '2026-12-22', before: null })), lines = () => document.querySelector('.cb-course')!.closest('.cb-tile')!
     data.history.daily = data.history.daily.slice(-1)
     const view = await show(data)
-    expect(lines().textContent).not.toMatch(/course|pace/i)
+    expect(lines().textContent).not.toMatch(/course|average/i)
     view.again({ overview: polled(samplePayload(sampleBlock())) })
-    expect(lines().textContent).toMatch(/On course for.*At the pace of the last 7 active days/)
+    expect(lines().textContent).toMatch(/On course for.*At the average of the last 7 days/)
+  })
+
+  it('says that it cannot tell where the month ends when one day outweighs the others', async () => {
+    const data = samplePayload(sampleBlock())
+    data.history.daily.at(-1)!.cost = 400
+    await show(data)
+    const lines = document.querySelector('.cb-course')!.closest('.cb-tile')!
+    expect(lines.querySelector('h2, h3')!.textContent).toBe('$484 in December')
+    expect(lines.textContent).toContain('The last days differ too much to tell where it ends')
+    expect(lines.querySelector('.ahead')).toBeNull()
   })
 
   it('counts what nobody recorded, and says nothing when that is much', async () => {
@@ -466,6 +491,10 @@ describe('what is said about the whole', () => {
     block.flow = { ...block.flow, cells: [[0, 0, 0, 40]], missing: 960 }
     await show(samplePayload(block, { cost: 1000 }))
     expect(card(/What each session cost/).textContent).toContain('$960.00')
+    // Two sessions have a higher price by now than on the day they were made. The page still names one amount.
+    cleanup()
+    await show(samplePayload({ ...block, sessions: { ...block.sessions, cost: 70 } }, { cost: 1000 }))
+    expect(document.body.textContent!.match(/\$\d+\.00(?= (is not shown here|has no known hour))/g)).toEqual(['$960.00', '$960.00', '$960.00'])
     expect(card(/Cost by time of day/)).toBeTruthy()
     fireEvent.pointerEnter(document.querySelector('.cb-stop')!)
     expect(tip()).toContain('4%')

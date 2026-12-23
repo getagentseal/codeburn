@@ -1,6 +1,6 @@
 import { t } from '../../i18n'
 import { localDateKey } from '../../lib/period'
-import type { LiveSession, MenubarPayload, OverviewBlock } from '../../lib/types'
+import type { LiveSession, MenubarPayload, OverviewBlock, OverviewRow } from '../../lib/types'
 import { dayOf } from '../frame/dates'
 import type { PlanLook } from '../overview/plans'
 import { mostlyKnown } from '../overview/story'
@@ -53,12 +53,24 @@ export type Row = { project: string | null; cost: number; estimated: number; ses
 
 const sum = (sessions: Worked[]) => sessions.reduce((all, session) => all + session.cost, 0)
 
-/** One row for each project, the costliest first and its sessions by time. What has no time stands apart. */
-export function rowsOf(worked: Worked[]): { rows: Row[]; untimed: Worked[] } {
+/** One row for each project, the costliest first and its sessions by time. What has no time stands apart. A session can
+ *  work in several projects, so the cost of one is what the split of the day says, as on the other pages. */
+export function rowsOf(worked: Worked[], split: readonly OverviewRow[] = []): { rows: Row[]; untimed: Worked[] } {
   const by = new Map<string | null, Worked[]>()
   for (const session of worked) by.set(session.project, [...by.get(session.project) ?? [], session])
-  const rows = [...by].map(([project, sessions]) => ({ project, cost: sum(sessions), estimated: sum(sessions.filter(session => session.estimated)), sessions: sessions.filter(session => session.at.length > 0).sort((a, b) => a.at[0]! - b.at[0]!) }))
+  const partOf = (project: string | null, sessions: Worked[]) => {
+    const part = split.find(row => row.name === project)
+    return part ? { cost: part.cost, estimated: part.estimated ?? 0 } : { cost: sum(sessions), estimated: sum(sessions.filter(session => session.estimated)) }
+  }
+  const rows = [...by].map(([project, sessions]) => ({ project, ...partOf(project, sessions), sessions: sessions.filter(session => session.at.length > 0).sort((a, b) => a.at[0]! - b.at[0]!) }))
   return { rows: rows.filter(row => row.sessions.length > 0).sort((a, b) => b.cost - a.cost), untimed: worked.filter(session => session.at.length === 0) }
+}
+
+/** What the sessions of the day did in projects where none of them began. */
+export function elsewhereOf({ splits: { project: { rows, others } }, sessions }: OverviewBlock): { cost: number; count: number; name: string | null } {
+  const own = new Set(sessions.list.map(([, , project]) => sessions.projects[project] ?? null))
+  const found = rows.filter(row => row.name !== null && row.cost > 0 && !own.has(row.name))
+  return { cost: found.reduce((all, row) => all + row.cost, others?.cost ?? 0), count: found.length + (others?.count ?? 0), name: found[0]?.name ?? null }
 }
 
 /** What the kept day cost beyond the sessions whose files are still there, less than nothing when prices went up

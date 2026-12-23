@@ -64,7 +64,7 @@ export function ComputersPart({ period, refreshToken, scope, onScopeChange, proj
               name={<span className="cb-cut">{device.name}</span>}
               hint={device.error ? <><span className="cb-alert">{t('next.settings.paired.unread')}</span><span>{device.error}</span></> : undefined}
             >
-              {!device.error && <span className="cb-settings-amount">{costText(device.cost, isEstimatedCost(device.cost, device.estimatedCostUSD))}<small>{formatCount(device.sessions, 'session')}</small></span>}
+              {!device.error && <span className="cb-settings-amount">{costText(device.cost, isEstimatedCost(device.cost, device.estimatedCostUSD))}<small>{formatCount(device.listedSessions ?? device.sessions, 'session')}</small></span>}
               {asked !== device.id && <button type="button" className="cb-link" aria-label={t('next.filter.remove', { name: device.name })} disabled={change.busy} onClick={() => setAsked(device.id)}>{t('next.settings.remove')}</button>}
             </Row>
             {asked === device.id && <Ask text={t('next.settings.paired.ask', { name: device.name })} yes={t('next.settings.remove')} busy={change.busy} onNo={() => setAsked(null)} onYes={() => void remove(device.name)} />}

@@ -8,8 +8,9 @@ import { dayOf, rangeText, shiftDays } from './frame/dates'
 
 /** Whole percent. A part of something is never rounded to nothing or to all of it. */
 export function percentText(share: number): string {
+  if (share > 1e-9 && share < 0.01) return t('next.over.underOne')
   const whole = Math.round(share * 100)
-  const shown = share > 0 && share < 1 ? Math.min(99, Math.max(1, whole)) : whole
+  const shown = share < 1 ? Math.min(99, whole) : whole
   return (shown / 100).toLocaleString(localeTag(), { style: 'percent' })
 }
 
@@ -30,6 +31,12 @@ export function useCostText() {
   const whole = useContext(Guess)
   return (amount: number, guess = whole, rounded = false) => costText(amount, guess, rounded)
 }
+
+/** A session without a title. A helper stands alone only where the session that started it is not there. */
+export const unnamedText = (id: string, tool: string, project: string) => id.startsWith('agent-') ? t('next.sess.unnamed.helper', { project }) : t('next.sess.unnamed', { tool, project })
+
+/** "40 helpers". */
+export const helpersText = (count: number) => t(`next.sess.helpers.${count === 1 ? 'one' : 'other'}`, { count: count.toLocaleString(localeTag()) })
 
 /** "+$12.00" or "−$12.00". */
 export function changeText(amount: number, guess = false): string {

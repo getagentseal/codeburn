@@ -64,7 +64,7 @@ function Layers({ strata, label }: { strata: Strata; label: string }) {
   const show = (i: number) => { setOn(i); tips[i]!.onPointerEnter({ currentTarget: names.current!.children[i]! }) }
   const hide = () => { setOn(null); hideTip() }
   return (
-    <div className="cb-results-strata" style={{ '--h': `${HEIGHT}px` }}>
+    <div className={layers.some(({ left, added }) => left > 0 && left / added < 0.01) ? 'cb-results-strata words' : 'cb-results-strata'} style={{ '--h': `${HEIGHT}px` }}>
       <div className="cb-chart" style={{ '--axis': `${axisWidth(ticks)}px` }}>
         <Grid ticks={ticks} />
         <div className="cb-plane">

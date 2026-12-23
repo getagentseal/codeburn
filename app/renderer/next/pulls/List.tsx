@@ -7,7 +7,7 @@ import { Icon, type IconName } from '../icons'
 import type { Ways } from '../overview/open'
 import { useKept } from '../place'
 import { One } from './One'
-import { addsUp, costText, idsOf, isGuess, moneyText, splitOf, stateOf, STATES, titleOf, type Pull, type Pulls, type State } from './rules'
+import { addsUp, costText, idsOf, isGuess, moneyText, splitOf, stateOf, STATES, type Pull, type Pulls, type State } from './rules'
 import { roundsText, stateText } from './words'
 
 /** Beside the chosen one there is room for more. */
@@ -60,7 +60,8 @@ export function PullList({ pulls, chosen, onChoose, unpriced, ways }: {
 
   const details = (pull: Pull) => <One key={pull.url} pull={pull} id={idOf(pull)} head={beside} lines={beside && shown.length < 10 ? 6 : 10} unpriced={unpriced} ways={ways} />
   const top = rows[0]!, topId = idOf(top), name = `${topId.repo} ${topId.number}`.trim(), amount = costText(top).text
-  const most = state === 'all' && top.cost > 0 && amount !== costText(rows[1]!).text && name.length <= NAME
+  // What only a link of the tool ties to it may be work on something else.
+  const most = state === 'all' && top.cost > 0 && top.linkEvidence !== 'pr-link-only' && amount !== costText(rows[1]!).text && name.length <= NAME
   return (
     <section ref={box} className={`cb-tile cb-pulls-main${beside ? ' beside' : ''}${all ? ' long' : ''}`}>
       <div>
@@ -77,7 +78,7 @@ export function PullList({ pulls, chosen, onChoose, unpriced, ways }: {
         <div className="cb-list cb-pulls-list" style={{ '--cols': `calc(var(--icon) + var(--in)) minmax(0, 1fr)${known ? ' max-content' : ''} max-content` }}>
           <p className="cb-cols"><span>{t('next.pulls.col.name')}</span>{known && <span className="r">{t('next.pulls.col.after')}</span>}<span className="r">{t('next.over.cost')}</span></p>
           {shown.map(pull => {
-            const id = idOf(pull), name = titleOf(pull), cost = costText(pull), on = pull === one
+            const id = idOf(pull), cost = costText(pull), on = pull === one
             return [
               <button
                 key={pull.url} type="button" className="cb-row" data-pull={pull.url} onClick={() => onChoose(on && !beside ? null : pull.url)}
@@ -85,7 +86,7 @@ export function PullList({ pulls, chosen, onChoose, unpriced, ways }: {
               >
                 <Icon name={ICONS[stateOf(pull)]} />
                 <span>
-                  <span className="cb-pulls-name"><b className="cb-cut">{id.repo}</b><b>{id.number}</b>{name && <span className="cb-cut" dir="auto">{name}</span>}</span>
+                  <span className="cb-pulls-name"><b className="cb-cut">{id.repo}</b><b>{id.number}</b></span>
                   <small>{[stateText(pull), roundsText(pull)].filter(Boolean).join(', ')}</small>
                 </span>
                 {known && <After pull={pull} />}

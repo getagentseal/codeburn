@@ -8,10 +8,10 @@ import { clearPolledMemo } from '../../hooks/usePolled'
 import { LOCALES, setCurrentLocale } from '../../i18n'
 import { RefreshCadenceContext } from '../../lib/refreshCadence'
 import { setActiveCurrency } from '../../lib/format'
-import type { DateRange, MenubarPayload } from '../../lib/types'
+import type { DateRange, MenubarPayload, OverviewBlock } from '../../lib/types'
 import { OverviewPage } from '../overview/Overview'
 import { totals } from '../overview/sample'
-import { closed, open, pullOf } from '../pulls/sample'
+import { closed, open, pullOf, runOf } from '../pulls/sample'
 import { at, dayBlock, dayPayload, liveOne, NOW, pastBlock, TODAY, YESTERDAY } from './sample'
 import { TodayPage } from './Today'
 
@@ -209,12 +209,23 @@ describe('the day hour by hour', () => {
     await show(dayPayload(dayBlock({}, { list })))
     expect(titles()[0]).toBe("All of today's cost was in api")
     cleanup()
-    await show(dayPayload(dayBlock({}, { list, count: 4 })))
-    expect(titles()[0]).toBe("api took 100% of today's cost")
-    cleanup()
     // A tenth of the cost and more is in none of the sessions.
     await show(dayPayload(dayBlock({ total: totals({ from: TODAY, cost: 60 }) }, { list })))
     expect(titles()[0]).toBe('Today, hour by hour')
+  })
+
+  it('says what each project cost as the Breakdown does, also where sessions of one worked in others', async () => {
+    const list = dayBlock().sessions.list.map(row => [row[0], row[1], 0, ...row.slice(3)] as never), { splits } = dayBlock()
+    const day = (others: Array<[string, number]>, more?: OverviewBlock['splits']['project']['others']) => {
+      cleanup()
+      return show(dayPayload(dayBlock({ splits: { ...splits, project: { rows: [['api', 40] as const, ...others].map(([name, cost]) => ({ name, cost })), ...(more ? { others: more } : {}), cells: [] } } }, { list })))
+    }
+    await day([['docs', 4]])
+    expect(titles()[0]).toBe("api took 91% of today's cost")
+    expect(document.querySelector('.cb-today-project > :first-child')!.textContent).toBe('api$40.00')
+    expect(card(/took/).textContent).toContain('These sessions also worked in docs, for $4.00.')
+    await day([['docs', 2.5], ['site', 1]], { count: 2, cost: 0.5 })
+    expect(card(/took/).textContent).toContain('These sessions also worked in 4 other projects, for $4.00.')
   })
 
   it('leaves out shares when the files of its sessions are gone, and says how much is missing', async () => {
@@ -370,6 +381,18 @@ describe('yesterday in short', () => {
     expect(onSession).toHaveBeenCalledWith(YESTERDAY, expect.anything(), 'claude\0-w-api\0y1')
   })
 
+  it('counts its sessions as the sessions list does', async () => {
+    const past = (listedSessions: number, helpers: number) => pastPayload(pastBlock({ total: totals({ from: YESTERDAY, to: YESTERDAY, cost: 20, sessions: 9, listedSessions, calls: 30, tokens: 300_000 }) }, { helpers }))
+    answer(past(2, 7))
+    await show()
+    const hint = card('Yesterday: $20.00 in 2 sessions').querySelector('.cb-hint')!
+    expect([...hint.childNodes].map(part => part.textContent)).toEqual(['100% more than the day before ($10.00)', '', '7 helpers'])
+    cleanup(); clearPolledMemo()
+    answer(past(0, 0))
+    await show()
+    expect(card('Yesterday: $20.00')).toBeTruthy()
+  })
+
   it('marks an estimate, and holds no unknown price against the day before', async () => {
     const block = pastBlock(), data = pastPayload(block)
     answer({ ...data, current: { ...data.current, providerDetails: [{ id: 'claude', label: 'Claude', cost: 20, estimatedCostUSD: 5 }] } })
@@ -439,10 +462,10 @@ describe('yesterday in short', () => {
 
 describe('the pull requests', () => {
   it('are those last seen open, the oldest first, and open in the browser', async () => {
-    answer(pastPayload(), pullsPayload([open, closed, pullOf({ url: 'https://github.com/acme/web/pull/1', label: 'acme/web#1', state: 'draft', openedAt: new Date(2026, 11, 2, 12).toISOString() })]))
+    answer(pastPayload(), pullsPayload([open, closed, pullOf({ runList: [runOf('s1', 1, { name: 'Fix the login', link: 'opened' })], url: 'https://github.com/acme/web/pull/1', label: 'acme/web#1', state: 'draft', openedAt: new Date(2026, 11, 2, 12).toISOString() })]))
     await show()
     const waiting = card('2 pull requests last seen open')
-    expect([...waiting.querySelectorAll('.cb-row')].map(row => row.textContent)).toEqual([expect.stringMatching(/web #1.*draft.*opened 20 days ago$/i), expect.stringMatching(/api #9.*opened 4 days ago$/)])
+    expect([...waiting.querySelectorAll('.cb-row')].map(row => row.textContent)).toEqual([expect.stringMatching(/^web #1.*draft.*opened 20 days ago$/i), expect.stringMatching(/^api #9opened 4 days ago$/)])
     fireEvent.click(waiting.querySelector('.cb-row')!)
     expect(mocks.openExternal).toHaveBeenCalledWith('https://github.com/acme/web/pull/1')
     fireEvent.click(within(waiting).getByRole('button', { name: 'See all' }))

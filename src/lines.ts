@@ -9,7 +9,7 @@ import { emitScanProgress, makeProjectFilter } from './parser.js'
 import { inferSessionProvider } from './session-output.js'
 import { readersOf } from './tools.js'
 import type { DateRange } from './types.js'
-import { computeYield, isPartialClone, judgeKnownCommits, listGit, mainTips, YIELD_EVIDENCE, type Carrier, type YieldEvidence, type YieldSummary } from './yield.js'
+import { computeYield, isPartialClone, judgeKnownCommits, listGit, mainTips, YIELD_EVIDENCE, type Carrier, type SessionYield, type YieldEvidence } from './yield.js'
 
 /** All repositories together get this long after the commits are found; the ones not reached are left out and named as such. */
 const READING_MS = 4 * 60_000
@@ -39,7 +39,7 @@ export type LinesReport = {
     /** Lines of counted commits in lock, copied-in, generated and very large files. */
     lines: number
     commits: Record<LinesLeftOut, number>
-    /** Sessions that changed files but whose commits, if any, can't be named. */
+    /** Sessions, each with its helpers, that changed files but whose commits, if any, can't be named. */
     sessions: number
   }
 }
@@ -54,10 +54,11 @@ export function linesRange(now = new Date()): DateRange {
 
 export async function computeLines(range: DateRange, provider = 'all', include: string[] = [], exclude: string[] = [], now = new Date(), readingMs = READING_MS): Promise<LinesReport> {
   const all: Entry[] = []
+  const verdicts = new Map<string, SessionYield[]>()
   const summary = await computeYield(range, provider, include, exclude, ({ commit, route, repo, session, projectPath }) => all.push({
     sha: commit.sha, repo, at: commit.timestamp.getTime(), route, provider: inferSessionProvider(session), project: session.project, projectPath, session: session.sessionId,
     inMain: commit.inMain, ...(commit.carrier ? { carrier: commit.carrier } : {}),
-  }))
+  }), (family, verdict) => verdicts.set(family, [...(verdicts.get(family) ?? []), verdict]))
 
   const current = new Set(all.map(entry => entry.sha))
   const unread: Array<{ reason: LinesLeftOut; shas: string[] }> = []
@@ -97,7 +98,7 @@ export async function computeLines(range: DateRange, provider = 'all', include: 
     added: 0, present: 0, commits: 0, repositories: 0,
     byEvidence: Object.fromEntries(YIELD_EVIDENCE.map(route => [route, { commits: 0, added: 0 }])) as Record<YieldEvidence, Count>,
     notOnMain: { commits: 0, added: 0 },
-    leftOut: { lines: 0, commits: left, sessions: sessionsWithoutCommits(summary) },
+    leftOut: { lines: 0, commits: left, sessions: [...verdicts.values()].filter(isUnnamed).length },
   }
 
   const repos: Array<{ repo: string; entries: Entry[]; tips: Array<{ sha: string; at: number }> }> = []
@@ -229,11 +230,12 @@ function tipsOf(repo: string): ReturnType<typeof mainTips> {
   }
 }
 
-function sessionsWithoutCommits(summary: YieldSummary): number {
-  return summary.details.filter(({ category, reason, evidence }) => category === 'untracked'
+/** Whether a session and its helpers changed files and none of them has a known commit. */
+function isUnnamed(family: readonly SessionYield[]): boolean {
+  return !family.some(({ evidence }) => evidence) && family.some(({ category, reason }) => category === 'untracked'
     ? reason !== 'no-edits' && reason !== 'outside-git' && reason !== 'not-committed'
     // Its branch was found on main as a whole, none of its commits.
-    : (category === 'productive' || category === 'reverted') && !evidence).length
+    : category === 'productive' || category === 'reverted')
 }
 
 function groupBy<T>(items: readonly T[], key: (item: T) => string): Map<string, T[]> {

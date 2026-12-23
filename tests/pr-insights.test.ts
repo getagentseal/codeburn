@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdtemp, mkdir, writeFile, rm } from 'fs/promises'
+import { appendFile, mkdtemp, mkdir, writeFile, rm } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
 
@@ -9,7 +9,7 @@ import { nameRuns } from '../src/session-name.js'
 import { buildPrAttribution, foldedSessionRows } from '../src/sessions-report.js'
 import { buildMenubarPayloadForRange } from '../src/usage-aggregator.js'
 import { buildSessionWhy } from '../src/session-why.js'
-import { createHead, ghPrCommands, isPush, namedPr, pushes, rounds } from '../src/pr-signals.js'
+import { createHead, ghPrCommands, isCommit, isPush, namedPr, prNumbersIn, pushes, readsCode, rounds } from '../src/pr-signals.js'
 import type { ProjectSummary } from '../src/types.js'
 
 // One orchestrator session in the shape Claude Code writes it: pr-link entries,
@@ -232,6 +232,14 @@ describe('local PR signals', () => {
     expect(nameRuns(rows, [])).toEqual(rows)
   })
 
+  it('says how long the first edit took, from the start and from its own prompt', async () => {
+    const at = '2026-10-10T11:00:00.000Z'
+    await appendFile(join(configDir, 'projects', 'prins-proj', `${PARENT}.jsonl`), user(at, 'now change it') + asst('2026-10-10T11:02:00.000Z', [{ name: 'Edit', input: { file_path: `${CWD}/a.ts`, old_string: 'a', new_string: 'b' } }]))
+    clearSessionCache()
+    const info = { range: { start: new Date('2026-10-10T00:00:00Z'), end: new Date('2026-10-10T23:59:59Z') }, label: 'one day' }
+    expect((await buildMenubarPayloadForRange(info, { provider: 'all', optimize: false, timeline: false })).current.workflow).toMatchObject({ medianTimeToFirstEditMs: 4 * 3_600_000 + 120_000, medianPromptToFirstEditMs: 120_000 })
+  })
+
   it('names the sessions only in the answer for the new pages', async () => {
     const info = { range: { start: new Date('2026-10-10T00:00:00Z'), end: new Date('2026-10-10T23:59:59Z') }, label: 'one day' }
     const runs = async (overview: boolean) => (await buildMenubarPayloadForRange(info, { provider: 'all', optimize: false, timeline: false, overview })).current.pullRequests!.rows.flatMap(r => r.runList)
@@ -274,6 +282,32 @@ describe('pr-signals command reading', () => {
     expect(ghPrCommands("asst('x', [bash('gh pr merge 1694 --squash')])")).toEqual([])
     expect(createHead(ghPrCommands('gh pr create -R o/r --head "$br" --title "$t"')[0]!.args)).toBeUndefined()
     expect(rounds([0, 5 * 60_000, 9 * 60_000, 30 * 60_000])).toBe(2)
+  })
+
+  it('takes no command and no PR from a file that a command writes', () => {
+    const script = ["cat > a.test.ts <<'E'", "bash('gh pr close 11')", 'then gh pr merge 11, git push origin fix/y, git commit, git diff', "const url = 'https://github.com/o/r/pull/11'", 'E'].join('\n')
+    for (const cmd of [script, script.slice(0, -2)]) {
+      expect([...prNumbersIn(cmd)]).toEqual([])
+      expect([ghPrCommands(cmd), pushes(cmd), isCommit(cmd), readsCode(cmd)]).toEqual([[], [], false, false])
+    }
+    expect([...prNumbersIn(`${script}\ngh pr view 12 && gh api "repos/o/r/pulls/13/comments"`)]).toEqual([12, 13])
+    expect([...prNumbersIn("cat > b.md <<'E' && gh pr comment 14 -F b.md\nfollows 11\nE")]).toEqual([14])
+    expect([...prNumbersIn('cat <<< x\ngh pr view 15')]).toEqual([15])
+    expect([...prNumbersIn("grep -rn 'o/r/pull/11' notes | head; git log --grep pull/11")]).toEqual([])
+    expect([...prNumbersIn('U=https://github.com/o/r/pull/16; gh pr view $U')]).toEqual([16])
+    expect([...prNumbersIn('curl -s https://api.github.com/repos/o/r/pulls/17')]).toEqual([17])
+    expect(isCommit("git commit -F - <<'E'\nfix: x\nE")).toBe(true)
+  })
+
+  it('leaves a link the tool made as that when a helper only wrote its address into a test', async () => {
+    const at = '2026-10-10T10:40:00.000Z', side = { isSidechain: true, agentId: 'aText' }, dir = join(configDir, 'projects', 'prins-proj')
+    await appendFile(join(dir, `${PARENT}.jsonl`), asst(at, [spawn('toolu_text', 'Write the tests')]) + spawnResult('2026-10-10T10:50:00.000Z', 'toolu_text', 'aText'))
+    await writeFile(join(dir, PARENT, 'subagents', 'agent-aText.jsonl'), user(at, 'write the tests', side) + asst('2026-10-10T10:41:00.000Z', [bash(`cat > a.test.ts <<'E'\nopen('${PR(24)}')\nE`)], 'claude-opus-4-8', side))
+    await writeFile(join(dir, PARENT, 'subagents', 'agent-aText.meta.json'), JSON.stringify({ agentType: 'general-purpose', description: 'Write the tests', toolUseId: 'toolu_text' }))
+    clearSessionCache()
+    const row = buildPrAttribution(await parseAllSessions({ start: new Date('2026-10-10T00:00:00Z'), end: new Date('2026-10-10T23:59:59Z') }, 'claude')).rows.find(r => r.url === PR(24))!
+    expect(row.runList.find(r => r.description === 'Write the tests')?.link).toBe('carried')
+    expect(row.linkEvidence).toBe('pr-link-only')
   })
 
   it('names one PR only from a PR prefix or URL', () => {

@@ -18,7 +18,7 @@ import { ESTIMATED_COST_LEGEND, excludedGatewayNote, formatTokens, isEstimatedCo
 import { toDateString } from './daily-cache.js'
 import { statusSnapshotSemanticKey } from './status-snapshot-semantic.js'
 import { dateKey } from './day-aggregator.js'
-import { foldedSessionRows, sessionCacheHitPercent } from './sessions-report.js'
+import { foldedSessionRows, rowFinder, sessionCacheHitPercent } from './sessions-report.js'
 import { applyClaudeIdentities, identityId, identityLabel, identitySplit, multipleIdentities, readIdentityLog, recordClaudePlan, resolveIdentity, setIdentityLabel, UNATTRIBUTED } from './claude-identity.js'
 import { behavioralCallWeight } from './behavioral-weight.js'
 import { CATEGORY_LABELS, type DateRange, type ProjectSummary, type TaskCategory } from './types.js'
@@ -694,7 +694,7 @@ function buildJsonReport(projects: ProjectSummary[], period: string, periodKey: 
   const identities = withIdentities ? identitySplit(projects, 0) : undefined
   // Same durable day set as the headline, so a project's row is what selecting
   // it reports (expired transcripts included), one row per repository.
-  const projectList = buildPayloadProjects(projects, durable.days, homedir(), durable.sessionCountCacheDays).map(p => ({
+  const projectList = buildPayloadProjects(projects, durable.days, homedir(), durable.sessionCountCacheDays, undefined, rowFinder(foldedSessionRows(mergeProjectSplits(projects)))).map(p => ({
     name: p.name,
     path: p.path ?? p.id ?? p.name,
     cost: convertCost(p.cost),
@@ -704,6 +704,7 @@ function buildJsonReport(projects: ProjectSummary[], period: string, periodKey: 
       : {}),
     calls: p.calls ?? 0,
     sessions: p.sessions,
+    ...(p.listedSessions === undefined ? {} : { listedSessions: p.listedSessions }),
     ...(p.sessionCountBasis ? { sessionCountBasis: p.sessionCountBasis } : {}),
     ...(p.temporary ? { temporary: true } : {}),
     ...(p.checkouts ? { checkouts: p.checkouts.map(c => ({ path: c.id, cost: convertCost(c.cost), ...(c.matchedByFolderName ? { matchedByFolderName: true } : {}) })), checkoutCount: p.checkoutCount } : {}),
@@ -2967,6 +2968,7 @@ program
         rangeA: localRangeInfo(keyRangeA),
         rangeB: localRangeInfo(keyRangeB),
         sessions: diffSessions(projectsA, projectsB, dimension, opts.key),
+        listed: diffSessions(projectsA, projectsB, dimension, opts.key, true),
       }, null, 2) + '\n')
       return
     }

@@ -84,7 +84,7 @@ export type Basis = {
 
 export function basisOf(report: PeriodDiffReport, today = localDateKey(new Date())): Basis {
   const half = (side: 'A' | 'B'): Half => {
-    const range = { from: report[`range${side}`].from, to: report[`range${side}`].to }, { cost, sessions, calls } = report.totals[side]
+    const range = { from: report[`range${side}`].from, to: report[`range${side}`].to }, { cost, calls } = report.totals[side], sessions = report.listedSessions?.[side] ?? report.totals[side].sessions
     const known = daysIn({ from: report.firstDay && report.firstDay > range.from ? report.firstDay : range.from, to: range.to < today ? range.to : today })
     const running = known > 0 && range.to >= today, whole = running ? known - 1 : known
     const now = running ? report.daily[side].find(day => day.date === today)?.cost ?? 0 : 0

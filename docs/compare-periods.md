@@ -111,5 +111,9 @@ the `key` of a row in the matching list of the report. The lists `tools`,
 is cost that no call names, such as work outside git, so each list still adds
 up to the total.
 
+Sessions that helpers ran count as sessions of their own in `totals` and in
+`sessions`. `listedSessions` and `listed` say the same as the session list does,
+where a helper is part of the session that started it.
+
 `--provider`, `--project`, and `--exclude` filter both ranges the same way
 they filter every other command.
