@@ -24,6 +24,10 @@ const MAX_ROWS = 80
 const MAX_FOLDERS = 20
 const MAX_SESSIONS = 600
 const TITLED_SESSIONS = 120
+/// Silence longer than this inside a session is a pause.
+const PAUSE_MS = 900_000
+/// So many calls at either end say what one costs there.
+const FEW_CALLS = 5
 const WEEKS_ABOVE_DAYS = 60
 const EACH_DAY_UP_TO = 8
 const HALF_DAYS = 92
@@ -96,7 +100,13 @@ export type OverviewBlock = {
   /// Costliest first. `half` is how many of them make up half of the cost. `helpers` are sessions other
   /// sessions started: part of their row here, but sessions of their own in `total`.
   /// `folders` are the projects as the session list knows them. One of `projects` can join several.
-  sessions: { count: number; cost: number; half: number; helpers: number; tools: string[]; projects: string[]; models: string[]; folders: string[]; list: OverviewSession[] }
+  sessions: {
+    count: number; cost: number; half: number; helpers: number; tools: string[]; projects: string[]; models: string[]; folders: string[]; list: OverviewSession[]
+    /// Only for a single day, in the order of `list`. `at` is when a session and its helpers were at work: starts
+    /// and ends in minutes since 1970, without silence of more than a quarter of an hour, and empty for a tool that
+    /// only knows its days. `call` is what one call of its model cost at the start of the day and what it costs now.
+    course?: Array<{ at: number[]; call?: [number, number] }>
+  }
   /// Only when asked for.
   breakdown?: BreakdownBlock
 }
@@ -511,7 +521,30 @@ function hoursOf(period: OverviewPeriod, calls: Call[]): OverviewBlock['hours'] 
   return { from, to, ...(days ? { days } : {}), cells: [...cells.values()].sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(([row, hour, cost]) => [row, hour, round(cost)]), missing: round(Math.max(0, total - known)) }
 }
 
-function sessionsOf(input: OverviewInput): OverviewBlock['sessions'] {
+function stretchesOf(sessions: SessionSummary[], { start, end }: DateRange): number[] {
+  const times = sessions.flatMap(session => session.turns)
+    .filter(turn => !turn.assistantCalls.some(call => call.provider === AGGREGATE_ONLY_PROVIDER))
+    .flatMap(turn => [turn.timestamp, ...turn.assistantCalls.map(call => call.timestamp)]).map(at => Date.parse(at)).filter(at => at > 0).sort((a, b) => a - b)
+  const runs: Array<[number, number]> = []
+  for (const at of times) {
+    const last = runs.at(-1)
+    if (last && at - last[1] <= PAUSE_MS) last[1] = at
+    else runs.push([at, at])
+  }
+  // A prompt that ran past midnight brings its start along.
+  return runs.filter(([from, to]) => to >= start.getTime() && from <= end.getTime())
+    .flatMap(([from, to]) => [Math.max(from, start.getTime()), Math.min(to, end.getTime())]).map(at => Math.floor(at / 60_000))
+}
+
+/// The middle cost of the first and of the last calls of the model it uses now. Helpers have a conversation of their own.
+function callCost(session: SessionSummary): [number, number] | undefined {
+  const calls = session.turns.flatMap(turn => turn.assistantCalls).filter(call => call.costUSD > 0), model = calls.at(-1)?.model
+  const costs = calls.filter(call => call.model === model).map(call => call.costUSD)
+  const middle = (some: number[]): number => round(some.sort((a, b) => a - b)[some.length >> 1]!)
+  return costs.length < 4 * FEW_CALLS ? undefined : [middle(costs.slice(0, FEW_CALLS)), middle(costs.slice(-FEW_CALLS))]
+}
+
+function sessionsOf(input: OverviewInput, one: boolean): OverviewBlock['sessions'] {
   const rows = [...input.sessions].sort((a, b) => b.cost - a.cost || b.startedAt.localeCompare(a.startedAt))
   const cost = rows.reduce((a, row) => a + row.cost, 0)
   let half = 0
@@ -530,7 +563,12 @@ function sessionsOf(input: OverviewInput): OverviewBlock['sessions'] {
     if (title) packed.push(title)
     return packed
   })
-  return { count: rows.length, cost: round(cost), half, helpers: rows.reduce((a, row) => a + (row.subagents?.length ?? 0), 0), tools, projects, models, folders, list }
+  const course = one ? rows.slice(0, MAX_SESSIONS).map(row => {
+    const [own, ...helpers] = [row, ...(row.subagents ?? []) as typeof rows].map(({ summary, sessionId }) => summary.sessions.find(session => session.sessionId === sessionId))
+    const call = own && callCost(own)
+    return { at: stretchesOf([own, ...helpers].filter(session => session !== undefined), input.period.range), ...(call ? { call } : {}) }
+  }) : undefined
+  return { ...(course ? { course } : {}), count: rows.length, cost: round(cost), half, helpers: rows.reduce((a, row) => a + (row.subagents?.length ?? 0), 0), tools, projects, models, folders, list }
 }
 
 export function buildOverviewBlock(input: OverviewInput): OverviewBlock {
@@ -595,7 +633,7 @@ export function buildOverviewBlock(input: OverviewInput): OverviewBlock {
     models: perModel(period),
     flow: flowOf(calls, total.cost),
     hours: input.week ? hoursOf(input.week, callsWithin(callsOf(input.week), input.week, input)) : hoursOf(period, calls),
-    sessions: sessionsOf(input),
+    sessions: sessionsOf(input, one),
   }
   return input.breakdown ? { ...block, breakdown: buildBreakdown(input, input.breakdown, calls, splits, total, call => one ? call.hour : bucketOf(call.day)) } : block
 }

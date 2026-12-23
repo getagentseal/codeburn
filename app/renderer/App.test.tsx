@@ -4,8 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { App, overviewMemoKey, refreshedLabel, selectedReportMemoKeys, topCategoryByModel, usageSnapshotProps } from './App'
 import { sampleBlock, samplePayload } from './next/overview/sample'
+import { dayBlock, dayPayload, NOW } from './next/today/sample'
 import { sanitizeProps } from '../electron/telemetry'
 import { __resetPolledMemo, hasPolledMemo, primePolledMemo, readPolledMemo } from './hooks/usePolled'
+import { EMPTY_FILTERS } from './lib/investigation'
 import { reportMemoKey } from './lib/reportMemoKey'
 import { setActiveCurrency } from './lib/format'
 import { readOverviewHeadline, writeOverviewHeadline } from './lib/overviewSnapshot'
@@ -1003,6 +1005,7 @@ describe('the new design', () => {
     localStorage.clear()
     localStorage.setItem('codeburn.defaultPeriod', '30days')
     localStorage.setItem('codeburn.design', 'next')
+    localStorage.setItem('codeburn.navState.v1', JSON.stringify({ section: 'overview', period: '30days', provider: 'all', filters: EMPTY_FILTERS, sessionId: null, sort: 'cost', visibleCount: INITIAL_VISIBLE }))
     setPlatform('darwin')
   })
   afterEach(() => { clearPlatform(); localStorage.removeItem('codeburn.design') })
@@ -1335,6 +1338,132 @@ describe('the new design', () => {
     expect(await screen.findByRole('group', { name: 'Main color' })).toBeInTheDocument()
     turn('today')
     expect(screen.queryByRole('group', { name: 'Main color' })).toBeNull()
+  })
+})
+
+describe('Today', () => {
+  const POSITION = 'codeburn.navState.v1'
+  const at = (section: string, more: object = {}) => localStorage.setItem(POSITION, JSON.stringify({ section, period: '30days', provider: 'all', filters: EMPTY_FILTERS, sessionId: null, sort: 'cost', visibleCount: INITIAL_VISIBLE, ...more }))
+  const saved = () => JSON.parse(localStorage.getItem(POSITION)!)
+  const heading = (name: string) => screen.findByRole('heading', { level: 1, name })
+  const press = (key: string) => fireEvent.keyDown(document, { key, metaKey: true })
+  beforeEach(() => {
+    installDefaultMocks()
+    vi.useFakeTimers({ toFake: ['Date'], now: NOW })
+    mocks.getOverview.mockResolvedValue(dayPayload())
+    localStorage.clear()
+    localStorage.setItem('codeburn.design', 'next')
+    setPlatform('darwin')
+  })
+  afterEach(() => { vi.useRealTimers(); clearPlatform(); localStorage.clear() })
+
+  it('is where the new design opens, for today and without dates to choose', async () => {
+    const { container } = render(<App />)
+    await heading('Today')
+    await waitFor(() => expect(container.querySelector('.cb-figures')?.textContent).toContain('$44.00'))
+    expect(screen.getByText('Tuesday, December 22, as of 12:00')).toBeInTheDocument()
+    expect(mocks.getOverview.mock.calls[0]!.slice(0, 3)).toEqual(['today', 'all', undefined])
+    expect(screen.queryByRole('button', { name: 'Choose date range' })).toBeNull()
+    expect(saved().section).toBe('today')
+  })
+
+  it('leaves somebody where they were, and the old design has no trace of it', async () => {
+    at('settings')
+    const first = render(<App />)
+    await heading('Settings')
+    first.unmount()
+    localStorage.removeItem('codeburn.design')
+    at('today')
+    const { container } = render(<App />)
+    await waitFor(() => expect(container.querySelector('.sb [aria-current=page], .sb .on, .sb .active')?.textContent).toContain('Overview'))
+    expect(saved().section).toBe('overview')
+    expect(container.querySelector('.sb')!.textContent).not.toMatch(/today/i)
+    expect(mocks.getOverview.mock.calls[0]![0]).toBe('30days')
+    press('t')
+    expect(container.querySelector('.cb')).toBeNull()
+    expect(saved().section).toBe('overview')
+  })
+
+  it('opens with its key, and keeps the days chosen on the other pages', async () => {
+    at('overview')
+    render(<App />)
+    await heading('Overview')
+    press('t')
+    await heading('Today')
+    await waitFor(() => expect(mocks.getOverview.mock.calls.some(([period, , range]) => period === 'today' && !range)).toBe(true))
+    expect(saved()).toMatchObject({ section: 'today', period: '30days' })
+    press('1')
+    await heading('Overview')
+    expect(screen.getByRole('button', { name: '30 days' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('goes over to the Overview when the design is switched off while it is open', async () => {
+    const { container } = render(<App />)
+    await heading('Today')
+    act(() => { localStorage.setItem('codeburn.design', 'today'); window.dispatchEvent(new Event('focus')) })
+    await waitFor(() => expect(container.querySelector('.cb')).toBeNull())
+    expect(container.querySelector('.cb-today-cards')).toBeNull()
+    expect(saved().section).toBe('overview')
+  })
+
+  it('sends no name of a page the receiving side has not heard of', async () => {
+    at('overview')
+    render(<App />)
+    await heading('Overview')
+    press('t')
+    await heading('Today')
+    press(',')
+    await heading('Settings')
+    const sections = mocks.telemetryTrack.mock.calls.filter(([name]) => name === 'section_view').map(([, props]) => props!.section)
+    expect(sections).toEqual(['settings'])
+  })
+
+  it('counts this computer only, and says so where all are chosen', async () => {
+    localStorage.setItem('codeburn.scope', 'combined')
+    const { container } = render(<App />)
+    await waitFor(() => expect(container.querySelector('.cb-figures')).not.toBeNull())
+    expect(screen.getByText('Only the sessions on this computer are counted here.')).toBeInTheDocument()
+    expect(mocks.getOverview.mock.calls.filter(call => call[5] === 'combined')).toEqual([])
+    expect(localStorage.getItem('codeburn.scope')).toBe('combined')
+  })
+
+  it('opens a session among the days that are chosen, or on its own day', async () => {
+    mocks.getSessions.mockResolvedValue(sessionRows(3))
+    at('today', { range: { from: '2026-12-01', to: '2026-12-05' } })
+    const { container, unmount } = render(<App />)
+    await waitFor(() => expect(container.querySelector('[data-mark]')).not.toBeNull())
+    expect(mocks.getOverview.mock.calls[0]!.slice(0, 3)).toEqual(['today', 'all', undefined])
+    fireEvent.click(container.querySelector('[data-mark]')!)
+    await waitFor(() => expect(saved()).toMatchObject({ section: 'sessions', range: { from: '2026-12-22', to: '2026-12-22' } }))
+    unmount()
+    at('today', { period: 'week' })
+    const other = render(<App />)
+    await waitFor(() => expect(other.container.querySelector('[data-mark]')).not.toBeNull())
+    fireEvent.click(other.container.querySelector('[data-mark]')!)
+    await waitFor(() => expect(saved()).toMatchObject({ section: 'sessions', period: 'week', range: null, filters: { sessions: [{ provider: 'claude', sessionId: 's1' }] } }))
+  })
+
+  it('does not take an empty day for the reason to show a week elsewhere', async () => {
+    const empty = dayPayload(dayBlock({ total: { ...dayBlock().total, cost: 0, calls: 0, sessions: 0 } }, { list: [], count: 0, cost: 0, course: [] }))
+    empty.current.sessions = 0
+    mocks.getOverview.mockResolvedValue(empty)
+    render(<App />)
+    await screen.findByText(/^Nothing yet today/)
+    await act(async () => { await Promise.resolve() })
+    expect(saved().period).toBe('today')
+    press('1')
+    await heading('Overview')
+    await waitFor(() => expect(saved().period).toBe('week'))
+  })
+
+  it('turns to the new day at midnight while it is open', async () => {
+    vi.useRealTimers()
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'], now: new Date(2026, 11, 22, 23, 59, 50) })
+    render(<App />)
+    await screen.findByText(/^Tuesday, December 22/)
+    await act(async () => { vi.advanceTimersByTime(30_000) })
+    expect(screen.getByText(/^Wednesday, December 23/)).toBeInTheDocument()
+    expect(screen.queryByText('$44.00')).toBeNull()
   })
 })
 

@@ -258,7 +258,14 @@ export type OverviewBlock = {
   // Costliest first. `half` is how many of them make up half of the cost. `helpers` are sessions other
   // sessions started: part of their row here, but sessions of their own in `total`.
   // `folders` are the projects as the session list knows them. One of `projects` can join several.
-  sessions: { count: number; cost: number; half: number; helpers: number; tools: string[]; projects: string[]; models: string[]; folders: string[]; list: OverviewSession[] }
+  sessions: {
+    count: number; cost: number; half: number; helpers: number; tools: string[]; projects: string[]; models: string[]; folders: string[]; list: OverviewSession[]
+    // Only for a single day, in the order of `list`, and never from a command line tool that predates it. `at` is when
+    // a session and its helpers were at work: starts and ends in minutes since 1970, without silence of more than a
+    // quarter of an hour, and empty for a tool that only knows its days. `call` is what one call of its model cost at
+    // the start of the day and what it costs now.
+    course?: Array<{ at: number[]; call?: [number, number] }>
+  }
   breakdown?: BreakdownBlock
 }
 
@@ -304,10 +311,28 @@ export type BreakdownBlock = {
   work: BreakdownWork[]
 }
 
+// A session written to in the last `windowSeconds`. It can be waiting for its person.
+export type LiveSession = {
+  id: string
+  provider: string
+  claudeConfigSourceId?: string
+  project: string
+  branch: string | null
+  model: string | null
+  // Both null when the session file doesn't say.
+  contextTokens: number | null
+  contextWindow: number | null
+  startedAt: string
+  lastActivityAt: string
+  idleSeconds: number
+}
+
 export type MenubarPayload = {
   generated: string
   /** Only when asked for, and never from a command line tool that predates it. */
   overview?: OverviewBlock
+  /** What is being worked on right now, whatever the filters say. `tools` are the ones whose files show it. */
+  liveSessions?: { windowSeconds: number; tools?: string[]; sessions: LiveSession[] }
   /** Consecutive active days across every provider, independent of the selected
    *  period and provider filter. Omitted by CLIs that predate the field. */
   streak?: number

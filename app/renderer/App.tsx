@@ -41,11 +41,11 @@ import { showToast } from './lib/toast'
 import { effectiveLocale, isLocaleChoice, LocaleContext, setCurrentLocale, t, type Locale, type LocaleChoice } from './i18n'
 import { trackEvent } from './lib/track'
 import { isIdeHost, isMacPlatform, isModifierChord, shortcutLabel } from './lib/platform'
-import { localDateKey, PERIOD_LABELS } from './lib/period'
+import { localDateKey, PERIOD_LABELS, periodWindowStart } from './lib/period'
 import { generationAt } from './lib/generation'
 import { detectedProviders as detectedProviderList, providerLabel, readDisabledProviders, type DetectedProvider } from './lib/providers'
 import { useRefreshedLabel, type Refreshed } from './lib/refreshed'
-import { useAccentColors, useDesign } from './next/design'
+import { readDesign, useAccentColors, useDesign } from './next/design'
 import { BreakdownPage } from './next/breakdown/Breakdown'
 import { ComparePage } from './next/compare/Compare'
 import { HistoryContext, ViewBar } from './next/frame/Bar'
@@ -59,6 +59,8 @@ import { PullsPage } from './next/pulls/Pulls'
 import { chosenChips } from './next/sessions/chips'
 import { SessionsPage } from './next/sessions/Sessions'
 import { SettingsPage } from './next/settings/Settings'
+import { TodayPage } from './next/today/Today'
+import { sinceText } from './next/today/rules'
 import { installReel } from './next/reel'
 import { reportMemoKey } from './lib/reportMemoKey'
 import { earlyLoads, isPage, pageForKey, pageLoads, type Section, pageOf } from './pages'
@@ -323,7 +325,7 @@ function initialNavState(): NavState {
     return { ...restored, range: restored.range ?? null, filters: restored.filters ?? EMPTY_FILTERS }
   }
   return {
-    section: 'overview',
+    section: readDesign() === 'next' ? 'today' : 'overview',
     period: initialPeriod(),
     provider: 'all',
     range: null,
@@ -347,8 +349,13 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   const historyRef = useRef(history)
   historyRef.current = history
 
-  const { section, period, provider, filters, sessionId: openSessionId } = nav
-  const customRange = nav.range
+  const { provider, filters, sessionId: openSessionId } = nav
+  // The old design has no Today: a position there opens the Overview.
+  const section = nav.section === 'today' && !next ? 'overview' : nav.section
+  // It shows today whatever days are chosen, and leaves that choice to the other pages.
+  const onToday = section === 'today'
+  const period = onToday ? 'today' : nav.period
+  const customRange = onToday ? null : nav.range
   const [query, setQuery] = useState('')
   useEffect(() => { if (section !== 'sessions') setQuery('') }, [section])
   const [arranging, setArranging] = useState(false)
@@ -368,7 +375,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   const [projectFiltered, setProjectFiltered] = useState(initialProjectFiltered)
   // Combined reports unfiltered paired-device usage, so a project filter would
   // come back inside the aggregate. The filter wins, from the first poll.
-  const scope: Scope = projectFiltered || transientProject ? 'local' : requestedScope
+  const scope: Scope = projectFiltered || transientProject || onToday ? 'local' : requestedScope
   // Rolls the shell once per local calendar day: the overview memo keys bake in
   // a today/month boundary, so midnight must produce a re-render — but ticking
   // a wall clock every second would re-render the whole tree for a label one
@@ -436,7 +443,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   // Best-effort restart restore of the app position (section, selection,
   // drawer): the snapshot revalidates lazily — the Sessions drawer closes
   // itself when its session is no longer in the reloaded population.
-  useEffect(() => { persistNavState(nav) }, [nav])
+  useEffect(() => { persistNavState(section === nav.section ? nav : { ...nav, section }) }, [nav, section])
 
   /** A drill-through entry from any report: navigate to Sessions with the
    *  selection applied (and the drawer pre-opened for a session entry). While
@@ -547,10 +554,10 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   const autoPeriod = useRef(savedPeriod() === null)
   useEffect(() => {
     const sessions = overview.data?.current.sessions
-    if (!autoPeriod.current || sessions === undefined) return
+    if (onToday || !autoPeriod.current || sessions === undefined) return
     autoPeriod.current = false
     if (period === 'today' && sessions === 0) commitNav({ period: 'week', visibleCount: INITIAL_VISIBLE })
-  }, [overview.data, period])
+  }, [overview.data, period, onToday])
 
   const overviewCold = isColdHydrating(overview.error)
   const [ready, setReady] = useState(false)
@@ -816,7 +823,8 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     setSettingsPane(pane)
     // "Sessions" in the new sidebar is the list, also while one of them is open.
     commitNav({ section: to, ...(next && to === 'sessions' ? { sessionId: null } : {}) })
-    trackEvent('section_view', { section: to })
+    // The receiving side has never been told of a page with this name.
+    if (to !== 'today') trackEvent('section_view', { section: to })
   }, [commitNav, next])
 
   /** Compare periods' contribution drill-down: the same Sessions destination
@@ -859,7 +867,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
       }
       if (!isModifierChord(event)) return
       const key = event.key.toLowerCase()
-      const page = pageForKey(key)
+      const page = pageForKey(key, next)
       if (page) navigate(page)
       else if (key === 'r') userRefresh()
       else return
@@ -868,7 +876,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
 
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [userRefresh, navigate, goBack, goForward])
+  }, [userRefresh, navigate, goBack, goForward, next])
 
   useEffect(() => codeburn.onIdeCommand?.(command => {
     if (command.refresh) setRefreshAfterNav(true)
@@ -917,6 +925,12 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     account: onConfigSelect,
     ...(codeburn.setTransientProject ? { project: selectProject } : {}),
     go: navigate,
+  }
+
+  // The days chosen elsewhere stay, unless this one isn't among them.
+  const openOnDay = (day: string, filters: InvestigationFilters, sessionId: string) => {
+    const among = nav.range ? nav.range.from <= day && day <= nav.range.to : periodWindowStart(nav.period) <= day
+    commitNav({ section: 'sessions', filters, sessionId, visibleCount: INITIAL_VISIBLE, ...(among ? {} : { range: { from: day, to: day } }) })
   }
 
   const onFilters = (chosen: InvestigationFilters) => commitNav({ filters: chosen, visibleCount: INITIAL_VISIBLE })
@@ -1063,6 +1077,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
                 range={customRange}
                 onRange={range => commitNav({ range, visibleCount: INITIAL_VISIBLE })}
                 dated={page.dated === true}
+                sub={onToday ? sinceText(overview.data) : undefined}
                 daily={scope === 'combined' ? [] : overview.data?.history.daily ?? []}
                 filters={{
                   provider, providerOptions, onProvider: onProviderSelect,
@@ -1096,7 +1111,12 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
             />}
             {/* A project switch remounts the section, so no panel keeps the last project's rows. */}
             <div key={transientProject?.path ?? ''} className={motionClass('body', 'section-fade')}>
-              {section === 'overview' && next ? (
+              {onToday ? (
+                <TodayPage
+                  provider={provider} overview={overview} configSource={claudeConfigSource} project={!!transientProject} computers={requestedScope === 'combined'} ready={ready} refreshToken={refreshToken}
+                  memoKey={overviewMemoKey} toolName={toolName} onSession={openOnDay} onPulls={() => commitNav({ section: 'pullRequests', period: '30days', range: null })} ways={ways}
+                />
+              ) : section === 'overview' && next ? (
                 <OverviewPage
                   period={period} provider={provider} range={customRange} overview={overview} headline={headlineSnapshot} scope={scope} configSource={claudeConfigSource} project={!!transientProject} ready={ready} refreshToken={refreshToken} arranging={arranging} onArranging={setArranging}
                   whole={provider === 'all' ? undefined : readPolledMemo<MenubarPayload>(allProviderOverviewKey)?.overview} ways={ways}

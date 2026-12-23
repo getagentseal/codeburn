@@ -144,7 +144,8 @@ describe('the top bar', () => {
   })
 
   it('names no dates and offers none on a page with dates of its own', () => {
-    render(bar({}, { dated: false }))
+    render(bar({}, { dated: false, sub: 'Tuesday' }))
+    expect(screen.getByText('Tuesday')).toBeInTheDocument()
     expect(screen.queryByText(/ to /)).toBeNull()
     expect(screen.queryByRole('group', { name: 'Period' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Choose date range' })).toBeNull()
@@ -380,7 +381,8 @@ describe('the sidebar', () => {
     const { onNavigate, container } = show()
     const pages = [...container.querySelectorAll<HTMLElement>('.cb-page:not(.quiet)')]
     pages.forEach(page => fireEvent.click(page))
-    expect(onNavigate.mock.calls.map(([id]) => id)).toEqual(['overview', 'spend', 'sessions', 'pullRequests', 'optimize', 'compare', 'plans', 'plugins', 'settings'])
+    expect(onNavigate.mock.calls.map(([id]) => id)).toEqual(['today', 'overview', 'spend', 'sessions', 'pullRequests', 'optimize', 'compare', 'plans', 'plugins', 'settings'])
+    expect(screen.getByRole('button', { name: 'Today' })).toHaveAttribute('title', expect.stringMatching(/T$/))
     expect(container.querySelectorAll('[aria-current=page]')).toHaveLength(1)
     // Models is a view of Breakdown.
     expect(screen.getByRole('button', { name: 'Breakdown' })).toHaveAttribute('aria-current', 'page')

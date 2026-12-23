@@ -17,9 +17,9 @@ export function resultsOf(report: YieldJsonReport | null): Results | null {
   return report && new Map(report.details.flatMap(detail => [[detail.sessionId, detail], [`${detail.project}\0${detail.sessionId}`, detail]]))
 }
 
-export const resultOf = (results: Results, row: SessionRow) => results.get(`${row.project}\0${row.sessionId}`) ?? results.get(row.sessionId)
+export const resultOf = (results: Results, row: Pick<SessionRow, 'project' | 'sessionId'>) => results.get(`${row.project}\0${row.sessionId}`) ?? results.get(row.sessionId)
 
-export function outcomeOf(results: Results | null, row: SessionRow): Outcome | null {
+export function outcomeOf(results: Results | null, row: Pick<SessionRow, 'project' | 'sessionId'>): Outcome | null {
   const found = results && resultOf(results, row)
   return found ? OUTCOME_OF[found.category] : null
 }
