@@ -15,7 +15,7 @@ import { Offer, Since } from '../Checked'
 import { dayOf, shiftDays } from '../frame/dates'
 import { kindOfWork } from '../names'
 import { nameOf as sessionName } from '../today/words'
-import { changeText, clockText, costText, dayName, Guess, monthMarks, percentText, useCostText } from '../text'
+import { changeText, clockText, costText, dayName, Guess, hourText, monthMarks, percentText, useCostText } from '../text'
 import { keepChoice, readChoice } from '../compare/days'
 import { keepPair } from '../compare/pair'
 import { Card } from './Card'
@@ -94,7 +94,7 @@ export function SessionDots({ block, ways }: { block: OverviewBlock; ways: Ways 
   const at = (hour: number) => Math.min(1, Math.max(0, (hour - from) / (to - from)))
 
   const names: Array<{ at: number; text: string }> = []
-  if (one) for (let hour = Math.ceil(from / 3) * 3; hour <= to; hour += 3) names.push({ at: at(hour), text: `${hour}:00` })
+  if (one) for (let hour = Math.ceil(from / 3) * 3; hour <= to; hour += 3) names.push({ at: at(hour), text: hourText(hour) })
   else if (days > 62) names.push(...monthMarks(first, days, 6))
   else for (let i = 0; i < days; i += days <= 8 ? Math.ceil(days / 4) : days <= 31 ? 7 : 14) {
     const day = shiftDays(first, i)
@@ -229,7 +229,7 @@ export function HoursCard({ block, ways }: { block: OverviewBlock; ways: Ways })
   const grid = useMemo(() => hourGrid(block), [block]), money = useCostText()
   if (!grid) return null
   const { best } = grid
-  const title = grid.missing ? t('next.over.hours.plain') : t('next.over.hours.title', { share: percentText(best.share), from: `${best.from}:00`, to: `${best.from + 3}:00` })
+  const title = grid.missing ? t('next.over.hours.plain') : t('next.over.hours.title', { share: percentText(best.share), from: hourText(best.from), to: hourText(best.from + 3) })
   const one = block.total.from === block.total.to
   return (
     <Card className="fill" title={title} hint={t(!block.hours.days ? 'next.over.hours.weekdays' : one ? 'next.over.hours.week' : 'next.over.hours.days')}>

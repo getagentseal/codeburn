@@ -44,9 +44,9 @@ export function Timeline({ plans, limits, silent, chosen, onChoose, now }: { pla
   const lines = { backgroundImage: marks.map(() => 'linear-gradient(var(--rule), var(--rule))').join(), backgroundPosition: marks.map(({ at }) => `${at * 100}% 0`).join() }
   const drawn = limits.map(limit => laneOf(limit.look, now, span))
   const legend = [
-    drawn.some(lane => lane.good) && { look: <i className="cb-plans-line soft" />, name: t('next.plans.legend.good') },
-    drawn.some(lane => lane.gone) && { look: <i className="cb-plans-line gone" />, name: t('next.plans.legend.gone') },
-    drawn.some(lane => lane.rest) && { look: <i className="cb-plans-line rest" />, name: t('next.plans.legend.rest') },
+    drawn.some(lane => lane.good) && { look: <i className="cb-stroke" style={{ '--c': 'var(--accent-soft)' }} />, name: t('next.plans.legend.good') },
+    drawn.some(lane => lane.gone) && { look: <i className="cb-stroke dashed" style={{ '--c': 'var(--alert)' }} />, name: t('next.plans.legend.gone') },
+    drawn.some(lane => lane.rest) && { look: <i className="cb-stroke" style={{ '--c': 'var(--series-4)' }} />, name: t('next.plans.legend.rest') },
     drawn.some(lane => lane.reset !== undefined) && { look: <i className="cb-plans-reset" />, name: t('next.plans.legend.reset') },
   ].filter(entry => !!entry)
 

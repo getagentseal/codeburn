@@ -254,8 +254,8 @@ describe('the chosen one', () => {
   it('tells what happened, day by day', () => {
     show(payload(many([merged, open, ...[...Array(8)].map((_, i) => mergedAfter(2, 1, i + 30))])))
     expect([...one().querySelectorAll('.cb-pulls-story > li')].map(line => line.textContent)).toEqual([
-      'Wed, Dec 16', '09:00Fix the loginOpened it, 1 helper$28.00', '12:00Opened', '14:00Review run by Opus 5.5', '15:00Follow-up round 1',
-      'Thu, Dec 17', '09:00Review run by Opus 5.5', '10:00You asked for changes', '10:30Session without a titleRan gh on it$12.00', '11:00Follow-up round 2', '14:00Merged',
+      'Wednesday, December 16', '09:00Fix the loginOpened it, 1 helper$28.00', '12:00Opened', '14:00Review run by Opus 5.5', '15:00Follow-up round 1',
+      'Thursday, December 17', '09:00Review run by Opus 5.5', '10:00You asked for changes', '10:30Session without a titleRan gh on it$12.00', '11:00Follow-up round 2', '14:00Merged',
     ])
   })
 

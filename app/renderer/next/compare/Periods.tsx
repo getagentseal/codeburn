@@ -402,7 +402,7 @@ function Sessions({ by, row, name, basis, unpriced, provider, account, refreshTo
             const title = sessionName({ name: session.name ?? session.title, sessionId: session.sessionId, provider: session.provider, place: session.place ?? shortenProjectPath(session.project, 1) }, toolName)
             return (
               <button key={session.identity} type="button" className="cb-row" onClick={() => onInspect(session.callsB > 0 ? now : before, sessionFilters(session), sessionRowKey(session))}>
-                <span><b className="cb-cut">{title}</b><small className="cb-cut">{[session.place ?? shortenProjectPath(session.project, 1), toolName(session.provider), session.startedAt && shortDay(localDay(session.startedAt))].filter(Boolean).join(', ')}</small></span>
+                <span><b className="cb-cut">{title}</b><small className="cb-cut">{[session.place ?? shortenProjectPath(session.project, 1), toolName(session.provider), session.startedAt && shortDay(localDateKey(new Date(session.startedAt)))].filter(Boolean).join(', ')}</small></span>
                 <span className="r cb-sub">{amount(session, 'A')}</span><b className="r">{amount(session, 'B')}</b>
               </button>
             )
@@ -416,8 +416,6 @@ function Sessions({ by, row, name, basis, unpriced, provider, account, refreshTo
     </Card>
   )
 }
-
-const localDay = (iso: string) => { const when = new Date(iso); return `${when.getFullYear()}-${String(when.getMonth() + 1).padStart(2, '0')}-${String(when.getDate()).padStart(2, '0')}` }
 
 // --- what is in these numbers ---
 

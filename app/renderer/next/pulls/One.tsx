@@ -1,15 +1,15 @@
 import { Fragment } from 'react'
 
-import { localeTag, t } from '../../i18n'
+import { t } from '../../i18n'
 import { formatCount } from '../../lib/format'
 import { prFilters } from '../../lib/investigation'
 import { codeburn } from '../../lib/ipc'
-import { dayOf, rangeText } from '../frame/dates'
+import { rangeText } from '../frame/dates'
 import { Icon } from '../icons'
 import { useCut } from '../More'
 import { kindOfWork } from '../names'
 import type { Ways } from '../overview/open'
-import { clockText, percentText } from '../text'
+import { clockText, longDay, percentText } from '../text'
 import { costText, isGuess, moneyText, otherWork, splitOf, storyOf, type Happened, type Pull, type Worked } from './rules'
 import { many } from '../sessions/why'
 import { counted, dayKeyOf, stateSentence } from './words'
@@ -59,7 +59,7 @@ function Story({ pull, lines, ways }: { pull: Pull; lines: number; ways: Ways })
           day = key
           return (
             <Fragment key={i}>
-              {first && <li className="day">{key ? dayText(key) : t('next.over.unknown')}</li>}
+              {first && <li className="day">{key ? longDay(key) : t('next.over.unknown')}</li>}
               <li className={entry.kind === 'session' ? 'work' : undefined}>
                 <time>{key ? clockText(new Date(entry.at)) : ''}</time>
                 {entry.kind === 'session' ? <Session entry={entry} ways={ways} /> : <span>{happenedText(entry)}</span>}
@@ -72,8 +72,6 @@ function Story({ pull, lines, ways }: { pull: Pull; lines: number; ways: Ways })
     </div>
   )
 }
-
-const dayText = (key: string) => dayOf(key).toLocaleDateString(localeTag(), { weekday: 'short', month: 'short', day: 'numeric', ...(key.startsWith(`${new Date().getFullYear()}`) ? {} : { year: 'numeric' }) })
 
 function Session({ entry, ways }: { entry: Worked; ways: Ways }) {
   const name = entry.name ?? t('next.over.sessions.untitled'), { open } = entry

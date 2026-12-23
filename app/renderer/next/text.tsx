@@ -98,6 +98,11 @@ export function asOfText(at: number | string | null | undefined): string {
 }
 
 export const clockText = (when: Date) => when.toLocaleTimeString(localeTag(), { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+export const hourText = (hour: number) => clockText(new Date(2000, 0, 1, hour))
+
+/** What a column of a chart over time stands for: an hour, a day or a week. */
+export const columnName = (at: string | number, bucket: string) => typeof at === 'number' ? t('next.over.chart.hours', { from: hourText(at), to: hourText(at + 1) }) : bucket === 'week' ? t('next.over.chart.weekOf', { day: plainDay(at) }) : longDay(at)
+export const columnTick = (at: string | number, few: boolean) => typeof at === 'number' ? hourText(at) : dayName(at, few)
 
 /** "15:00", or with the day when it was not today: "19 Dec, 15:00". */
 export function pastText(at: number, now: number): string {

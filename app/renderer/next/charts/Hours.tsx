@@ -3,10 +3,9 @@ import { useRef } from 'react'
 import { t } from '../../i18n'
 import type { HourGrid } from '../overview/story'
 import { isEstimatedCost } from '../../lib/format'
-import { dayName, longDay, useCostText, weekdayName } from '../text'
+import { dayName, hourText, longDay, useCostText, weekdayName } from '../text'
 import { tipOn, useMarks, walkMarks } from './Tip'
 
-const clock = (hour: number) => `${hour}:00`
 /** A Monday, to name weekdays by. */
 const MONDAY = '2026-01-05'
 
@@ -30,7 +29,7 @@ export function Hours({ label, grid, onOpen }: { label: string; grid: HourGrid; 
               {row.cells.map((cost, j) => {
                 const open = day && row.sum > 0 ? () => onOpen(day) : undefined
                 const hour = grid.hours[j]
-                const title = `${day ? longDay(day) : weekdayName(name)}, ${clock(hour)}`
+                const title = `${day ? longDay(day) : weekdayName(name)}, ${hourText(hour)}`
                 const amount = money(cost, guess(row, j))
                 const said = { role: 'button' as const, 'data-mark': true, tabIndex: i || j ? -1 : 0, 'aria-label': `${title}, ${amount}`, 'aria-disabled': open ? undefined : true }
                 return (
@@ -46,7 +45,7 @@ export function Hours({ label, grid, onOpen }: { label: string; grid: HourGrid; 
           ]
         })}
         <span />
-        <div className="axis" aria-hidden="true">{grid.hours.map(hour => <span key={hour} className={inBest(hour) ? 'best' : undefined}>{hour % 3 === 0 ? clock(hour) : ''}</span>)}</div>
+        <div className="axis" aria-hidden="true">{grid.hours.map(hour => <span key={hour} className={inBest(hour) ? 'best' : undefined}>{hour % 3 === 0 ? hourText(hour) : ''}</span>)}</div>
         <span />
       </div>
       <p className="cb-shades" aria-hidden="true">

@@ -3,11 +3,9 @@
 .cb .cb-compare-pick { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8); min-width: 0; }
 .cb .cb-compare-pick > span:has(select) { display: flex; align-items: center; gap: var(--space-8); min-width: 0; }
 .cb .cb-compare-pick select { max-width: 250px; }
-.cb .cb-compare-pick .cb-button :is(.cb-is, .cb-was) { margin: 0; }
 .cb .cb-compare-old { margin-bottom: 12px; }
 .cb .cb-compare-legend { margin: 0 0 6px; }
 .cb .cb-compare-legend.below { margin: 10px 0 0; }
-.cb .cb-compare-legend :is(.cb-is, .cb-was) { margin: 0; }
 .cb .cb-compare-closed > .cb-head { margin-bottom: 0; }
 
 /* Beside a taller card the rows share the room that is left over. */
@@ -87,6 +85,6 @@
 .cb .cb-compare-numbers :is(th, td):first-child { max-width: none; white-space: normal; }
 .cb .cb-compare-head { display: inline-flex; justify-content: flex-end; align-items: baseline; text-align: right; line-height: 1.3; vertical-align: bottom; }
 .cb .cb-compare-head > span > span { display: block; white-space: nowrap; }
-.cb .cb-compare-head i { flex: none; }
+.cb .cb-compare-head i { flex: none; margin-right: 5px; }
 .cb .cb-compare-movers .cb-named > .cb-sub { flex: none; max-width: 40%; }
 .cb .cb-compare-movers .unknown .way { top: 4px; height: 6px; opacity: 1; }

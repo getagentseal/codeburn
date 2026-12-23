@@ -291,7 +291,9 @@
 .cb-legend { display: flex; flex-wrap: wrap; gap: 3px 14px; margin-top: 10px; font-size: 13px; }
 .cb-legend li { display: flex; align-items: center; gap: var(--space-6); max-width: 100%; }
 .cb-legend .cb-cut { max-width: 220px; }
-.cb-legend .line { width: 14px; border-top: 1px dashed var(--sub); }
+.cb-stroke { width: 14px; height: 2px; flex: none; background: var(--c, var(--accent)); }
+.cb-stroke.dashed { background: repeating-linear-gradient(90deg, var(--c, var(--sub)) 0 4px, transparent 4px 7px); }
+.cb-stroke.faint { opacity: .35; }
 .cb-legend .now { width: 5px; height: 5px; border-radius: 50%; background: var(--ink); }
 .cb-chart { position: relative; height: calc(var(--h, var(--chart-height)) + 24px); padding-left: var(--axis, 40px); margin-top: 22px; }
 .cb-grid { position: absolute; inset: 0 0 24px; }
@@ -425,7 +427,7 @@
 .cb-joint .way { top: 6px; height: 2px; margin: 0; border-radius: 0; width: var(--w); background: var(--c2); opacity: .55; }
 .cb-joint .was, .cb-was { background: var(--tile); box-shadow: inset 0 0 0 1.5px var(--series-4); }
 .cb-joint .is, .cb-is { background: var(--c2, var(--accent)); }
-.cb-was, .cb-is { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
+.cb-was, .cb-is { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
 .cb-ways { position: relative; height: 14px; }
 .cb-ways::before { content: ""; position: absolute; left: var(--z); top: -3px; bottom: -3px; border-left: 1px solid var(--edge); }
 .cb-ways i { position: absolute; top: 2px; bottom: 2px; left: var(--x); width: var(--w); min-width: 1.5px; background: var(--accent); border-radius: 0 var(--radius-bar) var(--radius-bar) 0; }
@@ -448,7 +450,7 @@
 .cb-ahead .good { background: var(--accent); }
 .cb-ahead .gone { background: repeating-linear-gradient(90deg, var(--alert) 0 4px, transparent 4px 7px); }
 .cb-ahead :is(.out, .reset) { width: 8px; height: 8px; top: 4px; margin-left: -4px; border-radius: 50%; }
-.cb-ahead .out { background: var(--alert); box-shadow: 0 0 0 2px var(--tile); }
+.cb-ahead .out { background: var(--alert); box-shadow: 0 0 0 1.5px var(--tile); }
 .cb-ahead .reset { background: var(--tile); box-shadow: inset 0 0 0 1.5px var(--ink); }
 .cb-month { display: grid; grid-template-columns: repeat(7, 34px); row-gap: 2px; }
 .cb-month small { text-align: center; font-size: 12px; color: var(--sub); padding-bottom: 2px; }

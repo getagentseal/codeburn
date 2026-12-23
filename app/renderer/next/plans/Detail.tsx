@@ -114,10 +114,10 @@ function CourseChart({ course, alert, now }: { course: Course; alert: boolean; n
         </div>
       </div>
       <ul className="cb-legend">
-        <li><i className="cb-plans-line good" />{t('next.plans.legend.used')}</li>
-        {lines.some(line => line.faint) && <li><i className="cb-plans-line faint" />{t('next.plans.legend.gap')}</li>}
-        {ahead && <li><i className={alert ? 'cb-plans-line gone' : 'cb-plans-line ahead'} />{t('next.plans.legend.pace')}</li>}
-        {even && <li><i className="line" />{t('next.plans.legend.even')}</li>}
+        <li><i className="cb-stroke" />{t('next.plans.legend.used')}</li>
+        {lines.some(line => line.faint) && <li><i className="cb-stroke faint" />{t('next.plans.legend.gap')}</li>}
+        {ahead && <li><i className="cb-stroke dashed" style={{ '--c': alert ? 'var(--alert)' : 'var(--accent)' }} />{t('next.plans.legend.pace')}</li>}
+        {even && <li><i className="cb-stroke dashed" />{t('next.plans.legend.even')}</li>}
       </ul>
     </>
   )

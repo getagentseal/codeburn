@@ -12,6 +12,7 @@ import { Segments } from '../frame/Segments'
 import { useCut } from '../More'
 import { Again } from '../notices/Trouble'
 import { Card } from '../overview/Card'
+import { OUTCOME_COLORS } from '../overview/cards'
 import { resultOf, resultsOf, outcomeOf, type Outcome } from '../sessions/rows'
 import { clockText, costText, percentText } from '../text'
 import { elsewhereOf, hoursOf, lanesOf, missingOf, rowsOf, workedOf, type Shown, type Worked } from './rules'
@@ -35,6 +36,8 @@ const LITTLE = 0.005
 
 type Kind = 'running' | Outcome | 'unchecked'
 const KINDS: readonly Kind[] = ['committed', 'running', 'reverted', 'notShipped', 'unclear', 'unchecked']
+/** A name stands on the first, so it is the accent that text can stand on. */
+const COLORS: Record<Kind, string> = { ...OUTCOME_COLORS, committed: 'var(--fill)', running: 'color-mix(in oklab, var(--accent) 22%, var(--tile))', unchecked: 'var(--series-5)' }
 
 const tallOf = (lanes: number) => lanes <= 3 ? 24 : lanes <= 8 ? 14 : 8
 const share = (part: number) => `${Math.round(part * 1e5) / 1e3}%`
@@ -136,11 +139,11 @@ export function DayCard({ day, shown, onShown, block: read, now, running, active
                     const last = spots.findLastIndex((_, other) => other < i && lanes[other] === lanes[i])
                     // Behind the one before it may stand that one's name.
                     const ahead = sides[last] === 'after' ? 0 : spot.from - (last < 0 ? 0 : spots[last]!.to) - 2 * GAP
-                    const side = sides[i] = count > 3 ? undefined : longest.w * wide >= NAME && kind !== 'unclear' ? 'inside' : room >= NAME ? 'after' : ahead >= NAME ? 'before' : undefined
+                    const side = sides[i] = count > 3 ? undefined : longest.w * wide >= NAME && kind !== 'unclear' && kind !== 'reverted' ? 'inside' : room >= NAME ? 'after' : ahead >= NAME ? 'before' : undefined
                     return (
                       <button
                         key={session.key} type="button" data-mark tabIndex={-1} className={`cb-today-block ${kind}`} aria-label={[row.project, name, amount, note].filter(Boolean).join(', ')} onClick={() => openSession(day, session, onSession)}
-                        style={{ '--x': share(spot.from / width), '--w': share(wide / width), '--lane': lanes[i] }} {...tipOn(() => ({ name, amount, note }))}
+                        style={{ '--x': share(spot.from / width), '--w': share(wide / width), '--lane': lanes[i], '--c': COLORS[kind] }} {...tipOn(() => ({ name, amount, note }))}
                       >
                         {stretches.map((stretch, n) => <i key={n} className={kind === 'unclear' ? 'cb-hatch' : undefined} style={{ '--x': share(stretch.x), '--w': share(stretch.w) }} />)}
                         {side && <span className={side === 'inside' ? 'cb-cut' : `cb-cut ${side}`} style={(side === 'inside' ? { '--x': share(longest.x), '--w': share(longest.w) } : { maxWidth: side === 'after' ? room : ahead }) as CSSProperties}>{name}</span>}
@@ -155,7 +158,7 @@ export function DayCard({ day, shown, onShown, block: read, now, running, active
       </div>
       {more}
       <ul className="cb-legend">
-        {KINDS.filter(kind => kinds.has(kind)).map(kind => <li key={kind}><i className={kind === 'unclear' ? 'cb-dot cb-hatch cb-today-kind unclear' : `cb-dot cb-today-kind ${kind}`} />{textOf(kind)}</li>)}
+        {KINDS.filter(kind => kinds.has(kind)).map(kind => <li key={kind}><i className={kind === 'unclear' ? 'cb-dot cb-hatch' : `cb-dot ${kind}`} style={{ '--c': COLORS[kind] }} />{textOf(kind)}</li>)}
         {now !== undefined && <li className="cb-sub"><i className="cb-today-tick" />{clockText(new Date(now))}</li>}
         {results && <Since check={outcome} />}
       </ul>

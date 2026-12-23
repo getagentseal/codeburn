@@ -62,7 +62,7 @@ export function WorthCard({ rows, wide, older }: { rows: Worth[]; wide?: 'three'
           })}
         </ul>
       )}
-      {priced && <ul className="cb-legend cb-plans-key"><li><i className="cb-was" />{t('next.plans.legend.price')}</li><li><i className="cb-is" />{t('next.plans.legend.work')}</li></ul>}
+      {priced && <ul className="cb-legend"><li><i className="cb-was" />{t('next.plans.legend.price')}</li><li><i className="cb-is" />{t('next.plans.legend.work')}</li></ul>}
       {bare && <p className="cb-hint cb-foot">{t('next.plans.worth.bare', { names: bare })}</p>}
       {idle && !(older && !shown.length) && <p className="cb-hint cb-foot">{t(older ? 'next.plans.worth.unknown' : 'next.plans.worth.idle', { names: idle })}</p>}
       {shared && <p className="cb-hint cb-foot">{t('next.plans.worth.shared', { names: shared })}</p>}

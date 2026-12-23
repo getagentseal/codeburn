@@ -13,7 +13,7 @@ import { wayTo, type Ways } from '../overview/open'
 import type { Compared } from '../overview/story'
 import { More } from '../More'
 import { useKept } from '../place'
-import { costText, dayName, Guess, longDay, percentText, plainDay, unnamedText, useCostText } from '../text'
+import { columnName, columnTick, costText, Guess, percentText, unnamedText, useCostText } from '../text'
 import { Areas, TONES } from './Areas'
 import { areasOf, inOverview, isUse, leadOf, ROWS, seriesOf, sorted, toneOf, type Item, type Listing, type Sort, type SortBy, type Tone } from './rows'
 import { endOf, amountOf, nameText, shiftText, unitName, unitText, usesText, wholeText } from './words'
@@ -152,11 +152,11 @@ function One({ listing, data, block, compared, than, coming, missing, ways, item
   const today = localDateKey(new Date()), { bucket } = block
   const marks = columns.map((column): ColumnMark => {
     const at = column.at, text = unitText(inside, column.sum, guess && (!block.estimated || !!column.estimated))
-    const day = typeof at === 'number' ? t('next.over.chart.hours', { from: `${at}:00`, to: `${at + 1}:00` }) : bucket === 'week' ? t('next.over.chart.weekOf', { day: plainDay(at) }) : longDay(at)
+    const day = columnName(at, bucket)
     const note = column.unknown ? t('next.over.dayUnknown') : column.sum <= 0 ? t('next.over.dayUnused') : undefined
     return {
       key: at, values: [column.sum], sum: column.sum, amount: text, now: at === today, unknown: column.unknown, label: `${day}, ${note ?? text}`,
-      tick: typeof at === 'number' ? `${at}:00` : dayName(at, columns.length <= 8),
+      tick: columnTick(at, columns.length <= 8),
       tip: () => ({ name: day, ...(note ? { note } : { amount: text }) }),
     }
   })

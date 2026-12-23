@@ -12,6 +12,7 @@ import type { DateRange, MenubarPayload, OverviewBlock } from '../../lib/types'
 import { OverviewPage } from '../overview/Overview'
 import { totals } from '../overview/sample'
 import { closed, open, pullOf, runOf } from '../pulls/sample'
+import { OUTCOME_COLORS } from '../overview/cards'
 import { at, dayBlock, dayPayload, liveOne, NOW, pastBlock, TODAY, YESTERDAY } from './sample'
 import { TodayPage } from './Today'
 
@@ -156,6 +157,9 @@ describe('the day hour by hour', () => {
     expect(mocks.getYield).toHaveBeenCalledWith('today', 'all')
     expect([kindOf(/Fix the login/), kindOf(/^api, Write/), kindOf(/Codex in site/)]).toEqual(['committed', 'running', 'reverted'])
     expect(blocks()[0]!.getAttribute('aria-label')).toContain('Shipped, Commits: 3')
+    // The same color as everywhere else, in the chart and below it.
+    const undone = [...document.querySelectorAll('.cb-legend li')].find(item => item.textContent === 'Reverted')!.querySelector<HTMLElement>('.cb-dot')!
+    expect([blocks().at(-1)!, undone].map(mark => mark.style.getPropertyValue('--c'))).toEqual([OUTCOME_COLORS.reverted, OUTCOME_COLORS.reverted])
     expect(legend()).toEqual(['Shipped', 'Active in the last 10 minutes', 'Reverted', '12:00', 'as of 12:00', 'Check again'])
     expect(figures().at(-1)!.slice(0, 2)).toEqual(['Commits', '3'])
     // Yesterday is asked for on its own.

@@ -19,7 +19,7 @@ import { useKept } from '../place'
 import { dayKey, OUTCOMES, projectOf } from '../sessions/rows'
 import { single } from '../sessions/why'
 import { Row } from '../settings/parts'
-import { clockText, costText, dayName, Guess, longDay, percentText, plainDay, shortDay, useCostText } from '../text'
+import { clockText, columnName, costText, dayName, Guess, percentText, shortDay, useCostText } from '../text'
 import type { SessionWays } from './Optimize'
 import { LOST, outcomeColumns, resultsIn, sureOf, surenessOf, type Result } from './story'
 
@@ -83,7 +83,7 @@ function Outcomes({ columns, earlier, unplaced, buckets, weeks }: { columns: num
       label={t('next.optimize.ship.came')} from="end" average={null} ticks={moneyTicks(Math.max(...sums))}
       colors={OUTCOMES.map(id => ({ color: OUTCOME_COLORS[id], hatched: id === 'unclear' }))}
       columns={buckets.map((bucket, i) => {
-        const name = weeks ? t('next.over.chart.weekOf', { day: plainDay(bucket) }) : longDay(bucket)
+        const name = columnName(bucket, weeks ? 'week' : 'day')
         return {
           key: bucket, values: columns[i], sum: sums[i], amount: money(sums[i]), now: bucket === today, label: `${name}, ${money(sums[i])}`,
           tick: dayName(bucket, buckets.length <= 8),
