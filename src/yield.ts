@@ -119,7 +119,7 @@ function beat(): void {
 }
 
 /** Throws when git fails, times out or its output overflows: for lists a verdict depends on. */
-function listGit(args: string[], cwd: string, input?: string, timeout = GIT_TIMEOUT_MS): string {
+export function listGit(args: string[], cwd: string, input?: string, timeout = GIT_TIMEOUT_MS): string {
   try {
     return execFileSync('git', [...GIT_OPTIONS, ...args], { cwd, input, timeout, env: gitEnv(), encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: GIT_MAX_BUFFER }).trim()
   } finally {
@@ -330,7 +330,7 @@ function configMatches(args: string[], cwd: string, listings?: Listings): string
 const partialClones = new WeakMap<Listings, Map<string, boolean>>()
 
 /** Per run: whether `cwd` is a partial clone, asked of git once. */
-function isPartialClone(cwd: string, listings: Listings): boolean {
+export function isPartialClone(cwd: string, listings: Listings = new Map()): boolean {
   let known = partialClones.get(listings)
   if (!known) partialClones.set(listings, known = new Map())
   if (!known.has(cwd)) known.set(cwd, detectPartialClone(cwd, listings))
@@ -528,7 +528,20 @@ export type CommitInfo = {
   inMain: boolean
   /** Set when a LATER commit's body says "This reverts commit <sha>" — i.e. the work in this commit was reverted out of main. */
   wasReverted: boolean
+  /** Set when the commit is not on main itself but its work is. */
+  carrier?: Carrier
 }
+
+/**
+ * The main commits that carried off-main work, the one that proves it first
+ * (more than one after a revert was undone). Their lines are those of `tip`:
+ * they have its tree, or the patch of the change from `base` (the parent of
+ * `tip` when null) to `tip`.
+ */
+export type Carrier = { mains: string[]; tip: string; sameTree: boolean; base: string | null }
+
+/** A commit credited to a session, and the repository (its git folder) it lives in. */
+export type Credit = { commit: CommitInfo; route: YieldEvidence; repo: string; session: SessionSummary; projectPath: string }
 
 type SessionWindow = {
   readonly start: Date
@@ -674,20 +687,21 @@ function judgeCommits(cwd: string, log: string, since: Date, until: Date, mainRe
     return { sha, timestamp: new Date(author), committedAt: Number(committed), tree, authoredAt, subject: subject.join('|') }
   })
   const offMain = rows.filter(row => !mainCommits.has(row.sha))
-  const shippedVia = offMain.length > 0 ? findShippedOffMain(cwd, offMain, mainRefs, since, until, listings, chainTips) : new Map<string, string>()
+  const shippedVia = offMain.length > 0 ? findShippedOffMain(cwd, offMain, mainRefs, since, until, listings, chainTips) : new Map<string, Carrier>()
 
   return rows.map(({ sha, timestamp }) => {
-    const twin = shippedVia.get(sha)
+    const carrier = shippedVia.get(sha)
     return {
       sha,
       timestamp,
-      inMain: mainCommits.has(sha) || twin !== undefined,
+      inMain: mainCommits.has(sha) || carrier !== undefined,
       // wasReverted: matches when ANY later commit's body says
       // "This reverts commit <sha>". Compare against the full SHA AND its
       // 7-char short prefix to be safe; git revert sometimes records the
       // short form. Work that shipped under another SHA is reverted when
       // that main commit was.
-      wasReverted: isReverted(sha) || (twin !== undefined && isReverted(twin)),
+      wasReverted: isReverted(sha) || (carrier !== undefined && isReverted(carrier.mains[0]!)),
+      ...(carrier ? { carrier } : {}),
     }
   })
 }
@@ -696,6 +710,8 @@ function judgeCommits(cwd: string, log: string, since: Date, until: Date, mainRe
 const SHIP_LOOKBACK_MS = 24 * 60 * 60 * 1000
 const SHIP_LOOKAHEAD_MS = 30 * 24 * 60 * 60 * 1000
 const MAX_COPY_CANDIDATES = 20
+/** Each can cost three git calls. */
+const MAX_KNOWN_TIPS = 300
 
 type ChangedPaths = Map<string, { committedAt: number; authoredAt: number; subject: string; files: string[] }>
 /** Per run: one name-only listing per repository directory. */
@@ -772,15 +788,16 @@ function findShippedOffMain(
   until: Date,
   listings: Listings,
   chainTips: ReadonlyMap<string, readonly string[]> = new Map(),
-): Map<string, string> {
-  const shipped = new Map<string, string>()
+): Map<string, Carrier> {
+  const shipped = new Map<string, Carrier>()
   if (mainRefs.length === 0) return shipped
   const window = [
     `--since=${new Date(since.getTime() - SHIP_LOOKBACK_MS).toISOString()}`,
     `--until=${new Date(until.getTime() + SHIP_LOOKAHEAD_MS).toISOString()}`,
   ]
 
-  const latestByTree = new Map<string, { sha: string; committedAt: number }>()
+  /** Newest first. */
+  const mainByTree = new Map<string, Array<{ sha: string; committedAt: number }>>()
   const mainByAuthorTime = new Map<string, string[]>()
   const mainBySubject = new Map<string, string[]>()
   const mainShas: string[] = []
@@ -793,18 +810,20 @@ function findShippedOffMain(
     mainCommittedAt.set(sha, Number(committed))
     if (authoredAt) mainByAuthorTime.set(authoredAt, [...(mainByAuthorTime.get(authoredAt) ?? []), sha])
     mainBySubject.set(subject.join('|'), [...(mainBySubject.get(subject.join('|')) ?? []), sha])
-    const seen = latestByTree.get(tree)
-    if (!seen || Number(committed) > seen.committedAt) latestByTree.set(tree, { sha, committedAt: Number(committed) })
+    const same = mainByTree.get(tree)
+    if (same) same.push({ sha, committedAt: Number(committed) })
+    else mainByTree.set(tree, [{ sha, committedAt: Number(committed) }])
   }
-  if (latestByTree.size === 0) return shipped
-  const mainAfter = (tree: string, committedAt: number): string | undefined => {
-    const main = latestByTree.get(tree)
-    return main && main.committedAt > committedAt ? main.sha : undefined
+  if (mainByTree.size === 0) return shipped
+  for (const same of mainByTree.values()) if (same.length > 1) same.sort((a, b) => b.committedAt - a.committedAt)
+  const mainAfter = (tree: string, committedAt: number): string[] | undefined => {
+    const mains = (mainByTree.get(tree) ?? []).filter(main => main.committedAt > committedAt).map(main => main.sha)
+    return mains.length > 0 ? mains : undefined
   }
 
   for (const commit of offMain) {
-    const twin = mainAfter(commit.tree, commit.committedAt)
-    if (twin) shipped.set(commit.sha, twin)
+    const mains = mainAfter(commit.tree, commit.committedAt)
+    if (mains) shipped.set(commit.sha, { mains, tip: commit.sha, sameTree: true, base: null })
   }
 
   // Patch-ids only where a copy could have been made: a rebase or cherry-pick
@@ -849,8 +868,8 @@ function findShippedOffMain(
     const committedAt = new Map(pending.map(c => [c.sha, c.committedAt]))
     for (const [sha, patchId] of patchIds(cwd, pending.map(c => c.sha), listings)) {
       // Like the tree rules: re-applying a patch already on main is not shipping.
-      const twin = mainByPatch.get(patchId)?.find(main => mainCommittedAt.get(main)! >= committedAt.get(sha)!)
-      if (twin) shipped.set(sha, twin)
+      const mains = (mainByPatch.get(patchId) ?? []).filter(main => mainCommittedAt.get(main)! >= committedAt.get(sha)!)
+      if (mains.length > 0) shipped.set(sha, { mains, tip: sha, sameTree: false, base: null })
     }
   }
 
@@ -881,19 +900,19 @@ function findShippedOffMain(
       return [ref, [...reached]]
     }))
   }
-  const twinRefs: Array<[string, string]> = []
+  const twinRefs: Array<[string, string[]]> = []
   for (const line of refs.split('\n')) {
     const [ref, tree, committed] = line.split(' ')
     if (!ref || !tree || !committed || mainRefs.includes(ref) || ref.endsWith('/HEAD')) continue
     // A tip older than the window cannot contain a commit made inside it.
     if (Number(committed) < sinceSeconds) continue
-    const twin = mainAfter(tree, Number(committed))
-    if (twin) twinRefs.push([ref, twin])
+    const mains = mainAfter(tree, Number(committed))
+    if (mains) twinRefs.push([ref, mains])
   }
   const twinRefCommits = twinRefs.length > 0 ? offMainOf(twinRefs.map(([ref]) => ref)) : new Map<string, string[]>()
-  for (const [ref, twin] of twinRefs) {
+  for (const [ref, mains] of twinRefs) {
     for (const sha of twinRefCommits.get(ref)!) {
-      if (offMainShas.has(sha) && !shipped.has(sha)) shipped.set(sha, twin)
+      if (offMainShas.has(sha) && !shipped.has(sha)) shipped.set(sha, { mains, tip: tipOf.get(ref)!, sameTree: true, base: null })
     }
   }
 
@@ -911,7 +930,7 @@ function findShippedOffMain(
   for (const [paths, shas] of mainByPaths) {
     for (const sha of shas) for (const path of paths.split('\n')) lastChanged.set(path, Math.max(lastChanged.get(path) ?? 0, mainCommittedAt.get(sha)!))
   }
-  const squashTwin = (tip: string, members: string[]): { twin: string; paths: string } | undefined => {
+  const squashTwin = (tip: string, members: string[]): { carrier: Carrier; paths: string } | undefined => {
     if (!isRev(tip)) return undefined
     const tipAt = refTime.get(tip) ?? Number(runGitOnce(['log', '-1', '--format=%ct', tip], cwd, listings))
     if (!members.some(sha => offMainPaths.get(sha)?.split('\n').some(path => (lastChanged.get(path) ?? -1) >= tipAt))) return undefined
@@ -922,8 +941,8 @@ function findShippedOffMain(
     if (twins.length === 0) return undefined
     const combined = once(listings, cwd, `combined\0${base}\0${tip}`, () =>
       patchIdsOfOutput(['diff', '--no-color', '--no-ext-diff', '--no-textconv', base, tip], cwd).split(' ')[0]!)
-    const twin = combined ? [...patchIds(cwd, twins, listings)].find(([, patchId]) => patchId === combined)?.[0] : undefined
-    return twin ? { twin, paths } : undefined
+    const mains = combined ? [...patchIds(cwd, twins, listings)].filter(([, patchId]) => patchId === combined).map(([sha]) => sha) : []
+    return mains.length > 0 ? { carrier: { mains, tip: tipOf.get(tip) ?? tip, sameTree: false, base }, paths } : undefined
   }
   const tips = new Map<string, string[]>()
   const windowRefs = refs.split('\n').map(line => line.split(' ')).flatMap(([ref, , committed]) =>
@@ -943,7 +962,7 @@ function findShippedOffMain(
     if (!squash) continue
     const changed = new Set(squash.paths.split('\n'))
     for (const sha of members) {
-      if (!shipped.has(sha) && offMainPaths.get(sha)?.split('\n').some(path => changed.has(path))) shipped.set(sha, squash.twin)
+      if (!shipped.has(sha) && offMainPaths.get(sha)?.split('\n').some(path => changed.has(path))) shipped.set(sha, squash.carrier)
     }
   }
   return shipped
@@ -1427,6 +1446,52 @@ function resolveCommits(cwd: string, ids: readonly string[], listings: Listings)
   return found
 }
 
+/**
+ * Known commits judged against main as it is now, however long ago they were
+ * made, and also through a branch that was deleted since or went on after its
+ * merge. One the repository no longer has is missing.
+ */
+export function judgeKnownCommits(cwd: string, shas: readonly string[]): CommitInfo[] {
+  const listings: Listings = new Map()
+  const lines = [...resolveCommits(cwd, shas, listings).values()]
+  if (lines.length === 0) return []
+  const since = lines.reduce((least, line) => Math.min(least, Number(line.split('|')[2]) * 1000), Date.now())
+  const mainRefs = getMainRefs(cwd, listings)
+  const tips = chainEnds(listGit(['rev-list', '--parents', '--reflog', '--not', '--all'], cwd))
+  const known = new Set(lines.map(line => line.split('|')[0]!))
+  const parents = new Map(listGit(['rev-list', '--parents', '--stdin'], cwd, [...known, ...mainRefs.map(ref => `^${ref}`)].join('\n') + '\n').split('\n').map(line => {
+    const [sha = '', ...ofIt] = line.split(' ')
+    return [sha, ofIt] as const
+  }))
+  for (const tip of [...known].filter(sha => parents.has(sha)).slice(-MAX_KNOWN_TIPS)) {
+    const reached = new Set<string>()
+    for (const stack = [tip]; stack.length > 0;) {
+      const sha = stack.pop()!
+      if (reached.has(sha) || !parents.has(sha)) continue
+      reached.add(sha)
+      if (known.has(sha)) tips.set(sha, [...(tips.get(sha) ?? []), tip])
+      stack.push(...parents.get(sha)!)
+    }
+  }
+  return judgeCommits(cwd, lines.join('\n'), new Date(since), new Date(), mainRefs, listings, tips)
+}
+
+/** Where main is now, by the refs that count as main: none, one, or two when the local and the remote-tracking branch differ, the one that is further along first. */
+export function mainTips(cwd: string): Array<{ sha: string; at: number }> {
+  const refs = getMainRefs(cwd)
+  if (refs.length === 0) return []
+  // Sorted by name backwards, so that of two that went equally far apart the remote one comes first.
+  const tips = new Map(listGit(['for-each-ref', '--sort=-refname', '--format=%(objectname) %(committerdate:unix)', ...refs], cwd).split('\n').map(line => {
+    const [sha = '', at = ''] = line.split(' ')
+    return [sha, Number(at)] as const
+  }).filter(([sha]) => isObjectId(sha)))
+  const found = [...tips].map(([sha, at]) => ({ sha, at }))
+  const [first, second] = found
+  if (!first || !second) return found
+  const [ahead = 0, behind = 0] = listGit(['rev-list', '--left-right', '--count', `${first.sha}...${second.sha}`], cwd).split('\t').map(Number)
+  return behind > ahead ? [second, first] : [first, second]
+}
+
 /** The repository most of the session's tool calls point at. */
 function topRepo(scan: WorkScan): WorkRepo | null {
   const winner = [...scan.votes.values()].sort((a, b) => b.count - a.count || (a.repo.identity.key < b.repo.identity.key ? -1 : 1))[0]
@@ -1543,7 +1608,7 @@ function familyKeys(sessions: SessionSummary[]): string[] {
   })
 }
 
-export async function computeYield(range: DateRange, provider: string = 'all', projectFilter?: string[], excludeFilter?: string[]): Promise<YieldSummary> {
+export async function computeYield(range: DateRange, provider: string = 'all', projectFilter?: string[], excludeFilter?: string[], onCredit?: (credit: Credit) => void): Promise<YieldSummary> {
   yieldStartedAt = Date.now()
   const parsed = await parseAllSessions(range, provider)
   await reportUnmatchedProjectPatterns(parsed, projectFilter, excludeFilter, () => cachedProjectIdentitiesForRange(range))
@@ -1982,7 +2047,13 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     return category
   }
 
+  const pathOf = new Map(projects.flatMap(project => project.sessions.map(session => [session, project.projectPath] as const)))
   for (const [index, member] of judged.entries()) {
+    for (const commit of member.redirect?.credited ?? member.commits) {
+      const credit = member.credits.get(commit.sha)
+      const repo = credit?.key ?? member.redirect?.repoKey ?? member.repoKey
+      if (repo) onCredit?.({ commit, route: credit?.route ?? 'time-window', repo, session: member.session, projectPath: pathOf.get(member.session) ?? '' })
+    }
     const key = keys[index]!
     let category: YieldCategory
     let basis: YieldBasis = 'own'
