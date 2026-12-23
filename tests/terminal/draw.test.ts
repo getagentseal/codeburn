@@ -54,17 +54,21 @@ describe('text', () => {
 })
 
 describe('a large figure', () => {
-  it('is drawn with lines that meet from row to row, in a weight every font has them in', () => {
+  it('has no upper halves, and reaches the terminal without a block that could be smaller than its cell', () => {
     const text = '$1,234,567,890.12K', screen = new Screen(80, 3, createTheme('ember', 'full', null), FULL_CHARACTERS)
     expect(figure(screen, 0, 0, text, 'gold')).toBe(figureWidth(text) + 1)
-    const drawn = screen.text()
-    expect(drawn.join('')).not.toMatch(/[\u2580-\u259f]/)
-    expect(drawn).toEqual([
-      '$ ╺┓    ╺━┓ ╺━┓ ╻ ╻   ┏━╸ ┏━╸ ╺━┓   ┏━┓ ┏━┓ ┏━┓   ╺┓  ╺━┓ K',
-      '   ┃    ┏━┛  ━┫ ┗━┫   ┗━┓ ┣━┓   ┃   ┣━┫ ┗━┫ ┃ ┃    ┃  ┏━┛',
-      '  ╺┻╸ , ┗━╸ ╺━┛   ╹ , ╺━┛ ┗━┛   ╹ , ┗━┛ ╺━┛ ┗━┛ • ╺┻╸ ┗━╸',
+    expect(screen.text()).toEqual([
+      '$ ▄▄    ▄▄▄ ▄▄▄ ▄ ▄   ▄▄▄ ▄▄▄ ▄▄▄   ▄▄▄ ▄▄▄ ▄▄▄   ▄▄  ▄▄▄ K',
+      '   █    ▄▄█ ▄▄█ █▄█   █▄▄ █▄▄   █   █▄█ █▄█ █ █    █  ▄▄█',
+      '  ▄█▄ , █▄▄ ▄▄█   █ , ▄▄█ █▄█   █ , █▄█ ▄▄█ █▄█ ▄ ▄█▄ █▄▄',
     ])
-    expect(screen.cells.flat().filter(cell => /[\u2500-\u257f]/.test(cell.text) && cell.bold)).toEqual([])
+    for (const depth of ['none', '16', '256', 'full'] as const) for (const line of screen.cells) expect(encodeLine(line, depth)).not.toContain('█')
+  })
+
+  it('has its full blocks in the color they were drawn in', () => {
+    const screen = new Screen(3, 1, createTheme('ember', 'full', null), FULL_CHARACTERS)
+    screen.put(0, 0, '█▄', 'ink', { color: '#0a141e' })
+    expect(encodeLine(screen.cells[0]!, 'full')).toBe('\x1b[0;7;38;2;10;20;30m \x1b[0;38;2;10;20;30m▄\x1b[0m\x1b[K')
   })
 })
 

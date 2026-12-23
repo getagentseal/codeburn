@@ -83,11 +83,11 @@ export function paragraph(screen: Screen, area: Area, text: string, tone: Tone =
   return area.y + Math.min(lines.length, area.h)
 }
 
-/// Three cells wide, one string per row. Drawn with lines, because many terminals leave a gap between rows of blocks,
-/// which makes an 8 look like an A. Never bold: some bold fonts have only a part of these lines.
+/// Three cells wide, one string per row. Full and lower halves only: terminals that draw blocks smaller than a cell
+/// leave the gap at the top, so an upper half would stand apart from what is above it.
 const DIGITS: Record<string, string[]> = {
-  0: ['┏━┓', '┃ ┃', '┗━┛'], 1: ['╺┓ ', ' ┃ ', '╺┻╸'], 2: ['╺━┓', '┏━┛', '┗━╸'], 3: ['╺━┓', ' ━┫', '╺━┛'], 4: ['╻ ╻', '┗━┫', '  ╹'],
-  5: ['┏━╸', '┗━┓', '╺━┛'], 6: ['┏━╸', '┣━┓', '┗━┛'], 7: ['╺━┓', '  ┃', '  ╹'], 8: ['┏━┓', '┣━┫', '┗━┛'], 9: ['┏━┓', '┗━┫', '╺━┛'],
+  0: ['▄▄▄', '█ █', '█▄█'], 1: ['▄▄ ', ' █ ', '▄█▄'], 2: ['▄▄▄', '▄▄█', '█▄▄'], 3: ['▄▄▄', '▄▄█', '▄▄█'], 4: ['▄ ▄', '█▄█', '  █'],
+  5: ['▄▄▄', '█▄▄', '▄▄█'], 6: ['▄▄▄', '█▄▄', '█▄█'], 7: ['▄▄▄', '  █', '  █'], 8: ['▄▄▄', '█▄█', '█▄█'], 9: ['▄▄▄', '█▄█', '▄▄█'],
 }
 export const FIGURE_HEIGHT = 3
 export const figureWidth = (text: string): number => glyphs(text).reduce((sum, glyph) => sum + (DIGITS[glyph] ? 4 : 2), -1)
@@ -96,7 +96,7 @@ export function figure(screen: Screen, x: number, y: number, text: string, tone:
   for (const glyph of glyphs(text)) {
     const digit = DIGITS[glyph]
     if (digit) digit.forEach((cells, row) => screen.put(x, y + row, cells, tone))
-    else screen.put(x, glyph === '.' || glyph === ',' ? y + 2 : y, glyph === '.' ? '•' : glyph, tone, { bold: true })
+    else screen.put(x, glyph === '.' || glyph === ',' ? y + 2 : y, glyph === '.' ? '▄' : glyph, tone, { bold: true })
     x += digit ? 4 : 2
   }
   return x

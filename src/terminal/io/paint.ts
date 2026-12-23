@@ -30,12 +30,16 @@ const isBlank = (cell: Cell): boolean => cell.text === ' ' && !cell.bg && !cell.
 /// Terminals disagree about the width of these, so the cursor is put in place again behind each.
 const UNSURE = /[^\x20-\x7e\u2010-\u2027\u2039\u203a\u2190-\u21ff\u2200-\u22ff\u2500-\u25fc\u2800-\u28ff]/
 
+/// A full block goes out as an empty cell in its color. Many terminals draw the character smaller than the cell, which
+/// cuts bars and large figures into stripes.
+const asPainted = (cell: Cell): Cell => cell.text === '█' ? { ...cell, text: ' ', inverse: !cell.inverse } : cell
+
 export function encodeLine(line: Cell[], depth: ColorDepth): string {
   let end = line.length
   while (end > 0 && isBlank(line[end - 1]!)) end--
   let out = '', style = '', known: Cell | null = null
   for (let x = 0; x < end; x++) {
-    const cell = line[x]!
+    const cell = asPainted(line[x]!)
     if (!cell.text) continue
     if (!known || cell.fg !== known.fg || cell.bg !== known.bg || cell.bold !== known.bold || cell.underline !== known.underline || cell.inverse !== known.inverse) {
       const next = styleCode(cell, depth)

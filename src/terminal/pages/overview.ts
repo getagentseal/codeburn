@@ -40,16 +40,16 @@ function figures(ctx: Context, area: Area): void {
     note: turnNote, open: { action: { do: 'go', page: 'breakdown', tab: 'project' }, tip: period ? `Where it went, ${data.money.full(period.cost)}` : 'Where it went' },
   })
   tile(screen, at(1), 'pink', {
-    label: 'Sessions', valueTone: 'ink', value: period ? atLeast(ctx, period.sessionsAtLeast) + count(period.sessions) : '...',
+    label: 'Sessions', valueTone: 'pink', value: period ? atLeast(ctx, period.sessionsAtLeast) + count(period.sessions) : '...',
     note: period && tall ? `${count(period.calls)} calls` : '', open: { action: { do: 'go', page: 'sessions' }, tip: 'Open Sessions' },
   })
   tile(screen, at(2), 'teal', {
-    label: narrow ? 'Cached' : 'From cache', valueTone: 'ink', value: period ? asked ? percent(read / asked) : '?' : '...',
+    label: narrow ? 'Cached' : 'From cache', valueTone: 'teal', value: period ? asked ? percent(read / asked) : '?' : '...',
     note: period && tall ? `${compact(input + output)} new tokens` : '', open: { action: { do: 'go', page: 'breakdown', tab: 'model' }, tip: 'Open Breakdown, by model' },
   })
   const unread = data.failures[FINDINGS_KEY] ? '?' : '...'
   tile(screen, at(3), 'violet', {
-    label: narrow ? 'Look at' : 'Worth a look', valueTone: 'ink', value: !findings ? unread : saving >= 0.005 ? { usd: saving, money: data.money, atLeast: false } : 'nothing',
+    label: narrow ? 'Look at' : 'Worth a look', valueTone: 'violet', value: !findings ? unread : saving >= 0.005 ? { usd: saving, money: data.money, atLeast: false } : 'nothing',
     note: tall ? 'in 30 days, estimated' : '', open: { action: { do: 'go', page: 'optimize' }, tip: 'Open Optimize' },
   })
 }
