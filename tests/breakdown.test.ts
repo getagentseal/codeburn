@@ -10,8 +10,9 @@ import { DAILY_CACHE_VERSION, currentTzKey, toDateString, type DailyCache, type 
 import { loadPricing, setLocalModelSavings, setPriceOverrides } from '../src/models.js'
 import { aggregateModels } from '../src/models-report.js'
 import { rangeOfDays } from '../src/overview-block.js'
-import { clearSessionCache, parseAllSessions } from '../src/parser.js'
+import { clearSessionCache, mergeProjectSplits, parseAllSessions } from '../src/parser.js'
 import { helperKinds } from '../src/session-output.js'
+import { foldedSessionRows } from '../src/sessions-report.js'
 import { buildMenubarPayloadForRange, getDailyCacheConfigHash, type AggregateOpts } from '../src/usage-aggregator.js'
 import { setHome } from './setup/home.js'
 
@@ -25,9 +26,9 @@ const zero = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTo
 type Use = { name: string; input?: Record<string, unknown> }
 type Prompt = { at: number; model?: string; uses?: Use[]; cwd?: string; branch?: string; calls?: number; tokens?: number }
 
-async function live(id: string, prompts: Prompt[], o: { config?: string; project?: string; title?: string; helper?: { of: string; type: string } } = {}): Promise<void> {
+async function live(id: string, prompts: Prompt[], o: { config?: string; project?: string; title?: string; helper?: { of: string; type: string; folder?: string } } = {}): Promise<void> {
   const name = o.project ?? 'app', base = join(root, 'home', o.config ?? '.claude', 'projects', `-w-${name}`)
-  const dir = o.helper ? join(base, o.helper.of, 'subagents') : base
+  const dir = o.helper ? join(base, o.helper.folder ?? o.helper.of, 'subagents') : base
   await mkdir(dir, { recursive: true })
   const sessionId = o.helper?.of ?? id
   await writeFile(join(dir, `${o.helper ? `agent-${id}` : id}.jsonl`), [
@@ -286,6 +287,22 @@ describe('status --overview --breakdown', () => {
     const long = (await ask({ range: rangeOfDays(ago(200), ago(0)), label: '' })).block
     expect(long.total).toMatchObject({ sessions: 9, listedSessions: 4 })
     expect(long.before ?? {}).not.toHaveProperty('listedSessions')
+  })
+
+  // The files are read in the order of their names.
+  it.each(['a-fork', 'z-fork'])('counts a helper once whose file a forked session has a copy of (%s)', async fork => {
+    const day = ago(1), work = { uses: [{ name: 'Agent', input: { subagent_type: 'Explore' } }] }, helps = Array.from({ length: 5 }, (_, i) => ({ at: at(day, `10:0${i + 1}`) }))
+    await live('main', [{ at: at(day, '10:00'), ...work }])
+    await live(fork, [{ at: at(day, '11:00') }])
+    await live('h', helps, { helper: { of: 'main', type: 'Explore' } })
+    await live('h', helps.slice(0, 4), { helper: { of: 'main', type: 'Explore', folder: fork } })
+    clearSessionCache()
+    const rows = foldedSessionRows(mergeProjectSplits(await parseAllSessions(rangeOfDays(day, day), 'all')))
+    expect(rows.map(row => [row.sessionId, row.calls, (row.subagents ?? []).map(child => [child.sessionId, child.calls])]).sort()).toEqual([['main', 6, [['agent-h', 5]]], [fork, 1, []]].sort())
+    expect(rows.reduce((sum, row) => sum + row.cost, 0)).toBeCloseTo(7 * CALL, 6)
+    const { payload, block } = await ask({ range: rangeOfDays(day, day), label: '' })
+    expect(payload.current).toMatchObject({ cost: 7 * CALL, listedSessions: 2 })
+    expect(block.sessions).toMatchObject({ count: 2, helpers: 1 })
   })
 
   it('has a helper started without a kind under the kind it ran as, as the list of ten does', async () => {
