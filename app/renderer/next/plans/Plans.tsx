@@ -48,12 +48,12 @@ export function PlansPage({ period, refreshToken = 0, userRefreshToken = 0, onCo
     lastAsked.current = now
     return codeburn.getQuota(force, disabled)
   }, [refreshToken, userRefreshToken, asked, key], { memoKey: key })
-  const stable = useStableQuota(polled.data)
-  const history = useLimitHistory(stable, refreshToken)
+  const stable = useLast(useStableQuota(polled.data), polled.error, key)
+  const read = useLimitHistory(stable, refreshToken), history = useLast(read ?? null, read === null, key) ?? read
   const amounts = usePolled<StatusJson>(() => codeburn.getPlans(period), [period, refreshToken], { enabled: ready, memoKey: reportMemoKey('plans', period) })
-  const status = amounts.data
+  const status = useLast(amounts.data, amounts.error, period), busy = !amounts.data
 
-  const read = () => setAsked(value => value + 1)
+  const readAgain = () => setAsked(value => value + 1)
   const budget = useChange(), plan = useChange()
   const save = async ({ run }: typeof plan, write: () => Promise<ActionResult>) => {
     const done = await run(t('next.plans.unsaved'), write)
@@ -99,22 +99,29 @@ export function PlansPage({ period, refreshToken = 0, userRefreshToken = 0, onCo
       <div className={motionClass('body', 'section-fade')}>
         <Page>
           {figures.length > 0 && <header><FigureList figures={figures} />{amounts.error && status && <Stale error={amounts.error} />}</header>}
-          {reading ? <Ghost label={t('next.over.plans.loading')} /> : !quota ? <Card title={t('next.over.plans.failed')} hint={t('next.over.plans.again')} action={<Again onAgain={read} />} />
+          {reading ? <Ghost label={t('next.over.plans.loading')} /> : !quota ? <Card title={t('next.over.plans.failed')} hint={t('next.over.plans.again')} action={<Again onAgain={readAgain} />} />
             : plans.length > 0 && <Timeline plans={plans} limits={limits} silent={worth.filter(row => row.added).map(row => row.name)} chosen={limit?.key} onChoose={setChosen} now={now} />}
           {limit && <Detail key={limit.key} limit={limit} kept={history !== null} wide={beside(paid && !few)} now={now} />}
           {paid && <WorthCard rows={worth} wide={beside(few || limit)} older={older} />}
-          {status ? <BudgetsCard status={status} wide={beside(few)} failed={budget.failed} onSet={(tool, amount) => setPlan(budget, 'custom', tool, Number(toUsd(amount).toFixed(4)))} onRemove={tool => void save(budget, () => codeburn.resetPlan(tool))} />
+          {status ? <BudgetsCard status={status} busy={busy} wide={beside(few)} failed={budget.failed} onSet={(tool, amount) => setPlan(budget, 'custom', tool, Number(toUsd(amount).toFixed(4)))} onRemove={tool => void save(budget, () => codeburn.resetPlan(tool))} />
             : amounts.error ? <Card title={t('next.plans.money.failed')} hint={cliErrorDisplay(amounts.error).message} action={<Again onAgain={amounts.refresh} />} /> : <Ghost label={t('next.plans.money.loading')} />}
           {quota && !reading && (
             <Connections
               plans={plans} rest={restOf(plans).filter(tool => !disabled.includes(tool)).flatMap(tool => quota.find(row => row.provider === tool) ?? [])} off={disabled}
-              worth={worth} currency={status?.currency ?? null} reading={polled.loading && asked > 0} now={now} failed={plan.failed} onRead={read} onSwitch={onSwitch} onPrice={onPrice} onRemove={tool => void save(plan, () => codeburn.resetPlan(tool))} onAdd={(id, tool) => setPlan(plan, id, tool)}
+              worth={worth} currency={status?.currency ?? null} reading={polled.loading && asked > 0} now={now} busy={busy} failed={plan.failed} onRead={readAgain} onSwitch={onSwitch} onPrice={onPrice} onRemove={tool => void save(plan, () => codeburn.resetPlan(tool))} onAdd={(id, tool) => setPlan(plan, id, tool)}
             />
           )}
         </Page>
       </div>
     </>
   )
+}
+
+/** A change on this page empties what was read. It stays until it is read again, so the cards and the keyboard keep their place. */
+function useLast<T>(value: T | null, error: unknown, key: string): T | null {
+  const last = useRef<{ key: string; value: T }>(null)
+  if (value !== null) last.current = { key, value }
+  return value ?? (!error && last.current?.key === key ? last.current.value : null)
 }
 
 const NAMES = 3

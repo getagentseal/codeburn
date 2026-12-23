@@ -80,12 +80,12 @@ function budgetTitle(budgets: Budget[]): string {
 }
 
 /** Caps somebody set for the work of a tool. */
-export function BudgetsCard({ status, wide, failed, onSet, onRemove }: { status: StatusJson; wide?: 'three'; failed: Failed | null; /** Resolves to whether it was kept. */ onSet: (tool: PlanProvider, amount: number) => Promise<boolean>; onRemove: (tool: PlanProvider) => void }) {
+export function BudgetsCard({ status, busy, wide, failed, onSet, onRemove }: { status: StatusJson; /** What stands here is being read again. */ busy: boolean; wide?: 'three'; failed: Failed | null; /** Resolves to whether it was kept. */ onSet: (tool: PlanProvider, amount: number) => Promise<boolean>; onRemove: (tool: PlanProvider) => void }) {
   const [adding, setAdding] = useState(false)
   const budgets = budgetsOf(status), free = freeTools(status)
   return (
     <Card
-      wide={wide} title={budgetTitle(budgets)} hint={t('next.plans.budget.hint')}
+      wide={wide} title={busy ? t('next.plans.money.loading') : budgetTitle(budgets)} hint={t('next.plans.budget.hint')}
       action={free.length > 0 && !adding && <button type="button" className="cb-link" onClick={() => setAdding(true)}>{t('next.plans.budget.add')}</button>}
     >
       {budgets.length > 0 && (
@@ -95,7 +95,7 @@ export function BudgetsCard({ status, wide, failed, onSet, onRemove }: { status:
             const alert = state !== 'fine', words = t(`next.plans.budget.${state}`, { amount: shownText(plan.spent - plan.budget), end: shownText(plan.projectedMonthEnd, true), day: plainDay(last) })
             return (
               <li key={plan.provider} className="cb-plans-budget">
-                <p><b className="cb-cut">{toolText(plan.provider)}</b><span className="cb-sub">{t('next.plans.budget.spent', { amount: shownText(plan.spent), cap: shownText(plan.budget), share: percentText(plan.spent / plan.budget) })}</span><Remove name={toolText(plan.provider)} onRemove={() => onRemove(plan.provider)} /></p>
+                <p><b className="cb-cut">{toolText(plan.provider)}</b><span className="cb-sub">{t('next.plans.budget.spent', { amount: shownText(plan.spent), cap: shownText(plan.budget), share: percentText(plan.spent / plan.budget) })}</span><Remove name={toolText(plan.provider)} busy={busy} onRemove={() => onRemove(plan.provider)} /></p>
                 <span className={state === 'over' ? 'cb-meter limit over' : state === 'early' ? 'cb-meter limit alert' : 'cb-meter limit'} aria-hidden="true"><i className="later" style={{ '--v': part(Math.max(plan.spent, plan.projectedMonthEnd)) }} /><i style={{ '--v': part(plan.spent) }} /><s style={{ '--at': part(plan.budget) }} /></span>
                 <small className={alert ? 'cb-alert' : 'cb-sub'}>{words}</small>
               </li>

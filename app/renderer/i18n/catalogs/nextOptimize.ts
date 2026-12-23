@@ -278,7 +278,7 @@ export const nextOptimize: SectionCatalog = {
     'next.optimize.ship.unknown': 'Impossible de dire si ce travail a été livré',
     'next.optimize.ship.unknown.old': 'Impossible de dire alors si ce travail avait été livré',
     'next.optimize.ship.when': 'Une vérification antérieure',
-    'next.optimize.ship.covers': 'Une vérification antérieure. Elle porte sur\u00a0: {days}.',
+    'next.optimize.ship.covers': 'Une vérification antérieure. Période\u00a0: {days}',
     'next.optimize.ship.since': 'Ce qui a changé depuis n\'y figure pas. Vérifiez à nouveau pour ces jours.',
     'next.optimize.ship.per.day': 'Ce qu\'est devenu le coût, selon le jour de début des sessions',
     'next.optimize.ship.per.week': 'Ce qu\'est devenu le coût, selon la semaine de début des sessions',

@@ -413,6 +413,31 @@ describe('the budgets', () => {
     expect(within(budgets()).getByRole('alert').textContent).toContain('locked')
   })
 
+  it('stay with the keyboard on them while everything is read again', async () => {
+    const two = { codex: summary('custom', 'codex', 160, 124.69), antigravity: summary('custom', 'antigravity', 90, 12) }
+    bridge.getPlans!.mockResolvedValue(status({ plans: two }))
+    let view: Awaited<ReturnType<typeof show>>
+    view = await show({ onConfigMutated: () => { clearPolledMemo(); view.rerender(<PlansPage period="week" ready refreshToken={1} />) } })
+    let read = (_: StatusJson) => {}, limits = (_: QuotaProvider[]) => {}
+    bridge.getLimitHistory!.mockImplementation(() => new Promise(() => {}))
+    bridge.getPlans!.mockImplementation(() => new Promise(done => { read = done }))
+    bridge.getQuota!.mockImplementation(() => new Promise(done => { limits = done }))
+    const [first] = within(budgets()).getAllByText('Remove')
+    first.focus()
+    await click(first)
+    await click(within(budgets()).getByText('Remove?'))
+    expect(titles()).toContain('Reading prices, work and budgets')
+    const card = document.querySelector('.cb-plans-budget')!.closest<HTMLElement>('.cb-tile')!, left = within(card).getAllByText('Remove')
+    expect(left[1]).toHaveFocus()
+    expect(left.map(button => button.getAttribute('aria-disabled'))).toEqual(['true', 'true'])
+    expect(titles()).toContain('Both plans are connected')
+    await act(async () => { read(status({ plans: { antigravity: two.antigravity } })); limits([claude, codex]) })
+    await settle()
+    expect(budgets().querySelectorAll('.cb-plans-budget')).toHaveLength(1)
+    expect(within(budgets()).getByText('Remove')).toHaveFocus()
+    expect(within(budgets()).getByText('Remove')).not.toHaveAttribute('aria-disabled')
+  })
+
   it('offer no single tool next to one for all tools', async () => {
     bridge.getPlans!.mockResolvedValue(status({ plans: { all: summary('custom', 'all', 100, 20) } }))
     await show()
