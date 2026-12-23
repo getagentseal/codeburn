@@ -10,6 +10,9 @@ import { Dropdown, type DropdownOption } from './Dropdown'
 /** `path` is one checkout; the CLI widens it to its whole repository. */
 export type TransientProject = { name: string; path: string; label?: string }
 
+/** What projects are called by their paths, where that is not the last two folders. */
+type NamesOf = (paths: string[], short: typeof shortenProjectPath) => ReadonlyMap<string, string>
+
 const ALL = ''
 const MAX_SHOWN = 100
 
@@ -17,7 +20,7 @@ const MAX_SHOWN = 100
  *  absolute path, and the temporary-folders row: a bucket with no session cwd (an import, a provider's label
  *  fallback) reports its label as the path, and no rooted filter selects it.
  *  Rows that round to $0.00 are left out too, they would show nothing. */
-export function projectScopeOptions(projects: ProjectRow[], filter: ProjectFilter): Array<DropdownOption & { name: string }> {
+export function projectScopeOptions(projects: ProjectRow[], filter: ProjectFilter, namesOf?: NamesOf): Array<DropdownOption & { name: string }> {
   const byPath = new Map<string, ProjectRow>()
   for (const project of projects) {
     if ((!isRooted(project.path) && !project.temporary) || !projectVisible(project, filter)) continue
@@ -26,7 +29,8 @@ export function projectScopeOptions(projects: ProjectRow[], filter: ProjectFilte
     if (!held || (held.cost ?? 0) < (project.cost ?? 0)) byPath.set(path, project)
   }
   const rows = [...byPath].filter(([, project]) => Math.round((project.cost ?? 0) * 100) > 0).sort((a, b) => (b[1].cost ?? 0) - (a[1].cost ?? 0))
-  const base = rows.map(([path, project]) => project.temporary ? t('shell.project.temporary') : project.checkouts ? project.name : shortenProjectPath(path, 2))
+  const names = namesOf?.(rows.map(([path]) => path), shortenProjectPath)
+  const base = rows.map(([path, project]) => project.temporary ? t('shell.project.temporary') : project.checkouts ? project.name : names?.get(path) ?? shortenProjectPath(path, 2))
   const labels = new Map<string, number>()
   for (const label of base) labels.set(label, (labels.get(label) ?? 0) + 1)
   return rows.map(([path, project], i) => {
@@ -59,7 +63,7 @@ function loadCatalog(): Promise<ProjectRow[]> {
 export const projectsLoaded = () => catalog !== null
 
 /** The projects to choose from. `load` runs when the list opens. */
-export function useProjectChoice(value: TransientProject | null, onSelect: (project: TransientProject | null) => void) {
+export function useProjectChoice(value: TransientProject | null, onSelect: (project: TransientProject | null) => void, namesOf?: NamesOf) {
   const [options, setOptions] = useState<Array<DropdownOption & { name: string }> | null>(null)
   const [asked, setAsked] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -69,7 +73,7 @@ export function useProjectChoice(value: TransientProject | null, onSelect: (proj
     setAsked(true)
     setFailed(false)
     void Promise.all([loadCatalog(), codeburn.getProjectFilter()])
-      .then(([projects, filter]) => setOptions(projectScopeOptions(projects, filter)))
+      .then(([projects, filter]) => setOptions(projectScopeOptions(projects, filter, namesOf)))
       .catch(() => setFailed(true))
   }
 
@@ -94,7 +98,7 @@ export function useProjectChoice(value: TransientProject | null, onSelect: (proj
     const option = options?.find(entry => entry.value === path) ?? selected
     if (!option) return
     // Only a repository row is named apart from its path.
-    const named = option.label !== option.value && option.label !== shortenProjectPath(option.value, 2)
+    const named = namesOf || (option.label !== option.value && option.label !== shortenProjectPath(option.value, 2))
     onSelect({ name: option.name, path: option.value, ...(named ? { label: option.label } : {}) })
   }
 

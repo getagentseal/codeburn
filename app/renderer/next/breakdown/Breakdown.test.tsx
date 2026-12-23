@@ -261,7 +261,7 @@ describe('the ways on', () => {
   it('filter the app by a project, a tool or an account', async () => {
     await show()
     fireEvent.click(only()!)
-    expect(ways.project).toHaveBeenCalledWith({ name: 'api', path: '/w/api' })
+    expect(ways.project).toHaveBeenCalledWith({ name: 'api', path: '/w/api', label: 'api' })
     fireEvent.click(sessions()!)
     expect(ways.sessions).toHaveBeenLastCalledWith(projectFilters('/w/api'))
     by('Tool')

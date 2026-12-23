@@ -9,7 +9,7 @@ export type Ways = {
   sessions: (filters: InvestigationFilters, sessionId?: string) => void
   day: (day: string) => void
   tool?: (id: string) => void
-  project?: (project: { name: string; path: string }) => void
+  project?: (project: { name: string; path: string; label: string }) => void
   account?: (id: string) => void
   go: (section: Section, pane?: SettingsPane) => void
 }
@@ -27,5 +27,5 @@ export function wayTo(by: SplitBy, row: OverviewBlock['splits'][SplitBy]['rows']
   if (by === 'branch') return row.folders?.length ? sessions(row.folders.map(folder => branchFilters(folder, name)).reduce(unionFilters)) : undefined
   if (by === 'tool') return ways.tool && { open: () => ways.tool!(key), filters: true }
   if (!ways.project) return sessions(projectFilters(key))
-  return key.startsWith('/') || key.startsWith('@') || /^[a-zA-Z]:/.test(key) ? { open: () => ways.project!({ name, path: key }), filters: true } : undefined
+  return key.startsWith('/') || key.startsWith('@') || /^[a-zA-Z]:/.test(key) ? { open: () => ways.project!({ name, path: key, label: name }), filters: true } : undefined
 }

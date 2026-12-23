@@ -1270,9 +1270,9 @@ describe('the new design', () => {
     await waitFor(() => expect(mocks.getOverview).toHaveBeenCalled())
     filterMenu()
     act(() => screen.getByRole('searchbox', { name: 'Search projects' }).focus())
-    fireEvent.click(await screen.findByRole('radio', { name: 'w/site' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'site' }))
     await waitFor(() => expect(mocks.setTransientProject).toHaveBeenLastCalledWith('/w/site'))
-    await waitFor(() => expect(chips()).toEqual(['w/site']))
+    await waitFor(() => expect(chips()).toEqual(['site']))
     expect(screen.queryByRole('radio', { name: 'All computers' })).toBeNull()
   })
 

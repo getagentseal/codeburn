@@ -111,7 +111,7 @@ function activeFilters({ provider, providerOptions, onProvider, accounts, accoun
   return [
     ...(provider !== 'all' ? [{ id: 'tool', name: providerOptions.find(option => option.value === provider)?.label ?? providerLabel(provider), remove: () => onProvider('all') }] : []),
     ...(account && onAccount ? [{ id: 'account', name: accounts?.options.find(option => option.id === account)?.label ?? t('next.filter.account'), remove: () => onAccount('') }] : []),
-    ...(project && onProject ? [{ id: 'project', name: project.label ?? shortenProjectPath(project.path, 2), remove: () => onProject(null) }] : []),
+    ...(project && onProject ? [{ id: 'project', name: project.label ?? shortenProjectPath(project.path, 1), remove: () => onProject(null) }] : []),
     ...(scope === 'combined' && onScope ? [{ id: 'computers', name: t('next.filter.allComputers'), remove: () => onScope('local') }] : []),
   ]
 }

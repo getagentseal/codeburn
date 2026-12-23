@@ -5,6 +5,7 @@ import { projectsLoaded, useProjectChoice, type TransientProject } from '../../c
 import type { ProviderOption } from '../../components/ProviderPop'
 import { t } from '../../i18n'
 import type { ClaudeConfigSelector, Scope } from '../../lib/types'
+import { placeNames } from '../compare/days'
 
 /** What the numbers are limited to besides their dates, and how to change it. */
 export type Filters = {
@@ -71,7 +72,7 @@ export function FilterMenu({ filters }: { filters: Filters }) {
 }
 
 function Projects({ value, onSelect }: { value: TransientProject | null; onSelect: (project: TransientProject | null) => void }) {
-  const choice = useProjectChoice(value, onSelect)
+  const choice = useProjectChoice(value, onSelect, placeNames)
   // Every other choice would wait behind this read, so it starts when someone turns to the projects.
   const ask = () => { if (!choice.asked || choice.failed) choice.load() }
   // eslint-disable-next-line react-hooks/exhaustive-deps

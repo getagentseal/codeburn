@@ -7,6 +7,7 @@ import { codeburn } from '../../lib/ipc'
 import { projectHidePattern, projectNamedBy, projectPattern, projectVisible } from '../../lib/projectMatch'
 import { reportMemoKey } from '../../lib/reportMemoKey'
 import type { ProjectFilter, ProjectRow, ProjectsReport } from '../../lib/types'
+import { placeNames } from '../compare/days'
 import { Card } from '../overview/Card'
 import { shownText } from '../plans/words'
 import { Failure, Reading, Row, Switch, Unread, useChange } from './parts'
@@ -33,6 +34,7 @@ export function ProjectsPart({ refreshToken, onConfigMutated }: { refreshToken: 
   const needle = search.trim().toLowerCase()
   const found = needle ? listed.filter(project => project.name.toLowerCase().includes(needle) || project.path.toLowerCase().includes(needle)) : listed
   const shown = all ? found : found.slice(0, FIRST)
+  const names = useMemo(() => placeNames(projects.map(project => project.path || project.name), shortenProjectPath), [projects])
   const hidden = projects.filter(project => !projectVisible(project, filter)).length
   const known = report.data && saved.data
 
@@ -71,7 +73,7 @@ export function ProjectsPart({ refreshToken, onConfigMutated }: { refreshToken: 
         {known && shown.map(project => {
           const path = projectPattern(project)
           const visible = projectVisible(project, filter)
-          const name = project.temporary ? t('shell.project.temporary') : project.checkouts ? project.name : shortenProjectPath(project.path || project.name, 2)
+          const name = project.temporary ? t('shell.project.temporary') : project.checkouts ? project.name : names.get(project.path || project.name)
           return (
             <Row key={path} off={!visible} name={<span className="cb-cut">{name}</span>} hint={<span className="cb-cut">{path}</span>}>
               <span className="cb-settings-amount">{shownText(project.cost)}<small>{formatCount(project.sessions, 'session')}</small></span>

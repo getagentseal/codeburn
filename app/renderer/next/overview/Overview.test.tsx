@@ -398,7 +398,7 @@ describe('the cards', () => {
   it('open a tool and a project as a filter and everything else as its sessions', async () => {
     await show(samplePayload(sampleBlock()))
     fireEvent.click(screen.getByRole('button', { name: 'Project: api, $70.00' }))
-    expect(ways.project).toHaveBeenCalledWith({ name: 'api', path: '/w/api' })
+    expect(ways.project).toHaveBeenCalledWith({ name: 'api', path: '/w/api', label: 'api' })
     fireEvent.click(screen.getByRole('button', { name: 'Model: Sonnet 5, $30.00' }))
     expect(ways.sessions).toHaveBeenLastCalledWith(expect.objectContaining({ models: ['Sonnet 5'] }))
     fireEvent.click(screen.getByRole('button', { name: /^Fix the login/ }))
