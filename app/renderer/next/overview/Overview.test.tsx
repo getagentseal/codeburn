@@ -275,8 +275,16 @@ describe('the first lines', () => {
   })
 
   it('call a count that misses old sessions at least that many', async () => {
-    await show(samplePayload(sampleBlock(), { sessionCountBasis: 'partial' }))
+    await show(samplePayload(sampleBlock({ total: totals({ everySession: undefined }) }), { sessionCountBasis: 'partial' }))
     expect(document.querySelector('.cb-figures')!.textContent).toContain('≥ 6at most $16.67 a session')
+  })
+
+  it('say the exact count when the sessions there are hold everything, whatever older days recorded', async () => {
+    await show(samplePayload(sampleBlock(), { sessionCountBasis: 'partial' }))
+    expect(figures()).toContain('Sessions6+20% from 5')
+    cleanup(); clearPolledMemo()
+    await show(samplePayload(sampleBlock({ before: totals({ sessions: 5, everySession: undefined }) }), { sessionCountBasis: 'partial' }))
+    expect(figures()).toContain('Sessions6$16.67 a session')
   })
 
   it('explain that subagents count as sessions of their own', async () => {

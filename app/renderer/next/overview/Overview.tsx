@@ -173,7 +173,7 @@ export function Figures({ data, block, compared, cost, when, dims, combined: com
   const calls = combined?.calls ?? total.calls
   const tokens = combined?.totalTokens ?? total.tokens
   const own = combined ? { inputTokens: combined.inputTokens, cacheReadTokens: combined.cacheReadTokens, cacheWriteTokens: combined.cacheCreateTokens, outputTokens: combined.outputTokens, editTurns: 0, oneShotTurns: 0 } : total
-  const partial = !combined && !sessionCountIsExact(current.sessionCountBasis)
+  const partial = !combined && !block?.total.everySession && !sessionCountIsExact(current.sessionCountBasis)
   const each = (n: number, text: (n: number) => string) => sessions > 0 ? t(partial ? 'next.over.figures.eachAtMost' : 'next.over.figures.each', { amount: text(n / sessions) }) : ''
   const rework = combined ? 0 : current.retryTax?.totalUSD ?? 0
   const cache = cached(own), edits = clean(own) ?? (block || combined ? null : current.oneShotRate)
@@ -214,7 +214,7 @@ export function Figures({ data, block, compared, cost, when, dims, combined: com
   const figures: Figure[] = [
     ...costFigures(),
     // The same session can be on two computers, so nobody knows how many there are.
-    ...(combined ? [] : [{ name: t('next.over.figures.sessions'), value: `${partial ? '≥ ' : ''}${whole(sessions)}`, note: (!partial && from(sessions, before?.sessions, whole)) || (total.cost > 0 ? each(total.cost, money) : ''), ...(more ? { more } : {}) }]),
+    ...(combined ? [] : [{ name: t('next.over.figures.sessions'), value: `${partial ? '≥ ' : ''}${whole(sessions)}`, note: (!partial && before?.everySession && from(sessions, before.sessions, whole)) || (total.cost > 0 ? each(total.cost, money) : ''), ...(more ? { more } : {}) }]),
     ...(few ? [] : [{ name: t('next.over.figures.calls'), value: whole(calls), note: from(calls, before?.calls, whole) || each(calls, n => whole(Math.round(n))) }]),
     { name: t('next.over.tokens'), value: formatCompact(tokens), note: from(tokens, before?.tokens, formatCompact) || each(tokens, formatCompact), lines: kinds },
     ...(few ? [] : [{ name: t('next.over.figures.cached'), value: cache === null ? t(own.inputTokens > 0 ? 'next.over.unknown' : 'next.over.figures.none') : percentText(cache), note: points(cache, cached(before)) }]),

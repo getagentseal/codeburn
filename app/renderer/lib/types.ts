@@ -232,6 +232,8 @@ export type OverviewTotals = {
   tokens: number
   calls: number
   sessions?: number
+  // The sessions that are still there hold every call of every day, so `sessions` is exact.
+  everySession?: true
   inputTokens: number
   cacheReadTokens: number
   cacheWriteTokens: number

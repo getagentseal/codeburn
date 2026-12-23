@@ -300,6 +300,18 @@ describe('the Overview block', () => {
     expect(total.sessions).toBe(3)
   })
 
+  it('knows when the number of sessions is exact, because those that are still there hold every call of every day', () => {
+    const at = local('2026-12-16', '09:00'), calls = [{ at, cost: 2 }, { at, cost: 1 }]
+    const all = (days: DailyEntry[], over: Partial<OverviewPeriod> = {}) => build({ ...period('2026-12-15', '2026-12-17', days, [project('app', [session([{ calls }])])]), ...over }).total.everySession
+    const of = (date: string, count: number) => ({ ...day(date, 3), calls: count })
+    expect(all([of('2026-12-16', 2)])).toBe(true)
+    expect(all([of('2026-12-16', 3)])).toBeUndefined()
+    expect(all([of('2026-12-15', 1), of('2026-12-16', 1)])).toBeUndefined()
+    expect(all([of('2026-12-16', 2)], { sessions: 2 })).toBeUndefined()
+    const now = period('2026-12-16', '2026-12-16', [day('2026-12-16', 3)]), before = (count: number) => build(now, period('2026-12-15', '2026-12-15', [{ ...day('2026-12-15', 3), calls: count }], [project('app', [session([{ calls: [{ at: local('2026-12-15', '09:00'), cost: 3 }] }])])])).before!.everySession
+    expect([before(1), before(2)]).toEqual([true, undefined])
+  })
+
   describe('when the sessions of one day were at work', () => {
     const at = (time: string, on = '2026-12-20') => local(on, time), minute = (time: string, on = '2026-12-20') => Math.floor(Date.parse(at(time, on)) / 60_000)
     const calls = (...times: string[]): TurnSpec => ({ calls: times.map(time => ({ at: at(time), cost: 1 })) })

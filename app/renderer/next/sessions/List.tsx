@@ -98,6 +98,7 @@ export function SessionList(props: Props) {
   const tokens = entries.reduce((sum, { row }) => sum + allTokens(row), 0)
   const guessed = anyEstimated(entries)
   const missing = total !== null && total - cost > Math.max(1, total * 0.01) ? total - cost : 0
+  const helpers = total === null ? 0 : entries.reduce((sum, { row }) => sum + (row.subagents?.length ?? 0), 0)
   const groups = groupRows(entries, group)
   const shown = firstRows(groups, visible)
   const left = entries.length - shown.reduce((sum, { entries: rows }) => sum + rows.length, 0)
@@ -111,6 +112,7 @@ export function SessionList(props: Props) {
     guessed && t('next.sess.hint.estimated'),
     part && part.unsplit > 0 && t(`next.sess.hint.unsplit.${single(part.unsplit) ? 'one' : 'other'}`, { sessions: formatCount(part.unsplit, 'session') }),
     missing > 0 && t('next.sess.hint.more', { amount: costText(missing, guessed) }),
+    helpers > 0 && t('next.sess.hint.helpers', { sessions: formatCount(helpers, 'session') }),
   ].filter(Boolean).join(' ')
   const nothing = query ? t('next.sess.none.search', { query }) : t('next.sess.none.chosen')
 

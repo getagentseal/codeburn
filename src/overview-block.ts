@@ -71,6 +71,8 @@ export type OverviewTotals = {
   tokens: number
   calls: number
   sessions?: number
+  /// The sessions that are still there hold every call of every day, so `sessions` is exact.
+  everySession?: true
   inputTokens: number
   cacheReadTokens: number
   cacheWriteTokens: number
@@ -413,7 +415,14 @@ function byHour(calls: Call[], splits: Splits): Sum {
   return placed
 }
 
-function totals(period: OverviewPeriod, liveDays: DailyEntry[], input: OverviewInput): OverviewTotals {
+/// Stored days don't say which sessions they had, only how many calls.
+function everySession({ projects, days, sessions }: OverviewPeriod, calls: Call[]): boolean {
+  const found = new Map<string, number>()
+  for (const { day } of calls) found.set(day, (found.get(day) ?? 0) + 1)
+  return sessions === projects.reduce((a, project) => a + project.sessions.length, 0) && days.every(day => (found.get(day.date) ?? 0) >= day.calls)
+}
+
+function totals(period: OverviewPeriod, liveDays: DailyEntry[], calls: Call[], input: OverviewInput): OverviewTotals {
   const rich = input.projectFilter ? liveDays : period.days
   const sum = (days: DailyEntry[], field: 'cost' | 'calls' | 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens' | 'editTurns' | 'oneShotTurns'): number => days.reduce((a, day) => a + day[field], 0)
   return {
@@ -423,7 +432,7 @@ function totals(period: OverviewPeriod, liveDays: DailyEntry[], input: OverviewI
     cost: sum(period.days, 'cost'),
     tokens: rich.reduce((a, day) => a + dayTokens(day), 0),
     calls: sum(period.days, 'calls'),
-    ...(period.sessions === undefined ? {} : { sessions: period.sessions }),
+    ...(period.sessions === undefined ? {} : { sessions: period.sessions, ...(everySession(period, calls) ? { everySession: true } : {}) }),
     inputTokens: sum(rich, 'inputTokens'),
     cacheReadTokens: sum(rich, 'cacheReadTokens'),
     cacheWriteTokens: sum(rich, 'cacheWriteTokens'),
@@ -596,7 +605,7 @@ export function buildOverviewBlock(input: OverviewInput): OverviewBlock {
   const live = input.projectFilter ? aggregateProjectsIntoDays(period.projects) : []
   const everyCall = callsOf(period, input.breakdown?.accountOf), calls = callsWithin(everyCall, period, input)
   const splits = splitUp(period, calls, live, input, bucketOf, one ? 1 : buckets.length)
-  const total = totals(period, live, input)
+  const total = totals(period, live, everyCall, input)
 
   const part = (whole: OverviewPeriod, a: string, b: string): OverviewPeriod => {
     const inside = (day: string): boolean => day >= a && day <= b
@@ -604,9 +613,10 @@ export function buildOverviewBlock(input: OverviewInput): OverviewBlock {
   }
   const held = (other: OverviewPeriod, field: 'before' | 'recent'): OverviewTotals => {
     const days = input.projectFilter ? aggregateProjectsIntoDays(other.projects).filter(day => other.days.some(own => own.date === day.date)) : []
-    const theirs = splitUp(other, callsWithin(other.projects === period.projects ? everyCall : callsOf(other, input.breakdown?.accountOf), other, input), days, input, () => 0, 1)
+    const theirCalls = other.projects === period.projects ? everyCall : callsOf(other, input.breakdown?.accountOf)
+    const theirs = splitUp(other, callsWithin(theirCalls, other, input), days, input, () => 0, 1)
     for (const name of EVERY) splits[name].compare(theirs[name], field)
-    return totals(other, days, input)
+    return totals(other, days, theirCalls, input)
   }
   const traced = (part: OverviewPeriod): boolean => {
     const a = toDateString(part.range.start), b = toDateString(part.range.end)
