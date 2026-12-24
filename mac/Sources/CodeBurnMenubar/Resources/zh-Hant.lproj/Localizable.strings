@@ -516,6 +516,8 @@
 "Appearance" = "外觀";
 "Gauge shape" = "儀表形狀";
 "Full" = "用盡";
+"Show reset time" = "顯示重置時間";
+"Shown under each gauge at a size of %lld%% or larger." = "大小為 %lld%% 或更大時，顯示在每個儀表下方。";
 "Dock providers" = "Dock 中的服務商";
 "Connect a provider from its sidebar page to make it available here." = "請在邊欄的服務商頁面中連線服務商，它才會出現在這裡。";
 "Needs attention" = "需要處理";

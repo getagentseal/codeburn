@@ -108,6 +108,10 @@
   gap: var(--dock-ring-gap);
 }
 
+/* A top or bottom rail is no thicker with a caption, so the stack uses the rail's own margin
+   instead of squeezing the ring. */
+.dock-row > * { flex-shrink: 0; }
+
 .dock-row:focus-visible {
   outline: none;
 }
@@ -179,6 +183,10 @@
   color: rgba(250, 242, 230, 0.6);
   font-weight: 400;
 }
+
+/* The reset line belongs to the number above it. */
+.dock-row-caption.is-tight { margin-top: calc(-1 * var(--dock-ring-gap)); }
+.dock-row-caption.is-danger { color: var(--dock-red); }
 
 /* Detail bubble */
 

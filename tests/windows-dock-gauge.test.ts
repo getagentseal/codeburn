@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }))
 
-import { gaugeFor, gaugeLabel, type QuotaWindow } from '../windows/src/lib/quota'
+import { hasResetLine, parseDockPrefs } from '../windows/src/lib/dockPrefs'
+import { gaugeFor, gaugeLabel, resetLine, type QuotaWindow } from '../windows/src/lib/quota'
 
 const NOW = Date.parse('2027-01-15T08:00:00Z')
 const at = (minutes: number) => new Date(NOW + minutes * 60_000).toISOString()
@@ -77,5 +78,37 @@ describe('the ring of the Windows dock', () => {
 
   it('gives no wait for a full model while the tool itself has room', () => {
     expect(label([row('5-hour', 20), row('Model · Weekly', 100, 600)])).toBe('100%')
+  })
+})
+
+describe('the reset line of the Windows dock', () => {
+  const noon = new Date(2027, 0, 15, 12).getTime()
+  const iso = (hours: number) => new Date(noon + hours * 3_600_000).toISOString()
+  const line = (window: Partial<QuotaWindow>) =>
+    resetLine(gaugeFor([{ label: 'Weekly', usedPct: 80, ...window }], noon, noon), noon)
+
+  it('counts down to the reset', () => {
+    expect(line({ resetsAt: iso(2.24) })).toEqual({ text: '2h 14m', runsOut: false })
+  })
+
+  it('says when the recent pace runs out before the reset', () => {
+    expect(line({ resetsAt: iso(72), runsOutAt: iso(3.5) })).toEqual({ text: 'out 15:30', runsOut: true })
+    expect(line({ resetsAt: iso(72), runsOutAt: iso(24) })).toEqual({ text: 'out Sat', runsOut: true })
+    expect(line({ resetsAt: iso(72), runsOutAt: iso(-1) })).toBeNull()
+    expect(line({ resetsAt: iso(480), runsOutAt: iso(120) })).toEqual({ text: 'out Wed', runsOut: true })
+    expect(line({ resetsAt: iso(480), runsOutAt: iso(168) })).toEqual({ text: '20d 0h', runsOut: false })
+  })
+
+  it('is empty for an unknown or past reset and beside a full limit', () => {
+    expect(resetLine(gaugeFor([], noon, noon), noon)).toBeNull()
+    expect(line({})).toBeNull()
+    expect(line({ resetsAt: iso(-1) })).toBeNull()
+    expect(line({ resetsAt: iso(1), usedPct: 100 })).toBeNull()
+  })
+
+  it('is off until chosen and needs the 80% size', () => {
+    expect(hasResetLine(parseDockPrefs({}), 1.2)).toBe(false)
+    const on = parseDockPrefs({ showResetTime: true })
+    expect([0.6, 0.75, 0.6 + 4 * 0.05, 1.2].map((scale) => hasResetLine(on, scale))).toEqual([false, false, true, true])
   })
 })

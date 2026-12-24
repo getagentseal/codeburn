@@ -27,6 +27,7 @@ import {
 import {
   DEFAULT_DOCK_PREFS,
   autoSeed,
+  hasResetLine,
   loadDockPrefs,
   normalizedPreferred,
   onDockPrefsChanged,
@@ -73,6 +74,7 @@ import {
   railLength,
   metrics,
   railPath,
+  resetLine,
   resetsIn,
   sessionListHeight,
   severity,
@@ -253,13 +255,14 @@ type RowProps = {
   provider: Provider
   fetchedAt: number | null
   loading: boolean
+  showResetLine: boolean
   style: CSSProperties
   onEnter: () => void
   onLeave: () => void
   onClick: () => void
 }
 
-function Row({ m, shape, provider, fetchedAt, loading, style, onEnter, onLeave, onClick }: RowProps) {
+function Row({ m, shape, provider, fetchedAt, loading, showResetLine, style, onEnter, onLeave, onClick }: RowProps) {
   // A wait counts down between two quota readings.
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
@@ -270,6 +273,7 @@ function Row({ m, shape, provider, fetchedAt, loading, style, onEnter, onLeave, 
   const gauge = gaugeFor(provider.available ? provider.windows : [], fetchedAt, now)
   const percent = gauge.kind === 'unknown' ? null : pct(gauge.window.usedPct)
   const sev = percent === null ? null : severity(percent)
+  const reset = showResetLine && !provider.caption ? resetLine(gauge, now) : null
   return (
     <button
       type="button"
@@ -289,7 +293,11 @@ function Row({ m, shape, provider, fetchedAt, loading, style, onEnter, onLeave, 
       </span>
       <span className={`dock-pct${sev ? ` is-${sev}` : ' is-empty'}`}>{gaugeLabel(gauge, now)}</span>
       {/* Two Claude rings are told apart by their captions and nothing else. */}
-      {provider.caption ? <span className="dock-row-caption">{provider.caption}</span> : null}
+      {provider.caption || showResetLine ? (
+        <span className={`dock-row-caption${showResetLine ? ' is-tight' : ''}${reset?.runsOut ? ' is-danger' : ''}`}>
+          {provider.caption ?? reset?.text}
+        </span>
+      ) : null}
     </button>
   )
 }
@@ -856,7 +864,8 @@ export function Dock() {
     : [preferred]
   // Profile rings carry a caption, and every row shares their taller pitch because the
   // hit-test assumes a uniform one. Rails without a Claude ring keep today's height.
-  const captioned = separateProfiles && selected.some((p) => rowBase(p) === 'claude')
+  const showResetLine = hasResetLine(prefs, layoutScale)
+  const captioned = showResetLine || (separateProfiles && selected.some((p) => rowBase(p) === 'claude'))
   const rowExtent = m.rowHeight + (captioned ? m.captionGap + m.captionLine : 0)
   const anchor = frame?.anchor ?? 'start'
   const ordered = anchor === 'end' ? [...displayed].reverse() : displayed
@@ -1331,6 +1340,7 @@ export function Dock() {
                 provider={provider}
                 fetchedAt={quota.fetchedAt}
                 loading={loading}
+                showResetLine={showResetLine}
                 style={{
                   width: vertical ? cross - m.railCrossPad * 2 : rowExtent,
                   height: vertical ? rowExtent : cross - m.railCrossPad * 2,

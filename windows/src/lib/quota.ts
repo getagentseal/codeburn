@@ -15,6 +15,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 
 import { subscribeSettings } from './appSettings'
+import { MS_PER_DAY, clockLabel } from './dates'
 
 export type Severity = 'normal' | 'warning' | 'critical' | 'danger'
 
@@ -102,6 +103,23 @@ export function gaugeLabel(gauge: Gauge, now = Date.now()): string {
   if (gauge.kind === 'unknown') return '--'
   if (gauge.kind === 'window') return `${pct(gauge.window.usedPct)}%`
   return gauge.until === null ? 'Full' : waitLabel(gauge.until - now)
+}
+
+/// The time until the reset, or when the recent pace runs out before it. A full limit already
+/// shows its wait as the number.
+export function resetLine(gauge: Gauge, now = Date.now()): { text: string; runsOut: boolean } | null {
+  if (gauge.kind !== 'window') return null
+  const resetsAt = Date.parse(gauge.window.resetsAt ?? '')
+  if (!(resetsAt > now)) return null
+  const runsOutAt = Date.parse(gauge.window.runsOutAt ?? '')
+  // Beyond six days a weekday could be read as the one this week.
+  if (runsOutAt < Math.min(resetsAt, now + 6 * MS_PER_DAY)) {
+    // Overdue since the last reading: neither the old warning nor a calm wait is true.
+    if (runsOutAt <= now) return null
+    // "15:40" today, "Tue" otherwise: a weekday and a clock do not fit the rail.
+    return { text: `out ${clockLabel(new Date(runsOutAt), new Date(now)).split(' ')[0]}`, runsOut: true }
+  }
+  return { text: resetsIn(gauge.window.resetsAt, now), runsOut: false }
 }
 
 /// "48m", "3h" or "2d": one unit fits the smallest rail. Minutes match the hover card; hours and

@@ -519,6 +519,8 @@
 "Appearance" = "Apparence";
 "Gauge shape" = "Forme de la jauge";
 "Full" = "Épuisé";
+"Show reset time" = "Afficher le temps avant réinitialisation";
+"Shown under each gauge at a size of %lld%% or larger." = "Affiché sous chaque jauge à partir d'une taille de %lld%%.";
 "Dock providers" = "Fournisseurs du dock";
 "Connect a provider from its sidebar page to make it available here." = "Connectez un fournisseur depuis sa page latérale pour le rendre disponible ici.";
 "Needs attention" = "Nécessite attention";

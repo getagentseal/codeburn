@@ -519,6 +519,8 @@
 "Appearance" = "外観";
 "Gauge shape" = "ゲージの形状";
 "Full" = "上限";
+"Show reset time" = "リセットまでの時間を表示";
+"Shown under each gauge at a size of %lld%% or larger." = "サイズが%lld%%以上のとき、各ゲージの下に表示します。";
 "Dock providers" = "ドックのプロバイダー";
 "Connect a provider from its sidebar page to make it available here." = "サイドバーのプロバイダーページから接続すると、ここに表示されるようになります。";
 "Needs attention" = "要対応";

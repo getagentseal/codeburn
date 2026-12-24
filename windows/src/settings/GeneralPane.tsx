@@ -13,7 +13,7 @@ import { applyTheme } from '../lib/settings'
 import { TRAY_BADGE_SUPPORTED, homePath } from '../lib/platform'
 import { summaryFor, type QuotaState } from '../lib/quota'
 import {
-  DEFAULT_DOCK_PREFS, DOCK_CLAUDE_PROFILES, DOCK_DETAIL_THEMES, DOCK_GAUGE_SHAPES, DOCK_SCALE_MAX, DOCK_SCALE_MIN, DOCK_SCALE_STEP,
+  DEFAULT_DOCK_PREFS, DOCK_CLAUDE_PROFILES, DOCK_DETAIL_THEMES, DOCK_GAUGE_SHAPES, DOCK_RESET_TIME_MIN_PERCENT, DOCK_SCALE_MAX, DOCK_SCALE_MIN, DOCK_SCALE_STEP,
   DOCK_THEMES, canDeselect, loadDockPrefs, manageableProviders, onDockPrefsChanged,
   writeDockPrefs, type DockPrefs,
 } from '../lib/dockPrefs'
@@ -431,6 +431,17 @@ function CapacityDockSection({ quota }: { quota: QuotaState }) {
             value={prefs.gaugeShape}
             options={DOCK_GAUGE_SHAPES}
             onChange={gaugeShape => apply({ gaugeShape })}
+          />
+        }
+      />
+      <Row
+        label="Show reset time"
+        hint={`Shown under each gauge at a size of ${DOCK_RESET_TIME_MIN_PERCENT}% or larger. A gauge with a Claude profile name keeps the name.`}
+        control={
+          <Switch
+            ariaLabel="Show the reset time in the Capacity Dock"
+            on={prefs.showResetTime}
+            onToggle={() => apply({ showResetTime: !prefs.showResetTime })}
           />
         }
       />

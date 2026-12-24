@@ -338,6 +338,7 @@ export {
   gaugeLabel,
   headlineWindow,
   pct,
+  resetLine,
   resetsIn,
   severity,
   type QuotaWindow,

@@ -211,6 +211,9 @@ final class CapacityDockController {
             quota: { [weak self] provider in
                 self?.store.capacityDockQuotaSummary(for: provider)
             },
+            runsOutAt: { [weak self] window, provider in
+                self?.store.capacityDockRunsOutAt(window, for: provider)
+            },
             onProviderClick: { [weak self] provider in
                 self?.providerClicked(provider)
             },

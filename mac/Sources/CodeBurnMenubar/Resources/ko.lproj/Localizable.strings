@@ -519,6 +519,8 @@
 "Appearance" = "모양";
 "Gauge shape" = "게이지 모양";
 "Full" = "소진";
+"Show reset time" = "초기화까지 남은 시간 표시";
+"Shown under each gauge at a size of %lld%% or larger." = "크기가 %lld%% 이상일 때 각 게이지 아래에 표시됩니다.";
 "Dock providers" = "독에 표시할 제공업체";
 "Connect a provider from its sidebar page to make it available here." = "사이드바 페이지에서 제공업체를 연결하면 여기에 표시됩니다.";
 "Needs attention" = "확인 필요";

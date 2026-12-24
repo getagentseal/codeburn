@@ -44,6 +44,8 @@ enum CapacityDockMetrics {
     private static let baseRingLabelSpacing: CGFloat = 6
     private static let baseProviderIconSize: CGFloat = 26
     private static let basePercentageTextSize: CGFloat = 17
+    private static let baseResetTextSize: CGFloat = 12
+    private static let baseResetLineHeight: CGFloat = 15
     private static let baseDetailWidth: CGFloat = 350
 
     /// Every dock dimension lands on a whole point. Fractional sizes (85%
@@ -68,12 +70,19 @@ enum CapacityDockMetrics {
     static func ringLabelSpacing(scale: CGFloat) -> CGFloat { points(baseRingLabelSpacing, scale) }
     static func providerIconSize(scale: CGFloat) -> CGFloat { points(baseProviderIconSize, scale) }
     static func percentageTextSize(scale: CGFloat) -> CGFloat { points(basePercentageTextSize, scale) }
+    static func resetTextSize(scale: CGFloat) -> CGFloat { points(baseResetTextSize, scale) }
+    static func resetLineHeight(scale: CGFloat) -> CGFloat { points(baseResetLineHeight, scale) }
     static func detailWidth(scale: CGFloat) -> CGFloat { points(baseDetailWidth, scale) }
 
-    static func railHeight(providerCount: Int, alongPad: CGFloat, scale: CGFloat) -> CGFloat {
+    static func railHeight(
+        providerCount: Int,
+        alongPad: CGFloat,
+        resetLineHeight: CGFloat = 0,
+        scale: CGFloat
+    ) -> CGFloat {
         let count = max(providerCount, 1)
         return alongPad
-            + CGFloat(count) * rowHeight(scale: scale)
+            + CGFloat(count) * (rowHeight(scale: scale) + resetLineHeight)
             + CGFloat(max(0, count - 1)) * rowSpacing(scale: scale)
             + alongPad
     }
@@ -485,12 +494,18 @@ final class CapacityDockViewModel {
     }
 
     var restingBodyLength: CGFloat {
-        CapacityDockMetrics.railHeight(providerCount: 1, alongPad: railAlongPad, scale: scale)
+        CapacityDockMetrics.railHeight(
+            providerCount: 1,
+            alongPad: railAlongPad,
+            resetLineHeight: isVertical ? resetLineHeight : 0,
+            scale: scale
+        )
     }
     var expandedBodyLength: CGFloat {
         CapacityDockMetrics.railHeight(
             providerCount: preferences.selectedProviders.count,
             alongPad: railAlongPad,
+            resetLineHeight: isVertical ? resetLineHeight : 0,
             scale: scale
         )
     }
@@ -508,7 +523,7 @@ final class CapacityDockViewModel {
     var railWidth: CGFloat {
         isVertical
             ? CapacityDockMetrics.railWidth(scale: scale)
-            : CapacityDockMetrics.horizontalRailWidth(scale: scale)
+            : CapacityDockMetrics.horizontalRailWidth(scale: scale) + resetLineHeight
     }
     var edgeFlareWidth: CGFloat { CapacityDockMetrics.edgeFlareWidth(scale: scale) }
     var isDocked: Bool { dockedEdge != nil }
@@ -532,7 +547,14 @@ final class CapacityDockViewModel {
             ? CGSize(width: railWidth, height: bodyLength)
             : CGSize(width: bodyLength, height: railWidth)
     }
-    var rowHeight: CGFloat { CapacityDockMetrics.rowHeight(scale: scale) }
+    /// Zero without the reset line, which rows stack under the number: along a
+    /// vertical rail, across a horizontal one.
+    var resetLineHeight: CGFloat {
+        preferences.hasResetLine ? CapacityDockMetrics.resetLineHeight(scale: scale) : 0
+    }
+    var rowHeight: CGFloat {
+        CapacityDockMetrics.rowHeight(scale: scale) + (isVertical ? resetLineHeight : 0)
+    }
     var rowSpacing: CGFloat { CapacityDockMetrics.rowSpacing(scale: scale) }
     // Along-axis content padding: small when floating, plus the docked concave
     // flare depth so content never crowds a necked edge. Cross-axis is a small
@@ -563,6 +585,7 @@ final class CapacityDockViewModel {
 struct CapacityDockView: View {
     let model: CapacityDockViewModel
     let quota: (CapacityDockProvider) -> QuotaSummary?
+    let runsOutAt: (QuotaSummary.Window, CapacityDockProvider) -> Date?
     let onProviderClick: (CapacityDockProvider) -> Void
     let onSwitchGlanceWindow: (CapacityDockProvider) -> Void
     let onHide: () -> Void
@@ -589,6 +612,8 @@ struct CapacityDockView: View {
                     scale: model.scale,
                     gaugeShape: model.preferences.gaugeShape,
                     glanceWindow: model.preferences.glanceWindow(for: provider),
+                    hasResetLine: model.preferences.hasResetLine,
+                    runsOutAt: { runsOutAt($0, provider) },
                     onClick: { onProviderClick(provider) },
                     onSwitchGlanceWindow: { onSwitchGlanceWindow(provider) }
                 )
@@ -692,6 +717,8 @@ private struct CapacityDockProviderRow: View {
     let scale: CGFloat
     let gaugeShape: CapacityDockGaugeShape
     let glanceWindow: CapacityDockGlanceWindowKind
+    let hasResetLine: Bool
+    let runsOutAt: (QuotaSummary.Window) -> Date?
     let onClick: () -> Void
     let onSwitchGlanceWindow: () -> Void
 
@@ -699,6 +726,10 @@ private struct CapacityDockProviderRow: View {
         CapacityDockGlanceWindow.gauge(preferred: glanceWindow, quota: quota)
     }
     private var percent: Double? { gauge.percent }
+    private var resetLine: CapacityDockResetLine? {
+        guard hasResetLine, case .window(let window) = gauge else { return nil }
+        return gauge.resetLine(runsOutAt: runsOutAt(window))
+    }
 
     var body: some View {
         // A wait counts down between two quota readings.
@@ -744,14 +775,30 @@ private struct CapacityDockProviderRow: View {
                     height: CapacityDockMetrics.ringSize(scale: scale)
                 )
 
-                Text(gauge.label())
-                    .font(.system(
-                        size: CapacityDockMetrics.percentageTextSize(scale: scale),
-                        weight: .medium
-                    ))
-                    .monospacedDigit()
-                    .foregroundStyle(headlinePercentColor)
-                    .contentTransition(.numericText())
+                VStack(spacing: 0) {
+                    Text(gauge.label())
+                        .font(.system(
+                            size: CapacityDockMetrics.percentageTextSize(scale: scale),
+                            weight: .medium
+                        ))
+                        .monospacedDigit()
+                        .foregroundStyle(headlinePercentColor)
+                        .contentTransition(.numericText())
+
+                    // Kept when empty, so every ring stays at the same height.
+                    if hasResetLine {
+                        Text(resetLine?.text ?? "")
+                            .font(.system(size: CapacityDockMetrics.resetTextSize(scale: scale)))
+                            .monospacedDigit()
+                            .foregroundStyle(
+                                resetLine?.runsOut == true ? .red : Color.capacityDockText.opacity(0.72)
+                            )
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .padding(.horizontal, 4 * scale)
+                            .frame(height: CapacityDockMetrics.resetLineHeight(scale: scale))
+                    }
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
@@ -779,7 +826,9 @@ private struct CapacityDockProviderRow: View {
     private var accessibilityValue: String {
         switch gauge {
         case .window(let window):
-            return "\(localizedWindowLabel(window.label)) \(window.percentLabel)"
+            let used = "\(localizedWindowLabel(window.label)) \(window.percentLabel)"
+            guard let resetLine else { return used }
+            return used + ", " + (resetLine.runsOut ? resetLine.text : L("Resets %@", resetLine.text))
         case .full(let window, let until):
             let full = "\(localizedWindowLabel(window.label)) \(window.percentLabel)"
             return until == nil ? full : full + ", " + L("Resets %@", gauge.label())

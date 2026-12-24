@@ -40,6 +40,29 @@ struct CapacityDockPresentationTests {
     }
 
     @MainActor
+    @Test("the reset line makes a vertical rail's rows taller and a horizontal rail thicker")
+    func resetLineGrowsTheRail() {
+        let (defaults, suite) = TestDefaults.make("CodeBurnMenubarTests.CapacityDock.ResetLine")
+        defer { TestDefaults.forget(suite) }
+        CapacityDockPreferences.setSelectedProviders([.codex, .claude, .gemini], defaults: defaults)
+        CapacityDockPreferences.setScale(1, defaults: defaults)
+        let model = CapacityDockViewModel(preferences: CapacityDockPreferences.load(defaults: defaults))
+        let (resting, expanded) = (model.restingBodyLength, model.expandedBodyLength)
+        CapacityDockPreferences.setShowsResetTime(true, defaults: defaults)
+        model.preferences = CapacityDockPreferences.load(defaults: defaults)
+
+        #expect(model.rowHeight == 99)
+        #expect(model.railWidth == 88)
+        #expect(model.restingBodyLength == resting + 15)
+        #expect(model.expandedBodyLength == expanded + 45)
+
+        model.attachmentEdge = .top
+        #expect(model.rowHeight == 84)
+        #expect(model.railWidth == 121)
+        #expect(model.expandedBodyLength == expanded)
+    }
+
+    @MainActor
     @Test("Resting provider stays at the reveal anchor")
     func restingProviderFollowsExpansionAnchor() {
         let (defaults, suite) = TestDefaults.make("CodeBurnMenubarTests.CapacityDock.AnchorOrder")
