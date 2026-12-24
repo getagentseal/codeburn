@@ -7,6 +7,7 @@
 // A comment containing 'HERMES_HOME' is not isolation. The declaration
 // test imports these arrays, so a commented-out name cannot false-green.
 
+// The home of the database (src/db/home.ts) follows from these. tests/db-home.test.ts checks it for every system.
 export const REDIRECTED = [
   'HOME',
   // os.homedir() reads USERPROFILE on Windows and HOME on POSIX, never both, so
@@ -57,6 +58,10 @@ export const CLEARED = [
   'ZS_DATA_DIR',
   // codeburn override dirs / paths
   'CODEBURN_CACHE_DIR',
+  'CODEBURN_DB',
+  'CODEBURN_DB_PATH',
+  'CODEBURN_DB_BACKGROUND',
+  'CODEBURN_DB_CHECK',
   'CODEBURN_COPILOT_GLOBAL_STORAGE_DIR',
   'CODEBURN_COPILOT_JETBRAINS_DIR',
   'CODEBURN_COPILOT_OTEL_DB',

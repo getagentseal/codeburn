@@ -34,6 +34,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { beforeEach } from 'vitest'
 
+import { allowWriting } from '../../src/db/home.js'
 import { CLEARED, PRESERVED, REDIRECTED } from './env-isolation-vars.js'
 
 const sandbox = mkdtempSync(join(tmpdir(), 'codeburn-test-env-'))
@@ -56,6 +57,9 @@ function applyIsolation(): void {
   // Same for FX: skip the live Frankfurter fetch and fall back to the
   // USD-equivalent rate unless a test seeds its own exchange-rate.json cache.
   process.env['CODEBURN_FX_NO_FETCH'] = '1'
+  // A resident server starts the worker of the database beside it, which still writes into the home of a test
+  // when that is deleted. A test about the worker asks for it.
+  process.env['CODEBURN_DB_BACKGROUND'] = '0'
   // Pin the timezone so date grouping is deterministic regardless of the dev's
   // shell TZ. Clearing it is not enough (Node falls back to the OS zone); a
   // non-UTC TZ would otherwise shift day buckets versus a clean CI runner. A
@@ -65,3 +69,8 @@ function applyIsolation(): void {
 
 applyIsolation()
 beforeEach(applyIsolation)
+
+// A test that updates a database of its own in this process stands in for the
+// worker. What a real process may write is asked of started ones, which take
+// the lock (tests/db-one-writer.test.ts).
+allowWriting(() => true)
