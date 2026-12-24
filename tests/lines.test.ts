@@ -151,7 +151,7 @@ it('keeps what an earlier run found when the tool deletes its old sessions', asy
   const branch = commit(dir, '2026-04-20', { 'c.ts': 4 }, 'feat')
   use([[dir, [session('one', '2026-04-10'), session('two', '2026-04-20')]]])
   expect(await lines()).toMatchObject({ added: 10, notOnMain: { commits: 1, added: 4 } })
-  const file = join(process.env['CODEBURN_CACHE_DIR']!, 'line-credits.v3.json')
+  const file = join(process.env['CODEBURN_CACHE_DIR']!, 'line-credits.v4.json')
   if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600)
   expect(JSON.parse(readFileSync(file, 'utf-8')).map((credit: { sha: string }) => credit.sha)).toEqual([branch, sha])
 
@@ -358,9 +358,10 @@ describe('a squash of several people', () => {
     squash(dir, 'feat', '2026-04-12')
     use([[dir, [session('one', '2026-04-10'), session('two', '2026-04-12')]]])
     expect(await lines()).toMatchObject({ added: 5, present: 5, commits: 1, leftOut: { commits: { others: 1 } } })
-    // The branch commit of the person is no session's: the squash that a session ran beside has its lines.
+    // For who never saw the first session the lines of its commit were written by hand.
+    process.env['CODEBURN_CACHE_DIR'] = join(root, `cache${made++}`)
     use([[dir, [session('two', '2026-04-12')]]])
-    expect(await lines()).toMatchObject({ added: 5, present: 5, commits: 1, leftOut: { commits: { others: 1 } } })
+    expect(await lines()).toMatchObject({ added: 0, commits: 0, leftOut: { commits: { 'others': 1, 'no-session': 1 } } })
   })
 
   it('counts nothing of a single commit of somebody else that the person squashed', async () => {
@@ -405,10 +406,11 @@ describe('a squash of several people', () => {
     squash(dir, 'feat', '2026-04-12', undefined, `Ship it\n\nCo-authored-by: ${name}`)
     git(dir, ['branch', '-q', '-D', 'feat'])
     git(dir, ['reflog', 'expire', '--expire=now', '--all'])
+    git(dir, ['prune', '--expire=now'])
     use([[dir, [session('two', '2026-04-12')]]])
     const report = await lines()
     expect(report).toMatchObject({ added, leftOut: { commits: { mixed, others: 0 } } })
-    if (mixed) expect(formatLines(report)).toContain('1 commit with somebody else named as an author too')
+    if (mixed) expect(formatLines(report)).toContain('1 commit with other work in the same commit')
   })
 })
 
@@ -635,7 +637,7 @@ it('leaves out the projects it had no time for, as a whole', async () => {
   use([[dir, [session('one', '2026-04-10')]]])
   const report = await computeLines(linesRange(NOW), 'all', [], [], NOW, 0)
   expect(report).toMatchObject({ added: 0, commits: 0, leftOut: { commits: { time: 1 } } })
-  expect(existsSync(join(process.env['CODEBURN_CACHE_DIR']!, 'line-credits.v3.json'))).toBe(true)
+  expect(existsSync(join(process.env['CODEBURN_CACHE_DIR']!, 'line-credits.v4.json'))).toBe(true)
 })
 
 // --- Whose the lines are: every case that was once answered wrong, in one table ---
@@ -675,6 +677,7 @@ const amend = (dir: string, files: Record<string, number>, day: string) => {
 const forget = (dir: string, ...branches: string[]) => {
   for (const branch of branches) git(dir, ['branch', '-q', '-D', branch])
   git(dir, ['reflog', 'expire', '--expire=now', '--all'])
+  git(dir, ['prune', '--expire=now'])
 }
 const upstream = (dir: string) => {
   git(root, ['init', '-q', '--bare', `${dir}.git`])
@@ -693,7 +696,11 @@ const said = ({ added, present, notOnMain, leftOut }: Awaited<ReturnType<typeof 
   ...Object.entries(leftOut.commits).flatMap(([reason, count]) => count ? [`${count} ${reason}`] : []),
   ...leftOut.lines ? [`${leftOut.lines} lines left`] : [],
 ].join(', ')
-type Run = (...projects: Array<[path: string, SessionSummary[]]>) => Promise<unknown>
+type Run = ((...projects: Array<[path: string, SessionSummary[]]>) => Promise<unknown>) & { only: (...filter: Parameters<typeof lines>) => Promise<unknown> }
+const ofCodex = (session: SessionSummary): SessionSummary => {
+  for (const turn of session.turns) for (const call of turn.assistantCalls) call.provider = 'codex'
+  return session
+}
 
 const CASES: Array<[name: string, want: string[], make: (run: Run, dir: string) => unknown]> = [
   // Lines of somebody else in a commit of the person.
@@ -803,6 +810,25 @@ const CASES: Array<[name: string, want: string[], make: (run: Run, dir: string) 
     commit(dir, '2026-04-11', { 'b.ts': 50 }, 'main', undefined, 'feat\n\nCo-authored-by: aider (gpt-5) <aider@aider.chat>')
     return run(beside(dir, '2026-04-10', '2026-04-11'))
   }],
+  ['a tool named as co-author that has a commit of its own on a branch', ['100/100'], (run, dir) => {
+    commit(dir, '2026-04-01', { 'typo.ts': 1 }, 'cursor/typo', { name: 'Cursor Agent', email: 'cursoragent@cursor.com' })
+    commit(dir, '2026-04-02', { 'copilot.ts': 1 }, 'copilot/fix', { name: 'copilot-swe-agent[bot]', email: '198982749+Copilot@users.noreply.github.com' })
+    commit(dir, '2026-04-10', { 'a.ts': 40 }, 'main', undefined, 'feat\n\nCo-authored-by: Cursor <cursoragent@cursor.com>')
+    commit(dir, '2026-04-11', { 'b.ts': 35 }, 'main', undefined, 'feat\n\nCo-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>')
+    commit(dir, '2026-04-12', { 'c.ts': 25 }, 'main', undefined, 'feat\n\nCo-authored-by: Copilot <198982749+Copilot@users.noreply.github.com>')
+    return run(beside(dir, '2026-04-10', '2026-04-11', '2026-04-12'))
+  }],
+  ['people whose names look like those of tools', ['0/0, 2 mixed'], (run, dir) => {
+    commit(dir, '2026-04-01', { 'claude.ts': 1 }, 'main', { name: 'Claude', email: 'claude@monet.example' })
+    commit(dir, '2026-04-10', { 'a.ts': 50 }, 'main', undefined, 'feat\n\nCo-authored-by: Claude <claude@monet.example>')
+    commit(dir, '2026-04-11', { 'b.ts': 50 }, 'main', undefined, 'feat\n\nCo-authored-by: Z\u00e9 <ze@example.com>')
+    return run(beside(dir, '2026-04-10', '2026-04-11'))
+  }],
+  ['a branch written by an agent nobody ran here, squashed with one line of the person', ['1/1, 1 no-session'], (run, dir) => {
+    commit(dir, '2026-04-10', { 'bo.ts': 800 }, 'claude/task', CLAUDE)
+    take(dir, 'claude/task', '2026-04-12', { 'mine.ts': 'mine\n' })
+    return run(beside(dir, '2026-04-12'))
+  }],
   ['the person named by their second computer, before and after `.mailmap` says so', ['0/0, 1 mixed', '50/50'], async (run, dir) => {
     commit(dir, '2026-04-10', { 'b.ts': 50 }, 'main', undefined, 'feat\n\nCo-authored-by: T <t@laptop.local>')
     await run(beside(dir, '2026-04-10'))
@@ -878,7 +904,124 @@ const CASES: Array<[name: string, want: string[], make: (run: Run, dir: string) 
     return run(beside(dir, '2026-04-10', '2026-04-11', '2026-04-12'))
   }],
 
+  // What a colleague's branch brought stays theirs when the branch is gone.
+  ['a squash of a branch that is then deleted on the server, and thrown away', ['3/3, 1 others', '3/3, 1 others', '3/3, 1 others', '0/0, 1 mixed', '0/0, 1 mixed'], async (run, dir) => {
+    const there = upstream(dir)()
+    commit(there, '2026-04-10', { 'bo.ts': 800 }, 'bo', BO)
+    git(there, ['push', '-q', 'origin', 'bo'])
+    git(dir, ['fetch', '-q'])
+    take(dir, 'origin/bo', '2026-04-12', { 'mine.ts': several('mine', 3) })
+    await run(beside(dir, '2026-04-12'))
+    git(there, ['push', '-q', 'origin', '--delete', 'bo'])
+    git(dir, ['fetch', '-q', '--prune'])
+    await run(beside(dir, '2026-04-12'))
+    await run()
+    forget(dir)
+    git(dir, ['gc', '-q', '--prune=now'])
+    await run(beside(dir, '2026-04-12'))
+    return run()
+  }],
+  ['the same, asked for the first time after the branch is deleted', ['3/3, 1 others'], (run, dir) => {
+    const there = upstream(dir)()
+    commit(there, '2026-04-10', { 'bo.ts': 800 }, 'bo', BO)
+    git(there, ['push', '-q', 'origin', 'bo'])
+    git(dir, ['fetch', '-q'])
+    take(dir, 'origin/bo', '2026-04-12', { 'mine.ts': several('mine', 3) })
+    git(there, ['push', '-q', 'origin', '--delete', 'bo'])
+    git(dir, ['fetch', '-q', '--prune'])
+    return run(beside(dir, '2026-04-12'))
+  }],
+  ['put in the stash first, and a copy a tool made before the commit', ['30/30'], (run, dir) => {
+    write(dir, { 'b.ts': 30 })
+    git(dir, ['add', '-A'])
+    git(dir, ['stash', '-q'], '2026-04-09T10:30:00Z')
+    git(dir, ['stash', 'pop', '-q', '--index'])
+    git(dir, [...as({ name: 'Codex Snapshot', email: 'snapshot@codex.local' }), 'commit-tree', git(dir, ['write-tree']), '-p', 'HEAD', '-m', 'snapshot'], '2026-04-09T11:30:00Z')
+    commit(dir, '2026-04-10', {})
+    return run(beside(dir, '2026-04-10'))
+  }],
+
   // Once each, wherever a commit went.
+  ['two commits in one second', ['0/0, 2 wait with 100'], (run, dir) => {
+    commit(dir, '2026-04-10', { 'b.ts': 50 }, 'feat')
+    commit(dir, '2026-04-10', { 'c.ts': 50 }, 'feat')
+    git(dir, ['switch', '-q', 'main'])
+    return run(beside(dir, '2026-04-10'))
+  }],
+  ['an old clone with one commit of its own', ['310/310', '310/310, 1 wait with 5'], async (run, dir) => {
+    const there = upstream(dir)()
+    for (let i = 1; i < 4; i++) commit(dir, `2026-04-0${i}`, { [`w${i}.ts`]: 100 })
+    commit(dir, '2026-04-04', { 'w4.ts': 10 })
+    git(dir, ['push', '-q', 'origin', 'main'])
+    const days = beside(dir, '2026-04-01', '2026-04-02', '2026-04-03', '2026-04-04')
+    await run(days)
+    commit(there, '2026-06-10', { 'note.md': 5 })
+    return run(days, beside(there, '2026-06-10'))
+  }],
+  ['six commits on local main that went out as a squash, and what the server has since', ['130/130'], (run, dir) => {
+    const web = upstream(dir)
+    for (let i = 1; i < 7; i++) commit(dir, `2026-04-0${i}`, { [`l${i}.ts`]: 5 })
+    git(dir, ['push', '-q', 'origin', 'main:pr'])
+    const there = web()
+    squash(there, 'origin/pr', '2026-04-08')
+    git(there, ['push', '-q', 'origin', 'main'])
+    git(dir, ['fetch', '-q'])
+    git(dir, ['switch', '-q', '-c', 'next', 'origin/main'])
+    commit(dir, '2026-04-10', { 'n.ts': 100 }, 'next')
+    git(dir, ['push', '-q', 'origin', 'next'])
+    git(there, ['fetch', '-q'])
+    squash(there, 'origin/next', '2026-04-11')
+    git(there, ['push', '-q', 'origin', 'main'])
+    git(dir, ['fetch', '-q'])
+    git(dir, ['switch', '-q', 'main'])
+    return run(beside(dir, ...Array.from({ length: 6 }, (_, i) => `2026-04-0${i + 1}`), '2026-04-10'))
+  }],
+  ['a clone for each task, of which only the main one was fetched since', ['120/120'], (run, dir) => {
+    upstream(dir)
+    const web = `${dir}-web`, tasks = [1, 2].map(i => `${dir}-task${i}`)
+    git(root, ['clone', '-q', `${dir}.git`, web])
+    for (const [i, task] of tasks.entries()) {
+      git(root, ['clone', '-q', `${dir}.git`, task])
+      commit(task, `2026-04-1${i}`, { [`t${i}.ts`]: 50 }, `task${i}`)
+      git(task, ['push', '-q', 'origin', `task${i}`])
+      git(web, ['fetch', '-q'])
+      squash(web, `origin/task${i}`, `2026-04-1${i + 3}`)
+      git(web, ['push', '-q', 'origin', 'main', `:task${i}`])
+    }
+    git(dir, ['pull', '-q', '--ff-only'])
+    commit(dir, '2026-04-20', { 'own.ts': 20 })
+    return run(...tasks.map((task, i) => beside(task, `2026-04-1${i}`)), beside(dir, '2026-04-20'))
+  }],
+  ['two products that began as one', ['90/90'], (run, dir) => {
+    const other = `${dir}-other`
+    commit(dir, '2026-04-01', { 'start.ts': 10 })
+    git(root, ['clone', '-q', dir, other])
+    git(other, ['remote', 'remove', 'origin'])
+    upstream(dir)
+    upstream(other)
+    commit(dir, '2026-04-10', { 'one.ts': 50 })
+    commit(other, '2026-04-11', { 'two.ts': 30 })
+    git(dir, ['push', '-q', 'origin', 'main'])
+    git(other, ['push', '-q', 'origin', 'main'])
+    return run(beside(dir, '2026-04-01', '2026-04-10'), beside(other, '2026-04-11'))
+  }],
+  ['one tool\'s branch squashed by another tool: the parts add up', ['600/600', '500/500', '100/100', '600/600'], async (run, dir) => {
+    commit(dir, '2026-04-10', { 'b.ts': 500 }, 'feat')
+    take(dir, 'feat', '2026-04-12', { 'v.ts': several('v', 100) })
+    await run([dir, [ofCodex(session('one', '2026-04-10')), session('two', '2026-04-12')]])
+    await run.only('codex')
+    await run.only('claude')
+    return run.only()
+  }],
+  ['a hidden project whose branch was squashed in another folder', ['100/100', '600/600'], async (run, dir) => {
+    const secret = `${dir}-secret`
+    git(dir, ['worktree', 'add', '-q', '-b', 'feat', secret])
+    commit(secret, '2026-04-10', { 'b.ts': 500 }, 'feat')
+    take(dir, 'feat', '2026-04-12', { 'v.ts': several('v', 100) })
+    use([beside(secret, '2026-04-10'), beside(dir, '2026-04-12')])
+    await run.only('all', [], [secret])
+    return run.only()
+  }],
   ['amended after it was pushed', ['0/0, 1 wait with 101'], (run, dir) => {
     upstream(dir)
     commit(dir, '2026-04-10', { 'b.ts': 100 }, 'feat')
@@ -951,7 +1094,7 @@ const CASES: Array<[name: string, want: string[], make: (run: Run, dir: string) 
     }
     git(dir, ['branch', '-q', '-D', 'one', 'two'])
     await run(beside(dir, '2026-04-04', '2026-04-06'))
-    forget(dir)
+    git(dir, ['reflog', 'expire', '--expire=now', '--all'])
     git(dir, ['gc', '-q', '--prune=2.weeks.ago'])
     await run()
     git(dir, ['gc', '-q', '--prune=now'])
@@ -1044,6 +1187,17 @@ const CASES: Array<[name: string, want: string[], make: (run: Run, dir: string) 
     return run(beside(dir, '2026-04-10'))
   }]),
 
+  ...(['a deleted file', 'a revert'] as const).map((what): typeof CASES[number] => [`${what} of somebody else brought back`, ['0/0, 1 no-lines'], (run, dir) => {
+    commit(dir, '2026-04-01', { 'b.ts': 100 }, 'main', BO)
+    git(dir, [...as(BO), 'revert', '--no-edit', 'HEAD'], '2026-04-02T10:30:00Z')
+    if (what === 'a revert') git(dir, ['revert', '--no-edit', 'HEAD'], '2026-04-10T10:30:00Z')
+    else {
+      put(dir, { 'b.ts': several('b.ts', 100) })
+      commit(dir, '2026-04-10', {})
+    }
+    return run(beside(dir, '2026-04-10'))
+  }]),
+
   // What is said without being counted.
   ['one that only removes, one that only changes a lock file, one that writes too much', ['5/5, 1 no-lines, 12500 lines left'], (run, dir) => {
     git(dir, ['rm', '-q', 'o.ts'])
@@ -1057,19 +1211,42 @@ const CASES: Array<[name: string, want: string[], make: (run: Run, dir: string) 
     commit(dir, '2026-08-05', { 'c.ts': 7 })
     return run(beside(dir, '2026-04-10', '2026-08-05'))
   }],
-  ['written by hand, shipped by a session: it counts for the session', ['600/600'], (run, dir) => {
+  ...(['there', 'gone'] as const).map((branch): typeof CASES[number] => [`written by hand and squashed by a session, the branch ${branch}`, ['4/4, 3 no-session'], (run, dir) => {
     for (let i = 1; i < 4; i++) commit(dir, `2026-04-0${i}`, { [`hand${i}.ts`]: 200 }, 'feat')
-    squash(dir, 'feat', '2026-05-10')
+    take(dir, 'feat', '2026-05-10', { 'mine.ts': several('mine', 4) })
+    if (branch === 'gone') git(dir, ['branch', '-q', '-D', 'feat'])
     return run(beside(dir, '2026-05-10'))
+  }]),
+  ['a commit of a session that was amended, rebased and squashed by hand', ['31/31'], (run, dir) => {
+    commit(dir, '2026-04-10', { 'b.ts': 30 }, 'feat')
+    amend(dir, { 'b.ts': 31 }, '2026-04-20')
+    git(dir, ['switch', '-q', 'main'])
+    commit(dir, '2026-04-21', { 'z.ts': 3 }, 'main', BO)
+    git(dir, ['switch', '-q', 'feat'])
+    git(dir, ['rebase', '-q', 'main'], '')
+    squash(dir, 'feat', '2026-04-22')
+    return run(beside(dir, '2026-04-10'))
+  }],
+  ['three commits of a session put together into one', ['90/90'], (run, dir) => {
+    for (let i = 1; i < 4; i++) commit(dir, `2026-04-0${i}`, { [`c${i}.ts`]: 30 })
+    git(dir, ['reset', '-q', '--soft', 'HEAD~3'])
+    commit(dir, '2026-04-04', {})
+    return run(beside(dir, '2026-04-01', '2026-04-02', '2026-04-03', '2026-04-04'))
+  }],
+  ['a copied-in folder', ['5/5, 900 lines left'], (run, dir) => {
+    commit(dir, '2026-04-10', { 'vendor/a.js': 400, 'vendor/b.js': 500, 'c.ts': 5 }, 'feat')
+    squash(dir, 'feat', '2026-04-12')
+    return run(beside(dir, '2026-04-10', '2026-04-12'))
   }],
 ]
 
 it.each(CASES)('counts right: %s', async (_, want, make) => {
   const got: string[] = []
-  await make(async (...projects) => {
+  const only: Run['only'] = async (...filter) => got.push(said(await lines(...filter)))
+  await make(Object.assign(async (...projects: Parameters<typeof use>[0]) => {
     use(projects)
-    got.push(said(await lines()))
-  }, begun({ 'a.ts': 'one\ntwo\nthree\n' }))
+    await only()
+  }, { only }), begun({ 'a.ts': 'one\ntwo\nthree\n' }))
   expect(got).toEqual(want)
 })
 

@@ -70,7 +70,7 @@ const day = (text: string) => Date.parse(`${text}T23:59:59Z`)
 
 /** What the check says about `shas`, made by the person or by sessions, whoever their author is. */
 async function read(repo: Repo, shas: string[], ends: number[] = [NOW], deadline = Date.now() + 60_000) {
-  const { works, others } = await whoseLines([copyOf(join(repo.dir, '.git'))], new Map(shas.map(sha => [sha, { recorded: true }])), ends, deadline)
+  const { works, others } = await whoseLines([copyOf(join(repo.dir, '.git'))], new Map(shas.map(sha => [sha, { recorded: true, parts: [] }])), ends, deadline)
   return {
     works, others,
     of: (sha: string) => works.filter(work => work.sha === sha && work.added > 0).map(work => [work.added, ...work.present])[0],
@@ -133,10 +133,11 @@ describe('lines that are still on main', () => {
     const both = await read(repo, [one, two, squash], ends)
     expect(both.of(one)).toEqual([6, 0, 0, 6, 4])
     expect(both.of(squash)).toBeUndefined()
-    // Only the lines of the branch commit no session made stay with the squash.
+    // A branch commit that no session made stays nobody's, though a session squashed it.
     const half = await read(repo, [one, squash], ends)
     expect(half.of(one)).toEqual([6, 0, 0, 6, 4])
-    expect(half.of(squash)).toEqual([2, 0, 0, 2, 2])
+    expect(half.of(squash)).toBeUndefined()
+    expect(half.others).toMatchObject([{ sha: two, why: 'no-session', by: squash }])
   })
 
   it('finds the lines of a branch squashed after main moved on in the same file', async () => {
@@ -859,7 +860,7 @@ describe('lines that are still on main', () => {
     process.env['PATH'] = `${folder}:${path}`
     try { await during(join(folder, 'pid')) } finally { process.env['PATH'] = path }
   }
-  const reading = (copy: Copy, sha: string, deadline: number) => whoseLines([copy], new Map([[sha, { recorded: true }]]), [NOW], deadline)
+  const reading = (copy: Copy, sha: string, deadline: number) => whoseLines([copy], new Map([[sha, { recorded: true, parts: [] }]]), [NOW], deadline)
   const folders = () => readdirSync(tmpdir()).filter(name => name.startsWith('codeburn-lines-'))
 
   it.skipIf(process.platform === 'win32')('leaves neither a folder nor a git process behind when it is stopped', async () => {

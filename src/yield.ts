@@ -605,7 +605,7 @@ const UNREACHABLE_LISTING_MS = 20_000
  * repository that borrows objects from another (`objects/info/alternates`),
  * whose commits would all look unreachable; throws past the time limit.
  */
-function unreachableCommits(cwd: string, commonDir: string, listings: Listings): { log: string; parents: string } {
+export function unreachableCommits(cwd: string, commonDir: string, listings: Listings): { log: string; parents: string } {
   const none = { log: '', parents: '' }
   if (isPartialClone(cwd, listings) || existsSync(join(commonDir, 'objects', 'info', 'alternates'))) return none
   const deadline = Date.now() + UNREACHABLE_LISTING_MS
@@ -1452,20 +1452,14 @@ function resolveCommits(cwd: string, ids: readonly string[], listings: Listings)
   return found
 }
 
-/** Where main is now, by the refs that count as main: none, one, or two when the local and the remote-tracking branch differ, the one that is further along first. */
-export function mainTips(cwd: string): Array<{ sha: string; at: number }> {
+/** Where main is now, by the refs that count as main: the server's as last fetched, then the local one. */
+export function mainTips(cwd: string): Array<{ sha: string; at: number; isServer: boolean }> {
   const refs = getMainRefs(cwd)
   if (refs.length === 0) return []
-  // Sorted by name backwards, so that of two that went equally far apart the remote one comes first.
-  const tips = new Map(listGit(['for-each-ref', '--sort=-refname', '--format=%(objectname) %(committerdate:unix)', ...refs], cwd).split('\n').map(line => {
-    const [sha = '', at = ''] = line.split(' ')
-    return [sha, Number(at)] as const
-  }).filter(([sha]) => isObjectId(sha)))
-  const found = [...tips].map(([sha, at]) => ({ sha, at }))
-  const [first, second] = found
-  if (!first || !second) return found
-  const [ahead = 0, behind = 0] = listGit(['rev-list', '--left-right', '--count', `${first.sha}...${second.sha}`], cwd).split('\t').map(Number)
-  return behind > ahead ? [second, first] : [first, second]
+  return listGit(['for-each-ref', '--sort=-refname', '--format=%(objectname) %(committerdate:unix) %(refname)', ...refs], cwd).split('\n').map(line => {
+    const [sha = '', at = '', ref = ''] = line.split(' ')
+    return { sha, at: Number(at), isServer: ref.startsWith('refs/remotes/') }
+  }).filter(({ sha }) => isObjectId(sha))
 }
 
 /** The repository most of the session's tool calls point at. */
@@ -1584,7 +1578,7 @@ function familyKeys(sessions: SessionSummary[]): string[] {
   })
 }
 
-export async function computeYield(range: DateRange, provider: string = 'all', projectFilter?: string[], excludeFilter?: string[], onCredit?: (credit: Credit) => void, onVerdict?: (family: string, verdict: SessionYield, session: SessionSummary) => void): Promise<YieldSummary> {
+export async function computeYield(range: DateRange, provider: string = 'all', projectFilter?: string[], excludeFilter?: string[], onCredit?: (credit: Credit) => void, onVerdict?: (family: string, verdict: SessionYield, session: SessionSummary, projectPath: string) => void): Promise<YieldSummary> {
   yieldStartedAt = Date.now()
   const parsed = await parseAllSessions(range, provider)
   await reportUnmatchedProjectPatterns(parsed, projectFilter, excludeFilter, () => cachedProjectIdentitiesForRange(range))
@@ -2091,7 +2085,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       ...(evidence ? { evidence } : {}),
     }
     summary.details.push(detail)
-    onVerdict?.(key, detail, member.session)
+    onVerdict?.(key, detail, member.session, pathOf.get(member.session) ?? '')
   }
 
   saveAnswers(listings)

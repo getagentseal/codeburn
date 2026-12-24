@@ -25,10 +25,15 @@ type Commit = {
   reached: boolean
   /** Another commit took its place. */
   amended: boolean
+  /** Its author, that one's time, and which one it is of several in that second: an amended or rebased commit keeps them. */
+  version: string
+  nth: number
   credited: boolean
-  /** It is the person's, or a session's own record names it. */
+  /** A session is credited with it, and it is the person's or the session's own record names it. */
   counts: boolean
-  /** Neither the person's, nor a session's, nor an agent's. */
+  /** It is a version of one that counts. */
+  own: boolean
+  /** Somebody else's: neither the person's, nor a session's, nor a tool's. */
   theirs: boolean
   /** It names somebody else as a co-author, or a shallow clone begins with it: whose its new lines are can't be known. */
   shared: boolean
@@ -57,14 +62,18 @@ export type Work = {
   /** Its lines in lock, copied-in, generated and very large files, and those of which git can't tell whose they are. */
   leftOut: number
   why: 'others' | 'mixed' | 'no-lines' | 'dropped' | 'unclear' | null
+  /** Commits it holds that are not on main and whose lines don't count: the last ones, which have the others. */
+  parts: string[]
 }
-/** `others`: commits of others whose lines a commit that counts brought to main. */
-export type Whose = { works: Work[]; others: Array<Pick<Work, 'sha' | 'at' | 'version'>> }
+/** `parts`: what an earlier run saw in the commit. */
+export type Credit = { recorded: boolean; parts: readonly string[] }
+/** `others`: commits that don't count and whose lines the commit `by` brought to main. */
+export type Whose = { works: Work[]; others: Array<Pick<Work, 'sha' | 'at' | 'version'> & { why: 'others' | 'no-session'; by: string }> }
 
-const letters = (name: string) => name.toLowerCase().replace(/\(.*|[^a-z]/g, '').replace(/(cli|coder?|agent|ai)$/, '')
+const letters = (name: string) => name.toLowerCase().replace(/\(.*|[^\p{L}]/gu, '').replace(/(cli|coder?|agent|ai)$/, '')
 const addressOf = (person: string) => /<([^<>]*)>$/.exec(person)?.[1]?.toLowerCase() ?? ''
 /** An address nobody reads. */
-const isMachine = (person: string) => /\[bot\]|^no-?reply@/.test(addressOf(person))
+const isMachine = (person: string) => /\[bot\]/i.test(person) || /^no-?reply@/.test(addressOf(person))
 
 /** A number for the text of a line, whatever its whitespace. Its last four bits say how many letters and digits it has, up to 15. */
 function textOf(line: string, from: number): number {
@@ -91,12 +100,14 @@ export function groupBy<T, K>(items: Iterable<T>, key: (item: T) => K): Map<K, T
   return groups
 }
 
-async function readCommits(git: Objects, copies: readonly Copy[], tip: string, credited: ReadonlyMap<string, { recorded: boolean }>): Promise<Commit[]> {
+async function readCommits(git: Objects, copies: readonly Copy[], tip: string, credited: ReadonlyMap<string, Credit>): Promise<Commit[]> {
+  const mailmap = ['-c', `mailmap.blob=${tip}:.mailmap`]
   const heads = [tip, ...copies.flatMap(copy => copy.heads)]
+  const named = [...heads, ...copies.flatMap(copy => copy.past), ...credited.keys()]
   const format = ['%H', '%P', '%ct', '%at', '%aN <%aE>', '%cE', '%(trailers:key=Co-authored-by,valueonly,unfold,separator=%x0a)']
-  const fields = await git.list(['log', '--stdin', '--ignore-missing', '--date-order', '--reverse', '-z', `--format=${format.join('%x00')}`], new Set([...heads, ...copies.flatMap(copy => copy.past), ...credited.keys()]), '\0')
-  const rows = Array.from({ length: Math.floor(fields.length / format.length) }, (_, i) => fields.slice(i * format.length, (i + 1) * format.length) as [string, string, string, string, string, string, string])
-  const parents = new Map(rows.map(([sha, of]) => [sha, of.split(' ').filter(Boolean)]))
+  const fields = await git.list([...mailmap, 'log', '--stdin', '--ignore-missing', '--date-order', '--reverse', '-z', `--format=${format.join('%x00')}`], new Set([...named, ...copies.flatMap(copy => copy.unnamed)]), '\0')
+  const all = Array.from({ length: Math.floor(fields.length / format.length) }, (_, i) => fields.slice(i * format.length, (i + 1) * format.length) as [string, string, string, string, string, string, string])
+  const parents = new Map(all.map(([sha, of]) => [sha, of.split(' ').filter(Boolean)]))
   const from = (shas: readonly string[]) => {
     const found = new Set<string>()
     for (const stack = [...shas]; stack.length > 0;) {
@@ -111,27 +122,39 @@ async function readCommits(git: Objects, copies: readonly Copy[], tip: string, c
 
   // `.mailmap` holds for the person and for co-authors as it does for authors.
   const people = copies.flatMap(copy => copy.people.map(person => Buffer.from(person, 'utf-8').toString('latin1')))
-  const names = [...new Set([...people, ...rows.flatMap(row => row[6].split('\n'))])].filter(name => /^[^<>]*<[^<>]+>$/.test(name))
-  const known = names.length > 0 ? await git.list(['check-mailmap', '--stdin'], names) : []
+  const names = [...new Set([...people, ...all.flatMap(row => row[6].split('\n'))])].filter(name => /^[^<>]*<[^<>]+>$/.test(name))
+  const known = names.length > 0 ? await git.list([...mailmap, 'check-mailmap', '--stdin'], names) : []
   const mapped = (name: string) => known[names.indexOf(name)] ?? name
   const own = new Set(people.map(mapped).filter(person => !isMachine(person)).map(addressOf))
-  const authors = new Set(rows.map(row => addressOf(row[4])))
+  const authors = new Set(all.flatMap(row => isMachine(row[4]) ? [] : [addressOf(row[4])]))
   const tools = new Set(allProviderNames().flatMap(name => [letters(name), letters(providerDisplayName(name))]))
-  const isPerson = (person: string) => !isMachine(person) && (authors.has(addressOf(person)) || !tools.has(letters(person.replace(/<.*/, ''))))
+  const isTool = (person: string) => {
+    const name = letters(person.replace(/<.*/, ''))
+    return tools.has(name) && !authors.has(addressOf(person)) || addressOf(person).replace(/.*@/, '').split('.').map(letters).some(site => tools.has(site) && name.startsWith(site))
+  }
+  const isPerson = (person: string) => !isMachine(person) && !isTool(person)
+  // What no branch has any more is read for the sake of others: of the person's own it can be the draft of a commit that a tool put by.
+  const kept = from([...named, ...all.flatMap(([sha, , , , author]) => isPerson(author) && !own.has(addressOf(author)) ? [sha] : [])])
+  const rows = all.filter(([sha]) => kept.has(sha))
 
   const commits = new Map<string, Commit>()
   for (const [sha, , made, at, author, committer, names] of rows) {
     const address = addressOf(author), isOwn = own.has(address)
     // Somebody else's commit that a session only copied has their name and their date.
     const isRecorded = !!credited.get(sha)?.recorded && (isMachine(author) || address === committer.toLowerCase() || at === made)
+    const before = parents.get(sha)!.flatMap(parent => commits.get(parent) ?? [])
+    const nth = before[0]?.version.startsWith(`${at} ${address} `) ? before[0].nth + 1 : 0
     commits.set(sha, {
-      sha, parents: parents.get(sha)!.flatMap(parent => commits.get(parent) ?? []), made: Number(made) * 1000, at: Number(at) * 1000, author: address,
-      main: main.has(sha), reached: reached.has(sha), amended: copies.some(({ amended }) => amended.has(sha)), credited: credited.has(sha), counts: credited.has(sha) && (isOwn || isRecorded),
-      theirs: !isOwn && !isRecorded && !isMachine(author), cut: git.cutAt.has(sha),
-      shared: names.split('\n').filter(Boolean).map(mapped).some(name => !own.has(addressOf(name)) && addressOf(name) !== address && isPerson(name)),
+      sha, parents: before, version: `${at} ${address} ${nth}`, nth, made: Number(made) * 1000, at: Number(at) * 1000, author: address,
+      main: main.has(sha), reached: reached.has(sha), amended: copies.some(({ amended }) => amended.has(sha)), credited: credited.has(sha), counts: credited.has(sha) && (isOwn || isRecorded), own: false,
+      theirs: !isOwn && !isRecorded && isPerson(author), cut: git.cutAt.has(sha),
+      shared: names.split('\n').filter(Boolean).map(mapped).some(name => !own.has(addressOf(name)) && addressOf(name) !== address && isPerson(name))
+        || !!credited.get(sha)?.parts.some(part => !kept.has(part)),
       files: [], sum: 0,
     })
   }
+  const versions = new Set([...commits.values()].flatMap(({ counts, version }) => counts ? [version] : []))
+  for (const commit of commits.values()) commit.own = versions.has(commit.version)
   return [...commits.values()]
 }
 
@@ -171,16 +194,37 @@ async function readFiles(git: Objects, commits: readonly Commit[]): Promise<(pat
 }
 
 /**
+ * The main that is furthest along: of the server's, as each copy last fetched
+ * it, the one that has the others in it, or else more commits of its own. A
+ * local one takes its place only if it has that in it, so that commits which
+ * went out as a squash don't. Without a server the local ones are all there is.
+ */
+async function mainOf(git: Objects, copies: readonly Copy[]): Promise<string> {
+  const own = async (one: string, other: string) => (await git.list(['rev-list', '--left-right', '--count', `${one}...${other}`]))[0]!.split('\t').map(Number) as [number, number]
+  const tips = copies.flatMap(copy => copy.tips)
+  let main = ''
+  for (const isServer of [true, false]) {
+    const server = main
+    for (const sha of new Set(tips.flatMap(tip => tip.isServer === isServer ? [tip.sha] : []))) {
+      main ||= sha
+      const [ahead, behind] = await own(main, sha)
+      if (behind > ahead && (!server || (await own(server, sha))[0] === 0)) main = sha
+    }
+  }
+  return main
+}
+
+/**
  * Whose the lines are that `credited` commits brought to the main of a
  * project, which `copies` are clones of. All of its history is gone through
  * once, from the first commit on: a line that is added to a file is the one
  * somebody had added to that file before, unless the file has that one, and
  * so it stays with whoever wrote it first.
  */
-export async function whoseLines(copies: readonly Copy[], credited: ReadonlyMap<string, { recorded: boolean }>, ends: readonly number[], deadline: number, onPoint: () => void = () => {}): Promise<Whose> {
-  const tip = copies[0]!.tips[0]!.sha
-  const git = new Objects(copies.map(({ repo }) => repo), tip, deadline)
+export async function whoseLines(copies: readonly Copy[], credited: ReadonlyMap<string, Credit>, ends: readonly number[], deadline: number, onPoint: () => void = () => {}): Promise<Whose> {
+  const git = new Objects(copies.map(({ repo }) => repo), copies[0]!.tips[0]!.sha.length === 64, deadline)
   try {
+    const tip = await mainOf(git, copies)
     const commits = await readCommits(git, copies, tip, credited)
     const fileOf = await readFiles(git, commits)
     const wanted = new Set(commits.flatMap(({ counts, files }) => counts ? files.map(({ path }) => fileOf(path)) : []))
@@ -257,9 +301,10 @@ class History {
   private readonly times = new Map<number, number>()
   /** Files whose lines can't be followed. */
   private readonly lost = new Set<string>()
-  /** Commits of others whose lines a commit that counts brought to main, and commits that brought lines that count. */
-  private readonly others = new Set<Commit>()
+  /** Commits that don't count, by the first one that counts and brought lines of theirs to main; and commits that brought lines that count, or something new to main. */
+  private readonly others = new Map<Commit, Commit>()
   private readonly carriers = new Set<Commit>()
+  private readonly parts = new Map<Commit, string[]>()
 
   constructor(private readonly commits: readonly Commit[], private readonly fileOf: (path: string) => string, private readonly points: readonly string[][]) {
     const asked = commits.flatMap(({ files }) => files.flatMap(({ path, old, blob }) => [...old, blob].map(one => stateOf(fileOf(path), one ?? ''))))
@@ -383,6 +428,7 @@ class History {
       return [{ file, lines, texts, pool, places, free, near, isCopy, keep, had: new Set(old.flatMap(lines => lines ?? [])) }]
     })
     const brought = this.broughtBy(commit, [...telling].flatMap(([first, letters]) => letters >= TELLING ? [first] : []))
+    if (commit.counts) this.parts.set(commit, lastOf([...brought].filter(first => isNobodys(first) && !first.main)))
 
     for (const { file, lines, texts, pool, places, free, near, isCopy, keep, had } of changes) {
       this.turn++
@@ -441,6 +487,7 @@ class History {
 
   private add(line: number, file: File): void {
     const { commit } = file, first = this.first[line]!.commit, had = this.marks[line]! & ON_MAIN
+    if (commit.counts && commit.main && !had) this.carriers.add(commit)
     // Their own commit, made anew after somebody had copied it. Or an older one of theirs that took the line in since.
     if (commit.theirs && !first.theirs && commit.at < first.at) this.marks[line]! |= UNSURE
     if (commit.main) this.marks[line]! |= ON_MAIN
@@ -449,7 +496,7 @@ class History {
     } else if (!isNobodys(first)) {
       if (!had && (!this.holder[line] || this.holder[line].commit.amended)) this.holder[line] = file
       if (commit.reached && !commit.main) this.waiter[line] ??= file
-    } else if (first.theirs && commit.main && !had && !first.main) this.others.add(first)
+    } else if (!first.counts && commit.main && !had && !first.main && !this.others.has(first)) this.others.set(first, commit)
   }
 
   private before: { of: Commit; commits: Set<Commit> } | undefined
@@ -467,8 +514,8 @@ class History {
   }
 
   answer(isCounted: (file: File) => boolean): Whose {
-    const named = ({ sha, at, author }: Commit) => ({ sha, at, version: `${at} ${author}` })
-    const works = new Map(this.commits.filter(({ credited, parents }) => credited && parents.length < 2).map(commit => [commit, { ...named(commit), key: `${commit.at} ${commit.sum}`, added: 0, present: this.points.map(() => 0), waiting: 0, leftOut: 0, why: null } as Work]))
+    const named = ({ sha, at, version }: Commit) => ({ sha, at, version })
+    const works = new Map(this.commits.filter(({ credited, parents }) => credited && parents.length < 2).map(commit => [commit, { ...named(commit), key: `${commit.at} ${commit.sum}`, added: 0, present: this.points.map(() => 0), waiting: 0, leftOut: 0, why: null, parts: this.parts.get(commit) ?? [] } as Work]))
     const counted = new Set<File>()
     for (const [commit, work] of works) {
       if (!commit.counts) {
@@ -494,7 +541,7 @@ class History {
       }
       if (work.added > 0) work.leftOut += unknown
       else if (unknown > 0) work.why = commit.cut ? 'unclear' : 'mixed'
-      else if (adds === 0) work.why = commit.reached && work.leftOut === 0 ? 'no-lines' : null
+      else if (adds === 0 || (commit.main && !this.carriers.has(commit))) work.why = commit.reached && work.leftOut === 0 ? 'no-lines' : null
       else if (!commit.reached && !isElsewhere) work.why = 'dropped'
     }
     for (const [point, states] of this.points.entries()) {
@@ -506,12 +553,22 @@ class History {
         if (file && counted.has(file) && this.marks[line] === ON_MAIN) works.get(file.commit)!.present[point]!++
       }
     }
-    return { works: [...works.values()], others: [...this.others].map(named) }
+    return { works: [...works.values()], others: [...this.others].map(([first, by]) => ({ ...named(first), why: first.theirs ? 'others' : 'no-session', by: by.sha })) }
   }
 }
 
 /** A line that such a commit was the first to add is never counted. */
-const isNobodys = (first: Commit) => first.theirs || first.shared || first.cut
+const isNobodys = (first: Commit) => !first.own || first.shared || first.cut
+
+/** Those of the commits that none of the others was made on top of. */
+function lastOf(commits: readonly Commit[]): string[] {
+  const under = new Set<Commit>()
+  for (const stack = [...commits]; stack.length > 0;) for (const parent of stack.pop()!.parents) if (!parent.main && !under.has(parent)) {
+    under.add(parent)
+    stack.push(parent)
+  }
+  return commits.flatMap(commit => under.has(commit) ? [] : [commit.sha])
+}
 
 /** For each line the place of the next one before it (after it if `way` is -1) that has another text: of several alike git can't tell which one is new. */
 function nextOther(texts: readonly number[], way: 1 | -1): number[] {

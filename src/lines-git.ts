@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFile
 import { devNull, homedir, tmpdir } from 'os'
 import { join, sep } from 'path'
 
-import { listGit, mainTips } from './yield.js'
+import { listGit, mainTips, unreachableCommits } from './yield.js'
 
 /** Longer lines are cut while reading. */
 const LONG_LINE = 64 * 1024
@@ -44,13 +44,13 @@ export class Objects {
   /** Where a shallow clone was cut off: such a commit looks as if it had added every file. */
   readonly cutAt = new Set<string>()
 
-  constructor(repos: readonly string[], tip: string, private readonly deadline: number) {
+  constructor(repos: readonly string[], isSha256: boolean, private readonly deadline: number) {
     if (open.size === 0) for (const signal of SIGNALS) process.once(signal, leave)
     open.add(this)
     for (const name of ['objects/info', 'refs']) mkdirSync(join(this.dir, name), { recursive: true })
     writeFileSync(join(this.dir, 'objects', 'info', 'alternates'), repos.map(repo => `${JSON.stringify(join(repo, 'objects'))}\n`).join(''))
     writeFileSync(join(this.dir, 'HEAD'), 'ref: refs/heads/none\n')
-    writeFileSync(join(this.dir, 'config'), `[core]\nrepositoryformatversion = 1\nbare = true\nquotePath = false\nprecomposeunicode = false\n[mailmap]\nblob = ${tip}:.mailmap\n${tip.length === 64 ? '[extensions]\nobjectformat = sha256\n' : ''}`)
+    writeFileSync(join(this.dir, 'config'), `[core]\nrepositoryformatversion = 1\nbare = true\nquotePath = false\nprecomposeunicode = false\n${isSha256 ? '[extensions]\nobjectformat = sha256\n' : ''}`)
     const shallow = repos.map(repo => join(repo, 'shallow')).find(existsSync)
     if (shallow) {
       copyFileSync(shallow, join(this.dir, 'shallow'))
@@ -126,9 +126,13 @@ export type Copy = {
   /** The ends of its branches, and all that its reflogs still name. */
   heads: string[]
   past: string[]
+  /** What git still has of deleted branches. */
+  unnamed: string[]
   /** Replaced by an amend; in the stash or in a note, and so no work of its own. */
   amended: Set<string>
   aside: Set<string>
+  /** Of the commits asked for, those it has. */
+  here?: ReadonlySet<string>
   /** `Name <address>`, as git would write the author of a commit made here now. */
   people: string[]
 }
@@ -152,7 +156,11 @@ export function copyOf(repo: string): Copy {
   const people = [[repo], ...folders.map(folder => [folder]), ...linksTo(repo).map(link => [repo, '--git-dir', link])].flatMap(([dir, ...from]) => {
     try { return [listGit([...from, 'var', 'GIT_AUTHOR_IDENT'], dir!).replace(/ \d+ [+-]\d+$/, '')] } catch { return [] }
   })
-  return { repo, tips: mainTips(repo), shallow: existsSync(join(repo, 'shallow')), heads, past: past.filter(sha => !aside.has(sha)), amended, aside, people: [...new Set(people)] }
+  const shallow = existsSync(join(repo, 'shallow'))
+  let unnamed: string[] = []
+  // In a shallow copy they have no parents.
+  if (!shallow) try { unnamed = unreachableCommits(repo, repo, new Map()).log.split('\n').filter(Boolean).map(line => line.slice(0, line.indexOf('|'))) } catch { /* it took too long */ }
+  return { repo, tips: mainTips(repo), shallow, unnamed, heads, past: past.filter(sha => !aside.has(sha)), amended, aside, people: [...new Set(people)] }
 }
 
 /** The names a repository has through a linked folder that an `includeIf "gitdir:"` names: git goes by the name it was entered with. */

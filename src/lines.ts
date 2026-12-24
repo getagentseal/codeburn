@@ -3,10 +3,11 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, wri
 import { isAbsolute, join } from 'path'
 
 import { getCodeburnCacheDir } from './cache-dir.js'
-import { toDateString } from './daily-cache.js'
+import { cachedProjectIdentitiesForRange, toDateString } from './daily-cache.js'
 import { copyOf, sweepTemporary, TimeUp, type Copy } from './lines-git.js'
 import { groupBy, whoseLines, type Work } from './lines-whose.js'
 import { emitScanProgress, makeProjectFilter } from './parser.js'
+import { reportUnmatchedProjectPatterns } from './project-filter-warnings.js'
 import { inferSessionProvider } from './session-output.js'
 import { readersOf } from './tools.js'
 import type { DateRange, SessionSummary } from './types.js'
@@ -18,7 +19,7 @@ const MONTHS = 12
 /** The session's own record names the commit it made, so it counts whoever the author is. */
 const RECORDED: readonly YieldEvidence[] = ['recorded', 'confirmed']
 
-export const LINES_LEFT_OUT = ['others', 'mixed', 'no-lines', 'dropped', 'no-main', 'partial-clone', 'gone', 'unreadable', 'unclear', 'time'] as const
+export const LINES_LEFT_OUT = ['others', 'no-session', 'mixed', 'no-lines', 'dropped', 'no-main', 'partial-clone', 'gone', 'unreadable', 'unclear', 'time'] as const
 export type LinesLeftOut = typeof LINES_LEFT_OUT[number]
 
 type Count = { commits: number; added: number }
@@ -47,9 +48,11 @@ export type LinesReport = {
   }
 }
 
-/** A commit a session is credited with. */
-type Known = { sha: string; repo: string; at: number; route: YieldEvidence; provider: string; project: string; projectPath: string; session: string }
-/** The copies of one project, the one whose main moved last first, and which commits of sessions they have. */
+type Whom = { provider: string; project: string; projectPath: string }
+type Member = Whom & { verdict: SessionYield; session: SessionSummary }
+/** A commit a session is credited with, and which commits it was seen to hold whose lines don't count. */
+type Known = Whom & { sha: string; repo: string; at: number; route: YieldEvidence; session: string; parts: string[] }
+/** The copies of one project, and which commits of sessions they have. */
 type Project = { copies: Copy[]; shas: Set<string> }
 
 /** Twelve calendar months, the current one included. */
@@ -64,32 +67,38 @@ export async function computeLines(range: DateRange, provider = 'all', include: 
   const whole = { start: new Date(Math.min(+range.start, +year.start)), end: new Date(Math.max(+range.end, +year.end)) }
   // What is dated after today has no month in the answer yet.
   const isAsked = (at: number) => at >= +range.start && at <= Math.min(+range.end, +year.end)
-  const { entries, sessions, save } = await creditsOf(whole, range, provider, include, exclude)
+  const isProject = makeProjectFilter(include, exclude), readers = readersOf(provider)
+  // Everything is found and handed over whatever is asked, so that the parts add up to the whole.
+  const isWanted = (whom: Whom) => (provider === 'all' || readers.includes(whom.provider)) && isProject(whom)
+  const { entries, unnamed, seen } = await creditsOf(whole)
+  await reportUnmatchedProjectPatterns(seen, include, exclude, () => cachedProjectIdentitiesForRange(whole))
   const known = new Map(strongest(entries, ({ sha }) => sha).map(entry => [entry.sha, entry]))
 
-  const unread: Array<{ reason: LinesLeftOut; sha: string; at: number; version?: string }> = []
+  const unread: Array<{ reason: LinesLeftOut; sha: string; at: number; version?: string; by?: string }> = []
   const leave = (reason: LinesLeftOut, shas: Iterable<string>) => { for (const sha of shas) unread.push({ reason, sha, at: known.get(sha)!.at }) }
-  const places: Project[] = []
+  const copies: Array<{ copy: Copy; own: string[] }> = []
   for (const [repo, list] of groupBy(entries, ({ repo }) => repo)) {
     const own = list.map(({ sha }) => sha)
-    if (!existsSync(repo)) {
-      leave('gone', own)
-      continue
-    }
     try {
-      const copy = copyOf(repo)
-      const here = listGit(['cat-file', '--batch-check=%(objecttype) %(objectname)'], repo, [...known.keys()].join('\n')).split('\n').flatMap(line => line.startsWith('commit ') ? [line.slice('commit '.length)] : [])
-      const shas = new Set(here.filter(sha => !copy.aside.has(sha)))
-      leave('gone', own.filter(sha => !here.includes(sha)))
-      if (isPartialClone(repo)) leave('partial-clone', shas)
-      else if (copy.tips.length === 0) leave('no-main', shas)
-      else places.push({ copies: [copy], shas })
+      if (existsSync(repo)) copies.push({ copy: copyOf(repo), own })
+      else leave('gone', own)
     } catch {
       leave('unreadable', own)
     }
   }
-  const aside = new Set(places.flatMap(({ copies }) => [...copies[0]!.aside]))
-  save(aside, now)
+  const asked = [...known.keys(), ...copies.flatMap(({ copy }) => copy.tips.map(({ sha }) => sha))].join('\n')
+  const places: Project[] = []
+  for (const { copy, own } of copies) try {
+    const here = new Set(listGit(['cat-file', '--batch-check=%(objecttype) %(objectname)'], copy.repo, asked).split('\n').flatMap(line => line.startsWith('commit ') ? [line.slice('commit '.length)] : []))
+    const shas = new Set([...here].filter(sha => known.has(sha) && !copy.aside.has(sha)))
+    leave('gone', own.filter(sha => !here.has(sha)))
+    if (isPartialClone(copy.repo)) leave('partial-clone', shas)
+    else if (copy.tips.length === 0) leave('no-main', shas)
+    else places.push({ copies: [{ ...copy, here }], shas })
+  } catch {
+    leave('unreadable', own)
+  }
+  const aside = new Set(copies.flatMap(({ copy }) => [...copy.aside]))
   const projects = projectsOf(places)
 
   const left = Object.fromEntries(LINES_LEFT_OUT.map(reason => [reason, 0])) as Record<LinesLeftOut, number>
@@ -103,7 +112,7 @@ export async function computeLines(range: DateRange, provider = 'all', include: 
     added: 0, present: 0, commits: 0, repositories: 0,
     byEvidence: Object.fromEntries(YIELD_EVIDENCE.map(route => [route, { commits: 0, added: 0 }])) as Record<YieldEvidence, Count>,
     notOnMain: { commits: 0, added: 0 },
-    leftOut: { lines: 0, commits: left, sessions },
+    leftOut: { lines: 0, commits: left, sessions: unnamed.filter(family => isWanted(family[0]!) && family.some(({ session }) => ran(session, range))).length },
   }
 
   sweepTemporary()
@@ -115,13 +124,16 @@ export async function computeLines(range: DateRange, provider = 'all', include: 
     const tick = () => emitScanProgress({ kind: 'tick', provider: 'lines', done: Math.min(total, index * ends.length + points++), total })
     tick()
     try {
-      const whose = await whoseLines(project.copies, new Map([...project.shas].map(sha => [sha, { recorded: RECORDED.includes(known.get(sha)!.route) }])), ends, deadline, tick)
+      const whose = await whoseLines(project.copies, new Map([...project.shas].map(sha => [sha, { recorded: RECORDED.includes(known.get(sha)!.route), parts: known.get(sha)!.parts }])), ends, deadline, tick)
       works.push(...whose.works.map(work => ({ ...work, project })))
-      for (const { sha, at, version } of whose.others) unread.push({ reason: 'others', sha, at, version })
+      for (const { why, ...other } of whose.others) unread.push({ reason: why, ...other })
     } catch (error) {
       leave(error instanceof TimeUp ? 'time' : 'unreadable', project.shas)
     }
   }
+
+  const parts = new Map(works.map(work => [work.sha, work.parts]))
+  writeCredits(strongest(entries, ({ sha, repo }) => `${sha} ${repo}`).filter(({ sha }) => !aside.has(sha)).map(credit => ({ ...credit, parts: [...new Set([...credit.parts, ...parts.get(credit.sha) ?? []])] })), now)
 
   // The same change in a second project counts once, and a commit that several branches have a version of waits once.
   const homes = new Map<string, Project>()
@@ -129,13 +141,14 @@ export async function computeLines(range: DateRange, provider = 'all', include: 
   for (const { sha, at, key, version, project, why, added, present, leftOut } of works) {
     if (why) unread.push({ reason: why, sha, at, version })
     if (!isAsked(at)) continue
-    if (added === 0) {
-      report.leftOut.lines += leftOut
+    if (added > 0 && (homes.get(key) ?? project) !== project) continue
+    if (added > 0) homes.set(key, project)
+    if (!isWanted(known.get(sha)!)) {
+      if (added > 0) counted.add(version)
       continue
     }
-    if ((homes.get(key) ?? project) !== project) continue
-    homes.set(key, project)
     report.leftOut.lines += leftOut
+    if (added === 0) continue
     const date = new Date(at)
     const month = report.months[(date.getFullYear() - first.getFullYear()) * 12 + date.getMonth() - first.getMonth()]!
     for (const count of [report, month, report.byEvidence[known.get(sha)!.route]]) {
@@ -151,60 +164,70 @@ export async function computeLines(range: DateRange, provider = 'all', include: 
   for (const work of works) {
     if (work.waiting === 0 || homes.has(work.key) || waiting.has(work.key) || !isAsked(work.at)) continue
     waiting.add(work.key)
-    if (!waiting.has(work.version)) report.notOnMain.commits++
+    if (isWanted(known.get(work.sha)!)) {
+      if (!waiting.has(work.version)) report.notOnMain.commits++
+      report.notOnMain.added += work.waiting
+    }
     waiting.add(work.version)
-    report.notOnMain.added += work.waiting
   }
 
   const placed = new Set(works.map(({ sha }) => sha)), listed = new Set<string>()
-  for (const { reason, sha, at, version } of unread) {
-    // What one copy of a project lacks another one may have.
-    if (!isAsked(at) || aside.has(sha) || (!version && placed.has(sha))) continue
+  for (const { reason, sha, at, version, by = sha } of unread) {
+    // What one copy of a project lacks another one may have, and what one version of a commit brought back another one wrote.
+    if (!isAsked(at) || aside.has(sha) || (!version && placed.has(sha)) || (reason === 'no-lines' && counted.has(version!))) continue
     const name = `${reason} ${version ?? sha}`
-    if (!listed.has(name)) left[reason]++
+    if (!listed.has(name) && isWanted(known.get(by)!)) left[reason]++
     listed.add(name)
   }
   return report
 }
 
 /**
- * Copies of one project share commits. They are read as one, so that each
- * commit counts once and what one copy knows holds for all. Git can't look past
- * the end of a shallow copy: that one is read alone, for what no other has.
+ * Copies of one project are read as one, so that each commit counts once and
+ * what one copy knows holds for all. They are those where the main of one is in
+ * the history of another's: of two products that began as one each has a main
+ * of its own. Git can't look past the end of a shallow copy: that one is read
+ * alone, for what no other has.
  */
 function projectsOf(places: readonly Project[]): Project[] {
   const newest = (a: Copy, b: Copy) => b.tips[0]!.at - a.tips[0]!.at || (a.repo < b.repo ? -1 : 1)
+  const holds = (copy: Copy, sha: string) => {
+    if (!copy.here!.has(sha)) return false
+    try { return listGit(['merge-base', '--is-ancestor', sha, copy.tips[0]!.sha], copy.repo) === '' } catch { return false }
+  }
   let projects: Project[] = []
   for (const { copies, shas } of [...places].sort((a, b) => Number(a.copies[0]!.shallow) - Number(b.copies[0]!.shallow))) {
-    const same = projects.filter(project => [...shas].some(sha => project.shas.has(sha)))
-    if (copies[0]!.shallow) projects.push({ copies, shas: new Set([...shas].filter(sha => !same.some(project => project.shas.has(sha)))) })
-    else projects = [...projects.filter(project => !same.includes(project)), { copies: [...copies, ...same.flatMap(({ copies }) => copies)].sort(newest), shas: new Set([...shas, ...same.flatMap(({ shas }) => [...shas])]) }]
+    const [copy] = copies as [Copy]
+    if (copy.shallow) {
+      projects.push({ copies, shas: new Set([...shas].filter(sha => !projects.some(project => project.shas.has(sha)))) })
+      continue
+    }
+    const same = projects.filter(project => project.copies.some(other => holds(copy, other.tips[0]!.sha) || holds(other, copy.tips[0]!.sha)))
+    projects = [...projects.filter(project => !same.includes(project)), { copies: [...copies, ...same.flatMap(({ copies }) => copies)].sort(newest), shas: new Set([...shas, ...same.flatMap(({ shas }) => [...shas])]) }]
   }
   return projects.filter(({ shas }) => shas.size > 0).sort((a, b) => newest(a.copies[0]!, b.copies[0]!))
 }
 
-/** The commits sessions are credited with, those that earlier runs found among them, and how many sessions there are whose commits can't be named. */
-async function creditsOf(whole: DateRange, range: DateRange, provider: string, include: string[], exclude: string[]): Promise<{ entries: Known[]; sessions: number; save: (aside: ReadonlySet<string>, now: Date) => unknown }> {
+/** The commits sessions are credited with, those that earlier runs found among them; the sessions whose commits can't be named, each with its helpers; and every project there is. */
+async function creditsOf(whole: DateRange): Promise<{ entries: Known[]; unnamed: Member[][]; seen: Whom[] }> {
   const found: Known[] = []
-  const families = new Map<string, Array<{ verdict: SessionYield; session: SessionSummary }>>()
-  const summary = await computeYield(whole, provider, include, exclude, ({ commit, route, repo, session, projectPath }) => found.push({
-    sha: commit.sha, repo, at: commit.timestamp.getTime(), route, provider: inferSessionProvider(session), project: session.project, projectPath, session: session.sessionId,
-  }), (family, verdict, session) => families.set(family, [...(families.get(family) ?? []), { verdict, session }]))
-  const ran = ({ firstTimestamp = '', lastTimestamp = firstTimestamp }: SessionSummary) => !(Date.parse(lastTimestamp) < range.start.getTime() || Date.parse(firstTimestamp) > range.end.getTime())
-
+  const families = new Map<string, Member[]>()
+  const whom = (session: SessionSummary, projectPath: string): Whom => ({ provider: inferSessionProvider(session), project: session.project, projectPath })
+  await computeYield(whole, 'all', [], [], ({ commit, route, repo, session, projectPath }) => found.push({
+    sha: commit.sha, repo, at: commit.timestamp.getTime(), route, ...whom(session, projectPath), session: session.sessionId, parts: [],
+  }), (family, verdict, session, projectPath) => families.set(family, [...(families.get(family) ?? []), { verdict, session, ...whom(session, projectPath) }]))
   // Tools delete old sessions, and git what no branch has. What an earlier run found still holds.
   const saved = readCredits()
-  const readers = provider === 'all' ? null : readersOf(provider)
-  const isWanted = makeProjectFilter(include, exclude)
-  const credits = [...found, ...saved.filter(credit => credit.at >= whole.start.getTime() && credit.at <= whole.end.getTime() && isWanted(credit))]
-  const best = new Map(strongest(credits, ({ sha }) => sha).map(({ sha, provider }) => [sha, provider]))
+  const parts = new Map(saved.map(({ sha, parts }) => [sha, parts]))
+  const members = [...families.values()]
   return {
-    entries: credits.filter(({ sha }) => !readers || readers.includes(best.get(sha)!)),
-    sessions: [...families.values()].filter(family => isUnnamed(family.map(({ verdict }) => verdict)) && family.some(({ session }) => ran(session))).length,
-    // With a filter the session with the best evidence may not have been asked.
-    save: (aside, now) => provider === 'all' && include.length + exclude.length === 0 && writeCredits(strongest([...found, ...saved], ({ sha, repo }) => `${sha} ${repo}`).filter(({ sha }) => !aside.has(sha)), now),
+    entries: [...found, ...saved].map(credit => ({ ...credit, parts: parts.get(credit.sha) ?? [] })),
+    unnamed: members.filter(family => isUnnamed(family.map(({ verdict }) => verdict))),
+    seen: members.flat(),
   }
 }
+
+const ran = ({ firstTimestamp = '', lastTimestamp = firstTimestamp }: SessionSummary, { start, end }: DateRange) => !(Date.parse(lastTimestamp) < +start || Date.parse(firstTimestamp) > +end)
 
 /** Of several credits for one thing the one with the best evidence. */
 function strongest(credits: readonly Known[], key: (credit: Known) => string): Known[] {
@@ -213,7 +236,8 @@ function strongest(credits: readonly Known[], key: (credit: Known) => string): K
 
 const LEFT_OUT_WORDS: Record<LinesLeftOut, string> = {
   'others': 'not known to be yours, made while a session ran or taken into a commit of yours',
-  'mixed': 'with somebody else named as an author too, and git does not show whose line is whose',
+  'no-session': 'not known to be from a session, taken into a commit of yours',
+  'mixed': 'with other work in the same commit, as its message or an earlier run says, and git does not show whose line is whose',
   'no-lines': 'that added no lines that count',
   'dropped': 'that no branch has any more and that were not found on main',
   'no-main': 'in repositories with no main branch',
@@ -263,7 +287,7 @@ function isUnnamed(family: readonly SessionYield[]): boolean {
 
 // --- The commits earlier runs found, for sessions their tool has deleted since ---
 
-const CREDITS_VERSION = 3
+const CREDITS_VERSION = 4
 const MAX_CREDITS = 50_000
 const MAX_CREDITS_BYTES = 64 * 1024 * 1024
 const KEPT_FOR_MS = 800 * 24 * 60 * 60 * 1000
@@ -276,7 +300,7 @@ function readCredits(): Known[] {
     const credits = JSON.parse(readFileSync(creditsPath(), 'utf-8')) as unknown
     return Array.isArray(credits) ? credits.filter((credit: Known) => !!credit && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(credit.sha) && Number.isFinite(credit.at)
       && [credit.repo, credit.provider, credit.project, credit.projectPath, credit.session].every(value => typeof value === 'string')
-      && isAbsolute(credit.repo) && YIELD_EVIDENCE.includes(credit.route)) : []
+      && Array.isArray(credit.parts) && credit.parts.every(part => typeof part === 'string') && isAbsolute(credit.repo) && YIELD_EVIDENCE.includes(credit.route)) : []
   } catch {
     return []
   }
@@ -284,7 +308,6 @@ function readCredits(): Known[] {
 
 function writeCredits(credits: readonly Known[], now: Date): void {
   const rows = credits.filter(credit => credit.at > now.getTime() - KEPT_FOR_MS).sort((a, b) => b.at - a.at).slice(0, MAX_CREDITS)
-    .map(({ sha, repo, at, route, provider, project, projectPath, session }): Known => ({ sha, repo, at, route, provider, project, projectPath, session }))
   const tmp = `${creditsPath()}.${randomBytes(6).toString('hex')}.tmp`
   try {
     mkdirSync(getCodeburnCacheDir(), { recursive: true, mode: 0o700 })
