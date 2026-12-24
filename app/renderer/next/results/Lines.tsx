@@ -11,7 +11,7 @@ import { Card, Ghost } from '../overview/Card'
 import { useKept } from '../place'
 import { inRow, sentences } from '../plans/words'
 import { asOfText, monthMarks, monthName, percentText } from '../text'
-import { apart, leftOutOf, mostChanged, strataOf, surenessOf, type Layer, type Strata } from './rules'
+import { apart, leftOutOf, mostChanged, noneOf, strataOf, surenessOf, type Layer, type Strata } from './rules'
 import { counted, countTicks, whole } from './words'
 
 /** Of the lines that sessions committed, how many main still has. */
@@ -31,7 +31,7 @@ export function LinesCard(check: LinesCheck) {
   }
   const since = <><li className="cb-sub">{asOfText(at)}</li>{old && <li className="cb-sub">{t('next.results.lines.since')}</li>}<li><CheckButton check={check} /></li></>
   if (!strata) {
-    const left = leftOutOf(report), none = report.notOnMain.added > 0 ? 'waiting' : left.some(({ id }) => id !== 'sessions') ? 'uncounted' : left.length ? 'unnamed' : 'none'
+    const none = noneOf(report)
     return (
       <Card title={t(`next.results.lines.${none}`)} hint={t('next.results.lines.covers')}>
         <ul className="cb-legend">{since}</ul>

@@ -489,7 +489,7 @@ const CONTRIBUTION_PARTS = 8
 const OVERVIEW_BLOCK = '--overview'
 /** What the Results page takes of an overview answer. */
 type ResultsSource = { current: { calls: number; pullRequests?: unknown }; overview?: { firstDay: string | null; months?: unknown }; hydration?: unknown; stale?: boolean }
-const LINES_FILE = 'lines-results.json'
+const LINES_FILE = 'lines-results.v3.json'
 const BLOCK_AGAIN_MS = 5 * 60_000
 const EXPORT_SAVED_MARKER = 'Exported ('
 const EXPORT_PATH_SEPARATOR = ') to: '
