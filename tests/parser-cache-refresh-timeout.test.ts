@@ -123,6 +123,9 @@ describe('parseAllSessions warm refresh timeout', () => {
       const prompt = { type: 'user', sessionId: 'sess', timestamp: '2026-05-15T09:59:00Z', cwd: '/tmp/proj', message: { role: 'user', content: 'hello' } }
       await writeFile(sessionPath, `${JSON.stringify(prompt)}\n${await readFile(sessionPath, 'utf-8')}`)
     }
+    // With nothing of these days the snapshot is of no use, and the files are read instead.
+    await prompted(7)
+    await writeFile(join(sessionPath, '..', 'shown.jsonl'), (await readFile(sessionPath, 'utf-8')).replaceAll('2026-05-', '2026-08-').replaceAll('msg-7', 'shown').replaceAll('"sess"', '"shown"'))
     await prompted(50)
     await parseAllSessions(undefined, 'claude')
     expect(await complete('claude')).toBe(true)
@@ -131,10 +134,10 @@ describe('parseAllSessions warm refresh timeout', () => {
   })
 
   it('knows the same of the other tools, and that a file last written before the range holds nothing of it', async () => {
-    const folder = join(codexHome, 'sessions', '2026', '05', '15')
-    await mkdir(folder, { recursive: true })
-    const rollout = async (id: string, tokens: number): Promise<string> => {
-      const path = join(folder, `rollout-2026-05-15T10-00-00-${id}.jsonl`), timestamp = '2026-05-15T10:00:00Z'
+    const rollout = async (id: string, tokens: number, month = '05'): Promise<string> => {
+      const folder = join(codexHome, 'sessions', '2026', month, '15')
+      await mkdir(folder, { recursive: true })
+      const path = join(folder, `rollout-2026-${month}-15T10-00-00-${id}.jsonl`), timestamp = `2026-${month}-15T10:00:00Z`
       const usage = { input_tokens: 100, cached_input_tokens: 0, output_tokens: tokens, reasoning_output_tokens: 0, total_tokens: 100 + tokens }
       await writeFile(path, [
         { timestamp, type: 'session_meta', payload: { session_id: id, model: 'gpt-5.5', cwd: '/tmp/proj', originator: 'codex_cli_rs' } },
@@ -144,7 +147,8 @@ describe('parseAllSessions warm refresh timeout', () => {
       return path
     }
     await rollout('a', 50)
-    expect(output(await parseAllSessions(undefined, 'codex'))).toBe(50)
+    await rollout('shown', 3, '08')
+    expect(output(await parseAllSessions(undefined, 'codex'))).toBe(53)
     expect(await complete('codex')).toBe(true)
     const late = await rollout('b', 7)
     expect(await complete('codex')).toBe(false)
