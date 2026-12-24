@@ -25,8 +25,7 @@
 .cb .cb-results-course s { position: absolute; left: 50%; bottom: var(--up); width: 8px; height: 8px; margin: 0 0 -4px -4px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 1.5px var(--tile); }
 .cb .cb-results-course .cb-column:hover s { box-shadow: 0 0 0 2px var(--ink); }
 .cb .cb-results-work { position: relative; }
-.cb .cb-results-work > i { --step: calc((100% - var(--axis)) / var(--n)); position: absolute; left: calc(100% - var(--step) * .92); width: calc(var(--step) * .84); bottom: calc(24px + var(--at) * var(--chart-height)); border-top: 2px solid var(--ink); pointer-events: none; }
-.cb .cb-results-price { width: 14px; border-top: 2px solid var(--ink); }
+.cb .cb-results-work > i { --step: calc((100% - var(--axis)) / var(--n)); position: absolute; left: calc(100% - var(--step) * .92); width: calc(var(--step) * .84); bottom: calc(24px + var(--at) * var(--chart-height)); height: 2px; margin-bottom: -1px; background: var(--series-4); box-shadow: 0 0 0 1.5px var(--tile); pointer-events: none; }
 .cb .cb-results-pair { display: grid; gap: var(--space-12); }
 .cb .cb-results-pair > div { display: grid; grid-template-columns: minmax(0, 1fr) max-content; column-gap: var(--space-14); }
 .cb .cb-results-pair dd { font-weight: 500; }

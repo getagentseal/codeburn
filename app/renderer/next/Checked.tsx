@@ -4,7 +4,7 @@ import type { Check } from './check'
 import { asOfText } from './text'
 
 /** Starts the check, starts it again, or stops it. */
-export function CheckButton({ check, look = 'cb-link' }: { check: Check; look?: 'cb-link' | 'cb-button plain' }) {
+export function CheckButton({ check, look = 'cb-link' }: { check: Pick<Check, 'request' | 'stop'> & { running: unknown; error: unknown; report: unknown }; look?: 'cb-link' | 'cb-button plain' }) {
   return <button type="button" className={look} onClick={check.running ? check.stop : check.request}>{t(check.running ? 'next.over.result.stop' : check.error || check.report ? 'next.over.result.again' : 'next.over.result.check')}</button>
 }
 

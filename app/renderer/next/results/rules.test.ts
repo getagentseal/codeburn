@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { setActiveCurrency } from '../../lib/format'
 import type { Worth } from '../plans/rules'
-import { apart, didOf, leftOutOf, mergedOf, strataOf, surenessOf, toolsOf, workOf } from './rules'
+import { apart, didOf, leftOutOf, mergedOf, mostChanged, strataOf, surenessOf, toolsOf, workOf } from './rules'
 import { evidenceOf, mergedOn, reportOf, sampleReport } from './sample'
 
 const NOW = new Date(2026, 11, 22, 12).getTime()
@@ -28,6 +28,20 @@ describe('the layers', () => {
 
   it('are none without a line', () => {
     expect(strataOf(reportOf({}))).toBeNull()
+  })
+
+  const changed = (written: Parameters<typeof reportOf>[0]) => mostChanged(strataOf(reportOf(written))!, NOW)?.month
+  it('name the month that lost the most, but none of a few lines, and none where it is the current one', () => {
+    expect(changed({ '2026-09': { added: 400, left: [400, 400, 400, 320] }, '2026-10': { added: 400, left: [400, 300, 240] }, '2026-12': { added: 400, left: [380] } })).toBe('2026-10')
+    expect(changed({ '2026-09': { added: 400, left: [400, 400, 400, 400] }, '2026-10': { added: 400, left: [400, 300, 280] }, '2026-12': { added: 100, left: [60] } })).toBeUndefined()
+    expect(changed({ '2026-09': { added: 40, left: [40, 40, 40, 0] }, '2026-10': { added: 400, left: [400, 300, 240] }, '2026-12': { added: 500, left: [500] } })).toBe('2026-10')
+  })
+
+  it('name none that is close to all of them', () => {
+    expect(changed({ '2026-10': { added: 100, left: [90, 89, 88] }, '2026-12': { added: 300, left: [270] } })).toBeUndefined()
+    expect(changed({ '2026-10': { added: 100, left: [100, 100, 100] }, '2026-11': { added: 100, left: [94, 94] } })).toBe('2026-11')
+    expect(changed({ '2026-10': { added: 100, left: [100, 100, 100] }, '2026-11': { added: 100, left: [95, 95] } })).toBeUndefined()
+    expect(changed({ '2026-12': { added: 100, left: [1] } })).toBeUndefined()
   })
 
   it('keep their names apart, inside of the chart', () => {

@@ -8,7 +8,6 @@ import { useRefreshedLabel, type Refreshed } from '../../lib/refreshed'
 import { isShown, PAGES, pageOf, type Section } from '../../pages'
 import { Icon, type IconName } from '../icons'
 import { About } from '../notices/About'
-import { ResultsIcon } from '../results/ResultsIcon'
 import { asOfText } from '../text'
 
 /** What happened, what to do about it, the app itself. */
@@ -20,7 +19,7 @@ const GROUPS: Section[][] = [
 
 const ICONS: Partial<Record<Section, IconName>> = {
   today: 'calendar', overview: 'overview', sessions: 'sessions', spend: 'breakdown', pullRequests: 'pulls', optimize: 'optimize',
-  compare: 'compare', plans: 'plans', plugins: 'plugins', settings: 'settings',
+  compare: 'compare', results: 'results', plans: 'plans', plugins: 'plugins', settings: 'settings',
 }
 
 /** The page a view belongs to, and what it is called in the sidebar and above it. */
@@ -55,7 +54,7 @@ export function Sidebar({ active, onNavigate, refreshed, onRefresh }: {
             title={`${pageName(id)}${chord(KEYS.get(id)!.toUpperCase())}`}
             onClick={() => onNavigate(id)}
           >
-            {id === 'results' ? <ResultsIcon /> : <Icon name={ICONS[id]!} />}
+            <Icon name={ICONS[id]!} />
             <span className="cb-cut">{pageName(id)}</span>
           </button>
         )))}

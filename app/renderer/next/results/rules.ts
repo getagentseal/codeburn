@@ -45,6 +45,14 @@ export function strataOf({ months, points }: LinesReport): Strata | null {
   return { from, days, at, layers, top: Math.max(...sums) }
 }
 
+/** The month that lost the most, when it stands out. The current one is still being written, and a few lines say little. */
+export function mostChanged({ layers }: Strata, now: number): Layer | null {
+  const added = layers.reduce((sum, layer) => sum + layer.added, 0), left = layers.reduce((sum, layer) => sum + layer.left, 0)
+  const shareOf = (layer: Layer) => layer.left / layer.added
+  const lowest = layers.filter(layer => layer.added >= added / 20).sort((a, b) => shareOf(a) - shareOf(b))[0]
+  return lowest && lowest.month !== monthOf(now) && left / added - shareOf(lowest) >= 0.03 ? lowest : null
+}
+
 /** Names of thin layers move apart, so that none covers another. From the bottom up, `at` as well. */
 export function apart(at: number[], gap: number, height: number): number[] {
   const moved = [...at]

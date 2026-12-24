@@ -10,20 +10,20 @@ import { planSummaries } from '../../sections/Plans'
 import { FigureList, type Figure } from '../Figures'
 import { useLinesCheck, type LinesCheck } from '../check'
 import { Bar } from '../frame/Bar'
-import { Stale } from '../notices/Trouble'
+import { Again, Stale } from '../notices/Trouble'
 import { Card, Ghost, Page } from '../overview/Card'
 import { usePlanLooks } from '../overview/side'
 import { readPrices } from '../plans/prices'
 import { worthOf } from '../plans/rules'
 import { shownText } from '../plans/words'
 import { addsUp, moneyText } from '../pulls/rules'
-import { costText, monthName, percentText } from '../text'
+import { asOfText, costText, monthName, percentText } from '../text'
 import { MergedCard, PlansCard, type Go } from './cards'
 import { LinesCard } from './Lines'
 import './results.css'
 import { didOf, mergedOf, monthOf, type Did, type Merged } from './rules'
 import { useResults } from './useResults'
-import { momentOf, whole } from './words'
+import { whole } from './words'
 
 export type ResultsProps = { period: Period; refreshToken?: number; ready?: boolean; /** Some projects are hidden everywhere. */ filtered?: boolean; onNavigate: Go }
 
@@ -58,7 +58,7 @@ export function ResultsPage({ period, refreshToken = 0, ready = true, filtered =
                 {reading && !merged.months.length ? <Ghost label={t('next.results.loading')} /> : <MergedCard pulls={pulls} merged={merged} go={onNavigate} />}
                 {plansKnown ? <PlansCard months={data.months} did={did} worth={worth} why={why} filtered={filtered} now={now} go={onNavigate} /> : <Ghost label={t('next.over.plans.loading')} />}
               </div>
-            ) : error ? <Card title={t('next.results.failed')} hint={cliErrorDisplay(error).message} action={<button type="button" className="cb-button plain" onClick={refresh}>{t('next.plans.again')}</button>} />
+            ) : error ? <Card title={t('next.results.failed')} hint={cliErrorDisplay(error).message} action={<Again onAgain={refresh} />} />
               : <div className="cb-halves"><Ghost label={t('next.results.loading')} /><Ghost label={t('next.results.loading')} /></div>}
           </>}
         </Page>
@@ -71,7 +71,7 @@ function figuresOf({ report, at }: LinesCheck, months: Merged[], did: Did | null
   const figures: Figure[] = [], month = monthOf(now)
   if (report?.added) {
     const { added, present } = report
-    figures.push({ name: t('next.results.figures.lines'), value: percentText(present / added), note: t('next.results.figures.lines.note', { left: whole(present), all: whole(added), when: momentOf(at!) }) })
+    figures.push({ name: t('next.results.figures.lines'), value: percentText(present / added), note: t('next.results.figures.lines.note', { left: whole(present), all: whole(added), when: asOfText(at) }) })
   }
   const last = months.findLast(one => one.cost !== null), here = months.at(-1), before = months.at(-2)
   if (last) figures.push({ name: t('next.results.figures.cost'), value: moneyText(last.cost!, last.guess), note: t('next.results.figures.cost.note', { month: monthName(last.month) }) })

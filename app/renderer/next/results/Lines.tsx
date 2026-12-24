@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 
 import { cliErrorDisplay } from '../../components/CliErrorPanel'
 import { t } from '../../i18n'
@@ -6,39 +6,48 @@ import type { LinesReport } from '../../lib/types'
 import { axisWidth, Grid, useWidth } from '../charts/Columns'
 import { hideTip, tipOn, useMarks, walkMarks } from '../charts/Tip'
 import type { LinesCheck } from '../check'
+import { CheckButton } from '../Checked'
 import { Card, Ghost } from '../overview/Card'
 import { useKept } from '../place'
 import { inRow, sentences } from '../plans/words'
-import { monthMarks, monthName, percentText } from '../text'
-import { apart, leftOutOf, strataOf, surenessOf, type Layer, type Strata } from './rules'
-import { counted, countTicks, momentOf, whole } from './words'
+import { asOfText, monthMarks, monthName, percentText } from '../text'
+import { apart, leftOutOf, mostChanged, strataOf, surenessOf, type Layer, type Strata } from './rules'
+import { counted, countTicks, whole } from './words'
 
 /** Of the lines that sessions committed, how many main still has. */
-export function LinesCard({ report, at, old, looking, running, error, request, stop }: LinesCheck) {
+export function LinesCard(check: LinesCheck) {
+  const { report, at, old, looking, running, error, request, stop } = check
   if (looking && !running) return <Ghost label={t('next.over.loading')} />
   const strata = report && strataOf(report)
-  const dated = (key: string) => sentences([t(key, { when: at === null ? '' : momentOf(at) }), old && t('next.results.lines.since')])
   const asks = running
     ? running.share === null ? t('next.results.lines.finding') : t('next.results.lines.reading', { share: percentText(running.share) })
     : error && (error.message.includes('unknown command') ? t('next.over.old.hint') : t('next.optimize.ship.failed', { reason: cliErrorDisplay(error).message }))
-  const button = <button type="button" className="cb-button plain" onClick={running ? stop : request}>{t(running ? 'next.over.result.stop' : report || error ? 'next.over.result.again' : 'next.results.lines.check')}</button>
   const status = asks && <p className="cb-hint cb-below" role="status">{asks}</p>
   const meter = running?.share != null && <span className="cb-meter" aria-hidden="true"><i style={{ '--v': `${running.share * 100}%` }} /></span>
 
-  if (!report || !strata) {
-    const left = report ? leftOutOf(report) : [], none = report && (report.notOnMain.added > 0 ? 'waiting' : left.some(({ id }) => id !== 'sessions') ? 'uncounted' : left.length ? 'unnamed' : 'none')
+  if (!report) {
+    const button = <button type="button" className="cb-button plain" onClick={running ? stop : request}>{t(running ? 'next.over.result.stop' : error ? 'next.over.result.again' : 'next.results.lines.check')}</button>
+    return <Card className="cb-results-ask" title={t('next.results.lines.ask')} hint={t('next.results.lines.why')} action={button}>{status}{meter}</Card>
+  }
+  const since = <><li className="cb-sub">{asOfText(at)}</li>{old && <li className="cb-sub">{t('next.results.lines.since')}</li>}<li><CheckButton check={check} /></li></>
+  if (!strata) {
+    const left = leftOutOf(report), none = report.notOnMain.added > 0 ? 'waiting' : left.some(({ id }) => id !== 'sessions') ? 'uncounted' : left.length ? 'unnamed' : 'none'
     return (
-      <Card className="cb-results-ask" title={t(none ? `next.results.lines.${none}` : 'next.results.lines.ask')} hint={none ? dated('next.results.lines.covers') : t('next.results.lines.why')} action={button}>
+      <Card title={t(`next.results.lines.${none}`)} hint={t('next.results.lines.covers')}>
+        <ul className="cb-legend">{since}</ul>
         {status}{meter}
-        {report && <Terms report={report} />}
+        <Terms report={report} />
       </Card>
     )
   }
-  const one = strata.layers.length === 1
+  const one = strata.layers.length === 1 ? strata.layers[0]! : null, most = one ? null : mostChanged(strata, Date.now()), name = t('next.results.lines.title')
   return (
-    <Card title={one ? t('next.results.lines.one', { month: monthName(strata.layers[0]!.month) }) : t('next.results.lines.title')} hint={dated(one ? 'next.results.lines.one.hint' : 'next.results.lines.hint')} action={button}>
+    <Card
+      title={one ? t('next.results.lines.one', { month: monthName(one.month) }) : most ? t('next.results.lines.most', { month: monthName(most.month), share: percentText(most.left / most.added) }) : name}
+      hint={one ? t('next.results.lines.one.hint') : sentences([!!most && name, t('next.results.lines.hint')])}
+    >
+      {one ? <Bar layer={one}>{since}</Bar> : <><Layers strata={strata} label={name} /><ul className="cb-legend">{since}</ul></>}
       {status}{meter}
-      {one ? <Bar layer={strata.layers[0]!} /> : <Layers strata={strata} label={t('next.results.lines.title')} />}
       <Terms report={report} />
     </Card>
   )
@@ -91,12 +100,12 @@ function Layers({ strata, label }: { strata: Strata; label: string }) {
 }
 
 /** With one month there is no course yet: what is left, and what is not. */
-function Bar({ layer: { added, left } }: { layer: Layer }) {
+function Bar({ layer: { added, left }, children }: { layer: Layer; children: ReactNode }) {
   const parts = [{ id: 'left', count: left, color: 'var(--accent)' }, { id: 'gone', count: added - left, color: 'var(--series-rest)' }].filter(({ count }) => count > 0)
   return (
     <>
       <span className="cb-share big" aria-hidden="true">{parts.map(({ id, count, color }) => <i key={id} style={{ '--v': `${count / added * 100}%`, '--c': color }} />)}</span>
-      <ul className="cb-legend">{parts.map(({ id, count, color }) => <li key={id}><i className="cb-dot" style={{ '--c': color }} />{t(`next.results.lines.${id}`)}<span className="cb-sub">{whole(count)}, {percentText(count / added)}</span></li>)}</ul>
+      <ul className="cb-legend">{parts.map(({ id, count, color }) => <li key={id}><i className="cb-dot" style={{ '--c': color }} />{t(`next.results.lines.${id}`)}<span className="cb-sub">{whole(count)}, {percentText(count / added)}</span></li>)}{children}</ul>
     </>
   )
 }

@@ -8,6 +8,7 @@ const GLYPHS = {
   pulls: <><circle cx="5.25" cy="4.75" r="2"/><path d="M5.25 6.75v6.5"/><circle cx="5.25" cy="15.25" r="2"/><path d="M10.25 4.75h1.5a3 3 0 0 1 3 3v5.5M12 2.5L9.75 4.75 12 7"/><circle className="on" cx="14.75" cy="15.25" r="2"/></>,
   optimize: <><path d="M3 4.5l4.75 4.75 2.75-2.5 3.75 4.25"/><circle className="on" cx="15.5" cy="12.5" r="1.75"/><path d="M3 16.75h14"/></>,
   compare: <><rect x="2.75" y="5" width="4.5" height="10" rx="1.2"/><path d="M10 2.75v14.5"/><rect className="on" x="12.75" y="5" width="4.5" height="10" rx="1.2"/></>,
+  results: <><path d="M3 16.75h14M3 13.25l4.25-3.5 2.75 2 4-4.75"/><circle className="on" cx="15.25" cy="5" r="1.75"/></>,
   plans: <><rect x="2.5" y="4.25" width="15" height="11.5" rx="2.25"/><rect className="in" x="2.5" y="7" width="15" height="2.75"/><path d="M5.5 12.75h2.5"/></>,
   plugins: <><path d="M7.25 2.75v3.5M12.75 2.75v3.5"/><path className="on" d="M4.75 6.5h10.5v2.75a5.25 5.25 0 0 1-10.5 0z"/><path d="M10 14.5v3"/></>,
   settings: <><path d="M3 6.25h5M13.5 6.25H17M3 13.75h3M11.5 13.75H17"/><circle className="on" cx="10.75" cy="6.25" r="2.25"/><circle cx="8.75" cy="13.75" r="2.25"/></>,

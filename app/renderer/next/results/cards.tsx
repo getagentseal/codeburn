@@ -135,7 +135,7 @@ function Work({ work, price }: { work: Worked[]; price: number | null }) {
     return {
       key: month.month, values: [month.cost], sum: month.cost, amount: now && over ? '' : amount, tick: monthName(month.month, 'short'), now,
       label: [name, amount, paid && `${t('next.plans.legend.price')} ${paid}`].filter(Boolean).join(', '),
-      tip: () => ({ name, amount, ...(paid ? { lines: [{ name: t('next.plans.legend.price'), amount: paid, color: 'var(--ink)' }] } : {}) }),
+      tip: () => ({ name, amount, ...(paid ? { lines: [{ name: t('next.plans.legend.price'), amount: paid, color: 'var(--series-4)' }] } : {}) }),
     }
   })
   return (
@@ -144,7 +144,7 @@ function Work({ work, price }: { work: Worked[]; price: number | null }) {
         <Columns label={t('next.results.plans.months')} columns={columns} colors={[{ color: 'var(--accent)' }]} ticks={ticks} average={null} from="end" />
         {price !== null && <i aria-hidden="true" />}
       </div>
-      <ul className="cb-legend"><li><i className="cb-dot" style={{ '--c': 'var(--accent)' }} />{t('next.plans.legend.work')}</li>{price !== null && <li><i className="cb-results-price" />{t('next.plans.legend.price')}</li>}</ul>
+      <ul className="cb-legend"><li><i className="cb-dot" style={{ '--c': 'var(--accent)' }} />{t('next.plans.legend.work')}</li>{price !== null && <li><i className="cb-stroke" style={{ '--c': 'var(--series-4)' }} />{t('next.plans.legend.price')}</li>}</ul>
     </>
   )
 }

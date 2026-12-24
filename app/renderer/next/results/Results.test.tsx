@@ -44,6 +44,8 @@ const click = async (name: RegExp | string) => { fireEvent.click(screen.getByRol
 const text = () => document.body.textContent!
 const titles = () => [...document.querySelectorAll('h2')].map(title => title.textContent)
 const card = (title: RegExp) => screen.getByText(title, { selector: 'h2' }).closest<HTMLElement>('.cb-tile')!
+const lines = () => document.querySelector('.cb-results-strata')!.closest<HTMLElement>('.cb-tile')!
+const checkedAt = () => screen.getByText(/^as of/).textContent
 const figures = () => [...document.querySelectorAll('.cb-figures > div')].map(figure => [...figure.children].map(part => part.textContent))
 const marks = (root: Element) => [...root.querySelectorAll('[data-mark]')].map(mark => mark.getAttribute('aria-label'))
 const terms = () => Object.fromEntries([...document.querySelectorAll('.cb-terms > div')].map(term => [...term.children].map(part => part.textContent)))
@@ -76,7 +78,7 @@ describe('the figures', () => {
   it('say what came back, and what each number covers', async () => {
     await show()
     expect(figures()).toEqual([
-      ['Lines still in your code', '83%', '330 of 400 lines, checked Dec 22, 09:05'],
+      ['Lines still in your code', '83%', '330 of 400 lines, as of 09:05'],
       ['A merged pull request', '$5.00', 'On average in December'],
       ['Merged pull requests', '2', 'December so far, 0 in November'],
       ['Work your plans did', '$364.70', 'At API prices, December so far'],
@@ -118,10 +120,12 @@ describe('the figures', () => {
 describe('the lines', () => {
   it('stand by the month they were written, each with what is left', async () => {
     await show()
-    const own = card(/^Lines still in your code, by the month/)
+    const own = lines()
+    expect(titles()[0]).toBe('Lines from October changed the most, 60% are left')
     expect(marks(own)).toEqual(['October, 60%, 60 of 100 lines still there', 'December, 90%, 270 of 300 lines still there'])
     expect(own.querySelectorAll('svg path')).toHaveLength(2)
-    expect(own.textContent).toContain('A layer gets thinner when its lines are changed or removed. Last check: Dec 22, 09:05')
+    expect(own.textContent).toContain('Lines still in your code, by the month they were written. A layer gets thinner when its lines are changed or removed')
+    expect(checkedAt()).toBe('as of 09:05')
     expect(terms()).toEqual({ Counted: '3 commits in 2 repositories, from the last 12 months', 'How commits were found': '100% matched to a commit' })
     expect(within(own).queryByText('What is left out')).toBeNull()
     fireEvent.pointerEnter(own.querySelectorAll('path')[1]!)
@@ -139,7 +143,7 @@ describe('the lines', () => {
     checked(reportOf({ '2026-10': { added: 1000, left: [900, 700, left] }, '2026-12': { added: 300, left: [270] } }))
     await show()
     expect(document.querySelector('.cb-results-strata')!.classList.contains('words')).toBe(words)
-    expect(marks(card(/^Lines still/))[0]).toBe(`October, ${words ? 'under 1' : left / 10}%, ${left} of 1,000 lines still there`)
+    expect(marks(lines())[0]).toBe(`October, ${words ? 'under 1' : left / 10}%, ${left} of 1,000 lines still there`)
   })
 
   it('draw each layer from the start of its month to the day of the check', async () => {
@@ -154,7 +158,7 @@ describe('the lines', () => {
 
   it('go by the arrow keys, with one stop of the Tab key', async () => {
     await show()
-    const [first, second] = [...card(/^Lines still/).querySelectorAll<HTMLElement>('[data-mark]')]
+    const [first, second] = [...lines().querySelectorAll<HTMLElement>('[data-mark]')]
     expect([first!.tabIndex, second!.tabIndex]).toEqual([0, -1])
     act(() => first!.focus())
     fireEvent.keyDown(first!, { key: 'ArrowDown' })
@@ -162,12 +166,19 @@ describe('the lines', () => {
     expect(tip()).toContain('December')
   })
 
+  it('name no month when none stands out', async () => {
+    checked(reportOf({ '2026-10': { added: 100, left: [90, 89, 88] }, '2026-12': { added: 300, left: [270] } }))
+    await show()
+    expect(titles()[0]).toBe('Lines still in your code, by the month they were written')
+    expect(lines().querySelector('.cb-hint')!.textContent).toBe('A layer gets thinner when its lines are changed or removed')
+  })
+
   it('are one bar in the first month', async () => {
     checked(reportOf({ '2026-12': { added: 300, left: [270] } }))
     await show()
     const own = card(/^What is left of the lines written in December$/)
     expect(own.querySelector('svg path')).toBeNull()
-    expect(own.querySelector('.cb-legend')!.textContent).toBe('Still there270, 90%Changed or removed30, 10%')
+    expect(own.querySelector('.cb-legend')!.textContent).toMatch(/^Still there270, 90%Changed or removed30, 10%as of 09:05/)
     expect(own.textContent).toContain('From the second month on')
   })
 
@@ -202,7 +213,7 @@ describe('the lines', () => {
     const none = reportOf({})
     checked({ ...none, ...over, leftOut: { ...none.leftOut, ...over.leftOut, commits: { ...none.leftOut.commits, ...over.leftOut?.commits } } })
     await show()
-    expect(card(new RegExp(`^${title}$`)).textContent).toContain('The last 12 months. Last check: Dec 22, 09:05')
+    expect(card(new RegExp(`^${title}$`)).textContent).toMatch(/The last 12 monthsas of 09:05/)
     expect(figures().map(([name]) => name)).not.toContain('Lines still in your code')
     expect(text()).not.toContain('0%')
   })
@@ -220,7 +231,7 @@ describe('the check', () => {
     expect(titles()).toHaveLength(3)
     await click('Count the lines')
     expect(bridge.getLines).toHaveBeenCalledTimes(1)
-    expect(figures()[0]).toEqual(['Lines still in your code', '83%', '330 of 400 lines, checked Dec 22, 12:00'])
+    expect(figures()[0]).toEqual(['Lines still in your code', '83%', '330 of 400 lines, as of 12:00'])
     expect(screen.getByRole('button', { name: 'Check again' })).toBeInTheDocument()
     expect(heard.size).toBe(0)
   })
@@ -280,15 +291,16 @@ describe('the check', () => {
     expect(bridge.stopLines).toHaveBeenCalledTimes(1)
     await act(async () => { fail({ kind: 'nonzero', message: 'stopped' }) })
     expect(text()).not.toContain('could not be read')
-    expect(card(/^Lines still in your code/).textContent).toContain('Last check: Dec 22, 09:05')
+    expect(checkedAt()).toBe('as of 09:05')
   })
 
   it('says of an earlier check that it misses what changed since, until it runs again', async () => {
     checked(sampleReport())
     await show()
-    expect(card(/^Lines still in your code/).textContent).toContain("Last check: Dec 22, 09:05. What changed since then isn't in it")
+    expect(checkedAt()).toBe('as of 09:05')
+    expect(lines().textContent).toContain("What changed since then isn't in it")
     await click('Check again')
-    expect(card(/^Lines still in your code/).textContent).toContain('Last check: Dec 22, 12:00')
+    expect(checkedAt()).toBe('as of 12:00')
     expect(text()).not.toContain('What changed since')
   })
 
@@ -479,7 +491,7 @@ describe('the plans', () => {
     await show()
     expect(own().textContent).toContain('$150.00 of work at API prices since each last renewed, against $100.00 for a whole month')
     expect(marks(own())).toEqual(['November, $200.00', 'December, $364.70'])
-    expect(own().querySelector('.cb-results-price')).toBeNull()
+    expect(own().querySelector('.cb-results-work > i, .cb-stroke')).toBeNull()
   })
 
   it.each([
@@ -542,7 +554,7 @@ describe('the page', () => {
     bridge.getResults!.mockRejectedValueOnce({ kind: 'nonzero', message: 'out of memory' })
     await show()
     expect(card(/^Pull requests and plans could not be read$/).textContent).toContain('out of memory')
-    expect(titles()[0]).toContain('Lines still in your code')
+    expect(titles()[0]).toContain('Lines from October')
     await click('Try again')
     expect(titles()).toHaveLength(3)
   })
