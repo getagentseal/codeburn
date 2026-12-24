@@ -55,6 +55,29 @@ const toolNameMap: Record<string, string> = {
 // distinguishing "coding" vs "exploration" vs "planning" work.
 const IGNORED_TOOLS = new Set(['suggest_followups', 'end_turn'])
 
+// Freebuff is the same CLI as Codebuff and writes to the same folders, so the
+// folder cannot tell them apart. The root agent can: every free-tier root id
+// starts with `base2-free` or `base3-free` (FREEBUFF_ROOT_AGENT_IDS in
+// Freebuff's common/src/constants/free-agents.ts). The id is stored as
+// `runState.sessionState.mainAgentState.agentType`, sometimes with a
+// `codebuff/` publisher prefix or an `@version` suffix.
+export type ManicodeKind = 'codebuff' | 'freebuff'
+
+const FREEBUFF_ROOT_PREFIXES = ['base2-free', 'base3-free'] as const
+
+export function isFreebuffAgent(agentType: string | null | undefined): boolean {
+  if (!agentType) return false
+  let id = agentType.trim()
+  const slash = id.lastIndexOf('/')
+  if (slash !== -1) {
+    if (id.slice(0, slash) !== 'codebuff') return false
+    id = id.slice(slash + 1)
+  }
+  const at = id.indexOf('@')
+  if (at !== -1) id = id.slice(0, at)
+  return FREEBUFF_ROOT_PREFIXES.some(prefix => id === prefix || id.startsWith(`${prefix}-`))
+}
+
 type CodebuffUsage = {
   inputTokens?: number
   input_tokens?: number
@@ -131,7 +154,12 @@ export function getCodebuffRootSet(override?: string): string[] {
   const envPath = process.env['CODEBUFF_DATA_DIR']
   if (envPath && envPath.trim()) return [envPath]
   const configDir = join(homedir(), '.config')
-  return CHANNELS.map(channel => join(configDir, channel))
+  const roots: string[] = CHANNELS.map(channel => join(configDir, channel))
+  // The CLI writes here instead of ~/.config/manicode when it is set. Older
+  // chats stay in the default folders, so walk both.
+  const freebuffDir = process.env['FREEBUFF_CONFIG_DIR']
+  if (freebuffDir && freebuffDir.trim() && !roots.includes(freebuffDir)) roots.push(freebuffDir)
+  return roots
 }
 
 function pickNumber(...vals: Array<number | undefined>): number | undefined {
@@ -215,13 +243,13 @@ function collectBlockTools(blocks: CodebuffBlock[] | undefined, acc: { tools: st
   }
 }
 
-function resolveModel(meta: CodebuffMetadata | undefined, stashedModel: string | null): string {
+function resolveModel(meta: CodebuffMetadata | undefined, stashedModel: string | null, kind: ManicodeKind): string {
   const direct = meta?.model ?? meta?.modelId ?? meta?.codebuff?.model
   if (direct) return direct
   if (stashedModel) return stashedModel
   const agentType = extractAgentType(meta)
-  if (agentType) return `codebuff-${agentType}`
-  return 'codebuff'
+  if (agentType) return `${kind}-${agentType}`
+  return kind
 }
 
 function usageFromHistory(meta: CodebuffMetadata | undefined): {
@@ -253,7 +281,7 @@ async function readJson<T>(filePath: string): Promise<T | null> {
   }
 }
 
-async function discoverChannel(root: string): Promise<SessionSource[]> {
+async function discoverChannel(root: string, kind: ManicodeKind): Promise<SessionSource[]> {
   const sources: SessionSource[] = []
   const projectsDir = join(root, 'projects')
 
@@ -291,17 +319,24 @@ async function discoverChannel(root: string): Promise<SessionSource[]> {
       const cwd = extractCwd({ runState: runState ?? undefined })
       const project = cwd ? basename(cwd) : projectName
 
-      sources.push({ path: chatDir, project, provider: 'codebuff' })
+      // Both providers walk the same folders; each keeps only its own chats
+      // so no session is counted twice.
+      const sessionKind: ManicodeKind = isFreebuffAgent(extractAgentType({ runState: runState ?? undefined }))
+        ? 'freebuff'
+        : 'codebuff'
+      if (sessionKind !== kind) continue
+
+      sources.push({ path: chatDir, project, provider: kind })
     }
   }
 
   return sources
 }
 
-async function discoverSessionsInRoots(roots: string[]): Promise<SessionSource[]> {
+async function discoverSessionsInRoots(roots: string[], kind: ManicodeKind): Promise<SessionSource[]> {
   const results: SessionSource[] = []
   for (const root of roots) {
-    results.push(...await discoverChannel(root))
+    results.push(...await discoverChannel(root, kind))
   }
   return results
 }
@@ -333,6 +368,7 @@ function extractChannelFromChatDir(chatDir: string): string | null {
 function createParser(source: SessionSource, seenKeys: Set<string>): SessionParser {
   return {
     async *parse(): AsyncGenerator<ParsedProviderCall> {
+      const kind: ManicodeKind = source.provider === 'freebuff' ? 'freebuff' : 'codebuff'
       const chatDir = source.path
       const chatId = basename(chatDir)
       const channel = extractChannelFromChatDir(chatDir)
@@ -377,16 +413,46 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
           continue
         }
 
-        const model = resolveModel(msg.metadata, stashedModel)
+        const model = resolveModel(msg.metadata, stashedModel, kind)
         const timestamp = coerceTimestamp(msg.timestamp ?? msg.metadata?.timestamp) || fallbackTs
 
         const dedupId = msg.id ?? String(idx)
-        const dedupKey = `codebuff:${chatDir}:${dedupId}`
+        const dedupKey = `${kind}:${chatDir}:${dedupId}`
         if (seenKeys.has(dedupKey)) continue
         seenKeys.add(dedupKey)
 
         const acc = { tools: [] as string[], bash: [] as string[] }
         collectBlockTools(msg.blocks, acc)
+
+        // Freebuff's free tier costs the user nothing: keep the tokens, record
+        // $0 as plan-covered usage, and never turn its credits into dollars.
+        // costFromBilling keeps the $0 through the session cache instead of
+        // re-pricing it from tokens.
+        if (kind === 'freebuff') {
+          yield {
+            provider: 'freebuff',
+            model,
+            inputTokens: usage.input,
+            outputTokens: usage.output,
+            cacheCreationInputTokens: usage.cacheWrite,
+            cacheReadInputTokens: usage.cacheRead,
+            cachedInputTokens: usage.cacheRead,
+            reasoningTokens: 0,
+            webSearchRequests: 0,
+            costUSD: 0,
+            costFromBilling: true,
+            billing: 'subscription',
+            tools: acc.tools,
+            bashCommands: acc.bash,
+            timestamp,
+            speed: 'standard',
+            deduplicationKey: dedupKey,
+            userMessage: pendingUserMessage,
+            sessionId,
+          }
+          pendingUserMessage = ''
+          continue
+        }
 
         // Prefer calculated cost from tokens when available (multi-provider
         // models routed through Codebuff still show up in LiteLLM); otherwise
@@ -422,12 +488,14 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
   }
 }
 
-export function createCodebuffProvider(baseDir?: string): Provider {
+// Codebuff and Freebuff share folders and file format; `kind` decides which
+// chats each provider keeps and how they are priced.
+export function createManicodeProvider(kind: ManicodeKind, baseDir?: string): Provider {
   const roots = getCodebuffRootSet(baseDir)
 
   return {
-    name: 'codebuff',
-    displayName: 'Codebuff',
+    name: kind,
+    displayName: kind === 'freebuff' ? 'Freebuff' : 'Codebuff',
 
     modelDisplayName(model: string): string {
       return ownValue(modelDisplayNames, model) ?? model
@@ -442,13 +510,17 @@ export function createCodebuffProvider(baseDir?: string): Provider {
     },
 
     async discoverSessions(): Promise<SessionSource[]> {
-      return discoverSessionsInRoots(roots)
+      return discoverSessionsInRoots(roots, kind)
     },
 
     createSessionParser(source: SessionSource, seenKeys: Set<string>): SessionParser {
       return createParser(source, seenKeys)
     },
   }
+}
+
+export function createCodebuffProvider(baseDir?: string): Provider {
+  return createManicodeProvider('codebuff', baseDir)
 }
 
 export const codebuff = createCodebuffProvider()
