@@ -701,6 +701,8 @@ const ofCodex = (session: SessionSummary): SessionSummary => {
   for (const turn of session.turns) for (const call of turn.assistantCalls) call.provider = 'codex'
   return session
 }
+/** Lines that say enough to be told from others, `from` one number `to` another. */
+const code = (tag: string, from: number, to: number) => Array.from({ length: to - from }, (_, i) => `const ${tag}${from + i} = readInvoice(${from + i})\n`).join('')
 
 const CASES: Array<[name: string, want: string[], make: (run: Run, dir: string) => unknown]> = [
   // Lines of somebody else in a commit of the person.
@@ -1187,12 +1189,71 @@ const CASES: Array<[name: string, want: string[], make: (run: Run, dir: string) 
     return run(beside(dir, '2026-04-10'))
   }]),
 
-  ...(['a deleted file', 'a revert'] as const).map((what): typeof CASES[number] => [`${what} of somebody else brought back`, ['0/0, 1 no-lines'], (run, dir) => {
+  ['a file and a folder of somebody else, copied as they are', ['0/0, 2 no-lines'], (run, dir) => {
+    mkdirSync(join(dir, 'web'))
+    put(dir, { 'billing.ts': code('bill', 0, 50), 'web/a.ts': code('a', 0, 20), 'web/b.ts': code('b', 0, 20) })
+    commit(dir, '2026-04-01', {}, 'main', BO)
+    put(dir, { 'invoice.ts': code('bill', 0, 50) })
+    commit(dir, '2026-04-10', {})
+    mkdirSync(join(dir, 'admin'))
+    put(dir, { 'admin/a.ts': code('a', 0, 20), 'admin/b.ts': code('b', 0, 20) })
+    commit(dir, '2026-04-11', {})
+    return run(beside(dir, '2026-04-10', '2026-04-11'))
+  }],
+  ['a file of the person, copied by somebody else and then deleted', ['50/50'], (run, dir) => {
+    put(dir, { 'billing.ts': code('bill', 0, 50) })
+    commit(dir, '2026-04-10', {})
+    put(dir, { 'invoice.ts': code('bill', 0, 50) })
+    commit(dir, '2026-04-11', {}, 'main', BO)
+    git(dir, ['rm', '-q', 'billing.ts'])
+    commit(dir, '2026-04-12', {}, 'main', BO)
+    return run(beside(dir, '2026-04-10'))
+  }],
+  ...([['somebody else', BO, '2/2'], ['the person', undefined, '302/302']] as const).map(([who, by, want]): typeof CASES[number] => [`a file of ${who} split into three by a session`, [want], (run, dir) => {
+    put(dir, { 'big.ts': code('big', 0, 300) })
+    commit(dir, '2026-04-01', {}, 'main', by)
+    put(dir, { 'big.ts': 'export * from one\nexport * from two\n', 'one.ts': code('big', 0, 100), 'two.ts': code('big', 100, 200), 'three.ts': code('big', 200, 300) })
+    commit(dir, '2026-04-10', {})
+    return run(beside(dir, ...by ? [] : ['2026-04-01'], '2026-04-10'))
+  }]),
+  ['a function of the person, moved by somebody else to a file no session touched', ['60/60', '60/60', '60/50'], async (run, dir) => {
+    put(dir, { 'util.ts': code('util', 0, 40) })
+    commit(dir, '2026-04-01', {}, 'main', BO)
+    put(dir, { 'mine.ts': code('mine', 0, 60) })
+    commit(dir, '2026-04-10', {})
+    await run(beside(dir, '2026-04-10'))
+    put(dir, { 'mine.ts': code('mine', 0, 20) + code('mine', 40, 60), 'util.ts': code('util', 0, 10) + code('mine', 20, 40) + code('util', 10, 40) })
+    commit(dir, '2026-04-11', {}, 'main', BO)
+    await run(beside(dir, '2026-04-10'))
+    put(dir, { 'util.ts': code('util', 0, 10) + code('mine', 30, 40) + code('util', 10, 40) })
+    commit(dir, '2026-04-12', {}, 'main', BO)
+    return run(beside(dir, '2026-04-10'))
+  }],
+  ['moved between files on a branch, then squashed', ['94/94'], (run, dir) => {
+    put(dir, { 'one.ts': code('one', 0, 60), 'two.ts': code('two', 0, 30) })
+    commit(dir, '2026-04-10', {})
+    put(dir, { 'one.ts': code('one', 0, 30) + code('one', 50, 60), 'two.ts': code('two', 0, 30) + code('one', 30, 50) + 'const more = 1\n' })
+    commit(dir, '2026-04-11', {}, 'feat')
+    git(dir, ['switch', '-q', 'main'])
+    commit(dir, '2026-04-12', { 'z.ts': 3 }, 'main', BO)
+    squash(dir, 'feat', '2026-04-13')
+    put(dir, { 'three.ts': code('three', 0, 3) })
+    commit(dir, '2026-04-14', {})
+    return run(beside(dir, '2026-04-10', '2026-04-11', '2026-04-14'))
+  }],
+  ['short lines that leave one file and are in another one', ['2/2'], (run, dir) => {
+    put(dir, { 'a.ts': 'one\n{\n}\nthree\n', 'b.ts': 'four\n' })
+    commit(dir, '2026-04-01', {}, 'main', BO)
+    put(dir, { 'a.ts': 'one\nthree\n', 'b.ts': 'four\n{\n}\n' })
+    commit(dir, '2026-04-10', {})
+    return run(beside(dir, '2026-04-10'))
+  }],
+  ...(['a deleted file', 'a deleted file under another name', 'a revert'] as const).map((what): typeof CASES[number] => [`${what} of somebody else brought back`, ['0/0, 1 no-lines'], (run, dir) => {
     commit(dir, '2026-04-01', { 'b.ts': 100 }, 'main', BO)
     git(dir, [...as(BO), 'revert', '--no-edit', 'HEAD'], '2026-04-02T10:30:00Z')
     if (what === 'a revert') git(dir, ['revert', '--no-edit', 'HEAD'], '2026-04-10T10:30:00Z')
     else {
-      put(dir, { 'b.ts': several('b.ts', 100) })
+      put(dir, { [what === 'a deleted file' ? 'b.ts' : 'c.ts']: several('b.ts', 100) })
       commit(dir, '2026-04-10', {})
     }
     return run(beside(dir, '2026-04-10'))
