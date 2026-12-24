@@ -484,8 +484,8 @@ private struct GeneralSettingsTab: View {
                         .foregroundStyle(.secondary)
                 }
                 Picker(L("Accent"), selection: Binding(
-                    get: { store.accentPreset },
-                    set: { store.accentPreset = $0 }
+                    get: { ThemeState.shared.preset },
+                    set: { ThemeState.shared.preset = $0 }
                 )) {
                     ForEach(AccentPreset.allCases) { preset in
                         Text(preset.displayLabel).tag(preset)

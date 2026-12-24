@@ -32,13 +32,11 @@
 "Romanian Leu" = "ルーマニアレウ";
 "Russian Ruble" = "ロシアルーブル";
 "All" = "すべて";
-"Plan" = "プラン";
 "Trend" = "トレンド";
 "Forecast" = "予測";
 "Calendar" = "カレンダー";
 "Pulse" = "パルス";
 "Stats" = "統計";
-"Optimize" = "最適化";
 "Today" = "今日";
 "7D" = "7日";
 "30D" = "30日";
@@ -50,18 +48,12 @@
 "6 Months" = "6か月間";
 "Lifetime" = "累計";
 
-/* MARK: Scope toggle */
-"Local" = "ローカル";
-"Combined" = "合算";
-
 /* MARK: Accent presets */
 "Ember" = "エンバー";
 "Blue" = "ブルー";
 "Purple" = "パープル";
 "Pink" = "ピンク";
 "Red" = "レッド";
-"Orange" = "オレンジ";
-"Yellow" = "イエロー";
 "Green" = "グリーン";
 "Graphite" = "グラファイト";
 
@@ -216,7 +208,6 @@
 
 /* MARK: Popover chrome, header, footer and banners */
 "This total may be incomplete." = "この合計は不完全な場合があります。";
-"Claude config" = "Claude設定";
 "No %1$@ data for %2$@" = "%2$@の%1$@データはありません";
 "Couldn't load %@" = "%@を読み込めませんでした";
 "Retry" = "再試行";
@@ -224,14 +215,11 @@
 "Your AI Bill, Itemized" = "AI利用料の内訳";
 "%1$@ over limit (%2$lld%%)" = "%1$@が上限超過（%2$lld%%）";
 "resets in %@" = "%@後にリセット";
-"Change accent color" = "アクセントカラーを変更";
 "Copy update command to clipboard" = "更新コマンドをクリップボードにコピー";
 "Enjoying CodeBurn?" = "CodeBurn を気に入っていただけましたか？";
 "If it has been helping you, a star on GitHub would mean a lot. It keeps the project free and open." = "お役に立っているなら、GitHub でスターを付けていただけるととても励みになります。プロジェクトを無料でオープンに保つ力になります。";
 "Not now" = "今はしない";
 "Star on GitHub" = "GitHub でスターを付ける";
-"CSV (folder)" = "CSV（フォルダ）";
-"JSON" = "JSON";
 "Export" = "書き出す";
 "Full Report" = "完全なレポート";
 
@@ -240,7 +228,6 @@
 "%@ calls" = "%@回の呼び出し";
 "Daily budget of %@ exceeded" = "1日の予算%@を超過";
 "Combined unavailable · showing local" = "合算不可 · ローカルを表示中";
-"Combined · %@" = "合算 · %@";
 "Saved %@ with local models" = "ローカルモデルで%@節約";
 "%1$lld of %2$lld devices" = "%1$lld/%2$lld台のデバイス";
 "%@ · local" = "%@ · ローカル";
@@ -254,8 +241,6 @@
 "%lld days" = "%lld日";
 
 /* MARK: Provider tab strip and quota popover */
-"Show previous providers" = "前のプロバイダーを表示";
-"Show next providers" = "次のプロバイダーを表示";
 "Loading…" = "読み込み中…";
 "Sign in with `codex` (ChatGPT mode) to track quota." = "`codex`（ChatGPTモード）でサインインするとクォータを追跡できます。";
 "Sign in to Claude Code to track quota." = "Claude Codeにサインインするとクォータを追跡できます。";
@@ -265,20 +250,17 @@
 "retrying" = "再試行中";
 
 /* MARK: Activity section */
-"Activity" = "アクティビティ";
+"Activity" = "作業";
 "Cost" = "コスト";
 "Turns" = "ターン数";
 "1-shot" = "一発成功";
 
 /* MARK: Models section */
 "Models" = "モデル";
-"Saved" = "節約額";
 "Calls" = "呼び出し";
 "Tokens" = "トークン";
 "%@ in" = "入力 %@";
 "%@ out" = "出力 %@";
-"%1$@ in · %2$@ out · %3$@ cache read" = "入力 %1$@ · 出力 %2$@ · キャッシュ読取 %3$@";
-"%@%% cache hit" = "キャッシュヒット率 %@%%";
 "1 model unpriced, counted at $0 · %@ tokens" = "価格未設定のモデル1件、$0として計上 · %@トークン";
 "%1$lld models unpriced, counted at $0 · %2$@ tokens" = "価格未設定のモデル%1$lld件、$0として計上 · %2$@トークン";
 "~ estimated cost (priced from estimated tokens)" = "~ 推定コスト（推定トークン数から算出）";
@@ -289,86 +271,26 @@
 /* MARK: Tooling section */
 "Tooling" = "ツール";
 "Tools" = "ツール";
-"Skills & Agents" = "スキルとエージェント";
-"MCP Servers" = "MCPサーバー";
 
 /* MARK: Tips section */
-"Tips for you" = "あなたへのヒント";
-"%lld signals" = "%lld件のシグナル";
-"Open Full Optimize" = "完全な最適化レポートを開く";
-"Cache hit at %lld%% — most prompts reuse cache" = "キャッシュヒット率%lld%% — 大半のプロンプトがキャッシュを再利用";
-"%lld%% one-shot — edits landing first try" = "一発成功率%lld%% — 編集が最初の試行で成功";
-"Spend down %lld%% vs last 7 days" = "支出が過去7日間より%lld%%減少";
-"%lld-day usage streak" = "%lld日連続で使用中";
-"Spend up %lld%% vs prior 7 days" = "支出が過去7日間より%lld%%増加";
-"Cache hit only %lld%% — paying for cold prompts" = "キャッシュヒット率はわずか%lld%% — コールドプロンプトに料金を支払い中";
-"%lld%% one-shot — lots of iteration" = "一発成功率%lld%% — 修正の繰り返しが多い";
 "On pace for %1$@ this month (+%2$lld%% vs last)" = "このペースだと今月は%1$@（前月比+%2$lld%%）";
-"What's working" = "うまくいっていること";
-"What to improve" = "改善できること";
-"Risks" = "リスク";
 
 /* MARK: Insight tabs (trend, calendar, forecast, pulse, stats, optimize, plan) */
 "Last %lld days" = "過去%lld日間";
-"%1$@%% vs prior %2$lldd" = "%1$@%%（前%2$lld日比）";
-"Avg/day" = "1日平均";
 "Peak" = "ピーク";
 "Yesterday" = "昨日";
-"Total" = "合計";
 "%@ tokens" = "%@トークン";
-"%1$@ on %2$@" = "%1$@（%2$@）";
-"Daily activity" = "日次アクティビティ";
-"%lld active days" = "%lld稼働日";
-"Peak day" = "ピーク日";
-"Avg active" = "稼働日平均";
-"Streak" = "連続日数";
 "%lldd" = "%lld日";
-"Mon" = "月";
-"Wed" = "水";
-"Fri" = "金";
-"Sun" = "日";
-"Daily detail" = "日次の詳細";
-"Hover a day" = "日にカーソルを合わせる";
-"Future day" = "未来の日付";
-"No tracked usage" = "追跡された使用量なし";
 "%@: future day" = "%@：未来の日付";
 "%@: no tracked usage" = "%@：追跡された使用量なし";
 "%1$@: %2$@, %3$lld calls, %4$@ tokens" = "%1$@：%2$@、%3$lld回の呼び出し、%4$@トークン";
-"Month-to-date" = "月初来";
 "On pace for" = "このペースだと";
-"Avg/day (this wk)" = "1日平均（今週）";
-"Last 7d" = "過去7日間";
-"no prior month" = "前月データなし";
-"%1$@%% vs last month (%2$@)" = "%1$@%%（前月比、%2$@）";
-"Cache hit" = "キャッシュヒット";
-"Cost / session" = "セッションあたりコスト";
-"Cost/edit" = "編集あたりコスト";
-"%@/edit" = "%@/edit";
-"Save ~%1$@ / ~%2$@ tokens · 1 finding" = "約%1$@ / 約%2$@トークンを節約可能 · 1件の指摘";
-"Save ~%1$@ / ~%2$@ tokens · %3$lld findings" = "約%1$@ / 約%2$@トークンを節約可能 · %3$lld件の指摘";
 "Favorite model" = "よく使うモデル";
-"Active days (month)" = "稼働日数（今月）";
 "Most active day" = "最も活発だった日";
-"Peak day spend" = "ピーク日の支出";
 "Sessions" = "セッション";
-"Current streak" = "現在の連続記録";
-"Longest streak" = "最長連続記録";
-"Tracked spend (last %lld days)" = "追跡された支出（過去%lld日間）";
-"Costliest session" = "最も費用のかかったセッション";
-"Retry tax" = "リトライコスト";
 "%1$lld retries across %2$lld retried edits" = "リトライした%2$lld件の編集で%1$lld回のリトライ";
-"%@ ret/edit" = "%@回/編集";
-"Hides session details" = "セッションの詳細を非表示";
-"Shows session details" = "セッションの詳細を表示";
 "Expanded" = "展開済み";
 "Collapsed" = "折りたたみ済み";
-"  %lld call" = "  %lld回の呼び出し";
-"  %lld calls" = "  %lld回の呼び出し";
-"Potential savings" = "節約できる可能性";
-"%lld%% of spend" = "支出の%lld%%";
-"could be optimized" = "最適化の余地あり";
-"Routing waste" = "ルーティングの無駄";
-"vs %1$@ @ %2$@/edit" = "%1$@との比較（%2$@/編集）";
 "Connect Claude subscription" = "Claudeサブスクリプションを接続";
 "CodeBurn will read your Claude Code credentials once. macOS will ask permission. After that, the live quota bar shows next to the Claude tab and updates automatically." = "CodeBurnはClaude Codeの認証情報を一度だけ読み取ります。macOSが許可を求めます。その後、リアルタイムのクォータバーがClaudeタブの横に表示され、自動的に更新されます。";
 "Reading Claude credentials..." = "Claudeの認証情報を読み取り中…";
@@ -378,11 +300,6 @@
 "Reconnect Claude" = "Claudeに再接続";
 "Your Claude session has expired. Open Claude Code in your terminal and type `/login`, then click Reconnect." = "Claudeのセッションが期限切れです。ターミナルでClaude Codeを開き`/login`と入力してから、「再接続」をクリックしてください。";
 "Resets %@" = "リセット：%@";
-"5-hour window" = "5時間ウィンドウ";
-"7-day total" = "7日間合計";
-"7-day Opus" = "7日間Opus";
-"7-day Sonnet" = "7日間Sonnet";
-"7-day %@" = "7日間%@";
 "Try Again" = "再試行";
 "Couldn't load plan data" = "プランデータを読み込めませんでした";
 "Connect ChatGPT subscription" = "ChatGPTサブスクリプションを接続";
@@ -393,9 +310,6 @@
 "ChatGPT temporarily unreachable. Retrying." = "ChatGPTに一時的に接続できません。再試行しています。";
 "Reconnect Codex" = "Codexに再接続";
 "Your ChatGPT session has expired. Run `codex login` in your terminal, then click Reconnect." = "ChatGPTのセッションが期限切れです。ターミナルで`codex login`を実行してから、「再接続」をクリックしてください。";
-"%@ window" = "%@ウィンドウ";
-"Credits" = "クレジット";
-"Unlimited" = "無制限";
 "Limit resets" = "上限のリセット";
 "No Kimi Code credentials found" = "Kimi Codeの認証情報が見つかりません";
 "Sign in with the Kimi CLI first. Then click Try Again." = "まずKimi CLIでサインインしてから、「再試行」をクリックしてください。";
@@ -454,10 +368,6 @@
    汎用の期間名のいずれかで、いずれもそのまま使用します。 */
 "Show %@ usage" = "%@の使用量を表示";
 "none running" = "実行中なし";
-"Kimi Code" = "Kimi Code";
-"Gemini" = "Gemini";
-"Copilot" = "Copilot";
-"Antigravity" = "Antigravity";
 "1 running" = "1件実行中";
 "%lld running" = "%lld件実行中";
 "%@ left" = "残り%@";
@@ -766,3 +676,141 @@
 "Choose the Claude config folder of the account, for example `~/.claude-work`." = "アカウントのClaude設定フォルダを選択してください（例：`~/.claude-work`）。";
 "The usage reports read an added folder too." = "追加したフォルダは使用量レポートにも読み込まれます。";
 "Update the CodeBurn CLI to add and name accounts." = "アカウントの追加と命名にはCodeBurn CLIを更新してください。";
+
+/* MARK: Popover: header, total, notices and footer */
+"This Mac" = "このMac";
+"All devices" = "すべてのデバイス";
+"All accounts" = "すべてのアカウント";
+"Which usage to count" = "集計する使用量";
+"Not available" = "利用できません";
+"Choose days" = "日付を選択";
+"Copy" = "コピー";
+"Refresh" = "更新";
+"Tables (CSV)" = "表 (CSV)";
+"One file (JSON)" = "1つのファイル (JSON)";
+"Show previous tools" = "前のツールを表示";
+"Show next tools" = "次のツールを表示";
+"No tool found on this Mac yet" = "このMacにはまだツールが見つかりません";
+"CodeBurn reads what your AI tools save on this Mac. Use one of them once and it appears here." = "CodeBurnは、AIツールがこのMacに保存した内容を読み取ります。どれかを一度使うと、ここに表示されます。";
+"Look again" = "もう一度探す";
+"Nothing to show for %@" = "%@に表示する内容はありません";
+"Nothing used yet today" = "今日はまだ使用していません";
+"No data for %@" = "%@のデータはありません";
+"Details appear with the first call." = "最初の呼び出しで詳細が表示されます。";
+"Show the last 7 days" = "過去7日間を表示";
+
+/* MARK: Popover: section icons and arranging */
+"Sections" = "セクション";
+"Limits" = "上限";
+"Savings" = "節約";
+"Pulls" = "PR";
+"Arrange sections" = "セクションを並べ替え";
+"Drag a line, or choose it and press the arrow keys. The section with the pin is open whenever this window opens." = "行をドラッグするか、選択して矢印キーを押します。ピン留めしたセクションは、このウインドウを開くたびに表示されます。";
+"Icons" = "アイコン";
+"Hidden" = "非表示";
+"Every section is hidden." = "すべてのセクションが非表示です。";
+"nothing to show now" = "表示する内容なし";
+"Keep open" = "常に開く";
+"Stop keeping it open" = "常に開くのをやめる";
+"Keep %@ open" = "%@を常に開く";
+"%@ stays open" = "%@を常に開きます";
+"No section opens by itself" = "自動で開くセクションはありません";
+"Hide %@" = "%@を非表示";
+"Show %@" = "%@を表示";
+"%@ hidden" = "%@を非表示にしました";
+"%@ is back" = "%@を再表示しました";
+"%1$@, place %2$lld of %3$lld" = "%1$@、%3$lld件中%2$lld番目";
+"%1$@, %2$@, place %3$lld of %4$lld" = "%1$@、%2$@、%4$lld件中%3$lld番目";
+"Arrow keys move it, Delete hides it." = "矢印キーで移動、Deleteで非表示にします。";
+"Original order" = "元の順序";
+
+/* MARK: Popover: color panel */
+"Color" = "カラー";
+"Your own" = "カスタム";
+"Strength and brightness" = "彩度と明るさ";
+"Hue" = "色相";
+"Color code" = "カラーコード";
+"In light" = "ライト";
+"In dark" = "ダーク";
+"Adjusted, so it stays easy to read. The samples show the result." = "読みやすさを保つために調整しました。見本は結果を示しています。";
+
+/* MARK: Popover: limits */
+"Weekly" = "週間";
+"Daily" = "日次";
+"%@ does not report any limits." = "%@は上限を公開していません。";
+"No limits reported." = "上限の情報はありません。";
+"No limits connected yet. Choose a tool at the top to connect it." = "まだ上限が接続されていません。上部でツールを選んで接続してください。";
+"The mark on a bar is an even pace. Times are until the reset." = "バーの目印は均等なペースです。時間はリセットまでの残りです。";
+"The mark on a bar is an even pace. Times are when it resets." = "バーの目印は均等なペースです。時刻はリセットされる時です。";
+"Used or left" = "使用済みまたは残り";
+"Time left or time of day" = "残り時間または時刻";
+"Full in %@ at this pace" = "このペースだと%@で上限に達します";
+"Credits remaining · %@" = "残りのクレジット · %@";
+"Credits · Unlimited" = "クレジット · 無制限";
+
+/* MARK: Popover: trend, calendar and forecast */
+"Average" = "平均";
+"per day" = "1日あたり";
+"per week" = "1週間あたり";
+"per active day" = "稼働日あたり";
+"%1$@ vs the %2$lld days before" = "%1$@（前の%2$lld日間比）";
+"Last %lld weeks" = "過去%lld週間";
+"%1$@ to %2$@" = "%1$@から%2$@";
+"Week of %@" = "%@の週";
+"no usage" = "使用なし";
+"%lld more" = "ほか%lld件";
+"%1$@ calls · %2$@ tokens" = "%1$@回 · %2$@トークン";
+"Active days" = "稼働日数";
+"of %lld" = "%lld日中";
+"by %@" = "%@まで";
+"So far" = "これまで";
+"Month to date" = "月初来";
+"Last 7 days" = "過去7日間";
+"Last month" = "先月";
+"so far" = "これまで";
+"on pace" = "見込み";
+"last month" = "先月";
+
+/* MARK: Popover: pulse, stats, activity, models and tooling */
+"Read from cache" = "キャッシュから読み取り";
+"Right first time" = "一発で成功";
+"Cost per session" = "セッションあたりのコスト";
+"Cost per edit, best" = "編集あたりのコスト（最良）";
+"Cost per edit, worst" = "編集あたりのコスト（最悪）";
+"not known" = "不明";
+"none" = "なし";
+"nothing yet" = "まだなし";
+"Active days this month" = "今月の稼働日数";
+"%1$lld of %2$lld" = "%2$lld日中%1$lld日";
+"Cost on that day" = "その日のコスト";
+"Tracked spend" = "追跡した支出";
+"Projects" = "プロジェクト";
+"Most expensive session" = "最も高額なセッション";
+"%1$@ calls · %2$@ in · %3$@ out" = "%1$@回 · 入力 %2$@ · 出力 %3$@";
+"%1$@ in · %2$@ out · %3$@ cache" = "入力 %1$@ · 出力 %2$@ · キャッシュ %3$@";
+"%1$@ in · %2$@ out · %3$@%% read from cache" = "入力 %1$@ · 出力 %2$@ · キャッシュ読み取り %3$@%%";
+"%@ saved by running locally" = "ローカル実行で%@節約";
+"Skills and agents" = "スキルとエージェント";
+"MCP servers" = "MCPサーバー";
+"1 use" = "1回使用";
+"%@ uses" = "%@回使用";
+
+/* MARK: Popover: savings */
+"Possible savings" = "節約の可能性";
+"about %@ tokens" = "約%@トークン";
+"Also seen, not counted above" = "そのほか（上の金額に含まず）";
+"Seen in this period" = "この期間に見られたもの";
+"Paid twice for retries" = "リトライによる二重払い";
+"%@ retries per edit" = "編集あたり%@回のリトライ";
+"A cheaper model would do" = "より安いモデルで十分";
+"compared with %1$@ at %2$@ per edit" = "%1$@（編集あたり%2$@）との比較";
+"%@ per edit" = "編集あたり%@";
+"Worth a look" = "確認したい点";
+"Going well" = "うまくいっている点";
+"All findings" = "すべての検出結果";
+"%lld%% of what was sent came from cache" = "送信内容の%lld%%がキャッシュから";
+"Only %lld%% of what was sent came from cache" = "キャッシュからの割合は%lld%%のみ";
+"%lld%% of edits were right the first time" = "編集の%lld%%が一発で成功";
+"Only %lld%% of edits were right the first time" = "一発で成功した編集は%lld%%のみ";
+"Spend down %lld%% vs the 7 days before" = "支出が前の7日間より%lld%%減少";
+"Spend up %lld%% vs the 7 days before" = "支出が前の7日間より%lld%%増加";

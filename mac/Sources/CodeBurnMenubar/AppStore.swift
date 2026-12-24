@@ -93,11 +93,6 @@ final class AppStore {
     private(set) var menubarScope: MenubarScope = MenubarScope.savedMenubarScope() {
         didSet { menubarScope.persistAsMenubarDefault() }
     }
-    var selectedInsight: InsightMode = .trend
-    var accentPreset: AccentPreset = ThemeState.shared.preset {
-        didSet { ThemeState.shared.preset = accentPreset }
-    }
-    var showingAccentPicker: Bool = false
     var currency: String = "USD"
     @ObservationIgnored private var currencyTask: Task<Void, Never>?
 
@@ -2898,10 +2893,10 @@ final class AppStore {
             if !inCredits { formatter.currencyCode = "USD" }
             let fallback = inCredits ? "\(Int(balance.rounded()))" : "$\(balance)"
             let formatted = formatter.string(from: NSNumber(value: balance)) ?? fallback
-            footerLines.append("Credits remaining · \(formatted)")
+            footerLines.append(L("Credits remaining · %@", formatted))
         }
         if codexUsage?.creditLimit == nil, codexUsage?.creditsUnlimited == true {
-            footerLines.append("Credits · Unlimited")
+            footerLines.append(L("Credits · Unlimited"))
         }
         // Limit-reset credits, banked ones included. Same sentence the Plan tab
         // and `codeburn quota` print; omitted entirely when the account holds none.
@@ -3361,30 +3356,6 @@ enum DisplayMetric: String {
     case cost, tokens, totalTokens, credits, iconOnly
 }
 
-enum InsightMode: String, CaseIterable, Identifiable {
-    case plan = "Plan"
-    case trend = "Trend"
-    case forecast = "Forecast"
-    case calendar = "Calendar"
-    case pulse = "Pulse"
-    case stats = "Stats"
-    case optimize = "Optimize"
-    var id: String { rawValue }
-
-    /// Tab label. `rawValue` stays the persisted identity.
-    var displayLabel: String {
-        switch self {
-        case .plan: L("Plan")
-        case .trend: L("Trend")
-        case .forecast: L("Forecast")
-        case .calendar: L("Calendar")
-        case .pulse: L("Pulse")
-        case .stats: L("Stats")
-        case .optimize: L("Optimize")
-        }
-    }
-}
-
 enum Period: String, CaseIterable, Identifiable {
     // Compact labels: six segments plus the calendar button share one narrow
     // popover row, so the longer names ("6 Months", "Lifetime") wrapped.
@@ -3519,6 +3490,18 @@ private let thousandsFormatter: NumberFormatter = {
         return "\(state.symbol)\(Int((self * state.rate).rounded()))"
     }
 
+    /// For lists and narrow places: no cents from 1,000 on, millions from a
+    /// million on.
+    func asShortCurrency() -> String {
+        let state = CurrencyState.shared
+        let converted = self * state.rate
+        let size = abs(converted)
+        if size >= 999_999_995 { return String(format: "\(state.symbol)%.2fB", converted / 1_000_000_000) }
+        if size >= 999_999.5 { return String(format: "\(state.symbol)%.2fM", converted / 1_000_000) }
+        if size >= 999.995 { return state.symbol + Int(converted.rounded()).asThousandsSeparated() }
+        return String(format: "\(state.symbol)%.2f", converted)
+    }
+
     func asCompactTokens() -> String {
         let n = self
         if n >= 1_000_000_000 { return String(format: "%.1fB", n / 1_000_000_000) }
@@ -3537,5 +3520,10 @@ private let thousandsFormatter: NumberFormatter = {
 extension Int {
     func asThousandsSeparated() -> String {
         thousandsFormatter.string(from: NSNumber(value: self)) ?? "\(self)"
+    }
+
+    /// Every digit below a million, "15.5M" from there on.
+    func asShortCount() -> String {
+        self < 1_000_000 ? asThousandsSeparated() : compactTokenCount(self)
     }
 }

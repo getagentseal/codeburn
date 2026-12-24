@@ -2,7 +2,6 @@ import SwiftUI
 
 struct ToolingSection: View {
     @Environment(AppStore.self) private var store
-    @State private var isExpanded: Bool = false
 
     private var skillsAndAgents: [CostRowData] {
         let current = store.payload.current
@@ -23,37 +22,27 @@ struct ToolingSection: View {
     var body: some View {
         let current = store.payload.current
         let combined = skillsAndAgents
-        let hasAny = !current.tools.isEmpty || !combined.isEmpty || !current.mcpServers.isEmpty
-        if hasAny {
-            CollapsibleSection(caption: L("Tooling"), isExpanded: $isExpanded) {
-                VStack(alignment: .leading, spacing: 12) {
-                    if !current.tools.isEmpty {
-                        ToolingSubsection(title: L("Tools")) {
-                            let maxCalls = current.tools.map(\.calls).max() ?? 1
-                            ForEach(current.tools, id: \.name) { t in
-                                CallsRow(name: t.name, calls: t.calls, maxCalls: maxCalls)
-                            }
-                        }
-                    }
-                    if !combined.isEmpty {
-                        ToolingSubsection(title: L("Skills & Agents")) {
-                            let maxCost = max(combined.map(\.cost).max() ?? 0.01, 0.01)
-                            ForEach(combined, id: \.name) { d in
-                                CostRow(name: d.name, cost: d.cost, count: d.uses, countLabel: "uses", maxCost: maxCost)
-                            }
-                        }
-                    }
-                    if !current.mcpServers.isEmpty {
-                        ToolingSubsection(title: L("MCP Servers")) {
-                            let maxCalls = current.mcpServers.map(\.calls).max() ?? 1
-                            ForEach(current.mcpServers, id: \.name) { m in
-                                CallsRow(name: m.name, calls: m.calls, maxCalls: maxCalls)
-                            }
-                        }
-                    }
+        VStack(alignment: .leading, spacing: 0) {
+            if !current.tools.isEmpty {
+                SmallHeading(text: L("Tools"))
+                CountRows(rows: current.tools.map { ($0.name, $0.calls) })
+            }
+            if !combined.isEmpty {
+                SmallHeading(text: L("Skills and agents"))
+                ForEach(combined, id: \.name) { row in
+                    FigureRow(
+                        name: row.name,
+                        value: row.cost.asShortCurrency(),
+                        note: row.uses == 1 ? L("1 use") : L("%@ uses", row.uses.asShortCount())
+                    )
                 }
             }
+            if !current.mcpServers.isEmpty {
+                SmallHeading(text: L("MCP servers"))
+                CountRows(rows: current.mcpServers.map { ($0.name, $0.calls) })
+            }
         }
+        .padding(.top, -8)
     }
 }
 
@@ -63,75 +52,23 @@ private struct CostRowData {
     let cost: Double
 }
 
-private struct ToolingSubsection<Content: View>: View {
-    let title: String
-    let content: Content
-
-    init(title: String, @ViewBuilder content: () -> Content) {
-        self.title = title
-        self.content = content()
-    }
+private struct CountRows: View {
+    let rows: [(name: String, calls: Int)]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(.tertiary)
-                .textCase(.uppercase)
-                .tracking(0.5)
-            content
+        let highest = max(rows.map(\.calls).max() ?? 1, 1)
+        VStack(spacing: 2) {
+            ForEach(rows, id: \.name) { row in
+                HStack(spacing: 10) {
+                    BarName(name: row.name, share: Double(row.calls) / Double(highest))
+                    Text(row.calls.asShortCount())
+                        .monospacedDigit()
+                        .foregroundStyle(PopoverColor.sub)
+                }
+                .font(.system(size: 13))
+                .foregroundStyle(PopoverColor.ink)
+                .accessibilityElement(children: .combine)
+            }
         }
-    }
-}
-
-private struct CallsRow: View {
-    let name: String
-    let calls: Int
-    let maxCalls: Int
-
-    var body: some View {
-        HStack(spacing: 8) {
-            FixedBar(fraction: Double(calls) / Double(max(maxCalls, 1)))
-                .frame(width: 40, height: 5)
-            Text(name)
-                .font(.system(size: 12, weight: .medium))
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Text("\(calls)")
-                .font(.system(size: 11))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .frame(minWidth: 36, alignment: .trailing)
-        }
-        .padding(.vertical, 1)
-    }
-}
-
-private struct CostRow: View {
-    let name: String
-    let cost: Double
-    let count: Int
-    let countLabel: String
-    let maxCost: Double
-
-    var body: some View {
-        HStack(spacing: 8) {
-            FixedBar(fraction: cost / max(maxCost, 0.01))
-                .frame(width: 40, height: 5)
-            Text(name)
-                .font(.system(size: 12, weight: .medium))
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Text("\(count)")
-                .font(.system(size: 11))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .frame(minWidth: 30, alignment: .trailing)
-            Text(cost.asCompactCurrency())
-                .font(.codeMono(size: 11, weight: .medium))
-                .tracking(-0.2)
-                .frame(minWidth: 46, alignment: .trailing)
-        }
-        .padding(.vertical, 1)
     }
 }

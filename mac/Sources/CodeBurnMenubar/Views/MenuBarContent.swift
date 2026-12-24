@@ -1,120 +1,136 @@
 import AppKit
 import SwiftUI
 
-/// Popover root. Assembles all sections matching the HTML design spec.
+/// Popover root.
 struct MenuBarContent: View {
     @Environment(AppStore.self) private var store
+    @State private var open = PopoverLayoutStore.shared.layout.pinned
+    @State private var isArranging = false
+    @State private var isDragging = false
+    @State private var showsNumbers = false
+    @State private var pinnedBefore: PopoverSection?
+
+    static let maxHeight: CGFloat = 660
 
     var body: some View {
-        VStack(spacing: 0) {
-            Header()
-
-            Divider()
-
-            if showAgentTabs {
-                AgentTabStrip()
-                Divider()
-            }
-
-            ZStack {
-                ScrollView(.vertical, showsIndicators: false) {
+        Group {
+            if isArranging {
+                ArrangeSections(isDragging: $isDragging, done: finishArranging)
+            } else {
+                CappedColumn(limit: Self.maxHeight) {
+                    Header(arrange: arrange)
+                    Notices()
+                    if showAgentTabs {
+                        AgentTabStrip()
+                    }
+                    ScrollView(.vertical, showsIndicators: false) {
+                        content
+                    }
+                    .layoutValue(key: CappedColumn.Scrolls.self, value: true)
                     VStack(spacing: 0) {
-                        HeroSection()
-                        if store.selectedPayloadMayBeIncomplete {
-                            Text(L("This total may be incomplete."))
-                                .font(.system(size: 11))
-                                .foregroundStyle(Color.secondary.opacity(0.75))
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 14)
-                                .padding(.bottom, 6)
-                        }
-                        if store.selectedProvider == .grok,
-                           let sync = store.payload.cursorSync?.line() {
-                            CursorSyncLine(text: sync.text, warn: sync.warn)
-                        }
-                        Divider().opacity(0.5)
-                        PeriodSegmentedControl()
-                        ScopeSegmentedControl()
-                        Divider().opacity(0.5)
-                        if isFilteredEmpty {
-                            EmptyProviderState(provider: store.selectedProvider, periodLabel: store.selectionLabel)
-                        } else {
-                            HeatmapSection()
-                                .padding(.horizontal, 14)
-                                .padding(.top, 10)
-                                .padding(.bottom, 10)
-                                .zIndex(10)
-                            Divider().opacity(0.5)
-                            ActivitySection()
-                            Divider().opacity(0.5)
-                            ModelsSection()
-                            PullRequestsSection()
-                            Divider().opacity(0.5)
-                            ToolingSection()
-                            Divider().opacity(0.5)
-                            FindingsSection()
-                        }
-                    }
-                }
-
-                // Overlay fires only on cold cache for the current key. This
-                // avoids the 1-frame `$0.00` flash on first-time period/provider
-                // switches. When the fetch fails (CLI subprocess timeout, parse
-                // error, etc.), surface a retry card instead of leaving the
-                // user stuck on a perpetual "Loading..." spinner.
-                if !store.hasCachedData {
-                    if let err = store.lastError {
-                        FetchErrorOverlay(
-                            error: err,
-                            periodLabel: store.selectionLabel,
-                            retry: { Task { await store.refresh(includeOptimize: false, force: true, showLoading: true) } }
-                        )
-                        .transition(.opacity)
-                    } else {
-                        BurnLoadingOverlay(periodLabel: store.selectionLabel)
-                            .transition(.opacity)
-                            .task {
-                                var delay: Duration = .seconds(8)
-                                let maxDelay: Duration = .seconds(60)
-                                let maxAttempts = 6
-                                for attempt in 1...maxAttempts {
-                                    try? await Task.sleep(for: delay)
-                                    guard !Task.isCancelled, !store.hasCachedData else { return }
-                                    await store.recoverFromStuckLoading()
-                                    if attempt < maxAttempts { delay = min(delay * 2, maxDelay) }
-                                }
-                                guard !Task.isCancelled, !store.hasCachedData else { return }
-                                store.setRecoveryExhausted(for: store.selectionLabel)
-                            }
+                        FooterBar()
+                        StarBanner()
                     }
                 }
             }
-            .frame(height: 520)
-            .animation(.easeInOut(duration: 0.2), value: store.isLoading)
+        }
+        .background(KeyWatch(onEvent: handle))
+        .task(id: store.hasCachedData) { await recoverFromStuckLoading() }
+    }
 
-            Divider()
-
-            FooterBar()
-
-            CLIUpdateBanner()
-
-            StarBanner()
+    @ViewBuilder
+    private var content: some View {
+        VStack(spacing: 0) {
+            HeroSection()
+            PeriodSegmentedControl()
+            if hasNoTool {
+                EmptyState(
+                    title: L("No tool found on this Mac yet"),
+                    detail: L("CodeBurn reads what your AI tools save on this Mac. Use one of them once and it appears here."),
+                    button: L("Look again"),
+                    action: refreshNow
+                )
+            } else {
+                PopoverRule()
+                SectionIcons(open: $open, showsNumbers: showsNumbers, isDragging: $isDragging, arrange: arrange)
+                if PopoverLayoutStore.shared.layout.shown.isEmpty {
+                    QuietNote(text: L("Every section is hidden."))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
+                } else if let open {
+                    PopoverRule()
+                    section(open)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 12)
+                        .padding(.bottom, 14)
+                }
+                if store.hasCachedData, isUnused, open != .limits {
+                    unusedNote
+                }
+            }
         }
     }
 
-    private var isFilteredEmpty: Bool {
-        guard store.selectedProvider != .all else { return false }
-        // Plan-capable providers keep their sections visible so the Plan tab
-        // (live subscription quota) stays reachable even on days with no
-        // local usage — the quota endpoint doesn't depend on local sessions.
-        if store.selectedProvider == .claude || store.selectedProvider == .codex || store.selectedProvider == .kimiCode || store.selectedProvider == .gemini { return false }
-        if store.payload.current.cost > 0 || store.payload.current.calls > 0 { return false }
-        if providerHasUsageInAllPayload { return false }
-        return true
+    @ViewBuilder
+    private func section(_ section: PopoverSection) -> some View {
+        if section == .limits {
+            LimitsSection()
+        } else if !store.hasCachedData {
+            if let error = store.lastError {
+                LoadFailure(error: error, periodLabel: store.selectionLabel) {
+                    Task { await store.refresh(includeOptimize: false, force: true, showLoading: true) }
+                }
+            } else {
+                VStack(spacing: 14) {
+                    ForEach(0..<6, id: \.self) { _ in Placeholder(height: 18) }
+                }
+                .padding(.vertical, 6)
+            }
+        } else if section.hasContent(store.payload) {
+            switch section {
+            case .limits: EmptyView()
+            case .trend: TrendSection()
+            case .forecast: ForecastSection()
+            case .calendar: CalendarSection()
+            case .activity: ActivitySection()
+            case .models: ModelsSection()
+            case .savings: SavingsSection()
+            case .pulls: PullRequestsSection()
+            case .stats: StatsSection()
+            case .pulse: PulseSection()
+            case .tooling: ToolingSection()
+            }
+        } else if !isUnused {
+            QuietNote(text: L("Nothing to show for %@", store.selectionLabel))
+        }
+    }
+
+    private var unusedNote: some View {
+        let isToday = !store.isDayMode && store.selectedPeriod == .today
+        let title = if store.selectedProvider != .all {
+            L("No %1$@ data for %2$@", store.selectedProvider.displayLabel, store.selectionLabel)
+        } else if isToday {
+            L("Nothing used yet today")
+        } else {
+            L("No data for %@", store.selectionLabel)
+        }
+        return EmptyState(
+            title: title,
+            detail: isToday ? L("Details appear with the first call.") : nil,
+            button: isToday || store.isDayMode ? L("Show the last 7 days") : nil
+        ) { store.switchTo(period: .sevenDays) }
+            .overlay(alignment: .top) { PopoverRule() }
+    }
+
+    // MARK: - What there is to show
+
+    private var isUnused: Bool {
+        let totals = HeroTotals(payload: store.payload, activeScope: store.activeScope)
+        return totals.cost <= 0 && totals.calls == 0 && !providerHasUsageInAllPayload
     }
 
     private var providerHasUsageInAllPayload: Bool {
-        guard let allPayload = store.periodAllPayload else { return false }
+        guard store.selectedProvider != .all, let allPayload = store.periodAllPayload else { return false }
         let activeKeys = ProviderVisibility.activeKeys(
             providerDetails: allPayload.current.providerDetails,
             legacyProviders: allPayload.current.providers
@@ -135,189 +151,176 @@ struct MenuBarContent: View {
         return !payload.current.providers.isEmpty
     }
 
+    private var hasNoTool: Bool {
+        !showAgentTabs && store.hasCachedData && store.lastError == nil && isUnused
+    }
+
+    // MARK: - Arranging and keys
+
+    private func arrange() {
+        pinnedBefore = PopoverLayoutStore.shared.layout.pinned
+        showsNumbers = false
+        isArranging = true
+    }
+
+    private func finishArranging() {
+        let layout = PopoverLayoutStore.shared.layout
+        if layout.pinned != pinnedBefore || !(open.map(layout.shown.contains) ?? true) {
+            open = layout.pinned
+        }
+        isArranging = false
+    }
+
+    /// Number keys open the icons in order, wherever the digits are on the
+    /// keyboard: 1 to 9, then 0 for the tenth.
+    private static let digitKeys: [UInt16] = [18, 19, 20, 21, 23, 22, 26, 28, 25, 29]
+    private static let escapeKey: UInt16 = 53
+
+    private func handle(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        guard event.type == .keyDown else {
+            let shows = modifiers == .option && !isArranging
+            if shows != showsNumbers { showsNumbers = shows }
+            return false
+        }
+        if event.keyCode == Self.escapeKey {
+            if isDragging { isDragging = false } else if isArranging { finishArranging() } else { return false }
+            return true
+        }
+        guard !isArranging, modifiers.isEmpty || modifiers == .option,
+              !(event.window?.firstResponder is NSText),
+              let index = Self.digitKeys.firstIndex(of: event.keyCode) else { return false }
+        let shown = PopoverLayoutStore.shared.layout.shown
+        guard shown.indices.contains(index) else { return false }
+        open = PopoverLayoutStore.shared.layout.opened(after: shown[index], from: open)
+        PopoverLayoutStore.shared.layout.markSeen(shown[index])
+        return true
+    }
+
+    /// The first fetch for a tool and period can hang on a slow command line
+    /// tool. Try again a few times, then say so instead of loading forever.
+    private func recoverFromStuckLoading() async {
+        guard !store.hasCachedData, store.lastError == nil else { return }
+        var delay: Duration = .seconds(8)
+        let maxDelay: Duration = .seconds(60)
+        let maxAttempts = 6
+        for attempt in 1...maxAttempts {
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, !store.hasCachedData else { return }
+            await store.recoverFromStuckLoading()
+            if attempt < maxAttempts { delay = min(delay * 2, maxDelay) }
+        }
+        guard !Task.isCancelled, !store.hasCachedData else { return }
+        store.setRecoveryExhausted(for: store.selectionLabel)
+    }
+
+    private func refreshNow() { store.refreshFromPopover() }
 }
 
-private struct ScopeSegmentedControl: View {
-    @Environment(AppStore.self) private var store
-
-    var body: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 1) {
-                ForEach(MenubarScope.allCases) { scope in
-                    let isActive = store.activeScope == scope
-                    Button {
-                        store.switchTo(scope: scope)
-                    } label: {
-                        Text(scope.displayLabel)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(isActive ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 4)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .background(
-                        RoundedRectangle(cornerRadius: 5)
-                            .fill(isActive ? Color(NSColor.windowBackgroundColor).opacity(0.85) : .clear)
-                            .shadow(color: .black.opacity(isActive ? 0.06 : 0), radius: 1, y: 0.5)
-                    )
-                }
-            }
-            .padding(2)
-            .background(
-                RoundedRectangle(cornerRadius: 7)
-                    .fill(Color.secondary.opacity(0.08))
-            )
-            .frame(maxWidth: .infinity)
-
-            if store.shouldShowClaudeConfigSelector {
-                ClaudeConfigPicker()
-            }
+private extension AppStore {
+    func refreshFromPopover() {
+        if let delegate = AppDelegate.current {
+            delegate.refreshSubscriptionNow()
+        } else {
+            Task { await refresh(includeOptimize: false, force: true, showLoading: true) }
         }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 10)
     }
 }
 
-private struct ClaudeConfigPicker: View {
-    @Environment(AppStore.self) private var store
-
-    private var selectedLabel: String {
-        guard let selected = store.selectedClaudeConfigSourceId,
-              let option = store.claudeConfigOptions.first(where: { $0.id == selected }) else {
-            return L("All")
-        }
-        return option.label
+/// Stacks its views at their own height. When they are higher than `limit`
+/// together, the one marked `Scrolls` gets what the others leave.
+struct CappedColumn: Layout {
+    struct Scrolls: LayoutValueKey {
+        static let defaultValue = false
     }
 
-    var body: some View {
-        Menu {
-            Button {
-                store.switchTo(claudeConfigSourceId: nil)
-            } label: {
-                HStack {
-                    if store.selectedClaudeConfigSourceId == nil {
-                        Image(systemName: "checkmark")
-                    }
-                    Text(L("All"))
-                }
-            }
+    let limit: CGFloat
 
-            Divider()
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
+        return CGSize(width: width, height: heights(width: width, subviews: subviews).reduce(0, +))
+    }
 
-            ForEach(store.claudeConfigOptions) { option in
-                Button {
-                    store.switchTo(claudeConfigSourceId: option.id)
-                } label: {
-                    HStack {
-                        if store.selectedClaudeConfigSourceId == option.id {
-                            Image(systemName: "checkmark")
-                        }
-                        Text(option.label)
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "person.crop.circle")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                Text(selectedLabel)
-                    .font(.system(size: 11, weight: .medium))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .bold))
-                    .foregroundStyle(.secondary)
-            }
-            .foregroundStyle(.primary)
-            .frame(width: 118, height: 26)
-            .padding(.horizontal, 6)
-            .background(
-                RoundedRectangle(cornerRadius: 7)
-                    .fill(Color.secondary.opacity(0.08))
-            )
-            .contentShape(Rectangle())
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for (subview, height) in zip(subviews, heights(width: bounds.width, subviews: subviews)) {
+            subview.place(at: CGPoint(x: bounds.minX, y: y), proposal: ProposedViewSize(width: bounds.width, height: height))
+            y += height
         }
-        .menuStyle(.borderlessButton)
-        .fixedSize(horizontal: true, vertical: false)
-        .help(L("Claude config"))
+    }
+
+    private func heights(width: CGFloat, subviews: Subviews) -> [CGFloat] {
+        var heights = subviews.map { $0.sizeThatFits(ProposedViewSize(width: width, height: nil)).height.rounded(.up) }
+        let excess = heights.reduce(0, +) - limit
+        if excess > 0, let scrolling = subviews.firstIndex(where: { $0[Scrolls.self] }) {
+            heights[scrolling] = max(0, heights[scrolling] - excess)
+        }
+        return heights
     }
 }
 
-private struct CursorSyncLine: View {
-    let text: String
-    let warn: Bool
-    @Environment(\.colorScheme) private var colorScheme
-
+private struct PopoverRule: View {
     var body: some View {
-        Text(text)
-            .font(.system(size: 11))
-            .foregroundStyle(warn
-                ? Color(quotaWarning: QuotaWarningPalette.foreground(.warning, colorScheme == .dark ? .dark : .light))
-                : Color.secondary.opacity(0.75))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 14)
-            .padding(.bottom, 6)
+        Rectangle().fill(PopoverColor.rule).frame(height: 1)
     }
 }
 
-private struct EmptyProviderState: View {
-    let provider: ProviderFilter
-    let periodLabel: String
+private struct EmptyState: View {
+    let title: String
+    let detail: String?
+    let button: String?
+    let action: () -> Void
 
     var body: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "tray")
-                .font(.system(size: 26))
-                .foregroundStyle(.tertiary)
-            Text(L("No %1$@ data for %2$@", provider.displayLabel, periodLabel))
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+        VStack(spacing: 6) {
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(PopoverColor.ink)
+            if let detail {
+                Text(detail)
+                    .font(.system(size: 13))
+                    .foregroundStyle(PopoverColor.sub)
+            }
+            if let button {
+                Button(button, action: action)
+                    .buttonStyle(PopoverButtonStyle())
+                    .padding(.top, 4)
+            }
         }
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 60)
+        .padding(.horizontal, 28)
+        .padding(.vertical, 22)
     }
-
 }
 
-/// Shown when a fetch failed and the cache is still empty for this key. The
-/// user previously sat on the "Loading…" spinner forever — the popover had
-/// no path to recover beyond the next 30s tick (which would just re-fail).
-/// Now they see what broke and can retry directly.
-private struct FetchErrorOverlay: View {
+/// Shown when a fetch failed and there is nothing older to show for this tool
+/// and period.
+private struct LoadFailure: View {
     let error: String
     let periodLabel: String
     let retry: () -> Void
 
     var body: some View {
-        ZStack {
-            Rectangle().fill(.ultraThinMaterial)
-            VStack(spacing: 12) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 28))
-                    .foregroundStyle(Theme.brandAccent)
-                Text(L("Couldn't load %@", periodLabel))
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.primary)
-                Text(displayError)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 280)
-                    .lineLimit(3)
-                Button(L("Retry"), action: retry)
-                    .buttonStyle(.borderedProminent)
-                    .tint(Theme.brandAccent)
-                    .controlSize(.small)
-            }
-            .padding(.horizontal, 20)
+        VStack(spacing: 6) {
+            Text(L("Couldn't load %@", periodLabel))
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(PopoverColor.ink)
+            Text(displayError)
+                .font(.system(size: 12))
+                .foregroundStyle(PopoverColor.sub)
+                .lineLimit(4)
+                .textSelection(.enabled)
+            Button(L("Retry"), action: retry)
+                .buttonStyle(PopoverButtonStyle())
+                .padding(.top, 4)
         }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 14)
     }
 
-    /// Strip the leading subprocess noise that creeps into NSError descriptions
-    /// so the visible message is the actual cause, not the framework wrapper.
     private var displayError: String {
         let trimmed = error.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.count <= 240 { return trimmed }
@@ -325,209 +328,78 @@ private struct FetchErrorOverlay: View {
     }
 }
 
-/// Translucent overlay that blurs whatever's behind it (the previous tab/period content)
-/// and centers the brand's honeycomb flame, its light easing up and down while data loads.
-private struct BurnLoadingOverlay: View {
-    let periodLabel: String
-    @Environment(AppStore.self) private var store
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var glowing: Bool = false
-
-    private let flameSize: CGFloat = 64
-
-    var body: some View {
-        ZStack {
-            // Blur backdrop -- ultraThinMaterial uses live blur of underlying content.
-            Rectangle()
-                .fill(.ultraThinMaterial)
-
-            VStack(spacing: 14) {
-                BurnFlame(size: flameSize, glowing: glowing)
-                Text(L("Loading %@…", periodLabel))
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .onAppear { setPulsing(store.menuPopoverVisible && !reduceMotion) }
-        .onChange(of: store.menuPopoverVisible) { _, visible in
-            setPulsing(visible && !reduceMotion)
-        }
-    }
-
-    private func setPulsing(_ on: Bool) {
-        guard on else {
-            var stop = Transaction()
-            stop.disablesAnimations = true
-            withTransaction(stop) {
-                glowing = false
-            }
-            return
-        }
-        // Half the website's 9 s light sweep each way.
-        withAnimation(.easeInOut(duration: 4.5).repeatForever(autoreverses: true)) {
-            glowing = true
-        }
-    }
-}
-
-/// The website's ember flame, held still as the brand's honeycomb mark. Its light moves
-/// between the site's idle and lit gains (0.72 and 1.0).
-private struct BurnFlame: View {
-    let size: CGFloat
-    let glowing: Bool
-
-    var body: some View {
-        Group {
-            if let flame = AboutFlameImage.load() {
-                Image(nsImage: flame)
-                    .resizable()
-                    .scaledToFit()
-                    .colorMultiply(Color(white: glowing ? 1.0 : 0.72))
-            }
-        }
-        .frame(width: size, height: size)
-    }
-}
+// MARK: - Header
 
 private struct Header: View {
     @Environment(UpdateChecker.self) private var updateChecker
-    @Environment(AppStore.self) private var store
+    let arrange: () -> Void
+    @State private var isChoosingColor = false
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                VStack(alignment: .leading, spacing: 1) {
-                    FlameWordmark()
-                    Text(L("Your AI Bill, Itemized"))
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                if updateChecker.anyUpdateAvailable || updateChecker.updateError != nil {
-                    UpdateBadge()
-                }
-                AccentPicker()
+        HStack(spacing: 6) {
+            if let flame = AboutFlameImage.load() {
+                Image(nsImage: flame)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: 17, height: 17)
+                    .accessibilityHidden(true)
             }
-            // Compact warning row when any connected provider crosses 70%.
-            // Lists every warning provider with its worst window: the label,
-            // percent and reset, so a 5-hour figure is never read as weekly.
-            QuotaWarningRow(status: store.aggregateQuotaStatus)
-        }
-        .padding(.horizontal, 14)
-        .padding(.top, 10)
-        .padding(.bottom, 8)
-    }
-}
-
-private struct QuotaWarningRow: View {
-    let status: AppStore.AggregateQuotaStatus
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        if !status.warnings.isEmpty {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: severityIcon)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(foreground)
-                // One line per provider: "Claude · 5-hour 71% · resets in 3h 12m".
-                Text(QuotaWarningPresentation.message(for: status.warnings))
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(foreground)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
+            Text(verbatim: "CodeBurn")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(PopoverColor.ink)
+                .accessibilityAddTraits(.isHeader)
+            if updateChecker.anyUpdateAvailable || updateChecker.updateError != nil {
+                UpdateBadge()
+                    .padding(.leading, 4)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(pillFill)
-            )
+            Spacer(minLength: 0)
+            Button(action: arrange) { PopoverIconView(icon: .arrange) }
+                .help(L("Arrange sections"))
+                .accessibilityLabel(L("Arrange sections"))
+                .buttonStyle(SquareButtonStyle())
+            Button { isChoosingColor.toggle() } label: { PopoverIconView(icon: .color) }
+                .help(L("Color"))
+                .accessibilityLabel(L("Color"))
+                .buttonStyle(SquareButtonStyle(tint: Theme.brandAccent, isOn: isChoosingColor))
+                .popover(isPresented: $isChoosingColor, arrowEdge: .bottom) { ColorPanel() }
+            SettingsMenu(arrange: arrange)
         }
-    }
-
-    private var tone: QuotaWarningPalette.Tone? { QuotaWarningPalette.Tone(status.severity) }
-
-    private var scheme: QuotaWarningPalette.Scheme { colorScheme == .dark ? .dark : .light }
-
-    /// Text and glyph. Not the tint itself: amber on a 12% amber wash is
-    /// unreadable in light mode, so each scheme has an AA-clearing foreground.
-    private var foreground: Color {
-        guard let tone else { return .secondary }
-        return Color(quotaWarning: QuotaWarningPalette.foreground(tone, scheme))
-    }
-
-    private var pillFill: Color {
-        guard let tone else { return Color.secondary.opacity(QuotaWarningPalette.pillOpacity) }
-        return Color(quotaWarning: QuotaWarningPalette.tint(tone, scheme))
-            .opacity(QuotaWarningPalette.pillOpacity)
-    }
-
-    private var severityIcon: String {
-        switch status.severity {
-        case .normal:   return "info.circle"
-        case .warning:  return "exclamationmark.circle"
-        case .critical: return "exclamationmark.triangle"
-        case .danger:   return "octagon"
-        }
+        .padding(.leading, 16)
+        .padding(.trailing, 10)
+        .frame(height: 44)
     }
 }
 
-private extension Color {
-    init(quotaWarning rgb: QuotaWarningPalette.RGB) {
-        self.init(.sRGB, red: rgb.red, green: rgb.green, blue: rgb.blue)
-    }
-}
-
-private struct AccentPicker: View {
+private struct SettingsMenu: View {
     @Environment(AppStore.self) private var store
+    let arrange: () -> Void
 
     var body: some View {
-        HStack(spacing: 0) {
-            if store.showingAccentPicker {
-                HStack(spacing: 5) {
-                    ForEach(AccentPreset.allCases) { preset in
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.15)) {
-                                store.accentPreset = preset
-                            }
-                        } label: {
-                            Circle()
-                                .fill(preset.base)
-                                .frame(width: 12, height: 12)
-                                .overlay(
-                                    Circle()
-                                        .stroke(.white.opacity(store.accentPreset == preset ? 0.9 : 0), lineWidth: 1.5)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(preset.displayLabel)
+        Menu {
+            Button(L("Arrange sections"), action: arrange)
+            Menu(L("Currency")) {
+                ForEach(SupportedCurrency.allCases) { currency in
+                    CheckedItem(label: currency.pickerLabel, isOn: currency.rawValue == store.currency) {
+                        store.applyCurrency(code: currency.rawValue)
                     }
                 }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 4)
-                .background(
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(Color.secondary.opacity(0.08))
-                )
-                .transition(.opacity.combined(with: .move(edge: .trailing)))
             }
-
-            Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    store.showingAccentPicker.toggle()
-                }
-            } label: {
-                Circle()
-                    .fill(store.accentPreset.base)
-                    .frame(width: 14, height: 14)
-                    .overlay(
-                        Circle()
-                            .stroke(.white.opacity(0.3), lineWidth: 0.5)
-                    )
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(L("Change accent color"))
-            .padding(.leading, 4)
+            Divider()
+            Button(L("Settings…")) { AppDelegate.current?.openSettings() }
+            Button(L("Check for Updates")) { AppDelegate.current?.checkForUpdates() }
+            Text(L("Version %@", AppVersion.displayBundleShortVersion))
+            Divider()
+            Button(L("Quit CodeBurn")) { AppDelegate.current?.quitApp() }
+        } label: {
+            PopoverIconView(icon: .settings)
         }
+        .menuStyle(.button)
+        .buttonStyle(SquareButtonStyle())
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(L("Settings"))
+        .accessibilityLabel(L("Settings"))
     }
 }
 
@@ -544,27 +416,23 @@ private struct UpdateBadge: View {
                 Task { await updateChecker.check() }
             }
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
                 if updateChecker.isUpdating {
                     ProgressView()
                         .controlSize(.mini)
-                        .scaleEffect(0.7)
                 } else if updateChecker.updateError != nil {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 10))
+                        .foregroundStyle(PopoverColor.warn)
                 } else {
-                    Image(systemName: "arrow.down.circle.fill")
-                        .font(.system(size: 10))
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 10, weight: .semibold))
                 }
                 Text(updateChecker.updateBadgeLabel)
-                    .font(.system(size: 10, weight: .medium))
+                    .truncationMode(.tail)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
         }
-        .buttonStyle(.borderedProminent)
-        .tint(Theme.brandAccent)
-        .controlSize(.mini)
+        .buttonStyle(PopoverButtonStyle(isSmall: true))
         .disabled(updateChecker.isUpdating)
         .help(updateChecker.updateHelpText)
         .accessibilityLabel(updateChecker.updateBadgeLabel)
@@ -572,69 +440,76 @@ private struct UpdateBadge: View {
     }
 }
 
-struct FlameMark: View {
+// MARK: - Notices
+
+private struct Notices: View {
+    @Environment(AppStore.self) private var store
+    @Environment(UpdateChecker.self) private var updateChecker
+
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 5)
-                .fill(
-                    LinearGradient(
-                        colors: [Theme.brandAccentLight, Theme.brandAccentDeep],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .shadow(color: .black.opacity(0.2), radius: 1, y: 0.5)
-            Image(systemName: "flame.fill")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white)
+        let sync = store.selectedProvider == .grok ? store.payload.cursorSync?.line() : nil
+        let isOverBudget = !store.isDayMode && store.selectedPeriod == .today && store.shouldShowDailyBudgetWarning
+        let lacksDevices = store.activeScope == .combined && store.payload.combined == nil && store.lastError != nil
+        let updateError = updateChecker.updateFailureStage == .check ? nil : updateChecker.updateError
+
+        if isOverBudget || store.selectedPayloadMayBeIncomplete || sync != nil || lacksDevices || updateError != nil {
+            VStack(spacing: 5) {
+                if isOverBudget {
+                    NoticeLine(text: L("Daily budget of %@ exceeded", store.dailyBudgetLabel), isWarning: true)
+                }
+                if store.selectedPayloadMayBeIncomplete {
+                    NoticeLine(text: L("This total may be incomplete."))
+                }
+                if let sync {
+                    NoticeLine(text: sync.text, isWarning: sync.warn)
+                }
+                if lacksDevices {
+                    NoticeLine(text: L("Combined unavailable · showing local"))
+                }
+                if let updateError {
+                    UpdateFailure(error: updateError)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
         }
     }
 }
 
-struct CLIUpdateBanner: View {
+private struct UpdateFailure: View {
     @Environment(UpdateChecker.self) private var updateChecker
+    let error: String
 
     var body: some View {
-        if let error = updateChecker.updateError, updateChecker.updateFailureStage != .check {
-            HStack(spacing: 6) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.blue)
-
-                Text(error)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(3)
-                    .textSelection(.enabled)
-
-                if let command = updateChecker.manualUpdateCommand {
-                    Button {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(error)
+                .font(.system(size: 12))
+                .lineLimit(3)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            if let command = updateChecker.manualUpdateCommand {
+                HStack(spacing: 6) {
+                    Text(command)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(PopoverColor.sub)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(command)
+                    Spacer(minLength: 0)
+                    Button(L("Copy")) {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(command, forType: .string)
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text(command)
-                                .font(.system(size: 10, weight: .medium, design: .monospaced))
-                            Image(systemName: "doc.on.doc")
-                                .font(.system(size: 8))
-                        }
-                        .foregroundStyle(.blue)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PopoverButtonStyle(isSmall: true))
                     .help(L("Copy update command to clipboard"))
                 }
-
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(Color.blue.opacity(0.06))
-            .overlay(alignment: .top) {
-                Rectangle()
-                    .fill(Color.secondary.opacity(0.18))
-                    .frame(height: 0.5)
             }
         }
+        .foregroundStyle(PopoverColor.ink)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 7).fill(PopoverColor.lift))
     }
 }
 
@@ -676,7 +551,7 @@ struct StarBanner: View {
                         done = true
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(Theme.brandAccent)
+                    .tint(Theme.brandAccentFill)
                     .keyboardShortcut(.defaultAction)
                 }
                 .controlSize(.small)
@@ -684,7 +559,7 @@ struct StarBanner: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(Theme.brandAccent.opacity(0.08))
+            .background(PopoverColor.lift)
             .overlay(alignment: .top) {
                 Rectangle()
                     .fill(Color.secondary.opacity(0.18))
@@ -694,87 +569,43 @@ struct StarBanner: View {
     }
 }
 
+// MARK: - Footer
+
 struct FooterBar: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
-        HStack(spacing: 6) {
-            Menu {
-                ForEach(SupportedCurrency.allCases) { currency in
-                    Button {
-                        store.applyCurrency(code: currency.rawValue)
-                    } label: {
-                        if currency.rawValue == store.currency {
-                            Label(currency.pickerLabel, systemImage: "checkmark")
-                        } else {
-                            Text(currency.pickerLabel)
-                        }
-                    }
+        HStack(spacing: 4) {
+            Button { TerminalLauncher.open(subcommand: ["report"]) } label: {
+                HStack(spacing: 6) {
+                    PopoverIconView(icon: .command, size: 14)
+                    Text(L("Full Report"))
                 }
-            } label: {
-                Label(store.currency, systemImage: "dollarsign.circle")
-                    .font(.system(size: 11, weight: .medium))
-                    .labelStyle(.titleAndIcon)
             }
-            .menuStyle(.button)
-            .menuIndicator(.hidden)
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .fixedSize()
-
-            Button {
-                refreshNow()
-            } label: {
-                Image(systemName: store.isLoading ? "arrow.triangle.2.circlepath" : "arrow.clockwise")
-                    .font(.system(size: 11, weight: .medium))
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(store.isLoading)
-
-            Menu {
-                Button(L("CSV (folder)")) { runExport(format: .csv) }
-                Button(L("JSON")) { runExport(format: .json) }
-            } label: {
-                Label(L("Export"), systemImage: "square.and.arrow.down")
-                    .font(.system(size: 11, weight: .medium))
-                    .labelStyle(.titleAndIcon)
-            }
-            .menuStyle(.button)
-            .menuIndicator(.hidden)
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .fixedSize()
-
+            .buttonStyle(PopoverButtonStyle())
             Spacer()
-
-            Text(AppVersion.displayBundleShortVersion)
-                .font(.system(size: 10, weight: .regular, design: .monospaced))
-                .foregroundStyle(.tertiary)
-
-            Button { openReport() } label: {
-                Label(L("Full Report"), systemImage: "terminal")
-                    .font(.system(size: 11, weight: .semibold))
-                    .labelStyle(.titleAndIcon)
+            Button { store.refreshFromPopover() } label: { PopoverIconView(icon: .refresh) }
+                .buttonStyle(SquareButtonStyle())
+                .disabled(store.isLoading)
+                .help(L("Refresh"))
+                .accessibilityLabel(L("Refresh"))
+            Menu {
+                Button(L("Tables (CSV)")) { runExport(format: .csv) }
+                Button(L("One file (JSON)")) { runExport(format: .json) }
+            } label: {
+                PopoverIconView(icon: .export)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .tint(Theme.brandAccent)
+            .menuStyle(.button)
+            .buttonStyle(SquareButtonStyle())
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help(L("Export"))
+            .accessibilityLabel(L("Export"))
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-    }
-
-    private func openReport() {
-        TerminalLauncher.open(subcommand: ["report"])
-    }
-
-    private func refreshNow() {
-        if let delegate = NSApp.delegate as? AppDelegate {
-            delegate.refreshSubscriptionNow()
-        } else {
-            Task { await store.refresh(includeOptimize: false, force: true, showLoading: true) }
-        }
+        .padding(.leading, 12)
+        .padding(.trailing, 10)
+        .frame(height: 45)
+        .overlay(alignment: .top) { PopoverRule() }
     }
 
     private enum ExportFormat {

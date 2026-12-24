@@ -17,41 +17,45 @@ struct AgentTabStrip: View {
     @State private var stripContentWidth: CGFloat = 0
     @State private var scrollWheelMonitor: Any?
     @State private var viewportAnchor: ProviderFilter?
+    @State private var chipFrames: [ProviderFilter: CGRect] = [:]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let stripSpace = "agentTabStrip"
 
     var body: some View {
         GeometryReader { viewportGeo in
             ScrollViewReader { proxy in
-                HStack(spacing: 4) {
+                HStack(spacing: 0) {
                     if isOverflowing {
-                        Button {
+                        arrow("chevron.left", label: L("Show previous tools"), isEnabled: canMoveBackward, isTight: hasTightTool(before: true)) {
                             pageProviderStrip(direction: .backward, proxy: proxy)
-                        } label: {
-                            Image(systemName: "chevron.left")
-                                .font(.system(size: 10, weight: .semibold))
-                                .frame(width: 18, height: 18)
                         }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(canMoveBackward ? Color.primary : Color.secondary.opacity(0.35))
-                        .disabled(!canMoveBackward)
-                        .help(L("Show previous providers"))
                     }
 
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 5) {
+                        HStack(spacing: 2) {
                             ForEach(visibleFilters) { filter in
                                 AgentTab(
                                     filter: filter,
-                                    cost: cost(for: filter),
+                                    cost: store.hasCachedData || store.periodAllPayload != nil ? cost(for: filter) : nil,
                                     isEstimated: isEstimated(filter),
                                     isActive: store.selectedProvider == filter,
                                     quota: store.quotaSummary(for: filter)
                                 ) {
                                     viewportAnchor = filter
                                     store.switchTo(provider: filter)
-                                    withAnimation(.easeInOut(duration: 0.18)) {
+                                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
                                         proxy.scrollTo(filter.id, anchor: .center)
                                     }
                                 }
+                                .background(
+                                    GeometryReader { chip in
+                                        Color.clear.preference(
+                                            key: ChipFramesKey.self,
+                                            value: [filter: chip.frame(in: .named(Self.stripSpace))]
+                                        )
+                                    }
+                                )
                                 .id(filter.id)
                             }
                         }
@@ -67,25 +71,18 @@ struct AgentTabStrip: View {
                             }
                         )
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.top, 8)
-                    .padding(.bottom, 4)
+                    .coordinateSpace(name: Self.stripSpace)
+                    .onPreferenceChange(ChipFramesKey.self) { frames in
+                        MainActor.assumeIsolated { chipFrames = frames }
+                    }
                     .onHover { hovering in
                         AgentTabStripScrollState.shared.isStripHovered = hovering
                     }
 
                     if isOverflowing {
-                        Button {
+                        arrow("chevron.right", label: L("Show next tools"), isEnabled: canMoveForward, isTight: hasTightTool(before: false)) {
                             pageProviderStrip(direction: .forward, proxy: proxy)
-                        } label: {
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 10, weight: .semibold))
-                                .frame(width: 18, height: 18)
                         }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(canMoveForward ? Color.primary : Color.secondary.opacity(0.35))
-                        .disabled(!canMoveForward)
-                        .help(L("Show next providers"))
                     }
                 }
                 .onAppear {
@@ -110,8 +107,40 @@ struct AgentTabStrip: View {
                 }
             }
         }
-        .frame(height: 38)
+        .frame(height: AgentTab.height)
+        .padding(.horizontal, 8)
+        .padding(.bottom, 8)
     }
+
+    private func arrow(
+        _ symbol: String, label: String, isEnabled: Bool, isTight: Bool, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(isTight ? PopoverColor.warn : PopoverColor.sub)
+                .frame(width: Self.arrowWidth, height: AgentTab.height)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(isEnabled ? 1 : 0.3)
+        .disabled(!isEnabled)
+        .help(label)
+        .accessibilityLabel(label)
+    }
+
+    /// A tool with a nearly used-up limit that is scrolled out of sight.
+    private func hasTightTool(before: Bool) -> Bool {
+        let visibleWidth = stripViewportWidth - 2 * Self.arrowWidth
+        return visibleFilters.contains { filter in
+            guard let frame = chipFrames[filter],
+                  before ? frame.maxX < 20 : frame.minX > visibleWidth - 20,
+                  let worst = store.quotaSummary(for: filter).flatMap(MenubarQuotaRowSelection.worstWindow) else { return false }
+            return FillLevel(fraction: worst.percent) != .calm
+        }
+    }
+
+    private static let arrowWidth: CGFloat = 18
 
     private var periodAll: MenubarPayload {
         // `store.payload` is the SCOPED selection. Falling back to it while the
@@ -151,7 +180,7 @@ struct AgentTabStrip: View {
         let estimated = periodAll.current.providerDetails
             .filter { filter.providerKeys.contains($0.id.lowercased()) || filter.providerKeys.contains($0.label.lowercased()) }
             .reduce(0.0) { $0 + ($1.estimatedCostUSD ?? 0) }
-        return isEstimatedCost(cost, estimated, shown: cost.asCompactCurrency())
+        return isEstimatedCost(cost, estimated, shown: cost.asShortCurrency())
     }
 
     private func cost(for filter: ProviderFilter) -> Double? {
@@ -176,7 +205,7 @@ struct AgentTabStrip: View {
 
     private var canMoveBackward: Bool { pagingState.canMoveBackward }
     private var canMoveForward: Bool { pagingState.canMoveForward }
-    private var isOverflowing: Bool { stripContentWidth > (stripViewportWidth - 30) }
+    private var isOverflowing: Bool { stripContentWidth > stripViewportWidth }
 
     private func pageProviderStrip(direction: ProviderStripPagingDirection, proxy: ScrollViewProxy) {
         var state = pagingState
@@ -187,7 +216,7 @@ struct AgentTabStrip: View {
 
     private func scrollToViewportAnchor(proxy: ScrollViewProxy) {
         guard let viewportAnchor else { return }
-        withAnimation(.easeInOut(duration: 0.18)) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
             proxy.scrollTo(viewportAnchor.id, anchor: .center)
         }
     }
@@ -229,27 +258,37 @@ struct AgentTabStrip: View {
     }
 }
 
+private struct ChipFramesKey: PreferenceKey {
+    static let defaultValue: [ProviderFilter: CGRect] = [:]
+    static func reduce(value: inout [ProviderFilter: CGRect], nextValue: () -> [ProviderFilter: CGRect]) {
+        value.merge(nextValue()) { $1 }
+    }
+}
+
 private struct AgentTab: View {
+    static let height: CGFloat = 49
+
     let filter: ProviderFilter
+    /// Nil while this period has not been read yet.
     let cost: Double?
     var isEstimated = false
     let isActive: Bool
     let quota: QuotaSummary?
     let onTap: () -> Void
 
+    @State private var isHovered = false
     @State private var hoverPopoverShown = false
     @State private var hoverEnterTask: DispatchWorkItem?
     @State private var hoverExitTask: DispatchWorkItem?
     @State private var clickDismissed = false
 
-    /// Providers whose AgentTab chip reserves a 3pt bar slot underneath the
-    /// label, even when not yet connected. Driven by which providers we
-    /// actually implement live-quota fetching for in AppStore.quotaSummary.
-    static func providerSupportsQuota(_ filter: ProviderFilter) -> Bool {
-        switch filter {
-        case .claude, .codex: return true
-        default: return false
-        }
+    private var worst: QuotaSummary.Window? {
+        guard let quota, quota.showsWindows else { return nil }
+        return MenubarQuotaRowSelection.worstWindow(quota)
+    }
+
+    private var isTight: Bool {
+        worst.map { FillLevel(fraction: $0.percent) != .calm } ?? false
     }
 
     var body: some View {
@@ -259,34 +298,50 @@ private struct AgentTab: View {
             clickDismissed = true
             onTap()
         } label: {
-            VStack(spacing: 3) {
+            VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 5) {
-                    Text(filter.rawValue)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .tracking(-0.05)
-                    if let cost, cost > 0 {
-                        Text((isEstimated ? "~" : "") + cost.asCompactCurrency())
-                            .font(.codeMono(size: 10.5, weight: .medium))
-                            .foregroundStyle(isActive ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(.secondary))
-                            .tracking(-0.2)
+                    if filter != .all { ToolLogo(filter: filter) }
+                    Text(filter.displayLabel)
+                        .font(.system(size: 12, weight: isActive ? .semibold : .regular))
+                    if isTight {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(PopoverColor.warn)
                     }
                 }
+                .foregroundStyle(isActive ? PopoverColor.ink : PopoverColor.sub)
+                .frame(height: 17)
+                Text(cost.map { (isEstimated ? "~" : "") + $0.asShortCurrency() } ?? " ")
+                    .font(.system(size: 13, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(PopoverColor.ink)
+                    .frame(height: 18)
+                Spacer(minLength: 0)
                 if quota != nil {
-                    AgentTabQuotaBar(quota: quota, isActive: isActive)
-                        .frame(height: 3)
+                    FillBar(fraction: worst?.percent, height: 3)
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 8)
+            .padding(.top, 5)
+            .padding(.bottom, 4)
+            .frame(minWidth: 56, alignment: .leading)
+            .frame(height: Self.height)
             .background(
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(isActive ? AnyShapeStyle(Theme.brandAccent) : AnyShapeStyle(Color.secondary.opacity(0.08)))
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(isActive ? PopoverColor.lift : (isHovered ? PopoverColor.track : .clear))
             )
-            .foregroundStyle(isActive ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(isActive ? PopoverColor.edge : .clear, lineWidth: 1)
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+        .accessibilityHint(worst.map { "\($0.label) \($0.percentLabel)" } ?? "")
         .onHover { hovering in
+            isHovered = hovering
             hoverEnterTask?.cancel()
             hoverExitTask?.cancel()
             if !hovering {
@@ -308,192 +363,78 @@ private struct AgentTab: View {
     }
 }
 
-/// Thin progress bar drawn inside an AgentTab chip when that provider has a live quota
-/// source. Width matches the chip; color shifts green → amber → red at 70% / 90%.
-private struct AgentTabQuotaBar: View {
-    let quota: QuotaSummary?
-    let isActive: Bool
-
-    var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(trackColor)
-                if let percent = filledFraction {
-                    Capsule()
-                        .fill(barColor)
-                        .frame(width: max(2, geo.size.width * CGFloat(percent)))
-                        .animation(.easeOut(duration: 0.25), value: percent)
-                }
-                if case .terminalFailure = quota?.connection {
-                    // Hatched/red strip to telegraph "broken; reconnect needed".
-                    Capsule()
-                        .fill(Color.red.opacity(0.7))
-                }
-            }
-        }
-    }
-
-    private var filledFraction: Double? {
-        guard let pct = quota?.primary?.percent else { return nil }
-        return min(max(pct, 0), 1)
-    }
-
-    private var barColor: Color {
-        guard let pct = quota?.primary?.percent else { return .clear }
-        switch QuotaSummary.severity(for: pct) {
-        case .normal:   return isActive ? Color.white : Color.green.opacity(0.85)
-        case .warning:  return Color.yellow
-        case .critical: return Color.orange
-        case .danger:   return Color.red
-        }
-    }
-
-    private var trackColor: Color {
-        isActive ? Color.white.opacity(0.20) : Color.secondary.opacity(0.18)
-    }
-}
-
 private struct QuotaDetailPopover: View {
     let quota: QuotaSummary
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            switch quota.connection {
-            case .terminalFailure(let reason):
-                terminalFailureCard(reason: reason)
-            case .disconnected:
-                Text(disconnectedMessage)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            case .loading where quota.details.isEmpty:
-                Text(L("Loading…"))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            default:
-                rowsCard
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(quota.providerFilter.displayLabel)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(PopoverColor.ink)
+                if let state = quota.stateLabel {
+                    Text(state)
+                        .font(.system(size: 11))
+                        .foregroundStyle(PopoverColor.sub)
+                }
+                Spacer(minLength: 8)
+                if quota.showsWindows, let plan = quota.planLabel, !plan.isEmpty {
+                    Text(plan)
+                        .font(.system(size: 11))
+                        .foregroundStyle(PopoverColor.sub)
+                        .lineLimit(1)
+                }
+            }
+            if quota.showsWindows {
+                LimitWindowRows(quota: quota, showsProjection: false)
+                ForEach(Array(quota.footerLines.enumerated()), id: \.offset) { _, line in
+                    QuietNote(text: line)
+                }
+            } else {
+                QuietNote(text: quota.missingReason)
             }
         }
         .padding(12)
-        .frame(width: 260)
-    }
-
-    private var disconnectedMessage: String {
-        switch quota.providerFilter {
-        case .codex:  return L("Sign in with `codex` (ChatGPT mode) to track quota.")
-        case .claude: return L("Sign in to Claude Code to track quota.")
-        default:      return L("Sign in to track quota.")
-        }
-    }
-
-    private var rowsCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text(L("%@ usage", quota.providerFilter.displayLabel))
-                    .font(.system(size: 11, weight: .semibold))
-                if case .stale = quota.connection {
-                    Text(L("stale"))
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.secondary)
-                } else if case .transientFailure = quota.connection {
-                    Text(L("retrying"))
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.orange)
-                }
-                Spacer()
-                if let plan = quota.planLabel, !plan.isEmpty {
-                    Text(plan)
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4)
-                                .fill(Color.secondary.opacity(0.12))
-                        )
-                        // Size to content. Plan names are bounded short strings
-                        // ("Max 20x", "Pro Lite", "Free Workspace"); a forced
-                        // maxWidth was making short labels look stretched.
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-            }
-            ForEach(Array(quota.details.enumerated()), id: \.offset) { index, w in
-                QuotaDetailRow(window: w)
-            }
-            if !quota.footerLines.isEmpty {
-                Divider()
-                    .padding(.top, 2)
-                ForEach(Array(quota.footerLines.enumerated()), id: \.offset) { _, line in
-                    Text(line)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-    }
-
-    private func terminalFailureCard(reason: String?) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(reconnectPresentation.title)
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(.red)
-            Text(reason ?? reconnectPresentation.defaultReason)
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-            Text(reconnectPresentation.instruction)
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private var reconnectPresentation: ProviderReconnectPresentation {
-        ProviderReconnectPresentation(provider: quota.providerFilter)
+        .frame(width: 270)
     }
 }
 
-private struct QuotaDetailRow: View {
-    let window: QuotaSummary.Window
+extension QuotaSummary {
+    var allWindows: [Window] {
+        guard let primary, !details.contains(primary) else { return details }
+        return [primary] + details
+    }
 
-    private static let labelWidth: CGFloat = 92
-    private static let rowSpacing: CGFloat = 8
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: Self.rowSpacing) {
-                Text(window.label)
-                    .font(.system(size: 10.5))
-                    .frame(width: Self.labelWidth, alignment: .leading)
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.secondary.opacity(0.18))
-                        Capsule()
-                            .fill(barColor)
-                            .frame(width: max(2, geo.size.width * CGFloat(min(max(window.percent, 0), 1))))
-                    }
-                }
-                .frame(height: 4)
-                Text(window.percentLabel)
-                    .font(.codeMono(size: 10.5, weight: .medium))
-                    .frame(width: 36, alignment: .trailing)
-                if !window.resetsInLabel.isEmpty {
-                    Text(window.resetsInLabel)
-                        .font(.codeMono(size: 10))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 50, alignment: .trailing)
-                }
-            }
+    /// Whether there is a reading to show, even an older one.
+    var showsWindows: Bool {
+        switch connection {
+        case .disconnected, .terminalFailure: false
+        case .connected, .loading, .stale, .transientFailure: !allWindows.isEmpty
         }
     }
 
-    private var barColor: Color {
-        switch QuotaSummary.severity(for: window.percent) {
-        case .normal:   return Color.green.opacity(0.85)
-        case .warning:  return Color.yellow
-        case .critical: return Color.orange
-        case .danger:   return Color.red
+    @MainActor var stateLabel: String? {
+        switch connection {
+        case .stale: L("stale")
+        case .transientFailure: L("retrying")
+        case .connected, .disconnected, .loading, .terminalFailure: nil
+        }
+    }
+
+    /// Said where the windows would be.
+    @MainActor var missingReason: String {
+        switch connection {
+        case .terminalFailure(let reason):
+            let reconnect = ProviderReconnectPresentation(provider: providerFilter)
+            return "\(reason ?? reconnect.defaultReason) \(reconnect.instruction)"
+        case .disconnected:
+            switch providerFilter {
+            case .codex: return L("Sign in with `codex` (ChatGPT mode) to track quota.")
+            case .claude: return L("Sign in to Claude Code to track quota.")
+            default: return L("Sign in to track quota.")
+            }
+        case .loading: return L("Loading…")
+        case .connected, .stale, .transientFailure: return L("No limits reported.")
         }
     }
 }

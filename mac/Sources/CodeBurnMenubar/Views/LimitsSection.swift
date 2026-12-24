@@ -1,0 +1,593 @@
+import AppKit
+import SwiftUI
+
+/// The limits of every connected tool, or all details of the chosen one.
+struct LimitsSection: View {
+    @Environment(AppStore.self) private var store
+
+    static let tools: [ProviderFilter] = [.claude, .codex, .kimiCode, .gemini, .copilot, .antigravity]
+
+    var body: some View {
+        if store.selectedProvider == .all {
+            overview
+        } else if Self.tools.contains(store.selectedProvider) {
+            ToolLimits(tool: store.selectedProvider)
+        } else {
+            QuietNote(text: L("%@ does not report any limits.", store.selectedProvider.displayLabel))
+        }
+    }
+
+    private var connected: [QuotaSummary] {
+        Self.tools.compactMap { store.quotaSummary(for: $0) }.filter { $0.connection != .disconnected }
+    }
+
+    @ViewBuilder
+    private var overview: some View {
+        if connected.isEmpty {
+            QuietNote(text: L("No limits connected yet. Choose a tool at the top to connect it."))
+        } else {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(connected, id: \.providerFilter) { quota in
+                    VStack(alignment: .leading, spacing: 4) {
+                        LimitsHeading(quota: quota)
+                        if quota.showsWindows {
+                            LimitWindowRows(quota: quota, showsProjection: false)
+                        } else {
+                            HStack(alignment: .top, spacing: 8) {
+                                QuietNote(text: quota.missingReason)
+                                if case .terminalFailure = quota.connection {
+                                    Button(L("Reconnect")) {
+                                        Task { await store.connectQuotaProvider(quota.providerFilter) }
+                                    }
+                                    .buttonStyle(PopoverButtonStyle(isSmall: true))
+                                }
+                            }
+                        }
+                    }
+                }
+                LimitsFootnote(quotas: connected.filter(\.showsWindows))
+            }
+        }
+    }
+}
+
+private struct LimitsHeading: View {
+    let quota: QuotaSummary
+
+    var body: some View {
+        HStack(spacing: 7) {
+            ToolLogo(filter: quota.providerFilter)
+            Text(quota.providerFilter.displayLabel)
+                .font(.system(size: 13, weight: .semibold))
+            if let plan = quota.planLabel, !plan.isEmpty, plan != quota.providerFilter.displayLabel {
+                Text(plan)
+                    .font(.system(size: 11))
+                    .foregroundStyle(PopoverColor.sub)
+                    .truncationMode(.tail)
+            }
+            Spacer(minLength: 0)
+            if let state = quota.stateLabel {
+                Text(state)
+                    .font(.system(size: 11))
+                    .foregroundStyle(PopoverColor.sub)
+            }
+        }
+        .lineLimit(1)
+        .foregroundStyle(PopoverColor.ink)
+    }
+}
+
+/// Explains the mark and says how old a last reading is.
+private struct LimitsFootnote: View {
+    let quotas: [QuotaSummary]
+    @AppStorage(LimitWindowRows.showsClockKey) private var showsClock = false
+
+    var body: some View {
+        if quotas.contains(where: { $0.allWindows.contains { $0.evenPace() != nil } }) {
+            QuietNote(text: showsClock
+                ? L("The mark on a bar is an even pace. Times are when it resets.")
+                : L("The mark on a bar is an even pace. Times are until the reset."))
+        }
+    }
+}
+
+extension QuotaSummary.Window {
+    /// Where an even pace would be by now, 0...1. Nil when the length of the
+    /// window is not known.
+    func evenPace(now: Date = Date()) -> Double? {
+        guard let resetsAt, let windowSeconds, windowSeconds > 0 else { return nil }
+        let remaining = resetsAt.timeIntervalSince(now)
+        guard remaining > 0, remaining <= Double(windowSeconds) else { return nil }
+        return 1 - remaining / Double(windowSeconds)
+    }
+
+    /// The adapters' own names stay as they are; only the periods in them are
+    /// translated.
+    @MainActor var periodName: String {
+        label.components(separatedBy: " · ").map { part in
+            switch part {
+            case "5-hour": L("5-hour")
+            case "Weekly": L("Weekly")
+            case "Monthly": L("Monthly")
+            case "Daily": L("Daily")
+            default: part
+            }
+        }
+        .joined(separator: " · ")
+    }
+}
+
+/// One line per limit window: name, bar, how full, when it resets.
+struct LimitWindowRows: View {
+    static let showsLeftKey = "codeburn.popover.limitsShowLeft"
+    static let showsClockKey = "codeburn.popover.limitsShowClock"
+
+    let quota: QuotaSummary
+    /// The chosen tool says where every window ends up; elsewhere only a window
+    /// that runs out before its reset says so.
+    let showsProjection: Bool
+
+    @Environment(AppStore.self) private var store
+    @AppStorage(showsLeftKey) private var showsLeft = false
+    @AppStorage(showsClockKey) private var showsClock = false
+    @State private var lastCycle: [String: Double] = [:]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(Array(quota.allWindows.enumerated()), id: \.offset) { _, window in
+                row(window)
+            }
+        }
+        .task(id: quota.allWindows.first?.fetchedAt) { await readLastCycle() }
+    }
+
+    private func row(_ window: QuotaSummary.Window) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 8) {
+                Text(window.periodName)
+                    .foregroundStyle(PopoverColor.ink)
+                    .truncationMode(.middle)
+                    .frame(width: 92, alignment: .leading)
+                    .help(window.periodName)
+                FillBar(fraction: window.percent, mark: window.evenPace())
+                Button { showsLeft.toggle() } label: {
+                    Text(percentText(window))
+                        .fontWeight(.medium)
+                        .foregroundStyle(FillLevel(fraction: window.percent).text)
+                        .frame(width: showsLeft ? 60 : 36, alignment: .trailing)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(L("Used or left"))
+                Button { showsClock.toggle() } label: {
+                    Text(timeText(window))
+                        .font(.system(size: 11))
+                        .foregroundStyle(PopoverColor.sub)
+                        .frame(width: showsClock ? 66 : 54, alignment: .trailing)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(L("Time left or time of day"))
+            }
+            .font(.system(size: 12))
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            if let note = note(window) {
+                Text(note.text)
+                    .font(.system(size: 11))
+                    .foregroundStyle(note.isWarning ? PopoverColor.warn : PopoverColor.sub)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func percentText(_ window: QuotaSummary.Window) -> String {
+        guard showsLeft else { return window.percentLabel }
+        return L("%lld%% left", max(0, 100 - Int((window.percent * 100).rounded())))
+    }
+
+    private func timeText(_ window: QuotaSummary.Window) -> String {
+        guard showsClock, let resetsAt = window.resetsAt, resetsAt > Date() else { return window.resetsInLabel }
+        return QuotaPace.clockLabel(resetsAt)
+    }
+
+    private func note(_ window: QuotaSummary.Window) -> (text: String, isWarning: Bool)? {
+        let forecast = store.quotaForecast(
+            provider: quota.providerFilter.rawValue, label: window.label, resetsAt: window.resetsAt
+        )
+        if showsProjection, let projection = projection(window, forecast: forecast) {
+            let runsOut = if case .runsOut = forecast { true } else { false }
+            return (projection.caption, projection.willOverflow || runsOut)
+        }
+        guard case .runsOut(let date) = forecast, date > Date() else { return nil }
+        return (L("Full in %@ at this pace", QuotaPacePresentation.countdownLabel(from: Date(), to: date)), true)
+    }
+
+    private func projection(_ window: QuotaSummary.Window, forecast: QuotaPace.Forecast?) -> WindowProjection? {
+        switch quota.providerFilter {
+        case .claude:
+            // A window that has only just begun says nothing about its end; the
+            // cycle before it does.
+            if let elapsed = window.evenPace(), elapsed > 0.05, window.percent > 0 {
+                let percent = window.percent * 100 / elapsed
+                return WindowProjection(percent: percent, willOverflow: percent > 100, forecast: forecast, source: .linear)
+            }
+            return lastCycle[window.label].map {
+                WindowProjection(percent: $0, willOverflow: $0 > 100, forecast: forecast, source: .historicalBaseline)
+            }
+        case .codex:
+            guard let seconds = window.windowSeconds, let result = QuotaPace.evaluate(
+                usedPercent: window.percent * 100, resetsAt: window.resetsAt, windowSeconds: seconds
+            ) else { return nil }
+            return WindowProjection(
+                percent: result.projectedPercent,
+                willOverflow: result.willOverflow,
+                forecast: forecast,
+                source: .linear,
+                deltaPercent: result.deltaPercent,
+                compact: TimeInterval(seconds) <= QuotaPace.etaSuppressionMaxSeconds
+            )
+        default:
+            return nil
+        }
+    }
+
+    private func readLastCycle() async {
+        guard showsProjection, quota.providerFilter == .claude else { return }
+        var result: [String: Double] = [:]
+        for window in quota.allWindows {
+            guard let resetsAt = window.resetsAt else { continue }
+            let key = switch window.label {
+            case "5-hour": "five_hour"
+            case "Weekly": "seven_day"
+            case "Weekly · Opus": "seven_day_opus"
+            case "Weekly · Sonnet": "seven_day_sonnet"
+            default: "scoped_" + window.label.replacingOccurrences(of: "Weekly · ", with: "")
+            }
+            result[window.label] = await SubscriptionSnapshotStore.previousWindowFinal(windowKey: key, currentResetsAt: resetsAt)
+        }
+        lastCycle = result
+    }
+}
+
+/// Everything about one tool's limits, and the way to connect it.
+private struct ToolLimits: View {
+    @Environment(AppStore.self) private var store
+    let tool: ProviderFilter
+
+    var body: some View {
+        switch state {
+        case .usage(let idleNote):
+            usage(idleNote: idleNote)
+        case .loading(let message):
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(message)
+                    .font(.system(size: 12))
+                    .foregroundStyle(PopoverColor.sub)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+        case .connect(let title, let message):
+            card(icon: "link", title: title, message: message, button: L("Connect"), action: connect)
+        case .missing(let title, let message):
+            card(icon: "key.slash", title: title, message: message, button: L("Try Again"), action: connect)
+        case .failed(let error):
+            card(icon: "exclamationmark.triangle", title: L("Couldn't load plan data"), message: error ?? "", button: L("Retry"), action: refresh)
+        case .reconnect(let title, let message):
+            card(icon: "arrow.triangle.2.circlepath", title: title, message: message, button: L("Reconnect"), action: connect)
+        }
+    }
+
+    private enum LimitsState {
+        case usage(idleNote: String?)
+        case loading(String)
+        case connect(title: String, message: String)
+        case missing(title: String, message: String)
+        case failed(String?)
+        case reconnect(title: String, message: String)
+    }
+
+    private var state: LimitsState {
+        switch tool {
+        case .claude: claudeState
+        case .codex: codexState
+        case .kimiCode: kimiState
+        case .gemini: geminiState
+        case .copilot: copilotState
+        default: antigravityState
+        }
+    }
+
+    private var claudeState: LimitsState {
+        let reading = L("Reading Claude credentials...")
+        let hasUsage = store.subscription != nil
+        switch store.subscriptionLoadState {
+        case .notBootstrapped, .dormant:
+            return .connect(
+                title: L("Connect Claude subscription"),
+                message: L("CodeBurn will read your Claude Code credentials once. macOS will ask permission. After that, the live quota bar shows next to the Claude tab and updates automatically.")
+            )
+        case .bootstrapping:
+            return .loading(reading)
+        case .loading, .loaded:
+            return hasUsage ? .usage(idleNote: nil) : .loading(reading)
+        case .noCredentials:
+            return .missing(
+                title: L("No Claude credentials found"),
+                message: L("Sign in with Claude Code first: open `claude` in your terminal and type `/login`. Then click Try Again.")
+            )
+        case .failed:
+            return .failed(store.subscriptionError)
+        case .transientFailure:
+            return hasUsage ? .usage(idleNote: nil) : .failed(store.subscriptionError ?? L("Anthropic temporarily unreachable. Retrying."))
+        case .terminalFailure(let reason):
+            return .reconnect(
+                title: L("Reconnect Claude"),
+                message: reason ?? L("Your Claude session has expired. Open Claude Code in your terminal and type `/login`, then click Reconnect.")
+            )
+        }
+    }
+
+    private var codexState: LimitsState {
+        let reading = L("Reading Codex CLI credentials...")
+        let hasUsage = store.codexUsage != nil
+        switch store.codexLoadState {
+        case .notBootstrapped, .dormant:
+            return .connect(
+                title: L("Connect ChatGPT subscription"),
+                message: L("CodeBurn will read your Codex CLI credentials once. After that, the live quota bar shows next to the Codex tab and updates automatically.")
+            )
+        case .bootstrapping:
+            return .loading(reading)
+        case .loading, .loaded:
+            return hasUsage ? .usage(idleNote: nil) : .loading(reading)
+        case .noCredentials:
+            return .missing(
+                title: L("No Codex credentials found"),
+                message: L("Sign in with Codex first: run `codex login` in your terminal. Then click Try Again.")
+            )
+        case .failed:
+            return .failed(store.codexError)
+        case .transientFailure:
+            return hasUsage ? .usage(idleNote: nil) : .failed(store.codexError ?? L("ChatGPT temporarily unreachable. Retrying."))
+        case .terminalFailure(let reason):
+            return .reconnect(
+                title: L("Reconnect Codex"),
+                message: reason ?? L("Your ChatGPT session has expired. Run `codex login` in your terminal, then click Reconnect.")
+            )
+        }
+    }
+
+    private var kimiState: LimitsState {
+        switch KimiQuotaPresentation.planContent(loadState: store.kimiLoadState, hasUsage: store.kimiUsage != nil) {
+        case .noCredentials:
+            .missing(
+                title: L("No Kimi Code credentials found"),
+                message: L("Sign in with the Kimi CLI first. Then click Try Again.")
+            )
+        case .loading: .loading(L("Reading Kimi Code credentials..."))
+        case .failed: .failed(store.kimiError)
+        case .transientFailed: .failed(store.kimiError ?? L("Kimi temporarily unreachable. Retrying."))
+        case .reconnect(let reason):
+            .reconnect(
+                title: L("Refresh Kimi Code login"),
+                message: reason ?? L("Kimi Code tokens are short-lived. Run the Kimi CLI once to refresh your login, then click Reconnect.")
+            )
+        case .usage(let idle): .usage(idleNote: idle ? L("Login idle. Run the Kimi CLI to refresh.") : nil)
+        }
+    }
+
+    private var geminiState: LimitsState {
+        switch GeminiQuotaPresentation.planContent(loadState: store.geminiLoadState, hasUsage: store.geminiUsage != nil) {
+        case .noCredentials:
+            .missing(
+                title: L("No Gemini credentials found"),
+                message: L("Sign in with the Gemini CLI first. Then click Try Again.")
+            )
+        case .loading: .loading(L("Reading Gemini credentials..."))
+        case .failed: .failed(store.geminiError)
+        case .transientFailed: .failed(store.geminiError ?? L("Gemini temporarily unreachable. Retrying."))
+        case .reconnect(let reason):
+            .reconnect(
+                title: L("Refresh Gemini login"),
+                message: reason ?? L("Your Gemini login has expired. Run the Gemini CLI once to refresh it, then click Reconnect.")
+            )
+        case .usage(let idle): .usage(idleNote: idle ? L("Login idle. Run the Gemini CLI to refresh.") : nil)
+        }
+    }
+
+    private var copilotState: LimitsState {
+        switch CopilotQuotaPresentation.planContent(
+            loadState: store.copilotLoadState,
+            hasUsage: store.copilotUsage != nil,
+            explicitlyDisconnected: CopilotExplicitDisconnect.isSet(defaults: store.copilotQuotaRuntime.defaults)
+        ) {
+        case .noCredentials:
+            .missing(
+                title: CopilotQuotaPresentation.noCredentialsPlanTitle,
+                message: CopilotQuotaPresentation.noCredentialsPlanMessage
+            )
+        case .disconnected:
+            .connect(
+                title: CopilotQuotaPresentation.disconnectedPlanTitle,
+                message: CopilotQuotaPresentation.disconnectedPlanMessage
+            )
+        case .loading: .loading(L("Reading Copilot credentials..."))
+        case .failed: .failed(store.copilotError)
+        case .transientFailed: .failed(store.copilotError ?? L("GitHub temporarily unreachable. Retrying."))
+        case .reconnect(let reason):
+            .reconnect(
+                title: L("Refresh Copilot login"),
+                message: reason ?? L("Your Copilot sign-in has expired. Sign in via an editor's Copilot plugin again, then click Reconnect.")
+            )
+        case .usage(let idle): .usage(idleNote: idle ? L("Login idle. Sign in via an editor's Copilot plugin to refresh.") : nil)
+        }
+    }
+
+    private var antigravityState: LimitsState {
+        switch AntigravityQuotaPresentation.planContent(loadState: store.antigravityLoadState, hasUsage: store.antigravityUsage != nil) {
+        case .noCredentials:
+            .missing(
+                title: L("No local Antigravity server found"),
+                message: L("Start the Antigravity app, then click Try Again.")
+            )
+        case .loading: .loading(L("Probing the local Antigravity server..."))
+        case .failed: .failed(store.antigravityError)
+        case .transientFailed: .failed(store.antigravityError ?? L("Local Antigravity server unreachable. Retrying."))
+        case .reconnect(let reason):
+            .reconnect(
+                title: L("Reconnect Antigravity"),
+                message: reason ?? L("Start the Antigravity app, then click Reconnect.")
+            )
+        case .usage(let idle): .usage(idleNote: idle ? L("Server disconnected. Start the Antigravity app to refresh.") : nil)
+        }
+    }
+
+    @ViewBuilder
+    private func usage(idleNote: String?) -> some View {
+        if let quota = store.quotaSummary(for: tool) {
+            VStack(alignment: .leading, spacing: 6) {
+                LimitsHeading(quota: quota)
+                if quota.allWindows.isEmpty {
+                    QuietNote(text: L("No limits reported."))
+                } else {
+                    LimitWindowRows(quota: quota, showsProjection: true)
+                }
+                ForEach(Array(quota.footerLines.enumerated()), id: \.offset) { _, line in
+                    QuietNote(text: line)
+                }
+                if tool == .kimiCode, let parallel = store.kimiUsage?.parallelLimit, parallel > 0 {
+                    FigureRow(name: L("Parallel sessions"), value: "\(parallel)")
+                }
+                if let idleNote { QuietNote(text: idleNote) }
+                if let fetchedAt = quota.allWindows.first?.fetchedAt, !QuotaSummary.isFresh(fetchedAt: fetchedAt) {
+                    QuietNote(text: L("as of %@", fetchedAt.formatted(date: .omitted, time: .shortened)))
+                }
+                LimitsFootnote(quotas: [quota])
+            }
+        }
+    }
+
+    private func card(icon: String, title: String, message: String, button: String, action: @escaping () -> Void) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 17))
+                .foregroundStyle(PopoverColor.sub)
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(PopoverColor.ink)
+            if !message.isEmpty {
+                Text(.init(message))
+                    .font(.system(size: 12))
+                    .foregroundStyle(PopoverColor.sub)
+                    .lineLimit(6)
+            }
+            Button(button, action: action)
+                .buttonStyle(PopoverButtonStyle(isMain: true))
+                .padding(.top, 4)
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+    }
+
+    private func connect() {
+        Task { await store.connectQuotaProvider(tool) }
+    }
+
+    private func refresh() {
+        switch tool {
+        case .claude:
+            ClaudeSubscriptionService.clearUsageBlock()
+            if let delegate = AppDelegate.current {
+                delegate.refreshSubscriptionNow()
+            } else {
+                Task { await store.refreshSubscription() }
+            }
+        case .codex: Task { await store.refreshCodex() }
+        case .kimiCode: Task { await store.refreshKimi() }
+        case .gemini: Task { await store.refreshGemini() }
+        case .copilot: Task { await store.refreshCopilot() }
+        default: Task { await store.refreshAntigravity() }
+        }
+    }
+}
+
+struct WindowProjection {
+    enum Source { case linear, historicalBaseline }
+    let percent: Double
+    let willOverflow: Bool
+    /// The recent-pace run-out, which the caption reports instead of the
+    /// whole-window projection's.
+    var forecast: QuotaPace.Forecast? = nil
+    let source: Source
+    /// used% − expected%; set by pace-aware callers (#726) to get the
+    /// deficit/reserve caption. Nil keeps the original caption wording.
+    var deltaPercent: Double? = nil
+    /// Stage-only caption: deficit/reserve without projection. Used on short
+    /// windows where a linear extrapolation isn't defensible.
+    var compact: Bool = false
+
+    var caption: String {
+        // Deficit-first wording (#726): pace state up front, projection or
+        // ETA after it, and no projection on windows flagged compact.
+        if let delta = deltaPercent {
+            if abs(delta) <= 2 {
+                return withForecast(compact ? L("On pace") : atReset)
+            }
+            let stage = delta > 0
+                ? L("%@%% in deficit", String(format: "%.0f", delta))
+                : L("%@%% in reserve", String(format: "%.0f", -delta))
+            if compact || runsOut || pacesDisagree { return withForecast(stage) }
+            return withForecast(L("%1$@ · %2$@ at reset", stage, projected))
+        }
+        switch source {
+        case .linear: return withForecast(atReset)
+        case .historicalBaseline: return L("Based on last cycle: %@", projected)
+        }
+    }
+
+    private var projected: String { String(format: "%.0f%%", percent) }
+
+    private var runsOut: Bool {
+        if case .runsOut = forecast { true } else { false }
+    }
+
+    /// `percent` averages the whole window and `forecast` follows the last few
+    /// hours. Where one says the quota runs out and the other says it lasts, the
+    /// caption names both paces (#2113).
+    private var pacesDisagree: Bool {
+        guard !compact, forecast != nil else { return false }
+        return runsOut != (percent > 100)
+    }
+
+    private var atReset: String {
+        pacesDisagree ? L("On average: %@ at reset", projected) : L("On pace: %@ at reset", projected)
+    }
+
+    private func withForecast(_ caption: String) -> String {
+        switch forecast {
+        case let .runsOut(hit) where pacesDisagree: L("%1$@ · at recent pace, 100%% %2$@", caption, relativeReset(hit))
+        case let .runsOut(hit): L("%1$@ · hits 100%% %2$@", caption, relativeReset(hit))
+        case .lastsUntilReset where pacesDisagree: L("%@ · at recent pace, lasts until reset", caption)
+        case .lastsUntilReset: L("%@ · lasts until reset", caption)
+        case nil: caption
+        }
+    }
+}
+
+private func relativeReset(_ date: Date) -> String {
+    let interval = date.timeIntervalSinceNow
+    if interval <= 0 { return L("now") }
+    let hours = interval / 3600
+    if hours < 1 {
+        let minutes = Int(ceil(interval / 60))
+        return L("in %lldm", minutes)
+    }
+    if hours < 24 { return L("in %lldh", Int(ceil(hours))) }
+    let days = Int(ceil(hours / 24))
+    return L("in %lldd", days)
+}

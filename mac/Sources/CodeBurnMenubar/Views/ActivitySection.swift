@@ -2,86 +2,59 @@ import SwiftUI
 
 struct ActivitySection: View {
     @Environment(AppStore.self) private var store
-    @State private var isExpanded: Bool = true
 
     var body: some View {
-        CollapsibleSection(
-            caption: L("Activity"),
-            isExpanded: $isExpanded,
-            trailing: {
-                HStack(spacing: 8) {
-                    Text(L("Cost")).frame(minWidth: 54, alignment: .trailing)
-                    Text(L("Turns")).frame(minWidth: 52, alignment: .trailing)
-                    Text(L("1-shot")).frame(minWidth: 44, alignment: .trailing)
-                }
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.tertiary)
-                .tracking(-0.05)
+        let activities = store.payload.current.topActivities
+        let highest = max(activities.map(\.cost).max() ?? 0, 0.01)
+
+        Grid(alignment: .trailing, horizontalSpacing: 12, verticalSpacing: 3) {
+            GridRow {
+                Color.clear.frame(height: 1)
+                Text(L("Cost"))
+                Text(L("Turns"))
+                Text(L("1-shot"))
             }
-        ) {
-            VStack(alignment: .leading, spacing: 7) {
-                let maxCost = max(store.payload.current.topActivities.map(\.cost).max() ?? 1, 0.01)
-                ForEach(store.payload.current.topActivities, id: \.name) { activity in
-                    ActivityRow(activity: activity, maxCost: maxCost)
+            .font(.system(size: 11))
+            .foregroundStyle(PopoverColor.sub)
+            ForEach(activities, id: \.name) { activity in
+                GridRow {
+                    BarName(name: activity.name, share: activity.cost / highest)
+                    Text(activity.cost.asShortCurrency())
+                        .fontWeight(.medium)
+                    Text(activity.turns.asShortCount())
+                        .foregroundStyle(PopoverColor.sub)
+                    Text(activity.oneShotRate.map { "\(Int($0 * 100))%" } ?? L("none"))
+                        .foregroundStyle(PopoverColor.sub)
                 }
+                .font(.system(size: 13))
+                .monospacedDigit()
+                .foregroundStyle(PopoverColor.ink)
+                .accessibilityElement(children: .combine)
             }
         }
+        .lineLimit(1)
     }
 }
 
-struct ActivityRow: View {
-    let activity: ActivityEntry
-    let maxCost: Double
+/// A name on a bar that shows its share of the largest one.
+struct BarName: View {
+    let name: String
+    let share: Double
 
     var body: some View {
-        HStack(spacing: 8) {
-            FixedBar(fraction: activity.cost / maxCost)
-                .frame(width: 56, height: 6)
-
-            Text(activity.name)
-                .font(.system(size: 12.5, weight: .medium))
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            Text(activity.cost.asCompactCurrency())
-                .font(.codeMono(size: 12, weight: .medium))
-                .tracking(-0.2)
-                .frame(minWidth: 54, alignment: .trailing)
-
-            Text("\(activity.turns)")
-                .font(.system(size: 11))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .frame(minWidth: 52, alignment: .trailing)
-
-            Text(oneShotText)
-                .font(.system(size: 10.5))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .frame(minWidth: 44, alignment: .trailing)
-        }
-        .padding(.horizontal, 2)
-        .padding(.vertical, 1)
-    }
-
-    private var oneShotText: String {
-        guard let rate = activity.oneShotRate else { return "—" }
-        return "\(Int(rate * 100))%"
-    }
-}
-
-/// Fixed-width horizontal bar that shows a fill fraction.
-struct FixedBar: View {
-    let fraction: Double
-
-    var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(.secondary.opacity(0.15))
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(Theme.brandAccent)
-                    .frame(width: max(0, min(geo.size.width, geo.size.width * CGFloat(fraction))))
+        Text(name)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .help(name)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(alignment: .leading) {
+                GeometryReader { geo in
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(Theme.brandAccent.opacity(0.16))
+                        .frame(width: max(3, geo.size.width * min(max(share, 0), 1)))
+                }
             }
-        }
     }
 }
