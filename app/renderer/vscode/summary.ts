@@ -1,3 +1,4 @@
+import { joinSources, sourceOf, type AnswerSource } from '../../electron/answer-source'
 import { t } from '../i18n'
 import { estimatedPortion, formatCount, formatResetTime, formatUsd, isEstimatedCost, setActiveCurrency, type ActiveCurrency } from '../lib/format'
 import { PROVIDER_NAMES } from '../lib/providers'
@@ -11,6 +12,8 @@ export type QuotaLine = { provider: string; plan: string | null; label: string; 
  *  Small and plain so the last one is cached and painted at the next startup. */
 export type Summary = {
   at: number
+  /** Where the figures came from, when the CLI says so. */
+  source?: AnswerSource
   currency: ActiveCurrency
   today: Figure
   week: Figure | null
@@ -41,8 +44,10 @@ export function buildSummary(input: {
   const currency = input.today.currency ?? USD
   setActiveCurrency(currency)
   const ranked = input.week ?? input.today
+  const source = joinSources([input.today, input.week, input.month].filter(payload => payload !== null).map(sourceOf))
   return {
     at: input.now ?? Date.now(),
+    ...(source ? { source } : {}),
     currency,
     today: figureOf(input.today),
     week: input.week ? figureOf(input.week) : null,

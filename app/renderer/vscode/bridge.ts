@@ -93,7 +93,11 @@ export function createBridge(api: VsCodeApi, boot: Boot, win: Window): CodeburnB
       const waiter = pending.get(message.id)
       if (!waiter) return
       pending.delete(message.id)
-      if (message.envelope.ok) waiter.resolve(message.envelope.value)
+      // Where the answer came from travels around it, as the Electron preload does it.
+      if (message.envelope.ok) {
+        const { value, source, reason, asOf } = message.envelope
+        waiter.resolve(source ? { answer: value, source, reason, asOf } : value)
+      }
       else waiter.reject(message.envelope.error)
     } else if (message.type === 'progress') {
       for (const cb of progress) cb(message.event as ScanProgressEvent)

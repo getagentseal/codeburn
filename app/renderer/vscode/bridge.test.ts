@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'
 
+import { sourceOf } from '../../electron/answer-source'
+import { payloadOf } from '../lib/ipc'
 import { createBridge, scopedStorage, themeFromBody, type Boot } from './bridge'
 
 const boot: Boot = {
@@ -28,6 +30,15 @@ describe('createBridge', () => {
     expect(posted[0]).toEqual({ type: 'invoke', id: 1, channel: 'codeburn:getOverview', args: ['today', 'all'] })
     reply({ type: 'result', id: 1, envelope: { ok: true, value: { current: { cost: 3 } } } })
     await expect(pending).resolves.toEqual({ current: { cost: 3 } })
+  })
+
+  it('passes on where an answer came from around the answer', async () => {
+    const { bridge, reply } = setup()
+    const pending = bridge.getModels('week', 'all', false)
+    reply({ type: 'result', id: 1, envelope: { ok: true, value: [], source: 'database', asOf: '2026-12-23T13:03:00.000Z' } })
+    const answer = payloadOf(await pending)
+    expect(answer).toEqual([])
+    expect(sourceOf(answer)).toEqual({ source: 'database', asOf: '2026-12-23T13:03:00.000Z' })
   })
 
   it('rejects with the structured error so the renderer keeps its kind', async () => {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { withSource } from '../../app/electron/answer-source'
 import type { MenubarPayload, QuotaProvider } from '../../app/renderer/lib/types'
 import { buildSummary, figureOf, quotaLines, statusText, summaryText, tooltipMarkdown } from '../../app/renderer/vscode/summary'
 
@@ -40,6 +41,22 @@ describe('figureOf (the #1657 rule)', () => {
 
   it('does not mark a figure that prints as zero', () => {
     expect(figureOf(payload(0.001, { estimated: 0.001 })).estimated).toBe(false)
+  })
+})
+
+describe('buildSummary', () => {
+  const rest = { workspace: null, quota: null, optimize: null }
+  const early = '2026-12-23T10:00:00.000Z'
+  const late = '2026-12-23T11:00:00.000Z'
+
+  it('says where the figures came from, with the oldest time', () => {
+    const today = withSource(payload(1), { source: 'logs', asOf: late })
+    const week = withSource(payload(2), { source: 'logs', asOf: early })
+    expect(buildSummary({ today, week, month: null, ...rest }).source).toEqual({ source: 'logs', asOf: early })
+  })
+
+  it('says nothing for a CLI that names no source', () => {
+    expect('source' in buildSummary({ today: payload(1), week: null, month: null, ...rest })).toBe(false)
   })
 })
 

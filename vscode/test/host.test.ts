@@ -17,6 +17,11 @@ describe('createRouter', () => {
     expect(getOverview).toHaveBeenCalledWith('today', 'all')
   })
 
+  it('passes on where an answer came from', async () => {
+    const reply = { ok: true as const, value: [], source: 'database' as const, asOf: '2026-12-23T13:03:00.000Z' }
+    expect(await createRouter({ 'codeburn:getModels': async () => reply }, editor())('codeburn:getModels', ['week', 'all', false])).toEqual(reply)
+  })
+
   it('refuses channels outside the forwarded list, desktop-only ones included', async () => {
     const companionInstall = vi.fn()
     const route = createRouter({ 'codeburn:companionInstall': companionInstall, 'codeburn:telemetryTrack': vi.fn() }, editor())

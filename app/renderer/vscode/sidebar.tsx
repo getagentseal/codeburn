@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client'
 
 import { setCurrentLocale, resolveSystemLocale, t } from '../i18n'
 import { asOfLabel, formatCount, formatUsd, setActiveCurrency } from '../lib/format'
+import { sourceLabel, sourceReason } from '../lib/sourceLabel'
 import type { HostMessage } from './channels'
 import { money, quotaText, type Figure, type SidebarState, type Summary } from './summary'
 import './sidebar.css'
@@ -135,7 +136,7 @@ function SidebarApp() {
       <footer className="cbs-foot">
         <button type="button" className="cbs-btn primary" onClick={() => act('openDashboard')}>{t('ide.status.open')}</button>
         <button type="button" className="cbs-btn" onClick={() => act('refresh')} disabled={busy}>{t('shell.action.refresh')}</button>
-        {summary && <span className="cbs-asof" aria-live="polite">{busy ? t('ide.status.loading') : asOfLabel(summary.at)}</span>}
+        {summary && <span className="cbs-asof" aria-live="polite" title={summary.source && sourceReason(summary.source)}>{busy ? t('ide.status.loading') : summary.source ? sourceLabel(summary.source) : asOfLabel(summary.at)}</span>}
       </footer>
       {state.star && (
         <p className="cbs-star">

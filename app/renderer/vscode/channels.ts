@@ -26,7 +26,7 @@ export type WebviewMessage =
 
 /** Host → webview. */
 export type HostMessage =
-  | { type: 'result'; id: number; envelope: { ok: true; value: unknown } | { ok: false; error: { kind: string; message: string; cold?: true } } }
+  | { type: 'result'; id: number; envelope: { ok: true; value: unknown; source?: string; reason?: string; asOf?: string } | { ok: false; error: { kind: string; message: string; cold?: true } } }
   | { type: 'progress'; event: unknown }
   | { type: 'command'; command: { section?: string; period?: string; refresh?: boolean } }
   | { type: 'summary'; state: unknown }
