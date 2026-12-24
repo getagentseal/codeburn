@@ -286,7 +286,7 @@ describe('the first run of a version', () => {
     expect(refused).toBeGreaterThan(3)
   })
 
-  it('saves nothing when a full disk cuts the copy short, so the next run finishes it', async () => {
+  it.each([['disk', 'ENOSPC'], ['quota', 'EDQUOT']])('saves nothing when a full %s cuts the copy short, so the next run finishes it', async (_, code) => {
     await writeClaudeSession('a', 50)
     await writeClaudeSession('kept', 1, 'https://github.com/o/r/pull/1')
     await outputTokens()
@@ -294,7 +294,7 @@ describe('the first run of a version', () => {
     runVersion('other')
     // Both attempts to copy fail. There is room again for the small save after them.
     let refused = 0
-    publish.before = async path => { if (path.includes('claude') && refused++ < 2) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }) }
+    publish.before = async path => { if (path.includes('claude') && refused++ < 2) throw Object.assign(new Error('full'), { code }) }
     expect(await outputTokens()).toBe(50)
     expect(refused).toBe(2)
     expect(await outputTokens()).toBe(51)
