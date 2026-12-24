@@ -518,6 +518,7 @@
 "Capacity Dock size" = "容量ドックのサイズ";
 "Appearance" = "外観";
 "Gauge shape" = "ゲージの形状";
+"Full" = "上限";
 "Dock providers" = "ドックのプロバイダー";
 "Connect a provider from its sidebar page to make it available here." = "サイドバーのプロバイダーページから接続すると、ここに表示されるようになります。";
 "Needs attention" = "要対応";
