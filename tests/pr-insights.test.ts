@@ -297,7 +297,7 @@ describe('pr-signals command reading', () => {
   it('takes no command and no PR from a file that a command writes', () => {
     const script = ["cat > a.test.ts <<'E'", "bash('gh pr close 11')", 'then gh pr merge 11, git push origin fix/y, git commit, git diff', "const url = 'https://github.com/o/r/pull/11'", 'E'].join('\n')
     const cutOff = (cmd: string) => cmd.padEnd(BASH_COMMAND_CAP, 'x\n').slice(0, BASH_COMMAND_CAP)
-    for (const cmd of [script, script.replaceAll('\n', '\r\n'), cutOff(script.slice(0, -2)), cutOff(`note "$(${script.slice(0, -2)}`), cutOff(`cat > a <<A - <<'E'\nx\nA\n${script.slice(script.indexOf('\n') + 1, -2)}`)]) {
+    for (const cmd of [script, script.replaceAll('\n', '\r\n'), cutOff(script.slice(0, -2)), cutOff(`echo "$(${script.slice(0, -2)}`), cutOff(`cat > a <<A - <<'E'\nx\nA\n${script.slice(script.indexOf('\n') + 1, -2)}`)]) {
       expect([...prNumbersIn(cmd)]).toEqual([])
       expect([ghPrCommands(cmd), pushes(cmd), isCommit(cmd), readsCode(cmd)]).toEqual([[], [], false, false])
     }
@@ -338,6 +338,16 @@ describe('pr-signals command reading', () => {
     'echo repos/o/r/pulls/12 | xargs gh api',
     `bash -c "$(echo 'gh api repos/o/r/pulls/12')"`,
     "awk 'x' f 'not closed\ngh api repos/o/r/pulls/12",
+    `while read -r u; do gh pr view "$u"; done <<'E'\nhttps://github.com/o/r/pull/12\nE`,
+    "xargs -n1 gh pr view <<'E'\nhttps://github.com/o/r/pull/12\nE",
+    "cat > urls <<'E'\nhttps://github.com/o/r/pull/12\nE\ngh pr view $(cat urls)",
+    "cat > urls <<'E'\nurl=https://github.com/o/r/pull/12.diff\nE\ncurl -K urls",
+    'U=$(echo https://github.com/o/r/pull/12); gh pr view "$U"',
+    'R=refs/pull/12/head; git merge "$R"',
+    "echo 'gh api repos/o/r/pulls/12' > c.sh && sh c.sh",
+    `awk 'BEGIN { system("gh api repos/o/r/pulls/12") }'`,
+    'powershell.exe -NoProfile -Command "gh api repos/o/r/pulls/12"',
+    'git -C "C:\\a\\" fetch; gh api repos/o/r/pulls/12; git -C "C:\\b\\" status',
   ])('has the pull request a command works on: %s', cmd => {
     expect([...prNumbersIn(cmd)]).toEqual([12])
   })
@@ -403,6 +413,13 @@ describe('pr-signals command reading', () => {
     ['a group that has it as input', `{ bash; } <<'EOF'\n${NEXT}\nEOF`],
     ['a group that a shell reads', `{ echo set -e; cat <<'EOF'\n${NEXT}\nEOF\n} | bash`],
     ['a shell named after it', `<<'EOF' bash\n${NEXT}\nEOF`],
+    ...['sudo -u me -i', 'parallel', 'make -f - all', 'python3 -', 'node', 'xargs -I{} sh -c "{}"', 'timeout 60 bash', 'powershell.exe -Command -', 'bash /dev/fd/3 3'].map(program => [`a program that may run it, ${program}`, `${program}<<'EOF'\n${NEXT}\nEOF`]),
+    ...['timeout 60 ./s.sh', 'nice ./s.sh', 'env -u X ./s.sh', 'caffeinate -i ./s.sh', 'mv s.sh t.sh\nbash t.sh', 'F=s.sh\n"./$F"', 'git bisect run sh s.sh', 'make'].map(run => [`a file that something can run, ${run}`, `cat > s.sh <<'EOF'\n${NEXT}\nEOF\nchmod +x s.sh\n${run}`]),
+    ['a variable that is read and run', `read -r -d '' S <<'EOF'\n${NEXT}\nEOF\nbash -c "$S"`],
+    ['a variable that is printed and run', `printf -v S '%s' "$(cat <<'EOF'\n${NEXT}\nEOF\n)"\nbash -c "$S"`],
+    ['a function that is a shell', `go() { bash; }\ngo <<'EOF'\n${NEXT}\nEOF`],
+    ['a loop that prints it for a shell', `for i in 1; do cat <<'EOF'\n${NEXT}\nEOF\ndone | bash`],
+    ['a hook', `cat > .git/hooks/post-commit <<'EOF'\n${NEXT}\nEOF\ngit commit -m x`],
   ])('still sees the commands after %s', (_what, cmd) => {
     const numbers = (text: string) => ghPrCommands(text).map(c => c.number)
     expect([pushes(cmd), numbers(cmd)]).toEqual([[['fix/x']], [12]])
@@ -420,10 +437,24 @@ describe('pr-signals command reading', () => {
     ['a line that only starts with its end word', `cat > t.sh <<'EOF'\nEOF)\ngh pr merge 13\nEOF`],
     ['a quoted word, that the shell fills nothing in', `cat > t.sh <<'EOF'\necho $(gh pr merge 13)\nEOF`],
     ['a command in it that the shell fills in', `cat > t.md <<EOF\n$(date)\ngh pr merge 13\nEOF`],
-    ['a command named like the end of a group', `bash x.sh\nfind - <<'EOF'\ngh pr merge 13\nEOF`],
-    ['a file named like the end of a shell', `cat > h <<'EOF'\ngh pr merge 13\nEOF\nbash x.sh`],
+    ['text that the shell fills in', `cat > t.md <<EOF\n$(cat <<'X'\ngh pr merge 13\nX\n)\nEOF`],
+    ['a program before it', `bash x.sh\ncat > t.sh <<'EOF'\ngh pr merge 13\nEOF\nls && git add t.sh`],
+    ['a message and a program after it', `git commit -m "$(cat <<'EOF'\nas gh pr merge 13\nEOF\n)" && npm test`],
+    ['a release note and a program after it', `gh release create v1 --notes-file - <<'EOF' | cat\ngh pr merge 13\nEOF\nnpm test`],
+    ['nothing that takes what it printed', `cat <<'EOF'\ngh pr merge 13\nEOF\nnpm test`],
   ])('takes no command from a here-document with %s', (_what, cmd) => {
     expect(ghPrCommands(`${cmd}\n${NEXT}`).map(c => c.number)).toEqual([12])
+  })
+
+  it('reads a long command with many files in it in a moment', () => {
+    const files = Array.from({ length: 2000 }, (_, i) => `>${i.toString(36)}<<b\nb\n`).join('').slice(0, 15_900)
+    const nested = Array.from({ length: 900 }, (_, i) => `sh<<${i.toString(36)}\n`).join('')
+    const started = performance.now()
+    for (const cmd of [`${files}\ngit push`, `${nested}git push /pull/1\n${Array.from({ length: 900 }, (_, i) => `${(899 - i).toString(36)}\n`).join('')}`]) {
+      prNumbersIn(`${cmd}\n: /pull/`)
+      expect([isPush(cmd), isCommit(cmd), readsCode(`${cmd}\n: diff`)]).toEqual([true, false, false])
+    }
+    expect(performance.now() - started).toBeLessThan(250)
   })
 
   it('still sees the commands after a shift by a constant', () => {

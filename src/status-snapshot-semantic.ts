@@ -57,7 +57,9 @@ import { DAILY_CACHE_VERSION } from './daily-cache.js'
 // v26: what a helper did on in a forked session counts for that fork, under an id of its own, and pullRequests rows have
 // what runs in a `$(...)` or in a script that is written and run, and none for an address that a command writes down.
 // medianPromptToFirstEditMs starts at a prompt that has a reminder before it.
-export const STATUS_SNAPSHOT_RENDER_VERSION = 26
+// v27: a helper counts for the session whose folder holds its file, also once the session it was copied from is deleted,
+// and pullRequests rows have the text of a here-document when any program could run it.
+export const STATUS_SNAPSHOT_RENDER_VERSION = 27
 
 /// The semantic key recorded on every status snapshot. A snapshot whose stored
 /// key differs (an older render revision, or a different daily-cache version)

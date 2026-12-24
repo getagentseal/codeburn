@@ -43,78 +43,94 @@ const READ_VERBS = new Set(['view', 'diff', 'checkout', 'review'])
 const PR_URL_RE = /github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/
 const API_PR_RE = /\/pulls?\/(\d+)\b/g
 
-/// One command of a line. `raw` is its text without the commands inside of it, `plain` what of that isn't quoted.
-/// Its output goes `into` the next one of a pipe, or fills in a part of the one it is `within`.
-type Command = { raw: string; plain: string; into?: Command; within?: Command; shell?: boolean; fed?: boolean }
+/// One command of a line. `raw` is its text with a `$` for each command inside of it, `plain` what of that isn't quoted.
+/// `end` is the place of the first command after it. What it prints or writes can go on (`out`) to one that `runs` it
+/// or `takes` an address from it.
+type Command = { raw: string; plain: string; within?: Command; piped?: boolean; end?: number; does: string; out?: boolean; runs?: boolean; takes?: boolean }
 
-const SHELL = String.raw`(?:(?:(?:ba|z|da|k|c|fi|pw)?sh|ssh|su|wsl)(?:\.exe)?|\$\{?SHELL\}?)`
-const SHELL_RE = new RegExp(String.raw`(?:^|[\s/])(?:${SHELL}|eval|source|sudo\s+-[is])(?=\s|$)|^\s*\.\s`)
-const QUOTED_SHELL_RE = new RegExp(String.raw`(["'])(?:[^"'\n]*[\\/])?${SHELL}\1`)
-const GROUP_END_RE = /^\s*(?:\(\)|\}|(?:done|fi|esac)(?![\w-]))/
-const FEEDS_RE = /(?:^|\s)(?:xargs|parallel|while)\s/
-const LEAD_RE = /^\s*(?:(?:if|then|elif|else|do|while|until|time|nohup|exec|sudo|command|env|!|\{|\w+=\S*)\s+)*/
-// Searching for a PR's address or writing it down does nothing to the PR. A git command can only ask for its ref.
-const ONLY_TEXT_RE = /^(?:(?:[efz]?grep|rg|ag|ack|sed|awk|echo|printf|test|\[\[?|perl\s+-\w*[pn]\w*|git(?![\s\S]*\/pull\/\d+\/))(?=\s|$)|(?:cat|tee)\s[\s\S]*<<<)/
-const GH_TEXT_RE = /(?:--(?:body|notes|title|subject)|\s-[bnt]|\sbody)[=\s]\s*(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\S+)/g
+const LEAD_RE = /^(?:(?:if|then|elif|else|do|while|until|time|nohup|exec|sudo|command|env|!|\{|<<)(?:\s+|$)|\w+=\S*\s+)*/
+// These only write, show or move text. Any other command may run what it is given, so a name that is missing here
+// counts too much and never too little.
+const TEXT_RE = /^(?!.*(?:>\(|\bhooks\/))(?:(?:cat|tee|echo|printf|[efz]?grep|rg|ag|ack|sed|perl\s+-\w*p\w*|diff|head|tail|wc|sort|test|\[\[?|for|cd|ls|mkdir|chmod|cp|mv|rm|sleep|true|:|exit|gh|git(?!.*\s(?:--exec|-x|foreach|run)\s)|(?:\(\)|\}|done|fi|esac)(?!.*<<))(?=[\s<>]|$)|\w+\+?=|$)/
+const WRITES_RE = /(?<!2)>(?!&\d|\s*\/dev\/null)|^(?:tee|sed|perl|for|printf\s+-v|\w+\+?=)/
+// With a value the shell fills in, these can work on a pull request.
+const TAKES_RE = /^(?:gh|git(?!.*\s(?:add|commit|push)(?:\s|$)))\s/
+const GROUP_END_RE = /^(?:\}|(?:done|fi|esac)(?![\w-]))/
+const GH_TEXT_RE = /(?:--(?:body|notes|title|subject)(?:-file)?|\s-[bntF]|\sbody)[=\s]\s*(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\S+)/g
 const HEREDOC_RE = /<<(-?)[ \t]*(?:(['"])([^\n]+?)\2|(\\?)([^\s'"\\;&|<>()`]+))/y
 const ANSI_QUOTE_RE = /'[^'\\]*(?:\\[\s\S][^'\\]*)*'/y
-const WRITES_TO_RE = />\s*["']?([^\s"'<>&|;]+)|\btee\s+(?:-a\s+)?["']?([^\s"']+)|^\s*(\w+)=/g
+const PLAIN_RE = /[\w \t./:=,+@%~*?!{}[\]>-]+/y
+const DRIVE_RE = /"\w:\\/y
 
-/// Where a here-document that starts at `from` ends, and where the line goes on. A line that also closes a `$(` ends
-/// one in there for some shells. Without an end it is none, unless the cache cut the command off.
-function endOf(cmd: string, from: number, word: string, tabs: boolean, inside: boolean): [end: number, next: number] | undefined {
-  let loose: [number, number] | undefined
-  for (let at = from; at < cmd.length;) {
-    const stop = cmd.indexOf('\n', at), next = stop < 0 ? cmd.length : stop + 1
-    const line = cmd.slice(at, stop < 0 ? undefined : stop), text = tabs ? line.replace(/^\t+/, '') : line
-    if (text === word) return [at, next]
-    if (inside && text.startsWith(`${word})`)) return [at, at + line.length - text.length + word.length]
-    if (line.trim() === word) loose ??= [at, next]
-    at = next
-  }
-  return loose ?? (cmd.length >= BASH_COMMAND_CAP ? [cmd.length, cmd.length] : undefined)
-}
-
-/// What of a command line runs, and what of that can ask for a PR. A here-document is text being written (a test, a
-/// page) unless a shell reads it, only what the shell fills in there runs: `inText` reads such a text.
-function read(cmd: string, inText = false): { ran: string; asks: string } {
+/// What of a command line runs, and what of that can ask for a PR. A here-document is dropped only when a command that
+/// just handles text reads it and nothing after it or around it could run what that one made of it: better too much
+/// than a push that is lost. `inText` reads such a text, only what the shell fills in there runs.
+function read(cmd: string, depth = 0, inText = false): { ran: string; asks: string } {
+  const whole = { ran: cmd, asks: cmd }, cut = cmd.length >= BASH_COMMAND_CAP
+  if (depth > 8) return whole
   const commands: Command[] = [], kept: Array<string | { by: Command; text: string; filled: boolean }> = []
   // The quotes and brackets around this place, each with the command it is in.
-  const open: Array<{ end: string; around: Command; sum?: boolean }> = []
-  const start = (within?: Command): Command => { const one: Command = { raw: '', plain: '', within }; commands.push(one); return one }
+  const open: Array<{ end: string; around: Command; from: number; sum?: boolean }> = []
+  const start = (within?: Command): Command => { const one: Command = { raw: '', plain: '', does: '', within }; commands.push(one); return one }
+  // Where each line is, by what it says up to a bracket.
+  const lines = new Map<string, number[]>()
+  /// Where a here-document that starts at `from` ends, and where the line goes on. A line that also closes a `$(` ends
+  /// one in there for some shells. Without an end it is none, unless the cache cut the command off.
+  const endOf = (from: number, word: string, tabs: boolean, inside: boolean): [end: number, next: number] | undefined => {
+    if (!lines.size) for (const { 0: line, index } of cmd.matchAll(/^.*$/gm)) {
+      const says = line.trim().split(')', 1)[0]!, same = lines.get(says)
+      if (same) same.push(index)
+      else lines.set(says, [index])
+    }
+    let loose: [number, number] | undefined
+    for (const at of lines.get(word) ?? []) {
+      if (at < from) continue
+      const stop = cmd.indexOf('\n', at), next = stop < 0 ? cmd.length : stop + 1
+      const line = cmd.slice(at, stop < 0 ? undefined : stop), text = tabs ? line.replace(/^\t+/, '') : line
+      if (text === word) return [at, next]
+      if (inside && text.startsWith(`${word})`)) return [at, at + line.length - text.length + word.length]
+      if (line.trim() === word) loose ??= [at, next]
+    }
+    return loose ?? (cut ? [cmd.length, cmd.length] : undefined)
+  }
   let at = start(), waiting: Array<{ by: Command; word: string; tabs: boolean; filled: boolean }> = [], broken = false
   for (let i = 0; i < cmd.length;) {
     const c = cmd[i]!, two = cmd.slice(i, i + 2), top = open.at(-1), end = top?.end ?? '', quoted = end === '"' || (inText && !top)
-    let take = 1, plain = quoted ? '' : c
+    PLAIN_RE.lastIndex = i
+    let take = PLAIN_RE.test(cmd) ? PLAIN_RE.lastIndex - i : 1, plain = quoted ? '' : cmd.slice(i, i + take)
     if (c === '\\') {
-      take = 2
+      // A folder on Windows can end in one: "C:\repo\".
+      DRIVE_RE.lastIndex = top?.from ?? 0
+      take = quoted && two === '\\"' && DRIVE_RE.test(cmd) ? 1 : 2
       if (!quoted) plain = (cmd[i + 1] ?? '').replace('\n', ' ')
     } else if (c === end) {
       open.pop()
-      at = top!.around
       if (c === '"') plain = ''
+      else at.end = commands.length
+      at = top!.around
     } else if (c === '`' || two === '$(' || (!quoted && c === '(')) {
       take = two === '$(' ? 2 : 1
-      if (!inText || top) { at.raw += ' '; at.plain += c === '(' ? c : ' ' }
-      open.push({ end: c === '`' ? c : ')', around: at, sum: top?.sum || (c === '(' && cmd[i - 1] === '(') })
+      at.raw += '$'
+      at.plain += c === '(' ? c : '$'
+      open.push({ end: c === '`' ? c : ')', around: at, from: i, sum: top?.sum || (c === '(' && cmd[i - 1] === '(') })
       at = start(at)
       kept.push(cmd.slice(i, i + take))
       i += take
       continue
     } else if (quoted) {
-      if (!top) { i++; continue }
+      if (!top) { i += take; continue }
     } else if (c === '"') {
-      open.push({ end: c, around: at })
-      plain = ''
+      open.push({ end: c, around: at, from: i })
     } else if (c === "'") {
       ANSI_QUOTE_RE.lastIndex = i
       const close = cmd[i - 1] === '$' ? ANSI_QUOTE_RE.test(cmd) ? ANSI_QUOTE_RE.lastIndex : 0 : cmd.indexOf(c, i + 1) + 1
       if (!close) broken = true
       take = (close || cmd.length) - i
-      plain = ''
+      plain = c
     } else if (c === '#' && (i === 0 || /[\s;&|(]/.test(cmd[i - 1]!))) {
-      const stop = cmd.indexOf('\n', i)
-      i = stop < 0 ? cmd.length : stop
+      const stop = cmd.indexOf('\n', i), next = stop < 0 ? cmd.length : stop
+      kept.push(cmd.slice(i, next))
+      i = next
       continue
     } else if (two === '<<' && !top?.sum) {
       HEREDOC_RE.lastIndex = i
@@ -127,15 +143,15 @@ function read(cmd: string, inText = false): { ran: string; asks: string } {
       kept.push(cmd.slice(i, i + take))
       i += take
       if (c === '\n') for (const { word, tabs, ...doc } of waiting.splice(0)) {
-        const found = endOf(cmd, i, word, tabs, end === ')')
+        const found = endOf(i, word, tabs, end === ')')
         if (!found) continue
         kept.push({ ...doc, text: cmd.slice(i, found[0]) })
         i = found[1]
       }
       if (at.raw.trim()) {
-        const next = start(at.within)
-        if (c === '|' && two !== '||') at.into = next
-        at = next
+        at.piped = c === '|' && two !== '||'
+        at.end = commands.length
+        at = start(at.within)
       }
       continue
     }
@@ -144,41 +160,41 @@ function read(cmd: string, inText = false): { ran: string; asks: string } {
     kept.push(cmd.slice(i, i + take))
     i += take
   }
-  // Not read right, or no command: better too much than a push that is lost.
-  if ((broken || open.length > 0) && cmd.length < BASH_COMMAND_CAP) return { ran: cmd, asks: cmd }
+  if ((broken || open.length > 0) && !cut) return whole
 
-  let group = false
-  for (const one of [...commands].reverse()) {
-    one.fed = !!one.into && (one.into.shell || one.into.fed || FEEDS_RE.test(one.into.plain))
-    one.shell = SHELL_RE.test(one.plain) || QUOTED_SHELL_RE.test(one.raw) || one.into?.shell || group
-    // What a group or loop prints is all from commands before its end.
-    group ||= !!one.into?.shell && GROUP_END_RE.test(one.plain)
-  }
-  for (const one of commands) one.shell ||= one.within?.shell
-  const asks = commands.flatMap(one => {
-    const text = one.plain.replace(LEAD_RE, '')
-    if (ONLY_TEXT_RE.test(text) && !one.shell && !one.fed) return []
-    return [text.startsWith('gh ') ? one.raw.replace(GH_TEXT_RE, ' ') : one.raw]
+  const isGh = (one: Command): boolean => /^gh\s/.test(one.does)
+  const text = (one: Command): string => isGh(one) ? one.raw.replace(GH_TEXT_RE, ' ') : one.raw
+  let lastRun = -1, lastTake = -1, lastGroup = -1
+  commands.forEach((one, i) => {
+    one.does = one.plain.trim().replace(LEAD_RE, '')
+    // The first one of a text is the text itself.
+    one.runs = one.within?.runs || (!(inText && i === 0) && !TEXT_RE.test(one.does))
+    one.takes = one.within?.takes || one.runs || (TAKES_RE.test(one.does) && text(one).includes('$'))
+    if (one.runs) lastRun = i
+    if (one.takes) lastTake = i
+    if (GROUP_END_RE.test(one.does)) lastGroup = i
   })
-  const runs = (by: Command): boolean => {
-    if (by.shell) return true
-    const place = commands.indexOf(by), later = commands.slice(place + 1)
-    // The input of a whole group or loop.
-    if (GROUP_END_RE.test(by.plain) && commands.slice(0, place).some(one => one.shell)) return true
-    const names = [by, by.into, by.within].flatMap(one => [...(one?.raw ?? '').matchAll(WRITES_TO_RE)].map(m => (m[1] ?? m[2] ?? m[3]!).split('/').pop()!)).filter(Boolean)
-    const named = (text: string): string[] => text.split(/[\s"'/=${}]+/).filter(Boolean)
-    return names.length > 0 && later.some(one => (one.shell ? named(one.raw) : named(one.raw.replace(LEAD_RE, '').split(/\s/, 1)[0]!).slice(-1)).some(name => names.includes(name)))
+  for (const one of commands) {
+    one.end ??= commands.length
+    // What git and gh are given ends in a message.
+    one.out = !/^(?:git|gh)\s/.test(one.does) && (one.piped || one.within?.out || lastGroup >= one.end || WRITES_RE.test(one.does))
   }
+  const goesTo = (one: Command, last: number): boolean => !!one.out && last >= one.end!
+  const asks = commands.filter(one => one.takes || isGh(one) || goesTo(one, lastTake) || /^git\s[\s\S]*\/pull\/\d+\//.test(one.raw.trim())).map(text)
   const ran = kept.map(part => {
     if (typeof part === 'string') return part
-    const inner = runs(part.by) ? read(part.text) : part.filled ? read(part.text, true) : undefined
-    if (inner) asks.push(inner.asks)
+    const { by } = part, runs = by.runs || goesTo(by, lastRun)
+    const asked = runs || by.within?.takes || goesTo(by, lastTake), inner = runs || part.filled ? read(part.text, depth + 1, !runs) : undefined
+    if (asked) asks.push(part.text)
+    else if (inner) asks.push(inner.asks)
     return inner ? `${inner.ran}\n` : ''
   }).join('')
   return { ran, asks: asks.join('\n') }
 }
 
-const ran = (cmd: string): string => cmd.includes('<<') && cmd.includes('\n') ? read(cmd).ran : cmd
+let last: { cmd: string; read: { ran: string; asks: string } } | undefined
+const readOnce = (cmd: string): { ran: string; asks: string } => (last?.cmd === cmd ? last : last = { cmd, read: read(cmd) }).read
+const ran = (cmd: string): string => cmd.includes('<<') && cmd.includes('\n') ? readOnce(cmd).ran : cmd
 
 const unquote = (s: string): string => s.replace(/"[^"]*"|'[^']*'/g, ' ')
 
@@ -300,7 +316,7 @@ export function prNumbersIn(cmd: string): Set<number> {
   const out = new Set<number>()
   for (const c of ghPrCommands(cmd)) if (c.number !== undefined) out.add(c.number)
   if (!cmd.includes('/pull')) return out
-  const text = read(cmd).asks
+  const text = readOnce(cmd).asks
   for (const m of text.matchAll(API_PR_RE)) out.add(Number(m[1]))
   for (const m of text.matchAll(new RegExp(PR_URL_RE.source, 'g'))) out.add(Number(m[3]))
   return out
