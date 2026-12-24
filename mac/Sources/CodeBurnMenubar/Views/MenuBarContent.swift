@@ -4,28 +4,61 @@ import SwiftUI
 /// Popover root.
 struct MenuBarContent: View {
     @Environment(AppStore.self) private var store
-    @State private var open = PopoverLayoutStore.shared.layout.pinned
+    /// The section opened by its icon, beside the pinned ones.
+    @State private var visited: PopoverSection?
     @State private var isArranging = false
     @State private var isDragging = false
     @State private var showsNumbers = false
-    @State private var pinnedBefore: PopoverSection?
-    @State private var sectionHeight: CGFloat?
+    @State private var jump: Part?
+    @State private var marked: Part?
+    @State private var settled = Settled()
+    @State private var heights: [Part: CGFloat] = [:]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    static let maxHeight: CGFloat = 660
+    private enum Part: Hashable {
+        case icons
+        case section(PopoverSection)
+        case unusedNote
+        case loadFailure
+
+        var isSection: Bool { if case .section = self { true } else { false } }
+    }
+
+    /// What was shown when the figures were last complete.
+    private struct Settled: Equatable {
+        var open: [PopoverSection] = []
+        var parts: [Part] = []
+    }
+
+    /// Several sections get more room, so that a pinned one is seen without
+    /// scrolling, as far as every screen has it.
+    private var maxHeight: CGFloat {
+        guard isStacked else { return 660 }
+        // A menu bar that hides itself is not left out of the visible frame.
+        let screen = NSScreen.screens.map { min($0.visibleFrame.height, $0.frame.height - 36) }.min() ?? 0
+        return max(660, min(900, screen - 24))
+    }
 
     var body: some View {
         Group {
             if isArranging {
-                ArrangeSections(isDragging: $isDragging, done: finishArranging)
+                ArrangeSections(isDragging: $isDragging, done: { isArranging = false })
             } else {
-                CappedColumn(limit: Self.maxHeight) {
+                CappedColumn(limit: maxHeight) {
                     Header(arrange: arrange)
                     Notices()
                     if showAgentTabs {
                         AgentTabStrip()
                     }
-                    ScrollView(.vertical, showsIndicators: false) {
-                        content
+                    ScrollViewReader { proxy in
+                        ScrollView(.vertical, showsIndicators: false) {
+                            content
+                        }
+                        .onChange(of: jump) { _, part in
+                            guard let part else { return }
+                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo(part) }
+                            jump = nil
+                        }
                     }
                     .layoutValue(key: CappedColumn.Scrolls.self, value: true)
                     VStack(spacing: 0) {
@@ -37,11 +70,19 @@ struct MenuBarContent: View {
         }
         .background(KeyWatch(onEvent: handle))
         .popoverGround()
+        .task(id: marked) {
+            guard marked != nil, (try? await Task.sleep(for: .milliseconds(400))) != nil else { return }
+            withAnimation(.easeOut(duration: 0.4)) { marked = nil }
+        }
+        .onChange(of: PopoverLayoutStore.shared.layout) { _, layout in
+            if let visited, layout.pinned.contains(visited) || !layout.shown.contains(visited) { self.visited = nil }
+        }
         .task(id: isWaiting) { await recoverFromStuckLoading() }
     }
 
     @ViewBuilder
     private var content: some View {
+        let parts = parts, isStacked = isStacked
         VStack(spacing: 0) {
             HeroSection()
             PeriodSegmentedControl()
@@ -54,47 +95,91 @@ struct MenuBarContent: View {
                 )
             } else {
                 PopoverRule()
-                SectionIcons(open: $open, showsNumbers: showsNumbers, isDragging: $isDragging, arrange: arrange)
-                if !store.hasCachedData, let error = store.lastError {
-                    PopoverRule()
-                    LoadFailure(error: error, periodLabel: store.selectionName) {
-                        Task { await store.refresh(includeOptimize: false, force: true, showLoading: true) }
-                    }
-                    .padding(.horizontal, 16)
-                }
+                SectionIcons(open: open, choose: choose, showsNumbers: showsNumbers, isDragging: $isDragging, arrange: arrange)
+                    .id(Part.icons)
                 if PopoverLayoutStore.shared.layout.shown.isEmpty {
                     QuietNote(text: L("Every section is hidden."))
                         .padding(.horizontal, 16)
                         .padding(.vertical, 14)
                 }
-                // While a period loads, as high as before, so the window does not
-                // shrink and grow.
-                VStack(spacing: 0) {
-                    if !PopoverLayoutStore.shared.layout.shown.isEmpty,
-                       let open, store.hasCachedData || store.lastError == nil || open == .limits {
+                ForEach(parts, id: \.self) { part in
+                    VStack(spacing: 0) {
                         PopoverRule()
-                        section(open)
+                        switch part {
+                        case .icons: EmptyView()
+                        case .section(let section):
+                            VStack(alignment: .leading, spacing: 8) {
+                                if isStacked {
+                                    Text(section.displayLabel)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(PopoverColor.sub)
+                                        .accessibilityAddTraits(.isHeader)
+                                }
+                                measured(part) { self.section(section) }
+                            }
                             .padding(.horizontal, 16)
                             .padding(.top, 12)
                             .padding(.bottom, 14)
-                    }
-                    if store.hasCachedData, isUnused, open != .limits {
-                        unusedNote
-                    }
-                }
-                .frame(height: isWaiting && open != .limits ? sectionHeight : nil, alignment: .top)
-                .background {
-                    GeometryReader { geo in
-                        Color.clear.onChange(of: geo.size.height, initial: true) { _, height in
-                            if store.hasCachedData { sectionHeight = height }
+                        case .unusedNote:
+                            measured(part) {
+                                if store.hasCachedData { unusedNote } else { placeholder(for: part) }
+                            }
+                        case .loadFailure:
+                            LoadFailure(error: store.lastError ?? "", periodLabel: store.selectionName) {
+                                Task { await store.refresh(includeOptimize: false, force: true, showLoading: true) }
+                            }
+                            .padding(.horizontal, 16)
                         }
                     }
+                    .background(marked == part ? PopoverColor.track : .clear)
                 }
-                .onChange(of: open) {
-                    if !store.hasCachedData { sectionHeight = nil }
+                .onChange(of: store.hasCachedData ? Settled(open: open, parts: parts) : nil, initial: true) { _, now in
+                    if let now { settled = now }
                 }
             }
         }
+    }
+
+    private var open: [PopoverSection] { PopoverLayoutStore.shared.layout.open(with: visited) }
+
+    private var isStacked: Bool { parts.filter(\.isSection).count > 1 }
+
+    /// What is below the icons. While a period loads, what was there before.
+    private var parts: [Part] {
+        let open = open
+        var sections = open
+        var showsNote = false
+        if store.hasCachedData {
+            showsNote = isUnused
+            if isUnused { sections = open.filter { $0.hasContent(store.payload) } }
+        } else if store.lastError == nil {
+            showsNote = settled.parts.contains(.unusedNote)
+            sections = open.filter { !settled.open.contains($0) || settled.parts.contains(.section($0)) }
+        } else {
+            return [.loadFailure] + open.filter { $0 == .limits }.map(Part.section)
+        }
+        return sections.map(Part.section) + (showsNote && open != [.limits] ? [.unusedNote] : [])
+    }
+
+    private func measured(_ part: Part, @ViewBuilder content: () -> some View) -> some View {
+        content().background {
+            GeometryReader { geo in
+                Color.clear.onChange(of: geo.size.height, initial: true) { _, height in
+                    if store.hasCachedData { heights[part] = height }
+                }
+            }
+        }
+    }
+
+    /// As high as what was there before, so the window does not shrink and grow.
+    private func placeholder(for part: Part) -> some View {
+        let height = heights[part]
+        return VStack(spacing: 14) {
+            ForEach(0..<max(0, Int(((height ?? 190) + 2) / 32)), id: \.self) { _ in Placeholder(height: 18) }
+        }
+        .padding(.vertical, 6)
+        .padding(.horizontal, part == .unusedNote ? 16 : 0)
+        .frame(height: height, alignment: .top)
     }
 
     @ViewBuilder
@@ -102,10 +187,7 @@ struct MenuBarContent: View {
         if section == .limits {
             LimitsSection()
         } else if !store.hasCachedData {
-            VStack(spacing: 14) {
-                ForEach(0..<max(0, Int(((sectionHeight ?? 217) - 25) / 32)), id: \.self) { _ in Placeholder(height: 18) }
-            }
-            .padding(.vertical, 6)
+            placeholder(for: .section(section))
         } else if section.hasContent(store.payload) {
             switch section {
             case .limits: EmptyView()
@@ -120,9 +202,24 @@ struct MenuBarContent: View {
             case .pulse: PulseSection()
             case .tooling: ToolingSection()
             }
-        } else if !isUnused {
+        } else {
             QuietNote(text: L("Nothing to show for %@", store.selectionName))
         }
+    }
+
+    /// A pinned section is open anyway, so its icon shows where it is.
+    private func choose(_ section: PopoverSection) {
+        let layout = PopoverLayoutStore.shared.layout
+        visited = layout.visited(after: section, from: visited)
+        if layout.pinned.contains(section) {
+            // Without figures a note stands where the section would be.
+            let part = parts.contains(.section(section)) ? .section(section) : parts.first { !$0.isSection }
+            jump = part
+            marked = part
+        } else {
+            jump = .icons
+        }
+        PopoverLayoutStore.shared.layout.markSeen(section)
     }
 
     private var unusedNote: some View {
@@ -139,7 +236,6 @@ struct MenuBarContent: View {
             detail: isToday ? L("Details appear with the first call.") : nil,
             button: isToday || store.isDayMode ? L("Show the last 7 days") : nil
         ) { store.switchTo(period: .sevenDays) }
-            .overlay(alignment: .top) { PopoverRule() }
     }
 
     // MARK: - What there is to show
@@ -181,17 +277,8 @@ struct MenuBarContent: View {
     // MARK: - Arranging and keys
 
     private func arrange() {
-        pinnedBefore = PopoverLayoutStore.shared.layout.pinned
         showsNumbers = false
         isArranging = true
-    }
-
-    private func finishArranging() {
-        let layout = PopoverLayoutStore.shared.layout
-        if layout.pinned != pinnedBefore || !(open.map(layout.shown.contains) ?? true) {
-            open = layout.pinned
-        }
-        isArranging = false
     }
 
     /// Number keys open the icons in order, wherever the digits are on the
@@ -207,7 +294,7 @@ struct MenuBarContent: View {
             return false
         }
         if event.keyCode == Self.escapeKey {
-            if isDragging { isDragging = false } else if isArranging { finishArranging() } else { return false }
+            if isDragging { isDragging = false } else if isArranging { isArranging = false } else { return false }
             return true
         }
         guard !isArranging, modifiers.isEmpty || modifiers == .option,
@@ -215,8 +302,7 @@ struct MenuBarContent: View {
               let index = Self.digitKeys.firstIndex(of: event.keyCode) else { return false }
         let shown = PopoverLayoutStore.shared.layout.shown
         guard shown.indices.contains(index) else { return false }
-        open = PopoverLayoutStore.shared.layout.opened(after: shown[index], from: open)
-        PopoverLayoutStore.shared.layout.markSeen(shown[index])
+        choose(shown[index])
         return true
     }
 

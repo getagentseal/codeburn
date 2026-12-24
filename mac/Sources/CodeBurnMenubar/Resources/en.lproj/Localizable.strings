@@ -711,7 +711,7 @@
 "Savings" = "Savings";
 "Pulls" = "Pulls";
 "Arrange sections" = "Arrange sections";
-"Drag a line, or choose it and press the arrow keys. The section with the pin is open whenever this window opens." = "Drag a line, or choose it and press the arrow keys. The section with the pin is open whenever this window opens.";
+"Drag a line, or choose it and press the arrow keys. Sections with a pin are always open, in this order." = "Drag a line, or choose it and press the arrow keys. Sections with a pin are always open, in this order.";
 "Icons" = "Icons";
 "Hidden" = "Hidden";
 "Every section is hidden." = "Every section is hidden.";
@@ -720,7 +720,7 @@
 "Stop keeping it open" = "Stop keeping it open";
 "Keep %@ open" = "Keep %@ open";
 "%@ stays open" = "%@ stays open";
-"No section opens by itself" = "No section opens by itself";
+"%@ no longer stays open" = "%@ no longer stays open";
 "Hide %@" = "Hide %@";
 "Show %@" = "Show %@";
 "%@ hidden" = "%@ hidden";

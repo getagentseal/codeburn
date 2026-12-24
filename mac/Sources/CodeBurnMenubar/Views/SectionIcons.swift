@@ -18,12 +18,13 @@ extension PopoverSection {
     }
 }
 
-/// The icons that each open one section. They are dragged into place where they
-/// are; hiding and keeping one open are in the menu under a right click.
+/// The icons that each open a section. They are dragged into place where they
+/// are; hiding and keeping open are in the menu under a right click.
 struct SectionIcons: View {
     static let width: CGFloat = 344
 
-    @Binding var open: PopoverSection?
+    let open: [PopoverSection]
+    let choose: (PopoverSection) -> Void
     let showsNumbers: Bool
     /// Set while an icon is held, so that Esc puts it back instead of closing the window.
     @Binding var isDragging: Bool
@@ -108,8 +109,9 @@ struct SectionIcons: View {
     }
 
     private func icon(_ section: PopoverSection, number: Int, layout: PopoverLayout, isHeld: Bool) -> some View {
-        let isOpen = open == section
-        return Button { toggle(section) } label: {
+        let isOpen = open.contains(section)
+        let isPinned = layout.pinned.contains(section)
+        return Button { choose(section) } label: {
             VStack(spacing: 2) {
                 PopoverIconView(icon: section.icon, size: 18)
                     .foregroundStyle(isOpen ? Theme.brandAccent : PopoverColor.sub)
@@ -122,7 +124,13 @@ struct SectionIcons: View {
         }
         .buttonStyle(IconCellStyle(isOn: isOpen, isHeld: isHeld))
         .overlay(alignment: .topTrailing) {
-            if layout.unseen.contains(section) {
+            if isPinned {
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 7))
+                    .foregroundStyle(PopoverColor.sub)
+                    .padding(5)
+                    .accessibilityHidden(true)
+            } else if layout.unseen.contains(section) {
                 Circle()
                     .fill(Theme.brandAccent)
                     .frame(width: 6, height: 6)
@@ -143,23 +151,18 @@ struct SectionIcons: View {
         }
         .help(section.displayLabel)
         .accessibilityLabel(section.displayLabel)
+        .accessibilityValue(isPinned ? L("%@ stays open", section.displayLabel) : "")
         .accessibilityAddTraits(isOpen ? .isSelected : [])
         .contextMenu {
-            Button(layout.pinned == section ? L("Stop keeping it open") : L("Keep open")) {
+            Button(isPinned ? L("Stop keeping it open") : L("Keep open")) {
                 PopoverLayoutStore.shared.layout.togglePin(section)
             }
             Button(L("Hide %@", section.displayLabel)) {
                 PopoverLayoutStore.shared.layout.hide(section)
-                if open == section { open = PopoverLayoutStore.shared.layout.pinned }
             }
             Divider()
             Button(L("Arrange sections"), action: arrange)
         }
-    }
-
-    private func toggle(_ section: PopoverSection) {
-        open = PopoverLayoutStore.shared.layout.opened(after: section, from: open)
-        PopoverLayoutStore.shared.layout.markSeen(section)
     }
 }
 
@@ -182,7 +185,11 @@ private struct IconCellBody: ViewModifier {
         content
             .padding(.horizontal, 2)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(RoundedRectangle(cornerRadius: 7).fill(isOn || isHovered || isPressed ? PopoverColor.track : .clear))
+            .background(
+                RoundedRectangle(cornerRadius: 7)
+                    .fill(isOn || isHovered || isPressed ? PopoverColor.track : .clear)
+                    .padding(.horizontal, 1)
+            )
             .background {
                 if isHeld {
                     RoundedRectangle(cornerRadius: 7)

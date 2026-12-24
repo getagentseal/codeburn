@@ -702,7 +702,7 @@
 "Savings" = "节省";
 "Pulls" = "PR";
 "Arrange sections" = "排列栏目";
-"Drag a line, or choose it and press the arrow keys. The section with the pin is open whenever this window opens." = "拖动一行，或选中后按方向键。固定的栏目会在每次打开此窗口时展开。";
+"Drag a line, or choose it and press the arrow keys. Sections with a pin are always open, in this order." = "拖动一行，或选中后按方向键。固定的栏目会按此顺序始终展开。";
 "Icons" = "图标";
 "Hidden" = "已隐藏";
 "Every section is hidden." = "所有栏目都已隐藏。";
@@ -711,7 +711,7 @@
 "Stop keeping it open" = "取消保持打开";
 "Keep %@ open" = "保持打开%@";
 "%@ stays open" = "%@将保持打开";
-"No section opens by itself" = "没有栏目会自动打开";
+"%@ no longer stays open" = "%@不再保持打开";
 "Hide %@" = "隐藏%@";
 "Show %@" = "显示%@";
 "%@ hidden" = "已隐藏%@";

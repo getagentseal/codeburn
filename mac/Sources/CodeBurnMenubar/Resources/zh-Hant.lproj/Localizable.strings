@@ -700,7 +700,7 @@
 "Savings" = "節省";
 "Pulls" = "PR";
 "Arrange sections" = "排列欄目";
-"Drag a line, or choose it and press the arrow keys. The section with the pin is open whenever this window opens." = "拖曳一行，或選取後按方向鍵。固定的欄目會在每次打開此視窗時展開。";
+"Drag a line, or choose it and press the arrow keys. Sections with a pin are always open, in this order." = "拖曳一行，或選取後按方向鍵。固定的欄目會按此順序始終展開。";
 "Icons" = "圖示";
 "Hidden" = "已隱藏";
 "Every section is hidden." = "所有欄目都已隱藏。";
@@ -709,7 +709,7 @@
 "Stop keeping it open" = "取消保持打開";
 "Keep %@ open" = "保持打開%@";
 "%@ stays open" = "%@將保持打開";
-"No section opens by itself" = "沒有欄目會自動打開";
+"%@ no longer stays open" = "%@不再保持打開";
 "Hide %@" = "隱藏%@";
 "Show %@" = "顯示%@";
 "%@ hidden" = "已隱藏%@";

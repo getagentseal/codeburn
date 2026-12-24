@@ -16,7 +16,7 @@ struct ToolingSection: View {
         }
         return merged
             .map { CostRowData(name: $0.key, uses: $0.value.uses, cost: $0.value.cost) }
-            .sorted { $0.cost > $1.cost }
+            .sorted { ($1.cost, $0.name) < ($0.cost, $1.name) }
     }
 
     var body: some View {

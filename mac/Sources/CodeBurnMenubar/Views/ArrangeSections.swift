@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Order, visibility and the one section that opens with the window.
+/// Order, visibility and the sections that are always open.
 struct ArrangeSections: View {
     @Environment(AppStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -36,7 +36,7 @@ struct ArrangeSections: View {
             .frame(height: 44)
 
             VStack(alignment: .leading, spacing: 4) {
-                QuietNote(text: L("Drag a line, or choose it and press the arrow keys. The section with the pin is open whenever this window opens."))
+                QuietNote(text: L("Drag a line, or choose it and press the arrow keys. Sections with a pin are always open, in this order."))
                     .padding(.horizontal, 4)
                 list
             }
@@ -123,7 +123,7 @@ struct ArrangeSections: View {
 
     private func sectionRow(_ section: PopoverSection, in layout: PopoverLayout, isHeld: Bool) -> some View {
         let isShown = layout.shown.contains(section)
-        let isPinned = layout.pinned == section
+        let isPinned = layout.pinned.contains(section)
         let siblings = layout.sections(in: isShown ? .shown : .hidden)
         let place = (siblings.firstIndex(of: section) ?? 0) + 1
 
@@ -164,7 +164,7 @@ struct ArrangeSections: View {
             if isShown {
                 Button {
                     PopoverLayoutStore.shared.layout.togglePin(section)
-                    say(isPinned ? L("No section opens by itself") : L("%@ stays open", section.displayLabel))
+                    say(isPinned ? L("%@ no longer stays open", section.displayLabel) : L("%@ stays open", section.displayLabel))
                 } label: {
                     Image(systemName: isPinned ? "pin.fill" : "pin")
                         .font(.system(size: 12))

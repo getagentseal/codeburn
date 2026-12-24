@@ -31,20 +31,20 @@ enum PopoverSection: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Which icons the popover shows, in which order, and which section is open
-/// when the window opens.
+/// Which icons the popover shows, in which order, and which sections are always
+/// open.
 struct PopoverLayout: Equatable, Sendable {
     enum Group: Sendable { case shown, hidden }
 
     private(set) var shown: [PopoverSection]
     private(set) var hidden: [PopoverSection]
-    private(set) var pinned: PopoverSection?
+    private(set) var pinned: Set<PopoverSection>
     /// Came with an update and has not been opened yet.
     private(set) var unseen: Set<PopoverSection>
 
-    static let original = PopoverLayout(shown: PopoverSection.allCases, hidden: [], pinned: .trend, unseen: [])
+    static let original = PopoverLayout(shown: PopoverSection.allCases, hidden: [], pinned: [.trend], unseen: [])
 
-    private init(shown: [PopoverSection], hidden: [PopoverSection], pinned: PopoverSection?, unseen: Set<PopoverSection>) {
+    private init(shown: [PopoverSection], hidden: [PopoverSection], pinned: Set<PopoverSection>, unseen: Set<PopoverSection>) {
         self.shown = shown
         self.hidden = hidden
         self.pinned = pinned
@@ -54,7 +54,7 @@ struct PopoverLayout: Equatable, Sendable {
     /// Rebuilds a saved arrangement. Names this version does not know are
     /// dropped; a section the save does not mention goes behind the neighbor it
     /// has in the original order and counts as unseen.
-    init(savedShown: [String], savedHidden: [String], savedPinned: String?, savedUnseen: [String]) {
+    init(savedShown: [String], savedHidden: [String], savedPinned: [String], savedUnseen: [String]) {
         var seen: Set<PopoverSection> = []
         func known(_ names: [String]) -> [PopoverSection] {
             names.compactMap(PopoverSection.init(rawValue:)).filter { seen.insert($0).inserted }
@@ -68,11 +68,10 @@ struct PopoverLayout: Equatable, Sendable {
             shown.insert(section, at: neighbor.map { $0 + 1 } ?? 0)
             unseen.insert(section)
         }
-        let pinned = savedPinned.flatMap(PopoverSection.init(rawValue:))
         self.init(
             shown: shown,
             hidden: hidden,
-            pinned: pinned.flatMap { shown.contains($0) ? $0 : nil },
+            pinned: Set(savedPinned.compactMap(PopoverSection.init(rawValue:))).intersection(shown),
             unseen: unseen.intersection(shown)
         )
     }
@@ -82,8 +81,7 @@ struct PopoverLayout: Equatable, Sendable {
     }
 
     /// Puts a section at `index` of a group, counted without the section
-    /// itself. Hiding the pinned section also unpins it: a section nobody can
-    /// see must not open by itself.
+    /// itself. Hiding a pinned section also unpins it.
     mutating func place(_ section: PopoverSection, in group: Group, at index: Int) {
         shown.removeAll { $0 == section }
         hidden.removeAll { $0 == section }
@@ -92,7 +90,7 @@ struct PopoverLayout: Equatable, Sendable {
             shown.insert(section, at: min(max(index, 0), shown.count))
         case .hidden:
             hidden.insert(section, at: min(max(index, 0), hidden.count))
-            if pinned == section { pinned = nil }
+            pinned.remove(section)
             unseen.remove(section)
         }
     }
@@ -131,14 +129,24 @@ struct PopoverLayout: Equatable, Sendable {
 
     mutating func togglePin(_ section: PopoverSection) {
         guard shown.contains(section) else { return }
-        pinned = pinned == section ? nil : section
+        if pinned.remove(section) == nil {
+            pinned.insert(section)
+            unseen.remove(section)
+        }
     }
 
-    /// What is open after a click on an icon. Another icon takes over for this
-    /// visit; a second click goes back to the pinned section, or closes it.
-    func opened(after click: PopoverSection, from open: PopoverSection?) -> PopoverSection? {
-        guard click == open else { return click }
-        return click == pinned ? nil : pinned
+    /// What is open, from top to bottom: the one opened by its icon, where the
+    /// click is seen at once, then the pinned ones in the order of the icons.
+    func open(with visited: PopoverSection?) -> [PopoverSection] {
+        let isExtra = visited.map { shown.contains($0) && !pinned.contains($0) } ?? false
+        return (isExtra ? [visited].compactMap(\.self) : []) + shown.filter(pinned.contains)
+    }
+
+    /// The section opened by its icon after another click: a second click closes
+    /// it, and a pinned one is open anyway.
+    func visited(after click: PopoverSection, from visited: PopoverSection?) -> PopoverSection? {
+        if pinned.contains(click) { return visited }
+        return click == visited ? nil : click
     }
 
     mutating func markSeen(_ section: PopoverSection) {
@@ -163,8 +171,7 @@ final class PopoverLayoutStore {
             guard layout != oldValue else { return }
             defaults.set(layout.shown.map(\.rawValue), forKey: Self.shownKey)
             defaults.set(layout.hidden.map(\.rawValue), forKey: Self.hiddenKey)
-            // An empty string is "nothing pinned"; a missing value is a first launch.
-            defaults.set(layout.pinned?.rawValue ?? "", forKey: Self.pinnedKey)
+            defaults.set(layout.pinned.map(\.rawValue).sorted(), forKey: Self.pinnedKey)
             defaults.set(layout.unseen.map(\.rawValue).sorted(), forKey: Self.unseenKey)
         }
     }
@@ -178,7 +185,8 @@ final class PopoverLayoutStore {
         layout = PopoverLayout(
             savedShown: shown,
             savedHidden: defaults.stringArray(forKey: Self.hiddenKey) ?? [],
-            savedPinned: defaults.string(forKey: Self.pinnedKey),
+            // One name alone is from before there could be several.
+            savedPinned: defaults.stringArray(forKey: Self.pinnedKey) ?? defaults.string(forKey: Self.pinnedKey).map { [$0] } ?? [],
             savedUnseen: defaults.stringArray(forKey: Self.unseenKey) ?? []
         )
     }

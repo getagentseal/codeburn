@@ -704,7 +704,7 @@
 "Savings" = "Économies";
 "Pulls" = "PR";
 "Arrange sections" = "Organiser les sections";
-"Drag a line, or choose it and press the arrow keys. The section with the pin is open whenever this window opens." = "Faites glisser une ligne, ou choisissez-la et utilisez les flèches. La section épinglée est ouverte à chaque ouverture de cette fenêtre.";
+"Drag a line, or choose it and press the arrow keys. Sections with a pin are always open, in this order." = "Faites glisser une ligne, ou choisissez-la et utilisez les flèches. Les sections épinglées sont toujours ouvertes, dans cet ordre.";
 "Icons" = "Icônes";
 "Hidden" = "Masquées";
 "Every section is hidden." = "Toutes les sections sont masquées.";
@@ -713,7 +713,7 @@
 "Stop keeping it open" = "Ne plus garder ouverte";
 "Keep %@ open" = "Garder %@ ouverte";
 "%@ stays open" = "%@ : reste ouverte";
-"No section opens by itself" = "Aucune section ne s'ouvre d'elle-même";
+"%@ no longer stays open" = "%@ : ne reste plus ouverte";
 "Hide %@" = "Masquer %@";
 "Show %@" = "Afficher %@";
 "%@ hidden" = "%@ : masquée";

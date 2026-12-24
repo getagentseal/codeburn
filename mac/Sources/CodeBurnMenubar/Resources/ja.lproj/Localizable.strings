@@ -704,7 +704,7 @@
 "Savings" = "節約";
 "Pulls" = "PR";
 "Arrange sections" = "セクションを並べ替え";
-"Drag a line, or choose it and press the arrow keys. The section with the pin is open whenever this window opens." = "行をドラッグするか、選択して矢印キーを押します。ピン留めしたセクションは、このウインドウを開くたびに表示されます。";
+"Drag a line, or choose it and press the arrow keys. Sections with a pin are always open, in this order." = "行をドラッグするか、選択して矢印キーを押します。ピン留めしたセクションは、この順番で常に開いています。";
 "Icons" = "アイコン";
 "Hidden" = "非表示";
 "Every section is hidden." = "すべてのセクションが非表示です。";
@@ -713,7 +713,7 @@
 "Stop keeping it open" = "常に開くのをやめる";
 "Keep %@ open" = "%@を常に開く";
 "%@ stays open" = "%@を常に開きます";
-"No section opens by itself" = "自動で開くセクションはありません";
+"%@ no longer stays open" = "%@を常に開く設定を解除しました";
 "Hide %@" = "%@を非表示";
 "Show %@" = "%@を表示";
 "%@ hidden" = "%@を非表示にしました";

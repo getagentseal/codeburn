@@ -704,7 +704,7 @@
 "Savings" = "절약";
 "Pulls" = "PR";
 "Arrange sections" = "섹션 정렬";
-"Drag a line, or choose it and press the arrow keys. The section with the pin is open whenever this window opens." = "줄을 드래그하거나 선택한 뒤 화살표 키를 누르세요. 고정한 섹션은 이 창을 열 때마다 열려 있습니다.";
+"Drag a line, or choose it and press the arrow keys. Sections with a pin are always open, in this order." = "줄을 드래그하거나 선택한 뒤 화살표 키를 누르세요. 고정한 섹션은 이 순서대로 항상 열려 있습니다.";
 "Icons" = "아이콘";
 "Hidden" = "숨김";
 "Every section is hidden." = "모든 섹션이 숨겨져 있습니다.";
@@ -713,7 +713,7 @@
 "Stop keeping it open" = "항상 열기 해제";
 "Keep %@ open" = "%@ 항상 열기";
 "%@ stays open" = "%@: 항상 열림";
-"No section opens by itself" = "자동으로 열리는 섹션 없음";
+"%@ no longer stays open" = "%@: 항상 열기 해제됨";
 "Hide %@" = "%@ 숨기기";
 "Show %@" = "%@ 보이기";
 "%@ hidden" = "%@ 숨김";

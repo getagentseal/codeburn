@@ -314,7 +314,7 @@ private struct AgentTab: View {
             clickDismissed = true
             onTap()
         } label: {
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(spacing: 0) {
                 HStack(spacing: 5) {
                     if filter != .all { ToolLogo(filter: filter) }
                     Text(filter.displayLabel)
@@ -343,7 +343,7 @@ private struct AgentTab: View {
             .padding(.horizontal, 8)
             .padding(.top, 5)
             .padding(.bottom, 4)
-            .frame(minWidth: 56, alignment: .leading)
+            .frame(minWidth: 56)
             .frame(height: Self.height)
             .background(
                 RoundedRectangle(cornerRadius: 8)
