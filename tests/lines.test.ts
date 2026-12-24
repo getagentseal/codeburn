@@ -1200,6 +1200,19 @@ const CASES: Array<[name: string, want: string[], make: (run: Run, dir: string) 
     commit(dir, '2026-04-11', {})
     return run(beside(dir, '2026-04-10', '2026-04-11'))
   }],
+  ['a file of somebody else, copied and then changed on a branch, squashed, and the branch is gone from git', ['3/3', '0/0, 1 mixed, 2 gone'], async (run, dir) => {
+    put(dir, { 'bill.ts': code('bill', 0, 50) })
+    commit(dir, '2026-04-01', {}, 'main', BO)
+    git(dir, ['switch', '-q', '-c', 'feat'])
+    put(dir, { 'copy.ts': code('bill', 0, 50) })
+    commit(dir, '2026-04-10', {}, 'feat')
+    put(dir, { 'copy.ts': code('bill', 0, 50) + code('more', 0, 3) })
+    commit(dir, '2026-04-11', {}, 'feat')
+    squash(dir, 'feat', '2026-04-12')
+    await run(beside(dir, '2026-04-10', '2026-04-11', '2026-04-12'))
+    forget(dir, 'feat')
+    return run(beside(dir, '2026-04-10', '2026-04-11', '2026-04-12'))
+  }],
   ['a file of the person, copied by somebody else and then deleted', ['50/50'], (run, dir) => {
     put(dir, { 'billing.ts': code('bill', 0, 50) })
     commit(dir, '2026-04-10', {})
@@ -1240,6 +1253,18 @@ const CASES: Array<[name: string, want: string[], make: (run: Run, dir: string) 
     put(dir, { 'three.ts': code('three', 0, 3) })
     commit(dir, '2026-04-14', {})
     return run(beside(dir, '2026-04-10', '2026-04-11', '2026-04-14'))
+  }],
+  ['a branch of somebody else, squashed, and a function of it moved to another file on the way', ['2/2, 1 others'], (run, dir) => {
+    put(dir, { 'two.ts': code('two', 0, 5) })
+    commit(dir, '2026-04-01', {}, 'main', BO)
+    git(dir, ['switch', '-q', '-c', 'bo'])
+    put(dir, { 'one.ts': code('one', 0, 40) })
+    commit(dir, '2026-04-10', {}, 'bo', BO)
+    git(dir, ['switch', '-q', 'main'])
+    git(dir, ['merge', '-q', '--squash', 'bo'])
+    put(dir, { 'one.ts': code('one', 0, 20) + code('one', 30, 40), 'two.ts': code('two', 0, 5) + code('one', 20, 30) + code('mine', 0, 2) })
+    commit(dir, '2026-04-12', {})
+    return run(beside(dir, '2026-04-12'))
   }],
   ['short lines that leave one file and are in another one', ['2/2'], (run, dir) => {
     put(dir, { 'a.ts': 'one\n{\n}\nthree\n', 'b.ts': 'four\n' })

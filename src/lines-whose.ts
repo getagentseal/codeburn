@@ -356,8 +356,9 @@ const NOTHING: Free = { lying: [], above: new Map(), below: new Map() }
 
 /** Every line of the followed files, by a number: the lines a file has at a time are a list of them. */
 class History {
-  /** Who added the line first, the first commit that counts for it, and the first of those that a branch has. */
+  /** Who added the line first and last, the first commit that counts for it, and the first of those that a branch has. */
   private readonly first: File[] = []
+  private readonly last: Commit[] = []
   private readonly holder: Array<File | undefined> = []
   private readonly waiter: Array<File | undefined> = []
   private readonly marks: number[] = []
@@ -370,9 +371,9 @@ class History {
   private readonly states = new Map<string, number[]>()
   /** How often a state is still asked for. */
   private readonly uses = new Map<string, number>()
-  /** The lines of a file by their text, and how many lines have a text. */
+  /** The lines of a file by their text, and the only line that has a text, `NONE` if there are several. */
   private readonly pools = new Map<string, Map<number, number[]>>()
-  private readonly times = new Map<number, number>()
+  private readonly only = new Map<number, number>()
   /** Files whose lines are followed, and those of them whose lines can't be. */
   readonly followed = new Set<string>()
   private readonly lost = new Set<string>()
@@ -383,7 +384,8 @@ class History {
   /** Commits that don't count, by the first one that counts and brought lines of theirs to main; and commits that brought lines that count, or something new to main. */
   private readonly others = new Map<Commit, Commit>()
   private readonly carriers = new Set<Commit>()
-  private readonly parts = new Map<Commit, string[]>()
+  /** Commits without which it would not be known that a commit holds lines that don't count. */
+  private readonly parts = new Map<Commit, Set<Commit>>()
 
   constructor(private readonly commits: readonly Commit[], private readonly fileOf: (path: string) => string, private readonly origins: ReadonlyMap<string, string>, points: number) {
     this.points = Array.from({ length: points }, () => [])
@@ -507,7 +509,7 @@ class History {
         if (lines[i] !== NEW || free.has(text)) continue
         const lying = (pool.get(text) ?? []).filter(line => this.seen[line] !== this.turn)
         free.set(text, lying.length === 0 ? NOTHING : { lying, above: groupBy(lying, line => this.above[line]!), below: groupBy(lying, line => this.below[line]!) })
-        for (const line of lying) if (this.times.get(text) === 1) {
+        for (const line of lying) if (this.only.get(text) === line) {
           const { commit: first } = this.first[line]!
           telling.set(first, (telling.get(first) ?? 0) + (near(i).includes(line) ? TELLING : text % 16))
         }
@@ -521,7 +523,6 @@ class History {
       return [{ file, lines, texts, pool, places, free, near, isCopy, settle, keep, had: new Set(old.flatMap(lines => lines ?? [])) }]
     })
     const brought = this.broughtBy(commit, [...telling].flatMap(([first, letters]) => letters >= TELLING ? [first] : []))
-    if (commit.counts) this.parts.set(commit, lastOf([...brought].filter(first => isNobodys(first) && !first.main)))
 
     for (const [place, line] of gone.lines.entries()) if (line !== NONE) {
       const at = gone.at.get(this.text[line]!)
@@ -552,7 +553,7 @@ class History {
           put(i, fit.get(text)!.pop())
         }
       }
-      take((line, first) => this.times.get(this.text[line]!) === 1 && brought.has(first))
+      take((line, first) => this.only.get(this.text[line]!) === line && brought.has(first))
       takeNear(places)
       takeNear([...places].reverse())
       // Gone from one place of the file and back at another: it was moved.
@@ -565,11 +566,18 @@ class History {
       take((_, first) => brought.has(first) && isNobodys(first))
       take((_, first) => brought.has(first))
       for (const i of places) if (lines[i] === NEW) {
-        const text = texts[i]!, count = this.times.get(text) ?? 0, line = this.first.push(file) - 1
-        const isUnsure = !commit.theirs && ((count === 1 && free.get(text)!.lying.some(isFree)) || isCopy(i) || near(i).some(other => isFree(other) && isChance(other)))
+        const text = texts[i]!, only = this.only.get(text) ?? NONE
+        // Brought here from a branch, and moved to another file on the way.
+        if (only !== NONE && text % 16 >= TELLING && isFree(only) && brought.has(this.first[only]!.commit)) {
+          put(i, only)
+          settle(only, text)
+          continue
+        }
+        const line = this.first.push(file) - 1
+        const isUnsure = !commit.theirs && ((only !== NONE && free.get(text)!.lying.some(isFree)) || isCopy(i) || near(i).some(other => isFree(other) && isChance(other)))
         this.text.push(text)
         this.marks.push(isUnsure ? UNSURE : 0)
-        this.times.set(text, count + 1)
+        this.only.set(text, this.only.has(text) ? NONE : line)
         if (pool.has(text)) pool.get(text)!.push(line)
         else pool.set(text, [line])
         lines[i] = line
@@ -596,6 +604,8 @@ class History {
 
   private add(line: number, file: File): void {
     const { commit } = file, first = this.first[line]!.commit, had = this.marks[line]! & ON_MAIN
+    if (commit.counts && first !== commit && isNobodys(first)) for (const part of [first, this.last[line]!]) if (!part.main) this.parts.set(commit, (this.parts.get(commit) ?? new Set()).add(part))
+    this.last[line] = commit
     if (commit.counts && commit.main && !had) this.carriers.add(commit)
     // Their own commit, made anew after somebody had copied it. Or an older one of theirs that took the line in since.
     if (commit.theirs && !first.theirs && commit.at < first.at) this.marks[line]! |= UNSURE
@@ -624,7 +634,7 @@ class History {
 
   answer(isCounted: (file: File) => boolean): Whose {
     const named = ({ sha, at, version }: Commit) => ({ sha, at, version })
-    const works = new Map(this.commits.filter(({ credited, parents }) => credited && parents.length < 2).map(commit => [commit, { ...named(commit), key: `${commit.at} ${commit.sum}`, added: 0, present: this.points.map(() => 0), waiting: 0, leftOut: 0, why: null, parts: this.parts.get(commit) ?? [] } as Work]))
+    const works = new Map(this.commits.filter(({ credited, parents }) => credited && parents.length < 2).map(commit => [commit, { ...named(commit), key: `${commit.at} ${commit.sum}`, added: 0, present: this.points.map(() => 0), waiting: 0, leftOut: 0, why: null, parts: lastOf([...this.parts.get(commit) ?? []]) } as Work]))
     const counted = new Set<File>()
     // Of files that nobody follows it is known what main has had of them, and who was the first to add that.
     const told = new Set(this.commits.flatMap(({ main, files }) => main ? files.flatMap(({ path, blob }) => this.followed.has(this.fileOf(path)) ? [] : [stateOf(this.fileOf(path), blob)]) : []))
