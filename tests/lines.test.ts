@@ -1214,6 +1214,20 @@ const CASES: Array<[name: string, want: string[], make: (run: Run, dir: string) 
     forget(dir, 'feat')
     return run(sessions)
   }]),
+  ['a file of somebody else, renamed on a branch while main deleted it, squashed, and the branch is gone from git', ['2/2, 1 no-lines', '0/0, 1 mixed, 1 gone'], async (run, dir) => {
+    put(dir, { 'bill.ts': code('bill', 0, 50) })
+    commit(dir, '2026-04-01', {}, 'main', BO)
+    git(dir, ['switch', '-q', '-c', 'feat'])
+    git(dir, ['mv', 'bill.ts', 'invoice.ts'])
+    commit(dir, '2026-04-10', {}, 'feat')
+    git(dir, ['switch', '-q', 'main'])
+    git(dir, ['rm', '-q', 'bill.ts'])
+    commit(dir, '2026-04-11', {}, 'main', BO)
+    take(dir, 'feat', '2026-04-12', { 'invoice.ts': code('bill', 0, 50) + code('more', 0, 2) })
+    await run(beside(dir, '2026-04-10', '2026-04-12'))
+    forget(dir, 'feat')
+    return run(beside(dir, '2026-04-10', '2026-04-12'))
+  }],
   ['a file of the person, copied by somebody else and then deleted', ['50/50'], (run, dir) => {
     put(dir, { 'billing.ts': code('bill', 0, 50) })
     commit(dir, '2026-04-10', {})

@@ -46,8 +46,8 @@ type Commit = {
   /** The texts of all lines it added, as one number. */
   sum: number
 }
-/** What a commit did to a file: the blob each parent had, null for none, the one there is now, '' for none, how many lines it added, and which they are. */
-type File = { commit: Commit; path: string; old: Array<string | null>; blob: string; adds: number; lines: number[] }
+/** What a commit did to a file: the blob each parent had, null for none, the one there is now, '' for none, whether no parent had one of that name, how many lines it added, and which they are. */
+type File = { commit: Commit; path: string; old: Array<string | null>; blob: string; isNew: boolean; adds: number; lines: number[] }
 /** One place of a patch: before how many lines of the old file it ends, how many of them are gone, and the texts of the new ones. */
 type Hunk = { from: number; gone: number; texts: number[] }
 type Patch = readonly Hunk[] | null
@@ -192,7 +192,7 @@ async function readFiles(git: Objects, commits: readonly Commit[]): Promise<(pat
         const [one, other] = [fileOf(path), fileOf(paths[i] ?? path)]
         if (blob && one !== other) names.set(one, other)
       }
-      commit.files.push({ commit, path, old, blob: isThere ? parts[2 * sides + 1]! : '', adds: 0, lines: [] })
+      commit.files.push({ commit, path, old, blob: isThere ? parts[2 * sides + 1]! : '', isNew: old.every((blob, i) => blob === null || paths[i] !== path), adds: 0, lines: [] })
     } else if (token.startsWith(':')) {
       head = token
       paths = []
@@ -476,6 +476,7 @@ class History {
       const keep = () => {
         if (this.uses.get(stateOf(name, file.blob))! > 0 && (!known || commit.main)) this.states.set(stateOf(name, file.blob), lines)
         for (const [i, line] of lines.entries()) [this.above[line], this.below[line]] = [lines[up[i]!] ?? NONE, lines[down[i]!] ?? NONE]
+        for (const line of file.isNew ? lines : places.map(i => lines[i]!)) this.last[line] = commit
       }
       if (places.length === 0) {
         keep()
@@ -582,10 +583,9 @@ class History {
         else pool.set(text, [line])
         lines[i] = line
       }
-      keep()
       file.lines = places.flatMap(i => had.has(lines[i]!) ? [] : [lines[i]!])
       for (const line of file.lines) this.add(line, file)
-      for (const i of places) this.last[lines[i]!] = commit
+      keep()
     }
     if (commit.files.length > files.length && gone.lines.some(line => line !== NONE && this.holder[line])) {
       this.gone.set(commit, gone)
