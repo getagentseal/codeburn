@@ -695,12 +695,17 @@ private struct CapacityDockProviderRow: View {
     let onClick: () -> Void
     let onSwitchGlanceWindow: () -> Void
 
-    private var headline: QuotaSummary.Window? {
-        CapacityDockGlanceWindow.resolvedWindow(preferred: glanceWindow, quota: quota)
+    private var gauge: CapacityDockGauge {
+        CapacityDockGlanceWindow.gauge(preferred: glanceWindow, quota: quota)
     }
-    private var percent: Double? { headline?.percent }
+    private var percent: Double? { gauge.percent }
 
     var body: some View {
+        // A wait counts down between two quota readings.
+        TimelineView(.everyMinute) { _ in row }
+    }
+
+    private var row: some View {
         Button(action: onClick) {
             VStack(spacing: CapacityDockMetrics.ringLabelSpacing(scale: scale)) {
                 ZStack {
@@ -739,7 +744,7 @@ private struct CapacityDockProviderRow: View {
                     height: CapacityDockMetrics.ringSize(scale: scale)
                 )
 
-                Text(headline?.percentLabel ?? "--")
+                Text(gauge.label())
                     .font(.system(
                         size: CapacityDockMetrics.percentageTextSize(scale: scale),
                         weight: .medium
@@ -772,8 +777,15 @@ private struct CapacityDockProviderRow: View {
     /// whichever window feeds it, so the window is the part a screen reader
     /// has to say out loud.
     private var accessibilityValue: String {
-        guard let headline else { return L("Unknown") }
-        return "\(localizedWindowLabel(headline.label)) \(headline.percentLabel)"
+        switch gauge {
+        case .window(let window):
+            return "\(localizedWindowLabel(window.label)) \(window.percentLabel)"
+        case .full(let window, let until):
+            let full = "\(localizedWindowLabel(window.label)) \(window.percentLabel)"
+            return until == nil ? full : full + ", " + L("Resets %@", gauge.label())
+        case .unknown:
+            return L("Unknown")
+        }
     }
 
     private var accessibilityHint: String {

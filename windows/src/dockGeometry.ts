@@ -334,6 +334,8 @@ export function bezier(curve: Curve, x: number): number {
 // store that fetches it. Re-exported so the dock still has one import for a row's geometry.
 export {
   displayLabel,
+  gaugeFor,
+  gaugeLabel,
   headlineWindow,
   pct,
   resetsIn,

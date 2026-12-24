@@ -62,10 +62,11 @@ import {
   detailPadding,
   displayLabel,
   gaugeClipPath,
+  gaugeFor,
+  gaugeLabel,
   gaugePath,
   glanceMetrics,
   glanceSeverity,
-  headlineWindow,
   isVertical,
   opposite,
   pct,
@@ -250,6 +251,7 @@ type RowProps = {
   m: Metrics
   shape: GaugeShape
   provider: Provider
+  fetchedAt: number | null
   loading: boolean
   style: CSSProperties
   onEnter: () => void
@@ -257,9 +259,16 @@ type RowProps = {
   onClick: () => void
 }
 
-function Row({ m, shape, provider, loading, style, onEnter, onLeave, onClick }: RowProps) {
-  const headline = provider.available ? headlineWindow(provider.windows) : null
-  const percent = headline ? pct(headline.usedPct) : null
+function Row({ m, shape, provider, fetchedAt, loading, style, onEnter, onLeave, onClick }: RowProps) {
+  // A wait counts down between two quota readings.
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000)
+    return () => window.clearInterval(timer)
+  }, [fetchedAt])
+  const gauge = gaugeFor(provider.available ? provider.windows : [], fetchedAt, now)
+  const percent = gauge.kind === 'unknown' ? null : pct(gauge.window.usedPct)
   const sev = percent === null ? null : severity(percent)
   return (
     <button
@@ -278,7 +287,7 @@ function Row({ m, shape, provider, loading, style, onEnter, onLeave, onClick }: 
         </span>
         {provider.error ? <span className="dock-row-alert" /> : null}
       </span>
-      <span className={`dock-pct${sev ? ` is-${sev}` : ' is-empty'}`}>{percent === null ? '--' : `${percent}%`}</span>
+      <span className={`dock-pct${sev ? ` is-${sev}` : ' is-empty'}`}>{gaugeLabel(gauge, now)}</span>
       {/* Two Claude rings are told apart by their captions and nothing else. */}
       {provider.caption ? <span className="dock-row-caption">{provider.caption}</span> : null}
     </button>
@@ -1320,6 +1329,7 @@ export function Dock() {
                 m={m}
                 shape={prefs.gaugeShape}
                 provider={provider}
+                fetchedAt={quota.fetchedAt}
                 loading={loading}
                 style={{
                   width: vertical ? cross - m.railCrossPad * 2 : rowExtent,

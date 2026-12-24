@@ -517,6 +517,7 @@
 "Capacity Dock size" = "容量 Dock 大小";
 "Appearance" = "外观";
 "Gauge shape" = "仪表形状";
+"Full" = "用尽";
 "Dock providers" = "Dock 中的服务商";
 "Connect a provider from its sidebar page to make it available here." = "请在边栏的服务商页面中连接服务商，它才会出现在这里。";
 "Needs attention" = "需要处理";
