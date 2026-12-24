@@ -168,11 +168,12 @@ function priorityMultiplierOf(entry, suffix = PRIORITY_KEY_SUFFIX) {
   return agreed && inputRatio <= MAX_DERIVED_FAST_MULTIPLIER ? Math.round(inputRatio * 1e4) / 1e4 : null
 }
 
-function tierOf(entry) {
-  // Rates are read ONLY from the largest threshold a model carries, so a
-  // hypothetical entry with two tiers can never mix a smaller tier's rates
-  // under the bigger threshold. Values must be finite and non-negative, the
-  // same validation src/models.ts applies on the live path.
+function tiersOf(entry) {
+  // Every threshold a model carries, lowest first. Each tier's rates are read
+  // only from its own threshold's keys, so a smaller tier's rates never mix in
+  // under a bigger threshold; one without both an input and an output rate is
+  // no tier. Values must be finite and non-negative, the same validation
+  // src/models.ts applies on the live path.
   const byThreshold = new Map()
   for (const [key, value] of Object.entries(entry)) {
     const m = TIER_KEY_RE.exec(key)
@@ -185,12 +186,14 @@ function tierOf(entry) {
     else rates.cacheWrite = value
     byThreshold.set(tokens, rates)
   }
-  if (byThreshold.size === 0) return null
-  const threshold = Math.max(...byThreshold.keys())
-  const rates = byThreshold.get(threshold)
-  if (rates.input == null || rates.output == null) return null
-  return { threshold, input: rates.input, output: rates.output, cacheWrite: rates.cacheWrite ?? null, cacheRead: rates.cacheRead ?? null }
+  return [...byThreshold].sort(([a], [b]) => a - b).flatMap(([threshold, rates]) =>
+    rates.input == null || rates.output == null ? []
+      : [{ threshold, input: rates.input, output: rates.output, cacheWrite: rates.cacheWrite ?? null, cacheRead: rates.cacheRead ?? null }])
 }
+
+// Slot 5: a single tier is written bare, as it always was, so only the rows
+// with several change shape.
+const tierSlot = (tiers) => (tiers.length > 1 ? tiers : tiers[0] ?? null)
 
 // OpenAI's Flex processing tier ships as explicit `<rate>_flex` keys
 // (`_above_<n>k_tokens_flex` for the long-context tier), carried as slot 6: a
@@ -200,7 +203,7 @@ function tierOf(entry) {
 // without a flex rate keeps its standard rate. Mirrored in src/models.ts flexOf.
 const FLEX_KEY_SUFFIX = '_flex'
 
-function flexOf(entry, cacheWrite, cacheRead, tier) {
+function flexOf(entry, cacheWrite, cacheRead, tiers) {
   const rate = (key) => {
     const v = entry[key + FLEX_KEY_SUFFIX]
     return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null
@@ -208,20 +211,20 @@ function flexOf(entry, cacheWrite, cacheRead, tier) {
   const input = rate('input_cost_per_token')
   const output = rate('output_cost_per_token')
   if (input === null || output === null) return null
-  const above = (key) => `${key}_above_${tier.threshold / 1000}k_tokens`
-  return [input, output, rate('cache_creation_input_token_cost') ?? cacheWrite, rate('cache_read_input_token_cost') ?? cacheRead, null, tier ? {
+  const above = (key, tier) => `${key}_above_${tier.threshold / 1000}k_tokens`
+  return [input, output, rate('cache_creation_input_token_cost') ?? cacheWrite, rate('cache_read_input_token_cost') ?? cacheRead, null, tierSlot(tiers.map((tier) => ({
     threshold: tier.threshold,
-    input: rate(above('input_cost_per_token')) ?? tier.input,
-    output: rate(above('output_cost_per_token')) ?? tier.output,
-    cacheWrite: rate(above('cache_creation_input_token_cost')) ?? tier.cacheWrite,
-    cacheRead: rate(above('cache_read_input_token_cost')) ?? tier.cacheRead,
-  } : null]
+    input: rate(above('input_cost_per_token', tier)) ?? tier.input,
+    output: rate(above('output_cost_per_token', tier)) ?? tier.output,
+    cacheWrite: rate(above('cache_creation_input_token_cost', tier)) ?? tier.cacheWrite,
+    cacheRead: rate(above('cache_read_input_token_cost', tier)) ?? tier.cacheRead,
+  })))]
 }
 
 // Rows that publish only a `tiered_pricing` array (Qwen on dashscope and its
 // mirrors, #1982) are rewritten into the flat shape: the tier starting at 0
 // gives the base rates, later tiers become `<rate>_above_<n>k_tokens` keys so
-// tierOf reads them like any other context tier. Flat keys the row already
+// tiersOf reads them like any other context tier. Flat keys the row already
 // publishes win. Mirrored in src/models.ts flattenTieredPricing. Such rows are
 // the last gap-fill source (see below), never primary rows.
 const TIERED_RATE_KEYS = ['input_cost_per_token', 'output_cost_per_token', 'cache_read_input_token_cost', 'cache_creation_input_token_cost']
@@ -250,12 +253,12 @@ function toVal(entry) {
   if (inp == null || out == null) return null
   const explicitFast = entry.provider_specific_entry?.fast
   const priorityFast = explicitFast == null ? priorityMultiplierOf(entry) : null
-  const tier = tierOf(entry)
-  if (tier && priorityFast !== null && !Object.keys(entry).some((k) => k.endsWith(`_above_${tier.threshold / 1000}k_tokens${PRIORITY_KEY_SUFFIX}`))) {
-    tier.fast = 1
+  const tiers = tiersOf(entry)
+  for (const tier of tiers) {
+    if (priorityFast !== null && !Object.keys(entry).some((k) => k.endsWith(`_above_${tier.threshold / 1000}k_tokens${PRIORITY_KEY_SUFFIX}`))) tier.fast = 1
   }
-  const val = [inp, out, entry.cache_creation_input_token_cost ?? null, entry.cache_read_input_token_cost ?? null, explicitFast ?? priorityFast, tier]
-  const flex = flexOf(entry, val[2], val[3], tier)
+  const val = [inp, out, entry.cache_creation_input_token_cost ?? null, entry.cache_read_input_token_cost ?? null, explicitFast ?? priorityFast, tierSlot(tiers)]
+  const flex = flexOf(entry, val[2], val[3], tiers)
   const ultrafast = priorityMultiplierOf(entry, '_ultrafast')
   if (ultrafast !== null) return [...val, flex, ultrafast]
   return flex ? [...val, flex] : val

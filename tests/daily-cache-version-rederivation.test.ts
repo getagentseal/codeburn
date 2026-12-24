@@ -775,6 +775,35 @@ describe('Claude background usage re-derives from a v112 cache (v113)', () => {
   })
 })
 
+describe('Qwen Code costs re-derive from a v113 cache (v114)', () => {
+  const date = toDateString(new Date(Date.now() - 20 * 24 * 60 * 60 * 1000))
+  const qwenDay = (cost: number): DailyEntry => {
+    const entry = day(date, cost)
+    return { ...entry, providers: { qwen: entry.providers['grok']! } }
+  }
+  const rederivedCost = async (fresh: DailyEntry[]) => {
+    await writeFile(join(cacheRoot, 'daily-cache.v113.json'), JSON.stringify({
+      version: 113,
+      savingsConfigHash: 'cfg',
+      tzKey: currentTzKey(),
+      lastComputedDate: toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000)),
+      days: [qwenDay(1)],
+      complete: true,
+      watermarkTrusted: true,
+    }))
+    const hydrated = await ensureCacheHydrated(async () => [], () => fresh, 'cfg', () => true)
+    return hydrated.days.find(entry => entry.date === date)?.cost
+  }
+
+  it('prices a settled day at the tier its prompts fall in', async () => {
+    expect(await rederivedCost([qwenDay(1.8)])).toBe(1.8)
+  })
+
+  it('keeps the saved cost of a settled day whose sessions are gone', async () => {
+    expect(await rederivedCost([])).toBe(1)
+  })
+})
+
 describe('Grok Build\'s new stores re-derive from a v104 cache (v105)', () => {
   const writeV104 = (days: DailyEntry[]) => writeFile(join(cacheRoot, 'daily-cache.v104.json'), JSON.stringify({
     version: 104,

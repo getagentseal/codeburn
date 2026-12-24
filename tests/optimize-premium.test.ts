@@ -111,6 +111,18 @@ describe('detectLongContextPremium', () => {
     expect(detectLongContextPremium(projects(session('s1', fast)))!.savingsUSD).toBeCloseTo(10 * 0.21, 10)
   })
 
+  it('measures a model with several tiers from its first one, where the premium starts', () => {
+    // qwen3-coder-plus: $1 / $5 per 1M to 32k, $1.80 / $9 to 128k, $3 / $15 to 256k.
+    const calls = [
+      ...Array.from({ length: 10 }, (_, i) => apiCall('qwen3-coder-plus', 'standard', { input: 60_000, output: 1_000 }, i)),
+      ...Array.from({ length: 10 }, (_, i) => apiCall('qwen3-coder-plus', 'standard', { input: 200_000, output: 1_000 }, 10 + i)),
+    ].map(c => ({ ...c, provider: 'qwen' }))
+    const finding = detectLongContextPremium(projects(session('s1', calls)))!
+    expect(finding.savingsUSD).toBeCloseTo(10 * (0.048 + 0.004) + 10 * (0.4 + 0.01), 10)
+    expect(finding.tokensSaved).toBe(10 * 28_000 + 10 * 168_000)
+    expect(finding.fix.type === 'paste' && finding.fix.text).toContain('32.0K on')
+  })
+
   it('ignores calls under the threshold and premiums under $1', () => {
     expect(detectLongContextPremium(projects(session('s1', Array.from({ length: 10 }, (_, i) =>
       apiCall('gpt-5.5', 'standard', { input: 10_000, cacheRead: 262_000, output: 1_000 }, i)))))).toBeNull()

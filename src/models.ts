@@ -22,12 +22,12 @@ export type ModelCosts = {
   /// them by) must consult this before routing tokens to the cache-write
   /// bucket. Optional so an incomplete literal defaults to the safe answer.
   cacheWriteCostIsExplicit?: boolean
-  /// The vendor's long-context tier (LiteLLM `*_above_<n>k_tokens`), applied
-  /// when a request's prompt tokens (input + cached input) reach the
-  /// threshold. Each rate the source published for the tier replaces its base
-  /// rate; a slot the source omitted keeps the base. Optional: absent on
-  /// models without a published tier and on tuples predating the extension.
-  longContextTier?: LongContextTier
+  /// The vendor's long-context tiers (LiteLLM `*_above_<n>k_tokens`), lowest
+  /// threshold first. A request is priced at the highest tier its prompt tokens
+  /// (input + cached input) cross. Each rate the source published for that tier
+  /// replaces its base rate; a slot the source omitted keeps the base. Absent
+  /// on models without a published tier and on tuples predating the extension.
+  longContextTiers?: LongContextTier[]
   /// The Flex service tier's rates (LiteLLM `<rate>_flex`), priced instead of
   /// these when a call runs under Flex. Absent: Flex bills at standard.
   flex?: ModelCosts
@@ -85,14 +85,15 @@ type LiteLLMEntry = {
   provider_specific_entry?: { fast?: number }
 }
 
-// [input, output, cacheWrite, cacheRead, fastMultiplier, longContextTier?, flex?, ultrafastMultiplier?].
+// [input, output, cacheWrite, cacheRead, fastMultiplier, longContextTiers?, flex?, ultrafastMultiplier?].
 // The trailing fast multiplier is carried straight from LiteLLM's
 // provider_specific_entry.fast so new models pick it up automatically — no
 // hand-maintained per-model table. The optional sixth slot carries the
-// vendor's long-context tier; older bundles without it parse unchanged. The
+// vendor's long-context tier, or a list of them, lowest threshold first, where
+// it publishes several; older bundles without it parse unchanged. The
 // optional seventh is the Flex tier's own tuple, present only where published.
 type SnapshotTier = { threshold: number, input: number, output: number, cacheWrite: number | null, cacheRead: number | null, fast?: number }
-type SnapshotEntry = [number, number, number | null, number | null, (number | null)?, (SnapshotTier | null)?, (SnapshotEntry | null)?, number?]
+type SnapshotEntry = [number, number, number | null, number | null, (number | null)?, (SnapshotTier | SnapshotTier[] | null)?, (SnapshotEntry | null)?, number?]
 
 const LITELLM_URL = 'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json'
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000
@@ -113,7 +114,8 @@ const CACHE_TTL_MS = 24 * 60 * 60 * 1000
 // row over a reseller's $0 one, so a cached map can still hold azure_ai's rate under `grok-4.6`.
 // 9: ModelCosts carries ultrafastMultiplier, derived from `<rate>_ultrafast` keys.
 // 10: the cache carries `tiered`, the gap-fill rows priced only through `tiered_pricing` (#1982).
-export const CACHE_SCHEMA_VERSION = 10
+// 11: ModelCosts carries every long-context tier (`longContextTiers`), not only the largest (#2015).
+export const CACHE_SCHEMA_VERSION = 11
 const WEB_SEARCH_COST = 0.01
 const ONE_HOUR_CACHE_WRITE_MULTIPLIER_FROM_FIVE_MINUTE_RATE = 1.6
 
@@ -152,10 +154,11 @@ function buildCosts(
   cacheWrite: number | null | undefined,
   cacheRead: number | null | undefined,
   fast: number | null | undefined,
-  tier?: SnapshotTier | null,
+  tiers?: SnapshotTier | SnapshotTier[] | null,
   flex?: SnapshotEntry | null,
   ultrafast?: number | null,
 ): ModelCosts {
+  const tierList = Array.isArray(tiers) ? tiers : tiers ? [tiers] : []
   return {
     inputCostPerToken: input,
     outputCostPerToken: output,
@@ -164,14 +167,14 @@ function buildCosts(
     webSearchCostPerRequest: WEB_SEARCH_COST,
     fastMultiplier: fast ?? 1,
     cacheWriteCostIsExplicit: cacheWrite !== null && cacheWrite !== undefined,
-    ...(tier ? { longContextTier: {
+    ...(tierList.length > 0 ? { longContextTiers: tierList.map(tier => ({
       thresholdTokens: tier.threshold,
       inputCostPerToken: tier.input,
       outputCostPerToken: tier.output,
       ...(tier.cacheWrite !== null ? { cacheWriteCostPerToken: tier.cacheWrite } : {}),
       ...(tier.cacheRead !== null ? { cacheReadCostPerToken: tier.cacheRead } : {}),
       ...(tier.fast !== undefined ? { fastMultiplier: tier.fast } : {}),
-    } } : {}),
+    })) } : {}),
     ...(flex ? { flex: tupleToCosts(flex) } : {}),
     ...(ultrafast ? { ultrafastMultiplier: ultrafast } : {}),
   }
@@ -199,13 +202,15 @@ const GROK_4_6_HIGH_PROMPT_COSTS = buildCosts(4e-6, 12e-6, null, 1e-6, null)
 // equivalent, and the Gemini API bills the above-200k tier per request.
 // claude: Anthropic's pricing page bills the published long-context tiers per
 // request (Haiku 5.5 over 100k prompt tokens, Sonnet 4.5 over 200k).
-export const TIERED_PRICING_PROVIDERS: ReadonlySet<string> = new Set(['codex', 'antigravity', 'claude'])
+// qwen: Alibaba Model Studio bills its tiered models by the input tokens of
+// each request, all of them at the rate of the tier the request falls in.
+export const TIERED_PRICING_PROVIDERS: ReadonlySet<string> = new Set(['codex', 'antigravity', 'claude', 'qwen'])
 
-// Swap in the vendor's high tier when a request's prompt crosses the published
-// threshold. A user-set priceOverride wins over any tier: the override row
+// Swap in the highest vendor tier whose published threshold a request's prompt
+// crosses. A user-set priceOverride wins over any tier: the override row
 // is rebuilt without one, exact or aliased. The generic branch serves the
 // models of TIERED_PRICING_PROVIDERS whose rates
-// carry a longContextTier (OpenAI's above-272k family, Anthropic's above-200k);
+// carry longContextTiers (OpenAI's above-272k family, Anthropic's above-200k);
 // grok-4.6 predates the data plumbing and stays hardcoded. Each tier rate the
 // source published replaces its base rate; omitted slots keep the base.
 export function tieredCostsFor(model: string, baseCosts: ModelCosts, promptTokens: number, provider?: string): ModelCosts {
@@ -214,9 +219,9 @@ export function tieredCostsFor(model: string, baseCosts: ModelCosts, promptToken
     return GROK_4_6_HIGH_PROMPT_COSTS
   }
   const tier = provider !== undefined && TIERED_PRICING_PROVIDERS.has(provider)
-    ? baseCosts.longContextTier
+    ? baseCosts.longContextTiers?.filter(t => promptTokens > t.thresholdTokens).at(-1)
     : undefined
-  if (tier && promptTokens > tier.thresholdTokens) {
+  if (tier) {
     return {
       ...baseCosts,
       inputCostPerToken: tier.inputCostPerToken,
@@ -371,10 +376,11 @@ function priorityMultiplierOf(entry: LiteLLMEntry, suffix = PRIORITY_KEY_SUFFIX)
   return agreed && inputRatio <= MAX_DERIVED_FAST_MULTIPLIER ? Math.round(inputRatio * 1e4) / 1e4 : null
 }
 
-function tierOfLiteLLMEntry(entry: LiteLLMEntry): SnapshotTier | null {
-  // Rates are read ONLY from the largest threshold a model carries, mirroring
-  // scripts/bundle-litellm.mjs tierOf, so a two-tier entry can never mix a
-  // smaller tier's rates under the bigger threshold.
+function tiersOfLiteLLMEntry(entry: LiteLLMEntry): SnapshotTier[] {
+  // Each tier's rates are read only from its own threshold's keys, mirroring
+  // scripts/bundle-litellm.mjs tiersOf, so a multi-tier entry can never mix a
+  // smaller tier's rates under a bigger threshold. A threshold without both an
+  // input and an output rate is no tier.
   const byThreshold = new Map<number, Partial<Record<string, number>>>()
   for (const [key, value] of Object.entries(entry)) {
     const match = TIER_KEY_RE.exec(key)
@@ -384,17 +390,14 @@ function tierOfLiteLLMEntry(entry: LiteLLMEntry): SnapshotTier | null {
     rates[match[1]] = value
     byThreshold.set(tokens, rates)
   }
-  if (byThreshold.size === 0) return null
-  const threshold = Math.max(...byThreshold.keys())
-  const rates = byThreshold.get(threshold)!
-  if (rates.input_cost_per_token === undefined || rates.output_cost_per_token === undefined) return null
-  return {
-    threshold,
-    input: rates.input_cost_per_token,
-    output: rates.output_cost_per_token,
-    cacheWrite: rates.cache_creation_input_token_cost ?? null,
-    cacheRead: rates.cache_read_input_token_cost ?? null,
-  }
+  return [...byThreshold].sort(([a], [b]) => a - b).flatMap(([threshold, rates]) =>
+    rates.input_cost_per_token === undefined || rates.output_cost_per_token === undefined ? [] : [{
+      threshold,
+      input: rates.input_cost_per_token,
+      output: rates.output_cost_per_token,
+      cacheWrite: rates.cache_creation_input_token_cost ?? null,
+      cacheRead: rates.cache_read_input_token_cost ?? null,
+    }])
 }
 
 // OpenAI's Flex processing tier (Codex service_tier "flex") ships as explicit
@@ -406,7 +409,7 @@ function tierOfLiteLLMEntry(entry: LiteLLMEntry): SnapshotTier | null {
 // Mirrored in scripts/bundle-litellm.mjs flexOf.
 const FLEX_KEY_SUFFIX = '_flex'
 
-function flexOf(entry: LiteLLMEntry, cacheWrite: number | null, cacheRead: number | null, tier: SnapshotTier | null): SnapshotEntry | null {
+function flexOf(entry: LiteLLMEntry, cacheWrite: number | null, cacheRead: number | null, tiers: SnapshotTier[]): SnapshotEntry | null {
   const record = entry as Record<string, unknown>
   const rate = (key: string) => {
     const value = record[key + FLEX_KEY_SUFFIX]
@@ -415,22 +418,22 @@ function flexOf(entry: LiteLLMEntry, cacheWrite: number | null, cacheRead: numbe
   const input = rate('input_cost_per_token')
   const output = rate('output_cost_per_token')
   if (input === null || output === null) return null
-  const above = (key: string) => `${key}_above_${tier!.threshold / 1000}k_tokens`
-  return [input, output, rate('cache_creation_input_token_cost') ?? cacheWrite, rate('cache_read_input_token_cost') ?? cacheRead, null, tier ? {
+  const above = (key: string, tier: SnapshotTier) => `${key}_above_${tier.threshold / 1000}k_tokens`
+  return [input, output, rate('cache_creation_input_token_cost') ?? cacheWrite, rate('cache_read_input_token_cost') ?? cacheRead, null, tiers.map(tier => ({
     threshold: tier.threshold,
-    input: rate(above('input_cost_per_token')) ?? tier.input,
-    output: rate(above('output_cost_per_token')) ?? tier.output,
-    cacheWrite: rate(above('cache_creation_input_token_cost')) ?? tier.cacheWrite,
-    cacheRead: rate(above('cache_read_input_token_cost')) ?? tier.cacheRead,
-  } : null]
+    input: rate(above('input_cost_per_token', tier)) ?? tier.input,
+    output: rate(above('output_cost_per_token', tier)) ?? tier.output,
+    cacheWrite: rate(above('cache_creation_input_token_cost', tier)) ?? tier.cacheWrite,
+    cacheRead: rate(above('cache_read_input_token_cost', tier)) ?? tier.cacheRead,
+  }))]
 }
 
 // Some rows (Qwen on dashscope and its mirrors) publish no flat rates, only a
 // `tiered_pricing` array of `{ range: [start, end], <rate keys> }` (#1982).
 // Rewrite it into the flat shape the rest of the parser reads: the tier that
 // starts at 0 becomes the base rates and every later tier becomes
-// `<rate>_above_<n>k_tokens` keys, so tierOfLiteLLMEntry picks the largest
-// threshold exactly as it does for natively flat rows. A row that already
+// `<rate>_above_<n>k_tokens` keys, so tiersOfLiteLLMEntry reads
+// them exactly as it does for natively flat rows. A row that already
 // carries flat input and output rates is returned unchanged, and a flat key the
 // row publishes is never overwritten. Mirrored in scripts/bundle-litellm.mjs.
 const TIERED_RATE_KEYS = ['input_cost_per_token', 'output_cost_per_token', 'cache_read_input_token_cost', 'cache_creation_input_token_cost'] as const
@@ -471,9 +474,9 @@ export function parseLiteLLMEntry(rawEntry: LiteLLMEntry): ModelCosts | null {
   if (inputCost === null || outputCost === null) return null
   const explicitFast = entry.provider_specific_entry?.fast
   const priorityFast = explicitFast == null ? priorityMultiplierOf(entry) : null
-  const tier = tierOfLiteLLMEntry(entry)
-  if (tier && priorityFast !== null && !Object.keys(entry).some(k => k.endsWith(`_above_${tier.threshold / 1000}k_tokens${PRIORITY_KEY_SUFFIX}`))) {
-    tier.fast = 1
+  const tiers = tiersOfLiteLLMEntry(entry)
+  for (const tier of tiers) {
+    if (priorityFast !== null && !Object.keys(entry).some(k => k.endsWith(`_above_${tier.threshold / 1000}k_tokens${PRIORITY_KEY_SUFFIX}`))) tier.fast = 1
   }
   const cacheWrite = safePerTokenRate(entry.cache_creation_input_token_cost)
   const cacheRead = safePerTokenRate(entry.cache_read_input_token_cost)
@@ -483,8 +486,8 @@ export function parseLiteLLMEntry(rawEntry: LiteLLMEntry): ModelCosts | null {
     cacheWrite,
     cacheRead,
     explicitFast ?? priorityFast,
-    tier,
-    flexOf(entry, cacheWrite, cacheRead, tier),
+    tiers,
+    flexOf(entry, cacheWrite, cacheRead, tiers),
     priorityMultiplierOf(entry, '_ultrafast'),
   )
 }
