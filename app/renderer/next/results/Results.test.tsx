@@ -188,8 +188,8 @@ describe('the lines', () => {
     const left = screen.getByText('What is left out').closest('details')!
     expect(left.textContent).toContain('What can\'t be known never counts as removed.')
     expect([...left.querySelectorAll('li')].map(line => line.textContent)).toEqual([
-      '1 line in lock files, copied-in packages, generated files, very large files or files git could not follow',
-      '2 commits that aren\'t known to be yours, made while a session ran or part of a squash', '1 commit that several people wrote, and git no longer shows whose line is whose',
+      '1 line in lock files, copied-in packages, generated files or very large files, or that can\'t be told from what somebody else wrote',
+      '2 commits that aren\'t known to be yours, made while a session ran or taken into a commit of yours', '1 commit that names somebody else as an author too, and git doesn\'t show whose line is whose',
       '1 commit that added no lines that count', '1 commit that is no longer there, or whose repository isn\'t',
       '4 commits in projects that were not reached in the time limit', '2 sessions that changed files, but don\'t say what they committed',
     ])
