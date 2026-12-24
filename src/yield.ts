@@ -551,8 +551,8 @@ type SessionAttribution = {
 
 /**
  * Find SHAs that were the target of a `git revert` committed on main, at any
- * time (not just the time window); a revert on an unmerged branch undid
- * nothing. The standard `git revert` body format is "This reverts commit
+ * time (not just the time window), and when the last one was; a revert on an
+ * unmerged branch undid nothing. The standard `git revert` body format is "This reverts commit
  * <SHA>." which we grep out.
  *
  * The previous implementation flagged a commit as `isRevert` based on the
@@ -562,24 +562,23 @@ type SessionAttribution = {
  *    session whose work was being reverted — so the original session always
  *    looked productive even after its work was thrown away.
  */
-function getRevertedShas(cwd: string, mainRefs: readonly string[], listings?: Listings): Set<string> {
-  if (mainRefs.length === 0) return new Set()
+function getRevertedShas(cwd: string, mainRefs: readonly string[], listings?: Listings): Map<string, number> {
+  if (mainRefs.length === 0) return new Map()
   const bodies = listGitOnce(
-    ['log', ...mainRefs, '--grep=^This reverts commit', '--format=%B%x1e'],
+    ['log', ...mainRefs, '--grep=^This reverts commit', '--format=%ct %B%x1e'],
     cwd,
     listings,
   )
-  const set = new Set<string>()
-  const re = /This reverts commit ([0-9a-f]{7,40})/g
-  let m: RegExpExecArray | null
-  while ((m = re.exec(bodies)) !== null) {
-    set.add(m[1].toLowerCase())
+  const last = new Map<string, number>()
+  for (const body of bodies.split('\x1e')) for (const [, sha] of body.matchAll(/This reverts commit ([0-9a-f]{7,40})/g)) {
+    last.set(sha!.toLowerCase(), Math.max(parseInt(body.trimStart(), 10), last.get(sha!.toLowerCase()) ?? 0))
   }
-  return set
+  return last
 }
 
-function isRevertedIn(reverted: ReadonlySet<string>, sha: string): boolean {
-  return reverted.has(sha.toLowerCase()) || reverted.has(sha.toLowerCase().slice(0, 7))
+/** When the commit was last reverted, 0 for never. */
+function revertedAt(reverted: ReadonlyMap<string, number>, sha: string): number {
+  return Math.max(reverted.get(sha.toLowerCase()) ?? 0, reverted.get(sha.toLowerCase().slice(0, 7)) ?? 0)
 }
 
 const COMMIT_FORMAT = '--format=%H|%aI|%ct|%T|%at|%s'
@@ -670,8 +669,7 @@ function judgeCommits(cwd: string, log: string, since: Date, until: Date, mainRe
   const mainCommits = new Set(mainRefs.length === 0 ? [] :
     listGitOnce(['log', ...mainRefs, '--format=%H'], cwd, listings).split('\n').filter(Boolean)
   )
-  const revertedShas = getRevertedShas(cwd, mainRefs, listings)
-  const isReverted = (sha: string) => isRevertedIn(revertedShas, sha)
+  const reverts = getRevertedShas(cwd, mainRefs, listings)
 
   const rows = log.split('\n').filter(Boolean).map(line => {
     const [sha = '', author = '', committed = '', tree = '', authoredAt = '', ...subject] = line.split('|')
@@ -679,7 +677,7 @@ function judgeCommits(cwd: string, log: string, since: Date, until: Date, mainRe
   })
   const offMain = rows.filter(row => !mainCommits.has(row.sha))
   const shippedVia = offMain.length > 0 ? findShippedOffMain(cwd, offMain, mainRefs, since, until, listings, chainTips) : new Map<string, string>()
-  const again = shippedAgain(cwd, new Set([...shippedVia.values()].filter(isReverted)), sha => mainCommits.has(sha) && !isReverted(sha), since, until, listings)
+  const undone = undoneOf(cwd, [...new Set([...rows.flatMap(({ sha }) => revertedAt(reverts, sha) ? [sha] : []), ...shippedVia.values()])], reverts, sha => mainCommits.has(sha), since, until, listings)
 
   return rows.map(({ sha, timestamp }) => {
     const twin = shippedVia.get(sha)
@@ -691,22 +689,32 @@ function judgeCommits(cwd: string, log: string, since: Date, until: Date, mainRe
       // "This reverts commit <sha>". Compare against the full SHA AND its
       // 7-char short prefix to be safe; git revert sometimes records the
       // short form. Work that shipped under another SHA is reverted when
-      // that main commit was, unless main got the same change once more.
-      wasReverted: isReverted(sha) || (twin !== undefined && isReverted(twin) && !again.has(twin)),
+      // that main commit was; neither is when main got the same change once more.
+      wasReverted: undone.has(sha) || (twin !== undefined && undone.has(twin)),
     }
   })
 }
 
-/** Those of the `reverted` main commits whose patch a later one that stands has too. */
-function shippedAgain(cwd: string, reverted: ReadonlySet<string>, stands: (sha: string) => boolean, since: Date, until: Date, listings: Listings): Set<string> {
-  if (reverted.size === 0 || isPartialClone(cwd, listings)) return new Set()
-  const listing = changedPaths(cwd, since, until, listings)
-  const pathsOf = new Map([...reverted].map(sha => [sha, pathSetKey(listing.get(sha)?.files ?? [])]))
-  const wanted = new Set(pathsOf.values())
-  const standing = [...listing].flatMap(([sha, { committedAt, files }]) => stands(sha) && wanted.has(pathSetKey(files)) ? [{ sha, committedAt }] : [])
-  if (standing.length === 0) return new Set()
-  const ids = patchIds(cwd, [...reverted, ...standing.map(({ sha }) => sha)], listings)
-  return new Set([...reverted].filter(sha => ids.has(sha) && standing.some(later => later.committedAt > (listing.get(sha)?.committedAt ?? Infinity) && ids.get(later.sha) === ids.get(sha))))
+/** Those of `shas` whose patch main lost for good: the last revert of a commit that has it is later than every one of those commits that stands. */
+function undoneOf(cwd: string, shas: readonly string[], reverts: ReadonlyMap<string, number>, isOnMain: (sha: string) => boolean, since: Date, until: Date, listings: Listings): Set<string> {
+  const lastIn = new Map<string, number>(), lastOut = new Map<string, number>()
+  let ids = new Map<string, string>()
+  if (shas.length > 0 && reverts.size > 0 && !isPartialClone(cwd, listings)) {
+    const listing = changedPaths(cwd, since, until, listings)
+    const paths = new Map([...shas, ...[...listing.keys()].filter(isOnMain)].map(sha => [sha, pathSetKey(listing.get(sha)?.files ?? [])]))
+    const lost = new Set([...paths].flatMap(([sha, key]) => key && revertedAt(reverts, sha) ? [key] : []))
+    const asked = new Set(shas.flatMap(sha => lost.has(paths.get(sha)!) ? [paths.get(sha)!] : []))
+    ids = patchIds(cwd, [...paths].flatMap(([sha, key]) => asked.has(key) ? [sha] : []), listings)
+    for (const [sha, id] of ids) {
+      const out = revertedAt(reverts, sha)
+      if (out) lastOut.set(id, Math.max(out, lastOut.get(id) ?? 0))
+      else if (isOnMain(sha)) lastIn.set(id, Math.max(listing.get(sha)?.committedAt ?? 0, lastIn.get(id) ?? 0))
+    }
+  }
+  return new Set(shas.filter(sha => {
+    const id = ids.get(sha)
+    return id === undefined ? revertedAt(reverts, sha) > 0 : (lastOut.get(id) ?? 0) > (lastIn.get(id) ?? 0)
+  }))
 }
 
 /** Main commits that can prove off-main work shipped: the report window, one day earlier for clock skew, 30 days later for merges that land after it. */
@@ -1059,7 +1067,7 @@ function buildMergedBranchIndex(
     mainTrees.set(tree, Math.max(mainTrees.get(tree) ?? 0, Number(committed)))
   }
   const reverted = getRevertedShas(gitDir, mainRefs, listings)
-  const revertedTrees = new Set([...newest].flatMap(([tree, sha]) => isRevertedIn(reverted, sha) ? [tree] : []))
+  const revertedTrees = new Set([...newest].flatMap(([tree, sha]) => revertedAt(reverted, sha) ? [tree] : []))
 
   // Collect EVERY matching ref per branch name: a stale local copy that does
   // not qualify must not hide a remote-tracking ref that does (and vice

@@ -518,6 +518,21 @@ describe('yield: work that shipped to main without its commit being an ancestor'
     expect(await categorizeIn(repo)).toBe('reverted')
   })
 
+  it.each(['a squash', 'a commit made on main'])('goes by the last revert of %s', async what => {
+    const repo = await newRepo()
+    realCommit(repo, 'chore: a file', 'other.txt', 'x', '2025-12-20T09:00:00Z')
+    if (what === 'a squash') git(repo, ['switch', '-c', 'feature-back'])
+    realCommit(repo, 'feat: the work', 'back.txt', 'the work\n', '2026-01-01T10:30:00Z')
+    if (what === 'a squash') squashOntoMain(repo, 'feature-back', '2026-01-04T09:00:00Z')
+    const shipped = git(repo, ['rev-parse', 'HEAD'])
+    git(repo, ['revert', '--no-edit', shipped], at('2026-01-05T09:00:00Z'))
+    expect(await categorizeIn(repo)).toBe('reverted')
+    git(repo, ['revert', '--no-edit', 'HEAD'], at('2026-01-06T09:00:00Z'))
+    expect(await categorizeIn(repo)).toBe('productive')
+    git(repo, ['revert', '--no-edit', shipped], at('2026-01-07T09:00:00Z'))
+    expect(await categorizeIn(repo)).toBe('reverted')
+  })
+
   it('reads reverted both the session holding a squashed commit and the one rescued through the branch when the squash was reverted on main', async () => {
     const repo = await newRepo()
     git(repo, ['switch', '-c', 'feature-rv'])
