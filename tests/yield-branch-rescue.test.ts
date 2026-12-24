@@ -501,6 +501,23 @@ describe('yield: work that shipped to main without its commit being an ancestor'
     expect(await categorizeIn(repo)).toBe('reverted')
   })
 
+  it.each(['main merged into the branch', 'the work taken out by hand', 'the commit reverted on the branch'])('keeps work reverted when only somebody\'s later line in the same file ships (%s)', async how => {
+    const repo = await newRepo()
+    const old = Array.from({ length: 20 }, (_, i) => `old ${i}\n`).join(''), work = Array.from({ length: 50 }, (_, i) => `new ${i}\n`).join('')
+    realCommit(repo, 'chore: a file', 'same.txt', old, '2025-12-20T09:00:00Z')
+    git(repo, ['switch', '-c', 'feature-gone'])
+    realCommit(repo, 'feat: the work', 'same.txt', old + work, '2026-01-01T10:30:00Z')
+    squashOntoMain(repo, 'feature-gone', '2026-01-04T09:00:00Z')
+    git(repo, ['revert', '--no-edit', 'HEAD'], at('2026-01-05T09:00:00Z'))
+    git(repo, ['switch', 'feature-gone'])
+    if (how.startsWith('main')) git(repo, ['merge', '--no-edit', 'main'], at('2026-01-06T09:00:00Z'))
+    if (how.startsWith('the commit')) git(repo, ['revert', '--no-edit', 'HEAD'], at('2026-01-06T09:00:00Z'))
+    realCommit(repo, 'fix: one line', 'same.txt', `small fix\n${old}`, '2026-01-07T09:00:00Z')
+    squashOntoMain(repo, 'feature-gone', '2026-01-08T09:00:00Z')
+    expect(git(repo, ['show', 'main:same.txt'])).not.toContain('new 1')
+    expect(await categorizeIn(repo)).toBe('reverted')
+  })
+
   it('reads reverted both the session holding a squashed commit and the one rescued through the branch when the squash was reverted on main', async () => {
     const repo = await newRepo()
     git(repo, ['switch', '-c', 'feature-rv'])
