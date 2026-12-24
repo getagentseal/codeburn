@@ -401,6 +401,9 @@
 "Period" = "时间范围";
 "Scope" = "范围";
 "Accent" = "主题色";
+"Window" = "窗口";
+"Solid" = "不透明";
+"Menu bar window" = "菜单栏窗口";
 "Usage Refresh" = "用量刷新";
 "Update every" = "更新间隔";
 "How often the menubar figure re-reads your local session data. Auto refreshes every 30 seconds while you're plugged in and backs off on battery; Manual only refreshes when you open the popover or click Refresh Now." = "菜单栏数字重新读取本机会话数据的频率。“自动”在接通电源时每 30 秒刷新一次，使用电池时会放慢；“手动”仅在你打开弹窗或点按“立即刷新”时刷新。";

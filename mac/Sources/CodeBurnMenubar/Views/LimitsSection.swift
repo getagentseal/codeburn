@@ -18,7 +18,7 @@ struct LimitsSection: View {
     }
 
     private var connected: [QuotaSummary] {
-        Self.tools.compactMap { store.quotaSummary(for: $0) }.filter { $0.connection != .disconnected }
+        Self.tools.compactMap { store.settledQuotaSummary(for: $0) }.filter { $0.connection != .disconnected }
     }
 
     @ViewBuilder
@@ -40,10 +40,13 @@ struct LimitsSection: View {
                             HStack(alignment: .top, spacing: 8) {
                                 QuietNote(text: quota.missingReason)
                                 if case .terminalFailure = quota.connection {
-                                    Button(L("Reconnect")) {
-                                        Task { await store.connectQuotaProvider(quota.providerFilter) }
+                                    TryingButton(tool: quota.providerFilter, title: L("Reconnect"), style: PopoverButtonStyle(isSmall: true)) {
+                                        await store.connectQuotaProvider(quota.providerFilter)
                                     }
-                                    .buttonStyle(PopoverButtonStyle(isSmall: true))
+                                } else if quota.connection == .transientFailure {
+                                    TryingButton(tool: quota.providerFilter, title: L("Retry"), style: PopoverButtonStyle(isSmall: true)) {
+                                        await store.readLimitsAgain(quota.providerFilter)
+                                    }
                                 }
                             }
                         }
@@ -66,6 +69,19 @@ extension AppStore {
         case .copilot: copilotUsage?.fetchedAt
         case .antigravity: antigravityUsage?.fetchedAt
         default: nil
+        }
+    }
+
+    func readLimitsAgain(_ tool: ProviderFilter) async {
+        switch tool {
+        case .claude:
+            ClaudeSubscriptionService.clearUsageBlock()
+            await refreshSubscription()
+        case .codex: await refreshCodex()
+        case .kimiCode: await refreshKimi()
+        case .gemini: await refreshGemini()
+        case .copilot: await refreshCopilot()
+        default: await refreshAntigravity()
         }
     }
 
@@ -105,6 +121,48 @@ private struct LimitsHeading: View {
         }
         .lineLimit(1)
         .foregroundStyle(PopoverColor.ink)
+    }
+}
+
+/// Says that it is trying, for a moment even when the answer is there at once.
+/// Without that a second failure looks as if the click did nothing.
+private struct TryingButton: View {
+    @Environment(AppStore.self) private var store
+    let tool: ProviderFilter
+    let title: String
+    let style: PopoverButtonStyle
+    let action: () async -> Void
+    @State private var wasClicked = false
+
+    /// A connect can take a minute, and the window may have been closed meanwhile.
+    private var isTrying: Bool { wasClicked || store.limitsLoadState(tool) == .bootstrapping }
+
+    var body: some View {
+        Button {
+            guard !isTrying else { return }
+            wasClicked = true
+            Task {
+                async let pause: Void? = try? Task.sleep(for: .milliseconds(700))
+                await action()
+                _ = await pause
+                wasClicked = false
+            }
+        } label: {
+            Text(title)
+                .opacity(isTrying ? 0 : 1)
+                .overlay {
+                    if isTrying {
+                        if style.isMain {
+                            ProgressView().controlSize(.mini).environment(\.colorScheme, .dark)
+                        } else {
+                            ProgressView().controlSize(.mini)
+                        }
+                    }
+                }
+        }
+        .buttonStyle(style)
+        .accessibilityLabel(title)
+        .accessibilityValue(isTrying ? L("Loading…") : "")
     }
 }
 
@@ -348,10 +406,16 @@ private struct ToolLimits: View {
         }
     }
 
+    /// What was known before a read that is running now, so the window stays as
+    /// it is until the answer is there.
+    private func settled(_ current: SubscriptionLoadState) -> SubscriptionLoadState {
+        store.settledLimitsStates[tool] ?? current
+    }
+
     private var claudeState: LimitsState {
         let reading = L("Reading Claude credentials...")
         let hasUsage = store.subscription != nil
-        switch store.subscriptionLoadState {
+        switch settled(store.subscriptionLoadState) {
         case .notBootstrapped, .dormant:
             return .connect(
                 title: L("Connect Claude subscription"),
@@ -381,7 +445,7 @@ private struct ToolLimits: View {
     private var codexState: LimitsState {
         let reading = L("Reading Codex CLI credentials...")
         let hasUsage = store.codexUsage != nil
-        switch store.codexLoadState {
+        switch settled(store.codexLoadState) {
         case .notBootstrapped, .dormant:
             return .connect(
                 title: L("Connect ChatGPT subscription"),
@@ -409,7 +473,7 @@ private struct ToolLimits: View {
     }
 
     private var kimiState: LimitsState {
-        switch KimiQuotaPresentation.planContent(loadState: store.kimiLoadState, hasUsage: store.kimiUsage != nil) {
+        switch KimiQuotaPresentation.planContent(loadState: settled(store.kimiLoadState), hasUsage: store.kimiUsage != nil) {
         case .noCredentials:
             .missing(
                 title: L("No Kimi Code credentials found"),
@@ -428,7 +492,7 @@ private struct ToolLimits: View {
     }
 
     private var geminiState: LimitsState {
-        switch GeminiQuotaPresentation.planContent(loadState: store.geminiLoadState, hasUsage: store.geminiUsage != nil) {
+        switch GeminiQuotaPresentation.planContent(loadState: settled(store.geminiLoadState), hasUsage: store.geminiUsage != nil) {
         case .noCredentials:
             .missing(
                 title: L("No Gemini credentials found"),
@@ -448,7 +512,7 @@ private struct ToolLimits: View {
 
     private var copilotState: LimitsState {
         switch CopilotQuotaPresentation.planContent(
-            loadState: store.copilotLoadState,
+            loadState: settled(store.copilotLoadState),
             hasUsage: store.copilotUsage != nil,
             explicitlyDisconnected: CopilotExplicitDisconnect.isSet(defaults: store.copilotQuotaRuntime.defaults)
         ) {
@@ -475,7 +539,7 @@ private struct ToolLimits: View {
     }
 
     private var antigravityState: LimitsState {
-        switch AntigravityQuotaPresentation.planContent(loadState: store.antigravityLoadState, hasUsage: store.antigravityUsage != nil) {
+        switch AntigravityQuotaPresentation.planContent(loadState: settled(store.antigravityLoadState), hasUsage: store.antigravityUsage != nil) {
         case .noCredentials:
             .missing(
                 title: L("No local Antigravity server found"),
@@ -495,7 +559,7 @@ private struct ToolLimits: View {
 
     @ViewBuilder
     private func usage(idleNote: String?) -> some View {
-        if let quota = store.quotaSummary(for: tool) {
+        if let quota = store.settledQuotaSummary(for: tool) {
             VStack(alignment: .leading, spacing: 6) {
                 LimitsHeading(quota: quota)
                 if quota.allWindows.isEmpty {
@@ -515,7 +579,7 @@ private struct ToolLimits: View {
         }
     }
 
-    private func card(icon: String, title: String, message: Text?, button: String, action: @escaping () -> Void) -> some View {
+    private func card(icon: String, title: String, message: Text?, button: String, action: @escaping () async -> Void) -> some View {
         VStack(spacing: 6) {
             Image(systemName: icon)
                 .font(.system(size: 17))
@@ -529,8 +593,7 @@ private struct ToolLimits: View {
                     .foregroundStyle(PopoverColor.sub)
                     .lineLimit(6)
             }
-            Button(button, action: action)
-                .buttonStyle(PopoverButtonStyle(isMain: true))
+            TryingButton(tool: tool, title: button, style: PopoverButtonStyle(isMain: true), action: action)
                 .padding(.top, 4)
         }
         .multilineTextAlignment(.center)
@@ -539,21 +602,12 @@ private struct ToolLimits: View {
         .padding(.vertical, 10)
     }
 
-    private func connect() {
-        Task { await store.connectQuotaProvider(tool) }
+    private func connect() async {
+        await store.connectQuotaProvider(tool)
     }
 
-    private func refresh() {
-        switch tool {
-        case .claude:
-            ClaudeSubscriptionService.clearUsageBlock()
-            Task { await store.refreshSubscription() }
-        case .codex: Task { await store.refreshCodex() }
-        case .kimiCode: Task { await store.refreshKimi() }
-        case .gemini: Task { await store.refreshGemini() }
-        case .copilot: Task { await store.refreshCopilot() }
-        default: Task { await store.refreshAntigravity() }
-        }
+    private func refresh() async {
+        await store.readLimitsAgain(tool)
     }
 }
 

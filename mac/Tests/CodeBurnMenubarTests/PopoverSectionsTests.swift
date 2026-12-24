@@ -188,4 +188,131 @@ struct PopoverSectionsTests {
         #expect(height(100.5) == 171)
         #expect(height(900) == 300)
     }
+
+    @Test("limits that are read again stay as they were until the answer is there")
+    func settledLimits() {
+        let store = AppStore()
+        let expired = SubscriptionLoadState.terminalFailure(reason: "expired")
+        store.geminiLoadState = expired
+        for reading in [SubscriptionLoadState.bootstrapping, .loading] {
+            store.geminiLoadState = reading
+            #expect(store.settledLimitsStates[.gemini] == expired)
+            #expect(store.settledQuotaSummary(for: .gemini)?.connection == .terminalFailure(reason: "expired"))
+        }
+        #expect(store.quotaSummary(for: .gemini)?.connection == .loading)
+        store.geminiLoadState = .noCredentials
+        #expect(store.settledQuotaSummary(for: .gemini) == nil)
+
+        store.geminiLoadState = .loading
+        #expect(store.settledQuotaSummary(for: .gemini) == nil)
+        store.geminiLoadState = expired
+        #expect(store.settledQuotaSummary(for: .gemini)?.connection == .terminalFailure(reason: "expired"))
+    }
+
+    @Test("the first read of a tool's limits shows as loading")
+    func firstRead() {
+        let store = AppStore()
+        for start in [SubscriptionLoadState.dormant, .notBootstrapped] {
+            store.geminiLoadState = start
+            store.geminiLoadState = .loading
+            #expect(store.settledQuotaSummary(for: .gemini)?.connection == .loading)
+            store.geminiLoadState = .loaded
+        }
+    }
+
+    @Test("limits that could not be read do not say they are loading")
+    func failedRead() {
+        let store = AppStore()
+        store.geminiLoadState = .failed
+        let quota = store.settledQuotaSummary(for: .gemini)
+        #expect(quota?.connection == .transientFailure)
+        #expect(quota?.missingReason == L("Couldn't load plan data"))
+        #expect(store.quotaSummary(for: .gemini)?.connection == .loading)
+    }
+
+    @Test("a background read that ends late does not write over a new connection")
+    func lateRead() async {
+        let (defaults, suite) = TestDefaults.make("codeburn-late-read")
+        defer { TestDefaults.forget(suite) }
+        let reads = LateRead()
+        let store = AppStore(copilotQuotaRuntime: CopilotQuotaRuntime(
+            hasCredential: { true }, refresh: { try await reads.next() }, disconnectService: {}, defaults: defaults
+        ))
+        store.copilotLoadState = .terminalFailure(reason: "expired")
+        let background = Task { await store.refreshCopilotReportingSuccess() }
+        while await !reads.isWaiting { await Task.yield() }
+        #expect(store.copilotLoadState == .loading)
+
+        await store.connectQuotaProvider(.copilot)
+        #expect(store.copilotLoadState == .loaded)
+        await reads.fail()
+        #expect(await background.value == false)
+        #expect(store.copilotLoadState == .loaded)
+    }
+
+    @Test("an expired login says once what to do")
+    func missingReason() {
+        func text(_ tool: ProviderFilter, _ reason: String?) -> String {
+            QuotaSummary(
+                providerFilter: tool, connection: .terminalFailure(reason: reason),
+                primary: nil, details: [], planLabel: nil, footerLines: []
+            ).missingReason
+        }
+        let gemini = GeminiSubscriptionService.FetchError.tokenExpired.errorDescription
+        #expect(text(.gemini, gemini) == gemini)
+        for (tool, reason) in [(ProviderFilter.gemini, "Gemini quota fetch failed (HTTP 403)."), (.claude, "No refresh token available; reconnect required."), (.codex, "Token refresh failed. Error 400")] {
+            #expect(text(tool, reason) == "\(reason) \(ProviderReconnectPresentation(provider: tool).instruction)")
+        }
+        #expect(text(.gemini, nil).hasSuffix(ProviderReconnectPresentation(provider: .gemini).instruction))
+    }
+
+    @Test("the window is solid until glass is chosen, and keeps the choice")
+    func look() {
+        let (defaults, suite) = TestDefaults.make("codeburn-look")
+        defer { TestDefaults.forget(suite) }
+        let state = ThemeState(defaults: defaults)
+        #expect(state.look == .solid)
+        state.look = .glass
+        #expect(ThemeState(defaults: defaults).look == .glass)
+        defaults.set("something else", forKey: ThemeState.lookKey)
+        #expect(ThemeState(defaults: defaults).look == .solid)
+    }
+
+    @Test("a solid ground lies behind the content of its window and goes with it")
+    func ground() throws {
+        try #require(ThemeState.shared.look == .solid)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: Color.clear.frame(width: 100, height: 100).popoverGround())
+        window.contentView?.layoutSubtreeIfNeeded()
+        let content = try #require(window.contentView)
+        let frame = try #require(content.superview)
+        func grounds() -> [Int] {
+            frame.subviews.indices.filter { frame.subviews[$0] !== content && frame.subviews[$0].className.contains("PopoverGround") }
+        }
+        let index = try #require(frame.subviews.firstIndex(of: content))
+        #expect(grounds().count == 1)
+        #expect(grounds().allSatisfy { $0 < index })
+        window.contentView = nil
+        #expect(grounds().isEmpty)
+    }
+}
+
+/// The first read waits until it is told to fail, the next one works at once.
+private actor LateRead {
+    private var waiting: CheckedContinuation<Void, Never>?
+    var isWaiting: Bool { waiting != nil }
+
+    func next() async throws -> CopilotUsage {
+        if waiting == nil {
+            await withCheckedContinuation { waiting = $0 }
+            throw CopilotSubscriptionService.FetchError.tokenRejected
+        }
+        return CopilotUsage(
+            details: [.init(label: "Premium requests", usedPercent: 30, resetsAt: nil)],
+            plan: "pro", fetchedAt: Date()
+        )
+    }
+
+    func fail() { waiting?.resume() }
 }

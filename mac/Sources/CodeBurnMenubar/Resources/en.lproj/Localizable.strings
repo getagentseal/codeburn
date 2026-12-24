@@ -409,6 +409,9 @@
 "Period" = "Period";
 "Scope" = "Scope";
 "Accent" = "Accent";
+"Window" = "Window";
+"Solid" = "Solid";
+"Menu bar window" = "Menu bar window";
 "Usage Refresh" = "Usage Refresh";
 "Update every" = "Update every";
 "How often the menubar figure re-reads your local session data. Auto refreshes every 30 seconds while you're plugged in and backs off on battery; Manual only refreshes when you open the popover or click Refresh Now." = "How often the menubar figure re-reads your local session data. Auto refreshes every 30 seconds while you're plugged in and backs off on battery; Manual only refreshes when you open the popover or click Refresh Now.";

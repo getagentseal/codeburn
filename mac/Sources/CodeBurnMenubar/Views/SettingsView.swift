@@ -491,6 +491,14 @@ private struct GeneralSettingsTab: View {
                         Text(preset.displayLabel).tag(preset)
                     }
                 }
+                Picker(L("Menu bar window"), selection: Binding(
+                    get: { ThemeState.shared.look },
+                    set: { ThemeState.shared.look = $0 }
+                )) {
+                    ForEach(PopoverLook.allCases) { look in
+                        Text(look.displayLabel).tag(look)
+                    }
+                }
             }
 
             CapacityDockSettingsSection()

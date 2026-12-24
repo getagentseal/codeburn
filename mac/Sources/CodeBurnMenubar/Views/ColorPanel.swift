@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Eight colors, or an own one, with what each looks like in light and in dark.
+/// Eight colors, or an own one, with what each looks like in light and in dark,
+/// and what the window is drawn on.
 struct ColorPanel: View {
     @State private var hue: Double
     @State private var saturation: Double
@@ -45,9 +46,22 @@ struct ColorPanel: View {
                     .opacity(theme.tones.isAdjusted ? 1 : 0)
                     .accessibilityHidden(!theme.tones.isAdjusted)
             }
+            HStack {
+                Text(L("Window"))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(PopoverColor.ink)
+                Spacer(minLength: 12)
+                PopoverSegments(
+                    choices: PopoverLook.allCases.map { ($0, $0.displayLabel) },
+                    selected: theme.look,
+                    isSmall: true
+                ) { theme.look = $0 }
+            }
+            .padding(.top, 14)
         }
         .frame(width: Self.width)
         .padding(12)
+        .popoverGround()
     }
 
     private var own: some View {

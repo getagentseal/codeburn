@@ -399,6 +399,9 @@
 "Period" = "時間範圍";
 "Scope" = "範圍";
 "Accent" = "主題色";
+"Window" = "視窗";
+"Solid" = "不透明";
+"Menu bar window" = "選單欄視窗";
 "Usage Refresh" = "用量重新整理";
 "Update every" = "更新間隔";
 "How often the menubar figure re-reads your local session data. Auto refreshes every 30 seconds while you're plugged in and backs off on battery; Manual only refreshes when you open the popover or click Refresh Now." = "選單欄數字重新讀取本機會話資料的頻率。“自動”在接通電源時每 30 秒重新整理一次，使用電池時會放慢；“手動”僅在你開啟彈窗或點按“立即重新整理”時重新整理。";

@@ -402,6 +402,9 @@
 "Period" = "期間";
 "Scope" = "範囲";
 "Accent" = "アクセントカラー";
+"Window" = "ウインドウ";
+"Solid" = "不透明";
+"Menu bar window" = "メニューバーのウインドウ";
 "Usage Refresh" = "使用量の更新";
 "Update every" = "更新間隔";
 "How often the menubar figure re-reads your local session data. Auto refreshes every 30 seconds while you're plugged in and backs off on battery; Manual only refreshes when you open the popover or click Refresh Now." = "メニューバーの数値がローカルのセッションデータを再読み込みする頻度です。「自動」は電源接続時に30秒ごとに更新し、バッテリー使用時は間隔を延ばします。「手動」はポップオーバーを開くか「今すぐ更新」をクリックしたときのみ更新します。";

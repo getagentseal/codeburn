@@ -18,6 +18,7 @@ struct AgentTabStrip: View {
     @State private var scrollWheelMonitor: Any?
     @State private var viewportAnchor: ProviderFilter?
     @State private var chipFrames: [ProviderFilter: CGRect] = [:]
+    @State private var lastPeriodAll: MenubarPayload?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let stripSpace = "agentTabStrip"
@@ -37,10 +38,11 @@ struct AgentTabStrip: View {
                             ForEach(visibleFilters) { filter in
                                 AgentTab(
                                     filter: filter,
-                                    cost: store.hasCachedData || store.periodAllPayload != nil ? cost(for: filter) : nil,
+                                    cost: cost(for: filter),
+                                    isCostKnown: store.hasCachedData || store.periodAllPayload != nil,
                                     isEstimated: isEstimated(filter),
                                     isActive: store.selectedProvider == filter,
-                                    quota: store.quotaSummary(for: filter)
+                                    quota: store.settledQuotaSummary(for: filter)
                                 ) {
                                     viewportAnchor = filter
                                     store.switchTo(provider: filter)
@@ -98,6 +100,9 @@ struct AgentTabStrip: View {
                     viewportAnchor = visibleFilters.contains(newProvider) ? newProvider : pagingState.viewportAnchor
                     scrollToViewportAnchor(proxy: proxy)
                 }
+                .onChange(of: store.periodAllPayload?.generated, initial: true) {
+                    if let current = store.periodAllPayload { lastPeriodAll = current }
+                }
                 .onChange(of: visibleFilters) { _, _ in
                     viewportAnchor = pagingState.viewportAnchor
                     scrollToViewportAnchor(proxy: proxy)
@@ -140,7 +145,7 @@ struct AgentTabStrip: View {
     }
 
     private func isTight(_ filter: ProviderFilter) -> Bool {
-        store.quotaSummary(for: filter)?.isTight ?? false
+        store.settledQuotaSummary(for: filter)?.isTight ?? false
     }
 
     private static let arrowWidth: CGFloat = 18
@@ -150,7 +155,9 @@ struct AgentTabStrip: View {
         // selection has no cached data of its own used to surface the previous
         // provider's totals here; the same hasCachedData gate the popover body
         // uses keeps that out of the tab strip.
-        store.periodAllPayload ?? (store.hasCachedData ? store.payload : .empty)
+        // While a period loads, the tools of the one before stay in place, without
+        // their amounts.
+        store.periodAllPayload ?? (store.hasCachedData ? store.payload : lastPeriodAll ?? .empty)
     }
 
     private var visibleFilters: [ProviderFilter] {
@@ -163,7 +170,7 @@ struct AgentTabStrip: View {
             providerDetails: periodAll.current.providerDetails,
             legacyProviders: periodAll.current.providers
         )
-        let costs = Dictionary(uniqueKeysWithValues: ProviderFilter.allCases.map { ($0, cost(for: $0) ?? 0) })
+        let costs = Dictionary(uniqueKeysWithValues: ProviderFilter.allCases.map { ($0, cost(for: $0)) })
         let detected = ProviderFilter.allCases.filter { filter in
             filter == .all
                 || activeKeys.contains(filter.cliArg)
@@ -181,14 +188,14 @@ struct AgentTabStrip: View {
     }
 
     private func isEstimated(_ filter: ProviderFilter) -> Bool {
-        guard filter != .all, let cost = cost(for: filter) else { return false }
+        guard filter != .all else { return false }
         let estimated = periodAll.current.providerDetails
             .filter { filter.providerKeys.contains($0.id.lowercased()) || filter.providerKeys.contains($0.label.lowercased()) }
             .reduce(0.0) { $0 + ($1.estimatedCostUSD ?? 0) }
-        return isEstimatedCost(cost, estimated, shown: cost.asShortCurrency())
+        return isEstimatedCost(cost(for: filter), estimated, shown: cost(for: filter).asShortCurrency())
     }
 
-    private func cost(for filter: ProviderFilter) -> Double? {
+    private func cost(for filter: ProviderFilter) -> Double {
         let data = periodAll
         if filter == .all { return data.current.cost }
         let providers = Dictionary(
@@ -274,8 +281,10 @@ private struct AgentTab: View {
     static let height: CGFloat = 49
 
     let filter: ProviderFilter
-    /// Nil while this period has not been read yet.
-    let cost: Double?
+    let cost: Double
+    /// False while this period is still being read: the amount keeps its place,
+    /// so the tools do not move.
+    let isCostKnown: Bool
     var isEstimated = false
     let isActive: Bool
     let quota: QuotaSummary?
@@ -318,10 +327,12 @@ private struct AgentTab: View {
                 }
                 .foregroundStyle(isActive ? PopoverColor.ink : PopoverColor.sub)
                 .frame(height: 17)
-                Text(cost.map { (isEstimated ? "~" : "") + $0.asShortCurrency() } ?? " ")
+                Text((isEstimated ? "~" : "") + cost.asShortCurrency())
                     .font(.system(size: 13, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(PopoverColor.ink)
+                    .opacity(isCostKnown ? 1 : 0)
+                    .accessibilityHidden(!isCostKnown)
                     .frame(height: 18)
                 Spacer(minLength: 0)
                 if quota != nil {
@@ -404,6 +415,7 @@ private struct QuotaDetailPopover: View {
         }
         .padding(12)
         .frame(width: 270)
+        .popoverGround()
     }
 }
 
@@ -437,6 +449,8 @@ extension QuotaSummary {
         switch connection {
         case .terminalFailure(let reason):
             let reconnect = ProviderReconnectPresentation(provider: providerFilter)
+            // What these say in more than one sentence ends with what to do.
+            if let reason, [.kimiCode, .gemini, .copilot].contains(providerFilter), reason.contains(". ") { return reason }
             return "\(reason ?? reconnect.defaultReason) \(reconnect.instruction)"
         case .disconnected:
             switch providerFilter {
@@ -445,7 +459,8 @@ extension QuotaSummary {
             default: return L("Sign in to track quota.")
             }
         case .loading: return L("Loading…")
-        case .connected, .stale, .transientFailure: return L("No limits reported.")
+        case .transientFailure: return L("Couldn't load plan data")
+        case .connected, .stale: return L("No limits reported.")
         }
     }
 }

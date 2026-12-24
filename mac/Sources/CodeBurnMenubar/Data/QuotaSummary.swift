@@ -32,7 +32,7 @@ struct QuotaSummary: Equatable {
     }
 
     let providerFilter: ProviderFilter
-    let connection: Connection
+    var connection: Connection
     let primary: Window?              // weekly utilization, the headline bar
     let details: [Window]             // 5h, weekly, opus, sonnet — full hover card
     /// Display label for the user's plan (e.g. "Max 20x", "Pro Lite"). Shown

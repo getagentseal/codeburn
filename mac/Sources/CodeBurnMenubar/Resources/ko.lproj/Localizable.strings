@@ -402,6 +402,9 @@
 "Period" = "기간";
 "Scope" = "범위";
 "Accent" = "강조 색상";
+"Window" = "윈도우";
+"Solid" = "불투명";
+"Menu bar window" = "메뉴바 윈도우";
 "Usage Refresh" = "사용량 새로고침";
 "Update every" = "업데이트 주기";
 "How often the menubar figure re-reads your local session data. Auto refreshes every 30 seconds while you're plugged in and backs off on battery; Manual only refreshes when you open the popover or click Refresh Now." = "메뉴바 숫자가 로컬 세션 데이터를 다시 읽는 주기입니다. “자동”은 전원에 연결된 동안 30초마다 새로고침하며 배터리 사용 시 느려지고, “수동”은 팝오버를 열거나 “지금 새로고침”을 클릭할 때만 새로고침합니다.";

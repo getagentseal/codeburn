@@ -9,6 +9,7 @@ struct MenuBarContent: View {
     @State private var isDragging = false
     @State private var showsNumbers = false
     @State private var pinnedBefore: PopoverSection?
+    @State private var sectionHeight: CGFloat?
 
     static let maxHeight: CGFloat = 660
 
@@ -35,6 +36,7 @@ struct MenuBarContent: View {
             }
         }
         .background(KeyWatch(onEvent: handle))
+        .popoverGround()
         .task(id: isWaiting) { await recoverFromStuckLoading() }
     }
 
@@ -64,15 +66,32 @@ struct MenuBarContent: View {
                     QuietNote(text: L("Every section is hidden."))
                         .padding(.horizontal, 16)
                         .padding(.vertical, 14)
-                } else if let open, store.hasCachedData || store.lastError == nil || open == .limits {
-                    PopoverRule()
-                    section(open)
-                        .padding(.horizontal, 16)
-                        .padding(.top, 12)
-                        .padding(.bottom, 14)
                 }
-                if store.hasCachedData, isUnused, open != .limits {
-                    unusedNote
+                // While a period loads, as high as before, so the window does not
+                // shrink and grow.
+                VStack(spacing: 0) {
+                    if !PopoverLayoutStore.shared.layout.shown.isEmpty,
+                       let open, store.hasCachedData || store.lastError == nil || open == .limits {
+                        PopoverRule()
+                        section(open)
+                            .padding(.horizontal, 16)
+                            .padding(.top, 12)
+                            .padding(.bottom, 14)
+                    }
+                    if store.hasCachedData, isUnused, open != .limits {
+                        unusedNote
+                    }
+                }
+                .frame(height: isWaiting && open != .limits ? sectionHeight : nil, alignment: .top)
+                .background {
+                    GeometryReader { geo in
+                        Color.clear.onChange(of: geo.size.height, initial: true) { _, height in
+                            if store.hasCachedData { sectionHeight = height }
+                        }
+                    }
+                }
+                .onChange(of: open) {
+                    if !store.hasCachedData { sectionHeight = nil }
                 }
             }
         }
@@ -84,7 +103,7 @@ struct MenuBarContent: View {
             LimitsSection()
         } else if !store.hasCachedData {
             VStack(spacing: 14) {
-                ForEach(0..<6, id: \.self) { _ in Placeholder(height: 18) }
+                ForEach(0..<max(0, Int(((sectionHeight ?? 217) - 25) / 32)), id: \.self) { _ in Placeholder(height: 18) }
             }
             .padding(.vertical, 6)
         } else if section.hasContent(store.payload) {
@@ -154,7 +173,7 @@ struct MenuBarContent: View {
     private var hasNoTool: Bool {
         !showAgentTabs && store.hasCachedData && store.lastError == nil && isUnused
             && store.payload.history.daily.isEmpty
-            && LimitsSection.tools.allSatisfy { store.quotaSummary(for: $0) == nil }
+            && LimitsSection.tools.allSatisfy { (store.settledQuotaSummary(for: $0)?.connection ?? .disconnected) == .disconnected }
     }
 
     private var isWaiting: Bool { !store.hasCachedData && store.lastError == nil }
@@ -363,8 +382,8 @@ private struct Header: View {
                 .accessibilityLabel(L("Arrange sections"))
                 .buttonStyle(SquareButtonStyle())
             Button { isChoosingColor.toggle() } label: { PopoverIconView(icon: .color) }
-                .help(L("Color"))
-                .accessibilityLabel(L("Color"))
+                .help(L("Appearance"))
+                .accessibilityLabel(L("Appearance"))
                 .buttonStyle(SquareButtonStyle(tint: Theme.brandAccent, isOn: isChoosingColor))
                 .popover(isPresented: $isChoosingColor, arrowEdge: .bottom) { ColorPanel() }
             SettingsMenu(arrange: arrange)

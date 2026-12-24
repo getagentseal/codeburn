@@ -5,7 +5,7 @@ import SwiftUI
 @MainActor
 enum PopoverColor {
     static let tile = dynamic(0xFFFFFF, 0x1B1C1F)
-    static let lift = dynamic(0xF1F2F4, 0x2B2C31)
+    static let lift = dynamic(0x000000, 0xFFFFFF, light: 0.055, dark: 0.075)
     static let knob = dynamic(0xFFFFFF, 0x53545C)
     static let ink = dynamic(0x1A1B1E, 0xECECEF)
     static let sub = dynamic(0x5E6068, 0xA6A8B0)
@@ -31,6 +31,63 @@ enum PopoverColor {
                 alpha: isDark ? darkAlpha : lightAlpha
             )
         })
+    }
+}
+
+extension View {
+    /// Paints the popover this is the content of, as chosen under Appearance.
+    @MainActor func popoverGround() -> some View {
+        background(PopoverGround(isSolid: ThemeState.shared.look == .solid))
+    }
+}
+
+/// A background of the content alone would leave the arrow and the edge
+/// see-through, so this lies behind it, in the popover's own frame.
+private struct PopoverGround: NSViewRepresentable {
+    let isSolid: Bool
+
+    func makeNSView(context: Context) -> Anchor { Anchor() }
+
+    func updateNSView(_ view: Anchor, context: Context) {
+        view.isSolid = isSolid
+    }
+
+    final class Anchor: NSView {
+        private let ground = Ground()
+
+        var isSolid = false {
+            didSet { if isSolid != oldValue { place() } }
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            place()
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        private func place() {
+            ground.removeFromSuperview()
+            guard isSolid, let content = window?.contentView, let frame = content.superview else { return }
+            ground.frame = frame.bounds
+            ground.autoresizingMask = [.width, .height]
+            frame.addSubview(ground, positioned: .below, relativeTo: content)
+        }
+    }
+
+    final class Ground: NSView {
+        override var wantsUpdateLayer: Bool { true }
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func updateLayer() {
+            layer?.backgroundColor = NSColor(PopoverColor.tile).cgColor
+        }
     }
 }
 
@@ -189,7 +246,7 @@ private struct PopoverButtonBody: ViewModifier {
             .frame(minHeight: isSmall ? 24 : 28)
             .background(
                 RoundedRectangle(cornerRadius: 7)
-                    .fill(isMain ? Theme.brandAccentFill : (isHovered || isPressed ? PopoverColor.lift : PopoverColor.tile))
+                    .fill(isMain ? Theme.brandAccentFill : (isHovered || isPressed ? PopoverColor.lift : .clear))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 7)

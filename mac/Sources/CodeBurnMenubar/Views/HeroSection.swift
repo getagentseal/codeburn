@@ -15,7 +15,15 @@ struct HeroSection: View {
                 ScopeMenu()
             }
             if store.hasCachedData {
-                figures
+                // The largest size that leaves room for the calls and sessions.
+                ViewThatFits(in: .horizontal) {
+                    figures(size: 34)
+                    figures(size: 28)
+                    figures(size: 23)
+                    figures(size: 23).minimumScaleFactor(0.6)
+                }
+                .lineLimit(1)
+                .frame(height: 44, alignment: .bottom)
                 if let usage = combinedUsage {
                     DeviceRows(usage: usage)
                 }
@@ -50,15 +58,13 @@ struct HeroSection: View {
         .padding(.bottom, 10)
     }
 
-    private var figures: some View {
+    private func figures(size: CGFloat) -> some View {
         HStack(alignment: .bottom, spacing: 10) {
             Text(heroText)
-                .font(.system(size: heroSize, weight: .semibold))
-                .tracking(-0.025 * heroSize)
+                .font(.system(size: size, weight: .semibold))
+                .tracking(-0.025 * size)
                 .monospacedDigit()
                 .foregroundStyle(PopoverColor.ink)
-                .minimumScaleFactor(0.6)
-                .layoutPriority(1)
             Spacer(minLength: 0)
             VStack(alignment: .trailing, spacing: 1) {
                 if store.displayMetric == .tokens {
@@ -75,18 +81,7 @@ struct HeroSection: View {
             .font(.system(size: 12))
             .monospacedDigit()
             .foregroundStyle(PopoverColor.sub)
-            .minimumScaleFactor(0.8)
             .padding(.bottom, 4)
-        }
-        .lineLimit(1)
-        .frame(height: 44, alignment: .bottom)
-    }
-
-    private var heroSize: CGFloat {
-        switch heroText.count {
-        case ...11: 34
-        case ...14: 28
-        default: 23
         }
     }
 
@@ -119,13 +114,17 @@ struct HeroSection: View {
         return ClaudeAccountRow.rows(store.payload.current.identities)
     }
 
+    /// The command line tool names the period too, but only in English.
     private var caption: String {
-        let label = store.payload.current.label
-        guard store.hasCachedData, !label.isEmpty else { return store.selectionName }
-        if !store.isDayMode && store.selectedPeriod == .today {
-            return "\(label) · \(todayDate)"
+        guard !store.isDayMode else { return store.selectionName }
+        return switch store.selectedPeriod {
+        case .today: L("Today") + " · " + date("EEE MMM d")
+        case .sevenDays: L("Last %lld days", 7)
+        case .thirtyDays: L("Last %lld days", 30)
+        case .month: date("MMMM yyyy")
+        case .all: L("6 Months")
+        case .lifetime: L("Lifetime")
         }
-        return label
     }
 
     /// Local-model savings caption shown beneath the hero amount when the
@@ -140,11 +139,11 @@ struct HeroSection: View {
         return L("Saved %@ with local models", savings.asCurrency())
     }
 
-    private var todayDate: String {
+    private func date(_ template: String) -> String {
         let formatter = DateFormatter()
         // Localized template, not a fixed pattern: zh-Hans wants "9月11日周五",
         // not "Fri Sep 11".
-        formatter.setLocalizedDateFormatFromTemplate("EEE MMM d")
+        formatter.setLocalizedDateFormatFromTemplate(template)
         return formatter.string(from: Date())
     }
 }

@@ -146,6 +146,7 @@ private struct CalendarPopover: View {
             .padding(.bottom, 10)
         }
         .frame(width: cellSize * 7 + 24)
+        .popoverGround()
         .onAppear {
             pending = store.selectedDays
             if let first = store.selectedDays.sorted().first,

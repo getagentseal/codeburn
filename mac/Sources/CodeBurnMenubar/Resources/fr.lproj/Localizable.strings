@@ -402,6 +402,9 @@
 "Period" = "Période";
 "Scope" = "Portée";
 "Accent" = "Accent";
+"Window" = "Fenêtre";
+"Solid" = "Opaque";
+"Menu bar window" = "Fenêtre de la barre des menus";
 "Usage Refresh" = "Actualisation de l'usage";
 "Update every" = "Actualiser toutes les";
 "How often the menubar figure re-reads your local session data. Auto refreshes every 30 seconds while you're plugged in and backs off on battery; Manual only refreshes when you open the popover or click Refresh Now." = "Fréquence de relecture des données de session locales par le chiffre du menu bar. Auto actualise toutes les 30 s sur secteur et ralentit sur batterie ; Manuel n'actualise qu'à l'ouverture du popover ou via Actualiser maintenant.";

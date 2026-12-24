@@ -43,6 +43,21 @@ enum AccentPreset: String, CaseIterable, Identifiable {
     }
 }
 
+/// What the menu bar window is drawn on. macOS makes it see-through by itself.
+enum PopoverLook: String, CaseIterable, Identifiable {
+    case solid
+    case glass
+
+    var id: String { rawValue }
+
+    var displayLabel: String {
+        switch self {
+        case .solid: L("Solid")
+        case .glass: L("Liquid Glass")
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class ThemeState {
@@ -50,6 +65,7 @@ final class ThemeState {
 
     static let presetKey = "CodeBurnAccentPreset"
     static let ownColorKey = "CodeBurnAccentOwnColor"
+    static let lookKey = "CodeBurnPopoverLook"
 
     @ObservationIgnored private let defaults: UserDefaults
 
@@ -70,6 +86,10 @@ final class ThemeState {
 
     private(set) var tones: AccentTones
 
+    var look: PopoverLook {
+        didSet { defaults.set(look.rawValue, forKey: Self.lookKey) }
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let saved = defaults.string(forKey: Self.presetKey) ?? ""
@@ -82,6 +102,7 @@ final class ThemeState {
         ownColor = own
         preset = chosen
         tones = AccentTones(chosen.color ?? own)
+        look = defaults.string(forKey: Self.lookKey).flatMap(PopoverLook.init(rawValue:)) ?? .solid
         if retired[saved] != nil { defaults.set(own.description, forKey: Self.ownColorKey) }
     }
 }
