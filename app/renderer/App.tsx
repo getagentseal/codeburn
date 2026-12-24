@@ -842,8 +842,11 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   useAddress(nav, transientProject, `${pageName(section)} · CodeBurn`, replaces, place => {
     // Together with its project: one after the other would be two places.
     const arrive = () => restore({ history: EMPTY_NAV_HISTORY, state: place.nav })
-    if (place.project?.path === transientProject?.path) arrive()
-    else selectProject(place.project, arrive)
+    if (place.project?.path === transientProject?.path) return arrive()
+    if (codeburn.setTransientProject) return selectProject(place.project, arrive)
+    // The command was started again for some projects only, and this place has another one.
+    replaces.current = true
+    arrive()
   })
 
   const navigate = useCallback((to: Section, pane: SettingsPane = 'general') => {

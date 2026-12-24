@@ -10,8 +10,21 @@ import { KEY_CALLS } from '../app/renderer/web/calls.js'
 import { injectBoot, isAllowedHost, isAllowedOrigin, runWebDashboard } from '../src/web-dashboard.js'
 import { setHome } from './setup/home.js'
 
-const opened = vi.hoisted(() => [] as string[])
-vi.mock('child_process', async original => ({ ...await original<typeof import('child_process')>(), exec: (command: string) => { opened.push(command) } }))
+/// What the browser is opened with, and what the list of running programs shows of that.
+const { opened, listed } = vi.hoisted(() => ({ opened: [] as string[], listed: [] as string[] }))
+vi.mock('child_process', async original => {
+  const real = await original<typeof import('child_process')>()
+  return {
+    ...real,
+    exec: (command: string) => { opened.push(command); listed.push(command) },
+    spawn: (command: string, ...rest: [any, any?]) => {
+      if (command !== 'osascript') return real.spawn(command, ...rest)
+      listed.push([command, ...Array.isArray(rest[0]) ? rest[0] : []].join(' '))
+      const child = { on: () => child, stdin: { on: () => child.stdin, end: (text: string) => { opened.push(text) } } }
+      return child
+    },
+  }
+})
 
 const START = { period: 'today', provider: 'all', project: [] as string[], exclude: [] as string[], port: 0, open: false }
 const JSON_TYPE = { 'content-type': 'application/json' }
@@ -161,7 +174,10 @@ describe('the key of codeburn web', () => {
 
   it('refuses the key of an earlier run, so that the page can say so', async () => {
     const { post } = await start(), { key } = await start()
-    for (const stale of [key, 'x', '']) expect((await post('/api/call', { call: 'getLanguage', args: [] }, { 'x-codeburn-key': stale })).status, stale).toBe(401)
+    for (const stale of [key, 'x', '']) {
+      const answer = await post('/api/call', { call: 'getLanguage', args: [] }, { 'x-codeburn-key': stale })
+      expect([answer.status, await answer.json()], stale).toEqual([401, { ok: false, error: { kind: 'old-key', message: expect.any(String) } }])
+    }
   })
 
   it('gives the browser it opens a code that works once', async () => {
@@ -171,6 +187,12 @@ describe('the key of codeburn web', () => {
     expect(await (await post('/api/access', { once: 'other' })).json()).toMatchObject({ access: 'read' })
     expect(await (await post('/api/access', { once })).json()).toMatchObject({ access: 'full', key })
     expect(await (await post('/api/access', { once })).json()).toEqual(expect.not.objectContaining({ key }))
+  })
+
+  it.runIf(process.platform === 'darwin')('keeps that code out of the list of running programs', async () => {
+    await start({ open: true })
+    expect(opened.at(-1)).toContain('#once=')
+    expect(listed.at(-1)).toBe('osascript')
   })
 
   it('has no code when it opens no browser', async () => {

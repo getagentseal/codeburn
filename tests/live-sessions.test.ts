@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { mkdir, mkdtemp, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
-import { LIVE_WINDOW_SECONDS, TAIL_BYTES, buildLiveSessions, collectKimicodeInputs, collectLiveSessionInputs, scanTranscript, type LiveSessionInput } from '../src/live-sessions.js'
+import { LIVE_WINDOW_SECONDS, TAIL_BYTES, buildLiveSessions, collectKimicodeInputs, collectLiveSessionInputs, collectLiveSessions, scanTranscript, type LiveSessionInput } from '../src/live-sessions.js'
+import { makeProjectFilter } from '../src/parser.js'
 import { claudeConfigSourceId } from '../src/providers/claude.js'
 
 const NOW = Date.parse('2026-09-01T12:00:00.000Z')
@@ -135,6 +136,9 @@ describe('collectLiveSessionInputs', () => {
       // A copied file is younger than the session in it.
       expect(claude.find(input => input.id === 's1')!.startedMs).toBe(Date.parse('2026-08-01T10:00:00.000Z'))
       expect(claude.find(input => input.id === 's2')!.startedMs).toBeGreaterThan(now - 60_000)
+      // By the folder, by its name, and by the name that Claude gives the folder.
+      for (const left of ['/Users/x/codeburn', 'codeburn', 'users-x-codeburn']) expect((await collectLiveSessions(makeProjectFilter([], [left]), now)).sessions.filter(one => one.provider === 'claude'), left).toEqual([])
+      expect((await collectLiveSessions(makeProjectFilter(['/Users/x/codeburn'], ['/Users/x/code']), now)).sessions.filter(one => one.provider === 'claude')).toHaveLength(2)
     } finally {
       if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIRS
       else process.env.CLAUDE_CONFIG_DIRS = previous

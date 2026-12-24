@@ -76,8 +76,8 @@ it('reads the plans only for the key, and shows the others the last reading', as
 })
 
 it('leaves the answer itself as it is, which a page with the key can be waiting for too', () => {
-  const answer = Object.freeze([Object.freeze({ sessionId: 'a', title: 'typed', opening: 'typed', identity: Object.freeze({ label: "ann@example.com's Organization" }) })])
-  expect(withoutWords(answer)).toEqual([{ sessionId: 'a', title: '', identity: { label: "…'s Organization" } }])
+  const answer = Object.freeze([Object.freeze({ sessionId: 'a', title: 'typed', opening: 'typed', identity: Object.freeze({ label: "ann@example.com's Organization" }), row: 'https://example.com/@a/b by ann.lee+x@example.co.uk' })])
+  expect(withoutWords(answer)).toEqual([{ sessionId: 'a', title: '', identity: { label: "…'s Organization" }, row: 'https://example.com/@a/b by …' }])
   expect(answer[0]!.title).toBe('typed')
 })
 
@@ -111,6 +111,14 @@ describe('what was typed or answered in a session', () => {
     await writeFile(join(folder, ID, 'subagents', `${HELPER}.meta.json`), JSON.stringify({ agentType: 'Explore', description: `${WORD} review of #12` }))
     // The same block at the start of five sessions is something to save.
     for (let i = 0; i < 5; i++) await writeFile(join(folder, `bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeee${i}.jsonl`), [prompt(600 + i, pasted), reply(`p${i}`, 599 + i, [{ type: 'text', text: `${WORD} answer` }])].map(line => JSON.stringify({ ...line, sessionId: `bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeee${i}` })).join('\n') + '\n')
+    // A client's project that is left out, with a session still running, and what was changed there.
+    const hidden = join(home, '.claude', 'projects', '-code-axolotl-client'), away = { cwd: '/code/axolotl-client', gitBranch: 'axolotl/branch', sessionId: 'cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee' }
+    await mkdir(hidden, { recursive: true })
+    await writeFile(join(hidden, `${away.sessionId}.jsonl`), [prompt(9, 'go', away), reply('c1', 8, [{ type: 'text', text: 'done' }], away)].map(line => JSON.stringify(line)).join('\n') + '\n')
+    const settings = join(home, '.config', 'codeburn'), login = (letter: string, label: string, ago: number) => ({ accountHash: letter.repeat(12), orgHash: letter.repeat(12), label, observedAt: at(ago), configDir: join(home, '.claude') })
+    await mkdir(join(settings, 'actions'), { recursive: true })
+    await writeFile(join(settings, 'identity-log.v1.json'), JSON.stringify({ version: 1, labels: {}, entries: [login('a', "ann@corp.example's Organization", 40_000), login('b', "bob@corp.example's Organization", 45)] }))
+    await writeFile(join(settings, 'actions', 'journal.jsonl'), JSON.stringify({ id: 'act-1', at: at(1440 * 6), kind: 'claude-md-rule', findingId: 'x', description: 'Add a rule to /code/axolotl-client/CLAUDE.md', changes: [{ path: '/code/axolotl-client/CLAUDE.md', backup: null, op: 'edit', afterHash: 'x' }], status: 'applied' }) + '\n')
     // The one process that stays, as in the command, but of the source.
     await writeFile(join(home, 'cli.mjs'), `import ${JSON.stringify(pathToFileURL(resolve('node_modules/tsx/dist/loader.mjs')).href)}\nprocess.argv[1] = ${JSON.stringify(resolve('src/cli.ts'))}\nawait import(${JSON.stringify(pathToFileURL(resolve('src/cli.ts')).href)})\n`)
   })
@@ -124,18 +132,22 @@ describe('what was typed or answered in a session', () => {
     expect(await context('deadbeef')).toBeNull()
   })
 
-  it('reaches nobody without the key', async () => {
+  const today = at(0).slice(0, 10), days = { from: at(1440 * 3).slice(0, 10), to: today }, earlier = { from: at(1440 * 9).slice(0, 10), to: at(1440 * 4).slice(0, 10) }, span = ['week', 'all']
+  const args: Record<typeof OPEN_CALLS[number], unknown[]> = {
+    getQuota: [], getOverview: [...span, null, null, false, null, true, true], getPlans: ['week'], getActReport: [], getModels: span, getSessions: span, getSessionsContributions: span, getSessionParts: [ID, ...span],
+    getCompareModels: span, getCompare: [...span, 'Opus 4.6', 'Sonnet 4.6'], getPeriodCompare: [days, earlier, 'all'], getPeriodCompareSessions: [days, earlier, 'all', 'project', 'api'], getCompareCohortModels: span, getCompareCohort: [...span, 'Opus 4.6', 'Sonnet 4.6'],
+    getSavedYield: span, getSavedLines: [], getResults: [], getBreakdown: span, getSpendFlow: span, getBranchSpend: span, getOptimizeReport: span, getOptimizeSnapshot: span,
+    getDevices: ['week'], getProjectFilter: [], getUnfilteredProjects: [], getLanguage: [],
+  }
+  const real = (scope = FREE) => {
     process.env['CODEBURN_BUNDLED_CLI'] = join(home, 'cli.mjs')
     process.env['CODEBURN_NODE_BIN'] = process.execPath
     cli.startServe()
-    const calls = createWebCalls({ tool: { ...cli, getQuota: async () => [] } as unknown as Tool, share, scope: FREE, version: '1' })
-    const today = at(0).slice(0, 10), days = { from: at(1440 * 3).slice(0, 10), to: today }, earlier = { from: at(1440 * 9).slice(0, 10), to: at(1440 * 4).slice(0, 10) }, span = ['week', 'all']
-    const args: Record<typeof OPEN_CALLS[number], unknown[]> = {
-      getQuota: [], getOverview: [...span, null, null, false, null, true, true], getPlans: ['week'], getActReport: [], getModels: span, getSessions: span, getSessionsContributions: span, getSessionParts: [ID, ...span],
-      getCompareModels: span, getCompare: [...span, 'Opus 4.6', 'Sonnet 4.6'], getPeriodCompare: [days, earlier, 'all'], getPeriodCompareSessions: [days, earlier, 'all', 'project', 'api'], getCompareCohortModels: span, getCompareCohort: [...span, 'Opus 4.6', 'Sonnet 4.6'],
-      getSavedYield: span, getSavedLines: [], getResults: [], getBreakdown: span, getSpendFlow: span, getBranchSpend: span, getOptimizeReport: span, getOptimizeSnapshot: span,
-      getDevices: ['week'], getProjectFilter: [], getUnfilteredProjects: [], getLanguage: [],
-    }
+    return createWebCalls({ tool: { ...cli, getQuota: async () => [] } as unknown as Tool, share, scope, version: '1' })
+  }
+
+  it('reaches nobody without the key', async () => {
+    const calls = real()
     await calls.answer('getQuota', [], holder(), quiet)
     const told: Record<string, unknown> = {}, withKey: string[] = [], failures: string[] = []
     let whole = ''
@@ -152,4 +164,64 @@ describe('what was typed or answered in a session', () => {
     expect(whole).toMatch(/"runList":\[\{[^\]]*zebrafish/)
     expect(failures).toEqual([])
   }, 90_000)
+
+  it.each([['its name', 'axolotl-client'], ['its folder', '/code/axolotl-client']])('says nothing of a project left out by %s, nor whose accounts there are', async (_, exclude) => {
+    const all = real(), calls = real({ project: [], exclude: [exclude] }), told: Record<string, string> = {}, shown: string[] = []
+    const asks: Array<[name: string, args: unknown[]]> = [...OPEN_CALLS.map((name): [string, unknown[]] => [name, args[name]]),
+      ['getOverview', span], ['getCompare', [...span, 'none', 'nobody']], ['getCompareCohort', [...span, 'none', 'nobody']], ['getSessions', ['week', 'all', { from: '2020-01-01', to: '2020-01-02' }]]]
+    for (const [name, given] of asks) {
+      const open = JSON.stringify(await calls.answer(name, given, reader(), quiet))
+      const found = /.{0,60}(axolotl|corp\.example).{0,60}/i.exec(open)
+      if (found) told[name] = found[0]
+      if (/axolotl/.test(JSON.stringify(await all.answer(name, given, holder(), quiet)))) shown.push(name)
+    }
+    expect(told).toEqual({})
+    expect(shown).toEqual(expect.arrayContaining(['getOverview', 'getBreakdown', 'getActReport', 'getSessions']))
+    const whole = JSON.stringify(await all.answer('getBreakdown', span, holder(), quiet))
+    expect(whole).toContain('ann@corp.example')
+    expect(JSON.stringify(await all.answer('getOverview', args.getOverview, holder(), quiet))).toMatch(/"liveSessions":.*axolotl/)
+  }, 90_000)
+})
+
+describe('a visitor without the key', () => {
+  it('is not told why something could not be read, which can name a folder', async () => {
+    const { calls } = made(FREE, () => { throw Object.assign(new Error('codeburn: no project matches /code/client'), { kind: 'nonzero' }) })
+    expect(JSON.stringify(await calls.answer('getSessions', ['week', 'all'], reader(), quiet))).not.toContain('client')
+    expect(await calls.answer('getSessions', ['week', 'all'], holder(), quiet)).toMatchObject({ ok: false, error: { message: expect.stringContaining('/code/client') } })
+  })
+
+  it('gets a project whose folder is named after an email, without the email', async () => {
+    const { asked, calls } = made()
+    PROJECTS.push({ name: 'app', path: '/cloud/Drive-ann@corp.example/app', cost: 1, calls: 1 })
+    try {
+      const list = await calls.answer('getUnfilteredProjects', [], reader(), quiet) as { value: { projects: Array<{ path: string }> } }, { path } = list.value.projects.at(-1)!
+      expect(path).toBe('/cloud/…/app')
+      expect(await calls.answer('getSessions', ['week', 'all'], reader(path), quiet)).toMatchObject({ ok: true })
+      expect(asked.at(-1)).toContain('--project==/cloud/Drive-ann@corp.example/app')
+    } finally { PROJECTS.pop() }
+  })
+
+  it('gets the scan that is there, and starts no new one because it asks for that', async () => {
+    let scans = 0
+    const { calls } = made(FREE, args => args[0] === 'status' ? (scans++, { optimize: { findingCount: 0, savingsUSD: 0, topFindings: [] } }) : [])
+    const ask = (visitor: ReturnType<typeof reader>) => calls.answer('getOptimizeSnapshot', ['month', 'all', null, null, null, 0], visitor, quiet)
+    expect(await ask(holder())).toMatchObject({ ok: true, value: { scope: expect.stringContaining('--period') } })
+    expect(await ask(reader())).toEqual({ ok: true, value: expect.not.objectContaining({ scope: expect.anything() }) })
+    expect(scans).toBe(1)
+    await ask(holder())
+    expect(scans).toBe(2)
+  })
+
+  it('does not make the one with the key wait behind everything the others ask', async () => {
+    const order: string[] = [], open: Array<() => void> = []
+    const { calls } = made(FREE, args => new Promise(done => { order.push(args.join(' ')); open.push(() => done([])) }))
+    const asks = Array.from({ length: 12 }, (_, i) => calls.answer('getSessions', ['week', 'all', { from: `2026-01-${10 + i}`, to: '2026-02-01' }], reader(), quiet))
+    await vi.waitFor(() => expect(order.length).toBeGreaterThan(0))
+    const own = calls.answer('getModels', ['week', 'all', false], holder(), quiet)
+    await vi.waitFor(() => expect(order.some(one => one.startsWith('models'))).toBe(true))
+    expect(order.length).toBeLessThanOrEqual(3)
+    // All of them get their answer in the end.
+    const timer = setInterval(() => { while (open.length) open.pop()!() }, 5)
+    try { expect((await Promise.all([own, ...asks])).every(answer => answer.ok)).toBe(true) } finally { clearInterval(timer) }
+  })
 })

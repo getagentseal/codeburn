@@ -59,6 +59,28 @@ describe('the bridge of the browser', () => {
     expect([window.codeburn.access, asked.at(-1)!.key, storage.getItem('codeburn.key')]).toEqual(['read', null, null])
   })
 
+  it('forgets the key when the command was started again, and not when a login in front of the server has ended', async () => {
+    const storage = localStorage, answers = [{ status: 401, text: '<html>Sign in' }, { status: 401, text: '{"error":"login_required"}' }, { status: 401, text: JSON.stringify({ ok: false, error: { kind: 'old-key', message: 'x' } }) }]
+    storage.setItem('codeburn.key', 'secret')
+    serve({ '/api/access': () => ({ text: JSON.stringify({ ...READ, access: 'full' }) }), '/api/call': () => answers.shift()! })
+    await installBridge(window)
+    for (let i = 0; i < 2; i++) await expect(window.codeburn.getModels('week', 'all', false)).rejects.toMatchObject({ message: expect.stringContaining('login') })
+    expect(storage.getItem('codeburn.key')).toBe('secret')
+    void window.codeburn.getModels('week', 'all', false)
+    await vi.waitFor(() => expect(storage.getItem('codeburn.key')).toBeNull())
+  })
+
+  it.each([['no answer', undefined], ['the login of a proxy', { status: 401, text: '{"access":"read"}' }], ['another page', { text: '<html>Sign in' }]])('keeps the key for the next try after %s', async (_, answer) => {
+    const storage = localStorage
+    storage.setItem('codeburn.key', 'secret')
+    serve({ '/api/access': () => { if (!answer) throw new TypeError('Failed to fetch'); return answer } })
+    await installBridge(window)
+    expect([window.codeburn.access, storage.getItem('codeburn.key')]).toEqual(['read', 'secret'])
+    history.replaceState(null, '', '/#once=one-use')
+    await installBridge(window)
+    expect(location.hash).toBe('#once=one-use')
+  })
+
   it('hands on the progress before the answer, and the reason of a failure', async () => {
     serve({ '/api/access': () => ({ text: JSON.stringify(READ) }), '/api/call': ({ body }) => ({ text: body.call === 'getModels' ? lines({ progress: { kind: 'done' } }, { ok: true, value: 7 }) : body.call === 'getPlans' ? lines({ ok: false, error: { kind: 'timeout', message: 'slow' } }) : lines({ progress: { kind: 'done' } }) }) })
     await installBridge(window)

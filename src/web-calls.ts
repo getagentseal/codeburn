@@ -65,6 +65,18 @@ export function createWebCalls({ tool, share, scope, version }: { tool: Tool; sh
       return { name, path, temporary, checkouts: shown, cost: shown && shown.length < checkouts!.length ? shown.reduce((sum, one) => sum + one.cost, 0) : cost }
     })
   }
+  // The one with the key never waits behind everything the others ask.
+  let places = 2
+  const waiting: Array<() => void> = []
+  const inTurn = async <T>(work: () => Promise<T>): Promise<T> => {
+    if (places > 0) places--
+    else await new Promise<void>(next => waiting.push(next))
+    try { return await work() } finally {
+      const next = waiting.shift()
+      if (next) next()
+      else places++
+    }
+  }
   let lastQuota: unknown = null
 
   const own: Record<string, (visitor: Visitor, ...args: any[]) => Promise<Envelope>> = {
@@ -101,6 +113,21 @@ export function createWebCalls({ tool, share, scope, version }: { tool: Tool; sh
       const { project, exclude } = filter
       return { ok: true, value: { project: [], exclude: project.length || exclude.length ? ['\0'] : [] } }
     },
+    getActReport: async ({ full }) => {
+      const answer = await (await handlers())['codeburn:getActReport']!()
+      if (full || !answer.ok) return answer
+      // What was changed on this computer names files and projects, also the ones left out.
+      const report = answer.value as { actions?: Row[] }
+      return { ok: true, value: { ...report, actions: report.actions?.map(({ description: _, ...action }) => action) } }
+    },
+    getOptimizeSnapshot: async ({ full }, ...args) => {
+      // The sixth says how old it may be, and 0 starts a new scan.
+      const answer = await (await handlers())['codeburn:getOptimizeSnapshot']!(...(full ? args : args.slice(0, 5)))
+      if (full || !answer.ok) return answer
+      // The command line it was read with names what is left out.
+      const { scope: _, ...snapshot } = answer.value as Row
+      return { ok: true, value: snapshot }
+    },
     getUnfilteredProjects: async ({ full }) => full ? (await handlers())['codeburn:getUnfilteredProjects']!() : { ok: true, value: { projects: await visible() } },
   }
 
@@ -110,20 +137,22 @@ export function createWebCalls({ tool, share, scope, version }: { tool: Tool; sh
       const open = (OPEN_CALLS as readonly string[]).includes(name)
       if (!open && !(KEY_CALLS as readonly string[]).includes(name)) return refused(`unknown call "${name}"`)
       if (!open && !full) return refused('This page can only read. Open the address that codeburn web printed to change things.')
+      if (project !== null && (scope.project.length || (project !== '@temp' && !isAbsolute(project)) || project.includes('\0'))) return refused('invalid project')
+      // JSON has no undefined: a left out argument arrives as null.
+      const given = list.map(arg => arg ?? undefined)
+      const ask = async (by: Visitor) => asking.run(by, async () => own[name] ? own[name](by, ...given) : (await handlers())[`codeburn:${name}`]!(...given))
       listeners.add(onProgress)
       try {
-        if (project !== null) {
-          if (scope.project.length || (project !== '@temp' && !isAbsolute(project)) || project.includes('\0')) return refused('invalid project')
-          if (!full && !(await visible()).some(one => one.path.trim() === project)) return refused('invalid project')
-        }
-        return await asking.run(visitor, async () => {
-          // JSON has no undefined: a left out argument arrives as null.
-          const given = list.map(arg => arg ?? undefined)
-          const answer = own[name] ? await own[name](visitor, ...given) : await (await handlers())[`codeburn:${name}`]!(...given)
-          return full || !answer.ok ? answer : { ok: true, value: withoutWords(answer.value) }
+        if (full) return await ask(visitor)
+        return await inTurn(async () => {
+          const chosen = project === null ? null : (await visible()).find(one => withoutEmail(one.path.trim()) === project)?.path.trim()
+          if (chosen === undefined) return refused('invalid project')
+          const answer = await ask({ full, project: chosen })
+          if (answer.ok) return { ok: true, value: withoutWords(answer.value) }
+          return answer.error.kind === 'bad-args' ? answer : { ok: false, error: { ...answer.error, message: UNREAD } }
         })
       } catch (error) {
-        return failed(error)
+        return full ? failed(error) : { ok: false, error: { kind: 'nonzero', message: UNREAD } }
       } finally {
         listeners.delete(onProgress)
       }
@@ -148,25 +177,30 @@ export function createWebCalls({ tool, share, scope, version }: { tool: Tool; sh
   }
 }
 
-const EMAIL = /[^\s@]+@[\w.-]+\.[a-z]{2,}/gi
+/// The reason can name a folder or a project that is left out.
+const UNREAD = 'This could not be read. The address that codeburn web prints in the terminal shows why.'
+
+const EMAIL = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.\p{L}{2,}/gu
+const withoutEmail = (text: string): string => text.includes('@') ? text.replace(EMAIL, '…') : text
 
 /// Without what somebody typed or a model wrote. The title of a session is often its first prompt, so a session has no
-/// name here. Many accounts are named after an email, which goes too. The answer itself stays as it is: a page with the
-/// key can be waiting for the same one.
+/// name here. Many accounts and some folders are named after an email, which goes too. The answer itself stays as it is:
+/// a page with the key can be waiting for the same one.
 export function withoutWords(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(withoutWords)
+  if (typeof value === 'string') return withoutEmail(value)
   if (!value || typeof value !== 'object') return value
   const row = value as Row, copy: Row = {}
   const session = typeof row.sessionId === 'string', run = 'costUSD' in row && 'link' in row && 'description' in row
   for (const [key, item] of Object.entries(row)) {
     if (key === 'opening' || (session && (key === 'name' || key === 'description'))) continue
-    copy[key] = session && key === 'title' ? '' : run && key === 'description' ? null : key === 'label' && typeof item === 'string' ? item.replace(EMAIL, '…') : withoutWords(item)
+    copy[withoutEmail(key)] = session && key === 'title' ? '' : run && key === 'description' ? null : withoutWords(item)
   }
   // The rows of the Overview and the Breakdown are lists: a session's name is the last of these.
   const packed = row.list ?? row.sessions
   if (Array.isArray(packed) && Array.isArray(packed[0]) && typeof packed[0][0] === 'string') {
     const nameAt = row.list ? 9 : 7
-    copy[row.list ? 'list' : 'sessions'] = (packed as unknown[][]).map(one => one.map((item, i) => i === nameAt ? '' : item))
+    copy[row.list ? 'list' : 'sessions'] = (packed as unknown[][]).map(one => one.map((item, i) => i === nameAt ? '' : withoutWords(item)))
   }
   // It quotes the beginning of the block that was pasted.
   if (row.id === 'recurring-context') for (const key of ['explanation', 'fix']) if (key in copy) copy[key] = key === 'fix' ? { type: 'paste', label: '', text: '' } : ''

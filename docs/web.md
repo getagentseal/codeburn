@@ -21,12 +21,16 @@ CodeBurn is at http://127.0.0.1:4747/#key=...
 
 Whoever opens that address can do everything the pages offer: read sessions, change settings, prices and projects, check for commits, export, share and pair. The key is a new one each time the command starts, and it is not sent as part of the address.
 
+The browser that is opened for you gets a code for one use instead of the key. On Linux and Windows that code is for a moment in the list of running programs, which other users of the same Linux computer can read. On a computer you share, start it with `--no-open` and open the printed address yourself.
+
 Without the key the pages only read. They show costs, tokens, models, projects, branches and pull requests, and leave out:
 
 - what was written in a session: prompts, answers, commands, titles and what a helper was asked to do. A session is named after its tool and project;
-- emails in the names of accounts;
-- everything that changes something, reads your plans from their services or starts long work. Plans show the last reading somebody with the key made;
-- the names of projects you left out with `--exclude`, `--project` or in the settings.
+- emails, for example in the names of accounts;
+- everything that changes something, reads your plans from their services, or checks your commits and lines. Plans show the last reading somebody with the key made;
+- projects you left out with `--exclude`, `--project` or in the settings, and the reason when something could not be read.
+
+Two things to know: Forge does not say which folder a conversation is in, so its title stands in for the name of the project and is shown. And the combined view asks the computers you paired, also when somebody without the key opens it.
 
 ## Behind a reverse proxy
 

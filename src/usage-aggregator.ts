@@ -2415,7 +2415,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   // Add-only live-session block. Its own disk pass is independent of the
   // aggregation above, so a failure here must leave the rest of the payload
   // intact rather than blank the menubar.
-  const liveSessions = await collectLiveSessions().catch(() => null)
+  const liveSessions = await collectLiveSessions(makeProjectFilter(opts.project, opts.exclude)).catch(() => null)
   if (liveSessions) payload.liveSessions = liveSessions
   return payload
 }

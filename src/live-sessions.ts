@@ -61,6 +61,8 @@ export type LiveSessionInput = {
   provider: string
   claudeConfigSourceId?: string
   project: string
+  /// What a project filter goes by: the folder, and the name the tool keeps it under.
+  folder?: { project: string; projectPath?: string }
   branch: string | null
   model: string | null
   contextTokens: number | null
@@ -280,6 +282,7 @@ export async function collectLiveSessionInputs(
     provider: 'claude',
     claudeConfigSourceId: times.sourceId,
     project: scan.cwd ? basename(scan.cwd) : fallbackProject,
+    folder: { project: basename(dirname(times.path)), projectPath: scan.cwd },
     branch: scan.branch,
     model: scan.model,
     contextTokens: scan.contextTokens,
@@ -416,10 +419,12 @@ export async function collectKimicodeInputs(
       ? 0
       : (await stat(join(sessionDir, 'state.json')).catch(() => null))?.birthtimeMs ?? 0
     const tail = await kimicodeTail(join(sessionDir, 'agents', 'main', 'wire.jsonl'))
+    const cwd = state.cwd || state.workDir, project = projectFromWorkDir(cwd || '', basename(dirname(sessionDir)))
     inputs.push({
       id: basename(sessionDir).replace(/^session_/, ''),
       provider: 'kimicode',
-      project: projectFromWorkDir(state.cwd || state.workDir || '', basename(dirname(sessionDir))),
+      project,
+      folder: { project, projectPath: cwd },
       branch: null,
       model: tail.model,
       contextTokens: tail.contextTokens,
@@ -433,9 +438,10 @@ export async function collectKimicodeInputs(
 }
 
 export async function collectLiveSessions(
+  shown: (folder: { project: string; projectPath?: string }) => boolean = () => true,
   nowMs: number = Date.now(),
   windowSeconds: number = LIVE_WINDOW_SECONDS,
 ): Promise<LiveSessionsBlock> {
-  const inputs = await collectLiveSessionInputs(nowMs, windowSeconds)
+  const inputs = (await collectLiveSessionInputs(nowMs, windowSeconds)).filter(({ project, folder }) => shown(folder ?? { project }))
   return buildLiveSessions(inputs, nowMs, windowSeconds)
 }

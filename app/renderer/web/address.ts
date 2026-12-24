@@ -59,12 +59,15 @@ export function placeOf(pathname: string, search: string): Place {
   return { nav, project: project ? { name: project.split(/[\\/]/).at(-1)!, path: project } : null }
 }
 
+/** A place from before the page could only read may be one it doesn't have now. */
+const still = (place: Place): Place => place.nav.section !== 'plugins' || mayChange() ? place : { ...place, nav: { ...place.nav, section: 'today' } }
+
 /** Where the page starts: where it was before a reload, else what its address says, else what the command was started
  *  with. Null outside of the browser. */
 export function startPlace(): Place | null {
   if (!isWebHost()) return null
   const { location, history, codeburn } = window
-  if (history.state?.nav) return history.state as Place
+  if (history.state?.nav) return still(history.state as Place)
   const start = codeburn.web?.start
   if (location.pathname !== '/' || !start) return placeOf(location.pathname, location.search)
   return { nav: { section: 'overview', period: PERIODS.find(one => one === start.period) ?? 'today', range: start.range, provider: start.provider }, project: null }
@@ -95,8 +98,9 @@ export function useAddress(nav: NavState, project: TransientProject | null, titl
     if (!isWebHost()) return
     const onPop = ({ state }: PopStateEvent) => {
       if (!state?.nav) return
-      shown.current = JSON.stringify(state)
-      returns.current(state)
+      const place = still(state) as { nav: NavState; project: TransientProject | null }
+      shown.current = JSON.stringify(place)
+      returns.current(place)
     }
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)

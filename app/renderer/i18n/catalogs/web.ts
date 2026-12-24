@@ -4,6 +4,7 @@ import type { SectionCatalog } from './types'
 export const web: SectionCatalog = {
   en: {
     'web.gone': "CodeBurn doesn't answer. Start codeburn web again in a terminal and open the address it prints",
+    'web.login': 'The login in front of this page has ended. Load the page again',
     'web.more': 'More',
     'web.more.pages': 'More pages',
     'web.only': 'Only {names}',
@@ -50,6 +51,7 @@ export const web: SectionCatalog = {
   },
   fr: {
     'web.gone': "CodeBurn ne répond pas. Relancez codeburn web dans un terminal et ouvrez l'adresse affichée",
+    'web.login': "La connexion demandée devant cette page a expiré. Rechargez la page",
     'web.more': 'Plus',
     'web.more.pages': 'Plus de pages',
     'web.only': '{names} uniquement',
@@ -96,6 +98,7 @@ export const web: SectionCatalog = {
   },
   ja: {
     'web.gone': 'CodeBurn が応答しません。ターミナルで codeburn web をもう一度起動し、表示されたアドレスを開いてください',
+    'web.login': 'このページの手前のログインが切れました。ページを再読み込みしてください',
     'web.more': 'その他',
     'web.more.pages': 'その他のページ',
     'web.only': '{names} のみ',
@@ -142,6 +145,7 @@ export const web: SectionCatalog = {
   },
   ko: {
     'web.gone': 'CodeBurn이 응답하지 않습니다. 터미널에서 codeburn web을 다시 시작하고 표시된 주소를 여세요',
+    'web.login': '이 페이지 앞의 로그인이 만료되었습니다. 페이지를 다시 불러오세요',
     'web.more': '더보기',
     'web.more.pages': '다른 페이지',
     'web.only': '{names}만',
@@ -188,6 +192,7 @@ export const web: SectionCatalog = {
   },
   zhCN: {
     'web.gone': 'CodeBurn 没有响应。请在终端中重新运行 codeburn web，并打开它显示的地址',
+    'web.login': '此页面前面的登录已失效。请重新加载页面',
     'web.more': '更多',
     'web.more.pages': '更多页面',
     'web.only': '仅 {names}',
@@ -234,6 +239,7 @@ export const web: SectionCatalog = {
   },
   zhTW: {
     'web.gone': 'CodeBurn 沒有回應。請在終端機中重新執行 codeburn web，並開啟它顯示的位址',
+    'web.login': '此頁面前面的登入已失效。請重新載入頁面',
     'web.more': '更多',
     'web.more.pages': '更多頁面',
     'web.only': '僅 {names}',

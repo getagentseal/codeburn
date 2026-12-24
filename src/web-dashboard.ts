@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'http'
-import { exec } from 'child_process'
+import { exec, spawn } from 'child_process'
 import { createHash, randomBytes, timingSafeEqual } from 'crypto'
 import { readFile } from 'fs/promises'
 import { existsSync } from 'fs'
@@ -11,7 +11,7 @@ import { AddressInfo } from 'net'
 
 import * as cli from '../app/electron/cli.js'
 import { getQuota } from '../app/electron/quota/index.js'
-import { KEY_HEADER, type Access, type Boot, type Envelope, type Line } from '../app/renderer/web/calls.js'
+import { KEY_HEADER, OLD_KEY, type Access, type Boot, type Envelope, type Line } from '../app/renderer/web/calls.js'
 import { loadPricing } from './models.js'
 import { buildMenubarPayloadForRange } from './usage-aggregator.js'
 import { parseDateRangeFlags, periodInfoFromQuery } from './cli-date.js'
@@ -83,12 +83,15 @@ const NOT_BUILT_PAGE =
   '<pre>npm run build:dash</pre></body>'
 
 function openBrowser(url: string): void {
-  const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'start ""' : 'xdg-open'
-  try {
-    exec(`${cmd} "${url}"`)
-  } catch {
-    /* user can open it manually */
+  // Without one the address can still be opened by hand.
+  const none = () => {}
+  if (process.platform === 'darwin') {
+    // As an argument everybody on the computer could read the code in the list of running programs.
+    const script = spawn('osascript', { stdio: ['pipe', 'ignore', 'ignore'] }).on('error', none)
+    script.stdin.on('error', none).end(`open location "${url}"`)
+    return
   }
+  exec(`${process.platform === 'win32' ? 'start ""' : 'xdg-open'} "${url}"`, none)
 }
 
 export function injectBoot(html: string, boot: unknown): string {
@@ -184,7 +187,7 @@ export async function runWebDashboard(opts: {
   const calls = createWebCalls({ tool, share, scope: { project: opts.project, exclude: opts.exclude }, version })
 
   // Whoever has the key may change things until the command ends. The browser that is opened gets a code for one use
-  // in its place, because the address is in the list of running programs that everybody on the computer can read.
+  // in its place, because the address can end up in the list of running programs that everybody on the computer can read.
   const key = randomBytes(32).toString('base64url')
   let code: { text: string; until: number } | null = null
   const isKey = (given: unknown): boolean => {
@@ -211,7 +214,7 @@ export async function runWebDashboard(opts: {
       return answerJson(res, 200, { ...accessOf(once || full), ...(once ? { key } : {}) } satisfies Access)
     }
     // From an earlier run of the command. The page falls back to reading.
-    if (given !== undefined && !full) return refuse(res, 401, 'This key is no longer valid.')
+    if (given !== undefined && !full) return answerJson(res, 401, { ok: false, error: { kind: OLD_KEY, message: 'This key is no longer valid.' } } satisfies Envelope)
 
     if (path === '/api/export') {
       if (!full) return refuse(res, 403, 'This page can only read.')
@@ -265,8 +268,11 @@ export async function runWebDashboard(opts: {
       res.writeHead(data ? 200 : 404, { 'content-type': data ? CONTENT_TYPES[extname(filePath)] ?? 'application/octet-stream' : 'text/plain', 'x-content-type-options': 'nosniff', ...(data ? { 'cache-control': 'public, max-age=31536000, immutable' } : {}) })
       res.end(data ?? 'Not found')
     } catch (err) {
-      if (!res.headersSent) refuse(res, err instanceof URIError ? 400 : 500, err instanceof Error ? err.message : String(err))
-      else res.end()
+      if (res.headersSent) return void res.end()
+      if (err instanceof URIError) return refuse(res, 400, err.message)
+      // It can name a folder, and everybody gets this answer.
+      process.stderr.write(`codeburn web: ${err instanceof Error ? err.message : String(err)}\n`)
+      refuse(res, 500, 'codeburn web could not answer. The terminal it runs in shows why.')
     }
   })
 

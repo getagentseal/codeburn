@@ -20,6 +20,8 @@ export const KEY_CALLS = [
 export type WebCall = typeof OPEN_CALLS[number] | typeof KEY_CALLS[number]
 
 export const KEY_HEADER = 'x-codeburn-key'
+/** The kind of the refusal of a key from an earlier run. A login in front of the server answers 401 as well. */
+export const OLD_KEY = 'old-key'
 
 /** What the server writes into the page. */
 export type Boot = {

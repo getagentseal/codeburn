@@ -1,7 +1,7 @@
 import { t } from '../i18n'
 import type { CodeburnBridge, ScanProgressEvent, UpdateStatus } from '../lib/types'
 import { installScopedStorage } from '../vscode/bridge'
-import { KEY_CALLS, KEY_HEADER, OPEN_CALLS, type Access, type Boot, type Envelope, type Line } from './calls'
+import { KEY_CALLS, KEY_HEADER, OLD_KEY, OPEN_CALLS, type Access, type Boot, type Envelope, type Line } from './calls'
 
 /** Outside of the scoped storage: whatever projects the command is limited to, it is the same key. */
 const KEY = 'codeburn.key'
@@ -28,8 +28,6 @@ export async function installBridge(win: Window): Promise<void> {
   const storage = (() => { try { return win.localStorage } catch { return null } })()
   const given = new URLSearchParams(win.location.hash.slice(1))
   let key = given.get('key') ?? storage?.getItem(KEY) ?? null, project: string | null = null
-  // The key doesn't stay in the address, where it would be copied and kept in the history.
-  if (win.location.hash) win.history.replaceState(win.history.state, '', win.location.pathname + win.location.search)
   // The printed address in a tab that is open already changes nothing but this part.
   win.addEventListener('hashchange', () => { if (/^#(key|once)=/.test(win.location.hash)) win.location.reload() })
 
@@ -39,14 +37,23 @@ export async function installBridge(win: Window): Promise<void> {
     body: JSON.stringify(body),
   }).catch(() => { throw gone() })
 
-  const granted: Access = await ask('/api/access', { once: given.get('once') }).then(answer => answer.json()).catch(() => ({ access: 'read', scope: { project: [], exclude: [] }, id: '' }))
+  const said = await ask('/api/access', { once: given.get('once') }).then(async answer => answer.ok ? await answer.json() as Access : null).catch(() => null)
+  const granted: Access = said ?? { access: 'read', scope: { project: [], exclude: [] }, id: '' }
   if (granted.access === 'read') key = null
   else key = granted.key ?? key
-  try { if (key) storage?.setItem(KEY, key); else storage?.removeItem(KEY) } catch { /* it is asked for again */ }
+  // Without an answer nothing is known of the key: it stays for the next try.
+  if (said) {
+    // Out of the address, where it would be copied and kept in bookmarks.
+    if (win.location.hash) win.history.replaceState(win.history.state, '', win.location.pathname + win.location.search)
+    try { if (key) storage?.setItem(KEY, key); else storage?.removeItem(KEY) } catch { /* it is asked for again */ }
+  }
   installScopedStorage(win, `${granted.id}|${granted.access}|`)
 
-  /** The command was started again: its key is another one, and this page only reads from now on. */
-  const reload = (): Promise<never> => {
+  /** When the command was started again its key is another one, and this page only reads from now on. Any other 401 is
+   *  from the login in front of the server. */
+  const locked = async (response: Response): Promise<never> => {
+    const answer = await response.json().catch(() => null) as Envelope | null
+    if (!answer || answer.ok || answer.error?.kind !== OLD_KEY) throw { kind: 'nonzero', message: t('web.login') }
     storage?.removeItem(KEY)
     win.location.reload()
     return new Promise(() => {})
@@ -55,7 +62,7 @@ export async function installBridge(win: Window): Promise<void> {
   const progress = new Set<(event: ScanProgressEvent) => void>()
   const call = async (name: string, args: unknown[]): Promise<any> => {
     const response = await ask('/api/call', { call: name, args, project })
-    if (response.status === 401) return reload()
+    if (response.status === 401) return locked(response)
     let answer: Envelope | undefined
     try {
       for await (const line of linesOf(response.body!)) {
@@ -70,7 +77,7 @@ export async function installBridge(win: Window): Promise<void> {
 
   const download = async (format: string, provider: string): Promise<string> => {
     const response = await ask('/api/export', { format, provider })
-    if (response.status === 401) return reload()
+    if (response.status === 401) return locked(response)
     if (!response.ok) throw ((await response.json()) as Extract<Envelope, { ok: false }>).error
     const name = /filename="([^"]+)"/.exec(response.headers.get('content-disposition') ?? '')?.[1] ?? 'codeburn'
     const url = URL.createObjectURL(await response.blob())
