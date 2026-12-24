@@ -1,0 +1,56 @@
+/* In a browser: a bar under the thumb on a phone, and paper. */
+.cb-tabs { display: none; }
+.cb-limit { margin-top: auto; }
+.cb-limit ~ .cb-page.quiet { margin-top: 0; }
+.cb-limit:hover { background: none; }
+.cb-check-code { font-weight: 600; letter-spacing: .06em; }
+
+.cb .cb-context { display: grid; gap: var(--space-12); margin: 0; padding: 0; list-style: none; }
+.cb-context li { display: grid; grid-template-columns: minmax(0, 1fr) max-content 66px 72px; gap: 4px var(--space-10); align-items: baseline; }
+.cb-context :is(b, b + small) { text-align: right; }
+.cb-context i { grid-column: 1 / -1; height: 5px; border-radius: 3px; }
+
+@media (max-width: 700px) {
+  .next-sidebar { display: none; }
+  .win-next { flex-direction: column; }
+  .win-next > .ct { flex: 1; min-height: 0; padding-bottom: 0; }
+  .cb-tabs { order: 9; flex: none; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); padding: 6px 6px calc(6px + env(safe-area-inset-bottom)); background: var(--sidebar); border-top: 1px solid var(--rule); }
+  .cb-tabs button { display: grid; justify-items: center; gap: 3px; padding: 6px 2px; border-radius: var(--radius-group); font-size: 11.5px; color: var(--sub); text-align: center; cursor: pointer; }
+  .cb-tabs .cb-cut { max-width: 100%; }
+  .cb-tabs .cb-icon { width: 21px; height: 21px; }
+  .cb-tabs [aria-current] { color: var(--accent-text); font-weight: 500; }
+
+  .cb-sheet-cover { position: fixed; inset: 0; z-index: var(--layer-cover); display: flex; align-items: flex-end; background: rgb(0 0 0 / .32); }
+  .cb-sheet { flex: 1; min-width: 0; max-height: 80%; overflow: auto; padding: 10px 12px calc(14px + env(safe-area-inset-bottom)); border-radius: 16px 16px 0 0; background: var(--sidebar); box-shadow: var(--shadow-menu); }
+  .cb-sheet .cb-page { min-height: 44px; margin-top: 0; font-size: 15px; }
+  .cb-sheet .cb-page .cb-icon { flex: none; width: 19px; height: 19px; }
+  .cb-sheet .cb-limit { white-space: normal; }
+  .cb-sheet .cb-limit small { display: block; }
+  .cb-sheet .cb-page.quiet .cb-cut::first-letter { text-transform: uppercase; }
+
+  /* The name and the menus on one line, the periods below them at full width. */
+  .win-next .cb-bar { height: auto; padding: 12px 16px 10px; flex-wrap: wrap; row-gap: 10px; }
+  .cb-bar > .next-title { flex: 1 1 0; }
+  .cb-bar h1 { font-size: 19px; }
+  .cb-bar > .cb-segments { order: 5; flex: 1 0 100%; }
+  .cb .cb-bar > .cb-segments button, .cb.cb-bar > .cb-segments button { flex: 1 0 auto; min-height: 32px; padding-inline: 3px; font-size: clamp(12.5px, 3.5vw, 14px); text-align: center; }
+  .cb-bar > .next-search { order: 6; flex: 1 0 100%; max-width: none; min-height: 36px; font-size: 16px; }
+  .cb-bar :is(.cb-button.plain, .cb-square) { min-height: 36px; min-width: 36px; justify-content: center; }
+  .cb-bar [data-arrange] { display: none; }
+  .win-next > .ct > .body:has(> .cb-content) { padding: 14px 12px 20px; }
+}
+
+/* A plan on a phone: its whole name and what is used on one line, then the days ahead, then the words. */
+@container (max-width: 400px) {
+  .cb .cb-plans-time > .cb-plans-lane:not(.none) { grid-template-columns: minmax(0, 1fr) max-content; grid-template-areas: 'who used' 'lane lane' 'says says'; row-gap: 5px; }
+  .cb .cb-plans-lane:not(.none) > .who { grid-area: who; }
+  .cb .cb-plans-lane > .used { grid-area: used; grid-template-columns: 56px 40px; }
+  .cb .cb-plans-lane > .lane { grid-area: lane; }
+  .cb .cb-plans-lane > .says { grid-area: says; margin-left: calc(var(--mark) + var(--space-10)); }
+}
+
+@media print {
+  .next-sidebar, .cb-tabs, .next-menus, .cb-notices, [data-arrange], .cb-acts { display: none !important; }
+  html, body, #root, .win, .win-next > .ct, .win-next > .ct > .body { height: auto !important; overflow: visible !important; }
+  .cb-tile { break-inside: avoid; box-shadow: none !important; border: 1px solid #ddd; }
+}

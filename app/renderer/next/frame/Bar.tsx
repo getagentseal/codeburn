@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 
 import { t } from '../../i18n'
 import { shortenProjectPath } from '../../lib/format'
+import { isWebHost } from '../../lib/platform'
 import { providerLabel } from '../../lib/providers'
 import type { DailyHistoryEntry, DateRange, Period } from '../../lib/types'
 import { Icon } from '../icons'
@@ -26,10 +27,12 @@ export function Bar({ title, sub, children }: { title: string; sub?: string; chi
   return (
     <header className="cb cb-bar">
       <div className="next-title">
-        <div className="next-history" role="group" aria-label={t('shell.topbar.historyGroup')}>
-          <button type="button" className="cb-square" aria-label={t('shell.action.back')} title={t('shell.action.back')} aria-disabled={!history?.canBack} onClick={history?.onBack}><Icon name="back" /></button>
-          <button type="button" className="cb-square" aria-label={t('shell.action.forward')} title={t('shell.action.forward')} aria-disabled={!history?.canForward} onClick={history?.onForward}><Icon name="forward" /></button>
-        </div>
+        {!isWebHost() && (
+          <div className="next-history" role="group" aria-label={t('shell.topbar.historyGroup')}>
+            <button type="button" className="cb-square" aria-label={t('shell.action.back')} title={t('shell.action.back')} aria-disabled={!history?.canBack} onClick={history?.onBack}><Icon name="back" /></button>
+            <button type="button" className="cb-square" aria-label={t('shell.action.forward')} title={t('shell.action.forward')} aria-disabled={!history?.canForward} onClick={history?.onForward}><Icon name="forward" /></button>
+          </div>
+        )}
         <div>
           <h1 className="cb-cut">{title}</h1>
           {sub && <p className="cb-cut">{sub}</p>}

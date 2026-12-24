@@ -13,7 +13,7 @@ WORKDIR /src
 # Tests that simulate an unwritable file only behave as a normal user, so build and test as `node`.
 USER node
 
-# CLI and web dashboard (npm run build also builds dash/)
+# CLI and web dashboard (npm run build also builds the pages of app/ for it)
 RUN npm ci && npm run build
 # Desktop app: Electron main process and renderer
 RUN cd app && npm ci && npm run build

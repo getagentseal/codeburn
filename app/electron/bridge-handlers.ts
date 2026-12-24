@@ -466,6 +466,8 @@ export type Deps = {
   isOnBatteryPower?: () => boolean
   /** Narrows the saved filter before it becomes argv (the IDE's workspace scope). */
   scopeProjectFilter?: (filter: ProjectFilter) => ProjectFilter
+  /** The project picked for this one call, where several pages share the handlers. */
+  pickedProject?: () => string | null
 }
 
 export type Handler = (...args: any[]) => Promise<Envelope>
@@ -519,9 +521,9 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
   // every project and the saved filter is never touched.
   let transientProject: string | null = null
   const projectArgs = (): string[] => {
-    const filter = savedFilter()
+    const filter = savedFilter(), picked = deps.pickedProject ? deps.pickedProject() : transientProject
     // "=": the picked row alone, not the folders under it that are rows of their own.
-    return filterArgs(transientProject ? scopeFilter([`=${transientProject}`])(filter) : filter)
+    return filterArgs(picked ? scopeFilter([`=${picked}`])(filter) : filter)
   }
   // The period, tool and range on screen, as the renderer last reported them.
   // A host that never reports one (the IDE) never has background work dropped.

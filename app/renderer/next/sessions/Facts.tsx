@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { buildBreakdowns } from '../../components/SessionDrawer'
 import { localeTag, t } from '../../i18n'
 import { formatMoney, isEstimatedCost } from '../../lib/format'
+import { mayChange } from '../../lib/platform'
 import { formatStepDuration } from '../../lib/story'
 import type { SessionDrillRow, SessionRow, SessionWhy } from '../../lib/types'
 import { tokenKinds } from '../kinds'
@@ -79,7 +80,7 @@ export function Facts({ row, rows, why, results, workName, onOpen }: { row: Sess
     ['firstEdit', used?.firstEdit != null && t('next.sess.fact.after', { time: formatStepDuration(used.firstEdit) })],
     ['saved', row.savingsUSD > 0 && t('next.sess.fact.saved.text', { amount: formatMoney(row.savingsUSD) })],
     ['account', row.identity?.label],
-    ['folder', <code>{why?.project || row.project}</code>],
+    ['folder', (why || mayChange()) && <code>{why?.project || row.project}</code>],
     ['file', row.retained ? t('next.sess.gone.hint', { day: plainDay(row.retained.since) }) : ''],
     ['result', found?.reason && t(`next.sess.reason.${found.reason}`)],
     ['id', <><code>{row.sessionId}</code> <Copy look="link" label={t('next.sess.copy.short')} text={() => row.sessionId} /></>],

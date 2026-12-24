@@ -45,7 +45,7 @@ Sync sends token counts, costs, models, and projects, never prompts or code. Thi
 
 | Command | What it does |
 |---------|--------------|
-| `codeburn web` | Local browser dashboard with charts (http://localhost:4747) |
+| `codeburn web` | The desktop app's pages in your browser (http://localhost:4747) |
 | `codeburn share --pair` | Share this device's usage to your other devices (PIN pairing) |
 | `codeburn devices add` | Find and pair a nearby device |
 | `codeburn devices` | Combined usage totals across your paired devices |

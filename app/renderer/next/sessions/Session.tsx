@@ -5,10 +5,12 @@ import { localeTag, t } from '../../i18n'
 import { formatDuration, formatMoney, isEstimatedCost } from '../../lib/format'
 import { contributeRow, filtersActive, type InvestigationFilters } from '../../lib/investigation'
 import { codeburn, normalizeCliError } from '../../lib/ipc'
+import { mayChange } from '../../lib/platform'
 import { formatStepDuration } from '../../lib/story'
 import type { CliError, DateRange, Period, SessionDrillRow, SessionWhy } from '../../lib/types'
 import { sessionRowKey } from '../../sections/Sessions'
 import { hasSessionView } from '../../sections/SessionView'
+import { ContextCard } from '../../web/ContextCard'
 import type { Check } from '../check'
 import { CheckButton } from '../Checked'
 import { useRoom } from '../Figures'
@@ -89,7 +91,8 @@ function startView(reasons: Reason[]): View {
 
 export function SessionPage(props: SessionPageProps) {
   const { rows, toolName, workName, results, period, provider, range, onBack, onOpen } = props
-  const can = hasSessionView(props.row)
+  // Without the key a page of `codeburn web` gets nothing that was written in a session.
+  const open = mayChange(), can = open && hasSessionView(props.row)
   const row = useParts(props.row, period, provider, props.limit, range)
   const { why, error, reading, again } = useSteps(props.row, can)
   const steps = why && why.turns.length > 0 ? why : null
@@ -145,9 +148,9 @@ export function SessionPage(props: SessionPageProps) {
         <PromptChart why={steps} flagged={flagged} turn={view.turn} replaying={replay.on} onTurn={choose} />
         <Prompts why={steps} reasons={byTurn} view={view} onView={change} onTurn={choose} replaying={replay.on} box={box} jump={jump} />
       </>}
-      {(!can || (why && !steps)) && <Card title={t('next.sess.noSteps')} hint={t(can ? 'next.sess.noSteps.none' : row.isSidechain ? 'next.sess.noSteps.helper' : 'next.sess.noSteps.tool', { tool: toolName(row.provider) })} />}
+      {!open ? <Card title={t('web.sess')} hint={t('web.sess.hint')} /> : (!can || (why && !steps)) && <Card title={t('next.sess.noSteps')} hint={t(can ? 'next.sess.noSteps.none' : row.isSidechain ? 'next.sess.noSteps.helper' : 'next.sess.noSteps.tool', { tool: toolName(row.provider) })} />}
       <div className="cb-halves">
-        <div>{room && <Room why={why} toolName={toolName(row.provider)} />}{pulls && <Pulls row={row} why={why} />}</div>
+        <div><ContextCard row={row} otherwise={room && <Room why={why} toolName={toolName(row.provider)} />} />{pulls && <Pulls row={row} why={why} />}</div>
         <div><Facts row={row} rows={rows} why={why} results={results} workName={workName} onOpen={id => { const parents = rows.filter(one => one.sessionId === id), parent = parents.find(one => one.account === row.account) ?? parents[0]; if (parent) onOpen(sessionRowKey(parent)) }} /></div>
       </div>
     </>

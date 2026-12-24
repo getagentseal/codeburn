@@ -1,7 +1,7 @@
 import { useEffect, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 
 import { t } from '../i18n'
-import { displayVersion, isIdeHost, isModifierChord, shortcutLabel } from '../lib/platform'
+import { displayVersion, isIdeHost, isModifierChord, isWebHost, shortcutLabel } from '../lib/platform'
 import { PAGES, type Page, type Section } from '../pages'
 import { AboutModal } from './AboutModal'
 import { Icon } from './icons'
@@ -85,7 +85,7 @@ export function Sidebar({
 
 /** The shortcut suffix for a tooltip; none in the IDE, which keeps those chords. */
 export function chord(key: string): string {
-  return isIdeHost() ? '' : ` ${shortcutLabel(key)}`
+  return isIdeHost() || isWebHost() ? '' : ` ${shortcutLabel(key)}`
 }
 
 const COLLAPSE_KEY = 'codeburn.sidebarCollapsed'

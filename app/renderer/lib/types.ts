@@ -2,6 +2,8 @@
 // pure view over CLI JSON, so these shapes must match the emitters exactly.
 // Do not invent fields — copy from the cited source files.
 
+import type { Access, Boot, Context } from '../web/calls'
+
 // ————— Period + IPC error contract —————
 
 export type Period = 'today' | 'week' | '30days' | 'month' | 'all' | 'lifetime'
@@ -1648,9 +1650,27 @@ export type ProjectsReport = { projects: ProjectRow[]; overview?: { cost: number
 
 export type IdeCommand = { section?: string; period?: string; refresh?: boolean }
 
+/** What only `codeburn web` has. The changes answer with the state after them. */
+export type WebBridge = {
+  readonly start: Boot['start']
+  readonly scope: Access['scope']
+  shareStart(always: boolean): Promise<ShareStatus & { error?: string }>
+  shareStop(): Promise<ShareStatus & { error?: string }>
+  shareAnswer(id: string, yes: boolean): Promise<ShareStatus>
+  /** Waits until somebody at the other computer has answered. */
+  pair(device: DeviceScanResult['found'][number]): Promise<{ name: string }>
+  /** Null where nothing is known about the conversation. */
+  getContext(provider: string, sessionId: string): Promise<Context | null>
+  /** Hands an export to the browser as a download, and says what it is called. */
+  download(format: string, provider: string): Promise<string>
+}
+
 export interface CodeburnBridge {
-  /** Set by the VS Code extension's webview bridge; absent in the desktop app. */
-  readonly host?: 'vscode'
+  /** Set by the VS Code extension's webview bridge and by a page of `codeburn web`; absent in the desktop app. */
+  readonly host?: 'vscode' | 'web'
+  /** On a page of `codeburn web`: whether it was opened with the key. */
+  readonly access?: 'full' | 'read'
+  readonly web?: WebBridge
   /** The extension's own version, set beside `host`. */
   readonly hostVersion?: string
   /** The IDE's project scope: the open workspace's projects, or every project.

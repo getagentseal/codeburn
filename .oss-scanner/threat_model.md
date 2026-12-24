@@ -24,7 +24,7 @@ Treat all of these as attacker-controlled:
 - **Session logs and tool databases** (`src/providers/`, `src/parser.ts`, `src/sqlite.ts`, `src/parse-worker*.ts`). Other tools write these files, but the content includes whatever the agent read: web pages, files from cloned repositories, tool output, MCP responses. A crafted line in a log is the most realistic attack path.
 - **The local network** (`src/sharing/`). Sharing listens on all interfaces over TLS, announces itself with Bonjour, and pairs devices with a code and certificate pinning. Anyone on the same network can reach it.
 - **Web pages in the user's browser** that reach the loopback servers:
-  - the web dashboard (`src/web-dashboard.ts`);
+  - the web dashboard (`src/web-dashboard.ts`, `src/web-calls.ts`). Without the key it prints, a visitor may only read, and gets nothing that was written in a session;
   - the sync sign-in callback (`src/sync/auth.ts`).
 - **Network responses**:
   - provider quota APIs (`src/quota/`, `app/electron/quota/`, `mac/`);
@@ -65,7 +65,7 @@ Lower priority but still in scope:
 ## How to exercise it
 
 - **What the image builds:**
-  - the CLI (`dist/`) and the dashboard (`dash/dist/`);
+  - the CLI (`dist/`) and the pages of `codeburn web` (`dist/dash/`);
   - the desktop app's main process and renderer (`app/`);
   - the VS Code extension (`vscode/`);
   - the Windows web UI.

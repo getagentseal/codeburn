@@ -17,7 +17,7 @@
     "bundle-litellm": "node scripts/bundle-litellm.mjs",
     "build": "tsup && node -e \"const fs=require('fs'); fs.copyFileSync('src/cli.ts','dist/cli.js'); fs.chmodSync('dist/cli.js',0o755)\" && npm run build:dash",
     "build:cli": "tsup && node -e \"const fs=require('fs'); fs.copyFileSync('src/cli.ts','dist/cli.js'); fs.chmodSync('dist/cli.js',0o755)\"",
-    "build:dash": "cd dash && npm ci --no-audit --no-fund --silent && npm run build",
+    "build:dash": "cd app && (npm ls --depth=0 --silent || npm ci --ignore-scripts --no-audit --no-fund --silent) && npm run build:web",
     "build:vscode": "npm --prefix vscode run build",
     "package:vscode": "npm --prefix vscode run package",
     "dev": "node --no-deprecation --import tsx src/cli.ts",

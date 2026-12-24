@@ -2,6 +2,7 @@ import { useRef, useState, type ReactNode } from 'react'
 
 import { cliErrorDisplay } from '../../components/CliErrorPanel'
 import { t } from '../../i18n'
+import { mayChange } from '../../lib/platform'
 import type { LinesReport } from '../../lib/types'
 import { axisWidth, Grid, useWidth } from '../charts/Columns'
 import { hideTip, tipOn, useMarks, walkMarks } from '../charts/Tip'
@@ -26,6 +27,7 @@ export function LinesCard(check: LinesCheck) {
   const meter = running?.share != null && <span className="cb-meter" aria-hidden="true"><i style={{ '--v': `${running.share * 100}%` }} /></span>
 
   if (!report) {
+    if (!mayChange()) return null
     const button = <button type="button" className="cb-button plain" onClick={running ? stop : request}>{t(running ? 'next.over.result.stop' : error ? 'next.over.result.again' : 'next.results.lines.check')}</button>
     return <Card className="cb-results-ask" title={t('next.results.lines.ask')} hint={t('next.results.lines.why')} action={button}>{status}{meter}</Card>
   }

@@ -3,7 +3,7 @@ import { updateDownloadUrl, useUpdateStatus } from '../../hooks/useUpdateStatus'
 import { t } from '../../i18n'
 import { BUILD_STAMP } from '../../lib/build'
 import { codeburn } from '../../lib/ipc'
-import { displayVersion, isIdeHost, isMacPlatform, shortcutLabel } from '../../lib/platform'
+import { displayVersion, isIdeHost, isMacPlatform, isWebHost, shortcutLabel } from '../../lib/platform'
 import type { UpdateStatus } from '../../lib/types'
 import { pageName } from '../frame/Sidebar'
 import { Icon } from '../icons'
@@ -12,14 +12,14 @@ import { Failure, Row, useChange } from './parts'
 
 export function AboutPart() {
   const update = useUpdateStatus()
-  const inEditor = isIdeHost()
+  const inEditor = isIdeHost(), web = isWebHost()
   return (
     <>
       <Card className="half" title="CodeBurn" hint={t('shared.aboutModal.tagline')}>
         <Row name={t('settings.about.version', { version: update?.currentVersion || displayVersion() })} hint={inEditor ? t('ide.settings.cliVersion', { version: toolVersion }) : BUILD_STAMP} />
-        {!inEditor && <Updates update={update} />}
+        {web ? <WebUpdate /> : !inEditor && <Updates update={update} />}
       </Card>
-      {!inEditor && (
+      {!inEditor && !web && (
         <Card className="half" title={t('next.settings.keys')} hint={t('next.settings.keys.hint')}>
           <dl className="cb-terms">
             {[
@@ -36,6 +36,9 @@ export function AboutPart() {
     </>
   )
 }
+
+/** These pages come with the command line tool, and only its own command can replace it. */
+export const WebUpdate = () => <Row name={t('shared.aboutModal.updatesTitle')} hint={t('web.update')}><code>codeburn update</code></Row>
 
 /** Whether there is a newer version, and the way to it. */
 export function Updates({ update: status }: { update: UpdateStatus | null }) {

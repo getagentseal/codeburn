@@ -40,7 +40,7 @@ import { codeburn, normalizeCliError } from './lib/ipc'
 import { showToast } from './lib/toast'
 import { effectiveLocale, isLocaleChoice, LocaleContext, setCurrentLocale, t, type Locale, type LocaleChoice } from './i18n'
 import { trackEvent } from './lib/track'
-import { isIdeHost, isMacPlatform, isModifierChord, shortcutLabel } from './lib/platform'
+import { isIdeHost, isMacPlatform, isModifierChord, isWebHost, shortcutLabel } from './lib/platform'
 import { localDateKey, PERIOD_LABELS, periodWindowStart } from './lib/period'
 import { generationAt } from './lib/generation'
 import { detectedProviders as detectedProviderList, providerLabel, readDisabledProviders, toolOf, type DetectedProvider } from './lib/providers'
@@ -69,6 +69,8 @@ import { ResultsPage } from './next/results/Results'
 import { installReel } from './next/reel'
 import { kindOfWork } from './next/names'
 import { Place } from './next/place'
+import { daysGiven, startPlace, useAddress } from './web/address'
+import { PhoneBar } from './web/Phone'
 import { reportMemoKey } from './lib/reportMemoKey'
 import { earlyLoads, isPage, isShown, pageForKey, pageLoads, type Section, pageOf } from './pages'
 import { persistRefreshValue, readRefreshValue, resolveCadenceMs, useOnBattery, RefreshCadenceContext, type RefreshCadence } from './lib/refreshCadence'
@@ -277,8 +279,10 @@ export function App() {
   // reload keeps the main process, and with it the last pick, so clear it there
   // before the first poll goes out.
   const [transientProject, setTransientProject] = useState<TransientProject | null>(() => {
-    void codeburn.setTransientProject?.(null).catch(() => {})
-    return null
+    const project = codeburn.setTransientProject ? startPlace()?.project ?? null : null
+    void codeburn.setTransientProject?.(project?.path ?? null).catch(() => {})
+    pausePolledPersistence(project !== null)
+    return project
   })
   return (
     <RefreshCadenceContext.Provider value={cadence}>
@@ -326,7 +330,8 @@ function LocaleProvider({ children }: { children: ReactNode }) {
  *  (section and period re-validated; a stale drawer revalidates itself once
  *  the destination data lands), else the plain defaults. */
 function initialNavState(): NavState {
-  const restored = readPersistedNavState()
+  const place = startPlace()
+  const restored = place ? null : readPersistedNavState()
   if (restored
     && isPage(restored.section)
     && isPeriod(restored.period)) {
@@ -341,6 +346,7 @@ function initialNavState(): NavState {
     sessionId: null,
     sort: 'cost',
     visibleCount: INITIAL_VISIBLE,
+    ...place?.nav,
   }
 }
 
@@ -354,6 +360,8 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   // reason about the CURRENT state, not the one from the last render).
   const navRef = useRef(nav)
   navRef.current = nav
+  /** The next place takes the place of this one in the browser's history. */
+  const replaces = useRef(true)
   const historyRef = useRef(history)
   historyRef.current = history
 
@@ -418,6 +426,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
 
   // Nobody chose to leave it: an entry of its own would bring Back here again and again.
   const dropSession = useCallback(() => {
+    replaces.current = true
     const next = { ...navRef.current, sessionId: null }
     navRef.current = next
     setNav(next)
@@ -560,7 +569,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   // #1111: with no persisted default the app opens on Today and falls back to 7
   // days once, when the first payload shows today has no sessions yet. Disarmed
   // by the period picker, so it can never move a period the user chose.
-  const autoPeriod = useRef(savedPeriod() === null)
+  const autoPeriod = useRef(savedPeriod() === null && !daysGiven())
   useEffect(() => {
     const sessions = overview.data?.current.sessions
     if (onToday || !autoPeriod.current || sessions === undefined) return
@@ -821,13 +830,21 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   }, [refreshVisible])
 
   // Main first, so no fetch after the cache purge can run under the old scope.
-  const selectProject = useCallback((next: TransientProject | null) => {
+  const selectProject = useCallback((next: TransientProject | null, done?: () => void) => {
     void codeburn.setTransientProject?.(next?.path ?? null).then(() => {
       pausePolledPersistence(next !== null)
       onTransientProject(next)
       onConfigMutated()
+      done?.()
     }).catch(err => showToast(normalizeCliError(err).message, 'error'))
   }, [onConfigMutated, onTransientProject])
+
+  useAddress(nav, transientProject, `${pageName(section)} · CodeBurn`, replaces, place => {
+    // Together with its project: one after the other would be two places.
+    const arrive = () => restore({ history: EMPTY_NAV_HISTORY, state: place.nav })
+    if (place.project?.path === transientProject?.path) arrive()
+    else selectProject(place.project, arrive)
+  })
 
   const navigate = useCallback((to: Section, pane: SettingsPane = 'general') => {
     setSettingsPane(pane)
@@ -853,6 +870,8 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
       // Back/Forward in app history: the platform navigation chords (Cmd+[ /
       // Cmd+] on macOS, Alt+Left/Right elsewhere). Checked BEFORE
       // isModifierChord, which deliberately rejects Alt for layout reasons.
+      // A browser has these itself.
+      if (isWebHost()) return
       const mac = isMacPlatform()
       const plainModifiers = !event.ctrlKey && !event.metaKey && !event.shiftKey
       if (mac && event.metaKey && !event.ctrlKey && !event.altKey && event.key === '[') {
@@ -1065,6 +1084,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
       {next
         ? <NextSidebar active={section} onNavigate={navigate} refreshed={refreshed} onRefresh={userRefresh} />
         : <Sidebar active={section} onNavigate={navigate} status={<StatusLine polled={overview} snapshot={headlineSnapshot} />} />}
+      {isWebHost() && <PhoneBar active={section} onNavigate={navigate} refreshed={refreshed} onRefresh={userRefresh} />}
       <ToastHost />
       <SplashThenNudge
         hasData={overview.data != null || headlineSnapshot != null}

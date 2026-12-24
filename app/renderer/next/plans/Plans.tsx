@@ -7,6 +7,7 @@ import { toUsd } from '../../lib/format'
 import { codeburn } from '../../lib/ipc'
 import { motionClass } from '../../lib/motion'
 import { localDateKey } from '../../lib/period'
+import { mayChange } from '../../lib/platform'
 import { readDisabledProviders, writeDisabledProviders } from '../../lib/providers'
 import { reportMemoKey } from '../../lib/reportMemoKey'
 import { trackEvent } from '../../lib/track'
@@ -99,13 +100,13 @@ export function PlansPage({ period, refreshToken = 0, userRefreshToken = 0, onCo
       <div className={motionClass('body', 'section-fade')}>
         <Page>
           {figures.length > 0 && <header><FigureList figures={figures} />{amounts.error && status && <Stale error={amounts.error} />}</header>}
-          {reading ? <Ghost label={t('next.over.plans.loading')} /> : !quota ? <Card title={t('next.over.plans.failed')} hint={t('next.over.plans.again')} action={<Again onAgain={readAgain} />} />
+          {reading ? <Ghost label={t('next.over.plans.loading')} /> : !quota ? !mayChange() ? <Card title={t('web.plans')} hint={t('web.plans.hint')} /> : <Card title={t('next.over.plans.failed')} hint={t('next.over.plans.again')} action={<Again onAgain={readAgain} />} />
             : plans.length > 0 && <Timeline plans={plans} limits={limits} silent={worth.filter(row => row.added).map(row => row.name)} chosen={limit?.key} onChoose={setChosen} now={now} />}
           {limit && <Detail key={limit.key} limit={limit} kept={history !== null} wide={beside(paid && !few)} now={now} />}
           {paid && <WorthCard rows={worth} wide={beside(few || limit)} older={older} />}
-          {status ? <BudgetsCard status={status} busy={busy} wide={beside(few)} failed={budget.failed} onSet={(tool, amount) => setPlan(budget, 'custom', tool, Number(toUsd(amount).toFixed(4)))} onRemove={tool => void save(budget, () => codeburn.resetPlan(tool))} />
+          {!mayChange() ? null : status ? <BudgetsCard status={status} busy={busy} wide={beside(few)} failed={budget.failed} onSet={(tool, amount) => setPlan(budget, 'custom', tool, Number(toUsd(amount).toFixed(4)))} onRemove={tool => void save(budget, () => codeburn.resetPlan(tool))} />
             : amounts.error ? <Card title={t('next.plans.money.failed')} hint={cliErrorDisplay(amounts.error).message} action={<Again onAgain={amounts.refresh} />} /> : <Ghost label={t('next.plans.money.loading')} />}
-          {quota && !reading && (
+          {quota && !reading && mayChange() && (
             <Connections
               plans={plans} rest={restOf(plans).filter(tool => !disabled.includes(tool)).flatMap(tool => quota.find(row => row.provider === tool) ?? [])} off={disabled}
               worth={worth} currency={status?.currency ?? null} reading={polled.loading && asked > 0} now={now} busy={busy} failed={plan.failed} onRead={readAgain} onSwitch={onSwitch} onPrice={onPrice} onRemove={tool => void save(plan, () => codeburn.resetPlan(tool))} onAdd={(id, tool) => setPlan(plan, id, tool)}

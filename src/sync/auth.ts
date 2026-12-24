@@ -144,8 +144,7 @@ export interface CallbackResult {
 /**
  * Themed HTML for the OAuth callback landing page.
  *
- * Matches the CodeBurn dashboard theme (dash/src/index.css): warm paper
- * surfaces, ink text, forest-green accent. Everything is inline — this page
+ * Warm paper surfaces, ink text, forest-green accent. Everything is inline — this page
  * is served once from a throwaway localhost server, so it must not depend
  * on network fonts, external CSS, or dashboard assets.
  */

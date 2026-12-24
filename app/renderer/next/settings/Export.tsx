@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { usePolled } from '../../hooks/usePolled'
 import { t } from '../../i18n'
 import { codeburn } from '../../lib/ipc'
+import { isWebHost } from '../../lib/platform'
 import { detectedProviders } from '../../lib/providers'
 import { trackEvent } from '../../lib/track'
 import type { MenubarPayload, Period } from '../../lib/types'
@@ -21,25 +22,28 @@ export function ExportPart({ period, refreshToken }: { period: Period; refreshTo
   const [savedTo, setSavedTo] = useState<string | null>(null)
   const choice = useChange()
   const change = useChange()
+  // A browser puts it where it puts everything.
+  const web = isWebHost()
 
   const choose = () => choice.run(t('next.settings.export.unchosen'), async () => {
     const chosen = await codeburn.chooseDirectory()
     if (chosen) { setFolder(chosen); setSavedTo(null) }
   })
   const save = async () => {
-    if (!folder) return
+    if (!folder && !web) return
     setSavedTo(null)
     // Never the folder: it is a real path on this computer.
     trackEvent('export', { format, provider: tool })
     await change.run(t('settings.export.failed'), async () => {
-      const result = await codeburn.exportData(format, tool, folder)
+      if (web) return setSavedTo(await codeburn.web!.download(format, tool))
+      const result = await codeburn.exportData(format, tool, folder!)
       if (result.ok) setSavedTo(result.savedPath ?? folder)
       return result
     })
   }
 
   return (
-    <Card title={t('next.settings.export.title')} hint={t('next.settings.export.hint')}>
+    <Card title={t('next.settings.export.title')} hint={t(web ? 'web.export.hint' : 'next.settings.export.hint')}>
       <Row name={t('settings.export.formatLabel')} hint={t(`next.settings.export.${format}`)}>
         <Segments label={t('settings.export.formatLabel')} options={[{ value: 'csv' as Format, label: 'CSV' }, { value: 'json' as Format, label: 'JSON' }]} value={format} onChange={setFormat} />
       </Row>
@@ -47,13 +51,15 @@ export function ExportPart({ period, refreshToken }: { period: Period; refreshTo
         <Select label={t('next.filter.tool')} value={tool} options={[{ value: 'all', label: t('next.filter.allTools') }, ...tools.map(({ id, label }) => ({ value: id, label }))]} onChange={setTool} />
       </Row>
       <Row name={t('next.settings.export.days')} hint={t('next.settings.export.days.hint')} />
-      <Row name={t('next.settings.export.folder')} hint={folder ? <span className="cb-cut">{folder}</span> : t('next.settings.export.nowhere')}>
-        <button type="button" className="cb-button plain" disabled={choice.busy} onClick={() => void choose()}>{t('next.settings.export.choose')}</button>
-      </Row>
+      {!web && (
+        <Row name={t('next.settings.export.folder')} hint={folder ? <span className="cb-cut">{folder}</span> : t('next.settings.export.nowhere')}>
+          <button type="button" className="cb-button plain" disabled={choice.busy} onClick={() => void choose()}>{t('next.settings.export.choose')}</button>
+        </Row>
+      )}
       <Failure failed={choice.failed} />
       <div className="cb-ask">
-        <p role="status">{change.busy ? t('settings.export.exporting') : savedTo ? t('next.settings.export.done', { path: savedTo }) : null}</p>
-        <button type="button" className="cb-button" disabled={!folder || change.busy} onClick={() => void save()}>{t('settings.export.exportButton')}</button>
+        <p role="status">{change.busy ? t('settings.export.exporting') : savedTo ? t(web ? 'web.export.done' : 'next.settings.export.done', { path: savedTo }) : null}</p>
+        <button type="button" className="cb-button" disabled={(!folder && !web) || change.busy} onClick={() => void save()}>{t(web ? 'web.export' : 'settings.export.exportButton')}</button>
       </div>
       <Failure failed={change.failed} />
     </Card>

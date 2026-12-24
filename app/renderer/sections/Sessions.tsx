@@ -47,6 +47,8 @@ export function rowForKey<T extends SessionRow>(rows: T[], key: string): T | und
   const find = (same: (own: string) => boolean): T | undefined => rows.find(row => same(sessionRowKey(row)))
     ?? rows.find(row => row.subagents?.some(child => same(sessionRowKey(child))))
   return find(own => own === key) ?? find(own => own.startsWith(`${key}\u0000`) || key.startsWith(`${own}\u0000`))
+    // The address of a page of `codeburn web` has the id alone.
+    ?? find(own => own.split('\u0000')[2] === key)
 }
 
 /** The CLI's own display name for a provider id ("kimicode" -> "Kimi Code"),

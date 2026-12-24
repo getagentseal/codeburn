@@ -4,17 +4,23 @@ import { usePolled } from '../../hooks/usePolled'
 import { t } from '../../i18n'
 import { formatCount, isEstimatedCost } from '../../lib/format'
 import { codeburn } from '../../lib/ipc'
+import { isWebHost } from '../../lib/platform'
 import type { CombinedUsage, DeviceScanResult, Identity, Period, Scope, ShareStatus } from '../../lib/types'
+import { Nearby, SharingRows } from '../../web/Sharing'
 import { Card } from '../overview/Card'
 import { Copy } from '../Copy'
 import { costText } from '../text'
 import { ScopeRow } from './General'
 import { Ask, Failure, Reading, Row, Unread, useChange } from './parts'
 
+/** Somebody at the other computer waits for the answer, for a minute. */
+const ASKS_EVERY_MS = 3000
+
 export function ComputersPart({ period, refreshToken, scope, onScopeChange, projectFiltered }: { period: Period; refreshToken: number; scope: Scope; onScopeChange?: (scope: string) => void; projectFiltered: boolean }) {
   const [nonce, setNonce] = useState(0)
   const identity = usePolled<Identity>(() => codeburn.getIdentity(), [refreshToken])
-  const sharing = usePolled<ShareStatus>(() => codeburn.getShareStatus(), [refreshToken])
+  const web = isWebHost()
+  const sharing = usePolled<ShareStatus>(() => codeburn.getShareStatus(), [refreshToken], web ? { intervalMs: ASKS_EVERY_MS } : {})
   const scan = usePolled<DeviceScanResult>(() => codeburn.getDevicesScan(), [refreshToken, nonce])
   const devices = usePolled<CombinedUsage>(() => codeburn.getDevices(period), [period, refreshToken, nonce])
   const change = useChange()
@@ -36,11 +42,11 @@ export function ComputersPart({ period, refreshToken, scope, onScopeChange, proj
             <Row name={t('next.settings.fingerprint')} hint={<>{t('next.settings.fingerprint.hint')}<code>{identity.data.fingerprint}</code></>} />
           </>
         ) : identity.error ? <Unread error={identity.error} onRetry={identity.refresh} /> : <Reading />}
-        <Row name={t('next.settings.share')} hint={sharing.data && t(sharing.data.sharing ? 'next.settings.share.on' : 'next.settings.share.off')}>
+        {web ? <SharingRows sharing={sharing} /> : <Row name={t('next.settings.share')} hint={sharing.data && t(sharing.data.sharing ? 'next.settings.share.on' : 'next.settings.share.off')}>
           <span className="cb-settings-value">{sharing.data && t(sharing.data.sharing ? 'next.settings.on' : 'next.settings.off')}</span>
-        </Row>
+        </Row>}
         {!sharing.data && sharing.error && <Unread error={sharing.error} onRetry={sharing.refresh} />}
-        {(sharing.data ? !sharing.data.sharing : sharing.error) && <><p className="cb-hint cb-below">{t('next.settings.share.start')}</p><Command text="codeburn share" /></>}
+        {!web && (sharing.data ? !sharing.data.sharing : sharing.error) && <><p className="cb-hint cb-below">{t('next.settings.share.start')}</p><Command text="codeburn share" /></>}
       </Card>
       <Card
         className="half"
@@ -49,9 +55,11 @@ export function ComputersPart({ period, refreshToken, scope, onScopeChange, proj
         action={<button type="button" className="cb-link" disabled={scan.loading} onClick={again}>{t(scan.loading ? 'next.settings.nearby.looking' : 'next.settings.nearby.again')}</button>}
       >
         {!scan.data && scan.error ? <Unread error={scan.error} /> : !scan.data ? <p className="cb-hint" role="status">{t('next.settings.nearby.looking')}</p> : found.length === 0 && <p className="cb-hint">{t('next.settings.nearby.none')}</p>}
+        {web ? <Nearby found={found} onPaired={again} /> : <>
         {found.map(device => <Row key={`${device.host}:${device.port}:${device.fingerprint}`} name={<span className="cb-cut">{device.name}</span>} hint={t('next.settings.nearby.print', { fingerprint: shortPrint(device.fingerprint) })} />)}
         <p className="cb-hint cb-below">{t('next.settings.pair.hint')}</p>
         <Command text="codeburn devices add" />
+        </>}
       </Card>
       <Card
         title={devices.data && paired.length > 0 ? t(paired.length === 1 ? 'next.settings.paired.one' : 'next.settings.paired.other', { count: paired.length }) : t('next.settings.paired')}

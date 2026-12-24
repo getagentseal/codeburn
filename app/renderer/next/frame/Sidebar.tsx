@@ -3,9 +3,10 @@ import { useState } from 'react'
 import flame from '../../assets/onboarding-flame.png'
 import { chord, useSidebarCollapsed } from '../../components/Sidebar'
 import { t } from '../../i18n'
-import { displayVersion } from '../../lib/platform'
+import { displayVersion, isWebHost, mayChange } from '../../lib/platform'
 import { useRefreshedLabel, type Refreshed } from '../../lib/refreshed'
 import { isShown, PAGES, pageOf, type Section } from '../../pages'
+import { Limits } from '../../web/Phone'
 import { Icon, type IconName } from '../icons'
 import { About } from '../notices/About'
 import { asOfText } from '../text'
@@ -17,13 +18,13 @@ const GROUPS: Section[][] = [
   ['plugins', 'settings'],
 ]
 
-const ICONS: Partial<Record<Section, IconName>> = {
+export const ICONS: Partial<Record<Section, IconName>> = {
   today: 'calendar', overview: 'overview', sessions: 'sessions', spend: 'breakdown', pullRequests: 'pulls', optimize: 'optimize',
   compare: 'compare', results: 'results', plans: 'plans', plugins: 'plugins', settings: 'settings',
 }
 
 /** The page a view belongs to, and what it is called in the sidebar and above it. */
-const mainPage = (id: Section) => pageOf(id).partOf ?? id
+export const mainPage = (id: Section) => pageOf(id).partOf ?? id
 export const pageName = (id: Section) => t(id === 'today' ? 'next.period.today' : id === 'results' ? 'next.results.name' : mainPage(id) === 'spend' ? 'next.nav.breakdown' : `shell.nav.${mainPage(id)}`)
 
 const KEYS = new Map(PAGES.map(page => [page.id, page.key]))
@@ -44,7 +45,7 @@ export function Sidebar({ active, onNavigate, refreshed, onRefresh }: {
           <span className="cb-brand"><img src={flame} alt="" draggable={false} /><b>CodeBurn</b></span>
           <button type="button" className="cb-square" aria-label={fold} aria-expanded={!narrow} title={`${fold}${chord('B')}`} onClick={() => setNarrow(value => !value)}><Icon name="sidebar" /></button>
         </div>
-        {GROUPS.map((group, at) => group.filter(id => isShown(id, true)).map((id, i) => (
+        {GROUPS.map((group, at) => group.filter(id => isShown(id, true) && (id !== 'plugins' || mayChange())).map((id, i) => (
           <button
             key={id}
             type="button"
@@ -58,6 +59,7 @@ export function Sidebar({ active, onNavigate, refreshed, onRefresh }: {
             <span className="cb-cut">{pageName(id)}</span>
           </button>
         )))}
+        {isWebHost() && <Limits />}
         <button type="button" className="cb-page quiet" aria-label={t('shell.sidebar.about')} title={t('shell.sidebar.about')} onClick={() => setAbout(true)}>
           <Icon name="info" />
           <span className="cb-cut">{t('shell.sidebar.about')} {displayVersion()}</span>

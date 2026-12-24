@@ -1272,17 +1272,22 @@ program
       await reportUnmatchedProjectPatterns(parsed, opts.project, opts.exclude, () => cachedProjectIdentitiesForRange(range))
       await reportExcludedGatewayCost(range, opts.provider)
     }
-    await runWebDashboard({
-      period: opts.period,
-      provider: opts.provider,
-      from: opts.from,
-      to: opts.to,
-      project: opts.project,
-      exclude: opts.exclude,
-      port: opts.port,
-      open: opts.open,
-      allowedHosts: opts.allowedHost,
-    })
+    try {
+      await runWebDashboard({
+        period: opts.period,
+        provider: opts.provider,
+        from: opts.from,
+        to: opts.to,
+        project: opts.project,
+        exclude: opts.exclude,
+        port: opts.port,
+        open: opts.open,
+        allowedHosts: opts.allowedHost,
+      })
+    } catch (err) {
+      console.error(`\n  Error: ${err instanceof Error ? err.message : String(err)}\n`)
+      process.exit(1)
+    }
   })
 
 program

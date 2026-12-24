@@ -3,12 +3,12 @@ import { useEffect, useRef, useState } from 'react'
 import { t } from '../../i18n'
 import { codeburn } from '../../lib/ipc'
 import { motionClass } from '../../lib/motion'
-import { isIdeHost } from '../../lib/platform'
+import { isIdeHost, mayChange } from '../../lib/platform'
 import type { ClaudeConfigSelector, CompanionStatus, Period, Scope } from '../../lib/types'
 import type { SettingsPane } from '../../sections/Settings'
 import { Bar } from '../frame/Bar'
 import { pageName } from '../frame/Sidebar'
-import { Page } from '../overview/Card'
+import { Card, Page } from '../overview/Card'
 import { useKept } from '../place'
 import { AboutPart } from './About'
 import { AppearancePart } from './Appearance'
@@ -48,9 +48,11 @@ export function SettingsPage({ period, refreshToken = 0, initialPane = 'general'
   const page = useRef<HTMLDivElement>(null)
   const companion = useCompanion()
   // An editor sets the look itself, and only Windows keeps its menu bar app's settings here.
-  const shown = PARTS.filter(name => (name !== 'appearance' || !isIdeHost()) && (name !== 'menubar' || companion === undefined || (companion?.supported && companion.menuBar)))
+  // A page of `codeburn web` that only reads keeps nothing but its own look. The projects of a limited command are fixed.
+  const { project = [], exclude = [] } = codeburn?.web?.scope ?? {}, fixed = project.length + exclude.length > 0
+  const shown = PARTS.filter(name => (mayChange() || name === 'appearance' || name === 'about') && !(name === 'projects' && fixed) && (name !== 'appearance' || !isIdeHost()) && (name !== 'menubar' || companion === undefined || (companion?.supported && companion.menuBar)))
   const listed = shown.filter(name => name !== 'menubar' || companion)
-  const at = shown.includes(part) ? part : 'general'
+  const at = shown.includes(part) ? part : shown[0]!
 
   if (asked !== initialPane) { setAsked(initialPane); setPart(PART_OF[initialPane]) }
 
@@ -75,6 +77,7 @@ export function SettingsPage({ period, refreshToken = 0, initialPane = 'general'
             </nav>
             <div className="cb-settings-cards" key={at}>
               {at === 'general' && <GeneralPart {...{ period, refreshToken, claudeConfigs, claudeConfigSource, onConfigMutated, scope, onScopeChange, projectFiltered }} />}
+              {!mayChange() && <Card title={t('web.settings')} hint={t('web.settings.hint')} />}
               {at === 'appearance' && <AppearancePart />}
               {at === 'tools' && <ToolsPart refreshToken={refreshToken} />}
               {at === 'projects' && <ProjectsPart refreshToken={refreshToken} onConfigMutated={onConfigMutated} />}

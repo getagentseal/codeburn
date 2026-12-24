@@ -4,7 +4,7 @@ import { usePolled } from '../../hooks/usePolled'
 import { t, useLocale, type LocaleChoice } from '../../i18n'
 import { readDailyBudget, type DailyBudget } from '../../lib/budget'
 import { codeburn } from '../../lib/ipc'
-import { isIdeHost, shortcutLabel } from '../../lib/platform'
+import { isIdeHost, isWebHost, shortcutLabel } from '../../lib/platform'
 import { REFRESH_OPTIONS, useRefreshCadence } from '../../lib/refreshCadence'
 import { reportMemoKey } from '../../lib/reportMemoKey'
 import { trackEvent } from '../../lib/track'
@@ -67,7 +67,7 @@ export function GeneralPart({ period, refreshToken, claudeConfigs, claudeConfigS
           </Row>
         )}
         {!inEditor && (
-          <Row name={t('next.settings.refresh')} hint={t('next.settings.refresh.hint', { key: shortcutLabel('R') })}>
+          <Row name={t('next.settings.refresh')} hint={t('next.settings.refresh.hint', { key: isWebHost() ? t('shell.action.refresh') : shortcutLabel('R') })}>
             <Select label={t('next.settings.refresh')} value={cadence.value} options={REFRESH_OPTIONS.map(({ value, label }) => ({ value, label }))} onChange={cadence.setValue} />
           </Row>
         )}

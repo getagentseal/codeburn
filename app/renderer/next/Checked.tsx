@@ -1,10 +1,12 @@
 import { cliErrorDisplay } from '../components/CliErrorPanel'
 import { t } from '../i18n'
+import { mayChange } from '../lib/platform'
 import type { Check } from './check'
 import { asOfText } from './text'
 
 /** Starts the check, starts it again, or stops it. */
 export function CheckButton({ check, look = 'cb-link' }: { check: Pick<Check, 'request' | 'stop'> & { running: unknown; error: unknown; report: unknown }; look?: 'cb-link' | 'cb-button plain' }) {
+  if (!mayChange()) return null
   return <button type="button" className={look} onClick={check.running ? check.stop : check.request}>{t(check.running ? 'next.over.result.stop' : check.error || check.report ? 'next.over.result.again' : 'next.over.result.check')}</button>
 }
 
@@ -13,6 +15,7 @@ export const checkText = (check: Check) => check.error && !check.running ? t('ne
 
 /** Git is asked only when somebody wants to know, because it can take minutes. */
 export function Offer({ check }: { check: Check }) {
+  if (!mayChange()) return null
   return (
     <div className="cb-ask" role="status">
       <p><b>{t('next.over.result.ask')}</b> <span className="cb-sub">{checkText(check)}</span></p>

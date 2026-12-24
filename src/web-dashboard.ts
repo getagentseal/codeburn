@@ -1,58 +1,54 @@
-import { createServer, type Server } from 'http'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'http'
 import { exec } from 'child_process'
+import { createHash, randomBytes, timingSafeEqual } from 'crypto'
 import { readFile } from 'fs/promises'
 import { existsSync } from 'fs'
+import { homedir } from 'os'
 import { join, normalize, extname, dirname, sep } from 'path'
+import { createRequire } from 'module'
 import { fileURLToPath } from 'url'
 import { AddressInfo } from 'net'
 
-import { hostname } from 'os'
-
+import * as cli from '../app/electron/cli.js'
+import { getQuota } from '../app/electron/quota/index.js'
+import { KEY_HEADER, type Access, type Boot, type Envelope, type Line } from '../app/renderer/web/calls.js'
 import { loadPricing } from './models.js'
-import { toolOf } from './tools.js'
 import { buildMenubarPayloadForRange } from './usage-aggregator.js'
-import type { MenubarPayload } from './menubar-json.js'
-import { periodInfoFromQuery, UsageQueryError } from './cli-date.js'
-import { pullDevices, linkRemote } from './sharing/host.js'
-import { browse } from './sharing/discovery.js'
-import { loadOrCreateIdentity } from './sharing/identity.js'
-import { pairingCode } from './sharing/pairing.js'
-import { getSharingDir, loadRemotes, loadShareAlways, saveShareAlways } from './sharing/store.js'
+import { parseDateRangeFlags, periodInfoFromQuery } from './cli-date.js'
+import { toDateString } from './daily-cache.js'
+import { loadShareAlways } from './sharing/store.js'
 import { ShareController } from './sharing/share-controller.js'
 import { sanitizeForSharing } from './sharing/sanitize.js'
-import { contextSource, isContextProvider, partRows, snapshotRows, type ContextProvider, type ContextTreeResult, type SessionRef } from './context-tree.js'
+import { createWebCalls, type Tool } from './web-calls.js'
 
-function readBody(req: import('http').IncomingMessage): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let body = ''
-    req.on('data', (c) => {
-      body += c
-      if (body.length > 1_000_000) reject(new Error('request body too large'))
-    })
-    req.on('end', () => resolve(body))
-    req.on('error', reject)
-  })
+const { version } = createRequire(import.meta.url)('../package.json') as { version: string }
+
+const MAX_BODY = 1_000_000
+/// Long enough for a browser that has to start first.
+const CODE_LASTS_MS = 5 * 60_000
+
+async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const parts: Buffer[] = []
+  let size = 0
+  for await (const part of req) {
+    size += (part as Buffer).length
+    if (size > MAX_BODY) throw new Error('request body too large')
+    parts.push(part as Buffer)
+  }
+  const body: unknown = JSON.parse(Buffer.concat(parts).toString() || '{}')
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('request body must be an object')
+  return body as Record<string, unknown>
 }
-
-function writeJsonError(res: import('http').ServerResponse, status: number, error: string): void {
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
-  res.end(JSON.stringify({ error }))
-}
-
-// Cap on the cached local payload, matched to the parser's own session cache
-// (parser.ts) so the assembled payload is never staler than its source data.
-const LOCAL_PAYLOAD_TTL_MS = 180_000
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 
-// Locate the built React dashboard (dist/dash). Works both when running from a
+// Locate the built pages (dist/dash). Works both when running from a
 // published package (dist/dash next to the bundled CLI) and from source.
 function resolveDashDir(): string | null {
   const candidates = [
     process.env['CODEBURN_DASH_DIR'],
     join(HERE, 'dash'),
     join(HERE, '..', 'dist', 'dash'),
-    join(HERE, '..', 'dash', 'dist'),
   ].filter(Boolean) as string[]
   for (const dir of candidates) {
     if (existsSync(join(dir, 'index.html'))) return dir
@@ -69,34 +65,36 @@ const CONTENT_TYPES: Record<string, string> = {
   '.woff2': 'font/woff2',
   '.woff': 'font/woff',
   '.png': 'image/png',
-  '.ico': 'image/x-icon',
-  '.map': 'application/json',
+}
+
+/// The pages load nothing from outside and are in nobody else's frame.
+const PAGE_HEADERS = {
+  'cache-control': 'no-store',
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'no-referrer',
+  'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
 }
 
 const NOT_BUILT_PAGE =
   '<!doctype html><meta charset="utf-8">' +
-  '<body style="font-family:system-ui;background:#0a0a0b;color:#e7e7ea;padding:48px;line-height:1.6">' +
-  '<h2>Dashboard not built yet</h2>' +
-  '<p>Build the web UI once, then reload:</p>' +
-  '<pre style="background:#141417;padding:12px 16px;border-radius:8px;color:#ff8c42">cd dash &amp;&amp; npm install &amp;&amp; npm run build</pre>' +
-  '<p>The CLI keeps serving the live data API in the meantime.</p></body>'
+  '<body style="font-family:system-ui;padding:48px;line-height:1.6">' +
+  '<h2>The pages are not built yet</h2>' +
+  '<p>Build them once, then reload:</p>' +
+  '<pre>npm run build:dash</pre></body>'
 
 function openBrowser(url: string): void {
   const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'start ""' : 'xdg-open'
   try {
-    exec(`${cmd} ${url}`)
+    exec(`${cmd} "${url}"`)
   } catch {
     /* user can open it manually */
   }
 }
 
-export function injectDashboardBootstrap(html: string, payload: unknown): string {
-  const json = JSON.stringify(payload)
-  if (json === undefined) throw new TypeError('dashboard bootstrap payload is not serializable')
-  // Keep the JSON safe at the boundary where it enters an HTML script. This is
-  // deliberately inside the helper so callers cannot forget the escape.
-  const safeJson = json.replace(/</g, String.fromCharCode(92) + 'u003c')
-  return html.replace('<script type="module"', () => `<script>window.__CODEBURN_BOOTSTRAP__=${safeJson}</script>\n    <script type="module"`)
+export function injectBoot(html: string, boot: unknown): string {
+  // Safe inside of a script element, whatever a project is called.
+  const json = JSON.stringify(boot).replace(/</g, '\\u003c')
+  return html.replace('</head>', () => `<script type="application/json" id="codeburn-boot">${json}</script>\n  </head>`)
 }
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1'])
@@ -118,12 +116,33 @@ export function isAllowedHost(hostHeader: string | undefined, allowedHosts: Read
   return LOOPBACK_HOSTS.has(name) || allowedHosts.has(name)
 }
 
-export function isAllowedOrigin(origin: string, allowedHosts: ReadonlySet<string>): boolean {
+/** The page itself: the very address the request went to, or a name given with --allowed-host. Another page on
+ *  this computer has the same name and another port, and is somebody else's. */
+export function isAllowedOrigin(origin: string, host: string | undefined, allowedHosts: ReadonlySet<string>): boolean {
   let url: URL
   try { url = new URL(origin) } catch { return false }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
-  const name = hostnameOf(url.host)
-  return LOOPBACK_HOSTS.has(name) || allowedHosts.has(name)
+  return url.host === host?.trim().toLowerCase() || allowedHosts.has(hostnameOf(url.host))
+}
+
+/// The days and the tool the command was started with. Without any it opens Today.
+function startOf({ period, provider, from, to }: { period: string; provider: string; from?: string; to?: string }): Boot['start'] {
+  const days = parseDateRangeFlags(from, to)
+  if (!days) periodInfoFromQuery({ period }, period)
+  if (period === 'today' && provider === 'all' && !days) return null
+  return { period, provider, range: days && { from: toDateString(days.start), to: toDateString(days.end) } }
+}
+
+/// The command line tool as the desktop app uses it: one process that stays, and one for whatever that can't answer.
+const OWN_TOOL: Tool & { start(): void; stop(): Promise<void> } = {
+  ...cli,
+  getQuota,
+  start: () => {
+    const own = [join(HERE, 'cli.js'), join(HERE, '..', 'dist', 'cli.js')].find(existsSync)
+    if (own) process.env['CODEBURN_BUNDLED_CLI'] = own
+    cli.startServe()
+  },
+  stop: cli.shutdownAll,
 }
 
 export async function runWebDashboard(opts: {
@@ -141,309 +160,113 @@ export async function runWebDashboard(opts: {
    * the authentication. Matched case-insensitively, without the port.
    */
   allowedHosts?: string[]
-}): Promise<Server> {
+}, tool: Tool & { start?(): void; stop?(): Promise<void> } = OWN_TOOL): Promise<Server> {
   const allowedHosts = new Set((opts.allowedHosts ?? []).map((h) => h.trim().toLowerCase()).filter(Boolean))
-  await loadPricing()
   const dashDir = resolveDashDir()
-
-  // Sharing this device serves the SANITIZED aggregate (no project names/paths
-  // or per-session detail), unlike the local /api/usage which shows everything.
-  const shareGetUsage = async (q: { period?: string; from?: string; to?: string }) => {
-    const periodInfo = periodInfoFromQuery(q, opts.period)
-    return sanitizeForSharing(await buildMenubarPayloadForRange(periodInfo, { provider: 'all', optimize: false }))
+  const boot: Boot = {
+    version,
+    platform: process.platform,
+    arch: process.arch,
+    start: startOf(opts),
   }
-  const share = new ShareController(shareGetUsage)
+  const accessOf = (full: boolean): Access => {
+    const scope = { project: opts.project, exclude: full ? opts.exclude : [] }
+    return { access: full ? 'full' : 'read', scope, id: createHash('sha256').update(JSON.stringify([homedir(), scope])).digest('base64url').slice(0, 12) }
+  }
+
+  // Sharing this device serves the SANITIZED aggregate: no project names or
+  // paths and no single sessions.
+  const share = new ShareController(async (q: { period?: string; from?: string; to?: string }) => {
+    await loadPricing()
+    return sanitizeForSharing(await buildMenubarPayloadForRange(periodInfoFromQuery(q, opts.period), { provider: 'all', optimize: false }))
+  })
   if (await loadShareAlways()) await share.start(true).catch(() => {})
+  const calls = createWebCalls({ tool, share, scope: { project: opts.project, exclude: opts.exclude }, version })
 
-  // The server is long-lived, so cache this machine's parsed payload (the CLI
-  // process cannot). Store the promise before any await so concurrent identical
-  // requests collapse into one parse instead of racing.
-  const localPayloadCache = new Map<string, { at: number; payload: Promise<MenubarPayload> }>()
-  const rebuildPayload = (key: string, period: string, provider: string, from?: string, to?: string): Promise<MenubarPayload> => {
-    const periodInfo = periodInfoFromQuery({ period, from, to }, opts.period)
-    const payload = buildMenubarPayloadForRange(periodInfo, { provider, project: opts.project, exclude: opts.exclude, optimize: false })
-    const now = Date.now()
-    localPayloadCache.set(key, { at: now, payload })
-    for (const [k, v] of localPayloadCache) if (now - v.at >= LOCAL_PAYLOAD_TTL_MS) localPayloadCache.delete(k)
-    void payload.catch(() => localPayloadCache.delete(key))
-    return payload
-  }
-  const getLocalPayload = (period: string, provider: string, from?: string, to?: string): Promise<MenubarPayload> => {
-    const key = `${period}|${provider}|${from ?? ''}|${to ?? ''}`
-    const hit = localPayloadCache.get(key)
-    if (hit && Date.now() - hit.at < LOCAL_PAYLOAD_TTL_MS) {
-      // Stale-while-revalidate: past 75% of the TTL, hand back the cached
-      // payload instantly and rebuild behind it, so the TTL expiry never
-      // lands its multi-second parse on a user's click.
-      if (Date.now() - hit.at > LOCAL_PAYLOAD_TTL_MS * 0.75) void rebuildPayload(key, period, provider, from, to).catch(() => {})
-      return hit.payload
-    }
-    return rebuildPayload(key, period, provider, from, to)
+  // Whoever has the key may change things until the command ends. The browser that is opened gets a code for one use
+  // in its place, because the address is in the list of running programs that everybody on the computer can read.
+  const key = randomBytes(32).toString('base64url')
+  let code: { text: string; until: number } | null = null
+  const isKey = (given: unknown): boolean => {
+    const own = Buffer.from(key), other = Buffer.from(String(given))
+    return own.length === other.length && timingSafeEqual(own, other)
   }
 
-  // Warm every period tab shortly after startup, sequentially, so the first
-  // click on 7d/30d/Month answers from the payload cache instead of paying a
-  // full parse. Lifetime is deliberately last-and-optional: it is the rarest
-  // tab and the costliest parse. Failures are ignored - a prefetch is never
-  // load-bearing.
-  const prefetchPeriods = async (): Promise<void> => {
-    for (const period of ['today', 'week', '30days', 'month', 'all', 'lifetime']) {
-      try { await getLocalPayload(period, opts.provider, opts.from, opts.to) } catch { /* not load-bearing */ }
-    }
+  const answerJson = (res: ServerResponse, status: number, value: unknown): void => {
+    res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' })
+    res.end(JSON.stringify(value))
   }
-  setTimeout(() => { void prefetchPeriods() }, 500)
+  const refuse = (res: ServerResponse, status: number, message: string): void => answerJson(res, status, { ok: false, error: { kind: 'bad-args', message } } satisfies Envelope)
 
-  // Context trees re-read a whole transcript (up to 100MB), so cache each by
-  // file version. Keyed on mtime: an active session invalidates itself.
-  const contextTreeCache = new Map<string, Promise<ContextTreeResult>>()
-  const getContextTree = (provider: ContextProvider, ref: SessionRef): Promise<ContextTreeResult> => {
-    const key = `${provider}:${ref.sessionId}:${ref.mtimeMs}`
-    const hit = contextTreeCache.get(key)
-    if (hit) {
-      // Re-insert so eviction is LRU rather than insertion order.
-      contextTreeCache.delete(key)
-      contextTreeCache.set(key, hit)
-      return hit
+  const answerApi = async (req: IncomingMessage, res: ServerResponse, path: string): Promise<void> => {
+    if (req.method !== 'POST') return refuse(res, 405, 'POST only')
+    if (!(req.headers['content-type'] ?? '').startsWith('application/json')) return refuse(res, 415, 'content-type must be application/json')
+    const given = req.headers[KEY_HEADER], full = isKey(given)
+    let body: Record<string, unknown>
+    try { body = await readJson(req) } catch (error) { return refuse(res, 400, (error as Error).message) }
+
+    if (path === '/api/access') {
+      const once = code !== null && Date.now() < code.until && body['once'] === code.text
+      if (once) code = null
+      return answerJson(res, 200, { ...accessOf(once || full), ...(once ? { key } : {}) } satisfies Access)
     }
-    const tree = contextSource(provider).then(source => source.build(ref))
-    contextTreeCache.set(key, tree)
-    void tree.catch(() => contextTreeCache.delete(key))
-    while (contextTreeCache.size > 12) {
-      const oldest = contextTreeCache.keys().next().value
-      if (oldest === undefined) break
-      contextTreeCache.delete(oldest)
+    // From an earlier run of the command. The page falls back to reading.
+    if (given !== undefined && !full) return refuse(res, 401, 'This key is no longer valid.')
+
+    if (path === '/api/export') {
+      if (!full) return refuse(res, 403, 'This page can only read.')
+      const file = await calls.download(body['format'], body['provider'])
+      if ('error' in file) return refuse(res, 409, file.error)
+      res.writeHead(200, { 'content-type': file.type, 'cache-control': 'no-store', 'content-disposition': `attachment; filename="${file.name}"` })
+      res.end(file.data)
+      return
     }
-    return tree
+    if (path === '/api/call') {
+      const line = (value: Line): void => { if (!res.writableEnded) res.write(`${JSON.stringify(value)}\n`) }
+      res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' })
+      const project = typeof body['project'] === 'string' ? body['project'] : null
+      line(await calls.answer(body['call'], body['args'], { full, project }, progress => line({ progress })))
+      res.end()
+      return
+    }
+    refuse(res, 404, 'unknown address')
   }
 
-  // Embed this machine's prewarmed payload in index.html for an instant first
-  // paint with no data round-trip. Only the local device is inlined: no remote
-  // network wait, and paired devices stream in via the live fetch right after.
-  const serveIndexHtml = async (res: import('http').ServerResponse, filePath: string): Promise<void> => {
-    const html = await readFile(filePath, 'utf8')
-    const payload = await getLocalPayload(opts.period, opts.provider, opts.from, opts.to)
-    const devices = [{ id: 'local', name: hostname(), local: true, payload }]
-    const injected = injectDashboardBootstrap(html, { devices })
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
-    res.end(injected)
+  const servePage = async (res: ServerResponse): Promise<void> => {
+    const html = dashDir ? injectBoot(await readFile(join(dashDir, 'index.html'), 'utf8'), boot) : NOT_BUILT_PAGE
+    res.writeHead(200, { 'content-type': CONTENT_TYPES['.html'], ...PAGE_HEADERS })
+    res.end(html)
   }
 
   const server = createServer(async (req, res) => {
     try {
-      const url = new URL(req.url ?? '/', 'http://localhost')
-
       // Loopback-only server. Reject any request not addressed to localhost
       // (defeats DNS rebinding, which would otherwise let a website you visit
-      // read your local usage) and any cross-origin request (CSRF). The local
-      // payload is unsanitized, so this guard is what keeps it on your machine.
+      // read your local usage) and any cross-origin request (CSRF).
       // --allowed-host adds exact hostnames for a reverse proxy that
       // authenticates; nothing else is let through.
-      const hostAllowed = isAllowedHost(req.headers.host, allowedHosts)
-      const origin = req.headers.origin
-      const originOk = !origin || isAllowedOrigin(origin, allowedHosts)
-      if (!hostAllowed || !originOk) {
-        res.writeHead(403, { 'content-type': 'text/plain' })
-        res.end('Forbidden')
+      const { host, origin } = req.headers
+      if (!isAllowedHost(host, allowedHosts) || (origin !== undefined && !isAllowedOrigin(origin, host, allowedHosts))) {
+        refuse(res, 403, 'codeburn web was not told about this address. Start it with --allowed-host and the name in the address bar.')
         return
       }
-
-      if (url.pathname === '/api/usage') {
-        const period = url.searchParams.get('period') ?? opts.period
-        const provider = toolOf(url.searchParams.get('provider') ?? opts.provider)
-        const from = url.searchParams.get('from') ?? opts.from
-        const to = url.searchParams.get('to') ?? opts.to
-        let payload
-        try {
-          payload = await getLocalPayload(period, provider, from, to)
-        } catch (err) {
-          if (!(err instanceof UsageQueryError)) throw err
-          writeJsonError(res, 400, err.message)
-          return
-        }
-        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-        res.end(JSON.stringify(payload))
+      const pathname = decodeURIComponent(new URL(req.url ?? '/', 'http://localhost').pathname)
+      if (pathname.startsWith('/api/')) {
+        await answerApi(req, res, pathname)
         return
       }
-
-      // This machine plus every paired device, each kept separate. Remote
-      // payloads arrive already sanitized (aggregate numbers only).
-      if (url.pathname === '/api/devices') {
-        const period = url.searchParams.get('period') ?? opts.period
-        const provider = toolOf(url.searchParams.get('provider') ?? opts.provider)
-        const from = url.searchParams.get('from') ?? opts.from
-        const to = url.searchParams.get('to') ?? opts.to
-        let results
-        try {
-          results = await pullDevices(() => getLocalPayload(period, provider, from, to), { period, from, to }, hostname(), {})
-        } catch (err) {
-          if (!(err instanceof UsageQueryError)) throw err
-          writeJsonError(res, 400, err.message)
-          return
-        }
-        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-        res.end(JSON.stringify({ devices: results }))
+      const filePath = dashDir ? normalize(join(dashDir, pathname)) : ''
+      // Every other address is a page, which finds its place by itself.
+      if (!dashDir || !filePath.startsWith(join(dashDir, 'assets') + sep)) {
+        await servePage(res)
         return
       }
-
-      // This device's own identity (name + fingerprint) for the pairing UI.
-      if (url.pathname === '/api/identity') {
-        const id = await loadOrCreateIdentity(getSharingDir())
-        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-        res.end(JSON.stringify({ name: id.name, fingerprint: id.fingerprint }))
-        return
-      }
-
-      // Discover devices currently sharing on the local network (mDNS). Each
-      // carries the confirm code to match, and whether it is already paired.
-      if (url.pathname === '/api/devices/scan') {
-        const dir = getSharingDir()
-        const id = await loadOrCreateIdentity(dir)
-        const pairedFps = new Set((await loadRemotes(dir)).map((r) => r.fingerprint))
-        const found = await browse(2500)
-        const list = found
-          .filter((d) => d.fingerprint !== id.fingerprint)
-          .map((d) => ({
-            name: d.name,
-            host: d.host,
-            port: d.port,
-            fingerprint: d.fingerprint,
-            code: pairingCode(id.fingerprint, d.fingerprint),
-            paired: pairedFps.has(d.fingerprint),
-          }))
-        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-        res.end(JSON.stringify({ found: list }))
-        return
-      }
-
-      // Pair with a chosen discovered device. Blocks until the other device
-      // approves (or declines / times out), then stores the link.
-      if (url.pathname === '/api/devices/pair' && req.method === 'POST') {
-        if (!(req.headers['content-type'] ?? '').includes('application/json')) {
-          res.writeHead(415, { 'content-type': 'application/json' })
-          res.end(JSON.stringify({ ok: false, error: 'content-type must be application/json' }))
-          return
-        }
-        const body = JSON.parse((await readBody(req)) || '{}') as { name: string; host: string; port: number; fingerprint: string }
-        try {
-          const device = await linkRemote(body)
-          res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
-          res.end(JSON.stringify({ ok: true, name: device.name }))
-        } catch (err) {
-          res.writeHead(409, { 'content-type': 'application/json; charset=utf-8' })
-          res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }))
-        }
-        return
-      }
-
-      // Share-this-device controls. Status carries the pending pairing requests
-      // so the SPA can poll one endpoint and surface approvals in the browser.
-      if (url.pathname === '/api/share/status') {
-        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-        res.end(JSON.stringify(await share.status()))
-        return
-      }
-      if (url.pathname === '/api/share/start' && req.method === 'POST') {
-        const body = JSON.parse((await readBody(req)) || '{}') as { always?: boolean }
-        let startError: string | undefined
-        try {
-          await share.start(!!body.always)
-          await saveShareAlways(!!body.always)
-        } catch (err) {
-          // e.g. EADDRINUSE when a CLI `codeburn share` already holds the port.
-          startError = err instanceof Error ? err.message : String(err)
-        }
-        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
-        res.end(JSON.stringify({ ...(await share.status()), error: startError }))
-        return
-      }
-      if (url.pathname === '/api/share/stop' && req.method === 'POST') {
-        await share.stop()
-        await saveShareAlways(false)
-        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
-        res.end(JSON.stringify(await share.status()))
-        return
-      }
-      // Session ids are resolved against the discovered session files only,
-      // never joined into a path from user input, and responses never carry
-      // local file paths.
-      if (url.pathname === '/api/context/sessions') {
-        const provider = url.searchParams.get('provider') ?? 'claude'
-        if (!isContextProvider(provider)) {
-          writeJsonError(res, 400, 'provider must be claude, codex or grok')
-          return
-        }
-        const refs = await (await contextSource(provider)).list(15)
-        const sessions = refs.map((r) => ({ provider, sessionId: r.sessionId, project: r.project, title: r.title, mtimeMs: r.mtimeMs, sizeBytes: r.sizeBytes }))
-        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-        res.end(JSON.stringify({ sessions }))
-        return
-      }
-      if (url.pathname === '/api/context/tree') {
-        const provider = url.searchParams.get('provider') ?? 'claude'
-        const id = url.searchParams.get('id') ?? ''
-        if (!isContextProvider(provider) || !id) {
-          writeJsonError(res, 400, 'provider (claude|codex|grok) and id are required')
-          return
-        }
-        // A source's find resolves an id prefix the same way
-        // `codeburn context <session>` does (see context-tree.ts's resolveSession) -
-        // trust that match instead of re-requiring the full id here, so a prefix
-        // that works on the CLI works through the API too.
-        const ref = await (await contextSource(provider)).find(id)
-        if (!ref) {
-          writeJsonError(res, 404, `no ${provider} session ${id}`)
-          return
-        }
-        const tree = await getContextTree(provider, ref)
-        const payload = {
-          ...tree,
-          session: { sessionId: tree.session.sessionId, project: tree.session.project, mtimeMs: tree.session.mtimeMs, sizeBytes: tree.session.sizeBytes },
-          effectiveRows: snapshotRows(tree.effective),
-          fullRows: snapshotRows(tree.full),
-          partRows: tree.parts ? partRows(tree.parts) : null,
-        }
-        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-        res.end(JSON.stringify(payload))
-        return
-      }
-
-      if (url.pathname === '/api/share/approve' && req.method === 'POST') {
-        const body = JSON.parse((await readBody(req)) || '{}') as { id?: string; approve?: boolean }
-        const ok = typeof body.id === 'string' && share.resolvePending(body.id, !!body.approve)
-        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
-        res.end(JSON.stringify({ ok }))
-        return
-      }
-
-      if (!dashDir) {
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-        res.end(NOT_BUILT_PAGE)
-        return
-      }
-
-      let pathname = decodeURIComponent(url.pathname)
-      if (pathname === '/' || pathname === '') pathname = '/index.html'
-      const filePath = normalize(join(dashDir, pathname))
-      if (filePath !== dashDir && !filePath.startsWith(dashDir + sep)) {
-        res.writeHead(403)
-        res.end('Forbidden')
-        return
-      }
-      try {
-        if (extname(filePath) === '.html') {
-          await serveIndexHtml(res, filePath)
-        } else {
-          const buf = await readFile(filePath)
-          res.writeHead(200, { 'content-type': CONTENT_TYPES[extname(filePath)] ?? 'application/octet-stream' })
-          res.end(buf)
-        }
-      } catch {
-        // Unknown path: serve index.html so the SPA can route it.
-        await serveIndexHtml(res, join(dashDir, 'index.html'))
-      }
+      const data = await readFile(filePath).catch(() => null)
+      res.writeHead(data ? 200 : 404, { 'content-type': data ? CONTENT_TYPES[extname(filePath)] ?? 'application/octet-stream' : 'text/plain', 'x-content-type-options': 'nosniff', ...(data ? { 'cache-control': 'public, max-age=31536000, immutable' } : {}) })
+      res.end(data ?? 'Not found')
     } catch (err) {
-      res.writeHead(500, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }))
+      if (!res.headersSent) refuse(res, err instanceof URIError ? 400 : 500, err instanceof Error ? err.message : String(err))
+      else res.end()
     }
   })
 
@@ -460,23 +283,18 @@ export async function runWebDashboard(opts: {
   // Durable handler so a post-bind socket error never crashes the process.
   server.on('error', () => {})
 
-  void Promise.resolve().then(() => getLocalPayload(opts.period, opts.provider, opts.from, opts.to)).catch(() => {})
-
   const url = `http://127.0.0.1:${port}`
-  if (!dashDir) {
-    process.stdout.write(`\n  Dashboard UI is not built. Run: cd dash && npm install && npm run build\n`)
+  if (!dashDir) process.stdout.write('\n  The pages are not built. Run: npm run build:dash\n')
+  process.stdout.write(`\n  CodeBurn is at ${url}/#key=${key}\n  Whoever opens this address can also change settings. Without the part after # it only shows the numbers.\n  Press Ctrl+C to stop.\n\n`)
+  if (opts.open) {
+    code = { text: randomBytes(24).toString('base64url'), until: Date.now() + CODE_LASTS_MS }
+    openBrowser(`${url}/#once=${code.text}`)
   }
-  process.stdout.write(`\n  CodeBurn dashboard at ${url}\n  Press Ctrl+C to stop.\n\n`)
-  if (opts.open) openBrowser(url)
+  tool.start?.()
 
-  // Withdraw the mDNS advertisement and close the share server cleanly on exit.
-  process.on('SIGINT', () => {
-    void share.stop().finally(() => process.exit(0))
-  })
-
+  // Withdraw the mDNS advertisement, close the share server and end the resident tool.
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+    process.once(signal, () => { void Promise.allSettled([share.stop(), tool.stop?.()]).then(() => process.exit(0)) })
+  }
   return server
-
-  await new Promise<never>(() => {
-    /* run until interrupted */
-  })
 }

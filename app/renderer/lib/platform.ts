@@ -26,6 +26,17 @@ export function isIdeHost(): boolean {
   return (window as unknown as { codeburn?: { host?: string } }).codeburn?.host === 'vscode'
 }
 
+/** True in a browser, on a page of `codeburn web`. */
+export function isWebHost(): boolean {
+  if (typeof window === 'undefined') return false
+  return window.codeburn?.host === 'web'
+}
+
+/** False only on a page of `codeburn web` that was opened without the key: it shows numbers and changes nothing. */
+export function mayChange(): boolean {
+  return typeof window === 'undefined' || window.codeburn?.access !== 'read'
+}
+
 /** The version shown to people: the extension's own inside an editor, where
  *  package.json's is the bundled CLI's, and the app's everywhere else. */
 export function displayVersion(): string {
@@ -65,8 +76,8 @@ export function shortcutLabel(key: string): string {
  * as Ctrl+Alt, and Ctrl+Alt+<key> must not hijack a typed character.
  */
 export function isModifierChord(event: { metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }): boolean {
-  // Every chord the app binds (1-9, R, B, comma) is already an editor command.
-  if (isIdeHost()) return false
+  // Every chord the app binds (1-9, R, B, comma) is already a command of the editor or the browser.
+  if (isIdeHost() || isWebHost()) return false
   if (event.altKey || event.shiftKey) return false
   return isMacPlatform() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
 }

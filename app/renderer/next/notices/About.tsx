@@ -7,10 +7,10 @@ import { useEscape } from '../../hooks/useEscape'
 import { useUpdateStatus } from '../../hooks/useUpdateStatus'
 import { t } from '../../i18n'
 import { BUILD_STAMP } from '../../lib/build'
-import { displayVersion } from '../../lib/platform'
+import { displayVersion, isWebHost } from '../../lib/platform'
 import { Icon } from '../icons'
 import { Outside } from '../Outside'
-import { Updates } from '../settings/About'
+import { Updates, WebUpdate } from '../settings/About'
 import { useAlone } from './useAlone'
 import './notices.css'
 
@@ -34,7 +34,7 @@ export function About({ onClose }: { onClose: () => void }) {
         <ul aria-label={t('shared.aboutModal.linksTitle')}>
           {SOCIALS.map(({ label, url }) => <li key={label}><Outside url={url}>{label}</Outside></li>)}
         </ul>
-        <div><Updates update={update} /></div>
+        <div>{isWebHost() ? <WebUpdate /> : <Updates update={update} />}</div>
         <p className="cb-hint">{t('shared.aboutModal.developedBy')}</p>
       </div>
     </div>,

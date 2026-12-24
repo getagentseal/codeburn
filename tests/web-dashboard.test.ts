@@ -1,184 +1,199 @@
-import { mkdtemp, rm } from 'fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'fs/promises'
+import { request, type Server } from 'http'
+import type { AddressInfo } from 'net'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import type { AddressInfo } from 'net'
-import { request, type Server } from 'http'
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
-import { injectDashboardBootstrap, isAllowedHost, isAllowedOrigin, runWebDashboard } from '../src/web-dashboard.js'
+import { KEY_CALLS } from '../app/renderer/web/calls.js'
+import { injectBoot, isAllowedHost, isAllowedOrigin, runWebDashboard } from '../src/web-dashboard.js'
 import { setHome } from './setup/home.js'
 
-describe('web dashboard bootstrap injection', () => {
-  it('keeps replacement syntax in a payload value literal', () => {
-    const payloadValue = "$`|$'|$&|$1"
-    const payload = { devices: [{ name: payloadValue }] }
-    const html = '<!doctype html><script type="module" src="/app.js"></script>'
+const opened = vi.hoisted(() => [] as string[])
+vi.mock('child_process', async original => ({ ...await original<typeof import('child_process')>(), exec: (command: string) => { opened.push(command) } }))
 
-    const injected = injectDashboardBootstrap(html, payload)
+const START = { period: 'today', provider: 'all', project: [] as string[], exclude: [] as string[], port: 0, open: false }
+const JSON_TYPE = { 'content-type': 'application/json' }
+const PAGE = '<!doctype html><html><head><title>CodeBurn</title></head><body></body></html>'
 
-    expect(injected).toContain(`window.__CODEBURN_BOOTSTRAP__=${JSON.stringify(payload)}</script>`)
-    expect(injected).toContain(`"name":"${payloadValue}"`)
-  })
+const asked: string[][] = []
+const tool = {
+  spawnCli: async (args: string[]) => { asked.push(args); return [] },
+  spawnCliAction: async (args: string[]) => {
+    asked.push(args)
+    const saved = join(args[args.indexOf('-o') + 1] ?? '', 'codeburn-export-2026-12-22')
+    if (args[0] === 'export') { await mkdir(saved); await writeFile(join(saved, 'summary.csv'), 'cost\n1\n') }
+    return { ok: true, stdout: `Exported (Today) to: ${saved}\n`, stderr: '', code: 0 }
+  },
+  stopYield: () => {},
+  resolveCodeburnPath: () => null,
+  getQuota: async () => [],
+} as unknown as NonNullable<Parameters<typeof runWebDashboard>[1]>
 
-  it('escapes script-closing payload values and preserves the served bootstrap payload', () => {
-    const hostileName = '</script><script>globalThis.bootstrapPwned = true</script>'
-    const payload = {
-      devices: [{
-        id: 'local',
-        name: hostileName,
-        payload: { current: { topProjects: [{ name: hostileName }] } },
-      }],
-    }
-    const html = '<!doctype html><script type="module" src="/app.js"></script>'
+let folder: string
+const before = { home: process.env['HOME'], cache: process.env['CODEBURN_CACHE_DIR'], dash: process.env['CODEBURN_DASH_DIR'] }
+process.setMaxListeners(40)
+const listeners = ['SIGINT', 'SIGTERM', 'SIGHUP'].map(signal => [signal, process.listeners(signal as NodeJS.Signals)] as const)
+const servers: Server[] = []
 
-    const servedHtml = injectDashboardBootstrap(html, payload)
-    const marker = 'window.__CODEBURN_BOOTSTRAP__='
-    const start = servedHtml.indexOf(marker) + marker.length
-    const end = servedHtml.indexOf('</script>', start)
-    const serialized = servedHtml.slice(start, end)
+async function start(opts: Partial<typeof START & { allowedHosts: string[]; from: string; to: string }> = {}) {
+  const said: string[] = []
+  const write = vi.spyOn(process.stdout, 'write').mockImplementation(text => { said.push(String(text)); return true })
+  const server = await runWebDashboard({ ...START, ...opts }, tool).finally(() => write.mockRestore())
+  servers.push(server)
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`, key = /#key=(\S+)/.exec(said.join(''))![1]!
+  const post = (path: string, body: unknown, headers: Record<string, string> = {}) => fetch(base + path, { method: 'POST', headers: { ...JSON_TYPE, ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body) })
+  return { base, key, post, withKey: { 'x-codeburn-key': key }, call: async (call: string, args: unknown[], headers?: Record<string, string>, project?: string) => JSON.parse((await (await post('/api/call', { call, args, project }, headers)).text()).trim().split('\n').at(-1)!) }
+}
 
-    expect(serialized).not.toContain('</script')
-    expect(serialized).toContain('\\u003c/script>')
-    expect(JSON.parse(serialized)).toEqual(payload)
+beforeAll(async () => {
+  folder = await mkdtemp(join(tmpdir(), 'codeburn-web-'))
+  await mkdir(join(folder, 'dash', 'assets'), { recursive: true })
+  await writeFile(join(folder, 'dash', 'index.html'), PAGE)
+  await writeFile(join(folder, 'dash', 'secret.txt'), 'outside of assets')
+  await writeFile(join(folder, 'dash', 'assets', 'index-1.js'), 'export {}')
+  setHome(folder)
+  process.env['CODEBURN_CACHE_DIR'] = join(folder, 'cache')
+  process.env['CODEBURN_DASH_DIR'] = join(folder, 'dash')
+})
+
+afterAll(async () => {
+  await Promise.all(servers.map(server => new Promise(resolve => { server.close(resolve); server.closeAllConnections() })))
+  for (const [signal, own] of listeners) for (const listener of process.listeners(signal as NodeJS.Signals)) if (!own.includes(listener)) process.off(signal, listener)
+  setHome(before.home)
+  for (const [name, value] of [['CODEBURN_CACHE_DIR', before.cache], ['CODEBURN_DASH_DIR', before.dash]] as const) if (value === undefined) delete process.env[name]; else process.env[name] = value
+  await rm(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+})
+
+describe('what codeburn web writes into its page', () => {
+  it('keeps any text, without ending the script it stands in', () => {
+    const boot = { start: { provider: "</script><script>alert(1)</script> $` $' $& $1" } }
+    const html = injectBoot(PAGE, boot), text = html.split('id="codeburn-boot">')[1]!.split('</script>')[0]!
+    expect(JSON.parse(text)).toEqual(boot)
+    expect(html.match(/<\/script>/g)).toHaveLength(1)
   })
 })
 
-// Regression guard for the original bug: a bad `period` query used to hit
-// process.exit(1) and kill the long-running dashboard server. The handlers must
-// now answer 400 and keep serving.
-describe('web dashboard server: invalid query returns 400 without exiting', () => {
-  let server: Server
-  let base: string
-  let homeDir: string
-  let cacheDir: string
-  const prevHome = process.env['HOME']
-  const prevCache = process.env['CODEBURN_CACHE_DIR']
+describe('who may address codeburn web', () => {
+  const none = new Set<string>(), proxied = new Set(['dash.example.org'])
 
-  beforeAll(async () => {
-    homeDir = await mkdtemp(join(tmpdir(), 'codeburn-web-home-'))
-    cacheDir = await mkdtemp(join(tmpdir(), 'codeburn-web-cache-'))
-    setHome(homeDir)
-    process.env['CODEBURN_CACHE_DIR'] = cacheDir
-    server = await runWebDashboard({
-      period: 'today', provider: 'all', project: [], exclude: [], port: 0, open: false,
-    })
-    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
-  })
-
-  afterAll(async () => {
-    await new Promise<void>((resolve) => server.close(() => resolve()))
-    if (prevHome === undefined) setHome(undefined)
-    else setHome(prevHome)
-    if (prevCache === undefined) delete process.env['CODEBURN_CACHE_DIR']
-    else process.env['CODEBURN_CACHE_DIR'] = prevCache
-    await rm(homeDir, { recursive: true, force: true })
-    await rm(cacheDir, { recursive: true, force: true })
-  })
-
-  it('answers 400 for an invalid /api/usage period and keeps serving', async () => {
-    const bad = await fetch(`${base}/api/usage?period=garbage`)
-    expect(bad.status).toBe(400)
-    expect((await bad.json() as { error: string }).error).toMatch(/Unknown period "garbage"/)
-
-    // The bug was process.exit; if it regressed, this test process would die.
-    // A successful follow-up request proves the server survived the bad one.
-    const ok = await fetch(`${base}/api/usage?period=today`)
-    expect(ok.status).toBe(200)
-    const payload = await ok.json() as { history: { timeline?: { bucketMinutes: number; points: unknown[] } } }
-    expect(payload.history.timeline?.bucketMinutes).toBe(15)
-    expect(Array.isArray(payload.history.timeline?.points)).toBe(true)
-  })
-
-  it('answers 400 for an invalid /api/devices period', async () => {
-    const bad = await fetch(`${base}/api/devices?period=garbage`)
-    expect(bad.status).toBe(400)
-    expect((await bad.json() as { error: string }).error).toMatch(/Unknown period "garbage"/)
-  })
-})
-
-describe('web dashboard host and origin guard', () => {
-  const none = new Set<string>()
-  const proxied = new Set(['dash.example.org'])
-
-  it('accepts only loopback names by default', () => {
-    for (const h of ['127.0.0.1:4747', 'localhost', 'LOCALHOST:80', '[::1]:4747', '::1']) {
-      expect(isAllowedHost(h, none), h).toBe(true)
-    }
-    for (const h of ['dash.example.org', 'evil.example', '127.0.0.1.evil.example', '', undefined]) {
-      expect(isAllowedHost(h, none), String(h)).toBe(false)
-    }
+  it('accepts only names of this computer by default', () => {
+    for (const host of ['127.0.0.1:4747', 'localhost', 'LOCALHOST:80', '[::1]:4747', '::1']) expect(isAllowedHost(host, none), host).toBe(true)
+    for (const host of ['dash.example.org', 'evil.example', '127.0.0.1.evil.example', '', undefined]) expect(isAllowedHost(host, none), String(host)).toBe(false)
   })
 
   it('accepts an --allowed-host name with any port, and nothing that merely contains it', () => {
-    expect(isAllowedHost('dash.example.org:8443', proxied)).toBe(true)
-    expect(isAllowedHost('DASH.example.org', proxied)).toBe(true)
-    expect(isAllowedHost('dash.example.org.evil.example', proxied)).toBe(false)
-    expect(isAllowedHost('evil-dash.example.org', proxied)).toBe(false)
+    for (const host of ['dash.example.org:8443', 'DASH.example.org']) expect(isAllowedHost(host, proxied), host).toBe(true)
+    for (const host of ['dash.example.org.evil.example', 'evil-dash.example.org']) expect(isAllowedHost(host, proxied), host).toBe(false)
   })
 
-  it('checks the Origin the same way, http and https only', () => {
-    expect(isAllowedOrigin('http://127.0.0.1:4747', none)).toBe(true)
-    expect(isAllowedOrigin('https://dash.example.org:8443', none)).toBe(false)
-    expect(isAllowedOrigin('https://dash.example.org:8443', proxied)).toBe(true)
-    expect(isAllowedOrigin('https://evil.example', proxied)).toBe(false)
-    expect(isAllowedOrigin('file://dash.example.org', proxied)).toBe(false)
-    expect(isAllowedOrigin('null', proxied)).toBe(false)
+  it('takes a page from elsewhere for a stranger, also one on another port of this computer', () => {
+    const at = '127.0.0.1:4747'
+    expect(isAllowedOrigin('http://127.0.0.1:4747', at, none)).toBe(true)
+    for (const origin of ['http://127.0.0.1:3000', 'http://localhost:4747', 'https://dash.example.org', 'null', 'file:///x']) expect(isAllowedOrigin(origin, at, none), origin).toBe(false)
+    expect(isAllowedOrigin('https://dash.example.org:8443', 'dash.example.org', proxied)).toBe(true)
+    for (const origin of ['https://evil.example', 'file://dash.example.org', 'null']) expect(isAllowedOrigin(origin, 'dash.example.org', proxied), origin).toBe(false)
+  })
+
+  it('refuses every request that names another address, the page included', async () => {
+    const { base, key } = await start({ allowedHosts: ['dash.example.org'] })
+    // fetch() may not set Host.
+    const status = (path: string, headers: Record<string, string>, method = 'GET') => new Promise<number>((resolve, reject) => {
+      const req = request(base + path, { method, headers }, res => { res.resume(); resolve(res.statusCode ?? 0) })
+      req.on('error', reject)
+      req.end(method === 'POST' ? '{}' : undefined)
+    })
+    const api = { ...JSON_TYPE, 'x-codeburn-key': key }
+    expect(await status('/', { host: 'dash.example.org' })).toBe(200)
+    expect(await status('/', { host: 'evil.example' })).toBe(403)
+    expect(await status('/api/access', { ...api, host: 'dash.example.org:8443', origin: 'https://dash.example.org:8443' }, 'POST')).toBe(200)
+    expect(await status('/api/access', { ...api, host: 'dash.example.org', origin: 'https://evil.example' }, 'POST')).toBe(403)
+    expect(await status('/api/access', { ...api, origin: 'http://127.0.0.1:3000' }, 'POST')).toBe(403)
   })
 })
 
-describe('web dashboard server behind a reverse proxy', () => {
-  let server: Server
-  let port: number
-  let homeDir: string
-  let cacheDir: string
-  const prevHome = process.env['HOME']
-  const prevCache = process.env['CODEBURN_CACHE_DIR']
-
-  // fetch() may not set Host, so use http.request to play the proxy.
-  const get = (path: string, headers: Record<string, string>): Promise<number> =>
-    new Promise((resolve, reject) => {
-      const req = request({ host: '127.0.0.1', port, path, headers }, (res) => {
-        res.resume()
-        resolve(res.statusCode ?? 0)
-      })
-      req.on('error', reject)
-      req.end()
-    })
-
-  beforeAll(async () => {
-    homeDir = await mkdtemp(join(tmpdir(), 'codeburn-web-home-'))
-    cacheDir = await mkdtemp(join(tmpdir(), 'codeburn-web-cache-'))
-    setHome(homeDir)
-    process.env['CODEBURN_CACHE_DIR'] = cacheDir
-    server = await runWebDashboard({
-      period: 'today', provider: 'all', project: [], exclude: [], port: 0, open: false,
-      allowedHosts: ['dash.example.org'],
-    })
-    port = (server.address() as AddressInfo).port
+describe('the pages', () => {
+  it('answers every address with the page, which may not load or be framed from elsewhere', async () => {
+    const { base } = await start()
+    for (const path of ['/', '/sessions/abc?period=week', '/secret.txt', '/index.html', '/assets/..%2fsecret.txt', '/%2e%2e/%2e%2e/etc/passwd']) {
+      const answer = await fetch(base + path)
+      expect([path, answer.status, (await answer.text()).includes('codeburn-boot')]).toEqual([path, 200, true])
+      expect(answer.headers.get('content-security-policy')).toMatch(/default-src 'self'.*frame-ancestors 'self'/)
+    }
+    expect((await fetch(`${base}/assets/index-1.js`)).headers.get('content-type')).toMatch(/javascript/)
+    expect((await fetch(`${base}/assets/index-2.js`)).status).toBe(404)
+    expect((await fetch(`${base}/%zz`)).status).toBe(400)
   })
 
-  afterAll(async () => {
-    await new Promise<void>((resolve) => server.close(() => resolve()))
-    if (prevHome === undefined) setHome(undefined)
-    else setHome(prevHome)
-    if (prevCache === undefined) delete process.env['CODEBURN_CACHE_DIR']
-    else process.env['CODEBURN_CACHE_DIR'] = prevCache
-    await rm(homeDir, { recursive: true, force: true })
-    await rm(cacheDir, { recursive: true, force: true })
+  it('tells the page the days and the tool the command was started with, and nothing of what it leaves out', async () => {
+    const { base, post, withKey } = await start({ period: 'month', provider: 'codex', exclude: ['secret-client'] })
+    const html = await (await fetch(base)).text()
+    expect(html).toContain('"start":{"period":"month","provider":"codex","range":null}')
+    expect(html).not.toContain('secret-client')
+    expect(await (await post('/api/access', {})).text()).not.toContain('secret-client')
+    expect(await (await post('/api/access', {}, withKey)).json()).toMatchObject({ access: 'full', scope: { exclude: ['secret-client'] } })
   })
 
-  it('serves a request addressed to the allowed host', async () => {
-    expect(await get('/api/usage?period=today', { host: 'dash.example.org:8443' })).toBe(200)
-    expect(await get('/api/usage?period=today', {
-      host: 'dash.example.org:8443', origin: 'https://dash.example.org:8443',
-    })).toBe(200)
+  it('does not start with days that make no sense', async () => {
+    await expect(start({ period: 'garbage' })).rejects.toThrow(/Unknown period "garbage"/)
+    await expect(start({ from: '2026-13-45' })).rejects.toThrow()
+  })
+})
+
+describe('the key of codeburn web', () => {
+  it('lets a visitor without it only read', async () => {
+    const { post, call, withKey } = await start()
+    expect(await (await post('/api/access', {})).json()).toMatchObject({ access: 'read' })
+    expect(await (await post('/api/access', {}, withKey)).json()).toMatchObject({ access: 'full' })
+    asked.length = 0
+    for (const name of KEY_CALLS) expect(await call(name, ['claude', 'x']), name).toMatchObject({ ok: false, error: { message: expect.stringMatching(/can only read/) } })
+    expect((await post('/api/export', { format: 'csv' })).status).toBe(403)
+    expect(asked).toEqual([])
+    expect(await call('setCurrency', ['EUR'], withKey)).toMatchObject({ ok: true })
+    expect(asked).toEqual([['currency', 'EUR']])
   })
 
-  it('still refuses other hosts and cross-origin requests', async () => {
-    expect(await get('/api/usage?period=today', { host: 'evil.example' })).toBe(403)
-    expect(await get('/api/usage?period=today', {
-      host: 'dash.example.org', origin: 'https://evil.example',
-    })).toBe(403)
+  it('knows no call but the ones listed, with the key either', async () => {
+    const { call, withKey } = await start()
+    for (const name of ['exportData', 'chooseDirectory', 'installUpdate', 'constructor', '__proto__', 'toString', undefined]) expect(await call(name as string, [], withKey), name).toMatchObject({ ok: false, error: { message: expect.stringMatching(/unknown call/) } })
+  })
+
+  it('refuses the key of an earlier run, so that the page can say so', async () => {
+    const { post } = await start(), { key } = await start()
+    for (const stale of [key, 'x', '']) expect((await post('/api/call', { call: 'getLanguage', args: [] }, { 'x-codeburn-key': stale })).status, stale).toBe(401)
+  })
+
+  it('gives the browser it opens a code that works once', async () => {
+    const { post, key } = await start({ open: true }), command = opened.at(-1)!
+    expect(command).not.toContain(key)
+    const once = /#once=([\w-]+)/.exec(command)![1]
+    expect(await (await post('/api/access', { once: 'other' })).json()).toMatchObject({ access: 'read' })
+    expect(await (await post('/api/access', { once })).json()).toMatchObject({ access: 'full', key })
+    expect(await (await post('/api/access', { once })).json()).toEqual(expect.not.objectContaining({ key }))
+  })
+
+  it('has no code when it opens no browser', async () => {
+    const { post } = await start()
+    for (const once of [null, undefined, '', 'null']) expect(await (await post('/api/access', { once })).json()).toMatchObject({ access: 'read' })
+  })
+})
+
+describe('the calls of a page', () => {
+  it('takes only JSON, which a form of another page cannot send, and goes on after a broken request', async () => {
+    const { base, post, call } = await start()
+    expect((await fetch(`${base}/api/call`)).status).toBe(405)
+    expect((await post('/api/call', '{}', { 'content-type': 'text/plain' })).status).toBe(415)
+    for (const body of ['{', '[]', '"x"', 'null']) expect((await post('/api/call', body)).status, body).toBe(400)
+    expect((await post('/api/nothing', {})).status).toBe(404)
+    expect(await call('getSessions', ['garbage', 'all'])).toMatchObject({ ok: false, error: { kind: 'bad-args' } })
+    expect(await call('getSessions', ['week', 'all'])).toEqual({ ok: true, value: [] })
+  })
+
+  it('sends the tables as one archive', async () => {
+    const { post, withKey } = await start()
+    const answer = await post('/api/export', { format: 'csv', provider: 'all' }, withKey)
+    expect(answer.headers.get('content-disposition')).toBe('attachment; filename="codeburn-export-2026-12-22.zip"')
+    expect(Buffer.from(await answer.arrayBuffer()).subarray(0, 4).toString('latin1')).toBe('PK\x03\x04')
   })
 })

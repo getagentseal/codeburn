@@ -17,7 +17,7 @@ Security reports are welcome for:
 - The Windows app (`windows/`)
 - The VS Code extension (`vscode/`)
 - The GNOME extension (`gnome/`)
-- The web dashboard (`dash/`)
+- The web dashboard (`src/web-dashboard.ts`, `src/web-calls.ts` and `app/renderer/web/`)
 - CI/CD workflows (`.github/workflows/`)
 
 ## Release Integrity
