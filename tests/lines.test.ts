@@ -737,6 +737,14 @@ const CASES: Array<[name: string, want: string[], make: (run: Run, dir: string) 
     commit(dir, '2026-04-12', { 'mine.ts': 5 })
     return run(beside(dir, '2026-04-12'))
   }],
+  ['a block of somebody else, there a second time after the person took it over', ['2/2, 6 lines left'], (run, dir) => {
+    const block = Array.from({ length: 6 }, (_, i) => `const billing${i} = readInvoice(${i})\n`).join('')
+    put(dir, { 'a.ts': `one\n${block}three\n` })
+    commit(dir, '2026-04-10', {}, 'main', BO)
+    put(dir, { 'a.ts': `one\n${block}three\nmine\n${block}mine too\n` })
+    commit(dir, '2026-04-12', {})
+    return run(beside(dir, '2026-04-12'))
+  }],
   ...(['squashed', 'merged'] as const).map((how): typeof CASES[number] => [`a branch of somebody else squashed into the person's own, that one ${how}`, ['5/5, 1 others'], (run, dir) => {
     commit(dir, '2026-04-10', { 'bo.ts': 800 }, 'bo', BO)
     git(dir, ['switch', '-q', 'main'])

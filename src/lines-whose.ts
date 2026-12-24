@@ -374,11 +374,17 @@ class History {
           telling.set(first, (telling.get(first) ?? 0) + (near(i).includes(line) ? TELLING : text % 16))
         }
       }
-      return [{ file, lines, texts, pool, places, free, near, keep, had: new Set(old.flatMap(lines => lines ?? [])) }]
+      /** Whether somebody else was the first to write such a line here, and beside the same line: it is a copy of theirs. */
+      const isCopy = (i: number) => {
+        const [twin] = pool.get(texts[i]!) ?? []
+        return twin !== undefined && texts[i]! % 16 >= TELLING && isNobodys(this.first[twin]!.commit)
+          && (this.text[this.above[twin]!] === texts[up[i]!] || this.text[this.below[twin]!] === texts[down[i]!])
+      }
+      return [{ file, lines, texts, pool, places, free, near, isCopy, keep, had: new Set(old.flatMap(lines => lines ?? [])) }]
     })
     const brought = this.broughtBy(commit, [...telling].flatMap(([first, letters]) => letters >= TELLING ? [first] : []))
 
-    for (const { file, lines, texts, pool, places, free, near, keep, had } of changes) {
+    for (const { file, lines, texts, pool, places, free, near, isCopy, keep, had } of changes) {
       this.turn++
       const isFree = (line: number) => this.seen[line] !== this.turn
       const put = (i: number, line: number | undefined) => {
@@ -409,7 +415,7 @@ class History {
       take((_, first) => brought.has(first))
       for (const i of places) if (lines[i] === NEW) {
         const text = texts[i]!, count = this.times.get(text) ?? 0, line = this.first.push(file) - 1
-        const isUnsure = !commit.theirs && ((count === 1 && free.get(text)!.lying.some(isFree)) || near(i).some(other => isFree(other) && isChance(other)))
+        const isUnsure = !commit.theirs && ((count === 1 && free.get(text)!.lying.some(isFree)) || isCopy(i) || near(i).some(other => isFree(other) && isChance(other)))
         this.text.push(text)
         this.marks.push(isUnsure ? UNSURE : 0)
         this.times.set(text, count + 1)
