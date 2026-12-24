@@ -1,23 +1,23 @@
-import { readdir, readFile } from 'fs/promises'
+import { closeSync, openSync, readFileSync } from 'fs'
+import { readdir } from 'fs/promises'
 import { basename, join } from 'path'
 
 import { isBackgroundKey } from './claude-background.js'
-import { readSessionLines } from './fs-utils.js'
 import { calculateCost, discountFactors, getShortModelName, NO_DISCOUNT } from './models.js'
 import {
   claudeBackgroundCalls,
   collectSessionMeta,
-  collectToolResultMeta,
   compactEntry,
   dedupeStreamingMessageIds,
   emptySessionMeta,
   groupIntoTurns,
-  parseJsonlLine,
-  type ToolResultMeta,
 } from './parser.js'
 import { callCommands, createHead, ghPrCommands, isCommit, namedPrNumber, pushes, readPrNumbers, readsCode, rounds } from './pr-signals.js'
+import { eachEntry, entryAt, type LinePlace } from './session-lines.js'
 import { cleanSessionProjectLabel, sessionCacheHitPercent } from './sessions-report.js'
 import { estimateTokensFromChars } from './token-estimate.js'
+import { currentUsageSnapshot } from './db/context.js'
+import type { PageQuestion } from './db/session-page.js'
 import type { CallFailure, CostBasis, JournalEntry, ParsedApiCall } from './types.js'
 
 // One Claude Code session, read on demand: where its money went, prompt by
@@ -92,6 +92,10 @@ export type WhyTurn = {
   /// How often the prompt was run (Grok Build), when more than once.
   attempts?: number
   truncatedSteps?: number
+  /// Its steps and helpers are left out, and `--prompt` gives them.
+  later?: true
+  /// Opened by itself, it was still too large for the detail of every step.
+  detailsOmitted?: true
 }
 type Base = { id: string; turn?: number; step?: number; usd: number | null; share: number | null }
 export type WhyFinding = Base & (
@@ -150,7 +154,15 @@ export type SessionWhy = {
   context?: WhyContext
   /// The goal set in the chat (Grok Build).
   goal?: WhyGoal
+  /// The log is deleted: this is what the database holds.
+  textGone?: true
 }
+
+/// `--by-prompt`: the steps of a prompt come when it is opened. The PR work of a
+/// session with very many helper calls has a question of its own.
+export type SessionPage = Omit<SessionWhy, 'prWork'> & { prWork?: WhyPrWork }
+/// `--stored`: the figures of the last update, shown while a very long log is read. Its prompts are not known yet.
+export type SessionFacts = Pick<SessionWhy, 'sessionId' | 'title' | 'project' | 'startedAt' | 'endedAt' | 'cost' | 'backgroundCost' | 'calls' | 'parts' | 'tokens' | 'models' | 'helperCost' | 'helperCount'>
 
 // ── redaction and caps ──────────────────────────────────────────────────
 
@@ -339,7 +351,7 @@ export function sumParts(calls: ParsedApiCall[]): { parts: WhyParts; tokens: Why
   return { parts, tokens }
 }
 
-const costOf = (calls: ParsedApiCall[]) => calls.reduce((s, c) => s + c.costUSD, 0)
+export const costOf = (calls: ParsedApiCall[]) => calls.reduce((s, c) => s + c.costUSD, 0)
 
 export const cacheSavingOf = (calls: ParsedApiCall[]) =>
   calls.reduce((s, c) => s + priceFor(c, c.usage.cacheReadInputTokens, 0, 0, 0) - priceFor(c, 0, 0, 0, c.usage.cacheReadInputTokens), 0)
@@ -364,8 +376,9 @@ function repriced(calls: ParsedApiCall[]): WhyAlt | null {
 
 // ── transcript reading ─────────────────────────────────────────────────
 
-type ToolUse = { id: string; name: string; input: Record<string, unknown>; ts: number; label?: string; detail?: WhyDetail | null }
+type ToolUse = { id: string; name: string; input: Record<string, unknown>; ts: number; at?: LinePlace; label?: string; detail?: WhyDetail | null }
 type Result = {
+  at?: LinePlace
   ts: number; isError: boolean; text: string; tur: Record<string, unknown>; chars: number; error?: WhyError
   /// The user turned the call down or stopped it, where the text does not say so.
   userStopped?: boolean
@@ -376,11 +389,15 @@ type Msg = { firstTs: number; lastTs: number; toolUses: ToolUse[] }
 type HandBack = { ts: number; deliveredTs: number | null; status: string; chars: number }
 type Read = {
   calls: ParsedApiCall[]
-  background: ParsedApiCall[]
+  /** The calls Claude Code billed beyond its logs, given the calls of the helper logs by path. */
+  readBackground: (subagents: Pick<ReadonlyMap<string, ParsedApiCall[]>, 'get'>) => Promise<ParsedApiCall[]>
+  /** Where the last total of the session ends in the log, 0 without one. What was billed beyond the logs comes from those. */
+  totalsUpTo: number
   turns: ReturnType<typeof groupIntoTurns>
   msgs: Map<string, Msg>
   results: Map<string, Result>
   inputs: Array<{ ts: number; kind: 'tool' | 'message' }>
+  earliestInputs?: number[]
   durations: Array<{ ts: number; ms: number }>
   compactions: number[]
   pastes: Map<number, number>
@@ -390,11 +407,6 @@ type Read = {
   spawnLinks: Record<string, string>
   spawnIds: string[]
   handBacks: Map<string, HandBack>
-}
-
-const MAX_CONTENT_LINE_BYTES = 64 * 1024 * 1024
-function fullEntry(line: Buffer): JournalEntry | null {
-  try { return JSON.parse(line.toString('utf-8')) as JournalEntry } catch { return null }
 }
 
 const ms = (ts: unknown) => (typeof ts === 'string' ? Date.parse(ts) : NaN)
@@ -421,71 +433,83 @@ function noteHandBack(r: Read, text: string, ts: number, delivered: boolean): vo
   })
 }
 
-async function readTranscript(filePath: string): Promise<Read> {
-  const compacted: JournalEntry[] = []
-  const toolMeta = new Map<string, ToolResultMeta>()
-  const sessionMeta = emptySessionMeta()
-  const r: Read = { calls: [], background: [], turns: [], msgs: new Map(), results: new Map(), inputs: [], durations: [], compactions: [], pastes: new Map(), systemTs: new Set(), title: '', cwd: '', spawnLinks: {}, spawnIds: [], handBacks: new Map() }
-  for await (const line of readSessionLines(filePath, undefined, { largeLineAsBuffer: true })) {
-    const parsed = parseJsonlLine(line)
-    if (!parsed) continue
-    collectToolResultMeta(parsed, toolMeta)
-    collectSessionMeta(parsed, sessionMeta)
-    compacted.push(compactEntry(parsed))
-    // The parser's large-line scanner keeps only the fields it prices; the
-    // content view needs the whole entry (tool output) when it fits.
-    const e = Buffer.isBuffer(line) && line.length <= MAX_CONTENT_LINE_BYTES ? fullEntry(line) ?? parsed : parsed
-    const ts = ms(e.timestamp)
-    if (typeof e.cwd === 'string' && e.cwd) r.cwd = e.cwd
-    if (e.type === 'queue-operation') {
-      if (e['operation'] === 'enqueue' && typeof e['content'] === 'string') noteHandBack(r, e['content'], ts, false)
-      continue
-    }
-    if (e.type === 'system') {
-      if (e['subtype'] === 'turn_duration' && typeof e['durationMs'] === 'number') r.durations.push({ ts, ms: e['durationMs'] })
-      if (e['subtype'] === 'compact_boundary') r.compactions.push(ts)
-      continue
-    }
-    const content = (e.message as { content?: unknown } | undefined)?.content
-    if (e.type === 'assistant') {
-      const id = (e.message as { id?: string } | undefined)?.id
-      if (!id) continue
-      const m = r.msgs.get(id) ?? { firstTs: ts, lastTs: ts, toolUses: [] }
-      m.lastTs = ts
-      if (Array.isArray(content)) {
-        for (const b of content) {
-          if (b?.type !== 'tool_use' || !b.id || m.toolUses.some(t => t.id === b.id)) continue
-          m.toolUses.push({ id: b.id, name: b.name, input: (b.input ?? {}) as Record<string, unknown>, ts })
-          if (b.name === 'Agent' || b.name === 'Task') r.spawnIds.push(b.id)
-        }
-      }
-      r.msgs.set(id, m)
-      continue
-    }
-    if (e.type !== 'user' || !Number.isFinite(ts)) continue
-    const hasResult = Array.isArray(content) && content.some(b => b?.type === 'tool_result')
-    r.inputs.push({ ts, kind: hasResult ? 'tool' : 'message' })
-    if (hasResult) {
-      const tur = e['toolUseResult']
-      for (const b of content as Array<Record<string, unknown>>) {
-        if (b?.['type'] !== 'tool_result' || typeof b['tool_use_id'] !== 'string') continue
-        const text = blockText(b['content'])
-        r.results.set(b['tool_use_id'], { ts, isError: b['is_error'] === true, text, tur: tur && typeof tur === 'object' ? tur as Record<string, unknown> : {}, chars: text.length })
-      }
-    } else {
-      const text = blockText(content)
-      if (/^\s*<task-notification>/.test(text)) noteHandBack(r, text, ts, true)
-      if (e['isMeta'] === true || e['isCompactSummary'] === true || SYSTEM_PROMPT.test(text)) r.systemTs.add(String(e.timestamp))
-      const pasted = text.match(/<pasted_content[\s\S]*?(<\/pasted_content>|$)/g)
-      if (pasted) r.pastes.set(ts, pasted.join('').length)
-    }
+const emptyRead = (): Read => ({ calls: [], readBackground: async () => [], totalsUpTo: 0, turns: [], msgs: new Map(), results: new Map(), inputs: [], durations: [], compactions: [], pastes: new Map(), systemTs: new Set(), title: '', cwd: '', spawnLinks: {}, spawnIds: [], handBacks: new Map() })
+
+function noteEntry(r: Read, e: JournalEntry, at: LinePlace): void {
+  const ts = ms(e.timestamp)
+  if (typeof e.cwd === 'string' && e.cwd) r.cwd = e.cwd
+  if (e.type === 'queue-operation') {
+    if (e['operation'] === 'enqueue' && typeof e['content'] === 'string') noteHandBack(r, e['content'], ts, false)
+    return
   }
+  if (e.type === 'system') {
+    if (e['subtype'] === 'turn_duration' && typeof e['durationMs'] === 'number') r.durations.push({ ts, ms: e['durationMs'] })
+    if (e['subtype'] === 'compact_boundary') r.compactions.push(ts)
+    return
+  }
+  const content = (e.message as { content?: unknown } | undefined)?.content
+  if (e.type === 'assistant') {
+    const id = (e.message as { id?: string } | undefined)?.id
+    if (!id) return
+    const m = r.msgs.get(id) ?? { firstTs: ts, lastTs: ts, toolUses: [] }
+    m.lastTs = ts
+    if (Array.isArray(content)) {
+      for (const b of content) {
+        if (b?.type !== 'tool_use' || !b.id || m.toolUses.some(t => t.id === b.id)) continue
+        m.toolUses.push({ id: b.id, name: b.name, input: (b.input ?? {}) as Record<string, unknown>, ts, at })
+        if (b.name === 'Agent' || b.name === 'Task') r.spawnIds.push(b.id)
+      }
+    }
+    r.msgs.set(id, m)
+    return
+  }
+  if (e.type !== 'user' || !Number.isFinite(ts)) return
+  const hasResult = Array.isArray(content) && content.some(b => b?.type === 'tool_result')
+  r.inputs.push({ ts, kind: hasResult ? 'tool' : 'message' })
+  if (hasResult) {
+    const tur = e['toolUseResult']
+    for (const b of content as Array<Record<string, unknown>>) {
+      if (b?.['type'] !== 'tool_result' || typeof b['tool_use_id'] !== 'string') continue
+      const text = blockText(b['content'])
+      r.results.set(b['tool_use_id'], { at, ts, isError: b['is_error'] === true, text, tur: tur && typeof tur === 'object' ? tur as Record<string, unknown> : {}, chars: text.length })
+    }
+  } else {
+    const text = blockText(content)
+    if (/^\s*<task-notification>/.test(text)) noteHandBack(r, text, ts, true)
+    if (e['isMeta'] === true || e['isCompactSummary'] === true || SYSTEM_PROMPT.test(text)) r.systemTs.add(String(e.timestamp))
+    const pasted = text.match(/<pasted_content[\s\S]*?(<\/pasted_content>|$)/g)
+    if (pasted) r.pastes.set(ts, pasted.join('').length)
+  }
+}
+
+/// `light`: a result keeps its text only where a finding or the PR work asks for it. `at` says where the rest is.
+function readTranscript(filePath: string, light = false): Read {
+  const compacted: JournalEntry[] = []
+  const sessionMeta = emptySessionMeta()
+  const r = emptyRead()
+  const opensPr = new Set<string>()
+  eachEntry(filePath, (e, at, counted) => {
+    collectSessionMeta(e, sessionMeta)
+    const compact = compactEntry(counted)
+    compacted.push(compact)
+    if (compact.savedTotal) r.totalsUpTo = at[0] + at[1]
+    noteEntry(r, e, at)
+    if (!light) return
+    const content = (e.message as { content?: unknown } | undefined)?.content
+    if (!Array.isArray(content)) return
+    for (const b of content as Array<Record<string, unknown>>) {
+      if (b?.['type'] === 'tool_use' && b['name'] === 'Bash' && createsPr(str((b['input'] as Record<string, unknown> | undefined)?.['command']))) opensPr.add(String(b['id']))
+      const result = b?.['type'] === 'tool_result' ? r.results.get(String(b['tool_use_id'])) : undefined
+      if (!result) continue
+      if (!result.isError && !opensPr.has(String(b['tool_use_id']))) result.text = ''
+      result.tur = asked(result.tur)
+    }
+  })
   // The parser starts a turn on any user text, including helper hand-backs and
   // other injected messages; fold those into the prompt they arrived under so
   // the list is the prompts a person typed. Every call still lands in one turn.
   const deduped = dedupeStreamingMessageIds(compacted)
-  r.background = [...(await claudeBackgroundCalls(filePath, compacted, deduped, sessionMeta)).values()].flat()
-  for (const t of groupIntoTurns(deduped, new Set(), toolMeta)) {
+  for (const t of groupIntoTurns(deduped, new Set())) {
     const prev = r.turns.at(-1)
     if (prev && r.systemTs.has(t.timestamp)) prev.assistantCalls.push(...t.assistantCalls)
     else r.turns.push({ ...t, assistantCalls: [...t.assistantCalls] })
@@ -493,12 +517,29 @@ async function readTranscript(filePath: string): Promise<Read> {
   r.calls = r.turns.flatMap(t => t.assistantCalls)
   r.title = sessionMeta.title ?? ''
   r.spawnLinks = sessionMeta.agentSpawnLinks
+  r.readBackground = async subagents => [...(await claudeBackgroundCalls(filePath, compacted, deduped, sessionMeta, subagents)).values()].flat()
   return r
 }
 
 // ── helpers (sub-agent transcripts) ─────────────────────────────────────
 
-type HelperRun = WhyHelper & { toolUseId: string; startTs: number; callList: ParsedApiCall[]; spawnIds: string[]; opens: PrOpen[]; mentioned: number | null; read: Read }
+type Commands = Array<Pick<ParsedApiCall, 'timestamp' | 'toolSequence'>>
+type HelperRun = WhyHelper & {
+  file: string; toolUseId: string; startTs: number; readonly callList: ParsedApiCall[]; spawnIds: string[]; mentioned: number | null; read: Read
+  /// The calls whose commands can say something of a pull request, and the ones it opened.
+  commands: () => Commands
+  opens: () => PrOpen[]
+}
+
+/// What the database holds of a helper whose log is still the one it read. Each message counts once there, so a
+/// forked helper does not count what it took over from its parent.
+export type StoredHelper = { models: string[]; calls: number; cost: number; startTs: number; spawnIds: string[]; callList: () => ParsedApiCall[]; commands: () => Commands }
+/// The database's side of one session. Everything is undefined where its log has changed since.
+export type StoredSide = {
+  helper: (file: string) => StoredHelper | undefined
+  /// What was billed beyond the logs, when the database has read the log up to the byte `upTo`.
+  background: (upTo: number) => ParsedApiCall[] | undefined
+}
 
 async function jsonlUnder(dir: string, out: string[] = []): Promise<string[]> {
   for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
@@ -509,51 +550,76 @@ async function jsonlUnder(dir: string, out: string[] = []): Promise<string[]> {
   return out
 }
 
-async function readHelpers(sessionFile: string, spawnLinks: Record<string, string>, budget: DetailBudget): Promise<HelperRun[]> {
-  const files = await jsonlUnder(join(sessionFile.replace(/\.jsonl$/, ''), 'subagents'))
-  const helpers: HelperRun[] = []
-  for (const file of files.sort()) {
-    const read = await readTranscript(file)
-    decideDetails(read, read.calls, budget)
-    let meta: { toolUseId?: unknown; description?: unknown; agentType?: unknown } = {}
-    try { meta = JSON.parse(await readFile(file.replace(/\.jsonl$/, '.meta.json'), 'utf8')) } catch { /* no sidecar */ }
-    const id = basename(file, '.jsonl')
-    const toolUseId = typeof meta.toolUseId === 'string' ? meta.toolUseId : spawnLinks[id.replace(/^agent-/, '')] ?? ''
-    helpers.push({
-      id,
-      toolUseId,
-      description: typeof meta.description === 'string' ? redactField(meta.description) : '',
-      agentType: typeof meta.agentType === 'string' ? meta.agentType : '',
-      models: [...new Set(read.calls.map(c => getShortModelName(c.model)))],
-      calls: read.calls.length,
-      cost: costOf(read.calls),
-      nested: false,
-      loose: false,
-      startTs: Math.min(...read.calls.map(c => ms(c.timestamp)).filter(Number.isFinite)),
-      callList: read.calls,
-      spawnIds: read.spawnIds,
-      opens: prOpens(read),
-      mentioned: namedPrNumber(typeof meta.description === 'string' ? meta.description : ''),
-      read: slimHelperRead(read),
-    })
+type Sidecar = { toolUseId?: unknown; description?: unknown; agentType?: unknown }
+export const helperFiles = async (sessionFile: string) => (await jsonlUnder(join(sessionFile.replace(/\.jsonl$/, ''), 'subagents'))).sort()
+
+function helperRun(file: string, spawnLinks: Record<string, string>, facts: Pick<HelperRun, 'calls' | 'cost' | 'models' | 'startTs' | 'spawnIds' | 'read' | 'commands' | 'opens'> & { callList: () => ParsedApiCall[] }): HelperRun {
+  let meta: Sidecar = {}
+  try { meta = JSON.parse(readFileSync(file.replace(/\.jsonl$/, '.meta.json'), 'utf8')) as Sidecar } catch { /* no sidecar */ }
+  const id = basename(file, '.jsonl')
+  let calls: ParsedApiCall[] | undefined
+  return {
+    ...facts,
+    id,
+    file,
+    toolUseId: typeof meta.toolUseId === 'string' ? meta.toolUseId : spawnLinks[id.replace(/^agent-/, '')] ?? '',
+    description: typeof meta.description === 'string' ? redactField(meta.description) : '',
+    agentType: typeof meta.agentType === 'string' ? meta.agentType : '',
+    nested: false,
+    loose: false,
+    mentioned: namedPrNumber(typeof meta.description === 'string' ? meta.description : ''),
+    get callList() { return calls ??= facts.callList() },
   }
-  return helpers
 }
+
+function readHelper(file: string, spawnLinks: Record<string, string>, budget: DetailBudget, stored?: StoredHelper): HelperRun {
+  const read = readTranscript(file)
+  if (stored && stored.calls !== read.calls.length) {
+    const counted = new Set(stored.callList().map(c => c.deduplicationKey))
+    read.calls = read.calls.filter(c => counted.has(c.deduplicationKey))
+  }
+  decideDetails(read, read.calls, budget)
+  const { calls, spawnIds } = read
+  const opens = prOpens(read)
+  return helperRun(file, spawnLinks, {
+    models: [...new Set(calls.map(c => getShortModelName(c.model)))], calls: calls.length, cost: costOf(calls),
+    startTs: Math.min(...calls.map(c => ms(c.timestamp)).filter(Number.isFinite)),
+    spawnIds, callList: () => calls, commands: () => calls, opens: () => opens, read: slimHelperRead(read),
+  })
+}
+
+function storedHelper(file: string, spawnLinks: Record<string, string>, stored: StoredHelper): HelperRun {
+  return helperRun(file, spawnLinks, {
+    ...stored,
+    models: [...new Set(stored.models.map(getShortModelName))],
+    // Only the log has the link a command printed.
+    opens: () => stored.commands().some(c => callCommands(c).some(createsPr)) ? prOpens(readTranscript(file)) : [],
+    read: emptyRead(),
+  })
+}
+
+/// What a result says of a helper that was started.
+const asked = (tur: Record<string, unknown>) => ({ isAsync: tur['isAsync'], status: tur['status'] })
 
 // A session can have thousands of helpers, so each keeps only what its steps
 // show, worked out now, not its raw tool input and output.
 function slimHelperRead(r: Read): Read {
+  slim(r)
+  r.turns = []
+  r.readBackground = async () => []
+  return r
+}
+
+function slim(r: Read): void {
   for (const m of r.msgs.values()) for (const tu of m.toolUses) {
-    tu.label = redactField(toolLabel(tu.name, tu.input))
+    tu.label ??= redactField(toolLabel(tu.name, tu.input))
     if (tu.name !== 'Agent' && tu.name !== 'Task') tu.input = {}
   }
   for (const res of r.results.values()) {
-    if (res.isError) res.error = errorCause(res.text)
+    if (res.isError) res.error ??= errorCause(res.text)
     res.text = ''
-    res.tur = { isAsync: res.tur['isAsync'], status: res.tur['status'] }
+    res.tur = asked(res.tur)
   }
-  r.turns = []
-  return r
 }
 
 const toolUsesOf = (r: Read, call: ParsedApiCall): ToolUse[] => {
@@ -561,15 +627,35 @@ const toolUsesOf = (r: Read, call: ParsedApiCall): ToolUse[] => {
   return call.deduplicationKey.includes(':advisor:') || !m ? [] : m.toolUses
 }
 
+/// The last line of the log that is input to the model and not later than `ts`. Lines can be out of order, so it is looked for among the
+/// earliest times from each line on, which only grow.
+function inputBefore(r: Read, ts: number): Read['inputs'][number] | undefined {
+  let earliest = r.earliestInputs
+  if (!earliest) {
+    earliest = r.earliestInputs = r.inputs.map(x => x.ts)
+    for (let i = earliest.length - 2; i >= 0; i--) earliest[i] = Math.min(earliest[i]!, earliest[i + 1]!)
+  }
+  let low = 0
+  let high = earliest.length
+  while (low < high) {
+    const mid = (low + high) >> 1
+    if (earliest[mid]! <= ts) low = mid + 1
+    else high = mid
+  }
+  return r.inputs[low - 1]
+}
+
 type DetailBudget = { left: number; omitted: boolean }
+const NEARLY_SPENT = 2_000
 // Decided per transcript as it is read, in the order steps are built (the
 // session's prompts, then each helper), so a detail past the budget is never held.
 // ponytail: one global budget keeps the payload under the app's 16MB pipe cap; per-turn loading if real sessions hit it.
 function decideDetails(r: Read, calls: ParsedApiCall[], budget: DetailBudget): void {
+  const fits = (detail: WhyDetail) => JSON.stringify(detail).length <= budget.left
   for (const call of calls) for (const tu of toolUsesOf(r, call)) {
-    const detail = toolDetail(tu.name, tu.input, r.results.get(tu.id))
-    const size = JSON.stringify(detail).length
-    if (size > budget.left) { tu.detail = null; budget.omitted = true } else { tu.detail = detail; budget.left -= size }
+    // A result only adds to a detail. Near the end most do not fit even without it, and to mask it is most of the work.
+    const detail = budget.left > NEARLY_SPENT || fits(toolDetail(tu.name, tu.input, undefined)) ? toolDetail(tu.name, tu.input, r.results.get(tu.id)) : null
+    if (detail && fits(detail)) { tu.detail = detail; budget.left -= JSON.stringify(detail).length } else { tu.detail = null; budget.omitted = true }
   }
 }
 
@@ -662,7 +748,7 @@ const STILL_RUNNING_MS = 10 * 60_000
 const SYSTEM_PROMPT = /^\s*(<task-notification|<command-|<local-command|<system-reminder|<bash-|Another Claude session sent|\[Request interrupted|Caveat:)/
 const USER_STOP = /doesn't want to proceed|Request interrupted|was rejected/
 
-function promptOf(text: string, system: boolean): WhyTurn['prompt'] {
+export function promptOf(text: string, system: boolean): WhyTurn['prompt'] {
   if (system || SYSTEM_PROMPT.test(text)) {
     const cmd = /<command-name>([^<]+)<\/command-name>/.exec(text)?.[1]
     return { text: redact(cutAt((cmd ?? text.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim(), 200)), kind: 'system' }
@@ -680,9 +766,19 @@ export function median(values: number[]): number {
 
 export async function buildSessionWhy(filePath: string): Promise<SessionWhy> {
   const budget: DetailBudget = { left: DETAIL_BUDGET_CHARS, omitted: false }
-  const read = await readTranscript(filePath)
+  const read = readTranscript(filePath)
   decideDetails(read, read.calls, budget)
-  const helpers = await readHelpers(filePath, read.spawnLinks, budget)
+  const helpers = (await helperFiles(filePath)).map(file => readHelper(file, read.spawnLinks, budget))
+  const background = await read.readBackground(new Map(helpers.map(h => [h.file, h.callList])))
+  const laid = layOut(read, helpers)
+  const agentOf = agents(read, helpers, laid)
+  for (const t of laid.turns) t.helpers = laid.turnRuns[t.i - 1]!.map(h => agentOf(h, t))
+  return { ...conclude(filePath, read, helpers, background, laid), detailsOmitted: budget.omitted, prWork: buildPrWork(prOpens(read), read.calls, helpers) }
+}
+
+type Laid = { turns: WhyTurn[]; turnRuns: HelperRun[][]; turnOfHelper: Map<string, number> } & ReturnType<typeof stepper>
+
+function stepper(helpers: HelperRun[]) {
   const helperByTool = new Map(helpers.filter(h => h.toolUseId).map(h => [h.toolUseId, h]))
   const stepResult = new Map<WhyStep, Result>()
 
@@ -699,7 +795,7 @@ export async function buildSessionWhy(filePath: string): Promise<SessionWhy> {
       const m = r.msgs.get(id)
       const firstTs = m?.firstTs ?? ms(call.timestamp)
       const lastTs = m?.lastTs ?? firstTs
-      const input = r.inputs.filter(x => x.ts <= firstTs).at(-1)
+      const input = inputBefore(r, firstTs)
       const sentAt = input && input.ts >= start ? input.ts : start
       const startedBy = !input || input.ts <= start ? 'prompt' : input.kind
       const toolUses = toolUsesOf(r, call)
@@ -723,8 +819,8 @@ export async function buildSessionWhy(filePath: string): Promise<SessionWhy> {
         const detail = tu.detail ?? null
         if (detail && helper) detail.helper = publicHelper(helper)
         const step: WhyStep = {
-          kind: 'tool', start: tu.ts - start, end: doneTs - start, name: tu.name, label: tu.label ?? redactField(toolLabel(tu.name, tu.input)),
-          isError: res?.isError === true, ...(res?.isError ? { error: res.error ?? errorCause(res.text) } : {}), ...(helper ? { helperCost: helper.cost } : {}), detail,
+          kind: 'tool', start: tu.ts - start, end: doneTs - start, name: tu.name, label: tu.label ??= redactField(toolLabel(tu.name, tu.input)),
+          isError: res?.isError === true, ...(res?.isError ? { error: res.error ??= errorCause(res.text) } : {}), ...(helper ? { helperCost: helper.cost } : {}), detail,
           parent: -1, ...(toolUses.length > 1 ? { parallel: { index: j + 1, of: toolUses.length } } : {}), resultChars: res?.chars ?? 0,
         }
         if (res) stepResult.set(step, res)
@@ -739,11 +835,17 @@ export async function buildSessionWhy(filePath: string): Promise<SessionWhy> {
     for (const s of steps) if (s.kind === 'tool') s.parent = steps.indexOf(parentOf.get(s)!)
     return { steps, seen, end }
   }
+  return { stepsOf, allCalls, callOf, stepResult }
+}
 
+const startOf = (t: Read['turns'][number]) => (Number.isFinite(ms(t.timestamp)) ? ms(t.timestamp) : ms(t.assistantCalls[0]?.timestamp))
+
+function layOut(read: Read, helpers: HelperRun[]): Laid {
+  const steps = stepper(helpers)
+  const { stepsOf, allCalls } = steps
   const turnRuns: HelperRun[][] = []
   const turns: WhyTurn[] = read.turns.map((pt, ti) => {
-    const firstCallTs = ms(pt.assistantCalls[0]?.timestamp)
-    const start = Number.isFinite(ms(pt.timestamp)) ? ms(pt.timestamp) : firstCallTs
+    const start = startOf(pt)
     const { steps, seen, end } = stepsOf(read, pt.assistantCalls, start, ti + 1)
     turnRuns.push(seen)
     const nextStart = Number.isFinite(ms(read.turns[ti + 1]?.timestamp)) ? ms(read.turns[ti + 1]!.timestamp) : Infinity
@@ -783,6 +885,12 @@ export async function buildSessionWhy(filePath: string): Promise<SessionWhy> {
     const hs = turnRuns[(turnOfHelper.get(h.id) ?? 0) - 1]
     if (hs && !hs.includes(h)) hs.push(h)
   }
+  for (const t of turns) t.helperCost = turnRuns[t.i - 1]!.reduce((s, h) => s + h.cost, 0)
+  return { turns, turnRuns, turnOfHelper, ...steps }
+}
+
+/// A helper as the prompt shows it, with its steps. `helpers` are at least all of that prompt.
+function agents(read: Read, helpers: HelperRun[], { stepsOf, callOf }: Pick<Laid, 'stepsOf' | 'callOf'>): (h: HelperRun, t: WhyTurn) => WhyAgent {
   const spawns = new Map<string, { r: Read; tu: ToolUse; owner: HelperRun | null }>()
   for (const [r, owner] of [[read, null] as const, ...helpers.map(h => [h.read, h] as const)]) {
     for (const m of r.msgs.values()) for (const tu of m.toolUses) if (tu.name === 'Agent' || tu.name === 'Task') spawns.set(tu.id, { r, tu, owner })
@@ -792,7 +900,7 @@ export async function buildSessionWhy(filePath: string): Promise<SessionWhy> {
     return [h, { base, steps: stepsOf(h.read, h.callList, base, 0).steps }]
   }))
   const iso = (n: number) => (Number.isFinite(n) ? new Date(n).toISOString() : null)
-  const agentOf = (h: HelperRun, t: WhyTurn): WhyAgent => {
+  return (h, t) => {
     const spawn = spawns.get(h.toolUseId)
     const res = spawn?.r.results.get(h.toolUseId)
     const input = spawn?.tu.input ?? {}
@@ -823,20 +931,24 @@ export async function buildSessionWhy(filePath: string): Promise<SessionWhy> {
       requests: h.calls, toolCalls: steps.filter(s => s.kind === 'tool').length, parts, tokens, steps,
     }
   }
-  for (const t of turns) {
-    t.helpers = turnRuns[t.i - 1]!.map(h => agentOf(h, t))
-    t.helperCost = t.helpers.reduce((s, h) => s + h.cost, 0)
-  }
+}
 
-  const billed = [...read.calls, ...read.background]
+export function costByModel(calls: Array<Pick<ParsedApiCall, 'model' | 'costUSD'>>): WhyAlt[] {
+  const byModel = new Map<string, number>()
+  for (const c of calls) byModel.set(getShortModelName(c.model), (byModel.get(getShortModelName(c.model)) ?? 0) + c.costUSD)
+  return [...byModel].map(([model, cost]) => ({ model, cost })).sort((a, b) => b.cost - a.cost)
+}
+
+/// The figures of the whole session and its findings.
+function conclude(filePath: string, read: Read, helpers: HelperRun[], background: ParsedApiCall[], laid: Laid): Omit<SessionWhy, 'detailsOmitted' | 'prWork'> {
+  const { turns } = laid
+  const billed = [...read.calls, ...background]
   const total = costOf(billed)
-  const backgroundCost = costOf(read.background)
+  const backgroundCost = costOf(background)
   const helperCost = helpers.reduce((s, h) => s + h.cost, 0)
   const med = median(turns.map(t => t.cost))
-  const findings = buildFindings({ read, turns, helpers, turnOfHelper, allCalls, stepResult, total, helperCost, median: med })
+  const findings = buildFindings({ read, ...laid, helpers, total, helperCost, median: med })
 
-  const byModel = new Map<string, number>()
-  for (const c of billed) byModel.set(getShortModelName(c.model), (byModel.get(getShortModelName(c.model)) ?? 0) + c.costUSD)
   const { parts, tokens } = sumParts(billed)
   return {
     sessionId: basename(filePath, '.jsonl'),
@@ -849,16 +961,92 @@ export async function buildSessionWhy(filePath: string): Promise<SessionWhy> {
     calls: read.calls.length,
     parts,
     tokens,
-    models: [...byModel].map(([model, cost]) => ({ model, cost })).sort((a, b) => b.cost - a.cost),
+    models: costByModel(billed),
     helperCost,
     helperCount: helpers.length,
     median: med,
     turns,
     findings,
     rules: WHY_RULES,
-    detailsOmitted: budget.omitted,
-    prWork: buildPrWork(read, helpers),
   }
+}
+
+// ── a page that opens at once ───────────────────────────────────────────
+
+/// A session that was read, without the text: what a prompt needs to be laid out again, and where its lines stand.
+export type OpenSession = {
+  file: string; read: Read; opens: PrOpen[]; turns: WhyTurn[]
+  helpers: Array<Array<Pick<HelperRun, 'id' | 'file' | 'nested' | 'loose'>>>
+}
+
+/// Everything but the steps. `prWork` is left out when to find it takes long.
+export async function openSession(file: string, stored: StoredSide): Promise<{ open: OpenSession; page: SessionPage }> {
+  const read = readTranscript(file, true)
+  const budget: DetailBudget = { left: 0, omitted: false }
+  let allStored = true
+  const helpers = (await helperFiles(file)).map(path => {
+    const known = stored.helper(path)
+    allStored &&= known !== undefined
+    return known ? storedHelper(path, read.spawnLinks, known) : readHelper(path, read.spawnLinks, budget)
+  })
+  // Of the text of a step a finding names what a failed command was for.
+  for (const m of read.msgs.values()) for (const tu of m.toolUses) if (tu.name === 'Bash' && read.results.get(tu.id)?.isError) tu.detail = { description: redactField(str(tu.input['description'])) }
+  const byFile = new Map(helpers.map(h => [h.file, h]))
+  const background = !read.totalsUpTo ? [] : (allStored ? stored.background(read.totalsUpTo) : undefined) ?? await read.readBackground({ get: path => byFile.get(path)?.callList })
+  const laid = layOut(read, helpers)
+  const figures = conclude(file, read, helpers, background, laid)
+  const opens = prOpens(read)
+  slim(read)
+  for (const m of read.msgs.values()) for (const tu of m.toolUses) tu.detail = undefined
+  const turns = laid.turns.map(t => ({ ...t, steps: [], later: true as const }))
+  const open: OpenSession = { file, read, opens, turns, helpers: laid.turnRuns.map(runs => runs.map(({ id, file, nested, loose }) => ({ id, file, nested, loose }))) }
+  const quick = helpers.reduce((n, h) => n + h.calls, 0) <= QUICK_CALLS
+  return { open, page: { ...figures, turns, detailsOmitted: false, ...(quick ? { prWork: buildPrWork(opens, read.calls, helpers) } : {}) } }
+}
+
+const QUICK_CALLS = 20_000
+
+export async function openPrWork({ file, read, opens }: OpenSession, stored: StoredSide): Promise<WhyPrWork> {
+  const budget: DetailBudget = { left: 0, omitted: false }
+  return buildPrWork(opens, read.calls, (await helperFiles(file)).map(path => {
+    const known = stored.helper(path)
+    return known ? storedHelper(path, read.spawnLinks, known) : readHelper(path, read.spawnLinks, budget)
+  }))
+}
+
+/// One prompt with its steps and helpers. Only its own lines and the logs of its helpers are read.
+export function openPrompt({ file, read, turns, helpers }: OpenSession, n: number, stored: StoredSide): WhyTurn | undefined {
+  const prompt = read.turns[n - 1]
+  if (!prompt) return undefined
+  const budget: DetailBudget = { left: DETAIL_BUDGET_CHARS, omitted: false }
+  const own = prompt.assistantCalls.flatMap(call => toolUsesOf(read, call))
+  const full = readPlaces(file, own.flatMap(tu => [tu.at, read.results.get(tu.id)?.at]))
+  decideDetails(full, prompt.assistantCalls, budget)
+  const details = new Map([...full.msgs.values()].flatMap(m => m.toolUses).map(tu => [tu.id, tu.detail]))
+  const runs = helpers[n - 1]!.map(h => Object.assign(readHelper(h.file, read.spawnLinks, budget, stored.helper(h.file)), { nested: h.nested, loose: h.loose }))
+  const steps = stepper(runs)
+  for (const tu of own) tu.detail = details.get(tu.id) ?? null
+  const { later: _, ...turn } = turns[n - 1]!
+  const out: WhyTurn = { ...turn, steps: steps.stepsOf(read, prompt.assistantCalls, startOf(prompt), n).steps }
+  for (const tu of own) tu.detail = undefined
+  const agentOf = agents(read, runs, steps)
+  out.helpers = runs.map(h => agentOf(h, out))
+  if (budget.omitted) out.detailsOmitted = true
+  return fitWhyJson({ turns: [out] }).turns[0]
+}
+
+function readPlaces(file: string, places: Array<LinePlace | undefined>): Read {
+  const r = emptyRead()
+  const known = new Map(places.flatMap(at => (at ? [[at[0], at] as const] : [])))
+  let fd: number
+  try { fd = openSync(file, 'r') } catch { return r }
+  try {
+    for (const at of [...known.values()].sort((a, b) => a[0] - b[0])) {
+      const e = entryAt(fd, at)
+      if (e) noteEntry(r, e, at)
+    }
+  } finally { closeSync(fd) }
+  return r
 }
 
 // ── PR work ─────────────────────────────────────────────────────────────
@@ -866,10 +1054,13 @@ export async function buildSessionWhy(filePath: string): Promise<SessionWhy> {
 type PrOpen = { url: string; at: number; head: string | null }
 const PR_URL = /https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/pull\/(\d+)/
 
+const prCreates = (command: string) => ghPrCommands(command).filter(g => g.verb === 'create')
+const createsPr = (command: string) => prCreates(command).length > 0
+
 function prOpens(read: Read): PrOpen[] {
   const out: PrOpen[] = []
   for (const m of read.msgs.values()) for (const tu of m.toolUses) {
-    const creates = tu.name === 'Bash' ? ghPrCommands(str(tu.input['command'])).filter(g => g.verb === 'create') : []
+    const creates = tu.name === 'Bash' ? prCreates(str(tu.input['command'])) : []
     if (!creates.length) continue
     // A loop prints one URL per PR it opened; the --head is only known for one.
     const urls = (read.results.get(tu.id)?.text ?? '').split('\n').filter(l => !/already exists/i.test(l)).map(l => PR_URL.exec(l)?.[0]).filter((u): u is string => !!u)
@@ -881,7 +1072,7 @@ function prOpens(read: Read): PrOpen[] {
 
 // A bare `git push` in a helper pushes the branch it last pushed by name; the
 // session itself moves between checkouts too freely to assume that.
-function pushEvents(calls: ParsedApiCall[], inherit: boolean): Array<{ ms: number; branches: string[] }> {
+function pushEvents(calls: Commands, inherit: boolean): Array<{ ms: number; branches: string[] }> {
   const out: Array<{ ms: number; branches: string[] }> = []
   let upstream: string | undefined
   for (const c of calls) for (const cmd of callCommands(c)) for (const branches of pushes(cmd)) {
@@ -891,17 +1082,17 @@ function pushEvents(calls: ParsedApiCall[], inherit: boolean): Array<{ ms: numbe
   return out
 }
 
-function buildPrWork(read: Read, helpers: HelperRun[]): WhyPrWork {
+function buildPrWork(own: PrOpen[], calls: Commands, helpers: HelperRun[]): WhyPrWork {
   const opens = new Map<string, PrOpen>()
-  for (const o of [...prOpens(read), ...helpers.flatMap(h => h.opens)]) if (!opens.has(o.url) || o.at < opens.get(o.url)!.at) opens.set(o.url, o)
-  const all = [...pushEvents(read.calls, false).map(p => ({ ...p, mentioned: null as number | null })), ...helpers.flatMap(h => pushEvents(h.callList, true).map(p => ({ ...p, mentioned: h.mentioned })))]
+  for (const o of [...own, ...helpers.flatMap(h => h.opens())]) if (!opens.has(o.url) || o.at < opens.get(o.url)!.at) opens.set(o.url, o)
+  const all = [...pushEvents(calls, false).map(p => ({ ...p, mentioned: null as number | null })), ...helpers.flatMap(h => pushEvents(h.commands(), true).map(p => ({ ...p, mentioned: h.mentioned })))]
   const opened = [...opens.values()].sort((a, b) => a.at - b.at).map(o => {
     const number = Number(PR_URL.exec(o.url)![1])
     const mine = all.filter(p => p.ms > o.at && ((o.head && p.branches.includes(o.head)) || p.mentioned === number)).map(p => p.ms)
     return { url: o.url, at: new Date(o.at).toISOString(), head: o.head, followUpRounds: o.head || mine.length ? rounds(mine) : null, followUpPushes: mine.length }
   })
   const reviewRuns = helpers.flatMap(h => {
-    const cmds = h.callList.flatMap(c => callCommands(c))
+    const cmds = h.commands().flatMap(c => callCommands(c))
     if (cmds.some(c => isCommit(c) || pushes(c).length)) return []
     const read = [...new Set(cmds.flatMap(readPrNumbers))]
     if (!read.length && !(h.mentioned !== null && cmds.some(readsCode))) return []
@@ -1017,10 +1208,10 @@ export function buildFindings({ read, turns, helpers, turnOfHelper, allCalls, st
   }
   for (const x of toolSteps) {
     const res = stepResult.get(x.s)
-    if (!res || res.dropped || estimateTokensFromChars(res.text.length) < R.carryTokens) continue
-    const c = carry(res.text.length, res.ts)
+    if (!res || res.dropped || estimateTokensFromChars(res.chars) < R.carryTokens) continue
+    const c = carry(res.chars, res.ts)
     if (!c) continue
-    out.push({ id: '', kind: 'carry', estimate: true, turn: x.t.i, step: x.k, usd: c.writeUsd + c.readUsd, share: share(c.writeUsd + c.readUsd), source: 'tool', tool: x.s.name, label: x.s.label, chars: res.text.length, ...c })
+    out.push({ id: '', kind: 'carry', estimate: true, turn: x.t.i, step: x.k, usd: c.writeUsd + c.readUsd, share: share(c.writeUsd + c.readUsd), source: 'tool', tool: x.s.name, label: x.s.label, chars: res.chars, ...c })
   }
   for (const [ts, chars] of read.pastes) {
     if (estimateTokensFromChars(chars) < R.carryTokens) continue
@@ -1046,10 +1237,11 @@ export function buildFindings({ read, turns, helpers, turnOfHelper, allCalls, st
   }
 
   // Time only: idle gaps and single long model calls.
+  const ran = new Set(turnOfHelper.values())
   for (const t of turns) {
     let cursor = 0
     t.steps.forEach((s, k) => {
-      const endedBy = s.kind !== 'model' ? 'tool' : s.startedBy === 'message' && t.helpers.length > 0 ? 'helper' : s.startedBy
+      const endedBy = s.kind !== 'model' ? 'tool' : s.startedBy === 'message' && ran.has(t.i) ? 'helper' : s.startedBy
       if (s.start - cursor >= R.idleMs) out.push({ id: '', kind: 'idle', turn: t.i, step: k, usd: null, share: null, timeMs: s.start - cursor, endedBy })
       if (s.kind === 'model' && s.end - s.start >= R.slowCallMs) out.push({ id: '', kind: 'slowCall', turn: t.i, step: k, usd: null, share: null, timeMs: s.end - s.start, model: s.model, outputTokens: s.tokens.output })
       cursor = Math.max(cursor, s.end)
@@ -1248,7 +1440,7 @@ export function renderSessionWhyText(why: SessionWhy): string {
 // lists go, cheapest first, helpers before prompts; totals and findings stay.
 const WHY_JSON_BUDGET_BYTES = 12 * 1024 * 1024
 
-export function fitWhyJson(why: SessionWhy, budget = WHY_JSON_BUDGET_BYTES): SessionWhy {
+export function fitWhyJson<Why extends Pick<SessionWhy, 'turns'>>(why: Why, budget = WHY_JSON_BUDGET_BYTES): Why {
   const byCost = <T extends { cost: number }>(xs: T[]) => [...xs].sort((a, b) => a.cost - b.cost)
   const lists = [...byCost(why.turns.flatMap(t => t.helpers)), ...byCost(why.turns)]
   // Sized one step list at a time: the whole payload as one string can outgrow the heap.
@@ -1295,7 +1487,20 @@ async function storedSessionWhy(id: string): Promise<SessionWhy | null> {
   }
 }
 
-export async function runSessionWhy(id: string, format: string): Promise<number> {
+/// `page`: what the desktop app asks one after the other. The database answers it in the resident server. Without
+/// one the whole session is read, and `--by-prompt` gets all of it at once.
+export async function runSessionWhy(id: string, format: string, page?: PageQuestion): Promise<number> {
+  const snapshot = page && currentUsageSnapshot()
+  if (snapshot) {
+    const answer = await snapshot.page?.(id, page)
+    // Nothing printed: the question goes on to a process of its own.
+    if (answer !== undefined) process.stdout.write(JSON.stringify(answer) + '\n')
+    return 0
+  }
+  if (page?.stored) {
+    process.stdout.write('null\n')
+    return 0
+  }
   const { findClaudeSession } = await import('./context-tree.js')
   const ref = id ? await findClaudeSession(id) : null
   const why = ref ? await buildSessionWhy(ref.filePath) : id ? await storedSessionWhy(id) : null
@@ -1303,6 +1508,7 @@ export async function runSessionWhy(id: string, format: string): Promise<number>
     process.stderr.write(`codeburn: no session that --why can read matches "${id}".\n`)
     return 1
   }
-  process.stdout.write((format === 'json' ? JSON.stringify(fitWhyJson(why)) : renderSessionWhyText(why)) + '\n')
+  const asked = page?.prWork ? why.prWork ?? null : page?.prompt !== undefined ? fitWhyJson({ turns: why.turns.filter(t => t.i === page.prompt) }).turns[0] ?? null : undefined
+  process.stdout.write((asked !== undefined ? JSON.stringify(asked) : format === 'json' ? JSON.stringify(fitWhyJson(why)) : renderSessionWhyText(why)) + '\n')
   return 0
 }

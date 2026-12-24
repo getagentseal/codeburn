@@ -1,4 +1,5 @@
 import { readdir, stat } from 'fs/promises'
+import { createHash } from 'crypto'
 import { existsSync, readFileSync, statSync } from 'fs'
 import { basename, dirname, join } from 'path'
 import { homedir } from 'os'
@@ -286,25 +287,53 @@ function nullableColumn(columns: Set<string>, name: TableColumn): string {
   return columns.has(name) ? name : `NULL AS ${name}`
 }
 
+/** What is read of a session and of its messages. `hermesStoreDigest` tells a change by the same fields. */
+const sessionFields = (columns: Set<string>): string => [
+  'id',
+  ...(['source', 'model', 'cwd', 'git_repo_root', 'billing_provider', 'estimated_cost_usd', 'actual_cost_usd', 'cost_status', 'cost_source', 'started_at', 'ended_at', 'title'] as const)
+    .map(name => nullableColumn(columns, name)),
+  ...(['input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens', 'reasoning_tokens', 'api_call_count', 'tool_call_count'] as const)
+    .map(name => numberColumn(columns, name)),
+].join(', ')
+const messageFields = (columns: Set<string>): string =>
+  [numberColumn(columns, 'id'), 'role', 'content', 'tool_calls', nullableColumn(columns, 'tool_name'), nullableColumn(columns, 'timestamp')].join(', ')
+
 function getMessageColumns(db: SqliteDatabase): Set<string> {
   return new Set(db.query<TableInfoRow>('PRAGMA table_info(messages)').map(row => row.name))
 }
 
-function readHelperUsage(db: SqliteDatabase, sessionId: string): HermesHelperUsageRow[] {
-  const columns = new Set(db.query<TableInfoRow>('PRAGMA table_info(session_model_usage)').map(row => row.name))
-  if (!columns.has('task')) return []
-  // Auxiliary calls (compression, titles, ...) land only here, never in the sessions totals;
-  // voice_chat is the one task Hermes also adds to the sessions totals.
-  return db.query<HermesHelperUsageRow>(
-    `SELECT task, model, billing_provider, billing_base_url, billing_mode,
+function hasHelperUsage(db: SqliteDatabase) {
+  return db.query<TableInfoRow>('PRAGMA table_info(session_model_usage)').some(row => row.name === 'task')
+}
+
+// Auxiliary calls (compression, titles, ...) land only here, never in the sessions totals;
+// voice_chat is the one task Hermes also adds to the sessions totals.
+const HELPER_USAGE = `SELECT task, model, billing_provider, billing_base_url, billing_mode,
             input_tokens AS inputTokens, output_tokens AS outputTokens,
             cache_read_tokens AS cacheReadTokens, cache_write_tokens AS cacheWriteTokens,
             reasoning_tokens AS reasoningTokens, estimated_cost_usd,
             CASE WHEN cost_status = 'actual' THEN actual_cost_usd ELSE NULLIF(actual_cost_usd, 0) END AS actual_cost_usd, cost_status, cost_source, first_seen
      FROM session_model_usage
-     WHERE session_id = ? AND task NOT IN ('', 'voice_chat')`,
-    [sessionId],
-  )
+     WHERE session_id = ? AND task NOT IN ('', 'voice_chat')`
+
+function readHelperUsage(db: SqliteDatabase, sessionId: string, enabled = hasHelperUsage(db)): HermesHelperUsageRow[] {
+  return enabled ? db.query<HermesHelperUsageRow>(HELPER_USAGE, [sessionId]) : []
+}
+
+/** A running Hermes writes its heartbeat into this file all day. The digest changes only with something the parser reads. Undefined when
+ * the store cannot be read. */
+export function hermesStoreDigest(dbPath: string): string | undefined {
+  if (!isSqliteAvailable()) return undefined
+  const db = openDatabase(dbPath, { copy: false })
+  try {
+    if (!validateSchema(db)) return undefined
+    const [sessions, messages, helpers] = [getSessionColumns(db), getMessageColumns(db), hasHelperUsage(db)]
+    const hash = createHash('sha256')
+    for (const row of db.query<HermesSessionRow>(`SELECT ${sessionFields(sessions)} FROM sessions ORDER BY id`)) {
+      hash.update(JSON.stringify([row, readHelperUsage(db, row.id, helpers), db.query(`SELECT ${messageFields(messages)} FROM messages WHERE session_id = ? ORDER BY 1`, [row.id])]))
+    }
+    return hash.digest('hex')
+  } finally { db.close() }
 }
 
 function usageExpression(columns: Set<string>): string {
@@ -622,7 +651,43 @@ async function discoverFromDb(dbPath: string, profile: string): Promise<SessionS
   }
 }
 
-function createParser(source: SessionSource, seenKeys: Set<string>, hermesHome: string): SessionParser {
+// All changed sessions from one profile normally share a state.db. Keep
+// only its read-only handle and schema for this pass. Do not retain a transaction or
+// cache rows: tools, message content, helper usage and prices can change
+// without changing the last message ID, timestamp or row count.
+class HermesBatch {
+  private current?: { path: string; version?: string; db: SqliteDatabase }
+  schema?: { version: number; sessions: Set<string>; messages: Set<string>; helpers: boolean }
+
+  open(path: string): SqliteDatabase {
+    // openDatabase may use an immutable fallback copy. Reopen on any
+    // change, including a replaced database or a write to its WAL.
+    const stamp = (file: string) => {
+      const s = statSync(file, { bigint: true, throwIfNoEntry: false })
+      return s ? [s.dev, s.ino, s.size, s.ctimeNs, s.mtimeNs].join(':') : '-'
+    }
+    let version: string | undefined
+    try {
+      version = stamp(path) + '/' + stamp(path + '-wal')
+    } catch {
+      // A metadata probe cannot make an otherwise readable source disappear.
+    }
+    if (version && this.current?.path === path && this.current.version === version) return this.current.db
+    this.close()
+    const db = openDatabase(path)
+    this.current = { path, version, db }
+    return db
+  }
+
+  close() {
+    const current = this.current
+    this.current = undefined
+    this.schema = undefined
+    current?.db.close()
+  }
+}
+
+function createParser(source: SessionSource, seenKeys: Set<string>, hermesHome: string, batch?: HermesBatch): SessionParser {
   return {
     async *parse(): AsyncGenerator<ParsedProviderCall> {
       if (!isSqliteAvailable()) {
@@ -636,7 +701,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, hermesHome: 
 
       let db: SqliteDatabase
       try {
-        db = openDatabase(decoded.dbPath)
+        db = batch ? batch.open(decoded.dbPath) : openDatabase(decoded.dbPath)
       } catch (err) {
         // A busy/locked open must reach the caller, not read as an empty session.
         if (isSqliteBusyError(err)) throw err
@@ -648,31 +713,16 @@ function createParser(source: SessionSource, seenKeys: Set<string>, hermesHome: 
         calls: ParsedProviderCall[]
       } | undefined
       try {
-        if (!validateSchema(db)) return
-        const columns = getSessionColumns(db)
+        // The WAL can change twice within one filesystem timestamp.
+        const version = batch ? db.query<{ schema_version: number }>('PRAGMA schema_version')[0]?.schema_version : undefined
+        if (batch && batch.schema?.version !== version) batch.schema = undefined
+        if (!batch?.schema && !validateSchema(db)) return
+        if (batch && !batch.schema && version !== undefined) {
+          batch.schema = { version, sessions: getSessionColumns(db), messages: getMessageColumns(db), helpers: hasHelperUsage(db) }
+        }
+        const columns = batch?.schema?.sessions ?? getSessionColumns(db)
         const rows = db.query<HermesSessionRow>(
-          `SELECT id,
-                  ${nullableColumn(columns, 'source')},
-                  ${nullableColumn(columns, 'model')},
-                  ${nullableColumn(columns, 'cwd')},
-                  ${nullableColumn(columns, 'git_repo_root')},
-                  ${nullableColumn(columns, 'billing_provider')},
-                  ${numberColumn(columns, 'input_tokens')},
-                  ${numberColumn(columns, 'output_tokens')},
-                  ${numberColumn(columns, 'cache_read_tokens')},
-                  ${numberColumn(columns, 'cache_write_tokens')},
-                  ${numberColumn(columns, 'reasoning_tokens')},
-                  ${nullableColumn(columns, 'estimated_cost_usd')},
-                  ${nullableColumn(columns, 'actual_cost_usd')},
-                  ${nullableColumn(columns, 'cost_status')},
-                  ${nullableColumn(columns, 'cost_source')},
-                  ${numberColumn(columns, 'api_call_count')},
-                  ${numberColumn(columns, 'tool_call_count')},
-                  ${nullableColumn(columns, 'started_at')},
-                  ${nullableColumn(columns, 'ended_at')},
-                  ${nullableColumn(columns, 'title')}
-           FROM sessions
-           WHERE id = ?`,
+          `SELECT ${sessionFields(columns)} FROM sessions WHERE id = ?`,
           [decoded.sessionId],
         )
         const row = rows[0]
@@ -710,19 +760,11 @@ function createParser(source: SessionSource, seenKeys: Set<string>, hermesHome: 
           }
         } else {
 
-        const messageColumns = getMessageColumns(db)
+        const messageColumns = batch?.schema?.messages ?? getMessageColumns(db)
         const orderColumns = ['timestamp', 'id'].filter(name => messageColumns.has(name))
         const orderBy = orderColumns.length > 0 ? `ORDER BY ${orderColumns.join(' ASC, ')} ASC` : ''
         const messages = db.query<HermesMessageRow>(
-          `SELECT ${numberColumn(messageColumns, 'id')},
-                  role,
-                  content,
-                  tool_calls,
-                  ${nullableColumn(messageColumns, 'tool_name')},
-                  ${nullableColumn(messageColumns, 'timestamp')}
-           FROM messages
-           WHERE session_id = ?
-           ${orderBy}`,
+          `SELECT ${messageFields(messageColumns)} FROM messages WHERE session_id = ? ${orderBy}`,
           [decoded.sessionId],
         )
 
@@ -792,7 +834,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, hermesHome: 
             route: routeFromProviderField(row.billing_provider)?.id,
           })),
         }
-        for (const helper of readHelperUsage(db, row.id)) {
+        for (const helper of readHelperUsage(db, row.id, batch?.schema?.helpers)) {
           const helperId = `${row.id}#helper:${[helper.task, helper.model, helper.billing_provider, helper.billing_base_url, helper.billing_mode].join('|')}`
           const helperKey = hermesBaselineKey(profile, helperId)
           if (seenKeys.has(helperKey)) continue
@@ -845,7 +887,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, hermesHome: 
         process.stderr.write(`codeburn: error querying Hermes database: ${detail}\n`)
         return
       } finally {
-        db.close()
+        if (!batch) db.close()
+        else if (!result) batch.close()
       }
 
       if (result) {
@@ -885,6 +928,14 @@ export function createHermesProvider(hermesHomeOverride?: string): Provider {
 
     createSessionParser(source: SessionSource, seenKeys: Set<string>): SessionParser {
       return createParser(source, seenKeys, hermesHome)
+    },
+
+    createWriterBatch() {
+      const batch = new HermesBatch()
+      return {
+        createSessionParser: (source, seenKeys) => createParser(source, seenKeys, hermesHome, batch),
+        close: () => batch.close(),
+      }
     },
   }
 }

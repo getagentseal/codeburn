@@ -1,4 +1,6 @@
 import { homedir } from 'node:os'
+import { currentUsageSnapshot } from './db/context.js'
+import type { SessionSource } from './providers/types.js'
 import { CATEGORY_LABELS, type ProjectSummary, type SessionSummary, type TaskCategory, type DateRange } from './types.js'
 import { behavioralCallWeight } from './behavioral-weight.js'
 import { type PeriodData, type ProviderCost, type BreakdownArrays, type MenubarPayload, type ClaudeConfigSelector, type HydrationState, buildMenubarPayload } from './menubar-json.js'
@@ -13,11 +15,11 @@ import { buildLiveSessions, collectLiveSessions } from './live-sessions.js'
 import { claude, getClaudeConfigDirs, getDesktopSessionsDirs } from './providers/claude.js'
 import { stat } from 'node:fs/promises'
 import { aggregateProjectsIntoDays, buildPeriodDataFromDays, dateKeyInTz } from './day-aggregator.js'
-import { aggregateModelEfficiency, buildRetryTax } from './model-efficiency.js'
+import { aggregateModelEfficiency, buildRetryTax, buildRoutingWaste, modelEfficiencyRows } from './model-efficiency.js'
 import { aggregateModels } from './models-report.js'
 import { aggregateModelTaskTurns, sessionDurationMinutes } from './telemetry-snapshot.js'
 import { scanUserCorrections, medianTimeToFirstEditMs, aggregateFileChurn, computePricingCoverage } from './workflow-insights.js'
-import { buildPrAttribution, aggregateByBranch, foldedSessionRows } from './sessions-report.js'
+import { buildPrAttribution, pullRequestsPayload, aggregateByBranch, foldedSessionRows } from './sessions-report.js'
 import { scanAndDetect } from './optimize.js'
 import { callBillableOutputTokens, costBasisShares, sessionBillableOutput, sessionBillableOutputTokens, inferSessionProvider, sessionTool } from './session-output.js'
 import { readersOf, toolOf } from './tools.js'
@@ -121,6 +123,8 @@ function cacheReadForProviderDays(days: DailyEntry[], provider: string): Pick<Pr
 }
 
 
+const byText = (a: string, b: string): number => a < b ? -1 : a > b ? 1 : 0
+
 export function buildPeriodData(label: string, projects: ProjectSummary[]): PeriodData {
   const sessions = projects.flatMap(p => p.sessions)
   const catTotals: Record<string, { turns: number; cost: number; savingsUSD: number; editTurns: number; oneShotTurns: number }> = {}
@@ -193,10 +197,10 @@ export function buildPeriodData(label: string, projects: ProjectSummary[]): Peri
     sessionCountBasis: 'identity',
     inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens,
     categories: Object.entries(catTotals)
-      .sort(([, a], [, b]) => b.cost - a.cost)
+      .sort(([ka, a], [kb, b]) => b.cost - a.cost || byText(ka, kb))
       .map(([cat, d]) => ({ name: CATEGORY_LABELS[cat as TaskCategory] ?? cat, rawCategory: cat, ...d })),
     models: Object.entries(modelTotals)
-      .sort(([, a], [, b]) => b.cost - a.cost)
+      .sort(([ka, a], [kb, b]) => b.cost - a.cost || byText(ka, kb))
       .map(([name, d]) => ({
         name,
         calls: d.calls,
@@ -227,6 +231,8 @@ export function getDailyCacheConfigHash(): string {
 }
 
 async function hydrateCache(): Promise<DailyCache> {
+  const snapshot = currentUsageSnapshot()
+  if (snapshot) return snapshot.history()
   try {
     return await ensureCacheHydrated(
       // The cache writer seals whole days, gateway slice included: a past
@@ -290,13 +296,25 @@ export async function loadDailyCacheForProvider(provider: string): Promise<Daily
  * session index. The parser callback is only a range projection of `projects`:
  * no source discovery, transcript read, or session-cache parse is repeated.
  */
-export async function hydrateDailyCacheFromNormalizedProjects(projects: ProjectSummary[], complete = true): Promise<DailyCache> {
+export function hydrateDailyCacheFromNormalizedProjects(
+  projects: ProjectSummary[], complete = true, changedDays?: ReadonlySet<number>, from?: string,
+): Promise<DailyCache> {
+  return hydrateDailyCache(async range => filterProjectsByDateRange(projects, range), complete, changedDays, from)
+}
+
+/** The same, with the projects of a range from elsewhere. `from`: they are whole from this day on. Only who has read everything may settle a
+ * day, so nothing is saved then. */
+export function hydrateDailyCache(
+  projectsIn: (range: DateRange) => Promise<ProjectSummary[]>, complete = true, changedDays?: ReadonlySet<number>, from?: string,
+): Promise<DailyCache> {
   return ensureCacheHydrated(
-    (range) => Promise.resolve(filterProjectsByDateRange(projects, range)),
-    aggregateProjectsIntoDays,
+    projectsIn,
+    projects => aggregateProjectsIntoDays(projects).filter(day => from === undefined || day.date >= from),
     getDailyCacheConfigHash(),
     () => complete,
     (rangeProjects, tz) => aggregateProjectsIntoDays(rangeProjects, (iso) => dateKeyInTz(iso, tz)),
+    changedDays,
+    from === undefined ? undefined : async () => {},
   )
 }
 
@@ -344,7 +362,7 @@ export type AggregateOpts = {
 type ConfigOption = { id: string; label: string; path: string }
 
 function buildSelector(byId: Map<string, ConfigOption>, selectedId?: string | null): ClaudeConfigSelector | undefined {
-  const options = [...byId.values()].sort((a, b) => a.label.localeCompare(b.label))
+  const options = [...byId.values()].sort((a, b) => a.label.localeCompare(b.label) || byText(a.id, b.id))
   if (options.length <= 1) return undefined
   const validSelectedId = selectedId && options.some(option => option.id === selectedId) ? selectedId : null
   return { selectedId: validSelectedId, options }
@@ -363,6 +381,18 @@ async function claudeConfigSelector(projects: ProjectSummary[], selectedId?: str
     if (source?.kind !== 'claude-config' && source?.kind !== 'claude-desktop') continue
     if (!byId.has(source.id)) byId.set(source.id, { id: source.id, label: source.label, path: source.path })
   }
+  return finishConfigs(byId, selectedId)
+}
+
+export async function finishConfigs(byId: Map<string, ConfigOption>, selectedId?: string | null): Promise<ClaudeConfigSelector | undefined> {
+  const options = currentUsageSnapshot()?.live().configs ?? (await discoverConfigOptions()).values()
+  for (const option of options) if (!byId.has(option.id)) byId.set(option.id, option)
+  return buildSelector(byId, selectedId)
+}
+
+/// `sources`: what a discovery that already ran listed, so the database refresh does not walk the folders again.
+export async function discoverConfigOptions(sources?: SessionSource[]): Promise<Map<string, ConfigOption>> {
+  const byId = new Map<string, ConfigOption>()
   // The discovery walk lists sources that have no data in the period (so an
   // idle config or Claude Desktop is still selectable). Only worth it when a
   // second source is possible: more than one config dir, or a Claude Desktop
@@ -373,7 +403,7 @@ async function claudeConfigSelector(projects: ProjectSummary[], selectedId?: str
     )
   ).some(Boolean)
   if ((await getClaudeConfigDirs()).length > 1 || desktopExists) {
-    for (const source of await claude.discoverSessions()) {
+    for (const source of sources ?? await claude.discoverSessions()) {
       if (
         (source.sourceKind !== 'claude-config' &&
           source.sourceKind !== 'claude-desktop' &&
@@ -385,7 +415,7 @@ async function claudeConfigSelector(projects: ProjectSummary[], selectedId?: str
       if (!byId.has(source.sourceId)) byId.set(source.sourceId, { id: source.sourceId, label: source.sourceLabel, path: source.sourcePath })
     }
   }
-  return buildSelector(byId, selectedId)
+  return byId
 }
 
 /// `d.models` keys by the raw provider id (day-aggregator), same as
@@ -1295,9 +1325,22 @@ function applyProviderSessionCounts(
   }
 }
 
+/// Orders sessions by cost, then by fields that tell two sessions apart, so a
+/// tie never depends on walk order.
+function bySessionCost(a: SessionSummary, b: SessionSummary): number {
+  return b.totalCostUSD - a.totalCostUSD
+    || byText(a.sessionId ?? '', b.sessionId ?? '')
+    || byText(inferSessionProvider(a), inferSessionProvider(b))
+    || byText(a.firstTimestamp ?? '', b.firstTimestamp ?? '')
+    || b.apiCalls - a.apiCalls
+    || b.totalSavingsUSD - a.totalSavingsUSD
+    || byText(a.project, b.project)
+    || byText(a.workingDirectory ?? '', b.workingDirectory ?? '')
+}
+
 function sessionDetailsOf(sessions: SessionSummary[]): PayloadSessionDetail[] {
   return [...sessions]
-    .sort((a, b) => b.totalCostUSD - a.totalCostUSD)
+    .sort(bySessionCost)
     .slice(0, 10)
     .map(s => ({
       cost: s.totalCostUSD,
@@ -1643,7 +1686,7 @@ export function buildPayloadProjects(
   for (const key of groups.keys()) if (!key.startsWith('\0')) repoNames.set(originRepoName(key), (repoNames.get(originRepoName(key)) ?? 0) + 1)
 
   return [...groups].map(([key, members]) => {
-    members.sort((a, b) => b.cost - a.cost)
+    members.sort((a, b) => b.cost - a.cost || byText(a.acc.id, b.acc.id))
     const lead = members[0]!
     const repo = key.startsWith('\0') ? null : key
     const temporary = key === TEMPORARY_KEY
@@ -1679,7 +1722,7 @@ export function buildPayloadProjects(
       ...(members.length > 1 ? { checkouts: members.slice(0, MAX_CHECKOUTS).map(m => ({ id: m.acc.id, cost: m.cost, ...(byFolderName.has(m) ? { matchedByFolderName: true } : {}) })), checkoutCount: members.length } : {}),
       ...(details.length ? { sessionDetails: details } : {}),
     }
-  }).sort((a, b) => b.cost - a.cost)
+  }).sort((a, b) => b.cost - a.cost || byText(a.id, b.id))
 }
 
 /**
@@ -1701,6 +1744,109 @@ export function advancePayloadClock(payload: MenubarPayload, timelineRange: Date
     })), now.getTime(), windowSeconds)
   }
   return payload
+}
+
+/// The ranked tool, skill, subagent, MCP and savings panels. Equal values rank
+/// by name, as the database readers rank them.
+export function buildBreakdowns(projects: ProjectSummary[]): Omit<BreakdownArrays, 'telemetry'> {
+  const toolMap: Record<string, number> = Object.create(null)
+  const skillMap: Record<string, { turns: number; cost: number }> = Object.create(null)
+  const subagentMap: Record<string, { calls: number; cost: number }> = Object.create(null)
+  const ompSubagentMap = new Map<string, {
+    agentName: string
+    model: string
+    startedAt: string
+    calls: number
+    cost: number
+    inputTokens: number
+    outputTokens: number
+    cacheReadTokens: number
+    cacheWriteTokens: number
+  }>()
+  const mcpMap: Record<string, number> = Object.create(null)
+  // Local-model savings rollup: avoided spend (cost forced to $0, baseline
+  // recorded) grouped by model and provider. Mirrors the per-call savingsUSD
+  // that applyLocalModelSavings stamps in the parser.
+  const savingsByModel = new Map<string, { calls: number; actualUSD: number; savingsUSD: number; baselineModel: string; inputTokens: number; outputTokens: number }>()
+  const savingsByProvider = new Map<string, { calls: number; savingsUSD: number }>()
+  let totalSavings = 0
+  let totalSavingsCalls = 0
+  for (const p of projects) for (const s of p.sessions) {
+    for (const [t, d] of Object.entries(s.toolBreakdown)) { if (!t.startsWith('lang:')) toolMap[t] = (ownValue(toolMap, t) ?? 0) + d.calls }
+    for (const [sk, d] of Object.entries(s.skillBreakdown)) { const e = ownValue(skillMap, sk) ?? { turns: 0, cost: 0 }; e.turns += d.turns; e.cost += d.costUSD; skillMap[sk] = e }
+    for (const [sa, d] of Object.entries(s.subagentBreakdown)) { const e = ownValue(subagentMap, sa) ?? { calls: 0, cost: 0 }; e.calls += d.calls; e.cost += d.costUSD; subagentMap[sa] = e }
+    if (s.agentName && s.turns.some(turn => turn.assistantCalls.some(call => call.provider === 'omp'))) {
+      const calls = s.turns.flatMap(turn => turn.assistantCalls)
+      const models = Array.from(new Set(calls.map(call => call.model))).sort()
+      const model = models.join(', ') || 'unknown'
+      const startedAt = s.agentStartedAt ?? s.firstTimestamp
+      const key = `${s.agentName}\u0000${model}\u0000${startedAt}`
+      const entry = ompSubagentMap.get(key) ?? {
+        agentName: s.agentName,
+        model,
+        startedAt,
+        calls: 0,
+        cost: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+      }
+      entry.calls += s.apiCalls
+      entry.cost += s.totalCostUSD
+      entry.inputTokens += s.totalInputTokens
+      entry.outputTokens += s.totalOutputTokens
+      entry.cacheReadTokens += s.totalCacheReadTokens
+      entry.cacheWriteTokens += s.totalCacheWriteTokens
+      ompSubagentMap.set(key, entry)
+    }
+    for (const [m, d] of Object.entries(s.mcpBreakdown)) { mcpMap[m] = (ownValue(mcpMap, m) ?? 0) + d.calls }
+    for (const turn of s.turns) for (const call of turn.assistantCalls) {
+      if (!call.savingsUSD || call.savingsUSD <= 0) continue
+      // Saved DOLLARS/tokens keep every call, but the `calls` figures are
+      // request counts: a supplementary accounting call (copilot rollup /
+      // paired store row) can carry configured model-savings too and must
+      // not count as a request.
+      const callWeight = behavioralCallWeight(call)
+      totalSavings += call.savingsUSD
+      totalSavingsCalls += callWeight
+      const modelKey = modelRowKey(call.model, call.route)
+      const acc = savingsByModel.get(modelKey) ?? { calls: 0, actualUSD: 0, savingsUSD: 0, baselineModel: call.savingsBaselineModel ?? '', inputTokens: 0, outputTokens: 0 }
+      acc.calls += callWeight
+      acc.actualUSD += call.costUSD
+      acc.savingsUSD += call.savingsUSD
+      acc.baselineModel = acc.baselineModel || (call.savingsBaselineModel ?? '')
+      acc.inputTokens += call.usage.inputTokens
+      acc.outputTokens += callBillableOutputTokens(call)
+      savingsByModel.set(modelKey, acc)
+      const provAcc = savingsByProvider.get(toolOf(call.provider)) ?? { calls: 0, savingsUSD: 0 }
+      provAcc.calls += callWeight
+      provAcc.savingsUSD += call.savingsUSD
+      savingsByProvider.set(toolOf(call.provider), provAcc)
+    }
+  }
+  const localModelSavings = {
+    totalUSD: totalSavings,
+    calls: totalSavingsCalls,
+    byModel: Array.from(savingsByModel.entries()).sort(([ka, a], [kb, b]) => b.savingsUSD - a.savingsUSD || byText(ka, kb)).slice(0, 5).map(([name, d]) => ({ name, ...d })),
+    byProvider: Array.from(savingsByProvider.entries()).sort(([ka, a], [kb, b]) => b.savingsUSD - a.savingsUSD || byText(ka, kb)).slice(0, 5).map(([name, d]) => ({ name, ...d })),
+  }
+  const subagents: SubagentRow[] = [
+    ...Object.entries(subagentMap).map(([name, d]) => ({ name, ...d })),
+    ...Array.from(ompSubagentMap.values()).map(entry => ({
+      name: entry.agentName,
+      ...entry,
+      totalTokens: entry.inputTokens + entry.outputTokens + entry.cacheReadTokens + entry.cacheWriteTokens,
+    })),
+  ]
+  return {
+    tools: Object.entries(toolMap).sort(([ka, a], [kb, b]) => b - a || byText(ka, kb)).slice(0, 10).map(([name, calls]) => ({ name, calls })),
+    skills: Object.entries(skillMap).sort(([ka, a], [kb, b]) => b.cost - a.cost || byText(ka, kb)).slice(0, 10).map(([name, d]) => ({ name, ...d })),
+    subagents: subagents.sort((a, b) => b.cost - a.cost || (b.totalTokens ?? 0) - (a.totalTokens ?? 0)
+      || byText(a.name, b.name) || byText(a.model ?? '', b.model ?? '') || byText(a.startedAt ?? '', b.startedAt ?? '')),
+    mcpServers: Object.entries(mcpMap).sort(([ka, a], [kb, b]) => b - a || byText(ka, kb)).slice(0, 10).map(([name, calls]) => ({ name, calls })),
+    localModelSavings,
+  }
 }
 
 /**
@@ -1866,8 +2012,9 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
     }
     for (const p of allProviders) {
       if (providers.some(pc => pc.name === toolOf(p.name))) continue
-      const sources = await safeDiscoverSessions(p)
-      if (sources.length > 0) providers.push({ name: toolOf(p.name), displayName: p.displayName, cost: 0, calls: 0, hasUsage: false })
+      const snapshot = currentUsageSnapshot()
+      const installed = snapshot ? snapshot.live().installed.has(p.name) : (await safeDiscoverSessions(p)).length > 0
+      if (installed) providers.push({ name: toolOf(p.name), displayName: p.displayName, cost: 0, calls: 0, hasUsage: false })
     }
   } else {
     const providerCacheRead = cacheReadForProviderDays(cacheDaysForPeriod ?? [], pf)
@@ -1964,11 +2111,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   currentData.projects = buildPayloadProjects(scanProjects, cacheDaysForPeriod, home, sessionCountCacheDays)
 
   const effMap = aggregateModelEfficiency(scanProjects)
-  currentData.modelEfficiency = [...effMap.entries()].map(([name, eff]) => ({
-    name,
-    costPerEdit: eff.costPerEditUSD,
-    oneShotRate: eff.oneShotRate,
-  }))
+  currentData.modelEfficiency = modelEfficiencyRows(effMap.values())
 
   const retryTax = buildRetryTax(effMap.values())
 
@@ -1999,19 +2142,8 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   if (isAllProviders && !effectivelyScoped) {
     if (opts.pullRequests !== false) {
       // One pass yields both rows and totals, so they never disagree.
-      const { rows: prRows, totals: prTotals } = buildPrAttribution(mergeProjectSplits(scanProjects))
-      if (prRows.length > 0) {
-        currentData.pullRequests = {
-          // PRs are user-auditable spend records, so never collapse the tail into
-          // an opaque "Other" bucket. The desktop list scrolls with the page.
-          rows: prRows,
-          distinctCost: prTotals.cost,
-          distinctSessions: prTotals.sessions,
-          attributedCost: prTotals.attributedCost,
-          unattributedCost: prTotals.unattributedCost,
-          ...(prTotals.subagentSessions > 0 ? { subagentSessions: prTotals.subagentSessions } : {}),
-        }
-      }
+      const pullRequests = pullRequestsPayload(buildPrAttribution(mergeProjectSplits(scanProjects)))
+      if (pullRequests) currentData.pullRequests = pullRequests
     }
     const branchRows = aggregateByBranch(scanProjects)
     if (branchRows.length > 0) currentData.byBranch = branchRows.slice(0, TOP_BRANCHES)
@@ -2019,142 +2151,17 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   const identities = identitySplit(scanProjects)
   if (identities) currentData.identities = identities
 
-  // Routing waste: find cheapest reliable model (≥90% 1-shot, ≥5 edits),
-  // then compute how much each pricier model overpaid.
-  const reliableModels = [...effMap.values()]
-    .filter(m => m.oneShotRate !== null && m.oneShotRate >= 90 && m.editTurns >= 5
-      && (m.costPerEditUSD ?? 0) >= 0.01)
-    .sort((a, b) => (a.costPerEditUSD ?? Infinity) - (b.costPerEditUSD ?? Infinity))
-  const baseline = reliableModels[0]
-  const routingWasteByModel = baseline
-    ? [...effMap.values()]
-        .filter(m => m.model !== baseline.model && m.editTurns > 0 && (m.costPerEditUSD ?? 0) > (baseline.costPerEditUSD ?? 0))
-        .map(m => {
-          const counterfactual = m.editTurns * (baseline.costPerEditUSD ?? 0)
-          return {
-            name: m.model,
-            costPerEdit: m.costPerEditUSD ?? 0,
-            editTurns: m.editTurns,
-            actualUSD: m.editCostUSD,
-            counterfactualUSD: counterfactual,
-            savingsUSD: m.editCostUSD - counterfactual,
-          }
-        })
-        .filter(m => m.savingsUSD > 0)
-        .sort((a, b) => b.savingsUSD - a.savingsUSD)
-    : []
-  const routingWaste = {
-    totalSavingsUSD: routingWasteByModel.reduce((s, m) => s + m.savingsUSD, 0),
-    baselineModel: baseline?.model ?? '',
-    baselineCostPerEdit: baseline?.costPerEditUSD ?? 0,
-    byModel: routingWasteByModel.slice(0, 5),
-  }
+  const routingWaste = buildRoutingWaste(effMap.values())
 
-  const breakdowns: BreakdownArrays = (() => {
-    const toolMap: Record<string, number> = Object.create(null)
-    const skillMap: Record<string, { turns: number; cost: number }> = Object.create(null)
-    const subagentMap: Record<string, { calls: number; cost: number }> = Object.create(null)
-    const ompSubagentMap = new Map<string, {
-      agentName: string
-      model: string
-      startedAt: string
-      calls: number
-      cost: number
-      inputTokens: number
-      outputTokens: number
-      cacheReadTokens: number
-      cacheWriteTokens: number
-    }>()
-    const mcpMap: Record<string, number> = Object.create(null)
-    // Local-model savings rollup: avoided spend (cost forced to $0, baseline
-    // recorded) grouped by model and provider. Mirrors the per-call savingsUSD
-    // that applyLocalModelSavings stamps in the parser.
-    const savingsByModel = new Map<string, { calls: number; actualUSD: number; savingsUSD: number; baselineModel: string; inputTokens: number; outputTokens: number }>()
-    const savingsByProvider = new Map<string, { calls: number; savingsUSD: number }>()
-    let totalSavings = 0
-    let totalSavingsCalls = 0
-    for (const p of scanProjects) for (const s of p.sessions) {
-      for (const [t, d] of Object.entries(s.toolBreakdown)) { if (!t.startsWith('lang:')) toolMap[t] = (ownValue(toolMap, t) ?? 0) + d.calls }
-      for (const [sk, d] of Object.entries(s.skillBreakdown)) { const e = ownValue(skillMap, sk) ?? { turns: 0, cost: 0 }; e.turns += d.turns; e.cost += d.costUSD; skillMap[sk] = e }
-      for (const [sa, d] of Object.entries(s.subagentBreakdown)) { const e = ownValue(subagentMap, sa) ?? { calls: 0, cost: 0 }; e.calls += d.calls; e.cost += d.costUSD; subagentMap[sa] = e }
-      if (s.agentName && s.turns.some(turn => turn.assistantCalls.some(call => call.provider === 'omp'))) {
-        const calls = s.turns.flatMap(turn => turn.assistantCalls)
-        const models = Array.from(new Set(calls.map(call => call.model))).sort()
-        const model = models.join(', ') || 'unknown'
-        const startedAt = s.agentStartedAt ?? s.firstTimestamp
-        const key = `${s.agentName}\u0000${model}\u0000${startedAt}`
-        const entry = ompSubagentMap.get(key) ?? {
-          agentName: s.agentName,
-          model,
-          startedAt,
-          calls: 0,
-          cost: 0,
-          inputTokens: 0,
-          outputTokens: 0,
-          cacheReadTokens: 0,
-          cacheWriteTokens: 0,
-        }
-        entry.calls += s.apiCalls
-        entry.cost += s.totalCostUSD
-        entry.inputTokens += s.totalInputTokens
-        entry.outputTokens += s.totalOutputTokens
-        entry.cacheReadTokens += s.totalCacheReadTokens
-        entry.cacheWriteTokens += s.totalCacheWriteTokens
-        ompSubagentMap.set(key, entry)
-      }
-      for (const [m, d] of Object.entries(s.mcpBreakdown)) { mcpMap[m] = (ownValue(mcpMap, m) ?? 0) + d.calls }
-      for (const turn of s.turns) for (const call of turn.assistantCalls) {
-        if (!call.savingsUSD || call.savingsUSD <= 0) continue
-        // Saved DOLLARS/tokens keep every call, but the `calls` figures are
-        // request counts: a supplementary accounting call (copilot rollup /
-        // paired store row) can carry configured model-savings too and must
-        // not count as a request.
-        const callWeight = behavioralCallWeight(call)
-        totalSavings += call.savingsUSD
-        totalSavingsCalls += callWeight
-        const modelKey = modelRowKey(call.model, call.route)
-        const acc = savingsByModel.get(modelKey) ?? { calls: 0, actualUSD: 0, savingsUSD: 0, baselineModel: call.savingsBaselineModel ?? '', inputTokens: 0, outputTokens: 0 }
-        acc.calls += callWeight
-        acc.actualUSD += call.costUSD
-        acc.savingsUSD += call.savingsUSD
-        acc.baselineModel = acc.baselineModel || (call.savingsBaselineModel ?? '')
-        acc.inputTokens += call.usage.inputTokens
-        acc.outputTokens += callBillableOutputTokens(call)
-        savingsByModel.set(modelKey, acc)
-        const provAcc = savingsByProvider.get(toolOf(call.provider)) ?? { calls: 0, savingsUSD: 0 }
-        provAcc.calls += callWeight
-        provAcc.savingsUSD += call.savingsUSD
-        savingsByProvider.set(toolOf(call.provider), provAcc)
-      }
-    }
-    const localModelSavings = {
-      totalUSD: totalSavings,
-      calls: totalSavingsCalls,
-      byModel: Array.from(savingsByModel.entries()).sort(([, a], [, b]) => b.savingsUSD - a.savingsUSD).slice(0, 5).map(([name, d]) => ({ name, ...d })),
-      byProvider: Array.from(savingsByProvider.entries()).sort(([, a], [, b]) => b.savingsUSD - a.savingsUSD).slice(0, 5).map(([name, d]) => ({ name, ...d })),
-    }
-    const subagents: SubagentRow[] = [
-      ...Object.entries(subagentMap).map(([name, d]) => ({ name, ...d })),
-      ...Array.from(ompSubagentMap.values()).map(entry => ({
-        name: entry.agentName,
-        ...entry,
-        totalTokens: entry.inputTokens + entry.outputTokens + entry.cacheReadTokens + entry.cacheWriteTokens,
-      })),
-    ]
-    return {
-      // Telemetry-only inputs: the model x task cross and session lengths, which
-      // the payload itself does not carry. Bucketed inside the snapshot builder.
-      telemetry: {
-        modelTasks: aggregateModelTaskTurns(scanProjects),
-        sessionMinutes: sessionDurationMinutes(scanProjects),
-      },
-      tools: Object.entries(toolMap).sort(([, a], [, b]) => b - a).slice(0, 10).map(([name, calls]) => ({ name, calls })),
-      skills: Object.entries(skillMap).sort(([, a], [, b]) => b.cost - a.cost).slice(0, 10).map(([name, d]) => ({ name, ...d })),
-      subagents: subagents.sort((a, b) => b.cost - a.cost || (b.totalTokens ?? 0) - (a.totalTokens ?? 0)),
-      mcpServers: Object.entries(mcpMap).sort(([, a], [, b]) => b - a).slice(0, 10).map(([name, calls]) => ({ name, calls })),
-      localModelSavings,
-    }
-  })()
+  const breakdowns: BreakdownArrays = {
+    // Telemetry-only inputs: the model x task cross and session lengths, which
+    // the payload itself does not carry. Bucketed inside the snapshot builder.
+    telemetry: {
+      modelTasks: aggregateModelTaskTurns(scanProjects),
+      sessionMinutes: sessionDurationMinutes(scanProjects),
+    },
+    ...buildBreakdowns(scanProjects),
+  }
 
   const optimize = opts.optimize === false ? null : await scanAndDetect(scanProjects, scanRange, opts.provider)
   const granularRange = opts.daysSelection?.range ?? scanRange
@@ -2164,8 +2171,21 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   // deliberately sequenced behind it) and reports that through `hydration`
   // instead, so the two are never conflated.
   const partialFirstPaint = hydration?.deferredForFirstPaint === true
-  const stale = hydration?.complete === false && !partialFirstPaint ? true : undefined
+  const stale = !currentUsageSnapshot() && hydration?.complete === false && !partialFirstPaint ? true : undefined
   const payload = buildMenubarPayload(currentData, providers, optimize, dailyHistory, retryTax, routingWaste, breakdowns, claudeConfigs, granularHistory, stale, hydrationStateFor(hydration))
+  // Same local days in both readers. Never infer usage from application
+  // activity, file mtimes, account limits, or a model shared by providers.
+  if (isAllProviders && !isClaudeConfigScoped && !daysSelection && !opts.project?.length && !opts.exclude?.length &&
+      rangeStartStr === todayStr && rangeEndStr === todayStr && !stale && !partialFirstPaint && payload.hydration?.complete !== false) {
+    const codex = payload.current.providerDetails.find(p => p.id === 'codex')
+    if (codex && !codex.hasUsage && !codex.calls && !codex.cost) {
+      const since = toDateString(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7))
+      for (const day of rawCacheDays) {
+        if (day.date >= since && (day.providers.codex?.calls ?? 0) > 0 &&
+            (!codex.lastRecordedDay || day.date > codex.lastRecordedDay)) codex.lastRecordedDay = day.date
+      }
+    }
+  }
   // Deliberately NOT derived from this payload's own history: that is narrowed
   // by the period, which made the same pill read a different number on every
   // tab. Emitted only from the all-provider path, whose cache and today set are

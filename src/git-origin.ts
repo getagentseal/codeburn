@@ -1,3 +1,4 @@
+import { currentUsageSnapshot } from './db/context.js'
 import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, win32 } from 'node:path'
@@ -43,8 +44,9 @@ export function normalizeOriginUrl(url: string): string {
 
 function entryKind(path: string): 'file' | 'dir' | null {
   try {
-    const st = statSync(path)
-    return st.isDirectory() ? 'dir' : st.isFile() ? 'file' : null
+    // Most folders on the way up have none, and an error costs far more than the answer.
+    const st = statSync(path, { throwIfNoEntry: false })
+    return st?.isDirectory() ? 'dir' : st?.isFile() ? 'file' : null
   } catch {
     return null
   }
@@ -174,6 +176,8 @@ function nativeProjectPath(projectPath: string | undefined): string | null {
 
 /** The origin of a recorded project path. */
 export function projectOriginKey(projectPath: string | undefined): string | null {
+  const snapshot = currentUsageSnapshot()
+  if (snapshot) return projectPath ? snapshot.origin(projectPath, 'own_origin') : null
   const path = nativeProjectPath(projectPath)
   return path ? gitOriginKey(path) : null
 }
@@ -188,6 +192,8 @@ const folderNameMatch = new Map<string, string | null>()
  *  the folder exists (its own git data answers), when it has a real origin,
  *  and when the longest fitting names belong to two repositories. */
 export function folderNameOriginKey(projectPath: string | undefined): string | null {
+  const snapshot = currentUsageSnapshot()
+  if (snapshot) return projectPath ? snapshot.origin(projectPath, 'folder_origin') : null
   const path = nativeProjectPath(projectPath)
   if (!path) return null
   const memo = folderNameMatch.get(path)
@@ -303,6 +309,21 @@ export function saveGitOrigins(): void {
     pending.clear()
   } catch {
     // A missed save only means a later run learns it again while the folder exists.
+  }
+}
+
+/** For a process that stays: a remote that was set or changed since is seen by the next question, and what other
+ * processes recorded meanwhile. What this one learned and has not written yet is kept. */
+export function forgetGitOrigins(): void {
+  originByRoot.clear()
+  keyByPath.clear()
+  folderNameMatch.clear()
+  checkoutsByParent = null
+  if (!recorded) return
+  recorded = readRecorded()
+  for (const [path, key] of pending) {
+    if (key) recorded[path] = key
+    else delete recorded[path]
   }
 }
 

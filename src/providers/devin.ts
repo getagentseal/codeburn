@@ -580,6 +580,7 @@ function toParsedCall(call: {
       usage.cacheReadInputTokens,
       0,
     ),
+    ...(pricingModel === displayModel ? {} : { pricedAs: pricingModel }),
     tools: getToolNames(step),
     bashCommands: [],
     timestamp: call.timestamp,

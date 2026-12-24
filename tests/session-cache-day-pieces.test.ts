@@ -1,4 +1,4 @@
-// Day pieces (CACHE_VERSION 10): a ranged load reads the index, the key files,
+// Day pieces (since CACHE_VERSION 10): a ranged load reads the index, the key files,
 // and only the members the range reports on; an append that crosses a day
 // moves the file between pieces; v9 month shards re-lay out losslessly; and a
 // narrow query no longer re-parses cached transcripts outside its months.
@@ -10,6 +10,7 @@ import { join } from 'path'
 
 import {
   CACHE_VERSION,
+  cacheEntriesInLoadOrder,
   cacheStubs,
   clearLoadCacheMemo,
   computeEnvFingerprint,
@@ -109,6 +110,15 @@ describe('piece selection', () => {
   })
 })
 
+it('lets two requests of one process load the same file at once', async () => {
+  const files = { '/p/a.jsonl': fileAt(['01'], 'a'), '/p/b.jsonl': fileAt(['01'], 'b'), '/p/c.jsonl': fileAt(['20'], 'c') }
+  await publish(files)
+  const cache = await loadCache(may('20'))
+  await Promise.all([['/p/a.jsonl', '/p/b.jsonl'], ['/p/b.jsonl', '/p/a.jsonl']].map(paths => loadCacheStubs(cache, 'claude', paths)))
+  expect(cache.providers['claude']!.files).toEqual(files)
+  expect(cacheEntriesInLoadOrder(cache, 'claude').map(([path]) => path)).toEqual(Object.keys(files))
+})
+
 describe('an append that crosses a day', () => {
   it('moves the file to its new piece and rewrites the old one without it', async () => {
     await publish({ '/p/y.jsonl': fileAt(['02'], 'y'), '/p/v.jsonl': fileAt(['02'], 'v'), '/p/x.jsonl': fileAt(['20'], 'x') })
@@ -141,7 +151,7 @@ describe('an append that crosses a day', () => {
   })
 })
 
-describe('v9 -> v10 migration', () => {
+describe('v9 migration', () => {
   const v9 = () => join(TMP_DIR, 'session-cache.v9')
 
   async function writeV9(): Promise<Record<string, CachedFile>> {
@@ -162,7 +172,7 @@ describe('v9 -> v10 migration', () => {
     return { ...undated, ...may }
   }
 
-  it('is lossless, keeps v9 load order, and retires v9 once v10 is published', async () => {
+  it('is lossless, keeps v9 load order, and retires v9 once the day pieces are published', async () => {
     const expected = await writeV9()
     const cache = await loadCache()
     expect(existsSync(v9())).toBe(false)
@@ -177,7 +187,7 @@ describe('v9 -> v10 migration', () => {
     expect(a).toBe(`{\n${JSON.stringify('/p/a.jsonl')}:${JSON.stringify(expected['/p/a.jsonl'])}\n}`)
   })
 
-  it('leaves v9 in place when the v10 directory cannot be written', async () => {
+  it('leaves v9 in place when the new directory cannot be written', async () => {
     await writeV9()
     await writeFile(sessionCacheDir(), 'in the way')
     await loadCache().catch(() => null)

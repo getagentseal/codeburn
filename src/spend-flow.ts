@@ -1,5 +1,6 @@
 import { cachedProjectIdentitiesForRange } from './daily-cache.js'
 import { reportUnmatchedProjectPatterns } from './project-filter-warnings.js'
+import { currentUsageSnapshot } from './db/context.js'
 import { filterProjectsByName, foldIdentifiedWindowsPath, parseAllSessions } from './parser.js'
 import { toDateString } from './daily-cache.js'
 import type { DateRange } from './types.js'
@@ -13,7 +14,7 @@ export type SpendFlow = {
   links: SpendFlowLink[]
 }
 
-const TOP_NODE_LIMIT = 8
+export const TOP_NODE_LIMIT = 8
 const OTHER_ID = '__other__'
 
 function periodLabel(range: DateRange): string {
@@ -89,10 +90,22 @@ function assignDistinguishingProjectLabels(nodes: SpendFlowNode[], labels: Map<s
   }
 }
 
+/** What the flow reads of a project. */
+export type SpendFlowSource = {
+  project: string
+  projectPath?: string
+  sessions: ReadonlyArray<{ modelBreakdown: Record<string, { costUSD: number }> }>
+}
+
 export async function computeSpendFlow(range: DateRange, provider: string, projectFilter?: string[], excludeFilter?: string[]): Promise<SpendFlow> {
+  const fast = currentUsageSnapshot()?.fast?.spendFlow({ range, provider, project: projectFilter, exclude: excludeFilter })
+  if (fast) return fast
   const parsed = await parseAllSessions(range, provider)
   await reportUnmatchedProjectPatterns(parsed, projectFilter, excludeFilter, () => cachedProjectIdentitiesForRange(range))
-  const projects = filterProjectsByName(parsed, projectFilter, excludeFilter)
+  return buildSpendFlow(filterProjectsByName(parsed, projectFilter, excludeFilter), range)
+}
+
+export function buildSpendFlow(projects: readonly SpendFlowSource[], range: DateRange): SpendFlow {
   const matrix = new Map<string, Map<string, number>>()
   const projectTotals = new Map<string, number>()
   const modelTotals = new Map<string, number>()

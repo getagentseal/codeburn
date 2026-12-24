@@ -20,7 +20,7 @@ export const HOST_SESSION_DB = 'session.sqlite'
 
 /// The keys of calls read from an agent host's store or record, which come with
 /// the turns they belong to. A session of older records has none of them.
-const HOST_CALL_KEYS = ['cursor:host:', 'grok:usage:', 'grok:unified:', 'grok:session:', 'grok:turn:', 'grok:copy:']
+export const HOST_CALL_KEYS = ['cursor:host:', 'grok:usage:', 'grok:unified:', 'grok:session:', 'grok:turn:', 'grok:copy:']
 export const isHostCall = (call: { deduplicationKey: string }) => HOST_CALL_KEYS.some(prefix => call.deduplicationKey.startsWith(prefix))
 
 const BLOB_KEY = 'agentKv:blob:'

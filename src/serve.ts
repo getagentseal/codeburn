@@ -3,12 +3,16 @@ import { readFile, stat } from 'fs/promises'
 import { join } from 'path'
 import { createHash } from 'crypto'
 import { createInterface } from 'readline'
-import { getHeapStatistics } from 'v8'
+import { constants, setPriority } from 'os'
+import { getHeapStatistics, setFlagsFromString } from 'v8'
 
 import type { Command } from 'commander'
 import { getDateRange, parseDayFlag, periodInfoFromQuery } from './cli-date.js'
 import { getConfigFilePath } from './config.js'
 import type { ParseReuseValidation } from './parser.js'
+import type { RouteReason } from './db/route-reasons.js'
+import type { Figures } from './db/standing.js'
+import { databaseUsed } from './db/switch.js'
 import { SERVE_HYDRATION_ENV } from './usage-aggregator.js'
 import { suppressProjectFilterWarnings } from './project-filter-warnings.js'
 import { isPathBlocked } from './sqlite.js'
@@ -76,6 +80,24 @@ export function scansTranscripts(args: string[]): boolean {
   return args[0] === 'status' && readServeOption(args, '--format') === 'menubar-json' && !args.includes('--no-optimize')
 }
 
+const MANY_MONTHS_MS = 45 * 24 * 60 * 60 * 1000
+
+/** From the logs such a question takes up to 3 GB and most of a minute, beside a full pass of the database more than the machine should give.
+ *  It waits for the end of the pass, and the database answers it in a second or two. */
+export function readsManyMonths(args: string[]): boolean {
+  const days = ['--from', '--from-a', '--from-b'].flatMap(name => readServeOption(args, name) ?? [])
+  if (days.length) return days.some(day => Date.now() - Date.parse(day) > MANY_MONTHS_MS)
+  return ['all', 'lifetime'].includes(readServeOption(args, '--period') ?? '')
+}
+
+/** The first day a question is about, as far as its words say. */
+function firstDay(args: string[]): string | undefined {
+  try {
+    const days = ['--from', '--from-a', '--from-b', '--day', '--days'].flatMap(name => readServeOption(args, name)?.split(',') ?? [])
+    return days.length ? localDateKey(parseDayFlag(days.sort()[0])!.range.start) : localDateKey(getDateRange(readServeOption(args, '--period') ?? 'today').range.start)
+  } catch { return undefined }
+}
+
 /// The heap share this request may start on, or undefined for the ordinary 70%.
 /// A lifetime answer needs the scan's room too: measured, a menubar Lifetime
 /// tab that started at 68% of the limit, right after the 6-month tab, aborted
@@ -134,20 +156,22 @@ export async function serveMemoryPressureAfterCollect(
 // them for the life of the child: measured on a warm 170MB shard set, a release
 // that dropped 323MB of live objects moved RSS by 0MB without this and by
 // 712MB with it.
-let collect: (() => void) | null | undefined
-async function collectGarbage(): Promise<void> {
+let collect: ((options?: { type: 'major'; execution: 'sync'; flavor: 'last-resort' }) => void) | null | undefined
+/// `thorough`: V8 gives back every page it can at once. For a small heap, where that takes some 40 ms.
+export async function collectGarbage(thorough = false): Promise<void> {
   if (collect === undefined) {
     try {
       const v8 = await import('v8')
       const vm = await import('vm')
       v8.setFlagsFromString('--expose-gc')
-      collect = vm.runInNewContext('gc') as () => void
+      collect = vm.runInNewContext('gc') as NonNullable<typeof collect>
       v8.setFlagsFromString('--no-expose-gc')
     } catch {
       collect = null
     }
   }
-  collect?.()
+  if (thorough) collect?.({ type: 'major', execution: 'sync', flavor: 'last-resort' })
+  else collect?.()
 }
 
 // V8 hands pages back a batch at a time, and only on a LATER collection: on a
@@ -160,6 +184,20 @@ async function collectGarbage(): Promise<void> {
 const RELEASE_SETTLE_MS = 60_000
 const RELEASE_SETTLE_MIN_GAIN_BYTES = 64 * 1024 * 1024
 const RELEASE_SETTLE_PASSES = 4
+/** How long the first question waits for the worker of a filled database. With many new logs that takes longer, and the logs answer. */
+const FIRST_LOOK_MS = 5000
+/** How long a client that shows no part of the figures waits for the first fill, and how often it is looked at. Then the logs answer. */
+const FILL_MS = 5 * 60_000
+const FILL_LOOK_MS = 500
+/** Reasons that concern this question or this moment. With any other the database is not used. */
+const ONE_QUESTION: ReadonlySet<string> = new Set(['waiting', 'updating', 'session', 'filter', 'days', 'question', 'fault'] satisfies RouteReason[])
+/** What answers of the database may leave behind before it is collected, and the size up to which this process does that itself. */
+const TIDY_AFTER_BYTES = 32 * 1024 * 1024
+const TIDY_UP_TO_BYTES = 512 * 1024 * 1024
+
+/** The first fill of the database takes up to 2.5 GB in a process of its own, and the logs a question reads take up to 3 GB in this one. So
+ * this one lets go of them before the fill, and as long as it runs after each answer that left more than this. */
+const BESIDE_FILL_BYTES = 1000 * 1024 * 1024
 
 /// Drop every in-memory memo this process can re-read from disk, then hand the
 /// pages back.
@@ -173,7 +211,8 @@ const RELEASE_SETTLE_PASSES = 4
 /// window at all (parser.ts publishes its section on the poll that parsed it).
 /// Safe to await: requests and the background fill share one promise chain, so
 /// no parse can be mid-flight.
-export async function releaseResidentMemos(): Promise<void> {
+/** `now`: for a full pass of the database that needs the room at once. The pages go back in 50 ms then, not at a collection a minute later. */
+export async function releaseResidentMemos(now = false): Promise<void> {
   const { clearSessionCache, flushPendingShardPublish } = await import('./parser.js')
   const { clearLoadCacheMemo } = await import('./session-cache.js')
   const { clearCodexMemCaches } = await import('./codex-cache.js')
@@ -185,13 +224,15 @@ export async function releaseResidentMemos(): Promise<void> {
   clearCodexMemCaches()
   clearAntigravityCacheStates()
   clearScanFileMemo()
-  await collectGarbage()
+  await collectGarbage(now)
 }
 
 // How long a closing serve child waits for an already-accepted request before
 // giving up and exiting. CODEBURN_SERVE_DRAIN_MS overrides it so the e2e can
 // prove the bound without a 45-second test.
 const DEFAULT_DRAIN_MS = 45_000
+/** The watchers may still be starting, which takes a minute when macOS is slow to tell of files. The program ends right after, and they with it. */
+const WATCHER_CLOSE_MS = 1000
 
 // How long the background fill waits after a cold first paint before taking the
 // queue. Long enough for the client's opening burst (it is serial, so its next
@@ -320,7 +361,8 @@ const SERVE_OPTIONS: Readonly<Record<string, Readonly<Record<string, ServeOption
     '--category': 'value', '--project-id': 'value',
   },
   yield: {
-    '-p': 'value', '--period': 'value', '--provider': 'value', '--format': 'value',
+    '-p': 'value', '--period': 'value', '--from': 'value', '--to': 'value',
+    '--provider': 'value', '--format': 'value',
     '--project': 'value', '--exclude': 'value',
   },
   spend: {
@@ -340,7 +382,10 @@ const SERVE_OPTIONS: Readonly<Record<string, Readonly<Record<string, ServeOption
   },
 }
 
-type ServeRequest = { id: string | number; args: string[] }
+/** `beside`: the client has another server for the logs, and this one only says when a question is for that. `later` true: nobody waits for the
+ *  answer, and the client asks again when the database is filled. False: somebody waited long enough for that. `background`: nobody looks at the
+ *  answer now. */
+type ServeRequest = { id: string | number; args: string[]; beside?: unknown; later?: unknown; background?: unknown }
 
 function isServeRequest(value: unknown): value is ServeRequest {
   if (!value || typeof value !== 'object') return false
@@ -349,11 +394,24 @@ function isServeRequest(value: unknown): value is ServeRequest {
   return idOk && Array.isArray(r['args']) && (r['args'] as unknown[]).every(a => typeof a === 'string')
 }
 
-function allowed(args: string[]): boolean {
+// Read-only requests the database readers answer besides the served ones. The
+// resident server refuses what the database does not answer of them.
+const sqliteOptions: Record<string, Record<string, ServeOptionKind>> = {
+  today: { '--format': 'value' },
+  month: { '--format': 'value' },
+  sessions: { ...SERVE_OPTIONS.sessions, '--by-work-unit': 'flag', '--id': 'value', '--why': 'flag', '--by-prompt': 'flag', '--prompt': 'value', '--pr-work': 'flag', '--stored': 'flag' },
+  'compare-periods': {
+    '--from-a': 'value', '--to-a': 'value', '--from-b': 'value', '--to-b': 'value',
+    '--dimension': 'value', '--key': 'value', '--format': 'value', '--provider': 'value',
+    '--project': 'value', '--exclude': 'value', '--no-with-history': 'flag',
+  },
+}
+
+export function allowed(args: string[], sqlite = false): boolean {
   const first = args[0]
   if (!first) return false
-  const options = SERVE_OPTIONS[first]
-  if (!options) return false
+  const options = sqlite && Object.hasOwn(sqliteOptions, first) ? sqliteOptions[first] : SERVE_OPTIONS[first]
+  if (!options || (!Object.hasOwn(SERVE_OPTIONS, first) && !sqlite)) return false
 
   // Served commands have no positional arguments. Long options may use the
   // standard --name=value form; otherwise every value must immediately
@@ -364,7 +422,7 @@ function allowed(args: string[]): boolean {
     const option = separator >= 0 ? token.slice(0, separator) : token
     const inlineValue = separator >= 0
     const kind = options[option]
-    if (!kind) return false
+    if (!Object.hasOwn(options, option) || !kind) return false
     if (kind === 'flag') {
       if (inlineValue) return false
       continue
@@ -385,7 +443,7 @@ function allowed(args: string[]): boolean {
 /// (no positionals, every value-bearing option followed by a value that does
 /// not start with '-'), so a token equal to the option name is always the
 /// option and never someone's value.
-function readServeOption(args: string[], name: string): string | undefined {
+export function readServeOption(args: string[], name: string): string | undefined {
   for (let i = 1; i < args.length; i++) {
     const token = args[i]!
     if (token === name) return args[i + 1]
@@ -485,7 +543,7 @@ function finishWrite(rest: unknown[]): void {
 /// final response and forwarding command stderr as progress. process.exit
 /// inside a handler is converted to a thrown ExitSignal so a failing request
 /// can never take the server down.
-async function runCaptured(
+export async function runCaptured(
   buildProgram: () => Command,
   args: string[],
   onProgress: (progress: string) => void,
@@ -734,6 +792,34 @@ async function startRootWatchers(): Promise<RootWatcherState | null> {
   }
 }
 
+/** The way of the requests to the usage database, with what is counted of it and the check of its answers. */
+async function startDatabaseRoute(buildProgram: () => Command, busy: () => boolean) {
+  const { askDatabase, takes } = await import('./db/route.js')
+  const { count, flushCounts } = await import('./db/counts.js')
+  const { answerChecks, checksAnswers } = await import('./db/sample.js')
+  const { databaseFigures } = await import('./db/standing.js')
+  const checks = checksAnswers() ? answerChecks(busy) : undefined
+  return {
+    takes,
+    ask: (args: string[], firstLook?: Promise<void>, inPieces?: boolean) => askDatabase(buildProgram, args, firstLook, inPieces),
+    /** Not for a question that is asked again after the first fill. */
+    left(reason: RouteReason) {
+      // Switched off, nothing is counted: that is no failure of the database.
+      if (reason !== 'off') count(`logs.${reason}`)
+    },
+    /** After the reply. */
+    check(args: string[], { output, asOf, made, part }: Extract<Awaited<ReturnType<typeof askDatabase>>, { source: 'database' }>) {
+      count('database')
+      if (!part) checks?.add({ args, output, asOf, made })
+    },
+    figures: databaseFigures,
+    end() {
+      checks?.stop()
+      flushCounts()
+    },
+  }
+}
+
 export async function runStdioServe(buildProgram: () => Command): Promise<void> {
   // Every stderr write becomes a progress frame below, so the project-filter
   // warning has to stay quiet for the life of this process.
@@ -817,7 +903,7 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
   // bucket labels for its consent-gated app_close event; the numbers themselves
   // go no further than the pipe.
   let peakRss = 0
-  const serveUsage = (): { cpuSec: number; rssMb: number } => {
+  const serveUsage = (): { cpuSec: number; rssMb: number; database?: Figures } => {
     const rss = process.memoryUsage().rss
     if (rss > peakRss) peakRss = rss
     const cpu = process.cpuUsage()
@@ -876,7 +962,27 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
   // "warm"; from then on this child is warm for good and every request takes
   // the ordinary full path.
   let firstPaintSettled = false
+  const database = databaseUsed() ? await startDatabaseRoute(buildProgram, () => awaiting.size > 0).catch(() => undefined) : undefined
+  // Typed in a terminal, or told not to by whoever measures or answers beside another one, this server starts no worker.
+  const host = database && !process.stdin.isTTY && process.env['CODEBURN_DB_BACKGROUND'] !== '0' ? (await import('./db/host.js')).workerHost() : undefined
+  // The first questions wait for it: whoever reads the logs instead holds them from then on.
+  let firstLook = host?.early(FIRST_LOOK_MS)
+  void firstLook?.then(() => { firstLook = undefined })
+  // Since its last answer nothing said that the database cannot be used.
+  let databaseAnswers = false
+  // The second server of the app, for what the database does not answer. It gives way to everything else.
+  const beside = process.env['CODEBURN_SERVE_LOGS'] === '1'
+  if (beside) try { setPriority(constants.priority.PRIORITY_BELOW_NORMAL) } catch { /* It runs like any other. */ }
+  const heavy = host || beside ? await import('./db/heavy.js') : undefined
+  const logs = beside ? heavy!.besideDatabase(() => awaiting.size === 0, () => { process.stdin.destroy(); rl.close() }) : undefined
   let fillTimer: ReturnType<typeof setTimeout> | undefined
+  let filling = false
+  /// Between two questions. The sooner the database is filled, the shorter everything comes from the logs.
+  const makeRoom = (): Promise<void> => (queue = queue.then(() => releaseResidentMemos(true)).catch(() => undefined))
+  /// Once the user has a full answer.
+  const startWorker = (): void => {
+    if (!filling) host?.begin(makeRoom)
+  }
 
   /// Pass over the heap again a minute from now, and keep passing while each
   /// one is still handing pages back. Queued, so a collection cannot land
@@ -898,6 +1004,23 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
 
   const settleMenubar = createMenubarSettler(scheduleSettlingCollection)
 
+  // An answer of the database takes little memory, but V8 lets what it leaves behind lie until it is several times that. So a server that
+  // read no logs stays small. In one that did, a collection takes longer than it is worth.
+  let tidyHeap = 0
+  // The same within an answer: the heap may grow by a quarter before V8 looks what of it is still used. The reader of the logs needs its speed.
+  let slowly = false
+  const growSlowly = (wanted: boolean): void => {
+    if (wanted !== slowly) setFlagsFromString(`--heap-growing-percent=${wanted ? 25 : 0}`)
+    slowly = wanted
+  }
+  const tidyUp = async (): Promise<void> => {
+    const { heapUsed } = process.memoryUsage()
+    tidyHeap = Math.min(tidyHeap, heapUsed)
+    if (heapUsed - tidyHeap < TIDY_AFTER_BYTES || heapUsed > TIDY_UP_TO_BYTES) return
+    await collectGarbage(true)
+    tidyHeap = process.memoryUsage().heapUsed
+  }
+
   // The other half of the first paint: the same request, unfloored. It is an
   // ordinary parse, so what it writes to the session and daily caches is
   // exactly what a full cold parse would have written — the paint only
@@ -905,6 +1028,7 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
   // mid-fill, nothing is stamped complete and the next launch re-enters cold.
   const scheduleBackgroundFill = (args: string[]): void => {
     if (fillTimer) return
+    filling = true
     const delayMs = Number(process.env['CODEBURN_SERVE_FILL_DELAY_MS']) || DEFAULT_FILL_DELAY_MS
     fillTimer = setTimeout(() => {
       queue = queue.then(async () => {
@@ -944,8 +1068,10 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
         // shard set, holding them was 2198MB resident at idle against 364MB of
         // live heap — and the pages only go back with the collection the
         // release ends in.
-        await releaseResidentMemos()
+        await releaseResidentMemos(host !== undefined)
         scheduleSettlingCollection()
+        filling = false
+        startWorker()
       })
     }, delayMs)
     // The app owning this child is gone once stdin closes; an unstarted fill
@@ -971,9 +1097,11 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
         write({ id: (request as { id?: unknown })?.id ?? null, ok: false, error: 'malformed request' })
         return
       }
-      if (!allowed(request.args)) {
-        // Routing signal, not a failure: the client falls back to a spawn.
-        write({ id: request.id, ok: false, refused: true, error: 'command not served' })
+      const served = allowed(request.args)
+      // Routing signal, not a failure: the client falls back to a spawn.
+      const refuse = (from = {}) => write({ id: request.id, ok: false, refused: true, error: 'command not served', ...from })
+      if (!served && !allowed(request.args, true)) {
+        refuse()
         return
       }
       const configFingerprint = await getConfigFingerprint()
@@ -985,6 +1113,57 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
       // an old result look current.
       if (configFingerprint === null) outputMemo.clear()
 
+      growSlowly(database?.takes(request.args) === true && process.memoryUsage().heapUsed < TIDY_UP_TO_BYTES)
+      const ask = () => database?.ask(request.args, firstLook, request.beside === true)
+      let routed = await ask()
+      if (routed && routed.source !== 'database' && request.later !== false && host?.fills()) {
+        startWorker()
+        if (request.beside === true && (served || database!.takes(request.args))) {
+          const day = request.later === true || request.background === true ? undefined : firstDay(request.args)
+          if (day) host.wants(day)
+          write({ id: request.id, ok: false, beside: true, later: true, fills: true, error: 'a question for the database, once it is filled', source: routed.source, reason: 'reason' in routed ? routed.reason : undefined })
+          return
+        }
+        if (request.beside !== true) {
+          for (const until = performance.now() + FILL_MS; host.fills() && !process.stdin.readableEnded && performance.now() < until;) {
+            beat('reads the logs into the database\n')
+            await new Promise(resolve => setTimeout(resolve, FILL_LOOK_MS))
+          }
+          routed = await ask()
+        }
+      }
+      if (routed?.source === 'database') {
+        const letGo = !databaseAnswers && request.beside === true && process.memoryUsage().rss > BESIDE_FILL_BYTES / 2
+        databaseAnswers = true
+        const { source, output, asOf, made } = routed
+        // `state`: answers with the same one tell of the same state of the database, so they can be shown together.
+        write({ id: request.id, ok: true, output, generation: { n: ++generationCounter, at: asOf }, usage: serveUsage(), source, asOf, state: made.generation })
+        database!.check(request.args, routed)
+        startWorker()
+        // What it read from the logs until now is for the other server from here on.
+        if (letGo) await releaseResidentMemos(true)
+        else await tidyUp()
+        return
+      }
+      growSlowly(!!host && !databaseAnswers && heavy!.fullPassRuns())
+      const reason = routed && 'reason' in routed ? routed.reason : undefined
+      if (reason) database!.left(reason)
+      if (reason && !ONE_QUESTION.has(reason)) databaseAnswers = false
+      // The app has another server for the logs. This one then never holds them, and has its next answer at once.
+      const standing = request.beside === true && !databaseAnswers && request.later === true ? await host?.standing() : undefined
+      const later = standing === 'due' || request.beside === true && request.later !== false && (served || database?.takes(request.args) === true)
+        && readsManyMonths(request.args) && host?.readsAll() === true
+      if (!served && !later) {
+        refuse(routed)
+        return
+      }
+      if (later || standing || request.beside === true && databaseAnswers) {
+        write({ id: request.id, ok: false, beside: true, ...(later && { later }), error: 'a question for the logs', source: routed?.source, reason })
+        return
+      }
+      await logs?.enter(scansTranscripts(request.args), () => beat('waits for another program of CodeBurn\n'))
+      const fromLogs = async (generation: ServeGeneration) => routed && { usage: { ...serveUsage(), database: await database!.figures() }, ...routed, asOf: generation.at }
+
       const memoKey = outputMemoKey(request.args)
       const memoHit = outputMemo.get(memoKey)
       if (
@@ -993,7 +1172,7 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
         && Date.now() - memoHit.createdAt < OUTPUT_MEMO_CAP_MS
         && rootReuseValidation?.(memoHit.validatedFrom) === 'clean'
       ) {
-        write({ id: request.id, ok: true, output: memoHit.output, generation: memoHit.generation, usage: serveUsage() })
+        write({ id: request.id, ok: true, output: memoHit.output, generation: memoHit.generation, usage: serveUsage(), ...await fromLogs(memoHit.generation) })
         return
       }
       // Progressive cold start (#1110): on a cold cache the menubar payload is
@@ -1063,9 +1242,12 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
             const oldest = [...outputMemo.entries()].sort((a, b) => a[1].createdAt - b[1].createdAt)[0]
             if (oldest) outputMemo.delete(oldest[0])
           }
-          write({ id: request.id, ok: true, output, generation, usage: serveUsage() })
+          write({ id: request.id, ok: true, output, generation, usage: serveUsage(), ...await fromLogs(generation) })
           if (deferredFiles > 0) scheduleBackgroundFill(request.args)
-          else settleMenubar(request.args)
+          else {
+            settleMenubar(request.args)
+            startWorker()
+          }
         }
         else write({ id: request.id, ok: false, error: `exit ${code}`, output })
       } catch (err) {
@@ -1073,7 +1255,8 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
       } finally {
         stopProgressKeepalive()
       }
-      await shedIfPressured()
+      if (host && !databaseAnswers && process.memoryUsage().rss > BESIDE_FILL_BYTES && heavy!.fullPassRuns()) await releaseResidentMemos(true)
+      else await shedIfPressured()
     }).finally(() => {
       if (waitingId !== null) awaiting.delete(waitingId)
     })
@@ -1106,6 +1289,9 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
     let drainTimer: ReturnType<typeof setTimeout> | undefined
     await Promise.race([queue, new Promise<void>(resolve => { drainTimer = setTimeout(resolve, drainMs) })])
     clearTimeout(drainTimer)
+    host?.end()
+    database?.end()
+    logs?.end()
     // Publish whatever the coalescing window still holds. Bounded for the same
     // reason the drain is, and non-fatal: an unpublished window costs the next
     // start a re-parse of those appends, never a wrong number.
@@ -1122,7 +1308,7 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
     let watcherTimer: ReturnType<typeof setTimeout> | undefined
     await Promise.race([
       watcherSetup.catch(() => undefined),
-      new Promise<void>(resolve => { watcherTimer = setTimeout(resolve, drainMs) }),
+      new Promise<void>(resolve => { watcherTimer = setTimeout(resolve, Math.min(drainMs, WATCHER_CLOSE_MS)) }),
     ])
     clearTimeout(watcherTimer)
     rootReuseValidation = null

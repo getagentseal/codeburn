@@ -1,5 +1,5 @@
 import { copyFile, link, readFile, stat, open, rename, unlink, readdir, mkdir, rm, type FileHandle } from 'fs/promises'
-import { constants, existsSync, readFileSync, unlinkSync, writeFileSync } from 'fs'
+import { constants, existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'fs'
 import { createHash, randomBytes } from 'crypto'
 import { basename, dirname, join, relative } from 'path'
 import { StringDecoder } from 'string_decoder'
@@ -39,6 +39,8 @@ export type CachedCall = {
   isEstimated?: boolean
   /// See ParsedProviderCall.costRung.
   costRung?: string
+  /// See ParsedProviderCall.pricedAs.
+  pricedAs?: string
   speed: Speed
   timestamp: string
   tools: string[]
@@ -154,7 +156,41 @@ export function fingerprintFromSourceVersion(version: number): FileFingerprint {
   return { dev: 0, ino: version, mtimeMs: version, sizeBytes: 0 }
 }
 
+/** What the turns of a Claude log say that a reading without them leaves out. Only an update of the usage database reads so
+ * (src/db/tail.ts), and no such entry is saved in the cache. */
+export type LogStart = {
+  /** The fingerprint of the stored rows these turns are in. */
+  digest?: string
+  /** Whether one of these turns holds the message. */
+  holds?: (id: string) => boolean
+  calls: number
+  branch?: string
+  cwd?: string
+  /** The pull requests its last turn that named any named, and all of them together. */
+  prRefs?: string[]
+  prLinks?: string[]
+  spawnPrSets: Record<string, string[]>
+  /** The folders its calls ran in, each with the project it counts to. */
+  cwds: Array<[cwd: string, project: string]>
+  compactions: number[]
+  /** Its turns that went on after a midnight: the day each began and its last day. */
+  overMidnight: Array<[began: number, last: number]>
+  /** What each project got of it, in the order of the first call. */
+  parts: Array<{ project: string; turns: number; cost: number; first: string; last: string }>
+  /** The end of the last turn that the next reading begins with, in place of the end of the log. */
+  again?: LastMessage
+}
+/** The last message of a log and all that came after its first line: where that line is, and each message from there on with
+ * the time of its first line. Claude writes a message in several lines, and what a tool answered comes later still. */
+export type LastMessage = { offset: number; ids: Array<[id: string, timestamp: string]> }
+/** The log was read without its first turns, and what came needs them. */
+export class StartNeeded extends Error {}
+
 export type CachedFile = {
+  /** In place of the turns that come before `turns`. */
+  start?: LogStart
+  /** Claude IDs claimed by earlier transcripts. Absent on pre-index caches. */
+  suppressedClaudeIds?: string[]
   fingerprint: FileFingerprint
   lastCompleteLineOffset?: number
   canonicalCwd?: string
@@ -221,6 +257,13 @@ export type CachedFile = {
   // The source was durable on its own (SessionSource.durable) under a
   // non-durable provider: a fingerprint change keeps it like a durable provider's.
   durable?: boolean
+  // Claude: what deciding the owner of a message several logs hold needs (see
+  // claude-copies.ts). `startedAt` is the log's first dated line, `copied` the
+  // messages it owns whose line names another session or is marked as forked,
+  // `yielded` the messages it holds but another log owns.
+  startedAt?: string
+  copied?: string[]
+  yielded?: string[]
 }
 
 export type ProviderSection = {
@@ -291,6 +334,10 @@ export type SessionCache = {
 // narrow query reads the index, the keys, and only the members it reports on;
 // an append rewrites one day. Turn shape unchanged, so v9 migrates losslessly.
 export const CACHE_VERSION = 10
+// Test builds of December 2026 kept this same layout under the number 11, in a
+// directory without the name of its parsers. It is read like one of v10, so the
+// next layout is v12.
+const isThisLayout = (version: unknown): boolean => version === CACHE_VERSION || version === 11
 
 // The cache directory is version-suffixed for the same reason the file used to
 // be: different binaries (an old launchd menubar, a newer desktop app) each own
@@ -300,7 +347,7 @@ const CACHE_DIR_NAME = `session-cache.v${CACHE_VERSION}`
 // named after what they parse with (see sessionCacheDir). Up to 0.9.29 they
 // shared the plain name, and each dropped the sections the other had just
 // parsed. A layout bump has to migrate from the newest of these directories.
-const VERSION_DIR = new RegExp(`^session-cache\\.v${CACHE_VERSION}(-[0-9a-f]{8})?$`)
+const VERSION_DIR = new RegExp(`^session-cache\\.v(${CACHE_VERSION}(-[0-9a-f]{8})?|11)$`)
 // The days this version ran on since the version of a directory last did, kept in
 // that directory: its first line is the envelope they were counted from. Days of
 // use are counted, not time, so a break or a wrong clock retires nothing. A
@@ -469,9 +516,11 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // empty-copy-v1: a copy of a message written without its usage is dropped.
   // one-owner-v1: a message two transcripts hold is saved under one of them only,
   // and a prompt read before its reply starts its own turn.
+  // copied-message-owner-v1: a message several logs hold goes to the log a fixed
+  // rule picks, not to the first one read. Cached logs hold the old choice.
   // background-before-copy-v1: an empty copy rules out only the saved totals that
   // may include its message, not every total of the session.
-  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1-recorded-commits-v1-printed-commits-v1-long-commands-v1-git-own-options-v1-result-flags-edit-paths-v1-recorded-effort-v1-background-calls-v1-empty-copy-v1-one-owner-v1-background-before-copy-v1',
+  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1-recorded-commits-v1-printed-commits-v1-long-commands-v1-git-own-options-v1-result-flags-edit-paths-v1-recorded-effort-v1-background-calls-v1-empty-copy-v1-one-owner-v1-copied-message-owner-v1-background-before-copy-v1',
   // reported-cost-v1: a request's recorded `cost` is kept through the cache
   // instead of being re-priced from tokens on every read.
   cline: 'worktree-project-grouping-v1-reported-cost-v1',
@@ -854,6 +903,18 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   openclaude: 'multiline-bash-v1',
 }
 
+// The rule each tool's call keys and session ids are built by. Raise a tool's number, together with its parse
+// version above, when the same request or session gets another key or id than before. The database stamps it on
+// every call, so calls kept after their log is gone can be told from the same calls under the new rule.
+export const PROVIDER_ID_RULES: Record<string, number> = {
+  amp: 1, antigravity: 1, claude: 1, cline: 1, 'cline-cli': 1, codebuff: 1, codewhale: 1, codex: 1,
+  'command-code': 1, copilot: 1, crush: 1, cursor: 1, 'cursor-agent': 1, devin: 1, droid: 1, dsh: 1,
+  forge: 1, gemini: 1, goose: 1, grok: 1, grokbot: 1, hermes: 1, 'ibm-bob': 1, 'kilo-code': 1, kimi: 1,
+  kimicode: 1, kiro: 1, 'lingtai-tui': 1, 'mistral-vibe': 1, mux: 1, omp: 1, 'open-design': 1,
+  openclaude: 1, openclaw: 1, opencode: 1, pi: 1, quickdesk: 1, qwen: 1, 'vercel-gateway': 1, warp: 1,
+  zcode: 1, zed: 1, zerostack: 1,
+}
+
 function getLegacyCachePath(): string {
   return join(getCodeburnCacheDir(), LEGACY_CACHE_FILE)
 }
@@ -905,6 +966,8 @@ type IndexRow = {
 const ROW_ALWAYS = 1
 const ROW_PR = 2
 const ROW_DURABLE = 4
+// Holds messages another log owns (CachedFile.yielded).
+const ROW_YIELDS = 8
 
 // A cached source that is durable on its own (CachedFile.durable). A file or
 // index row written before that stamp existed falls back to the provider's
@@ -992,7 +1055,7 @@ function rowFor(path: string, file: CachedFile): IndexRow {
     fingerprint: file.fingerprint,
     lo,
     hi,
-    flags: (file.failed || file.turns.length === 0 || anchor ? ROW_ALWAYS : 0) | (file.prLinks?.length ? ROW_PR : 0) | (file.durable ? ROW_DURABLE : 0),
+    flags: (file.failed || file.turns.length === 0 || anchor ? ROW_ALWAYS : 0) | (file.prLinks?.length ? ROW_PR : 0) | (file.durable ? ROW_DURABLE : 0) | (file.yielded?.length ? ROW_YIELDS : 0),
     offset: 0,
     length: 0,
   }
@@ -1156,22 +1219,46 @@ export function cacheHiddenPrPaths(cache: SessionCache, provider: string): strin
 /** The dedup keys of hidden files, per turn. A transcript parsed now can replay
  *  their message ids (a fork or resume of an old session), and the cached copy
  *  must win, as it does for every loaded month. */
-export async function loadCacheHiddenKeys(cache: SessionCache, provider: string, paths: Iterable<string>): Promise<string[][][]> {
+export async function loadCacheHiddenKeys(cache: SessionCache, provider: string, paths: Iterable<string>): Promise<Map<string, string[][]>> {
   const state = stateOf(cache)
-  const hidden = hiddenOf(state, cache, provider)
-  const base = state.base.get(provider)
-  const out: string[][][] = []
-  if (!hidden || !base) return out
-  const byPiece = new Map<string, Array<[string, IndexRow]>>()
-  for (const path of paths) {
-    const row = hidden.get(path)
-    if (row) pushTo(byPiece, row.day, [path, row])
-  }
-  for (const [day, rows] of byPiece) {
-    const name = base.pieces[day]
-    if (name) for (const list of (await readKeyLists(state.dir, name, rows)).values()) out.push(list)
+  const out = new Map<string, string[][]>()
+  for (const [name, rows] of heldBackRowsByPiece(state, cache, provider, paths)) {
+    for (const [path, list] of await readKeyLists(state.dir, name, rows)) out.set(path, list)
   }
   return out
+}
+
+/** Stubbed and hidden files in full, read from their pieces and left as they are. */
+export async function readCacheMembers(cache: SessionCache, provider: string, paths: Iterable<string>): Promise<Map<string, CachedFile>> {
+  const state = stateOf(cache)
+  const out = new Map<string, CachedFile>()
+  for (const [name, rows] of heldBackRowsByPiece(state, cache, provider, paths, true)) {
+    for (const [path, file] of await readMembersAt(join(state.dir, name), rows)) out.set(path, file)
+  }
+  return out
+}
+
+function heldBackRowsByPiece(state: CacheState, cache: SessionCache, provider: string, paths: Iterable<string>, stubsToo = false): Map<string, Array<[string, IndexRow]>> {
+  const hidden = hiddenOf(state, cache, provider)
+  const stubs = stubsToo ? stubsOf(state, cache, provider) : undefined
+  const base = state.base.get(provider)
+  const byPiece = new Map<string, Array<[string, IndexRow]>>()
+  if (!base) return byPiece
+  for (const path of paths) {
+    const row = hidden?.get(path) ?? (stubs?.has(path) ? base.rows.get(path) : undefined)
+    const name = row && base.pieces[row.day]
+    if (name) pushTo(byPiece, name, [path, row])
+  }
+  return byPiece
+}
+
+/** Stubbed and hidden files that hold messages another log owns (CachedFile.yielded). */
+export function cachePathsHoldingCopies(cache: SessionCache, provider: string): string[] {
+  const state = stateOf(cache)
+  const rows = state.base.get(provider)?.rows
+  const stubs = [...stubsOf(state, cache, provider)?.keys() ?? []].filter(path => ((rows?.get(path)?.flags ?? 0) & ROW_YIELDS) !== 0)
+  const hidden = [...hiddenOf(state, cache, provider) ?? []].flatMap(([path, row]) => (row.flags & ROW_YIELDS) !== 0 ? [path] : [])
+  return [...stubs, ...hidden]
 }
 
 // A key file is written without a sync, so one lost to a crash is rebuilt
@@ -1187,6 +1274,45 @@ async function readKeyLists(dir: string, name: string, rows: Array<[string, Inde
     if (isKeyList(list)) out.set(path, list)
   }
   return out
+}
+
+/** One tool's cache, opened to look at single files of it. `cache` holds those that were asked for with `load` and nothing
+ *  else, so it is not one to save. */
+export type OpenCache = {
+  cache: SessionCache
+  /** The file as the cache knows it, without reading what it holds of it. */
+  fingerprintOf: (path: string) => FileFingerprint | undefined
+  /** Reads these files by their byte spans. One the cache lacks is left out. */
+  load: (paths: readonly string[]) => Promise<void>
+}
+
+/** The index of each tool as it was last read. A changed one has another name. */
+export type CacheIndexes = Map<string, ProviderBase>
+
+/** Undefined when the cache was made under another version or environment. */
+export async function openCacheFiles(provider: string, indexes?: CacheIndexes): Promise<OpenCache | undefined> {
+  const dir = sessionCacheDir()
+  const meta = (await readEnvelope(dir))?.providers[provider]
+  if (!meta || meta.envFingerprint !== computeEnvFingerprint(provider)) return
+  const held = indexes?.get(provider)
+  const base = held?.index === meta.index ? held : await readIndex(dir, meta.index)
+  if (base) indexes?.set(provider, base)
+  const files: Record<string, CachedFile> = {}
+  return {
+    cache: { ...emptyCache(), providers: { [provider]: { envFingerprint: meta.envFingerprint, files } } },
+    fingerprintOf: path => base?.rows.get(path)?.fingerprint,
+    async load(paths) {
+      const byPiece = new Map<string, Array<[string, IndexRow]>>()
+      for (const path of paths) {
+        const row = base?.rows.get(path)
+        const piece = row && base!.pieces[row.day]
+        if (piece) pushTo(byPiece, piece, [path, row])
+      }
+      for (const [piece, rows] of byPiece) {
+        for (const [path, file] of await readMembersAt(join(dir, piece), rows)) files[path] = file
+      }
+    },
+  }
 }
 
 /** True when `provider` has any cached entry, full or stubbed. */
@@ -1249,7 +1375,9 @@ export async function loadCacheStubs(cache: SessionCache, provider: string, path
     const name = base.pieces[day]
     const members = name ? await readMembersAt(join(state.dir, name), rows) : new Map<string, CachedFile>()
     for (const [path] of rows) {
-      const stub = stubs.get(path)!
+      const stub = stubs.get(path)
+      // Another request of the same process loaded it while this one read.
+      if (!stub) continue
       stubs.delete(path)
       const file = members.get(path)
       if (file) {
@@ -1329,7 +1457,9 @@ export function emptyCache(): SessionCache {
  *  `complete` of its own inherits the whole-cache flag, which is what keeps a
  *  cache written before per-provider stamps (and one an unscoped scan wrote)
  *  reading exactly as it did. */
-export function isCacheComplete(cache: SessionCache, providerFilter?: string, sinceMs?: number): boolean {
+export function isCacheComplete(
+  cache: { complete?: boolean; providers: Record<string, Pick<ProviderSection, 'complete' | 'completeFrom'>> }, providerFilter?: string, sinceMs?: number,
+): boolean {
   const sectionComplete = (provider: string): boolean => {
     const section = cache.providers[provider]
     if ((section?.complete ?? cache.complete) !== true) return false
@@ -1376,6 +1506,12 @@ export function markProviderComplete(cache: SessionCache, provider: string, comp
  *  hydration through `isCacheComplete` on its own. */
 export async function isColdCacheOnDisk(): Promise<boolean> {
   return (await readEnvelope(sessionCacheDir()))?.complete !== true
+}
+
+/** `isCacheComplete` of the stored cache for all of history, asked without loading it. */
+export async function isStoredCacheComplete(providerFilter?: string): Promise<boolean> {
+  const envelope = await readEnvelope(sessionCacheDir())
+  return !!envelope && isCacheComplete(envelope, providerFilter)
 }
 
 function isNum(v: unknown): v is number {
@@ -1506,6 +1642,7 @@ function validateCall(c: unknown): c is CachedCall {
     && isOptionalNum(o['requestCount'])
     && isOptionalString(o['route'])
     && isOptionalString(o['costRung'])
+    && isOptionalString(o['pricedAs'])
     && (o['billing'] === undefined || parseBillingMode(o['billing'] as string) !== undefined)
     && isOptionalString(o['effort'])
     && validateUsage(o['usage'])
@@ -1554,6 +1691,9 @@ function validateCachedFile(f: unknown): f is CachedFile {
     && isOptionalString(o['retainedSince'])
     && isOptionalBool(o['durable'])
     && (o['openTurn'] === undefined || validateOpenTurn(o['openTurn']))
+    && isOptionalString(o['startedAt'])
+    && (o['copied'] === undefined || isStringArray(o['copied']))
+    && (o['yielded'] === undefined || isStringArray(o['yielded']))
     && Array.isArray(o['turns'])
     && (o['turns'] as unknown[]).every(validateTurn)
 }
@@ -1726,7 +1866,7 @@ function shardInScope(bucket: string, until: string, scope: CacheLoadScope): boo
 function isEnvelope(raw: unknown): raw is CacheEnvelope {
   if (!raw || typeof raw !== 'object') return false
   const o = raw as Record<string, unknown>
-  if (o['version'] !== CACHE_VERSION || typeof o['nonce'] !== 'string') return false
+  if (!isThisLayout(o['version']) || typeof o['nonce'] !== 'string') return false
   const providers = o['providers']
   if (!providers || typeof providers !== 'object' || Array.isArray(providers)) return false
   return Object.values(providers as Record<string, unknown>).every(p => {
@@ -1785,7 +1925,7 @@ async function readIndex(dir: string, name: string | undefined): Promise<Provide
   try {
     const text = await readFile(join(dir, name), 'utf-8')
     const parsed = JSON.parse(text) as { version?: unknown; pieces?: unknown; rows?: unknown }
-    if (parsed.version !== CACHE_VERSION || !parsed.pieces || typeof parsed.pieces !== 'object' || !Array.isArray(parsed.rows)) return null
+    if (!isThisLayout(parsed.version) || !parsed.pieces || typeof parsed.pieces !== 'object' || !Array.isArray(parsed.rows)) return null
     const pieces = parsed.pieces as Record<string, unknown>
     if (!Object.values(pieces).every(v => typeof v === 'string')) return null
     const rows = new Map<string, IndexRow>()
@@ -2291,6 +2431,8 @@ async function otherVersionDirs(dir: string): Promise<string[]> {
 // cut short, by a full disk say, is left to a later run, and this one saves nothing:
 // it would replace the copy with the little it has read itself.
 let copyCutShort = false
+/** Whether what was loaded last lacks what only the directory of another version holds. */
+export const isCopyCutShort = (): boolean => copyCutShort
 async function startFromNewestVersion(dir: string): Promise<boolean> {
   copyCutShort = false
   const from = (await otherVersionDirs(dir))[0]
@@ -2303,8 +2445,10 @@ async function startFromNewestVersion(dir: string): Promise<boolean> {
       if (!envelope) return false
       let missed = false
       for (const meta of Object.values(envelope.providers)) {
-        const pieces = (await readIndex(from, meta.index))?.pieces
-        if (!pieces) missed = true
+        const base = await readIndex(from, meta.index)
+        const pieces = base?.pieces
+        if (!base) missed = true
+        else if (envelope.version !== CACHE_VERSION) await writeFileAtomic(join(dir, meta.index), indexText(base.pieces, base.rows))
         for (const name of [meta.index, ...Object.values(pieces ?? {}).flatMap(piece => [piece, keysFileName(piece)])]) {
           if (!await copyCacheFile(join(from, name), join(dir, name))) missed = true
         }
@@ -2315,7 +2459,7 @@ async function startFromNewestVersion(dir: string): Promise<boolean> {
       }
       const providers = Object.entries(envelope.providers).map(([provider, meta]): [string, EnvelopeProvider] =>
         [provider, meta.envFingerprint === computeEnvFingerprint(provider) ? meta : { ...meta, complete: undefined }])
-      await writeFileOnce(own, JSON.stringify({ ...envelope, complete: false, providers: Object.fromEntries(providers) }))
+      await writeFileOnce(own, JSON.stringify({ ...envelope, version: CACHE_VERSION, complete: false, providers: Object.fromEntries(providers) }))
       return true
     }
   } catch {
@@ -2631,6 +2775,23 @@ function indexFileName(provider: string): string {
   return `index.${providerFilePart(provider)}.${randomBytes(8).toString('hex')}.json`
 }
 
+// Text goes to a file through one buffer that is used again. A new one for each piece of a cache of 1 GB, written several
+// times in a first run, left hundreds of MB of freed memory with the process.
+const TEXT_BYTES = 1024 * 1024
+let idleText: Buffer | undefined
+async function writeText(handle: FileHandle, text: string): Promise<void> {
+  const buffer = idleText ?? Buffer.allocUnsafeSlow(TEXT_BYTES)
+  idleText = undefined
+  // A character is at most three bytes. A pair of surrogates must not be cut in two.
+  for (let at = 0; at < text.length;) {
+    let to = Math.min(text.length, at + Math.floor(TEXT_BYTES / 3))
+    if (to < text.length && (text.charCodeAt(to - 1) & 0xfc00) === 0xd800) to--
+    await handle.writeFile(buffer.subarray(0, buffer.write(text.slice(at, to), 'utf-8')))
+    at = to
+  }
+  idleText = buffer
+}
+
 // The temp name carries a nonce: two processes writing the SAME final path
 // (the envelope, every save) would otherwise share one temp file and interleave
 // their writes into a torn or foreign payload.
@@ -2639,16 +2800,16 @@ async function writeFileAtomic(finalPath: string, payload: string | AsyncIterabl
   const handle = await open(tempPath, 'w', 0o600)
   try {
     if (typeof payload === 'string') {
-      await handle.writeFile(payload, { encoding: 'utf-8' })
+      await writeText(handle, payload)
     } else {
       let pending = ''
       for await (const chunk of payload) {
         pending += chunk
         if (pending.length < SHARD_READ_CHUNK) continue
-        await handle.writeFile(pending, { encoding: 'utf-8' })
+        await writeText(handle, pending)
         pending = ''
       }
-      if (pending) await handle.writeFile(pending, { encoding: 'utf-8' })
+      if (pending) await writeText(handle, pending)
     }
     if (sync) await handle.sync()
   } finally {
@@ -3213,6 +3374,31 @@ export async function fingerprintFile(filePath: string): Promise<FileFingerprint
     }
     return null
   }
+}
+
+/// The plain files whose stats make up `fingerprintFile(filePath)`, mirroring its cases: a memo
+/// checks each with a plain stat, so it holds exactly while the fingerprint a read used would.
+export function fingerprintParts(filePath: string): string[] {
+  if (!existsSync(filePath)) {
+    // A virtual source (`<db>#...`, `<db>:<id>`) is held by the database it names and that database's WAL.
+    const database = sourcePathStatCandidates(filePath).slice(1).find(path => existsSync(path))
+    return database ? [database, database + '-wal'] : [filePath]
+  }
+  if (basename(filePath) === 'CURRENT' && basename(dirname(dirname(filePath))) === 'unified') {
+    const dir = dirname(filePath)
+    const journal = join(dir, 'journal')
+    let names: string[] = []
+    try { names = readdirSync(journal).filter(name => /^\d{16}\.jsonl$/.test(name)).sort() } catch {}
+    // The journal folder itself, so a segment added or removed shows.
+    return [filePath, join(dir, 'meta.json'), journal, ...names.map(name => join(journal, name))]
+  }
+  const beside = (...names: string[]): string[] => [filePath, ...names.map(name => join(dirname(filePath), name))]
+  if (basename(filePath) === 'ui_messages.json') return beside('api_conversation_history.json')
+  if (basename(filePath) === 'session.sqlite') return beside('session.sqlite-wal', 'meta.json')
+  if (basename(filePath) === 'updates.jsonl') return [...beside('usage.json', 'summary.json'), ...grokHelperUpdates(dirname(filePath))]
+  if (basename(filePath) === 'usage.json') return beside('session.sqlite', 'session.sqlite-wal', 'meta.json')
+  if (SQLITE_DB_PATH.test(filePath)) return [filePath, filePath + '-wal']
+  return [filePath]
 }
 
 // The on-disk paths a source path may resolve to, mirroring fingerprintFile's

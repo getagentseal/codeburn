@@ -297,14 +297,18 @@ describe('SQLite read-only parent fallback', () => {
     // A copy of a database that no longer exists is simply one nothing touches.
     const orphan = join(cacheDir, `${'0'.repeat(32)}.deadbeefdeadbeef.db`)
     writeFileSync(orphan, 'orphan')
+    const foreign = join(cacheDir, 'personal.db')
+    writeFileSync(foreign, 'not a copy of ours')
     const aDayAndAnHourAgo = new Date(Date.now() - 25 * 60 * 60 * 1000)
-    utimesSync(orphan, aDayAndAnHourAgo, aDayAndAnHourAgo)
+    for (const file of [orphan, foreign]) utimesSync(file, aDayAndAnHourAgo, aDayAndAnHourAgo)
 
     makeSourceParentWritable()
     writeUncheckpointedWalDatabase(dbPath)
     if (!makeSourceParentReadOnly(skip)) return
     expect(readValue(dbPath)).toBe(1)
     expect(existsSync(orphan)).toBe(false)
+    expect(existsSync(foreign)).toBe(true)
+    unlinkSync(foreign)
     expect(existsSync(predecessor)).toBe(true)
 
     // A day without a read and the superseded copy goes too.

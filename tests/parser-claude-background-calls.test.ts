@@ -346,6 +346,33 @@ describe('Claude background calls', () => {
     expect(late.reduce((sum, p) => sum + p.totalCostUSD, 0)).toBeCloseTo(priced(OPUS, FIRST) + priced(HAIKU, { in: 1000 }), 10)
   })
 
+  it('counts hidden usage once the file of a subagent it started arrives', async () => {
+    await write([
+      ...oneReply,
+      line({ type: 'user', timestamp: '2026-12-01T10:00:06.000Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'done' }] }, toolUseResult: { agentId: AGENT, content: 'done' } }),
+      saved({ [OPUS]: FIRST, [HAIKU]: { in: 1000 } }),
+    ])
+    expect(background(await parse())).toBe(0)
+    await write([reply('s1', '2026-12-01T10:00:03.000Z', HAIKU, { in: 700 }, { isSidechain: true })], agentFile())
+    expect(background(await parse())).toBeCloseTo(priced(HAIKU, { in: 300 }), 10)
+  })
+
+  it('takes back hidden usage that a subagent adds while nothing follows the total, and not after that', async () => {
+    const file = join(projectDir, `${SID}.jsonl`)
+    const agent = (id: string, at: string, input: number) => reply(id, at, HAIKU, { in: input }, { isSidechain: true })
+    await write([...oneReply, saved({ [OPUS]: FIRST, [HAIKU]: { in: 1000 } })])
+    await write([agent('s1', '2026-12-01T10:00:03.000Z', 200)], agentFile())
+    expect(background(await parse())).toBeCloseTo(priced(HAIKU, { in: 800 }), 10)
+    await appendFile(agentFile(), agent('s2', '2026-12-01T10:00:30.000Z', 500) + '\n')
+    expect(background(await parse())).toBeCloseTo(priced(HAIKU, { in: 300 }), 10)
+    await appendFile(file, [user('2026-12-01T11:00:00.000Z', 'more'), reply('m2', '2026-12-01T11:00:05.000Z', OPUS, FIRST)].join('\n') + '\n')
+    await appendFile(agentFile(), agent('s3', '2026-12-01T11:00:30.000Z', 100) + '\n')
+    const grown = await parse()
+    expect(background(grown)).toBeCloseTo(priced(HAIKU, { in: 300 }), 10)
+    await rm(join(root, 'cache'), { recursive: true, force: true })
+    expect(grown).toEqual(await parse())
+  })
+
   it('charges nothing for hidden usage of a model the user runs locally', async () => {
     setLocalModelSavings({ [HAIKU]: OPUS })
     try {

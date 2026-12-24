@@ -1,5 +1,8 @@
+import { toDateString } from './cli-date.js'
+import { currentUsageSnapshot } from './db/context.js'
+import { writeDailyHistory } from './db-writer.js'
 import { randomBytes } from 'crypto'
-import { existsSync } from 'fs'
+import { existsSync, type BigIntStats } from 'fs'
 import { link, mkdir, open, readdir, readFile, rename, stat, unlink } from 'fs/promises'
 import { join } from 'path'
 
@@ -9,6 +12,8 @@ import { coverageFor, coversLocalDay, loadCursorImport } from './cursor-import.j
 import { projectOriginKey } from './git-origin.js'
 import type { ProjectFilterTarget } from './parser.js'
 import type { DateRange, ProjectSummary } from './types.js'
+
+export { toDateString }
 
 // Bumped to 27: claude-haiku-4.5 copilot store rows now price correctly (alias added) — #1093.
 // Previously the raw id 'claude-haiku-4.5' (tier-first, dot) from session-store.db had no
@@ -542,10 +547,14 @@ import type { DateRange, ProjectSummary } from './types.js'
 // of its session, so a day's tokens and cost can rise. claude gets no
 // PENDING_REDERIVE_PROVIDER_VERSIONS entry: Claude Code deletes old transcripts,
 // so a day re-derived regardless could fall to the few still on disk.
+// v114: a message several Claude logs hold is counted under the one log
+// claude-copies.ts picks. Cost moves between sessions and projects, and calls a
+// zeroed copy hid come back. claude gets no PENDING_REDERIVE_PROVIDER_VERSIONS
+// entry: a day with some logs already deleted would lose their calls.
 // v115: a saved Claude day kept over its re-derivation now takes the background
 // usage it lacks (see missingBackground). Up to v113 it was refused with the
 // rest of the fresh slice, and a complete cache reads no settled day again, so
-// only a new version reaches those days. v114 is taken by unreleased builds.
+// only a new version reaches those days.
 export const DAILY_CACHE_VERSION = 115
 const MIN_SUPPORTED_VERSION = 28
 
@@ -1016,6 +1025,8 @@ function migratedFrom(parsed: { version: number; lastComputedDate: string | null
 }
 
 export async function loadDailyCache(retried = false): Promise<DailyCache> {
+  const snapshot = currentUsageSnapshot()
+  if (snapshot) return snapshot.history()
   const path = getCachePath()
   if (existsSync(path)) {
     try {
@@ -1171,6 +1182,9 @@ function stampOrigins(days: DailyEntry[]): DailyEntry[] {
   return days
 }
 
+/** The file this process wrote last, by which an update of the database tells it from one another command wrote since. */
+export let savedDaysFile: BigIntStats | undefined
+
 export async function saveDailyCache(cache: DailyCache, createOnly = false): Promise<boolean> {
   const dir = getCodeburnCacheDir()
   if (!existsSync(dir)) await mkdir(dir, { recursive: true })
@@ -1181,6 +1195,7 @@ export async function saveDailyCache(cache: DailyCache, createOnly = false): Pro
   try {
     await handle.writeFile(payload, { encoding: 'utf-8' })
     await handle.sync()
+    savedDaysFile = await handle.stat({ bigint: true }).catch(() => undefined)
   } finally {
     await handle.close()
   }
@@ -1193,6 +1208,7 @@ export async function saveDailyCache(cache: DailyCache, createOnly = false): Pro
     throw err
   }
   if (createOnly) await unlink(tempPath).catch(() => {})
+  await writeDailyHistory(cache, DAILY_CACHE_FILENAME.replace(/\.json$/, ''))
   // Off the hot path and at most once a day: the save is already done.
   await sweepSupersededCacheFiles()
   return true
@@ -1246,7 +1262,7 @@ function isOpaqueDay(day: DailyEntry): boolean {
   return (day.cost > 0 || day.calls > 0) && Object.keys(day.providers).length === 0
 }
 
-function emptyModelStats(): ModelDayStats {
+export function emptyModelStats(): ModelDayStats {
   return { calls: 0, cost: 0, savingsUSD: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
 }
 
@@ -1966,10 +1982,6 @@ export const BACKFILL_DAYS = 365
 // well under 100 ms on the polling path.
 export const DAILY_CACHE_RETENTION_DAYS = 3650
 
-export function toDateString(date: Date): string {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
-}
-
 /// A day whose ONLY content is turn-anchored residue (one straddling turn's
 /// category/edit counts, no calls) is not a derived day — it is a day the parse
 /// under-read. Re-derive it instead of serving it.
@@ -2132,6 +2144,10 @@ export async function ensureCacheHydrated(
   /// re-bucketed across local midnight from the carried baseline (issue #770).
   /// Absent, the tz-change path carries forward exactly as it did before.
   aggregateDaysInTz?: (projects: ProjectSummary[], tz: string) => DailyEntry[],
+  // A local edit can affect a date the cache has already finalized. A new
+  // writer imports existing sealed days before tracking local corrections.
+  changedDays?: ReadonlySet<number>,
+  save: (cache: DailyCache) => Promise<unknown> = saveDailyCache,
 ): Promise<DailyCache> {
   const now = new Date()
   const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate())
@@ -2308,7 +2324,7 @@ export async function ensureCacheHydrated(
         // so a later idle tail under this watermark is not distrusted above.
         watermarkTrusted: parseWasComplete,
       }
-      await saveDailyCache(c)
+      await save(c)
       return c
     }
     if (c.tzKey === undefined) {
@@ -2317,13 +2333,22 @@ export async function ensureCacheHydrated(
       c = { ...c, tzKey }
     }
 
-    const gapStart = c.lastComputedDate
+    const nextUnsealed = c.lastComputedDate
       ? new Date(
           parseInt(c.lastComputedDate.slice(0, 4)),
           parseInt(c.lastComputedDate.slice(5, 7)) - 1,
           parseInt(c.lastComputedDate.slice(8, 10)) + 1
         )
       : new Date(now.getFullYear(), now.getMonth(), now.getDate() - BACKFILL_DAYS)
+
+    let gapStart = nextUnsealed
+    if (changedDays?.size) {
+      let day = Infinity
+      for (const value of changedDays) day = Math.min(day, value)
+      const oldest = new Date(now.getFullYear(), now.getMonth(), now.getDate() - BACKFILL_DAYS)
+      const changed = new Date(Math.floor(day / 10000), Math.floor(day / 100) % 100 - 1, day % 100)
+      if (changed < gapStart) gapStart = changed < oldest ? oldest : changed
+    }
 
     if (gapStart.getTime() <= yesterdayEnd.getTime()) {
       // Sealing a new day also re-derives the still-settling ones before it. A
@@ -2342,9 +2367,16 @@ export async function ensureCacheHydrated(
       // part counted again on the window start.
       const parseStart = settleStart < gapStart
         ? new Date(now.getFullYear(), now.getMonth(), now.getDate() - SETTLE_DAYS - 1)
-        : gapStart
+        : gapStart < nextUnsealed ? new Date(gapStart.getFullYear(), gapStart.getMonth(), gapStart.getDate() - 1) : gapStart
       const gapProjects = await parseSessions({ start: parseStart, end: yesterdayEnd })
-      const gapDays = daysInRange(aggregateDays(gapProjects), gapRange)
+      // An older correction does not reopen every later sealed day.
+      // Keep the normal settling window when actually sealing a new day.
+      const fresh = daysInRange(aggregateDays(gapProjects), gapRange)
+      const sealFrom = nextUnsealed <= yesterdayEnd
+        ? toDateString(settleStart < nextUnsealed ? settleStart : nextUnsealed) : toDateString(todayStart)
+      const gapDays = changedDays?.size
+        ? fresh.filter(day => day.date >= sealFrom || changedDays.has(Number(day.date.replaceAll('-', ''))))
+        : fresh
       const parseWasComplete = sessionComplete()
       const priorWatermark = c.lastComputedDate
       // Gate the merge on parse completeness (issue #1127): replacing cached
@@ -2356,7 +2388,7 @@ export async function ensureCacheHydrated(
       // partial one only fills days and slices the baseline lacks, so the gap
       // merge is strictly additive and no cached data can shrink.
       const merged = parseWasComplete
-        ? mergeDayEntries(gapDays, c.days, false, undefined, true, undefined, toDateString(gapStart))
+        ? mergeDayEntries(gapDays, c.days, false, undefined, true, undefined, toDateString(nextUnsealed))
         : mergeDayEntries(c.days, gapDays, false)
       // Finalize as complete ONLY when the session parse that produced these days
       // was itself complete. If it was partial, leave `complete: false` so the
@@ -2366,13 +2398,13 @@ export async function ensureCacheHydrated(
       // vouch for the days it never read, and gapStart is the only thing that
       // will ever bring them back.
       c = { ...c, days: applyRetention(merged, yesterdayStr), lastComputedDate: parseWasComplete ? yesterdayStr : priorWatermark, complete: parseWasComplete, watermarkTrusted: parseWasComplete }
-      await saveDailyCache(c)
+      await save(c)
     } else if (c.complete !== true && sessionComplete()) {
       // No gap to fill (already current through yesterday) but not yet marked —
       // e.g. a brand-new machine whose only data is today. Finalize so future
       // launches don't re-backfill the whole window every time.
       c = { ...c, complete: true, watermarkTrusted: true }
-      await saveDailyCache(c)
+      await save(c)
     }
     return c
   })

@@ -168,7 +168,9 @@ export function buildSessionContributions(session: SessionSummary): SessionContr
 /// output. Provider, project label and session id locate a candidate; ambiguous
 /// identities (including identical labels at different paths) stay unannotated
 /// because plain SessionRow does not carry a canonical project path.
-export function withContributions(rows: SessionRow[], projects: ProjectSummary[]): SessionDrillRow[] {
+export function withContributions(
+  rows: SessionRow[], projects: ProjectSummary[], contributionsOf: (session: SessionSummary) => SessionContributions = buildSessionContributions,
+): SessionDrillRow[] {
   const drillSessions = new Map<string, { session: SessionSummary; projectId: string } | null>()
   const keyFor = (provider: string, project: string, sessionId: string) => JSON.stringify([provider, project, sessionId])
   for (const project of projects) {
@@ -183,7 +185,7 @@ export function withContributions(rows: SessionRow[], projects: ProjectSummary[]
     const drill: SessionDrillRow = { ...row, projectId: found?.projectId }
     if (found) {
       const { session } = found
-      drill.contributions = buildSessionContributions(session)
+      drill.contributions = contributionsOf(session)
       if (session.parentSessionId) drill.parentSessionId = session.parentSessionId
       if (session.agentId) drill.agentId = session.agentId
       if (session.isSidechain) drill.isSidechain = true

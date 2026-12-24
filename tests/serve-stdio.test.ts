@@ -745,6 +745,8 @@ describe('codeburn serve --stdio never defers a menubar poll', () => {
         HOME: home, USERPROFILE: home,
         CLAUDE_CONFIG_DIR: join(home, '.claude'),
         CODEBURN_CACHE_DIR: join(home, '.cache', 'codeburn'),
+        // This is about the reader of the logs. The database may be ten seconds behind.
+        CODEBURN_DB: 'off',
         TZ: noonTz(),
       },
     })

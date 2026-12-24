@@ -131,3 +131,26 @@ describe('Codex cache write failures', () => {
     expect(warning).not.toHaveBeenCalled()
   })
 })
+
+it('keeps worker cache bytes identical after unchanged, replaced and removed rollouts', async () => {
+  const memo = new WeakMap<object, Buffer>()
+  const other = join(dir, 'other-"é".jsonl')
+  await writeFile(other, '{}\n')
+  const fp = (await mod.fingerprintFile(other))!
+  const compare = async () => {
+    await mod.flushCodexCache(memo)
+    const actual = await readFile(finalPath, 'utf8')
+    await mod.flushCodexCache()
+    expect(actual).toBe(await readFile(finalPath, 'utf8'))
+  }
+  await mod.writeCachedCodexResults(other, 'second', calls(3), fp)
+  await compare()
+  const hit = await mod.readCachedCodexResults(other)
+  expect(hit?.kind).toBe('exact')
+  hit!.calls[0]!.costUSD = 42
+  await compare()
+  await mod.writeCachedCodexResults(other, '更新', calls(4), fp)
+  await compare()
+  await rm(session)
+  await compare()
+})

@@ -1,3 +1,4 @@
+import { writeCursorCoverage } from './db-writer.js'
 import { readFile, readdir, writeFile, mkdir, rename, stat, unlink } from 'fs/promises'
 import { join, resolve } from 'path'
 import { randomBytes } from 'crypto'
@@ -216,6 +217,14 @@ async function writeFirstSeenNow(firstSeen: Map<string, string>): Promise<void> 
   }
 }
 
+/** A warm session-cache hit never calls writeCachedResults. */
+export async function mirrorStoredCursorCoverage(text: string): Promise<void> {
+  const cache = JSON.parse(text) as ResultCache
+  if (cache.version === CURSOR_CACHE_VERSION) {
+    await writeCursorCoverage(cache.dbPath, cache.lookbackFloor, cache.dbMtimeMs, cache.dbSizeBytes)
+  }
+}
+
 export async function writeCachedResults(
   dbPath: string,
   calls: ParsedProviderCall[],
@@ -240,6 +249,7 @@ export async function writeCachedResults(
   }
 
   await writeAtomic(getCachePath(), JSON.stringify(cache))
+  await writeCursorCoverage(cache.dbPath, lookbackFloor, fp.mtimeMs, fp.size)
 }
 
 // Atomic write: stage to a randomized temp file in the same directory,

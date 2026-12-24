@@ -19,6 +19,8 @@ import {
 import { renderTable } from './text-table.js'
 import { collectLauncherNotes, type LauncherNote } from './launcher-homes.js'
 import { wslDoctorNote } from './wsl.js'
+import { databaseUsed } from './db/switch.js'
+import { describeReport, type DatabaseReport } from './db/standing.js'
 
 // ── Types ──────────────────────────────────────────────────────────────
 
@@ -111,6 +113,9 @@ export type DoctorReport = {
   /// Present on Windows when no WSL root was probed, so an opt-out or a
   /// missing wsl.exe reads as a reason instead of a silent zero (#1059).
   wslNote?: string
+  /// How the usage database stands. Absent while this build does not use one,
+  /// and when a single provider is asked for.
+  database?: DatabaseReport
 }
 
 export type CollectDoctorOptions = {
@@ -388,6 +393,12 @@ export async function collectDoctorReport(
     if (residueOnlyDays.length > 0 || sessionCacheIssues.length > 0) {
       report.cacheHealth = { residueOnlyDays, sessionCacheIssues }
     }
+    if (databaseUsed() && (!providerFilter || providerFilter === 'all')) {
+      const [{ configureSqliteUsage }, { databaseReport }] = await Promise.all([import('./db/cli.js'), import('./db/standing.js')])
+      // Whether the file is up to date depends on the settings and prices. The saved ones are read, nothing is fetched.
+      await configureSqliteUsage()
+      report.database = await databaseReport()
+    }
     return report
   } finally {
     if (prevSuppress === undefined) delete process.env['CODEBURN_SUPPRESS_CACHE_WRITES']
@@ -560,6 +571,12 @@ export function renderDoctorTable(
         c.dim(issue.reason === 'failed' ? '  (cached parse failure)' : '  (no turns of its own; any usage is counted under the parent session)'),
       )
     }
+  }
+
+  if (report.database) {
+    out.push('')
+    out.push(c.bold('Usage database'))
+    for (const [name, text] of describeReport(report.database)) out.push(`  ${c.dim(name.padEnd(12))}${text}`)
   }
 
   if (report.wslNote) {

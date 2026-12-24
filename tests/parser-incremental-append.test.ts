@@ -122,6 +122,33 @@ function offsetsFor(path: string): Array<number | undefined> {
 // ── tests ──────────────────────────────────────────────────────────────
 
 describe('incremental append parsing', () => {
+  it('keeps the branch of the turn after one that went on in another branch', async () => {
+    const on = (branch: string, line: string) => JSON.stringify({ ...JSON.parse(line), gitBranch: branch }) + '\n'
+    const branches = (projects: ProjectSummary[]) => projects.flatMap(p => p.sessions).flatMap(s => s.turns).map(t => t.gitBranch)
+    const warmCache = await mkdtemp(join(tmpdir(), 'incr-warm-'))
+    await writeFile(sessionPath, on('fix', userLine('2026-05-01T10:00:00.000Z', 'first')) + on('fix', asstLine('msg-a', '2026-05-01T10:00:02.000Z', { input_tokens: 10, output_tokens: 5 })))
+    await parseWith(warmCache)
+    await appendFile(sessionPath, on('main', asstLine('msg-b', '2026-05-01T10:01:00.000Z', { input_tokens: 10, output_tokens: 5 }))
+      + on('main', userLine('2026-05-01T10:02:00.000Z', 'second')) + on('main', asstLine('msg-c', '2026-05-01T10:02:02.000Z', { input_tokens: 10, output_tokens: 5 })))
+    const warm = await parseWith(warmCache)
+    expect(branches(warm)).toEqual(['fix', 'main'])
+    expect(warm).toEqual(await coldFullReparse())
+    await rm(warmCache, { recursive: true, force: true })
+  })
+
+  it.each([['alone', false], ['before the next prompt', true]])('gives a pull request read later than its turn to that turn: %s', async (_, more) => {
+    const warmCache = await mkdtemp(join(tmpdir(), 'incr-warm-'))
+    const usage = { input_tokens: 10, output_tokens: 5 }
+    await writeFile(sessionPath, userLine('2026-05-01T10:00:00.000Z', 'first') + '\n' + asstLine('msg-a', '2026-05-01T10:00:02.000Z', usage) + '\n')
+    await parseWith(warmCache)
+    await appendFile(sessionPath, prLinkLine('2026-05-01T10:00:03.000Z', 'https://github.com/acme/app/pull/7') + '\n'
+      + (more ? userLine('2026-05-01T10:02:00.000Z', 'second') + '\n' + asstLine('msg-b', '2026-05-01T10:02:02.000Z', usage) + '\n' : ''))
+    const warm = await parseWith(warmCache)
+    expect(warm.flatMap(p => p.sessions).flatMap(s => s.turns)[0]!.prRefs).toEqual(['https://github.com/acme/app/pull/7'])
+    expect(warm).toEqual(await coldFullReparse())
+    await rm(warmCache, { recursive: true, force: true })
+  })
+
   it('CORE: warm append merge deep-equals a cold full re-parse (with torn final line)', async () => {
     const warmCache = await mkdtemp(join(tmpdir(), 'incr-warm-'))
 

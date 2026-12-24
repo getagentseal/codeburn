@@ -18,7 +18,9 @@ if (major < 22 || (major === 22 && minor < 15)) {
 // imported because React reads NODE_ENV at module load.
 if (!process.env.NODE_ENV) process.env.NODE_ENV = 'production'
 
-import('./main.js').catch((err) => {
+// An update of the database loads only what it needs.
+const updates = process.argv[2] === 'db' && ['refresh', 'watch'].includes(process.argv[3])
+import(updates ? './db-main.js' : './main.js').catch((err) => {
   process.stderr.write(String(err?.message ?? err) + '\n')
   process.exit(1)
 })

@@ -801,6 +801,43 @@ describe('Grok Build\'s new stores re-derive from a v104 cache (v105)', () => {
   })
 })
 
+describe('one owner per copied Claude message re-derives from a v113 cache (v114)', () => {
+  const projectDay = (date: string, projects: Record<string, number>): DailyEntry => {
+    const base = day(date, 2)
+    const rows = () => Object.fromEntries(Object.entries(projects).map(([name, calls]) =>
+      [`${name}\u0000/work/${name}`, { cost: calls, calls, savingsUSD: 0, sessions: 1, path: `/work/${name}` }]))
+    return { ...base, calls: 2, models: {}, projects: rows(), providers: { claude: { ...base.providers.grok!, cost: 2, calls: 2, projects: rows() } } }
+  }
+  const writeV113 = (days: DailyEntry[]) => writeFile(join(cacheRoot, 'daily-cache.v113.json'), JSON.stringify({
+    version: 113,
+    savingsConfigHash: 'cfg',
+    tzKey: currentTzKey(),
+    lastComputedDate: toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000)),
+    days,
+    complete: true,
+    watermarkTrusted: true,
+  }))
+
+  it('moves a settled day\'s calls to the project of the log that owns them', async () => {
+    const date = toDateString(new Date(Date.now() - 30 * 24 * 60 * 60 * 1000))
+    await writeV113([projectDay(date, { copy: 2 })])
+    const hydrated = await ensureCacheHydrated(async () => [], () => [projectDay(date, { original: 2 })], 'cfg', () => true)
+    const saved = hydrated.days.find(entry => entry.date === date)!
+    expect(Object.keys(saved.projects!)).toEqual(['original\u0000/work/original'])
+    expect(Object.keys(saved.providers.claude!.projects!)).toEqual(['original\u0000/work/original'])
+    expect([saved.calls, saved.cost]).toEqual([2, 2])
+  })
+
+  it('keeps the saved rows of a settled day whose logs are gone', async () => {
+    const date = toDateString(new Date(Date.now() - 30 * 24 * 60 * 60 * 1000))
+    await writeV113([projectDay(date, { copy: 2 })])
+    const hydrated = await ensureCacheHydrated(async () => [], () => [], 'cfg', () => true)
+    const saved = hydrated.days.find(entry => entry.date === date)!
+    expect(Object.keys(saved.projects!)).toEqual(['copy\u0000/work/copy'])
+    expect(saved.calls).toBe(2)
+  })
+})
+
 describe('a refreshed price list re-derives from a v102 cache (v103)', () => {
   const writeV102 = async (days: DailyEntry[]) => writeFile(join(cacheRoot, 'daily-cache.v102.json'), JSON.stringify({
     version: 102,

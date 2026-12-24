@@ -1,3 +1,4 @@
+import { writeImportCoverage } from './db-writer.js'
 import { createHash, randomBytes } from 'crypto'
 import { existsSync } from 'fs'
 import { mkdir, readFile, rename, stat, unlink, writeFile } from 'fs/promises'
@@ -220,7 +221,10 @@ export async function loadCursorImport(): Promise<CursorImportStore | null> {
   return parsed
 }
 
-const saveCursorImport = (store: CursorImportStore) => writeJson(cursorImportPath(), store)
+async function saveCursorImport(store: CursorImportStore): Promise<void> {
+  await writeJson(cursorImportPath(), store)
+  await writeImportCoverage(store.ranges)
+}
 
 async function writeJson(path: string, value: unknown): Promise<void> {
   await mkdir(dirname(path), { recursive: true })
@@ -339,6 +343,7 @@ export async function removeCursorImport(): Promise<CoverageRange[] | null> {
   }
   memo = null
   await unlink(cliRowsPath()).catch(() => {})
+  await writeImportCoverage([])
   return store?.ranges ?? []
 }
 

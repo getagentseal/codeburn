@@ -6,13 +6,20 @@ import { dirname, join, resolve } from 'path'
 import { behavioralCallWeight } from './behavioral-weight.js'
 import { readExistingTextFile } from './cache-dir.js'
 import { getConfigDir } from './config.js'
-import { getClaudeConfigDirs } from './providers/claude.js'
+import { currentUsageSnapshot } from './db/context.js'
+import { claudeConfigSourceId, getClaudeConfigDirs } from './providers/claude.js'
 import { readClaudePlan } from './quota/claude.js'
 import { inferSessionProvider } from './session-output.js'
 import type { ProjectSummary, SessionSummary } from './types.js'
 
 export type IdentityEntry = { accountHash: string; orgHash?: string; label: string; plan?: string; observedAt: string; configDir: string }
-export type IdentityLog = { version: 1; entries: IdentityEntry[]; labels: Record<string, string> }
+export type IdentityLog = {
+  version: 1
+  entries: IdentityEntry[]
+  labels: Record<string, string>
+  /** SQLite stores the selector's stable source ID instead of the config directory. */
+  configKeys?: 'source-id'
+}
 export type IdentitySplitRow = { hash: string; label: string; plan?: string; cost: number; calls: number; sessions: number }
 
 export const UNATTRIBUTED = 'unattributed'
@@ -23,7 +30,7 @@ export function identityLogPath(): string {
 }
 
 // 12 hex (48 bits) keeps a few local accounts apart without storing anything that maps back to the raw id.
-function shortHash(uuid: string): string {
+export function shortHash(uuid: string): string {
   return createHash('sha256').update(uuid).digest('hex').slice(0, 12)
 }
 
@@ -43,6 +50,7 @@ function claudeJsonCandidates(configDir: string): string[] {
 }
 
 export async function readClaudeAccount(file: string): Promise<{ accountUuid: string; organizationUuid?: string; organizationName?: string } | null> {
+  if (currentUsageSnapshot()) return null
   try {
     const account = (JSON.parse(await readFile(file, 'utf-8')) as { oauthAccount?: Record<string, unknown> | null })?.oauthAccount
     const accountUuid = cleanUuid(account?.accountUuid)
@@ -55,6 +63,12 @@ export async function readClaudeAccount(file: string): Promise<{ accountUuid: st
 
 /** The identity id (see `identityId`) of the account Claude's settings file names for this folder now; undefined when it names none. */
 export async function currentClaudeMarker(configDir: string): Promise<string | undefined> {
+  const snapshot = currentUsageSnapshot()
+  if (snapshot) {
+    const id = claudeConfigSourceId(configDir)
+    const last = snapshot.identityLog()?.entries.filter(entry => entry.configDir === id).at(-1)
+    return last ? identityId(last) : undefined
+  }
   for (const file of claudeJsonCandidates(configDir)) {
     const account = await readClaudeAccount(file)
     if (!account) continue
@@ -65,6 +79,8 @@ export async function currentClaudeMarker(configDir: string): Promise<string | u
 }
 
 export async function readIdentityLog(): Promise<IdentityLog | null> {
+  const snapshot = currentUsageSnapshot()
+  if (snapshot) return snapshot.identityLog()
   const file = await readExistingTextFile(identityLogPath())
   if (file.status === 'absent') return { version: 1, entries: [], labels: {} }
   if (file.status === 'unreadable') return null
@@ -87,6 +103,7 @@ async function writeIdentityLog(log: IdentityLog): Promise<void> {
 const observedStats = new Map<string, string>()
 
 export async function observeClaudeIdentities(now = new Date()): Promise<void> {
+  if (currentUsageSnapshot()) return
   for (const configDir of await getClaudeConfigDirs()) {
     const files = claudeJsonCandidates(configDir)
     const key = (await Promise.all(files.map(f => stat(f).then(s => `${s.mtimeMs}:${s.size}`, () => '-')))).join('|')
@@ -108,6 +125,7 @@ export async function observeClaudeIdentities(now = new Date()): Promise<void> {
 }
 
 export async function recordClaudePlan(configDir: string, name: string, now = new Date()): Promise<void> {
+  if (currentUsageSnapshot()) throw new Error('Cannot record a plan in a read-only usage snapshot')
   const plan = cleanName(name)
   if (!plan) return
   await observeClaudeIdentities(now)
@@ -148,13 +166,28 @@ export function identityLabel(log: IdentityLog, hash: string): string {
 
 type Identity = { hash: string; label: string; plan?: string }
 
-function identityResolver(log: IdentityLog): (configDir: string | undefined, timestamp: string) => Identity {
+// Published marks use stable config source ids, so attribution can work
+// after a config folder disappears. Hash each folder only once per resolver.
+function configKey(log: IdentityLog): (dir?: string) => string | undefined {
+  if (log.configKeys !== 'source-id') return dir => dir
+  const keys = new Map<string, string>()
+  return dir => {
+    if (!dir) return dir
+    let key = keys.get(dir)
+    if (!key) keys.set(dir, key = claudeConfigSourceId(dir))
+    return key
+  }
+}
+
+export function identityResolver(log: IdentityLog): (configDir: string | undefined, timestamp: string) => Identity {
   const marks = log.entries.map(e => ({ configDir: e.configDir, at: Date.parse(e.observedAt), hash: identityId(e) }))
   const known = new Map<string, Identity>()
+  const key = configKey(log)
   return (configDir, timestamp) => {
+    const scope = key(configDir)
     const at = Date.parse(timestamp)
     let hash = UNATTRIBUTED
-    for (const mark of marks) if (mark.configDir === configDir && mark.at <= at) hash = mark.hash
+    for (const mark of marks) if (mark.configDir === scope && mark.at <= at) hash = mark.hash
     let identity = known.get(hash)
     if (!identity) {
       const plan = log.entries.filter(e => identityId(e) === hash && e.plan).at(-1)?.plan
@@ -174,12 +207,22 @@ function sessionConfigDir(session: SessionSummary): string | undefined {
 
 let appliedResolver: ReturnType<typeof identityResolver> | undefined
 
+// Snapshots can run concurrently with normal CLI work. Neither direction
+// should see the other request's last applied resolver.
+function activeResolver() {
+  const snapshot = currentUsageSnapshot()
+  if (!snapshot) return appliedResolver
+  const log = snapshot.identityLog()
+  return log ? identityResolver(log) : undefined
+}
+
 /** Observes, then stamps every Claude session with the account active at its start. Without `always`, a log of fewer than two accounts leaves sessions untouched. */
 export async function applyClaudeIdentities(projects: ProjectSummary[], always = false): Promise<ProjectSummary[]> {
   await observeClaudeIdentities().catch(() => {})
   const log = await readIdentityLog().catch(() => null)
   if (!log || (!always && identityIds(log).length < 2)) return projects
-  const resolver = appliedResolver = identityResolver(log)
+  const resolver = identityResolver(log)
+  if (!currentUsageSnapshot()) appliedResolver = resolver
   const attribute = (session: SessionSummary): SessionSummary => inferSessionProvider(session) !== 'claude' ? session : {
     ...session,
     identity: resolver(sessionConfigDir(session), session.firstTimestamp),
@@ -201,16 +244,17 @@ export function identitySplit(projects: ProjectSummary[], min = 2): IdentitySpli
     if (!session.isSidechain) row.ids.add(session.sessionId)
     rows.set(identity.hash, row)
   }
+  const resolver = activeResolver()
   for (const session of projects.flatMap(project => project.sessions)) {
     if (!session.identity) continue
     const calls = (session.turns ?? []).flatMap(turn => turn.assistantCalls)
-    if (!appliedResolver || calls.length === 0) credit(session, session.identity, session.totalCostUSD, session.apiCalls)
-    else for (const call of calls) credit(session, appliedResolver(sessionConfigDir(session), call.timestamp), call.costUSD, behavioralCallWeight(call))
+    if (!resolver || calls.length === 0) credit(session, session.identity, session.totalCostUSD, session.apiCalls)
+    else for (const call of calls) credit(session, resolver(sessionConfigDir(session), call.timestamp), call.costUSD, behavioralCallWeight(call))
   }
   if (rows.size < min) return undefined
   return [...rows.values()]
     .map(({ ids, ...row }) => ({ ...row, sessions: ids.size }))
-    .sort((a, b) => b.cost - a.cost)
+    .sort((a, b) => b.cost - a.cost || (a.hash < b.hash ? -1 : a.hash > b.hash ? 1 : 0))
 }
 
 /** Resolves an identity hash or label (case-insensitive) to its identity hash; an organization hash or a shared label resolves to every account it covers. */
@@ -227,6 +271,7 @@ export async function resolveIdentity(value: string): Promise<string[] | null> {
 }
 
 export async function setIdentityLabel(hash: string, name: string): Promise<void> {
+  if (currentUsageSnapshot()) throw new Error('Cannot rename an identity in a read-only usage snapshot')
   const log = await readIdentityLog()
   if (!log) throw new Error(`cannot read ${identityLogPath()}`)
   if (!identityIds(log).includes(hash) && !log.entries.some(e => e.orgHash === hash)) throw new Error(`no Claude identity ${hash} in the identity log; see \`codeburn identity list\``)

@@ -213,5 +213,7 @@ codeburn doctor --provider opencode # diagnose one provider
 codeburn doctor --json              # machine-readable, pipe to jq
 ```
 
+Once the desktop app uses its usage database, doctor also says how that stands: its state, place, size and owner version, how many sessions it holds and how many of them have usage from a log that is gone, how often it answered and how often the logs did (and why), how its worker fared, and which damaged files were set aside. Under `database` in `--json`.
+
 For each provider it shows the exact directories or databases probed (with any env override such as `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, or `OPENCODE_DATA_DIR` and whether the path exists), how many session files were found, how many of a bounded sample parsed cleanly, the cached file count, and a one-line verdict: `OK (n sessions)`, `NOTHING FOUND` with the likely cause (directory missing, override points at an empty dir, or the tool is not installed), or `ERRORS (n parse failures)`. A provider that throws is caught and reported as its own error row, never crashing the rest of the report.
 

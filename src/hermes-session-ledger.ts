@@ -1,3 +1,4 @@
+import { writeHermesCursors } from './db-writer.js'
 import { open, rename, unlink, mkdir } from 'fs/promises'
 import { existsSync, readFileSync, unlinkSync } from 'fs'
 import { randomBytes } from 'crypto'
@@ -474,6 +475,7 @@ export async function persistHermesSessionLedger(ledger: HermesSessionLedger): P
   }
   memory = ledger
   memoryDir = dir
+  await writeHermesCursors(ledger)
 }
 
 // The rebuild reprices a v3 cursor in place: every observation keeps its index
@@ -575,4 +577,6 @@ export async function seedHermesCursorsFromProviderSection(section: ProviderSect
     }
   }
   if (dirty) await persistHermesSessionLedger(next)
+  // A database filled from nothing still needs the saved cursors when nothing above changed them.
+  else await writeHermesCursors(ledger)
 }

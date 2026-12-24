@@ -2,96 +2,23 @@
 /// inside a short liveness window, with the context each one is holding. Feeds
 /// the optional `liveSessions` block of the menubar payload; the app renders
 /// only what it finds here.
+import { currentUsageSnapshot } from './db/context.js'
 import { open, readdir, stat } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, sep } from 'node:path'
 import { getClaudeConfigDirs, getDesktopSessionsDirs, claudeConfigSourceId, claudeDesktopSourceId } from './providers/claude.js'
 import { kimicodeHomes, projectFromWorkDir, readState as readKimicodeState } from './providers/kimicode.js'
 import { reportedContextWindow } from './context-tree.js'
 import { modelRowKey } from './models.js'
 import type { ApiUsage, AssistantMessageContent, JournalEntry } from './types.js'
+import { buildLiveSessions, LIVE_WINDOW_SECONDS, type LiveSessionInput, type LiveSessionsBlock } from './live-session-model.js'
 
-export const LIVE_WINDOW_SECONDS = 600
+export { buildLiveSessions, LIVE_WINDOW_SECONDS, type LiveSession, type LiveSessionInput, type LiveSessionsBlock } from './live-session-model.js'
 
 /// Only the tail of a live transcript is read, and it is scanned backwards only
 /// as far as the last assistant turn. A long-running session's file reaches tens
 /// of MB and this runs on every payload build; the fields we want (last model,
 /// last usage, current branch) all sit at the end.
 export const TAIL_BYTES = 256 * 1024
-
-export type LiveSession = {
-  id: string
-  /// Provider catalog id, matching the dock ring the session runs under.
-  provider: string
-  /// For Claude sessions, the config directory (or Claude Desktop bucket) the
-  /// transcript belongs to. Absent on non-Claude providers.
-  claudeConfigSourceId?: string
-  project: string
-  /// Git branch of the last turn, the second half of the row's title. Null when
-  /// the transcript never named one (non-Claude tools, or a non-repo cwd).
-  branch: string | null
-  /// Short display name of the model that answered last.
-  model: string | null
-  /// Tokens the next turn would resend, and the window they are measured against.
-  /// Both null when the tail held no assistant usage, so the app omits the ring.
-  contextTokens: number | null
-  contextWindow: number | null
-  startedAt: string
-  lastActivityAt: string
-  /// Seconds since this session last wrote, at the moment the payload was
-  /// built. A session can be live but waiting on the user, which reads very
-  /// differently from one that is generating.
-  idleSeconds: number
-}
-
-export type LiveSessionsBlock = {
-  windowSeconds: number
-  sessions: LiveSession[]
-}
-
-export type LiveSessionInput = {
-  id: string
-  provider: string
-  claudeConfigSourceId?: string
-  project: string
-  branch: string | null
-  model: string | null
-  contextTokens: number | null
-  contextWindow: number | null
-  startedMs: number
-  lastActivityMs: number
-  /// Last-activity time of each sub-agent run belonging to this session.
-  subagentActivityMs: number[]
-}
-
-/// Pure core: liveness and parent/sub-agent folding, newest first.
-export function buildLiveSessions(
-  inputs: LiveSessionInput[],
-  nowMs: number,
-  windowSeconds: number = LIVE_WINDOW_SECONDS,
-): LiveSessionsBlock {
-  const windowMs = windowSeconds * 1000
-  const isLive = (ms: number) => ms > 0 && nowMs - ms <= windowMs
-  // A session working through a sub-agent leaves its own transcript untouched
-  // for as long as that agent runs, so its sub-agents count as its activity.
-  const activityOf = (input: LiveSessionInput) => Math.max(input.lastActivityMs, ...input.subagentActivityMs)
-  const sessions = inputs
-    .filter(input => isLive(activityOf(input)))
-    .map(input => ({
-      id: input.id,
-      provider: input.provider,
-      ...(input.claudeConfigSourceId ? { claudeConfigSourceId: input.claudeConfigSourceId } : {}),
-      project: input.project,
-      branch: input.branch,
-      model: input.model,
-      contextTokens: input.contextTokens,
-      contextWindow: input.contextWindow,
-      startedAt: new Date(input.startedMs).toISOString(),
-      lastActivityAt: new Date(activityOf(input)).toISOString(),
-      idleSeconds: Math.max(0, Math.round((nowMs - activityOf(input)) / 1000)),
-    }))
-    .sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt))
-  return { windowSeconds, sessions }
-}
 
 async function readTail(filePath: string, maxBytes: number): Promise<string> {
   const handle = await open(filePath, 'r')
@@ -111,12 +38,17 @@ async function readTail(filePath: string, maxBytes: number): Promise<string> {
 
 /// Tokens the next request would carry: everything the model reads back plus
 /// what it just wrote. Mirrors the reported-context sum in context-tree.ts.
-function contextOf(usage: ApiUsage): number {
-  return (usage.input_tokens ?? 0)
-    + (usage.cache_read_input_tokens ?? 0)
-    + (usage.cache_creation_input_tokens ?? 0)
-    + (usage.output_tokens ?? 0)
+function contextOf(usage: ApiUsage, read?: TokenReader): number {
+  const count = (written: number | undefined) => (read ? read(written ?? 0) : written ?? 0) as number
+  return count(usage.input_tokens)
+    + count(usage.cache_read_input_tokens)
+    + count(usage.cache_creation_input_tokens)
+    + count(usage.output_tokens)
 }
+
+/// What one token count of a transcript line adds to a sum. Without one, a
+/// count is added as the line wrote it.
+export type TokenReader = (written: unknown) => unknown
 
 function assistantMessage(entry: JournalEntry): AssistantMessageContent | null {
   const message = entry.message
@@ -139,7 +71,7 @@ type ScannedFile = {
 /// Reads one live transcript tail and walks it backwards, stopping at the last
 /// assistant turn. Never throws: an unreadable or unexpected file yields a bare
 /// record rather than taking the payload down.
-export async function scanTranscript(filePath: string): Promise<ScannedFile> {
+export async function scanTranscript(filePath: string, read?: TokenReader): Promise<ScannedFile> {
   const result: ScannedFile = {
     sessionId: basename(filePath).replace(/\.jsonl$/, ''),
     cwd: '',
@@ -182,7 +114,7 @@ export async function scanTranscript(filePath: string): Promise<ScannedFile> {
     if (!needsUsage) continue
     const assistant = assistantMessage(entry)
     if (!assistant) continue
-    const context = contextOf(assistant.usage)
+    const context = contextOf(assistant.usage, read)
     if (context <= 0) continue
     result.contextTokens = context
     const rawModel = typeof assistant.model === 'string' ? assistant.model : ''
@@ -222,13 +154,19 @@ async function transcriptRoots(): Promise<Array<{ root: string; sourceId: string
 
 /// Every transcript touched inside the window. One recursive listing per root,
 /// then a stat per file: nothing is opened until it is known to be live.
-async function liveTranscripts(nowMs: number, windowMs: number): Promise<FileTimes[]> {
+async function liveTranscripts(nowMs: number, windowMs: number, known?: readonly string[], listed = !known): Promise<FileTimes[]> {
+  const logs = known && new Set(known)
   const paths: Array<{ path: string; sourceId: string }> = []
   for (const { root, sourceId } of await transcriptRoots()) {
+    if (known && !listed) {
+      for (const path of known) if (path.startsWith(root + sep) && path.endsWith('.jsonl')) paths.push({ path, sourceId })
+      continue
+    }
     const entries = await readdir(root, { recursive: true, withFileTypes: true }).catch(() => [])
     for (const entry of entries) {
       if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue
-      paths.push({ path: join(entry.parentPath, entry.name), sourceId })
+      const path = join(entry.parentPath, entry.name)
+      if (!logs || logs.has(path)) paths.push({ path, sourceId })
     }
   }
   const stats = await Promise.all(paths.map(async ({ path, sourceId }) => {
@@ -246,7 +184,14 @@ async function liveTranscripts(nowMs: number, windowMs: number): Promise<FileTim
 export async function collectLiveSessionInputs(
   nowMs: number,
   windowSeconds: number,
+  /// The transcripts that can be live, when the caller has their times. Without it every folder is listed.
+  known?: readonly string[],
+  read?: TokenReader,
+  /// Lists the folders all the same, so the known ones come in the order of the listing.
+  listed?: boolean,
 ): Promise<LiveSessionInput[]> {
+  const snapshot = currentUsageSnapshot()
+  if (snapshot) return snapshot.live().inputs
   const windowMs = windowSeconds * 1000
   const inputs = new Map<string, LiveSessionInput>()
   type PendingSidechain = { sessionId: string; mtimeMs: number; path: string; sourceId: string }
@@ -275,7 +220,7 @@ export async function collectLiveSessionInputs(
     if (!parentPath) return null
     const info = await stat(parentPath).catch(() => null)
     if (!info?.isFile()) return null
-    const scan = await scanTranscript(parentPath)
+    const scan = await scanTranscript(parentPath, read)
     return toInput(
       scan,
       { path: parentPath, mtimeMs: info.mtimeMs, birthtimeMs: info.birthtimeMs || info.mtimeMs, sourceId: sidechain.sourceId },
@@ -283,8 +228,8 @@ export async function collectLiveSessionInputs(
     )
   }
 
-  for (const file of await liveTranscripts(nowMs, windowMs)) {
-    const scan = await scanTranscript(file.path)
+  for (const file of await liveTranscripts(nowMs, windowMs, known, listed)) {
+    const scan = await scanTranscript(file.path, read)
     if (scan.isSidechain) {
       pendingSidechains.push({ sessionId: scan.sessionId, mtimeMs: file.mtimeMs, path: file.path, sourceId: file.sourceId })
       continue
@@ -305,14 +250,14 @@ export async function collectLiveSessionInputs(
     parent.subagentActivityMs.push(sidechain.mtimeMs)
   }
 
-  return [...inputs.values(), ...await collectKimicodeInputs(nowMs, windowMs)]
+  return [...inputs.values(), ...await collectKimicodeInputs(nowMs, windowMs, undefined, read)]
 }
 
 /// What the tail of the main wire file says about the session: the model it
 /// last asked for, the context Kimi itself measured after the last turn, and
 /// the window it asked for. Tail-only, like the Claude scanner: a running wire
 /// file reaches tens of MB and only the end matters.
-async function kimicodeTail(wirePath: string): Promise<{ model: string | null; contextTokens: number | null; contextWindow: number | null }> {
+async function kimicodeTail(wirePath: string, read?: TokenReader): Promise<{ model: string | null; contextTokens: number | null; contextWindow: number | null }> {
   const out = { model: null as string | null, contextTokens: null as number | null, contextWindow: null as number | null }
   let text = ''
   try {
@@ -334,7 +279,8 @@ async function kimicodeTail(wirePath: string): Promise<{ model: string | null; c
       if (typeof record.model === 'string' && record.model) out.model = record.model
       if (typeof record.maxTokens === 'number' && record.maxTokens > 0) out.contextWindow = record.maxTokens
     } else if (record.type === 'token_counting.measured' && out.contextTokens === null) {
-      if (typeof record.tokens === 'number' && record.tokens >= 0) out.contextTokens = record.tokens
+      const tokens = read ? read(record.tokens) : record.tokens
+      if (typeof tokens === 'number' && tokens >= 0) out.contextTokens = tokens
     }
     if (out.model !== null && out.contextTokens !== null) break
   }
@@ -351,6 +297,7 @@ export async function collectKimicodeInputs(
   nowMs: number,
   windowMs: number,
   roots: string[] = kimicodeHomes(),
+  read?: TokenReader,
 ): Promise<LiveSessionInput[]> {
   // Walked level by level rather than recursively: an agent directory also
   // holds `blobs` and `file-history` trees, and descending into those turns a
@@ -392,7 +339,7 @@ export async function collectKimicodeInputs(
     const birthtimeMs = state.createdAtMs
       ? 0
       : (await stat(join(sessionDir, 'state.json')).catch(() => null))?.birthtimeMs ?? 0
-    const tail = await kimicodeTail(join(sessionDir, 'agents', 'main', 'wire.jsonl'))
+    const tail = await kimicodeTail(join(sessionDir, 'agents', 'main', 'wire.jsonl'), read)
     inputs.push({
       id: basename(sessionDir).replace(/^session_/, ''),
       provider: 'kimicode',

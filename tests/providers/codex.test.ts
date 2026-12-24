@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtemp, mkdir, writeFile, rm, stat } from 'fs/promises'
+import { mkdtemp, mkdir, rename, writeFile, rm, stat } from 'fs/promises'
 import { basename, join } from 'path'
 import { tmpdir } from 'os'
 import zlib from 'zlib'
@@ -1753,6 +1753,23 @@ describe('codex provider - fork replay masking against the parent rollout', () =
       call(CHILD, '01:30', { input: 700 }),
     ])
     expect((await parseFile(childPath)).map(x => x.inputTokens)).toEqual([700])
+  })
+
+  it('still finds the parent rollout after its thread was archived', async () => {
+    const p = call(PARENT, '00:01', { input: 1_000 })
+    const parentPath = await rollout(PARENT, [sessionMeta({ session_id: PARENT }), p])
+    const fork = (id: string) => {
+      cumulative[id] = { ...cumulative[PARENT] }
+      return rollout(id, [
+        sessionMeta({ session_id: id, forked_from_id: PARENT, timestamp: at('01:00') }),
+        p.replace(at('00:01'), at('01:00.005')),
+        call(id, '01:00.010', { input: 500 }),
+      ])
+    }
+    expect((await parseFile(await fork(CHILD))).map(x => x.inputTokens)).toEqual([500])
+    await mkdir(join(tmpDir, 'archived_sessions'), { recursive: true })
+    await rename(parentPath, join(tmpDir, 'archived_sessions', basename(parentPath)))
+    expect((await parseFile(await fork(GRANDCHILD))).map(x => x.inputTokens)).toEqual([500])
   })
 
   it('drops the whole burst when its first record is not in the parent', async () => {

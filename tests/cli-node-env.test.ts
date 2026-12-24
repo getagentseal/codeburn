@@ -15,10 +15,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 let dir: string
 
-function runLauncher(env: Record<string, string | undefined>): string {
+function runLauncher(env: Record<string, string | undefined>, args: string[] = []): string {
   const base = { ...process.env }
   delete base['NODE_ENV']
-  const result = spawnSync(process.execPath, [join(dir, 'cli.js')], {
+  const result = spawnSync(process.execPath, [join(dir, 'cli.js'), ...args], {
     cwd: dir,
     encoding: 'utf8',
     env: { ...base, ...env },
@@ -33,6 +33,7 @@ describe('CLI launcher NODE_ENV default', () => {
     copyFileSync(join(process.cwd(), 'src', 'cli.ts'), join(dir, 'cli.js'))
     // Stand-in for dist/main.js: report the environment the launcher handed us.
     writeFileSync(join(dir, 'main.js'), 'process.stdout.write(JSON.stringify(process.env.NODE_ENV ?? null))\n')
+    writeFileSync(join(dir, 'db-main.js'), 'process.stdout.write(`update ${process.argv.slice(2).join(" ")}`)\n')
     writeFileSync(join(dir, 'package.json'), '{"type":"module"}\n')
   })
 
@@ -50,5 +51,11 @@ describe('CLI launcher NODE_ENV default', () => {
 
   it('keeps an explicit NODE_ENV', () => {
     expect(runLauncher({ NODE_ENV: 'development' })).toBe('"development"')
+  })
+
+  it('loads the update of the database alone, and all of the program for everything else', () => {
+    expect(runLauncher({}, ['db', 'refresh'])).toBe('update db refresh')
+    expect(runLauncher({}, ['db', 'watch', '--once'])).toBe('update db watch --once')
+    for (const args of [['db', 'serve', '--stdio'], ['db', 'preview', 'status'], ['db', 'inspect'], ['db'], ['refresh'], ['status']]) expect(runLauncher({}, args)).toBe('"production"')
   })
 })

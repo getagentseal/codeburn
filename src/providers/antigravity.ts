@@ -2,7 +2,7 @@ import { createReadStream, existsSync, readdirSync, readFileSync } from 'fs'
 import { readdir, readFile, mkdir, stat, open, rename, unlink } from 'fs/promises'
 import { createInterface } from 'readline'
 import { execFile } from 'child_process'
-import { randomBytes } from 'crypto'
+import { createHash, randomBytes } from 'crypto'
 import { basename, dirname, join, posix, resolve, win32 } from 'path'
 import { homedir } from 'os'
 import { fileURLToPath } from 'url'
@@ -2014,6 +2014,12 @@ export function shouldReparseAntigravitySource(path: string, cachedTurnCount: nu
   return isAntigravityStatusLineEventsPath(path)
 }
 
+/** Whether the service of an app that holds one of these conversations runs now. */
+export async function antigravityAnswers(paths: readonly string[]): Promise<boolean> {
+  for (const app of new Set(paths.map(antigravityAppDataDirFromSourcePath))) if (await detectServer(app)) return true
+  return false
+}
+
 // Loads the results cache before the session cache decides which sources to
 // reparse, so a cascade served from the previous cache version is retried.
 export async function preloadAntigravityCache(cacheDir: string): Promise<void> {
@@ -2201,6 +2207,22 @@ function summaryStore(folder: string): Map<string, SummaryRow> | null {
   const path = join(folder, 'conversation_summaries.db')
   const memo = sideMemo.stores.get(path)
   if (memo !== undefined) return memo
+  const rows = readSummaryStore(path)
+  sideMemo.stores.set(path, rows)
+  return rows
+}
+
+// A running app updates other summary fields in the same WAL. Compare
+// exactly what the parser consumes, without changing its per-pass memo.
+export function antigravitySummaryDigest(path: string): string | undefined {
+  const rows = readSummaryStore(path)
+  if (!rows) return
+  const hash = createHash('sha256')
+  for (const row of rows) hash.update(JSON.stringify(row))
+  return hash.digest('hex')
+}
+
+function readSummaryStore(path: string): Map<string, SummaryRow> | null {
   let rows: Map<string, SummaryRow> | null = null
   if (isSqliteAvailable() && existsSync(path)) {
     try {
@@ -2228,7 +2250,6 @@ function summaryStore(folder: string): Map<string, SummaryRow> | null {
       rows = null
     }
   }
-  sideMemo.stores.set(path, rows)
   return rows
 }
 

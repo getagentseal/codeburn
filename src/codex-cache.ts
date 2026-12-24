@@ -1,3 +1,4 @@
+import { writeCodexResume } from './db-writer.js'
 import { readFile, readdir, mkdir, stat, open, rename, unlink } from 'fs/promises'
 import { existsSync } from 'fs'
 import { randomBytes } from 'crypto'
@@ -218,7 +219,7 @@ async function writeProjectIndex(cacheDir: string, cache: ResultCache): Promise<
   } catch {}
 }
 
-async function writeFileAtomic(finalPath: string, payload: string): Promise<void> {
+async function writeFileAtomic(finalPath: string, payload: string | Buffer): Promise<void> {
   const tempPath = `${finalPath}.${randomBytes(8).toString('hex')}.tmp`
   const handle = await open(tempPath, 'w', 0o600)
   try {
@@ -241,6 +242,8 @@ async function writeFileAtomic(finalPath: string, payload: string): Promise<void
 const inFlightLoads = new Map<string, Promise<ResultCache>>()
 
 function loadCache(cacheDir: string): Promise<ResultCache> {
+  const some = someEntries.getStore()
+  if (some) return Promise.resolve(some)
   const inMemory = memCaches.get(cacheDir)
   if (inMemory) return Promise.resolve(inMemory)
   const pending = inFlightLoads.get(cacheDir)
@@ -281,6 +284,73 @@ async function loadCacheFromDisk(cacheDir: string): Promise<ResultCache> {
   } catch {}
   memCaches.set(cacheDir, empty)
   return empty
+}
+
+// ── A few entries, without the rest of the file ─────────────────────────
+
+/** Entries by log path, as the results file holds them. */
+export type CodexEntries = Record<string, FileEntry>
+const someEntries = new AsyncLocalStorage<ResultCache>()
+
+/** Runs `operation` on these entries alone. What it stores lands in them. Nothing is written to the results file. */
+export function withCodexEntries<T>(files: CodexEntries, operation: () => Promise<T>): Promise<T> {
+  return someEntries.run({ version: CODEX_CACHE_VERSION, files }, operation)
+}
+
+const isEntry = (value: unknown): value is FileEntry => {
+  const entry = value as Partial<FileEntry> | null
+  return !!entry && typeof entry === 'object' && Array.isArray(entry.calls) && typeof entry.project === 'string' && typeof entry.sizeBytes === 'number'
+}
+
+/** The entry of one log, found by its bytes. The file can be hundreds of MB and is never held as a whole. */
+export async function readCodexEntry(filePath: string): Promise<FileEntry | undefined> {
+  // A key is the only place where the path stands between plain quotes and a colon.
+  const key = Buffer.from(`${JSON.stringify(filePath)}:{"dev":`)
+  let handle: Awaited<ReturnType<typeof open>> | undefined
+  try {
+    handle = await open(getCachePath(currentCacheDir()), 'r')
+    const buf = Buffer.allocUnsafe(1 << 20)
+    if (!buf.toString('latin1', 0, (await handle.read(buf, 0, 64, 0)).bytesRead).startsWith(`{"version":${CODEX_CACHE_VERSION},`)) return
+    let at = -1
+    for (let from = 0; at < 0;) {
+      const { bytesRead } = await handle.read(buf, 0, buf.length, from)
+      const found = buf.subarray(0, bytesRead).indexOf(key)
+      if (found >= 0) at = from + found + key.length - '{"dev":'.length
+      else if (bytesRead < buf.length) return
+      else from += bytesRead - key.length
+    }
+    // The entry ends with the bracket that closes its first one.
+    const parts: Buffer[] = []
+    let depth = 0
+    let text = false
+    let escaped = false
+    for (let from = at; ;) {
+      const { bytesRead } = await handle.read(buf, 0, buf.length, from)
+      if (!bytesRead) return
+      for (let i = 0; i < bytesRead; i++) {
+        const c = buf[i]
+        if (text) {
+          if (escaped) escaped = false
+          else if (c === 0x5c) escaped = true
+          else if (c === 0x22) text = false
+        } else if (c === 0x22) text = true
+        else if (c === 0x7b) depth++
+        else if (c === 0x7d && --depth === 0) {
+          parts.push(buf.subarray(0, i + 1))
+          const entry: unknown = JSON.parse(Buffer.concat(parts).toString('utf8'))
+          return isEntry(entry) ? entry : undefined
+        }
+      }
+      parts.push(Buffer.from(buf.subarray(0, bytesRead)))
+      from += bytesRead
+    }
+  } catch { return } finally { await handle?.close() }
+}
+
+/** Seed the database from an existing result file without changing the reader memo. */
+export async function mirrorStoredCodexResume(text: string): Promise<void> {
+  const cache = JSON.parse(text) as ResultCache
+  if (isCurrentCache(cache)) await writeCodexResume(cache.files)
 }
 
 function getEntry<T extends ProjectEntry>(files: Record<string, T>, filePath: string, fp: FileFingerprint): T | null {
@@ -451,6 +521,7 @@ export async function flushCodexCache(): Promise<void> {
 
     if (!existsSync(cacheDir)) await mkdir(cacheDir, { recursive: true })
     await writeFileAtomic(getCachePath(cacheDir), JSON.stringify(memCache))
+    await writeCodexResume(memCache.files)
     await writeProjectIndex(cacheDir, memCache)
     projectIndexes.delete(cacheDir)
   } catch {}

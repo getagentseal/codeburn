@@ -1,3 +1,4 @@
+import { currentUsageSnapshot } from './db/context.js'
 import { readdir } from 'fs/promises'
 import { basename, join } from 'path'
 
@@ -355,6 +356,11 @@ function extractText(content: unknown): string {
     .join(' ')
 }
 
+/// The scan's test for one reply, for the database writer, which counts while the Claude reader reads.
+export function admitsMistake(content: unknown): boolean {
+  return SELF_CORRECTION_PATTERNS.some(p => p.test(extractText(content)))
+}
+
 function isCompactFile(name: string): boolean {
   return name.includes('compact')
 }
@@ -390,7 +396,7 @@ type CorrectionHit = [model: string, ts: string, atMs: number | null]
 /// matched, keyed the way the scan dedupes (model and raw timestamp) and carrying
 /// its instant for the range test. Within a file the first line of a key decides,
 /// as the scan always did.
-async function scanFileCorrections(file: string, resume?: FactsResume<CorrectionHit[]>): Promise<FactsPass<CorrectionHit[]>> {
+export async function scanFileCorrections(file: string, resume?: FactsResume<CorrectionHit[]>): Promise<FactsPass<CorrectionHit[]>> {
   const hits: CorrectionHit[] = resume ? [...resume.facts] : []
   // ponytail: a resumed read only knows the keys that matched, so a later line
   // repeating a key an earlier unmatched line claimed would count; measured on
@@ -444,6 +450,8 @@ async function scanFileCorrections(file: string, resume?: FactsResume<Correction
 /// of the file (see scan-facts.ts); a message copied into several transcripts
 /// counts once.
 export async function scanSelfCorrections(projectDirs: string[], sessionIds?: ReadonlySet<string>, range?: DateRange): Promise<Map<string, number>> {
+  const snapshot = currentUsageSnapshot()
+  if (snapshot) return snapshot.corrections(sessionIds, range)
   const counts = new Map<string, number>()
   const seen = new Set<string>()
   const startMs = range?.start.getTime()

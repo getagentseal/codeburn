@@ -11,7 +11,7 @@ type ThreadName = { title: string; updatedAt: number }
 // This optional display index must never turn a report into an unbounded read.
 const MAX_INDEX_BYTES = 64 * 1024 * 1024
 
-async function codexHomes(): Promise<string[]> {
+export async function codexHomes(): Promise<string[]> {
   return [...new Set((await codex.probeRoots!()).map(root => dirname(root.path)))]
 }
 
@@ -73,6 +73,14 @@ export async function readCodexSessionNames(homes: string[]): Promise<Map<string
   return new Map([...names].map(([id, value]) => [id, value.title]))
 }
 
+/** Modern rollouts store payload.id, while CodeBurn's existing identity
+ * falls back to the rollout filename. Join by its UUID without changing
+ * that identity (or invalidating/rekeying any accounting caches). */
+export function codexSessionName(names: ReadonlyMap<string, string>, sessionId: string): string | undefined {
+  const threadId = sessionId.match(/^rollout-.+-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i)?.[1]
+  return names.get(sessionId) ?? (threadId ? names.get(threadId) : undefined)
+}
+
 /** Overlay at the public report boundary, including memory/disk cache hits.
  * Copies preserve the transcript fallback if a later read loses the index. */
 export async function applyCodexSessionNames(projects: ProjectSummary[]): Promise<ProjectSummary[]> {
@@ -88,13 +96,7 @@ export async function applyCodexSessionNames(projects: ProjectSummary[]): Promis
   return projects.map(project => ({
     ...project,
     sessions: project.sessions.map(session => {
-      // Modern rollouts store payload.id, while CodeBurn's existing identity
-      // falls back to the rollout filename. Join by its UUID without changing
-      // that identity (or invalidating/rekeying any accounting caches).
-      const threadId = session.sessionId.match(/^rollout-.+-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i)?.[1]
-      const title = inferSessionProvider(session) === 'codex'
-        ? names.get(session.sessionId) ?? (threadId ? names.get(threadId) : undefined)
-        : undefined
+      const title = inferSessionProvider(session) === 'codex' ? codexSessionName(names, session.sessionId) : undefined
       return title === undefined ? session : { ...session, title }
     }),
   }))

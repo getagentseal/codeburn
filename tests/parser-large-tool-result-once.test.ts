@@ -237,6 +237,13 @@ describe('scan facts read every line as main did', () => {
     for (const [i, [, line]] of [...table, ...malformed].entries()) await write(`table-${i}`, [line])
     const rnd = random(99)
     for (let f = 0; f < 50; f++) await write(`random-${f}`, Array.from({ length: 60 }, (_, n) => randomLine(rnd, n)))
+    const forked = (line: string) => line.replace('{', '{"forkedFrom":{"sessionId":"s0","messageUuid":"u0"},')
+    await write('forked', [
+      forked(assistantLine('m1', [{ id: 'b1', command: 'git commit -m x' }], 'p'.repeat(40_000))),
+      forked(userLine([{ id: 'b1' }], { stdout: IDS, size: 50_000 })),
+      forked(assistantLine('m2', [{ id: 'b2', command: 'cat a.txt' }])),
+      forked(userLine([{ id: 'b2' }], { stdout: 'ok' })),
+    ])
 
     const facts = async () => {
       const { scanJsonlFile } = await import('../src/optimize.js')

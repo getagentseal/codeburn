@@ -32,7 +32,7 @@ function fullSession(primary: boolean): SessionSummary {
   return {
     sessionId: 's', project: primary ? 'p' : 'q', workingDirectory: '/tmp/p', prAttributionSource: 'transcript',
     source: { id: 'c', label: 'Claude', path: '/c', kind: 'claude-config' },
-    isSidechain: true, agentType: 'general-purpose', agentMetaPath: '/c/agent-x.meta.json', agentName: 'n', agentStartedAt: TS,
+    isSidechain: true, agentType: 'general-purpose', agentMetaPath: '/c/agent-x.meta.json', agentDescription: 'd', agentName: 'n', agentStartedAt: TS,
     parentSessionId: 'parent', agentId: 'x', agentSpawnLinks: { y: 'toolu_1' }, spawnPrSets: { toolu_1: ['https://github.com/o/r/pull/1'] },
     ambiguousSpawnAgentIds: ['z'], firstTimestamp: TS, lastTimestamp: TS, totalCostUSD: 1, totalSavingsUSD: 0, totalEstimatedCostUSD: 0,
     totalInputTokens: 10, totalOutputTokens: 5, totalReasoningTokens: 0, totalCacheReadTokens: 0, totalCacheWriteTokens: 0,

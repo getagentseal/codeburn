@@ -326,50 +326,47 @@ function normalizedView(totalsA: PeriodTotals, totalsB: PeriodTotals, rangeA: Pe
   }
 }
 
-function projectContributions(projectsA: ProjectSummary[], projectsB: ProjectSummary[]): Contribution[] {
-  const fold = (projects: ProjectSummary[]) => {
-    const totals = new Map<string, { cost: number; calls: number }>()
-    for (const project of projects) {
-      const { id } = spendProjectIdentity(project)
-      const value = totals.get(id) ?? { cost: 0, calls: 0 }
-      value.cost += project.totalCostUSD
-      value.calls += project.totalApiCalls
-      totals.set(id, value)
-    }
-    return totals
-  }
-  const costsA = fold(projectsA)
-  const costsB = fold(projectsB)
-  const keys = new Set([...costsA.keys(), ...costsB.keys()])
-  const rows: Contribution[] = []
-  for (const key of keys) {
-    const a = costsA.get(key)
-    const b = costsB.get(key)
-    const costA = a?.cost ?? 0
-    const costB = b?.cost ?? 0
-    if (Math.abs(costA) < EPSILON && Math.abs(costB) < EPSILON) continue
-    rows.push(contribution(key, costA, costB, a?.calls ?? 0, b?.calls ?? 0))
-  }
-  return rows.sort(byMovement)
+type Shares = Map<string, { cost: number; calls: number }>
+
+/// What the report needs to know of one period.
+export type PeriodSide = {
+  totals: PeriodTotals
+  unpriced: Array<{ model: string; calls: number }>
+  pricingCoverage: number | null
+  projects: Shares
+  models: Shares
+  /// Cost per local calendar day. A day without usage may be missing.
+  days: Map<string, number>
 }
 
-function modelContributions(projectsA: ProjectSummary[], projectsB: ProjectSummary[]): Contribution[] {
-  const fold = (projects: ProjectSummary[]): Map<string, { cost: number; calls: number }> => {
-    const map = new Map<string, { cost: number; calls: number }>()
-    for (const p of projects) {
-      for (const sess of p.sessions) {
-        for (const [model, d] of Object.entries(sess.modelBreakdown)) {
-          const acc = map.get(model) ?? { cost: 0, calls: 0 }
-          acc.cost += d.costUSD
-          acc.calls += d.calls
-          map.set(model, acc)
-        }
+function projectShares(projects: ProjectSummary[]): Shares {
+  const totals: Shares = new Map()
+  for (const project of projects) {
+    const { id } = spendProjectIdentity(project)
+    const value = totals.get(id) ?? { cost: 0, calls: 0 }
+    value.cost += project.totalCostUSD
+    value.calls += project.totalApiCalls
+    totals.set(id, value)
+  }
+  return totals
+}
+
+function modelShares(projects: ProjectSummary[]): Shares {
+  const map: Shares = new Map()
+  for (const p of projects) {
+    for (const sess of p.sessions) {
+      for (const [model, d] of Object.entries(sess.modelBreakdown)) {
+        const acc = map.get(model) ?? { cost: 0, calls: 0 }
+        acc.cost += d.costUSD
+        acc.calls += d.calls
+        map.set(model, acc)
       }
     }
-    return map
   }
-  const costsA = fold(projectsA)
-  const costsB = fold(projectsB)
+  return map
+}
+
+function contributions(costsA: Shares, costsB: Shares): Contribution[] {
   const keys = new Set([...costsA.keys(), ...costsB.keys()])
   const rows: Contribution[] = []
   for (const key of keys) {
@@ -451,8 +448,7 @@ function emptyHistoryBasis(): HistoryBasis {
 
 /// Per-day cost from the same sliced session trees the totals come from, so a
 /// straddling session lands on each call's own local day.
-function dailySeries(range: PeriodRangeKey, projects: ProjectSummary[]): DayCost[] {
-  const byDate = new Map(aggregateProjectsIntoDays(projects).map(day => [day.date, day.cost]))
+function dailySeries(range: PeriodRangeKey, byDate: PeriodSide['days']): DayCost[] {
   const rows: DayCost[] = []
   const [y, m, d] = range.from.split('-').map(Number) as [number, number, number]
   const cursor = new Date(y, m - 1, d)
@@ -471,12 +467,26 @@ export function buildPeriodDiffReport(args: {
   projectsB: ProjectSummary[]
   history?: HistoryBasis
 }): PeriodDiffReport {
+  const side = (projects: ProjectSummary[], { from, to }: PeriodRangeKey): PeriodSide => ({
+    ...totalsOf(projects, `${from} to ${to}`),
+    projects: projectShares(projects),
+    models: modelShares(projects),
+    days: new Map(aggregateProjectsIntoDays(projects).map(day => [day.date, day.cost])),
+  })
+  return buildPeriodDiff({ ...args, sideA: side(args.projectsA, args.rangeA), sideB: side(args.projectsB, args.rangeB) })
+}
+
+export function buildPeriodDiff(args: {
+  provider: string
+  rangeA: PeriodRangeKey
+  rangeB: PeriodRangeKey
+  sideA: PeriodSide
+  sideB: PeriodSide
+  history?: HistoryBasis
+}): PeriodDiffReport {
+  const { sideA, sideB } = args
   const infoA = rangeInfo(args.rangeA)
   const infoB = rangeInfo(args.rangeB)
-  const labelA = `${infoA.from} to ${infoA.to}`
-  const labelB = `${infoB.from} to ${infoB.to}`
-  const sideA = totalsOf(args.projectsA, labelA)
-  const sideB = totalsOf(args.projectsB, labelB)
   const totalsA = sideA.totals
   const totalsB = sideB.totals
   return {
@@ -487,10 +497,10 @@ export function buildPeriodDiffReport(args: {
     overlapDays: overlapDays(args.rangeA, args.rangeB),
     durationDeltaDays: infoB.days - infoA.days,
     totals: diffTotals(totalsA, totalsB),
-    projects: projectContributions(args.projectsA, args.projectsB),
-    models: modelContributions(args.projectsA, args.projectsB),
+    projects: contributions(sideA.projects, sideB.projects),
+    models: contributions(sideA.models, sideB.models),
     normalized: normalizedView(totalsA, totalsB, infoA, infoB),
-    daily: { A: dailySeries(args.rangeA, args.projectsA), B: dailySeries(args.rangeB, args.projectsB) },
+    daily: { A: dailySeries(args.rangeA, sideA.days), B: dailySeries(args.rangeB, sideB.days) },
     coverage: {
       unpricedModelsA: sideA.unpriced,
       unpricedModelsB: sideB.unpriced,

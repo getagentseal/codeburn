@@ -152,6 +152,8 @@ function routedDisplayName(providerLabel: string, model: string, routeId: string
   return providerLabel.endsWith(suffix) ? providerLabel : `${providerLabel} ${suffix}`
 }
 
+const byText = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
+
 function bucketKey(provider: string, model: string, route: string | null, category: TaskCategory | null, agentType: string | null): string {
   return `${provider} ${model} ${route ?? ''} ${category ?? ''} ${agentType ?? ''}`
 }
@@ -418,6 +420,9 @@ export async function aggregateModels(projects: ProjectSummary[], opts: Aggregat
     }
   }
 
+  // Equal costs rank by row key, and an equal top category by name, as the database readers rank them.
+  const rowKeys = new Map([...rowsByKey].map(([key, row]) => [row, key]))
+  const byRowKey = (a: ModelReportRow, b: ModelReportRow) => byText(rowKeys.get(a)!, rowKeys.get(b)!)
   const rows = [...rowsByKey.values()]
   for (const row of rows) {
     if (opts.byTask || opts.byAgent) continue
@@ -428,7 +433,7 @@ export async function aggregateModels(projects: ProjectSummary[], opts: Aggregat
     let totalCost = 0
     for (const [cat, cost] of perCat.entries()) {
       totalCost += cost
-      if (cost > topCost) {
+      if (cost > topCost || (cost === topCost && byText(cat, topCat) < 0)) {
         topCost = cost
         topCat = cat
       }
@@ -445,10 +450,10 @@ export async function aggregateModels(projects: ProjectSummary[], opts: Aggregat
       if (aTotal !== bTotal) return bTotal - aTotal
       if (a.provider !== b.provider) return a.provider.localeCompare(b.provider)
       if (a.modelDisplayName !== b.modelDisplayName) return a.modelDisplayName.localeCompare(b.modelDisplayName)
-      return (b.costUSD + b.savingsUSD) - (a.costUSD + a.savingsUSD)
+      return (b.costUSD + b.savingsUSD) - (a.costUSD + a.savingsUSD) || byRowKey(a, b)
     })
   } else {
-    rows.sort((a, b) => (b.costUSD + b.savingsUSD) - (a.costUSD + a.savingsUSD))
+    rows.sort((a, b) => (b.costUSD + b.savingsUSD) - (a.costUSD + a.savingsUSD) || byRowKey(a, b))
   }
 
   let filtered = rows

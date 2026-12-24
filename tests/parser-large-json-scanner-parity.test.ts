@@ -164,6 +164,23 @@ describe('large JSONL scanner string/Buffer parity', () => {
     expect(parseJsonlLine(Buffer.from(line))).toEqual(expected)
   })
 
+  it('finds the end of a long string with escapes at any distance from its start', () => {
+    // The text is long enough for the native search, and each run of backslashes and quotes moves along it.
+    for (let at = 50; at < 80; at++) {
+      for (const special of ['"', '\\', '\\"', '\\\\', '\\\\"', '"}', '"]}"', '\\\\\\"{"']) {
+        const command = `${'a'.repeat(at)}${special}${'b'.repeat(at)}${special}`
+        const line = JSON.stringify({
+          type: 'assistant', sessionId: 's', timestamp: '2026-05-01T00:00:01Z', cwd: command,
+          message: { id: 'm', type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content: [{ type: 'tool_use', id: 't', name: 'Bash', input: { command } }], usage: { input_tokens: 1, output_tokens: 2 } },
+          padding: LARGE_PADDING + special,
+        })
+        expect(parseJsonlLine(Buffer.from(line))).toEqual(parseJsonlLine(line))
+        expect(parseJsonlLine(Buffer.from(line))).toMatchObject({ cwd: command, message: { content: [{ input: { command } }] } })
+        expect(parseJsonlLine(Buffer.from(line.slice(0, -2)))).toBeNull()
+      }
+    }
+  })
+
   it('keeps parity when a large line truncates mid-string or mid-escape', () => {
     const midString = largeUserLine('y'.repeat(40_000)).slice(0, -LARGE_PADDING.length - 4)
     const midEscape = largeUserLine(`${'y'.repeat(2_000)}\\u26`)

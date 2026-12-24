@@ -73,6 +73,8 @@ export type ParsedProviderCall = {
   // Which record a billing-derived cost came from (Warp's cost ladder rung),
   // so a cost that moved to another record is not read as growth.
   costRung?: string
+  // The id the price of `costUSD` was looked up by, when `model` is another name.
+  pricedAs?: string
   // Warp: an exchange still running. It takes its share of the conversation
   // total but is never cached or reported until it finishes.
   inProgress?: boolean
@@ -219,6 +221,12 @@ export type Provider = {
   // The callback belongs to this scan, avoiding stale/shared diagnostic counts.
   discoverSessions(onSkippedVersion?: (version: number) => void): Promise<SessionSource[]>
   createSessionParser(source: SessionSource, seenKeys: Set<string>, dateRange?: DateRange): SessionParser
+  // Optional per-refresh resources for the SQLite writer. A batch closes
+  // even when a parser fails. It must not outlive the changed-source loop.
+  createWriterBatch?(): {
+    createSessionParser(source: SessionSource, seenKeys: Set<string>): SessionParser
+    close(): void
+  }
   // The exact directories/dbs discoverSessions() scans, resolved the same way.
   // Optional: providers that implement it let `codeburn doctor` show and
   // existence-check the probed paths even when zero sessions are found (so

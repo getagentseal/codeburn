@@ -424,6 +424,11 @@ export function buildCohortComparison(
 }
 
 export function buildCohortFacets(projects: ProjectSummary[]): CohortFacets {
+  return cohortFacets(projects, aggregateModelStats(projects))
+}
+
+/** `models`: aggregateModelStats of these projects. */
+export function cohortFacets(projects: ProjectSummary[], models: ModelStats[]): CohortFacets {
   const projectMap = new Map<string, { id: string; project: string; projectPath: string; sessions: number; costUSD: number }>()
   for (const p of projects) {
     const { id } = spendProjectIdentity(p)
@@ -437,7 +442,7 @@ export function buildCohortFacets(projects: ProjectSummary[]): CohortFacets {
   }
   return {
     kind: 'cohort-facets',
-    models: aggregateModelStats(projects),
+    models,
     projects: [...projectMap.values()].sort((a, b) => b.costUSD - a.costUSD),
     categories: cohortCategoryOptions(),
   }

@@ -1,5 +1,6 @@
 import { parentPort, workerData, type MessagePort } from 'worker_threads'
 import { routeCodexParentReplay, type CodexParentReplayIndex } from './codex-fork-replay.js'
+import { useDatabase } from './db/home.js'
 import { restorePricingState, type PricingSnapshot } from './models.js'
 import type { ParentReplayReply, ParentReplayRequest, ParseJob } from './parse-workers.js'
 import { parseClaudeFileFull } from './parser.js'
@@ -8,8 +9,10 @@ import { parseCodexFileFull } from './providers/codex.js'
 const port = parentPort
 if (!port) throw new Error('parse-worker must be started as a worker thread')
 
-const { pricing, replayPort } = workerData as { pricing: PricingSnapshot; replayPort: MessagePort }
+const { pricing, replayPort, database } = workerData as { pricing: PricingSnapshot; replayPort: MessagePort; database: boolean }
 restorePricingState(pricing)
+// The `db` commands switch the database on in their own thread only.
+if (database) useDatabase()
 
 const replayReplies = new Map<number, { resolve: (index: CodexParentReplayIndex | null) => void; reject: (err: Error) => void }>()
 let nextReplayRequest = 0

@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { loadCodexParentReplayIndex } from '../src/codex-fork-replay.js'
-import { decideParseWorkers, ParseWorkerPool, parseFilesInOrder, type ClaudeWorkerParse } from '../src/parse-workers.js'
+import { decideParseWorkers, ParseWorkerPool, parseFilesInOrder, readAhead, type ClaudeWorkerParse } from '../src/parse-workers.js'
 import { clearSessionCache, parseAllSessions, parseClaudeFileFull } from '../src/parser.js'
 import { parseCodexFileFull, type CodexFullParse } from '../src/providers/codex.js'
 import type { SessionSource } from '../src/providers/types.js'
@@ -435,6 +435,58 @@ describe('ParseWorkerPool', () => {
     expect(liveWorkers()).toBe(before)
   })
 
+  // One slow log must not hold up the others, the large logs start first, and finished results are not piled up without end.
+  it('reads on behind a slow file, large files first, and stops at the limit for waiting results', async () => {
+    const jobs = Array.from({ length: 9 }, (_, i) => ({ kind: 'claude' as const, filePath: String(i) }))
+    const run = async (sizes: number[], maxWaiting?: number) => {
+      const begun: number[] = []
+      const answer = new Map<number, () => void>()
+      const pool = {
+        size: 2,
+        run: ({ filePath }: { filePath: string }) => new Promise(resolve => {
+          begun.push(Number(filePath))
+          answer.set(Number(filePath), () => resolve({ json: JSON.stringify(filePath) }))
+          if (filePath !== '0') answer.get(Number(filePath))!()
+        }),
+      } as unknown as ParseWorkerPool
+      const results = parseFilesInOrder<string>(pool, jobs, sizes, maxWaiting)
+      const first = results.next()
+      await new Promise(resolve => setImmediate(resolve))
+      const before = [...begun]
+      answer.get(0)!()
+      const got = [(await first).value]
+      for await (const r of results) got.push(r)
+      expect(got).toEqual(jobs.map(job => ({ ok: true, parsed: job.filePath })))
+      expect(begun.length).toBe(jobs.length)
+      return before
+    }
+    expect(await run([])).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8])
+    expect(await run([0, 0, 0, 70e6, 0, 90e6])).toEqual([0, 5, 3, 1, 2, 4, 6, 7, 8])
+    // Three characters a result: the third one waiting reaches the limit.
+    expect(await run([], 9)).toEqual([0, 1, 2, 3])
+    expect(await run([0, 0, 0, 0, 0, 0, 0, 0, 90e6], 3)).toEqual([0, 8])
+  })
+
+  it('takes what was read ahead of a log only while the log looks as it did before', async () => {
+    const [same, grown, last] = files as [string, string, string]
+    readAhead([same, grown].map((filePath, i) => ({ filePath, as: 'before', bytes: i })))
+    const asked: string[] = []
+    const pool = new ParseWorkerPool(1)
+    const run = pool.run.bind(pool)
+    vi.spyOn(pool, 'run').mockImplementation(job => { asked.push((job as { filePath: string }).filePath); return run(job) })
+    const read = async (jobs: Array<{ filePath: string; as?: string }>) => {
+      const results = []
+      for await (const r of parseFilesInOrder<ClaudeWorkerParse>(pool, jobs.map(job => ({ kind: 'claude' as const, ...job })))) results.push(r.ok && r.parsed ? r.parsed.path : r)
+      return results
+    }
+    expect(await read([{ filePath: same, as: 'before' }, { filePath: grown, as: 'now' }, { filePath: last }])).toEqual([same, grown, last])
+    expect(asked).toEqual([grown, last])
+    // It is taken once.
+    expect(await read([{ filePath: same, as: 'before' }])).toEqual([same])
+    expect(asked).toEqual([grown, last, same])
+    await pool.close()
+  })
+
   // A worker that cannot answer must hand the file back, never drop it: the
   // caller's fallback is an in-process parse, and it has to land on the same
   // result the worker would have produced.
@@ -456,6 +508,17 @@ describe('ParseWorkerPool', () => {
     expect(worker).toEqual(JSON.parse(JSON.stringify(serial)))
   })
 
+
+  it('hands back a log that is too large for a thread, and reads the others', async () => {
+    const pool = new ParseWorkerPool(2, 128)
+    const large = join(home, '.claude', 'projects', 'large.jsonl')
+    const line = JSON.parse((await readFile(files[0]!, 'utf8')).split('\n').find(text => text.includes('"assistant"'))!) as { message: object }
+    await writeFile(large, Array.from({ length: 150_000 }, (_, i) => JSON.stringify({ ...line, message: { ...line.message, id: `msg-large-${i}` } })).join('\n') + '\n')
+    const results = []
+    for await (const { ok } of parseFilesInOrder<ClaudeWorkerParse>(pool, [large, ...files].map(filePath => ({ kind: 'claude' as const, filePath })))) results.push(ok)
+    await pool.close()
+    expect(results).toEqual([false, ...files.map(() => true)])
+  }, 60_000)
 
   // Same contract for a Codex rollout: the off-thread decode is the serial
   // decode, including the cache entry the parent has to install, and a worker

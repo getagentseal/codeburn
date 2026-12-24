@@ -1,6 +1,7 @@
 import { reportUnmatchedProjectPatterns } from './project-filter-warnings.js'
 import { cachedProjectIdentitiesForRange } from './daily-cache.js'
 import { toDateString } from './daily-cache.js'
+import { currentUsageSnapshot } from './db/context.js'
 import { gitOriginKey } from './git-origin.js'
 import { filterProjectsByName, parseAllSessions } from './parser.js'
 import { sessionTool } from './session-output.js'
@@ -331,7 +332,11 @@ function coverageOf(
 
 /// Pure core over an already-parsed, already-filtered project list — unit-test
 /// surface for the fixtures with known outcomes.
-export function buildBranchSpendReport(projects: ProjectSummary[], range: DateRange): BranchSpendReport {
+export function buildBranchSpendReport(
+  projects: ProjectSummary[],
+  range: DateRange,
+  originOf: (projectId: string) => string | null = currentUsageSnapshot()?.branchOrigin ?? gitOriginKey,
+): BranchSpendReport {
   const out: BranchSpendProjectReport[] = []
   const totalsDistinct = new Set<string>()
   let totalsKnown = 0
@@ -365,7 +370,7 @@ export function buildBranchSpendReport(projects: ProjectSummary[], range: DateRa
     out.push({
       id: projectId,
       label: projectLabel,
-      originKey: gitOriginKey(projectId),
+      originKey: originOf(projectId),
       totalCost,
       branches: sorted.map(acc => toRow(acc, projectId, projectLabel)),
       coverage,
@@ -395,6 +400,8 @@ export function buildBranchSpendReport(projects: ProjectSummary[], range: DateRa
 /// patterns — the same flags and semantics as `spend --format flow-json`) and
 /// build the by-branch report over it.
 export async function computeBranchSpend(range: DateRange, provider: string, projectFilter?: string[], excludeFilter?: string[]): Promise<BranchSpendReport> {
+  const fast = currentUsageSnapshot()?.fast?.branchSpend({ range, provider, project: projectFilter, exclude: excludeFilter })
+  if (fast) return fast
   const parsed = await parseAllSessions(range, provider)
   await reportUnmatchedProjectPatterns(parsed, projectFilter, excludeFilter, () => cachedProjectIdentitiesForRange(range))
   const projects = filterProjectsByName(parsed, projectFilter, excludeFilter)

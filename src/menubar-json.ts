@@ -387,6 +387,9 @@ export type MenubarPayload = {
       cost: number
       calls: number
       hasUsage: boolean
+      /// Recent local Codex activity when Today has no recorded calls.
+      /// Absence of a record is not proof that no remote usage occurred.
+      lastRecordedDay?: string
       /// Present (and always `true`) only on a provider this payload's totals
       /// deliberately exclude: its rows are daily aggregates the local tools
       /// pointed at it already report, so counting both double counts. The
@@ -748,7 +751,7 @@ function buildTopProjects(projects: PeriodData['projects']): MenubarPayload['cur
     }))
 }
 
-function buildModelEfficiency(models: PeriodData['modelEfficiency']): MenubarPayload['current']['modelEfficiency'] {
+export function buildModelEfficiency(models: PeriodData['modelEfficiency']): MenubarPayload['current']['modelEfficiency'] {
   return (models ?? [])
     .filter(m => m.costPerEdit !== null)
     .sort((a, b) => (a.costPerEdit ?? Infinity) - (b.costPerEdit ?? Infinity))
@@ -764,7 +767,7 @@ function buildWorkflow(workflow: PeriodData['workflow']): MenubarPayload['curren
   }
 }
 
-function buildTopReworkedFiles(files: PeriodData['topReworkedFiles']): MenubarPayload['current']['topReworkedFiles'] {
+export function buildTopReworkedFiles(files: PeriodData['topReworkedFiles']): MenubarPayload['current']['topReworkedFiles'] {
   return (files ?? [])
     .slice(0, TOP_REWORKED_FILES_LIMIT)
     // Basename only: the menubar/web payload can leave the machine, so drop the

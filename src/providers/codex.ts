@@ -630,7 +630,7 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
   return entry
 }
 
-async function discoverSessionFile(filePath: string): Promise<SessionSource | null> {
+export async function discoverSessionFile(filePath: string): Promise<SessionSource | null> {
   const s = await stat(filePath).catch(() => null)
   if (!s?.isFile()) return null
 
@@ -654,8 +654,8 @@ async function discoverSessionFile(filePath: string): Promise<SessionSource | nu
   return { path: filePath, project: sanitizeProject(cwd), provider: 'codex' }
 }
 
-async function discoverSessionsInDir(codexDir: string): Promise<SessionSource[]> {
-  const sources: SessionSource[] = []
+/** The logs below a Codex home in the order they are read. No log is opened. */
+async function rolloutsIn(codexDir: string): Promise<Array<{ path: string }>> {
   // Codex archives a session by moving it from sessions/YYYY/MM/DD/ to
   // archived_sessions/, keeping the same basename. Deduplicate by basename so
   // a session does not appear twice while it exists in both roots. This avoids
@@ -707,10 +707,12 @@ async function discoverSessionsInDir(codexDir: string): Promise<SessionSource[]>
     seenBasenames.add(entry.file)
     candidates.push(entry)
   }
-  const discovered = await mapWithConcurrency(candidates, FS_SCAN_CONCURRENCY, c => discoverSessionFile(c.path))
-  for (const source of discovered) if (source) sources.push(source)
+  return candidates
+}
 
-  return sources
+async function discoverSessionsInDir(codexDir: string): Promise<SessionSource[]> {
+  const discovered = await mapWithConcurrency(await rolloutsIn(codexDir), FS_SCAN_CONCURRENCY, c => discoverSessionFile(c.path))
+  return discovered.filter(source => source !== null)
 }
 
 // The model fields come off an unchecked JSON.parse cast, so a third-party
@@ -1859,7 +1861,7 @@ function rootsFor(home: string): ProbeRoot[] {
   ]
 }
 
-function dropOverlappingNestSources(sources: SessionSource[], billedHome: string): SessionSource[] {
+function dropOverlappingNestSources<S extends { path: string }>(sources: S[], billedHome: string): S[] {
   const billedIds = listRolloutSessionIds(billedHome)
   return sources.filter(source => {
     const id = rolloutFileSessionId(source.path)
@@ -1870,7 +1872,7 @@ function dropOverlappingNestSources(sources: SessionSource[], billedHome: string
 export function createCodexProvider(
   codexDir?: string,
   opts?: { primaryDir?: string; launcherRoots?: string[] },
-): Provider {
+): Provider & { logPaths(): Promise<string[]> } {
   const dir = getCodexDir(codexDir)
   const primaryDir = opts?.primaryDir ?? defaultBilledCodexHome()
   const launcherRoots = opts?.launcherRoots ?? defaultLauncherRoots()
@@ -1891,6 +1893,23 @@ export function createCodexProvider(
   // Resolved lazily: `codex` is built at import and WSL probing spawns wsl.exe.
   const wslCodexDirs = (): string[] =>
     codexDir ? [] : wslHomes().map(home => join(home, '.codex'))
+  const inEveryHome = async <S extends { path: string }>(listed: (home: string) => Promise<S[]>): Promise<S[]> => {
+    // Same physical tree via two factories is complete overlap, not a
+    // distinct nest. isNestedLauncherCodexHome is false in that case.
+    if (duplicateHome) return []
+    const sources = await listed(dir)
+    const wslSources = (await Promise.all(wslCodexDirs().map(listed))).flat()
+    let local: S[]
+    if (scanBoth) {
+      const billed = await listed(primaryDir)
+      local = [...billed, ...dropOverlappingNestSources(sources, primaryDir)]
+    } else if (!nestHome) {
+      local = sources
+    } else {
+      local = dropOverlappingNestSources(sources, primaryDir)
+    }
+    return [...local, ...wslSources]
+  }
 
   return {
     name: 'codex',
@@ -1916,25 +1935,10 @@ export function createCodexProvider(
       return [...local, ...wslCodexDirs().flatMap(rootsFor)]
     },
 
-    async discoverSessions(): Promise<SessionSource[]> {
-      // Same physical tree via two factories is complete overlap, not a
-      // distinct nest. isNestedLauncherCodexHome is false in that case.
-      if (duplicateHome) return []
-      const sources = await discoverSessionsInDir(dir)
-      const wslSources = (
-        await Promise.all(wslCodexDirs().map(d => discoverSessionsInDir(d)))
-      ).flat()
-      let local: SessionSource[]
-      if (scanBoth) {
-        const billed = await discoverSessionsInDir(primaryDir)
-        local = [...billed, ...dropOverlappingNestSources(sources, primaryDir)]
-      } else if (!nestHome) {
-        local = sources
-      } else {
-        local = dropOverlappingNestSources(sources, primaryDir)
-      }
-      return [...local, ...wslSources]
-    },
+    discoverSessions: () => inEveryHome(discoverSessionsInDir),
+
+    /** The logs `discoverSessions` looks at, in its order. */
+    logPaths: async () => (await inEveryHome(rolloutsIn)).map(({ path }) => path),
 
     createSessionParser(source: SessionSource, seenKeys: Set<string>): SessionParser {
       return createParser(source, seenKeys)
