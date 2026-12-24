@@ -2460,9 +2460,10 @@ function sessionOfRow(row: string): string | undefined {
   return undefined
 }
 
-const holdsMessage = (head: Buffer): boolean => {
+/// The first message is cut off at the end of what was read.
+const cutsMessage = (head: Buffer): boolean => {
   const at = head.indexOf('"message":')
-  return at >= 0 && head.includes('\n', at)
+  return at >= 0 && !head.includes('\n', at)
 }
 
 /// The other sessions a transcript's first rows were written in, when they still name them.
@@ -2472,7 +2473,7 @@ function copiedFrom(filePath: string): string[] {
     const namesOther = (text: string): boolean => [...text.matchAll(/"sessionId":"([^"]+)"/g)].some(m => m[1] !== own)
     // Some versions write that at the end of a row, and the first prompt can be a long one.
     let size = COPY_HEAD_BYTES, head = readTextHeadSync(filePath, size)
-    while (head.length === size && !holdsMessage(head)) head = readTextHeadSync(filePath, size *= 8)
+    while (head.length === size && cutsMessage(head)) head = readTextHeadSync(filePath, size *= 8)
     const rows = head.toString('utf8').split('\n').filter(namesOther)
     return [...new Set(rows.map(sessionOfRow))].filter(id => id !== undefined && id !== own) as string[]
   } catch {
