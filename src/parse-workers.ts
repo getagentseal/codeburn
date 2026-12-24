@@ -243,22 +243,59 @@ export class ParseWorkerPool {
 }
 
 /// Yield results for `jobs` in the SAME order they were given, no matter which
-/// worker finishes first. Keeps exactly `pool.size` files in flight, so at most
-/// that many parsed results are buffered while the caller installs one.
+/// worker finishes first. Without `bySize`, `pool.size` files are in flight and
+/// at most that many results wait to be yielded. With it, a worker that comes
+/// free takes the largest file not started yet, so one big file early in the
+/// order no longer leaves the others idle. Once the files started and not yet
+/// yielded hold `maxHeldBytes` of source, only the next `pool.size` files in
+/// order may start, which bounds what waits to be yielded as before.
 export async function* parseFilesInOrder<T>(
   pool: ParseWorkerPool,
   jobs: readonly ParseJob[],
+  bySize?: { sizes: readonly number[]; maxHeldBytes: number },
 ): AsyncGenerator<ParseWorkerResult<T>, void, void> {
-  const inflight: Array<Promise<ParseWorkerResult<T>>> = []
-  let next = 0
+  const size = (i: number): number => bySize ? bySize.sizes[i]! : 1
+  const order = jobs.map((_, i) => i)
+  if (bySize) order.sort((a, b) => size(b) - size(a) || a - b)
+  const results: Array<Promise<ParseWorkerResult<T>> | undefined> = new Array(jobs.length)
+  const started = new Uint8Array(jobs.length)
+  let cursor = 0
+  let running = 0
+  let held = 0
+  let head = 0
+  const start = (i: number): void => {
+    running++
+    held += size(i)
+    started[i] = 1
+    results[i] = pool.submit<T>(jobs[i]!).then(r => {
+      running--
+      fill()
+      return r
+    })
+  }
+  let inOrder = 0
   const fill = (): void => {
-    while (inflight.length < Math.max(1, pool.size) && next < jobs.length) {
-      inflight.push(pool.submit<T>(jobs[next++]!))
+    const slots = Math.max(1, pool.size)
+    while (running < slots) {
+      let next = -1
+      if (held < (bySize ? bySize.maxHeldBytes : slots)) {
+        while (cursor < order.length && started[order[cursor]!]) cursor++
+        if (cursor < order.length) next = order[cursor]!
+      } else {
+        inOrder = Math.max(inOrder, head)
+        while (inOrder < jobs.length && started[inOrder]) inOrder++
+        if (inOrder < Math.min(jobs.length, head + slots)) next = inOrder
+      }
+      if (next === -1) return
+      start(next)
     }
   }
   fill()
-  for (let i = 0; i < jobs.length; i++) {
-    const result = await inflight.shift()!
+  for (; head < jobs.length; head++) {
+    if (!started[head]) start(head)
+    const result = await results[head]!
+    results[head] = undefined
+    held -= size(head)
     fill()
     yield result
   }

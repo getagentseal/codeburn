@@ -295,6 +295,10 @@ async function resolveCanonicalProjectPathUncached(cwd: string): Promise<{ path:
 }
 
 const LARGE_JSONL_LINE_BYTES = 32 * 1024
+// Source bytes of worker parses that may run ahead of the install order. A parse
+// result is a few percent of its file, so this keeps the results waiting to be
+// installed to a few hundred MB.
+const CLAUDE_MAX_HELD_SOURCE_BYTES = 4 * 1024 * 1024 * 1024
 
 // `toolResults`, when given, receives a large user line as collectToolResultMeta
 // needs it: its tool_result blocks and the few result fields it reads.
@@ -929,33 +933,29 @@ function findJsonValueBoundsString(source: string, start: number, limit = source
   return { start: i, end, kind: 'scalar' }
 }
 
-function findJsonStringEndBuffer(source: Buffer, start: number, limit = source.length): number {
-  for (let i = start + 1; i < limit; i++) {
-    const ch = source[i]
-    if (ch === 0x5c) {
-      i++
-      continue
-    }
-    if (ch === 0x22) return i
+// A quote ends the string unless an odd run of backslashes precedes it, so the
+// scan jumps from quote to quote with the native indexOf instead of stepping
+// through every byte of a long value.
+export function findJsonStringEndBuffer(source: Buffer, start: number, limit = source.length): number {
+  let from = start + 1
+  while (from < limit) {
+    const quote = source.indexOf(0x22, from)
+    if (quote === -1 || quote >= limit) return -1
+    let b = quote - 1
+    while (b > start && source[b] === 0x5c) b--
+    if ((quote - 1 - b) % 2 === 0) return quote
+    from = quote + 1
   }
   return -1
 }
 
-function findJsonContainerEndBuffer(source: Buffer, start: number, open: number, close: number, limit = source.length): number {
+export function findJsonContainerEndBuffer(source: Buffer, start: number, open: number, close: number, limit = source.length): number {
   let depth = 0
-  let inString = false
   for (let i = start; i < limit; i++) {
     const ch = source[i]
-    if (inString) {
-      if (ch === 0x5c) {
-        i++
-      } else if (ch === 0x22) {
-        inString = false
-      }
-      continue
-    }
     if (ch === 0x22) {
-      inString = true
+      i = findJsonStringEndBuffer(source, i, limit)
+      if (i === -1) return -1
     } else if (ch === open) {
       depth++
     } else if (ch === close) {
@@ -1180,6 +1180,18 @@ export function shouldSkipLine(line: string, threshold: string): boolean {
   const ts = getTopLevelRawJsonStringField(head, 'timestamp')
   if (!ts || ts.length < 10) return false
   return ts < threshold
+}
+
+// Claude Code's record of each raw API request, often a third of a log's bytes.
+// No reader acts on these kinds: by type only user, assistant, attachment and
+// pr-link lines count, and these lines never carry the fields read from any
+// line (cwd, attachment, isSidechain, toolUseResult). Claude Code writes a
+// line's own type as its first key, so only that exact start is skipped; an
+// assistant line's first "type" belongs to its inner message and is not one.
+const API_REQUEST_LINE_STARTS = ['{"type":"api-request",', '{"type":"api-request-blob",', '{"type":"api-request-shape",']
+
+export function isApiRequestLine(head: string): boolean {
+  return API_REQUEST_LINE_STARTS.some(start => head.startsWith(start))
 }
 
 const USER_TEXT_CAP = 2000
@@ -2631,7 +2643,8 @@ async function scanProjectDirs(
 
   // Only whole-file re-parses go off-thread. Appends are the warm path: they read
   // a few KB past the cached offset, so a thread hop would cost more than it saves.
-  const fullReparsePaths = changedFiles.filter(f => !f.append).map(f => f.filePath)
+  const fullReparses = changedFiles.filter(f => !f.append)
+  const fullReparsePaths = fullReparses.map(f => f.filePath)
   const pendingBytes = changedFiles.reduce((n, f) => f.append ? n : n + f.info.fp.sizeBytes, 0)
   const decision = decideParseWorkers({ files: fullReparsePaths.length, bytes: pendingBytes })
   if (process.env['CODEBURN_VERBOSE'] === '1') {
@@ -2648,7 +2661,10 @@ async function scanProjectDirs(
     }
   }
   const offThread = pool
-    ? parseFilesInOrder<ClaudeWorkerParse>(pool, fullReparsePaths.map(filePath => ({ kind: 'claude', filePath })))
+    ? parseFilesInOrder<ClaudeWorkerParse>(pool, fullReparsePaths.map(filePath => ({ kind: 'claude', filePath })), {
+      sizes: fullReparses.map(f => f.info.fp.sizeBytes),
+      maxHeldBytes: CLAUDE_MAX_HELD_SOURCE_BYTES,
+    })
     : null
   // Files whose worker result had to be thrown away because an earlier file had
   // already claimed one of its message ids. Expected to stay near zero; a large
@@ -3788,6 +3804,7 @@ async function parseClaudeEntries(
   // strips toolUseResult / ai-title / pr-link / isSidechain.
   collectors?: { toolResultMeta?: Map<string, ToolResultMeta>; sessionMeta?: SessionMeta },
   narrowPrinted = true,
+  skipRequests = true,
 ): Promise<JournalEntry[] | null> {
   const entries: JournalEntry[] = []
   const startOffset = tracker.lastCompleteLineOffset
@@ -3804,7 +3821,15 @@ async function parseClaudeEntries(
     return false
   }
   let hasLines = false
-  for await (const line of readSessionLines(filePath, undefined, {
+  let skippedRequests = false
+  const skipRequest = skipRequests
+    ? (head: string): boolean => {
+      if (!isApiRequestLine(head)) return false
+      skippedRequests = true
+      return true
+    }
+    : undefined
+  for await (const line of readSessionLines(filePath, skipRequest, {
     largeLineAsBuffer: true,
     byteOffsetTracker: tracker,
     ...(startByteOffset !== undefined ? { startByteOffset } : {}),
@@ -3835,7 +3860,13 @@ async function parseClaudeEntries(
       for (const key of Object.keys(collectors.sessionMeta)) delete (collectors.sessionMeta as Record<string, unknown>)[key]
       Object.assign(collectors.sessionMeta, emptySessionMeta())
     }
-    return parseClaudeEntries(filePath, tracker, startByteOffset, collectors, false)
+    return parseClaudeEntries(filePath, tracker, startByteOffset, collectors, false, skipRequests)
+  }
+  // Whether a skipped line would have parsed decides null against an empty
+  // list, so a file with nothing else is read again in full.
+  if (entries.length === 0 && skippedRequests) {
+    tracker.lastCompleteLineOffset = startOffset
+    return parseClaudeEntries(filePath, tracker, startByteOffset, collectors, narrowPrinted, false)
   }
   if (!hasLines || entries.length === 0) return null
   return entries
