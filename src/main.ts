@@ -2749,7 +2749,7 @@ program
 
 program
   .command('compare')
-  .description('Compare two AI models side-by-side')
+  .description('Compare two AI models, or two sessions, side-by-side')
   .option('-p, --period <period>', 'Analysis period: today, week, 30days, month, all, lifetime', 'all')
   .option('--provider <provider>', 'Filter by provider (e.g. claude, gemini, grok, copilot)', 'all')
   .option('--format <format>', 'Output format: tui, json, cohort-json', 'tui')
@@ -2761,9 +2761,21 @@ program
   .option('--to <date>', 'Custom range end (YYYY-MM-DD)')
   .option('--category <category>', 'cohort-json only: keep edit-turn observations of one activity category')
   .option('--project-id <id>', 'cohort-json only: exact canonical project identity (repeatable)', collect, [])
+  .option('--session-a <id>', 'Compare two sessions instead of two models: the reference session (full id or unique prefix)')
+  .option('--session-b <id>', 'The session to compare against --session-a; differences are B minus A')
   .action(async (opts) => {
     assertProvider(opts.provider, 'compare')
     assertFormat(opts.format, ['tui', 'json', 'cohort-json'], 'compare')
+    if (opts.sessionA || opts.sessionB) {
+      if (!opts.sessionA || !opts.sessionB) {
+        process.stderr.write('codeburn compare: --session-a and --session-b must be provided together.\n')
+        process.exit(1)
+      }
+      if (opts.modelA || opts.modelB || opts.format === 'cohort-json') {
+        process.stderr.write('codeburn compare: --session-a/--session-b cannot be combined with --model-a/--model-b or --format cohort-json.\n')
+        process.exit(1)
+      }
+    }
     if (opts.projectId.length > 0 && opts.format !== 'cohort-json') {
       process.stderr.write('codeburn compare: --project-id requires --format cohort-json.\n')
       process.exit(1)
@@ -2779,6 +2791,26 @@ program
     const { range, label } = customRange
       ? { range: customRange, label: formatDateRangeLabel(opts.from, opts.to) }
       : getDateRange(opts.period)
+    if (opts.sessionA && opts.sessionB) {
+      const { buildSessionComparison, findSession, renderSessionComparisonJson, renderSessionComparisonText } = await import('./compare-sessions.js')
+      const parsed = await parseAllSessions(range, opts.provider)
+      await reportUnmatchedProjectPatterns(parsed, opts.project, opts.exclude, () => cachedProjectIdentitiesForRange(range))
+      await reportExcludedGatewayCost(range, opts.provider)
+      const projects = mergeProjectSplits(filterProjectsByName(parsed, opts.project, opts.exclude))
+      const matchA = findSession(projects, opts.sessionA)
+      if (!matchA.ok) {
+        process.stderr.write(`codeburn compare: --session-a: ${matchA.error}.\n`)
+        process.exit(1)
+      }
+      const matchB = findSession(projects, opts.sessionB)
+      if (!matchB.ok) {
+        process.stderr.write(`codeburn compare: --session-b: ${matchB.error}.\n`)
+        process.exit(1)
+      }
+      const comparison = buildSessionComparison(matchA, matchB)
+      process.stdout.write((opts.format === 'json' ? renderSessionComparisonJson(comparison) : renderSessionComparisonText(comparison)) + '\n')
+      return
+    }
     if (opts.format === 'cohort-json') {
       if (opts.category !== undefined) assertCategory(opts.category)
       const { aggregateModelStats, buildCohortComparison, buildCohortFacets, findModelStat, renderCohortJson, selectCohortProjects } = await import('./compare-cohorts.js')
