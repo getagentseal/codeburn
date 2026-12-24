@@ -692,7 +692,8 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // durable, so the bump rebuilds its section and old step_id keys go with it.
   // swe-pricing-v1: cached Devin calls carry their parse-time cost, so SWE-2
   // calls cached at $0 must re-parse to pick up its price.
-  devin: 'sessions-db-v1-swe-pricing-v1',
+  // shell-commands-v1: exec command arguments now populate bashCommands.
+  devin: 'sessions-db-v1-swe-pricing-v1-shell-commands-v1',
   'lingtai-tui': 'token-ledger-registry-activity-v3',
   'ibm-bob': 'worktree-project-grouping-v1-reported-cost-v1',
   // project-path-v1: the parser now records the session's full working
