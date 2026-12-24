@@ -27,7 +27,7 @@ const TOOLS = [{ id: 'claude', label: 'Claude' }, { id: 'codex', label: 'Codex' 
 
 const gone = vi.fn()
 function Host({ start = {}, seen }: { start?: Partial<SessionsProps>; seen?: (open: string | null) => void }) {
-  const [filters, setFilters] = useState<InvestigationFilters>(start.filters ?? EMPTY_FILTERS), [query, setQuery] = useState(start.query ?? ''), [open, setOpen] = useState<string | null>(start.open ?? null), [sort, setSort] = useState(start.sort ?? 'cost'), [visible, setVisible] = useState(start.visible ?? 60)
+  const [filters, setFilters] = useState<InvestigationFilters>(start.filters ?? EMPTY_FILTERS), [query, setQuery] = useState(start.query ?? ''), [open, setOpen] = useState<string | null>(start.open ?? null), [sort, setSort] = useState(start.sort ?? 'cost'), [visible, setVisible] = useState(start.visible ?? 120)
   const last = useRef<string | null>(null)
   if (open) last.current = open
   const props: SessionsProps = { period: 'week', provider: 'all', account: null, covers: null, range: null, refreshToken: 0, ready: true, tools: TOOLS, workName: key => key === 'debugging' ? 'Debugging' : key, unpriced: [], total: null, nothing: 'Nothing here.', ...start, filters, onFilters: setFilters, query, onQuery: setQuery, open, onOpen: key => { seen?.(key); setOpen(key) }, onGone: () => { gone(); setOpen(null) }, sort, onSort: setSort, visible, onVisible: setVisible }
@@ -119,14 +119,16 @@ describe('the list', () => {
     await show([row({ cost: 90 }), row({ title: 'Fix login', cost: 4 })], { total: 100, query: 'login' })
     expect(document.querySelector('.cb-tile .cb-hint')!.textContent).not.toContain('$96.00')
   })
-  it('shows more on request and says how many are left', async () => {
-    await show(Array.from({ length: 200 }, () => row()), { visible: 60 })
-    expect(names()).toHaveLength(60)
-    fireEvent.click(screen.getByRole('button', { name: /^Show 120 more of 140/ }))
-    expect(names()).toHaveLength(180)
-    fireEvent.click(screen.getByRole('button', { name: 'Show 20 more' }))
+  it('shows the first ones, all of them on request, and the first ones again', async () => {
+    await show(Array.from({ length: 200 }, () => row()))
+    expect(names()).toHaveLength(120)
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 200' }))
     expect(names()).toHaveLength(200)
-    expect(screen.queryByRole('button', { name: /^Show \d/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Show fewer' }))
+    expect(names()).toHaveLength(120)
+    cleanup(); clearPolledMemo()
+    await show(Array.from({ length: 120 }, () => row()))
+    expect(screen.queryByRole('button', { name: /^Show / })).toBeNull()
   })
   it('finds sessions and says when there are none, with a way back', async () => {
     await show([row(), row({ title: 'Fix login' })], { query: 'login' })

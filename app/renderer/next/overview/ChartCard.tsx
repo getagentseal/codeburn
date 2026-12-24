@@ -9,7 +9,7 @@ import { Columns, type ColumnMark } from '../charts/Columns'
 import { Strip } from '../charts/Strip'
 import { shiftDays } from '../frame/dates'
 import { Segments } from '../frame/Segments'
-import { dayName, longDay, plainDay, useCostText, weekdayName } from '../text'
+import { columnName, columnTick, hourText, longDay, plainDay, useCostText, weekdayName } from '../text'
 import { Card } from './Card'
 import { tipOn } from '../charts/Tip'
 import { useKept } from '../place'
@@ -66,20 +66,19 @@ export function ChartCard({ block, whole, daily, read, ways }: {
     if (!peak) return t(columns.some(column => column.used) ? 'next.over.noPrices' : 'next.over.chart.none')
     if (!mostlyKnown(unplaced, block.total[measure])) return per
     const { at, sum } = peak.column
-    const when: Record<string, string> = bucket === 'hour' ? { from: `${at}:00`, to: `${Number(at) + 1}:00` } : { day: bucket === 'day' ? longDay(String(at)) : plainDay(String(at)) }
+    const when: Record<string, string> = bucket === 'hour' ? { from: hourText(Number(at)), to: hourText(Number(at) + 1) } : { day: bucket === 'day' ? longDay(String(at)) : plainDay(String(at)) }
     if (peak.alone && !unplaced) return t(`next.over.chart.only.${bucket}`, when)
     if (columns.some(column => column !== peak.column && amount(column.sum) === amount(sum))) return per
     // Eight days hold one weekday twice.
     const how = bucket === 'day' && few && !columns.some(column => column !== peak.column && column.sum > 0 && weekdayName(String(column.at)) === weekdayName(String(at))) ? 'weekday' : bucket
     return upper(t(`next.over.chart.${measure}.${how}`, { ...when, ...(how === 'weekday' ? { day: weekdayName(String(at)) } : {}), amount: amount(sum, guess(peak.column)) }))
   }
-  const tick = (at: string | number) => typeof at === 'number' ? `${at}:00` : dayName(at, few)
   const marks = columns.map((column, i): ColumnMark => {
     const at = column.at
-    const name = typeof at === 'number' ? t('next.over.chart.hours', { from: `${at}:00`, to: `${at + 1}:00` }) : bucket === 'week' ? t('next.over.chart.weekOf', { day: plainDay(at) }) : longDay(at)
+    const name = columnName(at, bucket)
     const onOpen = bucket === 'day' && typeof at === 'string' && columns.length > 1 && column.used ? () => ways.day(at) : undefined
     return {
-      key: at, values: column.values, sum: column.sum, amount: amount(column.sum, guess(column)), tick: tick(at), now: at === today,
+      key: at, values: column.values, sum: column.sum, amount: amount(column.sum, guess(column)), tick: columnTick(at, few), now: at === today,
       label: column.unknown ? `${name}, ${t('next.over.dayUnknown')}` : `${name}, ${amount(column.sum, guess(column))}`, onOpen,
       tip: () => ({
         name, amount: amount(column.sum, guess(column)),
@@ -111,7 +110,7 @@ export function ChartCard({ block, whole, daily, read, ways }: {
           const inside = <><i className={part.row === undefined ? 'cb-dot cb-hatch' : 'cb-dot'} style={{ '--c': part.color }} /><span className="cb-cut">{nameOf(part)}</span></>
           return <li key={part.id}>{way ? <button type="button" className="cb-named" onClick={way.open} {...tipOn(() => ({ name: nameOf(part), amount: amount(columns.reduce((sum, column) => sum + column.values[i], 0), guessIn(part)), note: t(way.filters ? 'next.over.only' : 'next.over.itsSessions') }))}>{inside}</button> : inside}</li>
         })}
-        {average !== null && <li className="cb-sub"><i className="line" />{t('next.over.chart.average', { amount: amount(average) })}</li>}
+        {average !== null && <li className="cb-sub"><i className="cb-stroke dashed" />{t('next.over.chart.average', { amount: amount(average) })}</li>}
       </ul>
       {block.unplaced && block.unplaced.cost >= 0.005 && <p className="cb-hint">{t('next.over.chart.unplaced', { amount: money(block.unplaced.cost) })}</p>}
       {strip && <Strip days={strip} from={block.total.from} to={block.total.to} onOpen={ways.day} />}

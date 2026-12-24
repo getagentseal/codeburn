@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { t } from '../../i18n'
 import { Popover } from '../frame/Popover'
 import { Icon } from '../icons'
-import { Copy } from '../sessions/Copy'
+import { Copy } from '../Copy'
 import { useNotices, type Act, type Notice, type NoticesProps } from './list'
 import './notices.css'
 

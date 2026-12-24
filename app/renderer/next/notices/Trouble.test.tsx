@@ -157,18 +157,20 @@ describe('the About window', () => {
 
   it.each<[string, Partial<UpdateStatus> | null, string]>([
     ['the latest version', { currentVersion: '0.9.29', latestVersion: '0.9.29', updateAvailable: false }, "You're on the latest version"],
-    ['no answer', null, 'Unable to check right now'],
-    ['a newer one', { currentVersion: '0.9.29', latestVersion: '0.9.30', updateAvailable: true, tag: 'desktop-v0.9.30' }, 'CodeBurn 0.9.30 is available. Download'],
-  ])('says only when asked that there is %s', async (_, status, said) => {
+    ['no answer', null, 'Not checked yet'],
+    ['a newer one', { currentVersion: '0.9.29', latestVersion: '0.9.30', updateAvailable: true, tag: 'desktop-v0.9.30' }, '0.9.30'],
+  ])('says that there is %s, as the settings do', async (_, status, said) => {
     const dialog = await open(status)
-    expect(within(dialog).getByRole('status')).toBeEmptyDOMElement()
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Check for updates' }))
-    expect(within(dialog).getByRole('status').textContent!.trim()).toContain(said)
+    expect(within(dialog).getByRole('status')).toHaveTextContent(said)
+    const get = within(dialog).queryByRole('button', { name: 'Download' })
+    expect(!!get).toBe(!!status?.updateAvailable)
+    if (get) fireEvent.click(get)
+    expect(bridge.openExternal).toHaveBeenCalledTimes(get ? 1 : 0)
   })
 
   it('leaves updates to a store that does them, and opens links outside', async () => {
     const dialog = await open({ storeManaged: true } as Partial<UpdateStatus>)
-    expect(within(dialog).queryByRole('button', { name: 'Check for updates' })).toBeNull()
+    expect(within(dialog).queryByRole('status')).toBeNull()
     fireEvent.click(within(dialog).getByRole('button', { name: 'GitHub' }))
     expect(bridge.openExternal).toHaveBeenCalledWith('https://github.com/getagentseal/codeburn')
   })

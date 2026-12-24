@@ -7,20 +7,23 @@ import type { OverviewBlock, SessionYieldJson, YieldJsonReport } from '../../lib
 import { Columns } from '../charts/Columns'
 import { tipOn } from '../charts/Tip'
 import type { Check } from '../check'
+import { CheckButton, checkText, Since } from '../Checked'
 import { rangeText } from '../frame/dates'
 import { Segments } from '../frame/Segments'
 import { amountText } from '../compare/pair'
-import { Card, Ghost } from '../overview/Card'
+import { useCut } from '../More'
+import { Card, Ghost, GhostLines } from '../overview/Card'
 import { OUTCOME_COLORS } from '../overview/cards'
 import { shippedOf } from '../overview/story'
 import { useKept } from '../place'
 import { dayKey, OUTCOMES, projectOf } from '../sessions/rows'
 import { single } from '../sessions/why'
-import { asOfText, clockText, costText, dayName, Guess, longDay, percentText, plainDay, shortDay, useCostText } from '../text'
+import { Row } from '../settings/parts'
+import { clockText, columnName, costText, dayName, Guess, percentText, shortDay, useCostText } from '../text'
 import type { SessionWays } from './Optimize'
-import { firstOf, LOST, outcomeColumns, resultsIn, sureOf, surenessOf, type Result } from './story'
+import { LOST, outcomeColumns, resultsIn, sureOf, surenessOf, type Result } from './story'
 
-const STEP = 6
+const FIRST = 6
 const EVIDENCE = { recorded: 'recorded', confirmed: 'confirmed', 'commit-call': 'commitCall', 'edited-files': 'editedFiles', 'time-window': 'timeWindow', family: 'family' } as const
 
 type Answer = { report: YieldJsonReport; at: number; old: boolean }
@@ -30,15 +33,13 @@ const answerOf = ({ report, at, old }: Check): Answer | null => report && { repo
 export function Shipped({ check: outcome, block, sessions, lifetime, children: [left, right] }: { check: Check; block: OverviewBlock | undefined; sessions: SessionWays; lifetime: boolean; children: [ReactNode, ReactNode] }) {
   const check = answerOf(outcome), shipped = check && shippedOf(check.report), money = useCostText()
   const when = check && t('next.sess.at', { day: shortDay(localDateKey(new Date(check.at))), time: clockText(new Date(check.at)) })
-  const button = <button type="button" className="cb-button plain" onClick={outcome.running ? outcome.stop : outcome.request}>{t(outcome.running ? 'next.over.result.stop' : check || outcome.error ? 'next.over.result.again' : 'next.over.result.check')}</button>
-  const failed = outcome.error && t('next.optimize.ship.failed', { reason: outcome.error.message })
   if (!check || !shipped) {
     const judged = !!check?.report.details.length
-    const card = <Card title={t('next.over.result.ask')} hint={<span role="status">{outcome.running ? t('next.over.result.running') : failed || t(judged ? 'next.optimize.ship.costless' : check && !check.old ? 'next.over.result.none' : 'next.over.result.why')}</span>} action={button} />
+    const card = <Card title={t('next.over.result.ask')} hint={<span role="status">{judged && !outcome.running && !outcome.error ? t('next.optimize.ship.costless') : checkText(outcome)}</span>} action={<CheckButton check={outcome} look="cb-button plain" />} />
     return judged ? <div className="cb-halves"><div>{card}{left}</div><div><Behind check={check!} when={when!} sessions={sessions} />{right}</div></div> : <>{card}<div className="cb-halves"><div>{left}</div><div>{right}</div></div></>
   }
 
-  const { report, at, old } = check
+  const { report, old } = check
   const cost = (id: string) => shipped.parts.find(part => part.id === id)?.cost ?? 0
   const lost = cost('notShipped') + cost('reverted')
   const { productive, abandoned, reverted } = report.summary, sure = surenessOf(report)
@@ -52,20 +53,20 @@ export function Shipped({ check: outcome, block, sessions, lifetime, children: [
     <div className="cb-halves"><div>
       <Card
         title={t(`next.optimize.ship.${says}${old ? '.old' : ''}`, { amount: money(lost) })}
-        hint={old ? lifetime ? t('next.optimize.ship.when', { when: when! }) : t('next.optimize.ship.covers', { when: when!, days: covers }) : drawn ? t(`next.optimize.ship.per.${block!.bucket}`) : t('next.optimize.ship.came')}
-        action={button}
+        hint={old ? lifetime ? t('next.optimize.ship.when') : t('next.optimize.ship.covers', { days: covers }) : drawn ? t(`next.optimize.ship.per.${block!.bucket}`) : t('next.optimize.ship.came')}
       >
-        {drawn ? chart ? <Outcomes {...chart} buckets={buckets} weeks={block!.bucket === 'week'} /> : <div className="cb-ghost" role="status" aria-label={t('next.over.loading')}><i /><i /><i /><i /></div>
+        {drawn ? chart ? <Outcomes {...chart} buckets={buckets} weeks={block!.bucket === 'week'} /> : <GhostLines label={t('next.over.loading')} />
           : <span className="cb-share big" aria-hidden="true">{shipped.parts.map(part => <i key={part.id} className={part.id === 'unclear' ? 'cb-hatch' : undefined} style={{ '--v': `${part.share * 100}%`, '--c': OUTCOME_COLORS[part.id] }} />)}</span>}
         <ul className="cb-legend">
           {shipped.parts.map(part => <li key={part.id}><i className={part.id === 'unclear' ? 'cb-dot cb-hatch' : 'cb-dot'} style={{ '--c': OUTCOME_COLORS[part.id] }} />{t(`next.over.result.${part.id}`)} <span className="cb-sub">{money(part.cost)}, {percentText(part.share)}</span></li>)}
+          <Since check={outcome} />
         </ul>
         <dl className="cb-terms cb-optimize-facts">
           {shipped.perCommit !== null && <div><dt>{t('next.optimize.ship.commit')}</dt><dd>{t(single(shipped.commits) ? 'next.optimize.ship.commit.one' : 'next.optimize.ship.commit.other', { amount: money(shipped.perCommit), count: shipped.commits.toLocaleString(localeTag()) })}</dd></div>}
           {shippedSessions > 0 && <div><dt>{t('next.optimize.ship.session')}</dt><dd>{t('next.optimize.ship.average', { amount: money(productive.costUSD / shippedSessions), sessions: formatCount(shippedSessions, 'session') })}</dd></div>}
           {sure.length > 0 && <div><dt>{t('next.optimize.ship.sure')}</dt><dd>{sure.map(({ id, share }) => t(`next.optimize.sure.${id}.share`, { share: percentText(share) })).join(', ')}</dd></div>}
         </dl>
-        <p className="cb-hint cb-below" role="status">{outcome.running ? t('next.over.result.running') : failed || (old ? t('next.optimize.ship.since') : asOfText(at))}</p>
+        {old && <p className="cb-hint cb-below">{t('next.optimize.ship.since')}</p>}
       </Card>
       {left}
     </div><div>
@@ -82,7 +83,7 @@ function Outcomes({ columns, earlier, unplaced, buckets, weeks }: { columns: num
       label={t('next.optimize.ship.came')} from="end" average={null} ticks={moneyTicks(Math.max(...sums))}
       colors={OUTCOMES.map(id => ({ color: OUTCOME_COLORS[id], hatched: id === 'unclear' }))}
       columns={buckets.map((bucket, i) => {
-        const name = weeks ? t('next.over.chart.weekOf', { day: plainDay(bucket) }) : longDay(bucket)
+        const name = columnName(bucket, weeks ? 'week' : 'day')
         return {
           key: bucket, values: columns[i], sum: sums[i], amount: money(sums[i]), now: bucket === today, label: `${name}, ${money(sums[i])}`,
           tick: dayName(bucket, buckets.length <= 8),
@@ -106,17 +107,17 @@ function reasonOf(detail: SessionYieldJson): string {
 }
 
 function Behind({ check: { report, old }, when, sessions }: { check: Answer; when: string; sessions: SessionWays }) {
-  const [id, setId] = useKept<'all' | typeof LOST[number]>('behind', 'all'), [shown, setShown] = useKept('behind.shown', STEP), whole = useContext(Guess)
-  if (sessions.reading) return <Ghost label={t('next.over.loading')} />
+  const [id, setId] = useKept<'all' | typeof LOST[number]>('behind', 'all'), whole = useContext(Guess)
   const all = resultsIn(report, sessions.listed).filter(result => result.outcome !== 'committed')
-  const list = all.filter(result => id === 'all' || result.outcome === id), rows = firstOf(list, shown), count = list.length
+  const list = all.filter(result => id === 'all' || result.outcome === id), [rows, more, setAll] = useCut('behind.all', list, FIRST), count = list.length
+  if (sessions.reading) return <Ghost label={t('next.over.loading')} />
   const guess = ({ row }: Result) => row ? isEstimatedCost(row.cost, row.estimatedCost) : whole, sum = (some: Result[]) => some.reduce((sum, result) => sum + result.cost, 0)
   return (
     <Card
       title={t(`next.optimize.lost.${id}.${!count ? 'none' : single(count) ? 'one' : 'other'}`, { count: count.toLocaleString(localeTag()) })}
       hint={count > 1 ? t(old ? 'next.optimize.lost.sum.old' : 'next.optimize.lost.sum', { amount: costText(sum(list), isEstimatedCost(sum(list), sum(list.filter(guess)))), when }) : old && t('next.optimize.lost.from', { when })}
+      action={all.length > 0 && <Segments look="small" label={t('next.sess.result.filter')} value={id} onChange={value => { setId(value); setAll(false) }} options={(['all', ...LOST] as const).map(value => ({ value, label: t(value === 'all' ? 'next.optimize.lost.any' : `next.over.result.${value}`) }))} />}
     >
-      {all.length > 0 && <div className="cb-optimize-tabs"><Segments look="small" label={t('next.sess.result.filter')} value={id} onChange={value => { setId(value); setShown(STEP) }} options={(['all', ...LOST] as const).map(value => ({ value, label: t(value === 'all' ? 'next.optimize.lost.any' : `next.over.result.${value}`) }))} /></div>}
       <div className="cb-list" style={{ '--cols': 'minmax(0, 1fr) max-content' }}>
         {rows.map(result => {
           const { key, detail, row, outcome, cost } = result, day = row && dayKey(row.startedAt), Row = row ? 'button' : 'div', reason = reasonOf(detail)
@@ -135,7 +136,7 @@ function Behind({ check: { report, old }, when, sessions }: { check: Answer; whe
           )
         })}
       </div>
-      {count > rows.length && <p className="cb-hint cb-optimize-rest"><button type="button" className="cb-link" onClick={() => setShown(shown + 5 * STEP)}>{t('next.optimize.more', { count: Math.min(5 * STEP, count - rows.length).toLocaleString(localeTag()) })}</button></p>}
+      {more}
     </Card>
   )
 }

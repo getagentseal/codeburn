@@ -49,7 +49,7 @@ const titles = () => [...document.querySelectorAll('h2')].map(title => title.tex
 const figures = () => Object.fromEntries([...document.querySelectorAll('.cb-figures > div')].map(figure => { const [name, value, note] = [...figure.children].map(part => part.textContent); return [name, [value, note]] }))
 const lanes = () => [...document.querySelectorAll<HTMLElement>('.cb-plans-lane')]
 const lane = (name: RegExp) => lanes().find(row => name.test(row.getAttribute('aria-label') ?? row.textContent!))!
-const tool = (name: string) => screen.getAllByText(name, { selector: '.cb-plans-tool b' })[0].closest<HTMLElement>('.cb-plans-tool')!
+const tool = (name: string) => screen.getAllByText(name, { selector: '.cb-item b' })[0].closest<HTMLElement>('.cb-item')!
 const tip = () => document.querySelector('.cb-tip')!.textContent!
 
 beforeEach(() => {
@@ -83,7 +83,7 @@ describe('the figures', () => {
   it('say how much is used when there is one plan, and what is not known', async () => {
     bridge.getQuota!.mockResolvedValue([plan('codex', 'Plus', [limit('Weekly', 0.2, null)])])
     await show()
-    expect(figures()).toEqual({ Used: ['20%', 'Codex Plus, Weekly'], 'Next reset': ['Not known', 'No plan says when'], 'You pay': ['Not known', 'Set a price below'], 'Work at API prices': ['$124.69', 'Only tools with a plan, December so far'] })
+    expect(figures()).toEqual({ Used: ['20%', 'Codex Plus, Weekly'], 'Next reset': ['Not recorded', 'No plan says when'], 'You pay': ['Price not set', 'Set a price below'], 'Work at API prices': ['$124.69', 'Only tools with a plan, December so far'] })
   })
 
   it('never call an unknown plan fine', async () => {
@@ -168,12 +168,12 @@ describe('the time ahead', () => {
     bridge.getLimitHistory = undefined
     await show()
     expect(lanes()).toHaveLength(3)
-    await click(screen.getByText('3 more'))
+    await click(screen.getByText('Show all 6'))
     expect(lanes()).toHaveLength(6)
     await click(lane(/, f,/))
     await click(screen.getByText('Show fewer'))
     expect(lanes().map(row => row.getAttribute('aria-label')!.split(', ')[1])).toEqual(['a', 'b', 'c', 'f'])
-    expect(screen.getByText('2 more')).toBeTruthy()
+    expect(screen.getByText('Show all 6')).toBeTruthy()
   })
 
   it('has words for a plan without limits, one that was not checked and one that failed', async () => {
@@ -393,7 +393,11 @@ describe('the budgets', () => {
     fireEvent.change(within(budgets()).getByLabelText('Monthly cap in USD'), { target: { value: '60' } })
     await click(within(budgets()).getByText('Save'))
     expect(budgets().querySelector('form')).not.toBeNull()
+    expect(within(budgets()).getByRole('alert').textContent).toBe('The change could not be saved.no')
     expect(onConfigMutated).not.toHaveBeenCalled()
+    expect([...budgets().querySelectorAll('form button')].map(button => button.textContent)).toEqual(['Cancel', 'Save'])
+    await click(within(budgets()).getByText('Cancel'))
+    await waitFor(() => expect(within(budgets()).getByText('Add a budget')).toHaveFocus())
   })
 
   it('are removed after one more question', async () => {
@@ -403,8 +407,35 @@ describe('the budgets', () => {
     expect(bridge.resetPlan).not.toHaveBeenCalled()
     fireEvent.blur(within(budgets()).getByText('Remove?'))
     await click(within(budgets()).getByText('Remove'))
+    bridge.resetPlan!.mockRejectedValueOnce({ kind: 'nonzero', message: 'locked' })
     await click(within(budgets()).getByText('Remove?'))
     expect(bridge.resetPlan).toHaveBeenCalledWith('codex')
+    expect(within(budgets()).getByRole('alert').textContent).toContain('locked')
+  })
+
+  it('stay with the keyboard on them while everything is read again', async () => {
+    const two = { codex: summary('custom', 'codex', 160, 124.69), antigravity: summary('custom', 'antigravity', 90, 12) }
+    bridge.getPlans!.mockResolvedValue(status({ plans: two }))
+    let view: Awaited<ReturnType<typeof show>>
+    view = await show({ onConfigMutated: () => { clearPolledMemo(); view.rerender(<PlansPage period="week" ready refreshToken={1} />) } })
+    let read = (_: StatusJson) => {}, limits = (_: QuotaProvider[]) => {}
+    bridge.getLimitHistory!.mockImplementation(() => new Promise(() => {}))
+    bridge.getPlans!.mockImplementation(() => new Promise(done => { read = done }))
+    bridge.getQuota!.mockImplementation(() => new Promise(done => { limits = done }))
+    const [first] = within(budgets()).getAllByText('Remove')
+    first.focus()
+    await click(first)
+    await click(within(budgets()).getByText('Remove?'))
+    expect(titles()).toContain('Reading prices, work and budgets')
+    const card = document.querySelector('.cb-plans-budget')!.closest<HTMLElement>('.cb-tile')!, left = within(card).getAllByText('Remove')
+    expect(left[1]).toHaveFocus()
+    expect(left.map(button => button.getAttribute('aria-disabled'))).toEqual(['true', 'true'])
+    expect(titles()).toContain('Both plans are connected')
+    await act(async () => { read(status({ plans: { antigravity: two.antigravity } })); limits([claude, codex]) })
+    await settle()
+    expect(budgets().querySelectorAll('.cb-plans-budget')).toHaveLength(1)
+    expect(within(budgets()).getByText('Remove')).toHaveFocus()
+    expect(within(budgets()).getByText('Remove')).not.toHaveAttribute('aria-disabled')
   })
 
   it('offer no single tool next to one for all tools', async () => {
@@ -422,7 +453,7 @@ describe('the connections', () => {
       none('copilot', 'terminalFailure', { connectable: true, footerLines: ['Sign in to Copilot again.'] }), none('zcode', 'terminalFailure', { footerLines: ['No coding plan on this account.'] }), none('grokbot', 'transientFailure', { rateLimited: true }),
     ])
     await show()
-    const line = (name: string) => [tool(name).querySelector('small')!.textContent, [...tool(name).querySelectorAll('p button')].map(button => button.textContent), !!tool(name).querySelector('small.cb-alert')]
+    const line = (name: string) => [tool(name).querySelector('small > span')!.textContent, [...tool(name).querySelectorAll('small button')].map(button => button.textContent), !!tool(name).querySelector('small > .cb-alert')]
     expect(line('Codex Plus')).toEqual(['Connected, last read 11:56', [], false])
     expect(line('Claude')).toEqual([expect.stringMatching(/^Not checked yet\. macOS may ask/), ['Check now'], false])
     expect(line('Gemini')).toEqual([expect.stringMatching(/^CodeBurn may not read this login/), ['Try again', 'How to sign in'], true])
@@ -497,6 +528,8 @@ describe('the connections', () => {
     await click(screen.getByRole('button', { name: 'Save' }))
     expect(bridge.setPlan).toHaveBeenLastCalledWith('supergrok', 'grok', undefined)
     expect(which).toBeInTheDocument()
+    expect(which.closest('.cb-tile')!.querySelector('.cb-failure')!.textContent).toContain('no room')
+    expect(document.querySelectorAll('.cb-failure')).toHaveLength(1)
     vi.mocked(onConfigMutated!).mockClear()
     await click(screen.getByRole('button', { name: 'Save' }))
     expect(screen.queryByRole('combobox', { name: 'Plan' })).toBeNull()
@@ -540,6 +573,16 @@ describe('when something is missing', () => {
     expect(titles()).toEqual(['The limits could not be read', 'Cursor Pro did 73% of its price in work so far', 'No budget set'])
     await click(screen.getByText('Try again'))
     expect(bridge.getQuota!.mock.calls.at(-1)![0]).toBe(true)
+  })
+
+  it('says it once when nothing at all could be read', async () => {
+    bridge.getPlans!.mockRejectedValue({ kind: 'nonzero', message: 'broken' })
+    bridge.getQuota!.mockRejectedValue({ kind: 'nonzero', message: 'broken' })
+    localStorage.setItem('codeburn.design', 'next')
+    await show()
+    expect(titles()).toEqual(["Your usage couldn't be read"])
+    expect(document.body.textContent).toContain('broken')
+    localStorage.removeItem('codeburn.design')
   })
 
   it('shows older amounts with a word about it when the next try fails', async () => {

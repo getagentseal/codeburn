@@ -1,4 +1,4 @@
-import { useContext, useMemo } from 'react'
+import { Fragment, useContext, useMemo } from 'react'
 
 import { localeTag, t } from '../../i18n'
 import { tightTicks } from '../../lib/chartAxis'
@@ -7,11 +7,14 @@ import { projectFilters, sessionFilters } from '../../lib/investigation'
 import { localDateKey } from '../../lib/period'
 import type { BreakdownPartBy, MenubarPayload, OverviewBlock } from '../../lib/types'
 import { sessionRowKey } from '../../sections/Sessions'
+import { useBeside } from '../Beside'
 import { Columns, type ColumnMark } from '../charts/Columns'
+import { GhostLines } from '../overview/Card'
 import { wayTo, type Ways } from '../overview/open'
 import type { Compared } from '../overview/story'
+import { More } from '../More'
 import { useKept } from '../place'
-import { costText, dayName, Guess, longDay, percentText, plainDay, unnamedText, useCostText } from '../text'
+import { columnName, columnTick, costText, Guess, percentText, unnamedText, useCostText } from '../text'
 import { Areas, TONES } from './Areas'
 import { areasOf, inOverview, isUse, leadOf, ROWS, seriesOf, sorted, toneOf, type Item, type Listing, type Sort, type SortBy, type Tone } from './rows'
 import { endOf, amountOf, nameText, shiftText, unitName, unitText, usesText, wholeText } from './words'
@@ -39,11 +42,12 @@ export function Names(props: Props) {
   const [chosen, setChosen] = useKept<string | undefined>(`names.${by}`, undefined)
   const [all, setAll] = useKept(`names.${by}.all`, false)
   const [sort, setSort] = useKept<Sort>(`names.${by}.sort`, { by: 'value', up: false }), guess = useContext(Guess)
-  const one = items.find(item => item.id === chosen) ?? items[0]
-  const rows = sort.by === 'value' && !sort.up ? items : sorted(items, sort)
-  // One more row takes no more room than the way to it.
-  const shown = all || rows.length === ROWS + 1 ? rows : rows.slice(0, ROWS)
+  const rows = sort.by === 'value' && !sort.up ? items : sorted(items, sort), cut = rows.length > ROWS + 1
+  const shown = all || !cut ? rows : rows.slice(0, ROWS)
   const alone = items.length === 1 && !listing.others
+  const [box, beside] = useBeside(chosen)
+  const one = items.find(item => item.id === chosen) ?? (beside || alone ? items[0] : undefined)
+  const choose = (id: string) => { setChosen(id === one?.id && !beside ? undefined : id); if (rows.findIndex(item => item.id === id) >= shown.length) setAll(true) }
   const lead = leadOf(listing), head = unitName(by, unit)
   const title = lead.kind === 'plain' ? t('next.breakdown.title.plain', { what: head, by: t(`next.breakdown.by.${by}`) })
     : lead.kind === 'spread' ? t(`next.breakdown.title.spread.${unit}`, { count: wholeText(lead.all), share: percentText(lead.share) })
@@ -57,22 +61,22 @@ export function Names(props: Props) {
   const hint = [t(`next.breakdown.hint.${unit}`, { what: head, when }), !alone && t(isUse(by) ? 'next.breakdown.hint.where' : 'next.breakdown.hint.open'), isUse(by) && t(`next.breakdown.hint.${by}`), listing.cut && t('next.breakdown.hint.cut', { count: items.length })].filter(Boolean).join(' ')
 
   return (
-    <section className={alone ? 'cb-tile cb-breakdown single' : 'cb-tile cb-breakdown'}><div className="cb-breakdown-split">
-      <div className="cb-breakdown-all">
+    <section ref={box} className={`cb-tile cb-breakdown${alone ? ' single' : beside ? ' cb-beside' : ''}`}>
+      <div>
         <div className="cb-head"><div><h2>{title}</h2><p className="cb-hint">{hint}</p></div></div>
-        <Areas listing={listing} data={data} chosen={one?.id} label={title} onChoose={setChosen} onRest={rows.length > shown.length ? () => setAll(true) : undefined} />
+        <Areas listing={listing} data={data} chosen={one?.id} label={title} onChoose={choose} onRest={rows.length > shown.length ? () => setAll(true) : undefined} />
         {drawn.length > 0 && (
           <ul className="cb-legend">
             {tones.length ? tones.map(tone => <li key={tone}><i className="cb-dot cb-breakdown-tone" style={{ '--c': `color-mix(in oklab, var(--accent) ${TONES[tone]}, var(--tile))` }} />{legend(tone)}</li>) : <li className="cb-sub">{t('next.breakdown.legend.area')}</li>}
             {rest && <li><i className="cb-dot cb-hatch" style={{ '--c': 'var(--series-rest)' }} />{t('next.over.moves.others', { count: wholeText(rest.count) })}</li>}
           </ul>
         )}
-        {!alone && <Table {...props} rows={shown} chosen={one?.id} onChoose={setChosen} sort={sort} onSort={by => setSort(old => ({ by, up: old.by === by ? !old.up : by === 'name' }))} />}
-        {rows.length > shown.length && <p className="cb-further"><button type="button" className="cb-link" onClick={() => setAll(true)}>{t('next.sess.rest', { count: wholeText(rows.length - shown.length) })}</button></p>}
-        {listing.others && shown.length === rows.length && <p className="cb-further cb-hint">{t('next.breakdown.notSent', { count: wholeText(listing.others.count), amount: isUse(by) ? usesText(by, listing.others.value) : unitText(unit, listing.others.value, guess) })}</p>}
+        {!alone && <Table {...props} rows={shown} chosen={one?.id} onChoose={choose} beside={beside} sort={sort} onSort={by => setSort(old => ({ by, up: old.by === by ? !old.up : by === 'name' }))} />}
+        {cut && <More count={rows.length} all={all} onAll={next => { setAll(next); if (!next && one && rows.indexOf(one) >= ROWS) setChosen(undefined) }} />}
+        {listing.others && shown.length === rows.length && <p className="cb-hint cb-below">{t('next.breakdown.notSent', { count: wholeText(listing.others.count), amount: isUse(by) ? usesText(by, listing.others.value) : unitText(unit, listing.others.value, guess) })}</p>}
       </div>
-      {one && <One key={one.id} {...props} item={one} />}
-    </div></section>
+      {one && (beside || alone) && <One key={one.id} {...props} item={one} head />}
+    </section>
   )
 }
 
@@ -83,8 +87,8 @@ function Trend({ values }: { values: number[] }) {
   return <svg className="cb-breakdown-trend" viewBox={`0 0 ${values.length - 1} 1`} preserveAspectRatio="none" aria-hidden="true"><path d={values.map((value, i) => `${i ? 'L' : 'M'}${i} ${(1 - value / top).toFixed(3)}`).join('')} /></svg>
 }
 
-function Table({ listing, data, block, compared, coming, rows, chosen, onChoose, sort, onSort }: Props & { rows: Item[]; chosen: string | undefined; onChoose: (id: string) => void; sort: Sort; onSort: (by: SortBy) => void }) {
-  const { by, unit, total, items } = listing, money = useCostText()
+function Table({ rows, chosen, onChoose, beside, sort, onSort, ...props }: Props & { rows: Item[]; chosen: string | undefined; onChoose: (id: string) => void; beside: boolean; sort: Sort; onSort: (by: SortBy) => void }) {
+  const { listing, data, block, compared, coming } = props, { by, unit, total, items } = listing, money = useCostText()
   const series = useMemo(() => new Map(rows.map(item => [item.id, seriesOf(block, by, item).filter(column => !column.unknown).map(column => column.sum)])), [rows, block, by])
   const some = (has: (item: Item) => boolean) => items.some(has)
   const trends = block.buckets.length > 2 && rows.some(item => series.get(item.id)!.some(value => value > 0))
@@ -116,18 +120,18 @@ function Table({ listing, data, block, compared, coming, rows, chosen, onChoose,
       </thead>
       <tbody>
         {rows.map(item => (
-          <tr key={item.id} className={item.id === chosen ? 'on' : undefined} onClick={() => onChoose(item.id)}>
+          <Fragment key={item.id}><tr className={item.id === chosen ? 'on' : undefined} onClick={() => onChoose(item.id)}>
             <td>
-              <span className="cb-breakdown-name">
-                <button type="button" className="cb-cut" aria-pressed={item.id === chosen}>{nameText(by, item.name, item.project)}</button>
+              <button type="button" className="cb-named" {...{ [beside ? 'aria-pressed' : 'aria-expanded']: item.id === chosen }}>
+                <b className="cb-cut">{nameText(by, item.name, item.project)}</b>
                 {by === 'branch' && item.project && <span className="cb-sub cb-cut">{item.project}</span>}
-              </span>
+              </button>
             </td>
             {trends && <td className="cb-breakdown-b"><Trend values={series.get(item.id)!} /></td>}
             {columns.map(({ by: column, look }) => <td key={column} className={look}>{cell(column, item)}</td>)}
             <td className="r cb-sub">{item.value > 0 ? percentText(item.value / total) : ''}</td>
             <td className="r">{cell('value', item)}</td>
-          </tr>
+          </tr>{!beside && item.id === chosen && <tr className="cb-in"><td colSpan={columns.length + (trends ? 4 : 3)}><One {...props} item={item} /></td></tr>}</Fragment>
         ))}
       </tbody>
     </table>
@@ -138,7 +142,7 @@ function Table({ listing, data, block, compared, coming, rows, chosen, onChoose,
 const partial = ({ unit }: Listing, item: Item) => unit !== 'uses' && !!item.detail && !!item.cost && item.detail.known < item.cost * 0.995
 
 /** What is in one name. */
-function One({ listing, data, block, compared, than, coming, missing, ways, item }: Props & { item: Item }) {
+function One({ listing, data, block, compared, than, coming, missing, ways, item, head }: Props & { item: Item; /** Not needed right under its row. */ head?: boolean }) {
   const { by, unit, total } = listing, { detail, name, project } = item
   // A name without a price is told by its tokens.
   const inside = unit === 'cost' && !item.cost ? 'tokens' as const : unit
@@ -149,11 +153,11 @@ function One({ listing, data, block, compared, than, coming, missing, ways, item
   const today = localDateKey(new Date()), { bucket } = block
   const marks = columns.map((column): ColumnMark => {
     const at = column.at, text = unitText(inside, column.sum, guess && (!block.estimated || !!column.estimated))
-    const day = typeof at === 'number' ? t('next.over.chart.hours', { from: `${at}:00`, to: `${at + 1}:00` }) : bucket === 'week' ? t('next.over.chart.weekOf', { day: plainDay(at) }) : longDay(at)
+    const day = columnName(at, bucket)
     const note = column.unknown ? t('next.over.dayUnknown') : column.sum <= 0 ? t('next.over.dayUnused') : undefined
     return {
       key: at, values: [column.sum], sum: column.sum, amount: text, now: at === today, unknown: column.unknown, label: `${day}, ${note ?? text}`,
-      tick: typeof at === 'number' ? `${at}:00` : dayName(at, columns.length <= 8),
+      tick: columnTick(at, columns.length <= 8),
       tip: () => ({ name: day, ...(note ? { note } : { amount: text }) }),
     }
   })
@@ -184,10 +188,10 @@ function One({ listing, data, block, compared, than, coming, missing, ways, item
   const sessions = way && !way.filters ? way.open : (by === 'project' || by === 'folder') && /^([/\\]|[A-Za-z]:)/.test(item.id) ? () => ways.sessions(projectFilters(item.id)) : undefined
 
   return (
-    <aside className="cb-breakdown-one" aria-label={nameText(by, name, project)}>
-      <h3 className="cb-h">{nameText(by, name, project)}</h3>
-      {(by === 'branch' || by === 'folder') && project && !name?.startsWith('@') && <p className="cb-hint">{project}</p>}
-      <p className="cb-breakdown-amount"><b title={amount.why}>{isUse(by) ? usesText(by, item.value) : amount.text}</b> <span className="cb-sub">{facts}</span></p>
+    <aside className="cb-one cb-breakdown-one" aria-label={nameText(by, name, project)}>
+      {head && <h3 className="cb-h">{nameText(by, name, project)}</h3>}
+      {head && (by === 'branch' || by === 'folder') && project && !name?.startsWith('@') && <p className="cb-hint">{project}</p>}
+      <p className="cb-amount"><b title={amount.why}>{isUse(by) ? usesText(by, item.value) : amount.text}</b> <span className="cb-sub">{facts}</span></p>
       {counts && <p className="cb-hint">{counts}</p>}
       {notes && <p className="cb-hint">{notes}</p>}
       {top > 0 && columns.length > 1 && <Columns label={t('next.breakdown.over', { name: nameText(by, name, project) })} columns={marks} from={bucket === 'hour' ? 'start' : 'end'} colors={[{ color: 'var(--accent)' }]} ticks={inside === 'cost' ? moneyTicks(top) : tightTicks(top).filter(Number.isInteger).map(at => ({ at, text: formatCompact(at) }))} average={null} />}
@@ -204,20 +208,20 @@ function One({ listing, data, block, compared, than, coming, missing, ways, item
       )}
       {detail && down && detail.top.length > 0 && (
         <div className="cb-list" style={{ '--cols': 'minmax(0, 1fr) max-content' }}>
-          <p className="cb-cols"><b>{t(detail.sessions > detail.top.length ? `next.breakdown.sessions.${inside}` : 'next.over.figures.sessions')}</b><span className="r">{inside === 'tokens' ? t('next.over.tokens') : unitName(by, unit)}</span></p>
+          <p className="cb-cols"><span>{t(detail.sessions > detail.top.length ? `next.breakdown.sessions.${inside}` : 'next.over.figures.sessions')}</span><span className="r">{inside === 'tokens' ? t('next.over.tokens') : unitName(by, unit)}</span></p>
           {detail.top.map(([index, value]) => {
             const [id, tool, place, projectAt, modelAt, minutes, , title, account] = down.sessions[index]!
             const where = down.names[projectAt], listed = block.sessions.list.find(session => session[0] === id && block.sessions.tools[session[1]] === tool)
             return (
               <button key={index} type="button" className="cb-row" onClick={() => ways.sessions(sessionFilters({ provider: tool, sessionId: id }), sessionRowKey({ provider: tool, project: place, sessionId: id, account }))}>
-                <span><b className="cb-cut">{title || (where ? unnamedText(id, toolName(tool), where) : t('next.over.sessions.untitled'))}</b><small className="cb-cut">{[by !== 'project' && title && where, by !== 'model' && down.names[modelAt], minutes > 0 && new Date(minutes * 60_000).toLocaleDateString(localeTag(), { day: 'numeric', month: 'short' })].filter(Boolean).join(', ')}</small></span>
-                <span className="r">{unitText(inside, value, listed ? !!listed[7] : guess)}</span>
+                <span><b className="cb-cut">{title || unnamedText(id, toolName(tool), where)}</b><small className="cb-cut">{[by !== 'project' && title && where, by !== 'model' && down.names[modelAt], minutes > 0 && new Date(minutes * 60_000).toLocaleDateString(localeTag(), { day: 'numeric', month: 'short' })].filter(Boolean).join(', ')}</small></span>
+                <b className="r">{unitText(inside, value, listed ? !!listed[7] : guess)}</b>
               </button>
             )
           })}
         </div>
       )}
-      {!detail && (coming ? <div className="cb-ghost" role="status" aria-label={t('next.over.loading')}><i /><i /><i /></div> : missing && <p className="cb-hint cb-breakdown-missing" role="status">{missing}</p>)}
+      {!detail && (coming ? <GhostLines count={3} label={t('next.over.loading')} /> : missing && <p className="cb-hint cb-breakdown-missing" role="status">{missing}</p>)}
       {(only || sessions) && (
         <p className="cb-breakdown-ways">
           {only && <button type="button" className="cb-link" onClick={only}>{t('next.breakdown.only')}</button>}

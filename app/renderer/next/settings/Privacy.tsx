@@ -6,6 +6,7 @@ import { codeburn } from '../../lib/ipc'
 import { clearOverviewHeadlines } from '../../lib/overviewSnapshot'
 import { trackEvent } from '../../lib/track'
 import type { ShareStatus, TelemetryStatus } from '../../lib/types'
+import { Outside } from '../Outside'
 import { Card } from '../overview/Card'
 import { Failure, Row, Switch, useChange } from './parts'
 import type { Part } from './Settings'
@@ -27,10 +28,10 @@ export function PrivacyPart({ onOpen }: { onOpen: (part: Part) => void }) {
     <>
       <Card className="half" title={t('next.settings.leaves.title')} hint={t('next.settings.leaves.hint')}>
         <Statistics />
-        <Row name={t('next.settings.paired')} hint={sharing.data ? t(sharing.data.sharing ? 'next.settings.share.on' : 'next.settings.share.off') : sharing.error ? t('next.settings.unknown') : t('next.settings.reading')}>
+        <Row name={t('next.settings.paired')} hint={sharing.data ? t(sharing.data.sharing ? 'next.settings.share.on' : 'next.settings.share.off') : sharing.error ? t('next.settings.unread') : t('next.settings.reading')}>
           <Manage name={t('next.settings.paired')} onClick={() => onOpen('computers')} />
         </Row>
-        <Row name={t('next.settings.at.team')} hint={t(sync === null ? 'next.settings.reading' : sync === 'unknown' ? 'next.settings.unknown' : sync.on ? 'next.settings.leaves.team.on' : 'next.settings.leaves.team.off')}>
+        <Row name={t('next.settings.at.team')} hint={t(sync === null ? 'next.settings.reading' : sync === 'unknown' ? 'next.settings.unread' : sync.on ? 'next.settings.leaves.team.on' : 'next.settings.leaves.team.off')}>
           <Manage name={t('next.settings.at.team')} onClick={() => onOpen('team')} />
         </Row>
       </Card>
@@ -67,7 +68,7 @@ function Statistics() {
     <>
       <Row
         name={t('settings.privacy.telemetry.title')}
-        hint={<><span>{t('next.settings.leaves.stats')}</span><button type="button" className="cb-link" onClick={() => { void codeburn.openExternal?.(SENT_URL) }}>{t('settings.privacy.telemetry.learnMore')}</button></>}
+        hint={<><span>{t('next.settings.leaves.stats')}</span><Outside url={SENT_URL}>{t('settings.privacy.telemetry.learnMore')}</Outside></>}
       >
         <Switch label={t('settings.privacy.telemetry.title')} on={status.enabled} disabled={change.busy} onChange={on => void save(on)} />
       </Row>

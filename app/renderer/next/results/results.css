@@ -1,6 +1,5 @@
 .cb .cb-results-rows { display: grid; gap: var(--space-16); }
 .cb .cb-results-ask .cb-hint { max-width: 92ch; }
-.cb .cb-below + .cb-meter { margin-top: var(--space-8); }
 .cb .cb-results-strata { display: grid; grid-template-columns: minmax(0, 1fr) 82px; column-gap: var(--space-10); }
 .cb .cb-results-strata.words { grid-template-columns: minmax(0, 1fr) 122px; }
 .cb .cb-results-strata path { fill: var(--c); stroke: var(--tile); stroke-width: 1.5; vector-effect: non-scaling-stroke; transition: opacity var(--time-state); }
@@ -23,7 +22,7 @@
 .cb .cb-results-course .cb-column[aria-current] > span { border-bottom: 0; }
 .cb .cb-results-course em { bottom: calc(var(--up) + 8px); text-shadow: 0 0 2px var(--tile), 0 0 2px var(--tile), 0 0 3px var(--tile); }
 .cb .cb-results-course em.under { bottom: calc(var(--up) - 24px); }
-.cb .cb-results-course s { position: absolute; left: 50%; bottom: var(--up); width: 8px; height: 8px; margin: 0 0 -4px -4px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--tile); }
+.cb .cb-results-course s { position: absolute; left: 50%; bottom: var(--up); width: 8px; height: 8px; margin: 0 0 -4px -4px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 1.5px var(--tile); }
 .cb .cb-results-course .cb-column:hover s { box-shadow: 0 0 0 2px var(--ink); }
 .cb .cb-results-work { position: relative; }
 .cb .cb-results-work > i { --step: calc((100% - var(--axis)) / var(--n)); position: absolute; left: calc(100% - var(--step) * .92); width: calc(var(--step) * .84); bottom: calc(24px + var(--at) * var(--chart-height)); border-top: 2px solid var(--ink); pointer-events: none; }

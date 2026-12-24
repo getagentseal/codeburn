@@ -75,7 +75,7 @@ export function RestCard({ pulls, rest, guess, here, block, when, ways }: { pull
   const top = rest.without ? loose?.list.slice(0, LOOSE) ?? [] : []
   return (
     <Card className="cb-pulls-rest" title={rest.outside < 0.005 ? t('next.pulls.rest.none') : t('next.pulls.rest.title', { amount: moneyText(rest.outside, guess) })} hint={t('next.pulls.rest.hint', { when })}>
-      <div className="cb-pulls-cols">
+      <div className="cb-split">
         <div>
           <span className="cb-share big" aria-hidden="true">{parts.map(part => <i key={part.id} className={part.id === 'gone' ? 'cb-hatch' : undefined} style={{ '--v': `${part.cost / rest.total * 100}%`, '--c': part.color }} />)}</span>
           <dl className="cb-sums">
@@ -93,7 +93,7 @@ export function RestCard({ pulls, rest, guess, here, block, when, ways }: { pull
             <p className="cb-cols"><span>{t('next.pulls.rest.top')}</span><span className="r">{t('next.over.cost')}</span></p>
             {top.map(session => (
               <button key={session.key} type="button" className="cb-row" onClick={() => ways.sessions(session.filters, session.key)}>
-                <span><b className="cb-cut" dir="auto">{session.name ?? (session.project ? unnamedText(session.id, providerLabel(session.tool), session.project) : t('next.over.sessions.untitled'))}</b><small className="cb-cut">{[session.name && session.project, (session.name || !session.project) && providerLabel(session.tool), shortDay(localDateKey(new Date(session.at)))].filter(Boolean).join(', ')}</small></span>
+                <span><b className="cb-cut" dir="auto">{session.name ?? unnamedText(session.id, providerLabel(session.tool), session.project)}</b><small className="cb-cut">{[session.name && session.project, session.name && providerLabel(session.tool), shortDay(localDateKey(new Date(session.at)))].filter(Boolean).join(', ')}</small></span>
                 <b className="r">{moneyText(session.cost, session.estimated)}</b>
               </button>
             ))}

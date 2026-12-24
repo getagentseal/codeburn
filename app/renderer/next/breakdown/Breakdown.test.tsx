@@ -173,7 +173,24 @@ describe('the split', () => {
     expect(rows()).toHaveLength(60)
     expect(main().textContent).toContain('117 more are not listed, $20.00 in all.')
     expect(areas()[12]!.getAttribute('aria-disabled')).toBe('true')
-    expect(screen.queryByRole('button', { name: /^Show \d+ more$/ })).toBeNull()
+    fireEvent.click(document.querySelectorAll('.cb-breakdown-table tbody tr')[40]!)
+    fireEvent.click(screen.getByRole('button', { name: 'Show fewer' }))
+    expect(rows()).toHaveLength(12)
+    expect(one().querySelector('h3')!.textContent).toBe('p0')
+  })
+  it('opens the details of a name under its row where there is no room beside the table', async () => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(600)
+    await show()
+    expect(one()).toBeNull()
+    const row = () => screen.getByRole('button', { name: 'site' }).closest('tr')!
+    fireEvent.click(row())
+    expect(row().nextElementSibling!.contains(one())).toBe(true)
+    expect([one().querySelector('h3'), row().querySelector('button')!.getAttribute('aria-expanded')]).toEqual([null, 'true'])
+    fireEvent.click(areas()[0]!)
+    expect(one().getAttribute('aria-label')).toBe('api')
+    fireEvent.click(screen.getByRole('button', { name: 'api' }).closest('tr')!)
+    expect(one()).toBeNull()
+    vi.restoreAllMocks()
   })
   it('shows a thirteenth name instead of a button for it', async () => {
     const some = sampleBreakdown(), like = some.splits.project!.rows[1]!
@@ -222,7 +239,7 @@ describe('one name', () => {
     const parts = [...one().querySelectorAll('.cb-breakdown-parts > div')].map(part => [...part.children].map(line => [...line.children].map(cell => cell.textContent).join(' ') || line.textContent))
     expect(parts).toEqual([['Model', 'Opus 5.5 90%', 'Sonnet 5 10%'], ['Kind of work', 'Coding 50%', '3 others 50%'], ['Branch', 'main 90%', 'Not recorded 10%'], ['Work folder', 'api 86%', 'api-2 14%']])
     expect(one().querySelector('[title="~/api-2"]')).not.toBeNull()
-    expect([...one().querySelectorAll('.cb-row')].map(row => row.textContent)).toEqual(['Fix the loginOpus 5.5, Dec 16$30.00', 'Codex in apiSonnet 5$20.00', 'Session without a titleOpus 5.5$5.00'])
+    expect([...one().querySelectorAll('.cb-row')].map(row => row.textContent)).toEqual(['Fix the loginOpus 5.5, Dec 16$30.00', 'Codex in apiSonnet 5$20.00', 'ClaudeOpus 5.5$5.00'])
   })
   it('names a work folder in full when two of them end alike', async () => {
     const breakdown = sampleBreakdown()

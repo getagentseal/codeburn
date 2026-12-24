@@ -11,8 +11,8 @@ import { rateLimitedNote } from '../../sections/Plans'
 import { MANUAL_PLAN_PRESETS } from '../../sections/Settings'
 import { Card } from '../overview/Card'
 import type { PlanLook } from '../overview/plans'
+import { type Failed, Failure, Remove, Row, Switch, useGoOn } from '../settings/parts'
 import { pastText } from '../text'
-import { Remove } from './Money'
 import { amountOf } from './prices'
 import { keyed, type Worth } from './rules'
 import { priceText, sentences } from './words'
@@ -41,7 +41,7 @@ export function stateOf(row: QuotaProvider, plan: PlanLook | undefined, now: num
 }
 
 /** Where the limits come from, what each plan costs, and what to do about one that can't be read. */
-export function Connections({ plans, rest, off, worth, currency, reading, now, onRead, onSwitch, onPrice, onRemove, onAdd }: {
+export function Connections({ plans, rest, off, worth, currency, reading, now, busy, failed, onRead, onSwitch, onPrice, onRemove, onAdd }: {
   plans: PlanLook[]
   /** Tools nobody is signed in to, or whose login was never read. */
   rest: QuotaProvider[]
@@ -51,6 +51,10 @@ export function Connections({ plans, rest, off, worth, currency, reading, now, o
   currency: string | null
   reading: boolean
   now: number
+  /** The added plans are being read again. */
+  busy: boolean
+  /** A plan that could not be added or removed. */
+  failed: Failed | null
   /** Reads every login again, which the person has to ask for. */
   onRead: () => void
   onSwitch: (tool: ProviderName, on: boolean) => void
@@ -66,7 +70,7 @@ export function Connections({ plans, rest, off, worth, currency, reading, now, o
   }
   const wrong = plans.filter(plan => !stateOf(plan.row, plan, now).fine).length, all = plans.length
   const unread = rest.filter(row => row.connection !== 'disconnected'), out = rest.filter(row => row.connection === 'disconnected')
-  const others = <ul className="cb-plans-pairs">{out.map(row => line(`rest|${row.provider}`, row))}{off.map(tool => <Line key={`off|${tool}`} id={tool} name={PROVIDER_NAMES[tool]} off state={{ text: t('next.plans.state.off') }} onSwitch={ide ? undefined : on => onSwitch(tool, on)} />)}</ul>
+  const others = <ul className="cb-split">{out.map(row => line(`rest|${row.provider}`, row))}{off.map(tool => <Line key={`off|${tool}`} id={tool} name={PROVIDER_NAMES[tool]} off state={{ text: t('next.plans.state.off') }} onSwitch={ide ? undefined : on => onSwitch(tool, on)} />)}</ul>
   const added = worth.filter(row => row.added)
   return (
     <Card
@@ -74,11 +78,12 @@ export function Connections({ plans, rest, off, worth, currency, reading, now, o
       hint={t(all ? 'next.plans.conn.hint' : 'next.plans.conn.first')} action={!adding && <button type="button" className="cb-link" onClick={() => setAdding(true)}>{t('next.plans.conn.add')}</button>}
     >
       {adding && <AddPlan onClose={() => setAdding(false)} onAdd={onAdd} />}
+      <Failure failed={failed} />
       {(all > 0 || unread.length > 0 || added.length > 0) && (
-        <ul className="cb-plans-pairs">
+        <ul className="cb-split">
           {keyed(plans).map(({ key, plan }) => line(key, plan.row, plan))}
           {unread.map(row => line(`rest|${row.provider}`, row))}
-          {added.map(row => <Line key={row.key} id={row.id} name={row.name} state={{ text: t('next.plans.state.added') }} price={currency && <PriceField row={row} currency={currency} onPrice={onPrice} />} more={<Remove name={row.name} onRemove={() => onRemove(row.added!.provider)} />} />)}
+          {added.map(row => <Line key={row.key} id={row.id} name={row.name} state={{ text: t('next.plans.state.added') }} price={currency && <PriceField row={row} currency={currency} onPrice={onPrice} />} more={<Remove name={row.name} busy={busy} onRemove={() => onRemove(row.added!.provider)} />} />)}
         </ul>
       )}
       {plans.some(plan => plan.id === 'claude' && plan.row.connection === 'connected') && isMacPlatform() && !ide && <p className="cb-hint cb-foot">{t('next.plans.conn.memory')}</p>}
@@ -92,36 +97,37 @@ function Line({ id, name, state, off, reading, price, more, onRead, onSwitch }: 
   const [open, setOpen] = useState(false)
   const login = LOGIN[id as ProviderName]
   return (
-    <li className={off ? 'cb-setting cb-plans-tool off' : 'cb-setting cb-plans-tool'}>
-      <span className="cb-mark"><ProviderLogo provider={id} /></span>
-      <div>
-        <b className="cb-cut">{name}</b>
-        <small className={state.alert ? 'cb-alert' : undefined}>{state.text}</small>
-        {(state.read || state.signIn) && (
-          <p>
-            {state.read && onRead && <button type="button" className="cb-link" disabled={reading} onClick={onRead}>{t(reading ? 'next.over.plans.waiting' : state.read === 'check' ? 'plans.quota.notChecked.action' : 'next.plans.again')}</button>}
-            {state.signIn && <button type="button" className="cb-link" aria-expanded={open} onClick={() => setOpen(!open)}>{t('next.plans.signIn')}</button>}
-          </p>
-        )}
-        {state.signIn && open && (
-          <div className="cb-plans-login">
-            {login.command
-              ? <><small>{t('next.plans.signIn.terminal')}</small><div className="cb-code"><pre>{login.command}</pre></div>{login.hintKey && <small>{t(login.hintKey)}</small>}</>
-              : <small>{t(login.noteKey!)}</small>}
-            <button type="button" className="cb-button plain" disabled={reading} onClick={onRead}>{t('shell.action.refresh')}</button>
-          </div>
-        )}
-      </div>
-      <div className="end">
+    <li className="cb-item">
+      <Row
+        off={off} mark={<span className="cb-mark"><ProviderLogo provider={id} /></span>} name={name}
+        hint={<>
+          <span className={state.alert ? 'cb-alert' : undefined}>{state.text}</span>
+          {(state.read || state.signIn) && (
+            <span className="cb-plans-ways">
+              {state.read && onRead && <button type="button" className="cb-link" disabled={reading} onClick={onRead}>{t(reading ? 'next.over.plans.waiting' : state.read === 'check' ? 'plans.quota.notChecked.action' : 'next.plans.again')}</button>}
+              {state.signIn && <button type="button" className="cb-link" aria-expanded={open} onClick={() => setOpen(!open)}>{t('next.plans.signIn')}</button>}
+            </span>
+          )}
+        </>}
+      >
         {price}{more}
-        {onSwitch && <button type="button" role="switch" className="cb-switch" aria-checked={!off} aria-label={t('next.plans.switch', { name })} onClick={() => onSwitch(!!off)}><i /></button>}
-      </div>
+        {onSwitch && <Switch on={!off} label={t('next.plans.switch', { name })} onChange={onSwitch} />}
+      </Row>
+      {state.signIn && open && (
+        <div className="cb-plans-login cb-hint">
+          {login.command
+            ? <><p>{t('next.plans.signIn.terminal')}</p><div className="cb-code"><pre>{login.command}</pre></div>{login.hintKey && <p>{t(login.hintKey)}</p>}</>
+            : <p>{t(login.noteKey!)}</p>}
+          <button type="button" className="cb-button plain" disabled={reading} onClick={onRead}>{t('shell.action.refresh')}</button>
+        </div>
+      )}
     </li>
   )
 }
 
 function AddPlan({ onClose, onAdd }: { onClose: () => void; onAdd: (plan: string, tool: PlanProvider) => Promise<boolean> }) {
   const [plan, setPlan] = useState(MANUAL_PLAN_PRESETS[0]!), [saving, setSaving] = useState(false)
+  const box = useGoOn<HTMLFormElement>()
   const save = async (event: FormEvent) => {
     event.preventDefault()
     setSaving(true)
@@ -129,10 +135,12 @@ function AddPlan({ onClose, onAdd }: { onClose: () => void; onAdd: (plan: string
     else setSaving(false)
   }
   return (
-    <form className="cb-ask cb-plans-add" onSubmit={save}>
+    <form ref={box} className="cb-form" onSubmit={save}>
       <label>{t('next.plans.add.which')}<select className="cb-select" autoFocus value={plan.id} onChange={event => setPlan(MANUAL_PLAN_PRESETS.find(({ id }) => id === event.target.value)!)}>{MANUAL_PLAN_PRESETS.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}</select></label>
-      <button type="submit" className="cb-button" disabled={saving}>{t('next.plans.budget.save')}</button>
-      <button type="button" className="cb-button plain" onClick={onClose}>{t('next.plans.budget.cancel')}</button>
+      <div className="cb-acts">
+        <button type="button" className="cb-button plain" onClick={onClose}>{t('next.settings.cancel')}</button>
+        <button type="submit" className="cb-button" disabled={saving}>{t('next.settings.save')}</button>
+      </div>
       <small className="cb-sub">{sentences([t('next.plans.add.hint'), t('next.plans.add.one')])}</small>
     </form>
   )

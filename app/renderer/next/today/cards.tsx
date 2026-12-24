@@ -5,17 +5,19 @@ import { codeburn } from '../../lib/ipc'
 import { localDateKey } from '../../lib/period'
 import type { MenubarPayload } from '../../lib/types'
 import type { Check } from '../check'
+import { Offer, Since } from '../Checked'
 import { limitName } from '../names'
+import { useCut } from '../More'
+import { Again } from '../notices/Trouble'
 import { Card, Ghost } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import type { PlanLook } from '../overview/plans'
 import { lookText, plansTitle, REASONS } from '../overview/side'
 import { comparedOf, shippedOf, trendOf } from '../overview/story'
-import { useKept } from '../place'
 import { idsOf, timeText, type Pull } from '../pulls/rules'
 import { stateText } from '../pulls/words'
 import { outcomeOf, resultsOf } from '../sessions/rows'
-import { ahead, asOfText, clockText, costText, helpersText, longDay, momentText, pastText, percentText } from '../text'
+import { ahead, clockText, costText, helpersText, longDay, momentText, pastText, percentText } from '../text'
 import { openSession, type OnSession } from './DayCard'
 import { dearOf, decidingOf, missingOf, roomsOf, waitingOf, workedOf, type liveOf, type Worked } from './rules'
 import { amountOf, counted, nameOf } from './words'
@@ -36,7 +38,7 @@ export function LiveCard({ block, sessions, minutes, then, provider, today, tool
   toolName: (id: string) => string
   onSession: OnSession
 }) {
-  const [all, setAll] = useKept('live.all', false)
+  const [shown, more] = useCut('live.all', sessions, LIVE)
   if (!block) return <Card title={t('next.today.live.unknown')} />
   const { tools } = block
   if (tools && provider !== 'all' && !tools.includes(provider)) return <Card title={t('next.today.live.unseen', { tool: toolName(provider) })} />
@@ -50,7 +52,7 @@ export function LiveCard({ block, sessions, minutes, then, provider, today, tool
     <Card title={title} hint={hint}>
       {sessions.length > 0 && (
         <div className="cb-list fold" style={{ '--cols': 'max-content minmax(0, 1fr) minmax(90px, 24%) max-content', '--fold': 'max-content minmax(0, 1fr) max-content', '--pic': '2 / -1' }}>
-          {sessions.slice(0, all ? undefined : LIVE).map(session => {
+          {shown.map(session => {
             const { live, worked } = session
             const dear = then === null ? dearOf(session, today) : null, old = localDateKey(new Date(live.startedAt)) !== today
             // A copied or synced file is younger than what is in it.
@@ -75,7 +77,7 @@ export function LiveCard({ block, sessions, minutes, then, provider, today, tool
           })}
         </div>
       )}
-      {sessions.length > LIVE && <button type="button" className="cb-link cb-below" aria-expanded={all} onClick={() => setAll(!all)}>{all ? t('next.pulls.fewer') : t('next.pulls.all', { count: sessions.length })}</button>}
+      {more}
     </Card>
   )
 }
@@ -85,7 +87,7 @@ export function LiveCard({ block, sessions, minutes, then, provider, today, tool
 export function RoomCard({ plans, ways }: { plans: PlanLook[] | 'failed'; ways: Ways }) {
   const now = Date.now()
   const all = <button type="button" className="cb-link" onClick={() => ways.go('plans')}>{t('next.over.seeAll')}</button>
-  if (plans === 'failed') return <Card title={t('next.over.plans.failed')} hint={t('next.over.plans.again')} action={all} />
+  if (plans === 'failed') return <Card title={t('next.over.plans.failed')} hint={t('next.over.plans.again')} action={<Again />} />
   const { rows, out, alone, best, all: told } = roomsOf(plans), short = rows.some(({ plan }) => (decidingOf(plan)?.rank ?? 3) < 2)
   return (
     <Card title={out ? t(`next.today.room.${alone ? 'out' : 'first'}`, { name: out.name, when: momentText(decidingOf(out)!.at!, now) }) : best && !short ? t(`next.today.room.${told ? 'best' : 'some'}`, { name: best.name }) : plansTitle(plans)} hint={rows.some(({ room }) => room !== null) && t('next.today.room.hint')} action={all}>
@@ -99,7 +101,7 @@ export function RoomCard({ plans, ways }: { plans: PlanLook[] | 'failed'; ways: 
                 <b className="cb-cut">{plan.name}</b>
                 <small className={look && look.rank < 2 ? 'alert' : undefined}>{look ? lookText(look, now, plan) : t(plan.waiting ? 'next.over.plans.waiting' : REASONS[plan.reason ?? 'failed'])}</small>
               </div>
-              {look && !look.passed && <div className="cb-r"><b>{room === null ? t('next.plans.used', { share: percentText(look.used) }) : t('next.today.room.spare', { share: percentText(room) })}</b><small>{limitName(look.name)}</small></div>}
+              {look && !look.passed && <div className="r"><b>{room === null ? t('next.plans.used', { share: percentText(look.used) }) : t('next.today.room.spare', { share: percentText(room) })}</b><small>{limitName(look.name)}</small></div>}
             </li>
           )
         })}
@@ -113,7 +115,7 @@ export function RoomCard({ plans, ways }: { plans: PlanLook[] | 'failed'; ways: 
 const COSTLIEST = 3
 const UNDONE = 2
 
-export function YesterdayCard({ day, data, failed, outcome, account, toolName, onSession }: {
+export function YesterdayCard({ day, data, failed, outcome, account, above, toolName, onSession }: {
   day: string
   /** Null until it is read. */
   data: MenubarPayload | null
@@ -121,10 +123,12 @@ export function YesterdayCard({ day, data, failed, outcome, account, toolName, o
   outcome: Check
   /** The commits are those of all accounts, so with one chosen nothing is said about them. */
   account: boolean
+  /** The card above is about the same day, and asks git already. */
+  above: boolean
   toolName: (id: string) => string
   onSession: OnSession
 }) {
-  if (!data) return failed ? <Card title={t('next.today.yesterday.failed')} hint={t('next.over.plans.again')} /> : <Ghost label={t('next.over.loading')} />
+  if (!data) return failed ? <Card title={t('next.today.yesterday.failed')} hint={t('next.over.plans.again')} action={<Again />} /> : <Ghost label={t('next.over.loading')} />
   const { overview: block, current } = data
   const cost = block?.total.cost ?? current.cost, count = block?.total.listedSessions ?? block?.total.sessions ?? current.sessions, helpers = block?.total.listedSessions === undefined ? 0 : block.sessions.helpers, calls = block?.total.calls ?? current.calls
   if (calls === 0 && cost <= 0) return <Card title={t('next.today.yesterday.nothing')} hint={longDay(day)} />
@@ -154,17 +158,11 @@ export function YesterdayCard({ day, data, failed, outcome, account, toolName, o
         {shipped && !account && (
           <li>
             <b>{shipped.commits.toLocaleString(localeTag())}</b>
-            <div><p>{t('next.over.figures.commits')}</p>{shipped.perCommit !== null && <p>{t('next.over.figures.perCommit', { amount: costText(shipped.perCommit, guess) })}</p>}{outcome.old && <p className="cb-hint">{asOfText(outcome.at)}</p>}</div>
+            <div><p>{t('next.over.figures.commits')}</p>{shipped.perCommit !== null && <p>{t('next.over.figures.perCommit', { amount: costText(shipped.perCommit, guess) })}</p>}</div>
           </li>
         )}
       </ul>
-      {!shipped && !account && (
-        <p className="cb-today-ask" role="status">
-          {t('next.over.figures.commits')}
-          <span className="cb-sub">{t(outcome.running ? 'next.over.result.running' : outcome.error ? 'next.over.result.failed' : outcome.report ? 'next.over.result.none' : 'next.sess.result.unchecked')}</span>
-          <button type="button" className="cb-link" onClick={outcome.running ? outcome.stop : outcome.request}>{t(outcome.running ? 'next.over.result.stop' : outcome.error || outcome.report ? 'next.over.result.again' : 'next.over.result.check')}</button>
-        </p>
-      )}
+      {!account && !above && (shipped ? <ul className="cb-legend"><Since check={outcome} /></ul> : <Offer check={outcome} />)}
     </Card>
   )
 }
@@ -174,7 +172,7 @@ export function YesterdayCard({ day, data, failed, outcome, account, toolName, o
 const WAITING = 3
 
 export function WaitingCard({ rows, failed, onAll }: { rows: Pull[] | null; failed: boolean; onAll: () => void }) {
-  if (!rows) return failed ? <Card title={t('next.today.pulls.failed')} hint={t('next.over.plans.again')} /> : <Ghost label={t('next.pulls.loading')} />
+  if (!rows) return failed ? <Card title={t('next.today.pulls.failed')} hint={t('next.over.plans.again')} action={<Again />} /> : <Ghost label={t('next.pulls.loading')} />
   const ids = idsOf(rows), waiting = waitingOf(rows)
   return (
     <Card title={waiting.length ? counted('pulls', waiting.length) : t('next.today.pulls.none')} hint={t(waiting.length ? 'next.today.pulls.hint' : 'next.today.pulls.where')} action={<button type="button" className="cb-link" onClick={onAll}>{t('next.over.seeAll')}</button>}>

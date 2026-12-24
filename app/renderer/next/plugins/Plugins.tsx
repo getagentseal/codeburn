@@ -6,6 +6,7 @@ import { isWindowsPlatform } from '../../lib/platform'
 import type { SettingsPane } from '../../sections/Settings'
 import { Bar } from '../frame/Bar'
 import { pageName } from '../frame/Sidebar'
+import { Outside } from '../Outside'
 import { Card, Page } from '../overview/Card'
 import { Row } from '../settings/parts'
 import { Companion } from './Companion'
@@ -38,7 +39,7 @@ function Teams() {
       className="cb-plugins-teams"
       title={t('next.plugins.teams')}
       hint={t('next.plugins.teams.hint')}
-      action={<button type="button" className="cb-link" onClick={() => { void codeburn.openExternal(TEAMS_URL) }}>{t('next.plugins.teams.ask')}</button>}
+      action={<Outside url={TEAMS_URL}>{t('next.plugins.teams.ask')}</Outside>}
     >
       {['board', 'leaves', 'own'].map(key => <Row key={key} name={t(`next.plugins.teams.${key}`)} hint={t(`next.plugins.teams.${key}.hint`)} />)}
     </Card>

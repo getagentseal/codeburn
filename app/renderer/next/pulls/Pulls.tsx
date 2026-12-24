@@ -8,7 +8,7 @@ import { codeburn, normalizeCliError } from '../../lib/ipc'
 import { providerLabel } from '../../lib/providers'
 import type { DateRange, MenubarPayload, Period } from '../../lib/types'
 import { FigureList, type Figure } from '../Figures'
-import { Card, Ghost, Page } from '../overview/Card'
+import { Card, Ghost, GhostLines, Page } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import { percentText, whenText } from '../text'
 import { RestCard, RoundsCard, TimeCard } from './cards'
@@ -58,7 +58,7 @@ export function PullsPage({ overview, period, provider, range, account, onAccoun
   }
   if (!data) {
     if (error) return <CliErrorPanel error={error} subject={t('pullRequests.errorSubject')} />
-    return <Page ref={page}><header><div className="cb-ghost"><i /><i /></div></header><Ghost label={t('next.pulls.loading')} /><Ghost wide="three" label={t('next.pulls.loading')} /><Ghost wide="three" label={t('next.pulls.loading')} /></Page>
+    return <Page ref={page}><header><GhostLines count={2} /></header><Ghost label={t('next.pulls.loading')} /><Ghost wide="three" label={t('next.pulls.loading')} /><Ghost wide="three" label={t('next.pulls.loading')} /></Page>
   }
 
   const pulls = data.current.pullRequests, when = whenText(period, range, data.overview?.firstDay ?? null)
@@ -96,7 +96,7 @@ function Figures({ pulls, total, when }: { pulls: Pulls; total: number; when: st
     { name: t('next.pulls.figures.count'), value: whole(rows.length), note: states, more: [pulls.distinctSessions ? counted('figures.from', pulls.distinctSessions) : '', pulls.subagentSessions ? counted('figures.helpers', pulls.subagentSessions) : ''].filter(Boolean).join(' ') },
     sums.reviewed > 0
       ? { name: t('next.pulls.split.after'), value: sums.after === null ? priceless : sums.after > 0 ? moneyText(sums.after, sums.guess) : t('next.pulls.after.nothing'), note: sums.after === null ? counted('pulls', sums.reviewed) : t('next.pulls.figures.after.share', { share: percentText(sums.after / sums.cost) }) }
-      : { name: t('next.pulls.split.after'), value: t('next.pulls.figures.after.unknown'), note: t('next.pulls.figures.after.none') },
+      : { name: t('next.pulls.split.after'), value: t('next.over.unknown'), note: t('next.pulls.figures.after.none') },
     ...(sums.reviewed > 0 ? [{ name: t('next.pulls.split.review'), value: sums.review === null ? priceless : moneyText(sums.review, sums.guess), note: counted('figures.review.runs', sums.reviewRuns, { pulls: counted('pulls', sums.reviewed) }) }] : []),
     ...(sums.typical !== null ? [{ name: t('next.pulls.figures.typical'), value: moneyText(sums.typical, sums.guess), note: t('next.pulls.figures.middle', { count: whole(sums.priced) }) }] : []),
     ...(sums.took ? [{ name: t('next.pulls.figures.took'), value: timeText(sums.took.typical), note: t('next.pulls.figures.middle', { count: whole(sums.took.count) }) }] : []),

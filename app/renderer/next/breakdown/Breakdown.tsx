@@ -9,7 +9,7 @@ import { reportMemoKey } from '../../lib/reportMemoKey'
 import type { CliError, DateRange, MenubarPayload, Period } from '../../lib/types'
 import { FigureList, type Figure } from '../Figures'
 import { Segments } from '../frame/Segments'
-import { Card, Ghost, Page } from '../overview/Card'
+import { Card, Ghost, GhostLines, Page } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import { thanText } from '../overview/Overview'
 import { comparedOf, goneCost, trendOf, type Compared } from '../overview/story'
@@ -59,7 +59,7 @@ export function BreakdownPage({ view, period, provider, range, overview, configS
   // Everything on the page is from one moment: the frame's own numbers stand in only until the full answer is here.
   const data = full ?? overview.data
 
-  if (!data) return overview.error ? <CliErrorPanel error={overview.error} subject={t('common.subject.usage')} /> : <Page><header><div className="cb-ghost"><i /><i /></div></header><Ghosts /></Page>
+  if (!data) return overview.error ? <CliErrorPanel error={overview.error} subject={t('common.subject.usage')} /> : <Page><header><GhostLines count={2} /></header><Ghosts /></Page>
 
   const block = data.overview
   const stale = full ? own.error ?? overview.error : overview.error

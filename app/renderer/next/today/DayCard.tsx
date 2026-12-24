@@ -7,11 +7,14 @@ import type { OverviewBlock } from '../../lib/types'
 import { tipOn, useMarks, walkMarks } from '../charts/Tip'
 import { useWidth } from '../charts/Columns'
 import type { Check } from '../check'
+import { Offer, Since } from '../Checked'
 import { Segments } from '../frame/Segments'
-import { Card } from '../overview/Card'
-import { useKept } from '../place'
+import { useCut } from '../More'
+import { Again } from '../notices/Trouble'
+import { Card, GhostLines } from '../overview/Card'
+import { OUTCOME_COLORS } from '../overview/cards'
 import { resultOf, resultsOf, outcomeOf, type Outcome } from '../sessions/rows'
-import { asOfText, clockText, costText, pastText, percentText } from '../text'
+import { clockText, costText, percentText } from '../text'
 import { elsewhereOf, hoursOf, lanesOf, missingOf, rowsOf, workedOf, type Shown, type Worked } from './rules'
 import { amountOf, counted, nameOf } from './words'
 
@@ -33,6 +36,8 @@ const LITTLE = 0.005
 
 type Kind = 'running' | Outcome | 'unchecked'
 const KINDS: readonly Kind[] = ['committed', 'running', 'reverted', 'notShipped', 'unclear', 'unchecked']
+/** A name stands on the first, so it is the accent that text can stand on. */
+const COLORS: Record<Kind, string> = { ...OUTCOME_COLORS, committed: 'var(--fill)', running: 'color-mix(in oklab, var(--accent) 22%, var(--tile))', unchecked: 'var(--series-5)' }
 
 const tallOf = (lanes: number) => lanes <= 3 ? 24 : lanes <= 8 ? 14 : 8
 const share = (part: number) => `${Math.round(part * 1e5) / 1e3}%`
@@ -56,11 +61,11 @@ export function DayCard({ day, shown, onShown, block: read, now, running, active
 }) {
   const axis = useRef<HTMLDivElement>(null), marks = useRef<HTMLDivElement>(null)
   const width = useWidth(axis) || 700
-  const [all, setAll] = useKept('day.all', false)
   useMarks(marks)
 
   const block = typeof read === 'object' ? read : null
   const { rows, untimed } = block ? rowsOf(workedOf(block), block.splits.project.rows) : { rows: [], untimed: [] }
+  const [drawn, more] = useCut('day.all', rows, PROJECTS)
   const hours = hoursOf(day, [...rows.flatMap(row => row.sessions.flatMap(session => session.at)), ...(now === undefined ? [] : [now])])
   const from = hours[0]!, to = hours.at(-1)!
   const X = (at: number) => (at - from) / (to - from) * width
@@ -69,15 +74,13 @@ export function DayCard({ day, shown, onShown, block: read, now, running, active
   const results = resultsOf(outcome.report)
   const kindOf = (session: Worked): Kind => running.has(session.key) ? 'running' : outcomeOf(results, { project: session.folder, sessionId: session.id }) ?? 'unchecked'
   const textOf = (kind: Kind) => kind === 'running' ? active : t(kind === 'unchecked' ? 'next.sess.result.unchecked' : `next.over.result.${kind}`)
-  const checked = () => t('next.today.day.checked', { time: pastText(outcome.at!, Date.now()) })
-  const drawn = all ? rows : rows.slice(0, PROJECTS)
   const kinds = new Set(drawn.flatMap(row => row.sessions.map(kindOf)))
   const starts = !!block && !block.sessions.course
 
   const pick = onShown && <Segments look="small" label={t('next.today.day.which')} options={[{ value: 'yesterday', label: t('next.dates.yesterday') }, { value: 'today', label: t('next.period.today') }]} value={shown} onChange={onShown} />
   if (read === undefined) return <Card title={t('next.over.old.title')} hint={t('next.over.old.hint')} />
-  if (read === 'failed') return <Card title={t('next.today.yesterday.failed')} hint={t('next.over.plans.again')} action={pick} />
-  if (!block) return <Card title={t(`next.today.day.plain.${shown}`)} action={pick}><div className="cb-ghost" role="status" aria-label={t('next.over.loading')}><i /><i /><i /><i /></div></Card>
+  if (read === 'failed') return <Card title={t('next.today.yesterday.failed')} hint={t('next.over.plans.again')} action={<div className="cb-acts">{pick}<Again /></div>} />
+  if (!block) return <Card title={t(`next.today.day.plain.${shown}`)} action={pick}><GhostLines label={t('next.over.loading')} /></Card>
   const { total, sessions } = block, { missing, agree, whole } = missingOf(block), plain = t(`next.today.day.plain.${shown}`)
   const guess = isEstimatedCost(total.cost, (block.estimated ?? []).reduce((sum, [, cost]) => sum + cost, 0))
   const apart = Math.abs(missing) <= total.cost * LITTLE || whole ? null
@@ -136,11 +139,11 @@ export function DayCard({ day, shown, onShown, block: read, now, running, active
                     const last = spots.findLastIndex((_, other) => other < i && lanes[other] === lanes[i])
                     // Behind the one before it may stand that one's name.
                     const ahead = sides[last] === 'after' ? 0 : spot.from - (last < 0 ? 0 : spots[last]!.to) - 2 * GAP
-                    const side = sides[i] = count > 3 ? undefined : longest.w * wide >= NAME && kind !== 'unclear' ? 'inside' : room >= NAME ? 'after' : ahead >= NAME ? 'before' : undefined
+                    const side = sides[i] = count > 3 ? undefined : longest.w * wide >= NAME && kind !== 'unclear' && kind !== 'reverted' ? 'inside' : room >= NAME ? 'after' : ahead >= NAME ? 'before' : undefined
                     return (
                       <button
                         key={session.key} type="button" data-mark tabIndex={-1} className={`cb-today-block ${kind}`} aria-label={[row.project, name, amount, note].filter(Boolean).join(', ')} onClick={() => openSession(day, session, onSession)}
-                        style={{ '--x': share(spot.from / width), '--w': share(wide / width), '--lane': lanes[i] }} {...tipOn(() => ({ name, amount, note }))}
+                        style={{ '--x': share(spot.from / width), '--w': share(wide / width), '--lane': lanes[i], '--c': COLORS[kind] }} {...tipOn(() => ({ name, amount, note }))}
                       >
                         {stretches.map((stretch, n) => <i key={n} className={kind === 'unclear' ? 'cb-hatch' : undefined} style={{ '--x': share(stretch.x), '--w': share(stretch.w) }} />)}
                         {side && <span className={side === 'inside' ? 'cb-cut' : `cb-cut ${side}`} style={(side === 'inside' ? { '--x': share(longest.x), '--w': share(longest.w) } : { maxWidth: side === 'after' ? room : ahead }) as CSSProperties}>{name}</span>}
@@ -153,25 +156,18 @@ export function DayCard({ day, shown, onShown, block: read, now, running, active
           })}
         </div>
       </div>
-      {rows.length > PROJECTS && <button type="button" className="cb-link cb-below" aria-expanded={all} onClick={() => setAll(!all)}>{all ? t('next.pulls.fewer') : t('next.today.day.all', { count: rows.length })}</button>}
+      {more}
       <ul className="cb-legend">
-        {KINDS.filter(kind => kinds.has(kind)).map(kind => <li key={kind}><i className={kind === 'unclear' ? 'cb-dot cb-hatch cb-today-kind unclear' : `cb-dot cb-today-kind ${kind}`} />{textOf(kind)}</li>)}
-        {now !== undefined && <li className="cb-sub"><i className="cb-today-tick" />{asOfText(now)}</li>}
-        {results && (outcome.running || outcome.error) && <li className="cb-sub">{checked()}</li>}
-        {results && <li className="cb-sub" role="status">{outcome.running ? t('next.over.result.running') : outcome.error ? t('next.over.result.failed') : checked()}</li>}
-        {results && <li><button type="button" className="cb-link" onClick={outcome.running ? outcome.stop : outcome.request}>{t(outcome.running ? 'next.over.result.stop' : 'next.over.result.again')}</button></li>}
+        {KINDS.filter(kind => kinds.has(kind)).map(kind => <li key={kind}><i className={kind === 'unclear' ? 'cb-dot cb-hatch' : `cb-dot ${kind}`} style={{ '--c': COLORS[kind] }} />{textOf(kind)}</li>)}
+        {now !== undefined && <li className="cb-sub"><i className="cb-today-tick" />{clockText(new Date(now))}</li>}
+        {results && <Since check={outcome} />}
       </ul>
       {(untimed.length > 0 || sessions.list.length < sessions.count || apart || also) && (
         <p className="cb-hint cb-below">
           {[untimed.length > 0 && counted('day.untimed', untimed.length, { amount: costText(untimed.reduce((sum, session) => sum + session.cost, 0), untimed.some(session => session.estimated)) }), sessions.list.length < sessions.count && t('next.over.sessions.costliest', { count: sessions.list.length }), apart, also].filter(Boolean).join(' ')}
         </p>
       )}
-      {!results && (
-        <div className="cb-ask" role="status">
-          <p><b>{t('next.over.result.ask')}</b> <span className="cb-sub">{t(outcome.running ? 'next.over.result.running' : outcome.error ? 'next.over.result.failed' : 'next.over.result.why')}</span></p>
-          <button type="button" className="cb-button plain" onClick={outcome.running ? outcome.stop : outcome.request}>{t(outcome.running ? 'next.over.result.stop' : outcome.error ? 'next.over.result.again' : 'next.over.result.check')}</button>
-        </div>
-      )}
+      {!results && <Offer check={outcome} />}
     </Card>
   )
 }

@@ -1,6 +1,6 @@
 import { useMemo, type ReactNode } from 'react'
 
-import { CliErrorPanel } from '../../components/CliErrorPanel'
+import { cliErrorDisplay, CliErrorPanel } from '../../components/CliErrorPanel'
 import { type Polled, usePolled } from '../../hooks/usePolled'
 import { t } from '../../i18n'
 import { estimatedPortion, formatMoney, isEstimatedCost, leastMoney } from '../../lib/format'
@@ -13,7 +13,7 @@ import type { ActReportJson, DateRange, MenubarPayload, OptimizeJsonReport, Peri
 import { sessionRowKey } from '../../sections/Sessions'
 import { useCheck } from '../check'
 import { type Figure, FigureList } from '../Figures'
-import { Card, Ghost, Page } from '../overview/Card'
+import { Card, Ghost, GhostLines, Page } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import { nameOf } from '../sessions/rows'
 import { costText, percentText } from '../text'
@@ -22,7 +22,7 @@ import { findingName, Findings, guess } from './Findings'
 import { Shipped } from './Shipped'
 import { changedAgain, fixesOf, groupsOf, type Listed, listedIn, roughIn } from './story'
 import './optimize.css'
-import { Stale } from '../notices/Trouble'
+import { Again, Stale } from '../notices/Trouble'
 
 const ACT_SLOW_MS = 5 * 60_000
 
@@ -65,7 +65,7 @@ export function OptimizePage({ period, provider, range, overview, refreshToken, 
     return { listed: listedIn(list.data), nameOf: row => nameOf(row, toolName), open: row => ways.sessions(sessionFilters(row), sessionRowKey(row)), reading: !list.data && !list.error, unnamed: t(list.data ? 'next.optimize.where.unlisted' : 'next.optimize.where.unread') }
   }, [list.data, list.error, tools, ways])
 
-  if (!data) return overview.error ? <CliErrorPanel error={overview.error} subject={t('common.subject.usage')} /> : <Page><header><div className="cb-ghost"><i /><i /></div></header><Ghosts /></Page>
+  if (!data) return overview.error ? <CliErrorPanel error={overview.error} subject={t('common.subject.usage')} /> : <Page><header><GhostLines count={2} /></header><Ghosts /></Page>
 
   const { current } = data
   const fixes = report?.appliedFixes && fixesOf(report.appliedFixes, act.data ?? null)
@@ -89,11 +89,11 @@ export function OptimizePage({ period, provider, range, overview, refreshToken, 
       <header>
         {figures.length > 0 && <FigureList figures={figures} />}
         {covers}
-        {list.error && !list.data && <p className="cb-hint" role="status">{t('next.optimize.names.failed', { reason: list.error.message })}</p>}
+        {list.error && !list.data && <p className="cb-hint" role="status">{t('next.optimize.names.failed', { reason: cliErrorDisplay(list.error).message })}</p>}
         {stale && <Stale error={stale} />}
       </header>
       {report ? <Findings report={report} sessions={sessions} />
-        : found.error ? <Card title={t('next.optimize.finds.failed')} hint={found.error.message} action={<button type="button" className="cb-button plain" onClick={() => found.refresh()}>{t('next.optimize.again')}</button>} />
+        : found.error ? <Card title={t('next.optimize.finds.failed')} hint={cliErrorDisplay(found.error).message} action={<Again onAgain={found.refresh} />} />
           : <Ghost label={t('next.optimize.finds.loading')} />}
       <Shipped key={reportMemoKey('yield', period, provider, range)} check={check} block={data.overview} sessions={sessions} lifetime={period === 'lifetime' && !range}>
         <>

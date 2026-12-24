@@ -4,6 +4,7 @@ import { t } from '../../i18n'
 import { added, context, formatStepDuration, requestsOf, span, toolName, type ModelStep, type ToolStep } from '../../lib/story'
 import type { WhyStep, WhyTurn } from '../../lib/types'
 import { KIND_COLORS, kindName } from '../kinds'
+import { More } from '../More'
 import { percentText } from '../text'
 import { fineMoney, helperName, HELPERS, lengthOf, many, paidKinds, rowsOf, stateOf, sum, tokensText, VERBS, type StepRow } from './why'
 
@@ -40,18 +41,18 @@ export function Steps({ turn, open, onOpen, onHelper, kind, query, newest, of = 
   /** The helper these steps belong to, in front of their keys. */
   of?: string
 }) {
-  const [most, setMost] = useState(SHOWN)
+  const [all, setAll] = useState(false)
   const rows = rowsOf(turn), length = lengthOf(turn, rows), calls = new Map(requestsOf(turn).map(call => [call.k, call.n])), words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
   const found = rows.filter(row => matches(row, words, kind))
   if (newest) found.reverse()
-  const count = Math.max(most, found.findIndex(row => of + row.key === open) + 1)
+  const beyond = found.findIndex(row => of + row.key === open) >= SHOWN, whole = all || beyond || found.length <= SHOWN
   if (!rows.length) return turn.truncatedSteps ? null : <p className="cb-empty">{t('next.sess.steps.none')}</p>
   return (
     <div className="cb-steps">
       <div className="cb-step head"><span>{t('next.sess.steps.step')}</span><div><span>0s</span><span>{formatStepDuration(length / 2)}</span><span>{formatStepDuration(length)}</span></div><span>{t('next.sess.steps.time')}</span><span>{t('next.sess.col.cost')}</span></div>
-      {found.slice(0, count).map(row => <Row key={row.key} row={row} length={length} id={of + row.key} open={open === of + row.key} onOpen={onOpen} onHelper={onHelper} last={row.k === turn.steps.length - 1} n={calls.size > 1 ? calls.get(row.k ?? -1) : undefined} omitted={omitted} />)}
+      {(whole ? found : found.slice(0, SHOWN)).map(row => <Row key={row.key} row={row} length={length} id={of + row.key} open={open === of + row.key} onOpen={onOpen} onHelper={onHelper} last={row.k === turn.steps.length - 1} n={calls.size > 1 ? calls.get(row.k ?? -1) : undefined} omitted={omitted} />)}
       {found.length === 0 && <p className="cb-empty">{t('next.sess.steps.noMatch')}</p>}
-      {found.length > count && <p className="cb-further"><button type="button" className="cb-link" onClick={() => setMost(count + SHOWN)}>{t('next.sess.rest', { count: Math.min(SHOWN, found.length - count) })}</button></p>}
+      {found.length > SHOWN && <More count={found.length} all={whole} onAll={next => { setAll(next); if (beyond) onOpen(null) }} />}
     </div>
   )
 }

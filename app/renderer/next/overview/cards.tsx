@@ -11,10 +11,11 @@ import { Hours } from '../charts/Hours'
 import { Stream } from '../charts/Stream'
 import { tipOn } from '../charts/Tip'
 import type { Check } from '../check'
+import { Offer, Since } from '../Checked'
 import { dayOf, shiftDays } from '../frame/dates'
 import { kindOfWork } from '../names'
 import { nameOf as sessionName } from '../today/words'
-import { asOfText, changeText, clockText, costText, dayName, Guess, monthMarks, percentText, useCostText } from '../text'
+import { changeText, clockText, costText, dayName, Guess, hourText, monthMarks, percentText, useCostText } from '../text'
 import { keepChoice, readChoice } from '../compare/days'
 import { keepPair } from '../compare/pair'
 import { Card } from './Card'
@@ -38,7 +39,7 @@ export function Changes({ block, compared, than, dims, ways }: { block: Overview
     <Card title={changesTitle(lists[0].moves)} hint={t('next.over.moves.against', { than })} action={<button type="button" className="cb-link" onClick={compare}>{t('next.over.moves.compare')}</button>}>
       {lists.map(({ by, moves }) => (
         <div key={by} className="cb-list cb-moves" style={{ '--cols': 'minmax(0, 1.15fr) minmax(56px, 1fr) max-content' }}>
-          <p className="cb-cols"><b>{t(`next.over.split.${by}`)}</b><span /><span className="cb-r">{by === lists[0].by ? t('next.over.moves.change') : ''}</span></p>
+          <p className="cb-cols"><span>{t(`next.over.split.${by}`)}</span><span /><span className="r">{by === lists[0].by ? t('next.over.moves.change') : ''}</span></p>
           {[...moves.rows, ...(moves.others ? [moves.others] : [])].map(move => {
             const named = 'id' in move, guess = named ? move.guess : whole
             const name = named ? move.name ?? t('next.over.unknown') : t('next.over.moves.others', { count: move.count })
@@ -52,7 +53,7 @@ export function Changes({ block, compared, than, dims, ways }: { block: Overview
               >
                 <span className="cb-named"><span className="cb-cut">{name}</span>{named && move.isNew && <span className="cb-tag">{t('next.over.moves.new')}</span>}</span>
                 <span className="cb-ways" style={{ '--z': `${zero}%`, '--x': `${move.by > 0 ? zero : zero - width}%`, '--w': `${width}%` }}><i className={move.by < 0 ? 'down' : undefined} /></span>
-                <b className="cb-r">{changeText(move.by, guess)}</b>
+                <b className="r">{changeText(move.by, guess)}</b>
               </Row>
             )
           })}
@@ -93,7 +94,7 @@ export function SessionDots({ block, ways }: { block: OverviewBlock; ways: Ways 
   const at = (hour: number) => Math.min(1, Math.max(0, (hour - from) / (to - from)))
 
   const names: Array<{ at: number; text: string }> = []
-  if (one) for (let hour = Math.ceil(from / 3) * 3; hour <= to; hour += 3) names.push({ at: at(hour), text: `${hour}:00` })
+  if (one) for (let hour = Math.ceil(from / 3) * 3; hour <= to; hour += 3) names.push({ at: at(hour), text: hourText(hour) })
   else if (days > 62) names.push(...monthMarks(first, days, 6))
   else for (let i = 0; i < days; i += days <= 8 ? Math.ceil(days / 4) : days <= 31 ? 7 : 14) {
     const day = shiftDays(first, i)
@@ -159,33 +160,21 @@ export function FlowCard({ block, whole, outcome, ways }: { block: OverviewBlock
         bandTip={band => ({ name: t('next.over.flow.band', { from: stopName(band.from), to: stopName(band.to) }), amount: money(band.cost, guess(band.from) === false ? false : guess(band.to)), note: band.from.column ? t('next.over.flow.by', { model: nameOf({ name: flow.models[band.model] ?? null }) }) : t('next.over.ofCost', { share: percentText(band.cost / total) }) })}
       />
       {flow.missing >= 0.005 && <p className="cb-hint cb-below">{t('next.over.flow.missing', { amount: money(flow.missing) })}</p>}
-      {outcome && <Outcome outcome={outcome} shipped={shipped} />}
+      {outcome && (shipped ? <Outcome outcome={outcome} shipped={shipped} /> : <Offer check={outcome} />)}
     </Card>
   )
 }
 
 export const OUTCOME_COLORS = { committed: 'var(--accent)', notShipped: 'var(--series-3)', reverted: 'var(--series-2)', unclear: 'var(--series-rest)' }
 
-function Outcome({ outcome, shipped }: { outcome: Check; shipped: ReturnType<typeof shippedOf> }) {
+function Outcome({ outcome, shipped }: { outcome: Check; shipped: NonNullable<ReturnType<typeof shippedOf>> }) {
   const money = useCostText()
-  if (!shipped || !outcome.report) {
-    return (
-      <div className="cb-ask" role="status">
-        <p><b>{t('next.over.result.ask')}</b> <span className="cb-sub">{outcome.running ? t('next.over.result.running') : outcome.error ? t('next.over.result.failed') : outcome.report ? t('next.over.result.none') : t('next.over.result.why')}</span></p>
-        {outcome.running
-          ? <button type="button" className="cb-button plain" onClick={outcome.stop}>{t('next.over.result.stop')}</button>
-          : <button type="button" className="cb-button plain" onClick={outcome.request}>{t(outcome.error || outcome.report ? 'next.over.result.again' : 'next.over.result.check')}</button>}
-      </div>
-    )
-  }
   return (
     <div className="cb-result">
       <span className="cb-share big" aria-hidden="true">{shipped.parts.map(part => <i key={part.id} className={part.id === 'unclear' ? 'cb-hatch' : undefined} style={{ '--v': `${part.share * 100}%`, '--c': OUTCOME_COLORS[part.id] }} />)}</span>
       <ul className="cb-legend">
         {shipped.parts.map(part => <li key={part.id}><i className={part.id === 'unclear' ? 'cb-dot cb-hatch' : 'cb-dot'} style={{ '--c': OUTCOME_COLORS[part.id] }} />{t(`next.over.result.${part.id}`)}<span className="cb-sub">{money(part.cost)}, {percentText(part.share)}</span></li>)}
-        {(outcome.running || outcome.error) && <li className="cb-sub">{asOfText(outcome.at)}</li>}
-        <li className="cb-sub" role="status">{outcome.running ? t('next.over.result.running') : outcome.error ? t('next.over.result.failed') : asOfText(outcome.at)}</li>
-        <li><button type="button" className="cb-link" onClick={outcome.running ? outcome.stop : outcome.request}>{t(outcome.running ? 'next.over.result.stop' : 'next.over.result.again')}</button></li>
+        <Since check={outcome} />
       </ul>
     </div>
   )
@@ -218,7 +207,7 @@ export function ModelsCard({ block, whole, unpriced, ways }: { block: OverviewBl
                 <button type="button" className="cb-named" onClick={wayTo('model', row, ways)!.open}><i className="cb-dot" style={{ '--c': colors.get(row.name) ?? 'var(--series-rest)' }} /><b className="cb-cut">{row.name}</b></button>
                 {row.work && <p className="cb-hint cb-named"><span className="cb-cut">{kindOfWork(row.work.name)}</span> <span>{percentText(row.work.share)}</span></p>}
               </td>
-              <td className="r">{guess(row)}{formatMoney(row.cost)}</td>
+              <td className="r"><b>{guess(row)}{formatMoney(row.cost)}</b></td>
               <td className="r">{row.perPrompt === null ? <span className="cb-sub">{t('next.over.models.helper')}</span> : guess(row) + formatMoney(row.perPrompt)}</td>
               <td className="r">{row.firstTry === null ? <span className="cb-sub">{t('next.over.models.noEdits')}</span> : percentText(row.firstTry)}</td>
             </tr>
@@ -240,7 +229,7 @@ export function HoursCard({ block, ways }: { block: OverviewBlock; ways: Ways })
   const grid = useMemo(() => hourGrid(block), [block]), money = useCostText()
   if (!grid) return null
   const { best } = grid
-  const title = grid.missing ? t('next.over.hours.plain') : t('next.over.hours.title', { share: percentText(best.share), from: `${best.from}:00`, to: `${best.from + 3}:00` })
+  const title = grid.missing ? t('next.over.hours.plain') : t('next.over.hours.title', { share: percentText(best.share), from: hourText(best.from), to: hourText(best.from + 3) })
   const one = block.total.from === block.total.to
   return (
     <Card className="fill" title={title} hint={t(!block.hours.days ? 'next.over.hours.weekdays' : one ? 'next.over.hours.week' : 'next.over.hours.days')}>

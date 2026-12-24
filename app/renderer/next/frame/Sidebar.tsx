@@ -42,7 +42,7 @@ export function Sidebar({ active, onNavigate, refreshed, onRefresh }: {
     <>
       <nav className={narrow ? 'cb cb-sidebar next-sidebar narrow' : 'cb cb-sidebar next-sidebar'} aria-label={t('next.sidebar.pages')}>
         <div className="next-fold">
-          <span className="next-brand"><img src={flame} alt="" draggable={false} /><b>CodeBurn</b></span>
+          <span className="cb-brand"><img src={flame} alt="" draggable={false} /><b>CodeBurn</b></span>
           <button type="button" className="cb-square" aria-label={fold} aria-expanded={!narrow} title={`${fold}${chord('B')}`} onClick={() => setNarrow(value => !value)}><Icon name="sidebar" /></button>
         </div>
         {GROUPS.map((group, at) => group.filter(id => isShown(id, true)).map((id, i) => (

@@ -12,6 +12,7 @@ import { reportMemoKey } from '../../lib/reportMemoKey'
 import type { ActReportJson, CombinedUsage, DailyHistoryEntry, LimitCourse, OptimizeBlock, Period, QuotaProvider, StatusJson } from '../../lib/types'
 import { useStableQuota } from '../../sections/Plans'
 import { limitName } from '../names'
+import { Again } from '../notices/Trouble'
 import { findingName, findingWhy, guess } from '../optimize/Findings'
 import { chooseAhead } from '../place'
 import { worthTitle } from '../plans/Money'
@@ -70,7 +71,7 @@ const ROOMY = 2
 export function PlansCard({ plans, ways }: { plans: PlanLook[] | 'failed'; ways: Ways }) {
   const now = Date.now()
   const all = <button type="button" className="cb-link" onClick={() => ways.go('plans')}>{t('next.over.seeAll')}</button>
-  if (plans === 'failed') return <Card className="behind fill" title={t('next.over.plans.failed')} hint={t('next.over.plans.again')} action={all} />
+  if (plans === 'failed') return <Card className="behind fill" title={t('next.over.plans.failed')} hint={t('next.over.plans.again')} action={<Again />} />
   const read = plans.some(plan => plan.looks.length > 0)
   return (
     <Card className="behind fill" title={plansTitle(plans)} hint={read && t('next.over.plans.hint')} action={all}>
@@ -210,7 +211,7 @@ export function MonthCard({ daily, read, firstDay, period, refreshToken, enabled
         <ul className="cb-legend">
           <li><i className="cb-dot" style={{ '--c': 'var(--accent)' }} />{month}</li>
           {course.before && <li><i className="cb-dot" style={{ '--c': 'var(--series-4)' }} />{lastMonth}</li>}
-          {ahead && course.soFar >= 0.005 && <li><i className="line" />{t('next.over.month.pace', { count: course.basis })}</li>}
+          {ahead && course.soFar >= 0.005 && <li><i className="cb-stroke dashed" />{t('next.over.month.pace', { count: course.basis })}</li>}
           {course.uneven && <li className="cb-sub">{t('next.over.month.uneven')}</li>}
         </ul>
       </>}
@@ -236,16 +237,16 @@ export function ComputersCard({ usage }: { usage: CombinedUsage }) {
   const rows = [...usage.perDevice].sort((a, b) => Number(!!a.error) - Number(!!b.error) || b.cost - a.cost)
   return (
     <Card title={t('next.over.computers.title')} hint={t('next.over.computers.hint')}>
-      <div className="cb-list" style={{ '--cols': 'minmax(0, 1.4fr) minmax(60px, 1fr) max-content max-content' }}>
+      <div className="cb-list fold" style={{ '--cols': 'minmax(0, 1.4fr) minmax(60px, 1fr) max-content max-content', '--fold': 'minmax(0, 1fr) max-content', '--pic': '1 / -2' }}>
         {rows.map(device => (
           <div key={device.id} className="cb-row">
             <span className="cb-named"><b className="cb-cut">{device.name}</b>{device.local && <span className="cb-tag">{t('next.filter.thisComputer')}</span>}</span>
             {device.error
-              ? <span className="cb-sub" style={{ gridColumn: 'span 3' }}>{t('next.over.computers.away')}</span>
+              ? <span className="cb-sub" style={{ gridColumn: '2 / -1' }}>{t('next.over.computers.away')}</span>
               : <>
-                  <span className="cb-meter" aria-hidden="true"><i style={{ '--v': `${total > 0 ? device.cost / total * 100 : 0}%` }} /></span>
-                  <span className="cb-sub">{formatCount(device.listedSessions ?? device.sessions, 'session')}</span>
-                  <b className="cb-r">{costText(device.cost, isEstimatedCost(device.cost, device.estimatedCostUSD))}</b>
+                  <span className="cb-meter pic" aria-hidden="true"><i style={{ '--v': `${total > 0 ? device.cost / total * 100 : 0}%` }} /></span>
+                  <span className="cb-sub under">{formatCount(device.listedSessions ?? device.sessions, 'session')}</span>
+                  <b className="r">{costText(device.cost, isEstimatedCost(device.cost, device.estimatedCostUSD))}</b>
                 </>}
           </div>
         ))}

@@ -3,14 +3,14 @@ import type { ReactNode } from 'react'
 import { buildBreakdowns } from '../../components/SessionDrawer'
 import { localeTag, t } from '../../i18n'
 import { formatMoney, isEstimatedCost } from '../../lib/format'
-import { codeburn } from '../../lib/ipc'
 import { formatStepDuration } from '../../lib/story'
 import type { SessionDrillRow, SessionRow, SessionWhy } from '../../lib/types'
 import { tokenKinds } from '../kinds'
+import { Outside } from '../Outside'
 import { Card } from '../overview/Card'
 import { percentText, plainDay, shortDay } from '../text'
 import { pullName } from './chips'
-import { Copy } from './Copy'
+import { Copy } from '../Copy'
 import { projectOf, resultOf, type Results, typicalIn } from './rows'
 import { allOf, cacheOf, fineMoney, helperName, listDiffers, many, roomOf, sum, tokensText, type Used, usedIn } from './why'
 
@@ -45,7 +45,7 @@ const listText = (list: Used, name = (key: string) => key) => list.length > MOST
   ? [...list.slice(0, MOST).map(([key, count]) => `${name(key)} ${count}`), t('next.sess.fact.others', { count: list.length - MOST })].join(', ')
   : list.map(([key, count]) => `${name(key)} ${count}`).join(', ')
 
-export function Facts({ row, rows, why, results, workName, onOpen, half }: { row: SessionDrillRow; rows: SessionRow[]; why: SessionWhy | null; results: Results | null; workName: (key: string) => string; onOpen: (key: string) => void; half: boolean }) {
+export function Facts({ row, rows, why, results, workName, onOpen }: { row: SessionDrillRow; rows: SessionRow[]; why: SessionWhy | null; results: Results | null; workName: (key: string) => string; onOpen: (key: string) => void }) {
   const split = buildBreakdowns(row), used = why && usedIn(why), found = results && resultOf(results, row)
   const tokens = why ? allOf(why) : { input: row.inputTokens, output: row.outputTokens, cacheRead: row.cacheReadTokens, cacheWrite: row.cacheWriteTokens }
   const typical = row.cost > 0 ? typicalIn(rows, row) : null, times = typical ? row.cost / typical : 0
@@ -85,7 +85,7 @@ export function Facts({ row, rows, why, results, workName, onOpen, half }: { row
     ['parent', row.isSidechain && row.parentSessionId && (rows.some(one => one.sessionId === row.parentSessionId) ? <button type="button" className="cb-link" onClick={() => onOpen(row.parentSessionId!)}>{row.parentSessionId.slice(0, 18)}</button> : <code>{row.parentSessionId.slice(0, 18)}</code>)],
   ]
   return (
-    <Card wide={half ? 'three' : undefined} title={t('next.sess.facts')} hint={part ? t('next.sess.facts.part', { amount: formatMoney(row.cost) }) : hint}>
+    <Card title={t('next.sess.facts')} hint={part ? t('next.sess.facts.part', { amount: formatMoney(row.cost) }) : hint}>
       <dl className="cb-terms">{lines.map(([key, text]) => text && <div key={key}><dt>{names.get(key) ?? t(`next.sess.fact.${key}.name`)}</dt><dd>{text}</dd></div>)}</dl>
     </Card>
   )
@@ -110,7 +110,7 @@ export function Pulls({ row, why }: { row: SessionDrillRow; why: SessionWhy | nu
         {urls.map(url => {
           const pull = prs.find(one => one.url === url), opened = work?.opened.find(one => one.url === url)
           const after = !opened || opened.followUpRounds === null ? '' : opened.followUpRounds === 0 ? t('next.sess.pulls.quiet') : `${many('pulls.rounds', opened.followUpRounds)}, ${many('pulls.pushes', opened.followUpPushes)}`
-          return <div key={url} className="cb-row"><div><b className="cb-cut">{pullName(url)}</b><small className="cb-hint">{[opened && t('next.sess.pulls.opened'), after].filter(Boolean).join('. ')}</small></div><b>{pull ? `${pull.approx ? '~' : ''}${fineMoney(pull.cost)}` : ''}</b><button type="button" className="cb-link" onClick={() => void codeburn.openExternal(url)}>{t('next.sess.pulls.open')}</button></div>
+          return <div key={url} className="cb-row"><div><b className="cb-cut">{pullName(url)}</b><small className="cb-hint">{[opened && t('next.sess.pulls.opened'), after].filter(Boolean).join('. ')}</small></div><b>{pull ? `${pull.approx ? '~' : ''}${fineMoney(pull.cost)}` : ''}</b><Outside url={url}>{t('next.sess.pulls.open')}</Outside></div>
         })}
         {work?.reviewRuns.map(run => <div key={run.helperId} className="cb-row"><div><b className="cb-cut">{run.description || t('next.sess.pulls.review')}</b><small className="cb-hint">{[t('next.sess.pulls.review'), run.models.join(', '), run.pr !== null && `#${run.pr}`].filter(Boolean).join(', ')}</small></div><b>{fineMoney(run.cost)}</b><span /></div>)}
         {loose > 0 && <div className="cb-row"><b>{t('next.sess.pulls.loose')}</b><b>{fineMoney(loose)}</b><span /></div>}

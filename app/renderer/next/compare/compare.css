@@ -3,12 +3,9 @@
 .cb .cb-compare-pick { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8); min-width: 0; }
 .cb .cb-compare-pick > span:has(select) { display: flex; align-items: center; gap: var(--space-8); min-width: 0; }
 .cb .cb-compare-pick select { max-width: 250px; }
-.cb .cb-compare-pick .cb-button :is(.cb-is, .cb-was) { margin: 0; }
 .cb .cb-compare-old { margin-bottom: 12px; }
 .cb .cb-compare-legend { margin: 0 0 6px; }
 .cb .cb-compare-legend.below { margin: 10px 0 0; }
-.cb .cb-compare-legend :is(.cb-is, .cb-was) { margin: 0; }
-.cb .cb-compare-closed > .cb-head { margin-bottom: 0; }
 
 /* Beside a taller card the rows share the room that is left over. */
 @container cb-page (min-width: 861px) {
@@ -56,14 +53,8 @@
 .cb .cb-compare-mirror [data-mark] i { height: 8px; width: max(2px, var(--v)); background: var(--c); border-radius: 0 var(--radius-bar) var(--radius-bar) 0; }
 .cb .cb-compare-mirror [data-mark] i:first-of-type { justify-self: end; border-radius: var(--radius-bar) 0 0 var(--radius-bar); }
 
-.cb .cb-tools .cb-select { max-width: 230px; }
-.cb .cb-h + .cb-compare-alike { margin-top: 14px; }
-.cb .cb-compare-alike { display: flex; gap: var(--space-28); align-items: flex-start; }
-.cb .cb-compare-alike > * { flex: 1 1 0; min-width: 0; }
-.cb .cb-compare-alike > div > .cb-hint { margin: 4px 0 0 var(--axis, 40px); }
-@container (max-width: 700px) {
-  .cb .cb-compare-alike { flex-direction: column; align-items: stretch; }
-}
+.cb .cb-compare-pair { margin-bottom: var(--space-14); }
+.cb .cb-compare-under { margin: 4px 0 0 40px; }
 
 .cb .cb-compare-stairs { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); --gap: 10%; }
 .cb .cb-compare-stairs > div > div { position: relative; height: 180px; margin-top: 26px; border-bottom: 1px solid var(--rule); }
@@ -87,8 +78,6 @@
 .cb .cb-compare-numbers :is(th, td):first-child { max-width: none; white-space: normal; }
 .cb .cb-compare-head { display: inline-flex; justify-content: flex-end; align-items: baseline; text-align: right; line-height: 1.3; vertical-align: bottom; }
 .cb .cb-compare-head > span > span { display: block; white-space: nowrap; }
-.cb .cb-compare-head i { flex: none; }
-.cb .cb-compare-movers .cb-cols .cb-r, .cb .cb-compare-sessions .cb-r { text-align: right; white-space: nowrap; }
-.cb .cb-compare-movers .cb-r { text-align: right; }
+.cb .cb-compare-head i { flex: none; margin-right: 5px; }
 .cb .cb-compare-movers .cb-named > .cb-sub { flex: none; max-width: 40%; }
 .cb .cb-compare-movers .unknown .way { top: 4px; height: 6px; opacity: 1; }

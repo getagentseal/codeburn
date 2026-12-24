@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 
-import { localeTag, t } from '../../i18n'
-import { useWidth } from '../charts/Columns'
+import { t } from '../../i18n'
+import { useBeside } from '../Beside'
 import { Segments } from '../frame/Segments'
 import { Icon, type IconName } from '../icons'
+import { More } from '../More'
 import type { Ways } from '../overview/open'
 import { useKept } from '../place'
 import { One } from './One'
@@ -12,8 +13,6 @@ import { roundsText, stateText } from './words'
 
 /** Beside the chosen one there is room for more. */
 const FIRST = { beside: 14, alone: 9 }
-/** The list and the chosen one side by side need this much. */
-const BESIDE = 760
 /** A title is never cut, so a longer name stays out of it. */
 const NAME = 40
 const ICONS: Record<State, IconName> = { merged: 'done', closed: 'closed', open: 'open', unknown: 'unknown' }
@@ -26,8 +25,7 @@ export function PullList({ pulls, chosen, onChoose, unpriced, ways }: {
   ways: Ways
 }) {
   const { rows } = pulls
-  const box = useRef<HTMLElement>(null)
-  const width = useWidth(box), beside = width === 0 || width >= BESIDE
+  const [box, beside] = useBeside()
   const first = beside ? FIRST.beside : FIRST.alone
   const [wanted, setWanted] = useKept<State | 'all'>('pulls', 'all')
   const [all, setAll] = useKept('pulls.all', false)
@@ -45,7 +43,7 @@ export function PullList({ pulls, chosen, onChoose, unpriced, ways }: {
   const state = wanted !== 'all' && kinds.includes(wanted) ? wanted : 'all'
   const list = state === 'all' ? rows : rows.filter(row => stateOf(row) === state)
   const one = list.find(row => row.url === chosen?.url) ?? (beside ? list[0]! : undefined)
-  const shown = all ? list : list.slice(0, first)
+  const shown = all || list.length === first + 1 ? list : list.slice(0, first)
   const idOf = idsOf(rows), known = rows.some(row => (splitOf(row)?.after ?? 0) > 0)
 
   useEffect(() => {
@@ -63,7 +61,7 @@ export function PullList({ pulls, chosen, onChoose, unpriced, ways }: {
   // What only a link of the tool ties to it may be work on something else.
   const most = state === 'all' && top.cost > 0 && top.linkEvidence !== 'pr-link-only' && amount !== costText(rows[1]!).text && name.length <= NAME
   return (
-    <section ref={box} className={`cb-tile cb-pulls-main${beside ? ' beside' : ''}${all ? ' long' : ''}`}>
+    <section ref={box} className={`cb-tile cb-pulls-main${beside ? ' cb-beside' : ''}${all ? ' long' : ''}`}>
       <div>
         <div className="cb-head">
           <h2>{most ? t(otherWork(top) > 0 ? 'next.pulls.list.top.around' : 'next.pulls.list.top', { name, amount }) : t('next.pulls.list.title')}</h2>
@@ -92,11 +90,11 @@ export function PullList({ pulls, chosen, onChoose, unpriced, ways }: {
                 {known && <After pull={pull} />}
                 {cost.words ? <span className="r cb-sub">{cost.text}</span> : <b className="r">{cost.text}</b>}
               </button>,
-              on && !beside && <div key="in" className="cb-pulls-in">{details(pull)}</div>,
+              on && !beside && <div key="in" className="cb-in">{details(pull)}</div>,
             ]
           })}
         </div>
-        {list.length > first && <p className="cb-further"><button type="button" className="cb-link" onClick={() => { setAll(!all); if (all && one && list.indexOf(one) >= first) onChoose(null) }}>{all ? t('next.pulls.fewer') : t('next.pulls.all', { count: list.length.toLocaleString(localeTag()) })}</button></p>}
+        {list.length > first + 1 && <More count={list.length} all={all} onAll={next => { setAll(next); if (!next && one && list.indexOf(one) >= first) onChoose(null) }} />}
       </div>
       {beside && one && details(one)}
     </section>
@@ -108,5 +106,5 @@ function After({ pull }: { pull: Pull }) {
   const split = splitOf(pull), cost = costText(pull)
   if (cost.words) return <span className="r cb-sub">{cost.text}</span>
   if (split?.reviewed && split.after > 0) return <span className="r">{moneyText(split.after, isGuess(pull))}</span>
-  return <span className="r cb-sub">{t(!split || (split.reviewed && pull.approx) ? 'next.pulls.after.unknown' : split.reviewed ? 'next.pulls.after.nothing' : 'next.pulls.after.unseen')}</span>
+  return <span className="r cb-sub">{t(!split || (split.reviewed && pull.approx) ? 'next.over.unknown' : split.reviewed ? 'next.pulls.after.nothing' : 'next.pulls.after.unseen')}</span>
 }

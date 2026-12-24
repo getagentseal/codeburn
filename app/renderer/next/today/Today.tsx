@@ -11,7 +11,7 @@ import type { DateRange, MenubarPayload, Period } from '../../lib/types'
 import { pullRequestsMemoKey } from '../../sections/PullRequests'
 import { useCheck } from '../check'
 import { dayOf, shiftDays } from '../frame/dates'
-import { Ghost, Page } from '../overview/Card'
+import { Ghost, GhostLines, Page } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import { Figures } from '../overview/Overview'
 import { usePlanLooks } from '../overview/side'
@@ -88,7 +88,7 @@ export function TodayPage({ provider, overview, configSource, project, computers
   if (coming) {
     return (
       <Page>
-        <header><div className="cb-ghost"><i /><i /></div></header>
+        <header><GhostLines count={2} /></header>
         <Ghost label={loading} />
         <Columns cards={[<Ghost label={loading} />, room]} />
       </Page>
@@ -126,7 +126,7 @@ export function TodayPage({ provider, overview, configSource, project, computers
       <Columns cards={[
         !unread && <LiveCard block={data.liveSessions} sessions={live} minutes={minutes} then={then} provider={provider} today={today} toolName={toolName} onSession={onSession} />,
         room,
-        before && <YesterdayCard day={yesterday} data={past} failed={!!pastPolled.error} outcome={outcomes.yesterday} account={!!configSource} toolName={toolName} onSession={onSession} />,
+        before && <YesterdayCard day={yesterday} data={past} failed={!!pastPolled.error} outcome={outcomes.yesterday} account={!!configSource} above={shown === 'yesterday' && pastUsed} toolName={toolName} onSession={onSession} />,
         waiting,
       ]} />
     </Page>
@@ -148,5 +148,5 @@ function useAgainAt(...times: number[]) {
 /** Two columns that fill in turns, so a card that isn't there leaves no hole. */
 function Columns({ cards }: { cards: ReactNode[] }) {
   const all = cards.filter(Boolean)
-  return <div className="cb-today-cards">{[0, 1].map(column => <div key={column}>{all.map((card, i) => i % 2 === column && <Fragment key={i}>{card}</Fragment>)}</div>)}</div>
+  return <div className="cb-halves">{[0, 1].map(column => <div key={column}>{all.map((card, i) => i % 2 === column && <Fragment key={i}>{card}</Fragment>)}</div>)}</div>
 }

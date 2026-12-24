@@ -6,7 +6,7 @@ import { formatCount, isEstimatedCost } from '../../lib/format'
 import { codeburn } from '../../lib/ipc'
 import type { CombinedUsage, DeviceScanResult, Identity, Period, Scope, ShareStatus } from '../../lib/types'
 import { Card } from '../overview/Card'
-import { Copy } from '../sessions/Copy'
+import { Copy } from '../Copy'
 import { costText } from '../text'
 import { ScopeRow } from './General'
 import { Ask, Failure, Reading, Row, Unread, useChange } from './parts'
@@ -37,10 +37,10 @@ export function ComputersPart({ period, refreshToken, scope, onScopeChange, proj
           </>
         ) : identity.error ? <Unread error={identity.error} onRetry={identity.refresh} /> : <Reading />}
         <Row name={t('next.settings.share')} hint={sharing.data && t(sharing.data.sharing ? 'next.settings.share.on' : 'next.settings.share.off')}>
-          <span className="cb-settings-value">{sharing.data ? t(sharing.data.sharing ? 'next.settings.on' : 'next.settings.off') : sharing.error ? t('next.settings.unknown') : null}</span>
+          <span className="cb-settings-value">{sharing.data && t(sharing.data.sharing ? 'next.settings.on' : 'next.settings.off')}</span>
         </Row>
         {!sharing.data && sharing.error && <Unread error={sharing.error} onRetry={sharing.refresh} />}
-        {(sharing.data ? !sharing.data.sharing : sharing.error) && <><p className="cb-hint cb-settings-foot">{t('next.settings.share.start')}</p><Command text="codeburn share" /></>}
+        {(sharing.data ? !sharing.data.sharing : sharing.error) && <><p className="cb-hint cb-below">{t('next.settings.share.start')}</p><Command text="codeburn share" /></>}
       </Card>
       <Card
         className="half"
@@ -50,7 +50,7 @@ export function ComputersPart({ period, refreshToken, scope, onScopeChange, proj
       >
         {!scan.data && scan.error ? <Unread error={scan.error} /> : !scan.data ? <p className="cb-hint" role="status">{t('next.settings.nearby.looking')}</p> : found.length === 0 && <p className="cb-hint">{t('next.settings.nearby.none')}</p>}
         {found.map(device => <Row key={`${device.host}:${device.port}:${device.fingerprint}`} name={<span className="cb-cut">{device.name}</span>} hint={t('next.settings.nearby.print', { fingerprint: shortPrint(device.fingerprint) })} />)}
-        <p className="cb-hint cb-settings-foot">{t('next.settings.pair.hint')}</p>
+        <p className="cb-hint cb-below">{t('next.settings.pair.hint')}</p>
         <Command text="codeburn devices add" />
       </Card>
       <Card
@@ -59,7 +59,7 @@ export function ComputersPart({ period, refreshToken, scope, onScopeChange, proj
       >
         {!devices.data && devices.error ? <Unread error={devices.error} onRetry={devices.refresh} /> : !devices.data ? <Reading /> : paired.length === 0 && <p className="cb-hint">{t('next.settings.paired.none')}</p>}
         {paired.map(device => (
-          <div key={device.id} className="cb-settings-item">
+          <div key={device.id} className="cb-item">
             <Row
               name={<span className="cb-cut">{device.name}</span>}
               hint={device.error ? <><span className="cb-alert">{t('next.settings.paired.unread')}</span><span>{device.error}</span></> : undefined}
@@ -72,7 +72,7 @@ export function ComputersPart({ period, refreshToken, scope, onScopeChange, proj
         ))}
         <Failure failed={change.failed} />
         {(paired.length > 0 || scope === 'combined') && <ScopeRow scope={scope} onScopeChange={onScopeChange} projectFiltered={projectFiltered} />}
-        {devices.data && devices.data.combined.reachableCount > 1 && <p className="cb-hint cb-settings-foot">{t('next.settings.paired.sum', { devices: formatCount(devices.data.combined.reachableCount, 'device'), cost: costText(devices.data.combined.cost, isEstimatedCost(devices.data.combined.cost, devices.data.perDevice.reduce((sum, device) => sum + (device.estimatedCostUSD ?? 0), 0))) })}</p>}
+        {devices.data && devices.data.combined.reachableCount > 1 && <p className="cb-hint cb-below">{t('next.settings.paired.sum', { devices: formatCount(devices.data.combined.reachableCount, 'device'), cost: costText(devices.data.combined.cost, isEstimatedCost(devices.data.combined.cost, devices.data.perDevice.reduce((sum, device) => sum + (device.estimatedCostUSD ?? 0), 0))) })}</p>}
       </Card>
     </>
   )

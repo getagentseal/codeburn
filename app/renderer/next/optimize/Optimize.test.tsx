@@ -78,8 +78,8 @@ describe('the figures', () => {
     mocks.getOptimizeReport.mockResolvedValue(reportSample({ findings: [findingOf('idle-compaction-blocked', { estimatedSavingsUSD: 0, tokensSaved: 0 })] }))
     await show()
     expect(figures()[0][0]).toBe('Spent on rework')
-    expect(document.querySelector('.cb-optimize-finds')!.textContent).toContain('No estimate')
-    expect(document.querySelector('.cb-optimize-amount')).toBeNull()
+    expect(document.querySelector('.cb-beside')!.textContent).toContain('No estimate')
+    expect(document.querySelector('.cb-amount')).toBeNull()
   })
 
   it('leave out rework when nothing has a price, and say what is missing when some has none', async () => {
@@ -129,8 +129,12 @@ describe('the findings', () => {
     await show()
     const names = () => rows(card('5 ways to use less').querySelector<HTMLElement>('.cb-list')!).map(([name]) => name)
     expect(names()).toEqual(['Prompts above the long context price line', 'Sessions that reused little context', 'Connected servers never used'])
-    await press('2 more, under $0.01 each')
+    await press('Show all 5')
     expect(names().slice(3)).toEqual(['Skills never used', 'Slash commands never used'])
+    await press(/^Skills never used/)
+    await press('Show fewer')
+    expect(names()).toHaveLength(3)
+    expect(within(detail()).getByRole('heading').textContent).toBe('Prompts above the long context price line')
   })
 
   it('show the largest first and the one that is chosen', async () => {
@@ -140,6 +144,20 @@ describe('the findings', () => {
     expect(detail().textContent).toContain('~$5.00 possible saving in days like these, 1K tokens')
     expect(detail().textContent).toContain('An estimate from typical sizes and prices, not a measurement.')
     expect(screen.getByRole('button', { name: /Sessions that reused little context/ }).getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('open under their row where there is no room beside the list', async () => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(600)
+    await show()
+    expect(detail()).toBeNull()
+    const row = () => screen.getByRole('button', { name: /^Sessions that reused little context/ })
+    await press(/^Sessions that reused little context/)
+    expect(row().getAttribute('aria-expanded')).toBe('true')
+    expect(row().nextElementSibling!.contains(detail())).toBe(true)
+    expect(detail().querySelector('h3')).toBeNull()
+    await press(/^Sessions that reused little context/)
+    expect(detail()).toBeNull()
+    vi.restoreAllMocks()
   })
 
   it('say when the amount comes from real cost', async () => {
@@ -207,7 +225,7 @@ describe('the findings', () => {
     mocks.getOptimizeReport.mockResolvedValue(reportSample({ findings: [findingOf('cost-outliers', { sessions: many, sessionCount: 9 })] }))
     await show()
     expect(rows(detail())).toHaveLength(6)
-    await press('Show 3 more')
+    await press('Show all 9')
     expect(rows(detail())).toHaveLength(9)
   })
 
@@ -236,12 +254,11 @@ describe('whether the work shipped', () => {
     await show()
     await ask()
     const result = card("$40.00 went into work that didn't ship")
-    expect([...result.querySelectorAll('.cb-legend li')].map(item => item.textContent)).toEqual(['Shipped $40.00, 44%', 'Not shipped $30.00, 33%', 'Reverted $10.00, 11%', "Can't tell $10.00, 11%"])
+    expect([...result.querySelectorAll('.cb-legend li')].map(item => item.textContent)).toEqual(['Shipped $40.00, 44%', 'Not shipped $30.00, 33%', 'Reverted $10.00, 11%', "Can't tell $10.00, 11%", 'as of 12:00', 'Check again'])
     expect([...result.querySelectorAll('dl > div')].map(line => [...line.children].map(part => part.textContent))).toEqual([['All cost per commit', '$15.00, 6 commits'], ['Session that shipped', '$40.00 on average, 1 session'], ['How commits were found', '50% recorded by the tool, 38% matched to a commit, 13% judged by time or related sessions']])
     expect(result.textContent).toContain('What came of the cost, by the day a session began')
     expect(result.textContent).toContain('$2.00 is not in the chart')
     expect(result.querySelectorAll('.cb-share.big')).toHaveLength(0)
-    expect(result.textContent).toContain('as of 12:00')
   })
 
   it('marks what holds estimates: a session by itself, sums by what is in them', async () => {
@@ -297,8 +314,9 @@ describe('whether the work shipped', () => {
     mocks.getSavedYield.mockResolvedValue({ at: new Date(2026, 11, 20, 10, 12).toISOString(), report: yieldSample({ period: { label: '', start: '2026-12-13T00:00:00', end: '2026-12-20T12:00:00' } }) })
     await show()
     const result = card("$40.00 had gone into work that didn't ship")
-    expect(result.textContent).toContain('An earlier check, from Dec 20, 10:12. It covers Dec 13 to Dec 20.')
+    expect(result.textContent).toContain('An earlier check. It covers Dec 13 to Dec 20.')
     expect(result.textContent).toContain("What changed since then isn't in it. Check again for these days.")
+    expect(result.textContent).toContain('as of Dec 20, 10:12')
     expect(result.querySelector('.cb-share.big')).toBeTruthy()
     expect(behind().textContent).toContain('$50.00 together, the costliest first, from the check of Dec 20, 10:12')
     await press('Reverted')
@@ -331,13 +349,15 @@ describe('whether the work shipped', () => {
     await ask()
     vi.setSystemTime(new Date(2026, 11, 23, 9))
     await view.again({ refreshToken: 1 })
-    expect(document.body.textContent).toContain('An earlier check, from Dec 22, 12:00.')
+    expect(document.body.textContent).toContain('An earlier check. It covers')
+    expect(document.body.textContent).toContain('as of Dec 22, 12:00')
     vi.setSystemTime(NOW)
     await view.again({ range: { from: '2026-12-01', to: '2026-12-05' } })
     await ask()
     vi.setSystemTime(new Date(2026, 11, 23, 9))
     await view.again({ range: { from: '2026-12-01', to: '2026-12-05' }, refreshToken: 1 })
-    expect(document.body.textContent).toContain('An earlier check, from Dec 22, 12:00.')
+    expect(document.body.textContent).toContain('An earlier check. It covers')
+    expect(document.body.textContent).toContain('as of Dec 22, 12:00')
   })
 
   it('takes days that are over for what they are on the day they were checked', async () => {
@@ -355,7 +375,7 @@ describe('whether the work shipped', () => {
     vi.setSystemTime(new Date(2026, 11, 23, 0, 3))
     done(yieldSample())
     await settle()
-    expect(document.body.textContent).toContain('An earlier check, from Dec 23, 00:03. It covers Dec 15 to Dec 22.')
+    expect(document.body.textContent).toContain('An earlier check. It covers Dec 15 to Dec 22.')
   })
 
   it('counts a helper with its session, and claims no commits for it', async () => {
@@ -426,6 +446,7 @@ describe('rework', () => {
   it('stands by kind of work and by model, and leads to the sessions', async () => {
     await show()
     const rework = card('Redoing edits cost $12.00')
+    expect(rework.querySelector('.cb-head [role=group]')).not.toBeNull()
     expect(table(rework)).toEqual([['Kind of work', 'Redone prompts', 'Cost'], ['Coding', '7 of 32', '$10.00'], ['Debugging', '2 of 8', '$2.00']])
     await press('Coding', rework)
     expect(ways.sessions).toHaveBeenLastCalledWith(expect.objectContaining({ categories: ['coding'] }))

@@ -14,7 +14,7 @@ const RESULTS = ['pushed', 'killed', 'not-accepted', 'acceptance-required', 'err
 
 function when(at: string): string {
   const date = new Date(at)
-  return Number.isNaN(date.getTime()) ? t('next.settings.unknown') : t('next.settings.team.when', { day: plainDay(localDateKey(date)), time: clockText(date) })
+  return Number.isNaN(date.getTime()) ? t('next.over.unknown') : t('next.settings.team.when', { day: plainDay(localDateKey(date)), time: clockText(date) })
 }
 
 export function TeamPart() {
@@ -66,7 +66,7 @@ export function TeamPart() {
         <Card title={t('next.settings.team.past')} hint={t('next.settings.team.past.hint')}>
           {state.receipts.slice(0, 5).map((receipt, i) => (
             <Row key={`${receipt.at}-${i}`} name={when(receipt.at)}>
-              <span className={receipt.result === 'pushed' ? 'cb-settings-value' : 'cb-settings-value cb-alert'}>{RESULTS.includes(receipt.result) ? t(`next.settings.team.result.${receipt.result}`) : receipt.result || t('next.settings.unknown')}</span>
+              <span className={receipt.result === 'pushed' ? 'cb-settings-value' : 'cb-settings-value cb-alert'}>{RESULTS.includes(receipt.result) ? t(`next.settings.team.result.${receipt.result}`) : receipt.result || t('next.over.unknown')}</span>
             </Row>
           ))}
         </Card>
@@ -92,7 +92,7 @@ function Draft({ from, onCancel, onDone }: { from: SyncState; onCancel: () => vo
       if (turn !== asked.current) return
       const { ok, disclosure, stderr } = (answer ?? {}) as { ok?: boolean; disclosure?: string; stderr?: string }
       if (ok && disclosure) setTerms(readableTerms(disclosure))
-      else setFailed(stderr?.trim() || t('next.settings.unknown'))
+      else setFailed(stderr?.trim() || t('next.settings.unread'))
     }).catch(reason => { if (turn === asked.current) setFailed(normalizeCliError(reason).message) })
   }, [cadence, attribution])
 

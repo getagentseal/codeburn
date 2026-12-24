@@ -39,8 +39,10 @@ export function useReplay(why: SessionWhy | null, turn: number, onTurn: (turn: n
       if (bar) bar.style.clipPath = runs ? `inset(0 ${(1 - (ms.current - from) / (to - from)) * 100}% 0 0)` : ''
       if (runs) now = row
     }
-    const room = box.current
-    if (now && room && (now.offsetTop - room.offsetTop > room.scrollTop + room.clientHeight - 60)) room.scrollTop = now.offsetTop - room.offsetTop - room.clientHeight / 2
+    const room = box.current?.closest('.cb-prompt-list') ?? box.current
+    if (!now || !room) return
+    const at = now.getBoundingClientRect().top - room.getBoundingClientRect().top
+    if (at > room.clientHeight - 60) room.scrollTop += at - room.clientHeight / 2
   }
 
   // Rows that React drew again have lost what the replay had put on them.

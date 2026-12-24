@@ -7,6 +7,7 @@ import { codeburn, normalizeCliError } from '../../lib/ipc'
 import { PROVIDER_NAMES, QUOTA_PROVIDERS } from '../../lib/providers'
 import type { CliError, QuotaProvider, TrayPrefs } from '../../lib/types'
 import { ACCENTS, DOCK_GAUGE_SHAPES, DOCK_THEMES, MENUBAR_PERIODS, METRICS, QUOTA_CADENCES, SCALE_MAX, SCALE_MIN, SCALE_STEP, STARTUP_APPS_SETTINGS_URL, TERMINALS, USAGE_CADENCES } from '../../sections/SettingsTray'
+import { Outside } from '../Outside'
 import { Card } from '../overview/Card'
 import { percentText } from '../text'
 import { Failure, Reading, Row, Select, Switch, Unread, useChange } from './parts'
@@ -95,7 +96,7 @@ function TrayIcon({ prefs: { app, launchAtLogin, launchAtLoginManaged }, busy, s
         </Row>
         <Row name={t('next.settings.tray.login')} hint={t(launchAtLoginManaged ? 'settings.tray.launchAtLoginManagedHint' : 'next.settings.tray.login.hint')}>
           {launchAtLoginManaged
-            ? <button type="button" className="cb-link" onClick={() => { void codeburn.openExternal(STARTUP_APPS_SETTINGS_URL) }}>{t('settings.tray.openStartupApps')}</button>
+            ? <Outside url={STARTUP_APPS_SETTINGS_URL}>{t('settings.tray.openStartupApps')}</Outside>
             : <Switch label={t('next.settings.tray.login')} on={launchAtLogin} disabled={busy} onChange={on => void save({ launchAtLogin: on })} />}
         </Row>
       </Card>

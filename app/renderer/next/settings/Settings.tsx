@@ -21,6 +21,7 @@ import { PrivacyPart } from './Privacy'
 import { ProjectsPart } from './Projects'
 import { TeamPart } from './Team'
 import { ToolsPart } from './Tools'
+import './settings.css'
 
 const PARTS = ['general', 'appearance', 'tools', 'projects', 'prices', 'computers', 'export', 'team', 'privacy', 'menubar', 'about'] as const
 export type Part = typeof PARTS[number]

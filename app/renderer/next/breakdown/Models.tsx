@@ -6,10 +6,11 @@ import { categoryFilters, modelFilters, unionFilters } from '../../lib/investiga
 import type { BreakdownBlock, MenubarPayload } from '../../lib/types'
 import { tipOn, useMarks, walkMarks, type TipLine } from '../charts/Tip'
 import { kindOfWork } from '../names'
+import { useCut } from '../More'
 import { Card } from '../overview/Card'
 import type { Ways } from '../overview/open'
 import { KIND_COLORS, kindName, KINDS } from '../kinds'
-import { useKept } from '../place'
+import { Row } from '../settings/parts'
 import { costText, percentText, useCostText } from '../text'
 import { gridOf, kindsOf, tokenRows, type TokenRow } from './rows'
 import { unitText, wholeText } from './words'
@@ -23,8 +24,7 @@ const guess = (row: { cost: number; estimated: number }) => isEstimatedCost(row.
 const withLost = (hint: string | undefined, lost: number, money: ReturnType<typeof useCostText>) => lost >= 0.005 ? <>{hint}{hint && <br />}{t('next.breakdown.partial.here', { amount: money(lost) })}</> : hint
 
 export function TokensCard({ models, lost, ways }: { models: BreakdownBlock['models']; lost: number; ways: Ways }) {
-  const [all, setAll] = useKept('tokens.all', false), money = useCostText()
-  const rows = tokenRows(models), shown = all || rows.length === ROWS + 1 ? rows : rows.slice(0, ROWS)
+  const rows = tokenRows(models), [shown, more] = useCut('tokens.all', rows, ROWS), money = useCostText()
   if (!rows.length) return null
   const kinds = kindsOf(rows), some = isEstimatedCost(rows.reduce((sum, row) => sum + row.cost, 0), rows.reduce((sum, row) => sum + row.estimated, 0))
   const prices = rows.some(row => row.parts)
@@ -55,7 +55,7 @@ export function TokensCard({ models, lost, ways }: { models: BreakdownBlock['mod
         <tbody>
           {shown.map(row => (
             <tr key={row.name}>
-              <td><button type="button" className="cb-cut" onClick={() => ways.sessions(modelFilters([row.name]))}>{row.name}</button><span className="cb-hint cb-cut">{row.tools.join(', ')}</span></td>
+              <td><button type="button" className="cb-named" onClick={() => ways.sessions(modelFilters([row.name]))}><b className="cb-cut">{row.name}</b></button><span className="cb-hint cb-cut">{row.tools.join(', ')}</span></td>
               <td className="r cb-breakdown-b">{wholeText(row.calls)}</td>
               {count(row.input, 'cb-breakdown-c')}{count(row.cacheWrite, 'cb-breakdown-c')}{count(row.cacheRead, 'cb-breakdown-c')}
               <td className="r cb-breakdown-d">{formatCompact(row.output)}{row.thinking ? <span className="cb-hint cb-breakdown-under">{t('next.breakdown.thinking', { tokens: formatCompact(row.thinking) })}</span> : null}</td>
@@ -65,7 +65,7 @@ export function TokensCard({ models, lost, ways }: { models: BreakdownBlock['mod
           ))}
         </tbody>
       </table>
-      {rows.length > shown.length && <p className="cb-further"><button type="button" className="cb-link" onClick={() => setAll(true)}>{t('next.sess.rest', { count: wholeText(rows.length - shown.length) })}</button></p>}
+      {more}
     </Card>
   )
 }
@@ -151,10 +151,7 @@ export function NotesCard({ data, ways }: { data: MenubarPayload; ways: Ways }) 
   return (
     <Card title={title} hint={unpriced.length ? t('next.breakdown.notes.title') : undefined}>
       {notes.map(note => (
-        <div key={note.id} className="cb-setting">
-          <div><b>{note.title}</b><small>{note.text}</small></div>
-          {note.open && <button type="button" className="cb-link" onClick={note.open[1]}>{note.open[0]}</button>}
-        </div>
+        <Row key={note.id} name={note.title} hint={note.text}>{note.open && <button type="button" className="cb-link" onClick={note.open[1]}>{note.open[0]}</button>}</Row>
       ))}
     </Card>
   )
