@@ -2437,11 +2437,14 @@ function hasUsage(session: SessionSummary): boolean {
   return session.apiCalls > 0 || session.totalCostUSD > 0 || session.totalInputTokens + session.totalOutputTokens + session.totalCacheReadTokens + session.totalCacheWriteTokens + session.totalReasoningTokens > 0
 }
 
-/// The session a transcript belongs to by its place: a helper's is the folder it lies in.
-function sessionOfPath(filePath: string): string {
+/// The folder of the session a helper's transcript lies in.
+function sessionFolderOf(filePath: string): string | undefined {
   const at = filePath.lastIndexOf(`${sep}subagents${sep}`)
-  return basename(at < 0 ? filePath : filePath.slice(0, at), '.jsonl')
+  return at < 0 ? undefined : filePath.slice(0, at)
 }
+
+/// The session a transcript belongs to by its place: a helper's is the folder it lies in.
+const sessionOfPath = (filePath: string): string => basename(sessionFolderOf(filePath) ?? filePath, '.jsonl')
 
 const COPY_HEAD_BYTES = 64 * 1024
 
@@ -2598,9 +2601,9 @@ async function scanProjectDirs(
   // A subagent file seen for the first time (a synced folder can deliver it
   // after its parent) holds calls the parent's background calls still include.
   const lateSubagentParents = new Set(discovered.flatMap(({ filePath }, i) => {
-    const at = filePath.lastIndexOf(`${sep}subagents${sep}`)
+    const folder = sessionFolderOf(filePath)
     const known = section.files[filePath] ?? stubs?.get(filePath) ?? cacheHiddenFingerprint(diskCache, 'claude', filePath)
-    return at < 0 || !fingerprints[i] || known ? [] : [`${filePath.slice(0, at)}.jsonl`]
+    return !folder || !fingerprints[i] || known ? [] : [`${folder}.jsonl`]
   }))
   if (stubs?.size && !readOnly) {
     await loadCacheStubs(diskCache, 'claude', discovered.flatMap(({ filePath }, i) => {
@@ -3099,9 +3102,12 @@ async function scanProjectDirs(
     if (classifiedTurns.length === 0 && !isSpawnAnchor) continue
 
     const fileName = basename(filePath, '.jsonl')
-    // A fork copies the helpers too. What one did on there is a helper of the fork, not of the session it started in.
-    const goesOnIn = cachedFile.isSidechain && (cachedFile.copyOrigin as string[] | undefined)?.some(path => allDiscoveredFiles.has(path) && basename(path) === basename(filePath)) ? sessionOfPath(filePath) : undefined
-    const sessionId = goesOnIn ? `${fileName}@${goesOnIn}` : fileName
+    // A helper belongs to the session whose folder holds its file: the rows a fork copied name the one they are from.
+    // What it did on in the fork is a helper of its own.
+    const isListed = (path: string): boolean => allDiscoveredFiles.has(path) || path in section.files
+    const goesOn = cachedFile.isSidechain && (cachedFile.copyOrigin as string[] | undefined)?.some(path => isListed(path) && basename(path) === basename(filePath))
+    const inFolderOf = goesOn || (cachedFile.parentSessionId && isListed(`${sessionFolderOf(filePath)}.jsonl`)) ? sessionOfPath(filePath) : undefined
+    const sessionId = goesOn ? `${fileName}@${inFolderOf}` : fileName
     const projectPath = cachedFile.canonicalCwd ?? claudeSlugFallbackPath(dirName)
     const projectName = cachedFile.canonicalProjectName ?? dirName
     const projectKey = cachedFile.canonicalCwd
@@ -3127,13 +3133,13 @@ async function scanProjectDirs(
       if (cachedFile.title) session.title = cachedFile.title
       else if (openingPrompt) session.openingPrompt = openingPrompt
       if (cachedFile.retainedSince && !allDiscoveredFiles.has(filePath)) session.retained = { since: cachedFile.retainedSince }
-      // Sidechain linkage: carry the parent id (the transcript's internal
-      // `sessionId`, authoritative even when it disagrees with the owning directory
-      // on a resumed session) and derive the agent id from the `agent-<agentId>`
-      // filename. A sidechain whose parent id was never captured stays standalone.
+      // Sidechain linkage: carry the parent id (the session whose folder holds the
+      // transcript, else the one its rows name) and derive the agent id from the
+      // `agent-<agentId>` filename. A sidechain whose parent id was never captured
+      // stays standalone.
       if (cachedFile.isSidechain) {
         session.isSidechain = true
-        const parent = goesOnIn ?? cachedFile.parentSessionId
+        const parent = inFolderOf ?? cachedFile.parentSessionId
         if (parent) session.parentSessionId = parent
         session.agentMetaPath = filePath.replace(/\.jsonl$/, '.meta.json')
         session.agentId = fileName.startsWith('agent-') ? fileName.slice('agent-'.length) : fileName
@@ -3146,7 +3152,7 @@ async function scanProjectDirs(
       if (Object.keys(spawnPrSets).length > 0) session.spawnPrSets = spawnPrSets
       // Provider-recorded parent/child lineage (CB-1, slice 1). Mirrors whatever
       // the install path stored on the cached file; absent when no evidence.
-      if (cachedFile.lineage) session.lineage = goesOnIn ? { ...cachedFile.lineage, parentSessionId: goesOnIn } : cachedFile.lineage
+      if (cachedFile.lineage) session.lineage = inFolderOf ? { ...cachedFile.lineage, parentSessionId: inFolderOf } : cachedFile.lineage
       return session
     }
     const addToProject = (project: CallProject, session: SessionSummary, anchor: boolean): void => {

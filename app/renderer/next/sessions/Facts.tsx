@@ -59,8 +59,9 @@ export function Facts({ row, rows, why, results, workName, onOpen, half }: { row
   const part = listDiffers(row, why), models = why && (part || !split.models.length) ? modelsOf(why) : split.models
   const cache = cacheOf(row, why)
   const helpers = [...row.subagents ?? []].sort((a, b) => b.cost - a.cost), sent = why ? why.turns.flatMap(turn => turn.helpers) : []
+  // The id of one that went on in a forked session ends in that session's.
   const told = new Map(sent.map(helper => [helper.id, helperName(helper)]))
-  const nameOf = (helper: SessionRow) => helper.title || helper.opening || told.get(helper.sessionId) || ''
+  const nameOf = (helper: SessionRow) => helper.title || helper.opening || told.get(helper.sessionId.split('@')[0]!) || ''
   const named = helpers.filter(helper => helper.cost > 0 && nameOf(helper)), nameless = helpers.filter(helper => !nameOf(helper))
   const lines: Array<[key: string, text: ReactNode]> = [
     ['work', split.categories.map(entry => paid > 0 ? `${workName(entry.key)} ${t('next.sess.stood.cost', { amount: amount(entry.cost), share: percentText(entry.cost / paid) })}` : workName(entry.key)).join(', ')],

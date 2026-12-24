@@ -357,8 +357,8 @@ export type SessionSummary = {
   /// OMP nested-agent session-header timestamp.
   agentStartedAt?: string
   /// Claude Code only: for a sidechain (subagent) transcript, the id of the
-  /// session that spawned it (the transcript's internal `sessionId`, which is the
-  /// parent, cross-checked against the owning directory). Lets by-PR attribution
+  /// session that spawned it (the one whose folder holds the transcript, else the
+  /// transcript's internal `sessionId`). Lets by-PR attribution
   /// fold this session's spend into the parent turn that launched it. Undefined
   /// for ordinary (non-sidechain) sessions.
   parentSessionId?: string

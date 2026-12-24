@@ -22,7 +22,7 @@ import { detectOneHourCacheUnused } from './optimize-one-hour-cache.js'
 import { recommendModelDefault, type ModelDefaultRecommendation } from './act/model-defaults.js'
 import { appliedFixGlyph, formatAppliedFix, type AppliedFix } from './act/types.js'
 import { isUserStartedSession, userStartedProjects } from './session-population.js'
-import { countSessions, sessionTool, sessionBillableOutputTokens } from './session-output.js'
+import { countSessions, sessionTool, sessionBillableOutputTokens, transcriptName } from './session-output.js'
 import { sessionCacheHitPercent } from './sessions-report.js'
 import { aggregateFileChurn, buildCoachingNotes, scanUserCorrections, medianTimeToFirstEditMs, worstOneShotCategory, type ReworkedFile } from './workflow-insights.js'
 
@@ -4461,7 +4461,7 @@ export function computeInputCostRate(projects: ProjectSummary[]): number {
 /// the blended input rate, kept for tokens whose session or model is unpriced.
 export type FindingPricing = {
   fallbackRate: number
-  /// Each session's most-called model, by session id.
+  /// Each session's most-called model, by session id and by the name of its file.
   sessionModels: ReadonlyMap<string, string>
   costs: (model: string) => ModelCosts | null
 }
@@ -4480,7 +4480,10 @@ export function findingPricing(projects: ProjectSummary[], fallbackRate: number)
           if (n > bestCount) { best = call.model; bestCount = n }
         }
       }
-      if (best !== undefined) sessionModels.set(session.sessionId, best)
+      if (best === undefined) continue
+      sessionModels.set(session.sessionId, best)
+      const name = transcriptName(session)
+      if (!sessionModels.has(name)) sessionModels.set(name, best)
     }
   }
   const memo = new Map<string, ModelCosts | null>()

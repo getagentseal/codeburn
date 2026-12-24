@@ -17,7 +17,8 @@ vi.mock('../src/fs-utils.js', async (importOriginal) => {
   }
 })
 
-import { buildOptimizeJsonReport, detectSessionOutliers, findContextBloatCandidates, findLowWorthCandidates } from '../src/optimize.js'
+import { projectSessionIds, scanSelfCorrections } from '../src/compare-stats.js'
+import { buildOptimizeJsonReport, detectSessionOutliers, findContextBloatCandidates, findingPricing, findLowWorthCandidates } from '../src/optimize.js'
 import { clearSessionCache, isSessionHydrationComplete, parseAllSessions, withColdFirstPaintFloor } from '../src/parser.js'
 import { clearLoadCacheMemo, clearShardMemo } from '../src/session-cache.js'
 import type { DateRange, ProjectSummary } from '../src/types.js'
@@ -515,6 +516,33 @@ describe.each(VARIANTS)('a message belongs to the session it was written in ($ol
     await write(join(older, 'subagents', 'agent-x1'), ...helper(3))
     const projects = await load()
     expect(bySession(projects)).toEqual({ [older]: ['m1'], [newer]: ['f1'], 'agent-x1': ['h1', 'h2', 'h3'] })
+  })
+
+  it('and what a helper did on in the fork stays with the fork when the original is deleted', async () => {
+    const side = { isSidechain: true, agentId: 'x1' }, HELPER = as(older, [prompt('2026-05-01T10:01:00Z', 'look'), reply('h1', '2026-05-01T10:01:01Z')], side)
+    const wrong = JSON.parse(reply('h2', '2026-07-02T10:00:00Z')) as { message: { content: unknown[] } }
+    wrong.message.content = [{ type: 'text', text: 'I was wrong.' }]
+    for (const id of [newer, older]) await mkdir(join(dir, id, 'subagents'), { recursive: true })
+    await write(older, ...as(older, ROWS))
+    await write(join(older, 'subagents', 'agent-x1'), ...HELPER)
+    await settle()
+    await write(newer, ...as(older, ROWS), ...as(newer, FORKED))
+    await write(join(newer, 'subagents', 'agent-x1'), ...HELPER, ...as(newer, [prompt('2026-07-02T09:59:00Z', 'go on'), JSON.stringify(wrong)], side))
+    const helpers = (projects: ProjectSummary[]) => projects.flatMap(p => p.sessions).filter(s => s.isSidechain).map(s => [s.sessionId, s.parentSessionId, s.lineage?.parentSessionId]).sort()
+    const both = [['agent-x1', older, older], [`agent-x1@${newer}`, newer, newer]]
+    expect(helpers(await load())).toEqual(both)
+    startFromDisk()
+    expect(helpers((await withColdFirstPaintFloor(WIDE.start, () => parseAllSessions(undefined, 'claude'), true, true)).result)).toEqual(both)
+    const july = await load(JULY)
+    expect(helpers(july)).toEqual(both.slice(1))
+    expect((await scanSelfCorrections([dir], projectSessionIds(july), JULY)).get(SONNET)).toBe(1)
+    expect(findingPricing(july, 0).sessionModels.get('agent-x1')).toBe(SONNET)
+    await rm(join(dir, older), { recursive: true })
+    await rm(join(dir, `${older}.jsonl`))
+    for (const projects of [await load(), await load(), await loadFresh()]) {
+      expect(helpers(projects)).toEqual([['agent-x1', newer, newer]])
+      expect(bySession(projects)).toEqual({ [newer]: ['m1', 'f1'], 'agent-x1': ['h1', 'h2'] })
+    }
   })
 })
 
