@@ -10,7 +10,9 @@ type PriceRates = { input?: number; output?: number; cacheRead?: number; cacheCr
 
 async function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
   const res = (await ipcRenderer.invoke(channel, ...args)) as Envelope<T>
-  if (res.ok) return res.value
+  // An object handed to the page is a copy, so where an answer came from can only
+  // travel around it. renderer/lib/ipc.ts takes it off again.
+  if (res.ok) return (res.source ? { answer: res.value, source: res.source, reason: res.reason, asOf: res.asOf } : res.value) as T
   // Reject with a plain object so `kind` is preserved (Error subclasses lose
   // custom fields when cloned across worlds).
   return Promise.reject(res.error)
@@ -35,7 +37,7 @@ const bridge = {
   getModels: (period: string, provider: string, byTask: boolean, range?: DateRange, background?: boolean) => invoke('codeburn:getModels', period, provider, byTask, range, background),
   getSessions: (period: string, provider: string, range?: DateRange, background?: boolean) => invoke('codeburn:getSessions', period, provider, range, background),
   getSessionsContributions: (period: string, provider: string, range?: DateRange, background?: boolean) => invoke('codeburn:getSessionsContributions', period, provider, range, background),
-  getSessionWhy: (id: string) => invoke('codeburn:getSessionWhy', id),
+  getSessionWhy: (id: string, part?: 'stored' | 'pr-work' | number) => invoke('codeburn:getSessionWhy', id, part),
   getCompareModels: (period: string, provider: string, background?: boolean) => invoke('codeburn:getCompareModels', period, provider, background),
   getCompare: (period: string, provider: string, modelA: string, modelB: string) => invoke('codeburn:getCompare', period, provider, modelA, modelB),
   getPeriodCompare: (rangeA: DateRange, rangeB: DateRange, provider: string, background?: boolean) => invoke('codeburn:getPeriodCompare', rangeA, rangeB, provider, background),

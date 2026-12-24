@@ -838,6 +838,10 @@ export type WhyTurn = {
   /** How often the prompt was run (Grok Build), when more than once. */
   attempts?: number
   truncatedSteps?: number
+  /** Its steps and helpers are left out; `getSessionWhy(id, i)` gives them. */
+  later?: true
+  /** Opened by itself, it was still too large for the detail of every step. */
+  detailsOmitted?: true
 }
 type WhyBase = { id: string; turn?: number; step?: number; usd: number | null; share: number | null }
 export type WhyFinding = WhyBase & (
@@ -882,7 +886,11 @@ export type SessionWhy = {
   context?: { used: number; window: number | null; parts: Array<{ id: string; label: string; tokens: number }> }
   /** The goal set in the chat (Grok Build). */
   goal?: { objective: string; status: string; activeMs: number; continuations: number }
+  /** The log is deleted. This is what the database holds of it, without its text. */
+  textGone?: true
 }
+/** What the database alone says of a session whose log takes long to read, as of its last update. */
+export type SessionFacts = Pick<SessionWhy, 'sessionId' | 'title' | 'project' | 'startedAt' | 'endedAt' | 'cost' | 'backgroundCost' | 'calls' | 'parts' | 'tokens' | 'models' | 'helperCost' | 'helperCount'>
 export type WhyPrWork = {
   opened: Array<{ url: string; at: string; head: string | null; followUpRounds: number | null; followUpPushes: number }>
   reviewRuns: Array<{ helperId: string; description: string; models: string[]; cost: number; pr: number | null }>
@@ -1227,6 +1235,8 @@ export type ScanProgressEvent =
   /** Proof of life during a silent parse phase; carries nothing else. */
   | { kind: 'keepalive' }
   | { kind: 'done' }
+  /** A screen waits until the usage database has read the older history. `fills`: it is filled for the first time. */
+  | { kind: 'older'; waits: boolean; fills?: boolean }
 
 /** Update-availability status from the main process (app/electron/updates.ts). */
 export type UpdateStatus = {
@@ -1404,6 +1414,9 @@ export interface CodeburnBridge {
   getSessionsContributions(period: Period, provider: string, range?: DateRange, background?: boolean): Promise<SessionDrillRow[]>
   /** One Claude Code session's cost diagnosis, read on demand (`sessions --id <id> --why`). */
   getSessionWhy(id: string): Promise<SessionWhy>
+  getSessionWhy(id: string, part: 'stored'): Promise<SessionFacts | null>
+  getSessionWhy(id: string, part: 'pr-work'): Promise<WhyPrWork | null>
+  getSessionWhy(id: string, part: number): Promise<WhyTurn | null>
   getCompareModels(period: Period, provider: string, background?: boolean): Promise<ModelStats[]>
   getCompare(period: Period, provider: string, modelA: string, modelB: string): Promise<CompareJsonReport>
   /** Cohort mode facets: models, canonical projects, activity categories. */

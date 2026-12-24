@@ -539,6 +539,7 @@ alongside those bucketed counts.
 | `mcpServers`, `skills`, `tools` | Up to 12 names each with a call-count bucket: `0`, `1-10`, `10-100`, `100-1k`, `1k+` |
 | `sessions` | Session count bucket, and median session length as a bucket: `<5`, `5-15`, `15-60`, `60-240`, `240+` minutes |
 | `efficiency` | Cache hit rate and retry tax as shares of the total, to two decimals |
+| `database` | Desktop app only, once it uses its usage database: how the database stands as one word (`ready`, `behind`, `filling`, `missing`, `off`, `stopped`, `newer`, `closed`, `network`, `absent`), its size as a range, and how many sessions, sessions whose log is gone, files set aside, answers from the database and from the logs (with the reason as one word of a fixed list), failures and stops of its worker, rebuilds (`price`, `zone`, `settings`, `version`) and checked answers (equal, different, skipped) there were since this version first ran, each as a range: `0`, `1-10`, `10-100`, `100-1k`, `1k+` |
 
 The other events are name-only:
 

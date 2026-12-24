@@ -62,6 +62,59 @@ export function durationBucket(ms: number): string {
   return '120s+'
 }
 
+/// The same ranges as countBucket in src/telemetry-snapshot.ts.
+/// Buckets: `0`, `1-10`, `10-100`, `100-1k`, `1k+`.
+export function countBucket(n: unknown): string {
+  if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0) return '0'
+  if (n < 10) return '1-10'
+  if (n < 100) return '10-100'
+  if (n < 1000) return '100-1k'
+  return '1k+'
+}
+
+/// Size of the usage database.
+/// Buckets: `<100MB`, `100-500MB`, `500MB-1GB`, `1-3GB`, `3GB+`.
+export function sizeBucket(bytes: number): string {
+  if (bytes < 100e6) return '<100MB'
+  if (bytes < 500e6) return '100-500MB'
+  if (bytes < 1e9) return '500MB-1GB'
+  if (bytes < 3e9) return '1-3GB'
+  return '3GB+'
+}
+
+/// The words the resident serve child has for its usage database: how it stands, and why the logs answered
+/// instead (src/db/standing.ts and src/db/route-reasons.ts). Any other word leaves the machine as `other`.
+export const DATABASE_STATES = ['ready', 'behind', 'filling', 'missing', 'off', 'stopped', 'newer', 'closed', 'network', 'absent']
+export const DATABASE_REASONS = ['absent', 'filling', 'closed', 'newer', 'stopped', 'waiting', 'updating', 'folders', 'session', 'gateway', 'filter', 'days', 'question', 'fault']
+
+type Loose = Record<string, unknown>
+const loose = (value: unknown): Loose => value && typeof value === 'object' ? value as Loose : {}
+
+/// How the usage database does, for the daily snapshot: ranges and the fixed words above, never a path, a name
+/// or a session id. Undefined while the child does not use one.
+export function databaseProps(figures: unknown): Loose | undefined {
+  if (!figures || typeof figures !== 'object') return undefined
+  const raw = figures as Loose
+  const pick = (value: unknown, names: string[]) => Object.fromEntries(names.map(name => [name, countBucket(loose(value)[name])]))
+  const reasons: Record<string, number> = {}
+  for (const [word, n] of Object.entries(loose(raw.reasons))) {
+    const known = DATABASE_REASONS.includes(word) ? word : 'other'
+    if (typeof n === 'number') reasons[known] = (reasons[known] ?? 0) + n
+  }
+  const check = loose(raw.check)
+  return {
+    state: DATABASE_STATES.includes(raw.state as string) ? raw.state : 'other',
+    ...(typeof raw.bytes === 'number' ? { size: sizeBucket(raw.bytes) } : {}),
+    ...(typeof raw.sessions === 'number' ? { sessions: countBucket(raw.sessions), kept: countBucket(raw.kept) } : {}),
+    setAside: countBucket(raw.setAside),
+    answers: pick(raw.answers, ['database', 'logs']),
+    reasons: Object.fromEntries(Object.entries(reasons).map(([word, n]) => [word, countBucket(n)])),
+    worker: pick(raw.worker, ['deaths', 'stops']),
+    rebuilds: pick(raw.rebuilds, ['price', 'zone', 'settings', 'version']),
+    check: { ...pick(check, ['compared', 'different']), skipped: pick(check.skipped, ['logs', 'kept', 'other']) },
+  }
+}
+
 const CLI_ERROR_REASONS: Array<[string, RegExp]> = [
   ['oom', /heap out of memory|ENOMEM|allocation failed/i],
   ['lock-busy', /SQLITE_BUSY|SQLITE_LOCKED|database (?:is |table is )?locked|refresh lock|EBUSY/i],
@@ -168,6 +221,8 @@ type Deps = {
   /** The resident `codeburn serve` child's own totals (app/electron/cli.ts),
    *  which getAppMetrics cannot see. Null while it has not answered. */
   getServeUsage?: () => { cpuSec: number; rssMb: number } | null
+  /** What that child counted of its usage database, exact. Only ranges of it are sent. Null while it uses none. */
+  getServeDatabase?: () => unknown
 }
 
 type QueuedEvent = { name: string; day: string; props: Record<string, unknown> }
@@ -339,6 +394,8 @@ export class Telemetry {
       if (this.state.lastSnapshotDay === day) return
       this.state.lastSnapshotDay = day
       this.save()
+      const database = databaseProps(this.deps.getServeDatabase?.())
+      if (database && props && typeof props === 'object') props = { ...props, database }
     }
     if (this.queue.length >= MAX_QUEUE) {
       if (name !== 'app_close') return

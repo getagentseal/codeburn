@@ -1,6 +1,7 @@
-import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { compressToUTF16, decompressFromUTF16 } from 'lz-string'
 
+import { joinSources, readSource, sourceOf, withSource, type AnswerSource } from '../../electron/answer-source'
 import { normalizeCliError } from '../lib/ipc'
 import { RefreshCadenceContext } from '../lib/refreshCadence'
 import type { CliError } from '../lib/types'
@@ -142,13 +143,14 @@ function readDurableMemo<T>(key: string): { value: T; at: number; durable: true;
       encoding?: string
       at?: number
       generation?: number
+      source?: unknown
     }
     if (parsed.generation !== snapshotGeneration()
       || !Number.isFinite(parsed.at)) return undefined
     if (parsed.encoding === 'lz-utf16' && typeof parsed.data === 'string') {
       const json = decompressFromUTF16(parsed.data)
       if (!json) return undefined
-      return { value: JSON.parse(json) as T, at: parsed.at as number, durable: true, sizeChars: json.length }
+      return { value: withSource(JSON.parse(json) as T, readSource(parsed.source)), at: parsed.at as number, durable: true, sizeChars: json.length }
     }
     // Backward-compatible read of the short-lived uncompressed development
     // format; the next success rewrites it compressed.
@@ -189,7 +191,10 @@ function memoSet(key: string, value: unknown, at = Date.now()): void {
     if (json === undefined) return
     if (json.length > MAX_SNAPSHOT_SOURCE_CHARS) return
     const generation = snapshotGeneration()
-    const fingerprint = snapshotFingerprint(json)
+    // The same figures from another source are saved again, so a saved label
+    // never names a source the last answer did not come from.
+    const source = sourceOf(value)
+    const fingerprint = snapshotFingerprint(json) + (source ? `:${source.source}:${source.reason ?? ''}` : '')
     const storageKey = snapshotStorageKey(key)
     const previous = snapshotHeader(storage.getItem(storageKey))
     // Polls commonly return byte-identical reports. Keep the existing durable
@@ -200,6 +205,7 @@ function memoSet(key: string, value: unknown, at = Date.now()): void {
       at,
       generation,
       fingerprint,
+      source,
       encoding: 'lz-utf16',
       data: compressToUTF16(json),
     })
@@ -272,6 +278,39 @@ const clearListeners = new Set<() => void>()
 /** Run `listener` whenever the memo is emptied, for results held outside it. */
 export function onPolledMemoClear(listener: () => void): void {
   clearListeners.add(listener)
+}
+
+// The reports whose rows are on screen, for screens that show more than the one
+// report their name stands for (Models by task, Audit, the two Compare modes).
+const shownReports = new Map<string, number>()
+
+function countShown(key: string, delta: 1 | -1): void {
+  const count = (shownReports.get(key) ?? 0) + delta
+  if (count > 0) shownReports.set(key, count)
+  else shownReports.delete(key)
+  for (const listener of inFlightListeners) listener()
+}
+
+function shownSource(selected: readonly string[]): AnswerSource | undefined {
+  // A report without an answer yet has nothing on screen to describe. Limits
+  // come from the provider itself, never from the resident server.
+  const loaded = (shownReports.size > 0 ? [...shownReports.keys()] : selected)
+    .filter(key => !key.startsWith('quota|'))
+    .map(key => memoGet(key))
+    .filter(entry => entry !== undefined)
+  // A saved answer dated ahead of the clock has no time to go by (polledMemoSavedAt).
+  if (loaded.some(entry => entry.durable && entry.at > Date.now() + 60_000)) return undefined
+  return joinSources(loaded.map(entry => sourceOf(entry.value)))
+}
+
+/** Where the figures on screen came from and how old they are, or null when a
+ *  server does not say. `selected` are the reports of the open section. Only the
+ *  caller draws again when this changes, and only then: it reads the memo and
+ *  asks for nothing. */
+export function usePolledSource(selected: readonly string[]): AnswerSource | null {
+  const read = () => JSON.stringify(shownSource(selected) ?? null)
+  const current = useSyncExternalStore(subscribeInFlight, read, read)
+  return useMemo(() => JSON.parse(current) as AnswerSource | null, [current])
 }
 
 /** Test-only: clear the module-level memo between renders so cached results from
@@ -363,6 +402,9 @@ export function polledMemoSavedAt(key: string): number | null {
  *
  * `memoKey` opts into the instant-switch memo above.
  *
+ * `shown` marks this report as the one whose rows are on screen, for the source
+ * line in the footer.
+ *
  * `cadence` picks the refresh speed. 'live' (the default, and what every caller
  * that passes nothing gets) is the user's chosen cadence from Settings.
  * `{ slowMs }` is a SLOW request: mount, deps change and refresh() still fetch
@@ -376,6 +418,7 @@ export function usePolled<T>(
     intervalMs?: number | null
     enabled?: boolean
     memoKey?: string
+    shown?: boolean
     cadence?: 'live' | { slowMs: number }
   } = {},
 ): Polled<T> {
@@ -523,6 +566,14 @@ export function usePolled<T>(
     // fires immediately.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, memoKey, ...deps])
+
+  // Before the paint, so the footer never describes the screen that was there before.
+  const shownKey = opts.shown && enabled ? memoKey : undefined
+  useLayoutEffect(() => {
+    if (shownKey === undefined) return
+    countShown(shownKey, 1)
+    return () => countShown(shownKey, -1)
+  }, [shownKey])
 
   // FETCHING. Mount, and every change of the fetcher itself (deps, `enabled`,
   // `memoKey`). Deliberately NOT keyed on the cadence: changing how OFTEN to

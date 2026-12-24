@@ -123,7 +123,7 @@ function ClassicCompare({
   const models = usePolled<ModelStats[]>(
     () => codeburn.getCompareModels(period, provider),
     [period, provider, refreshToken],
-    { enabled: ready, memoKey: reportMemoKey('comparemodels', period, provider) },
+    { enabled: ready, memoKey: reportMemoKey('comparemodels', period, provider), shown: true },
   )
   const [modelA, setModelA] = useState<string | null>(null)
   const [modelB, setModelB] = useState<string | null>(null)
@@ -226,7 +226,7 @@ function CompareReport({
   const report = usePolled<CompareJsonReport>(
     () => codeburn.getCompare(period, provider, modelA, modelB),
     [period, provider, modelA, modelB, refreshToken],
-    { memoKey: reportMemoKey('compare', period, provider, null, `${modelA}|${modelB}`) },
+    { memoKey: reportMemoKey('compare', period, provider, null, `${modelA}|${modelB}`), shown: true },
   )
 
   useEffect(() => {
@@ -410,7 +410,7 @@ function CohortCompare({
   const facets = usePolled(
     () => codeburn.getCompareCohortModels(period, provider, range ?? undefined),
     [period, provider, range?.from, range?.to, refreshToken],
-    { enabled: ready, memoKey: reportMemoKey('cohortmodels-v2', period, provider, range) },
+    { enabled: ready, memoKey: reportMemoKey('cohortmodels-v2', period, provider, range), shown: true },
   )
 
   const [modelA, setModelA] = useState<string | null>(null)
@@ -441,6 +441,7 @@ function CohortCompare({
     {
       enabled: ready && listed(modelA) && listed(modelB) && modelA !== modelB,
       memoKey: reportMemoKey('cohort-v2', period, provider, range, JSON.stringify([modelA, modelB, project, category])),
+      shown: true,
     },
   )
 

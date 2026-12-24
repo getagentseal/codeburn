@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, Fragment, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 
 import { ChartTip } from '../components/ChartTip'
 import { cliErrorDisplay } from '../components/CliErrorPanel'
@@ -8,13 +8,13 @@ import { SegTabs } from '../components/SegTabs'
 import { SectionSkeleton } from '../components/Skeleton'
 import { Usd } from '../components/Usd'
 import { Icon, type IconName } from '../components/icons'
+import { useSessionWhy } from '../hooks/useSessionWhy'
 import { t } from '../i18n'
 import { formatAxisMoney, niceTicks } from '../lib/chartAxis'
 import { formatCompact, formatDayLong, formatUsd, formatUsdDifference, shortenProjectPath } from '../lib/format'
 import type { InvestigationFilters } from '../lib/investigation'
-import { codeburn, normalizeCliError } from '../lib/ipc'
 import { added, at, context, formatStepDuration, type ModelStep, offset, type Request, requestsOf, span, storyMarkdown, storyOf, type StoryKind, tookOf, type ToolRef, toolName } from '../lib/story'
-import type { CliError, SessionDrillRow, SessionWhy, WhyAgent, WhyFinding, WhyParts, WhyPrWork, WhyStep, WhyTokens, WhyTurn } from '../lib/types'
+import type { CliError, SessionDrillRow, SessionFacts, SessionWhy, WhyAgent, WhyFinding, WhyParts, WhyPrWork, WhyStep, WhyTokens, WhyTurn } from '../lib/types'
 
 /** Claude Code main sessions are `<uuid>.jsonl`, Antigravity conversations `<uuid>.db` and Copilot CLI sessions `<uuid>/events.jsonl`; `--why` resolves those. Grok Build chats say so themselves, as its older ones cannot be laid out. */
 const CLAUDE_SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -301,9 +301,13 @@ function Pre({ text, mark, tail = false }: { text: string; mark?: (line: string)
   )
 }
 
+/** The log is deleted, and with it what the steps said. */
+const TextGone = createContext(false)
+
 const diffMark = (l: string) => (l.startsWith('@@') || l.startsWith('… ') ? 'dim' : l.startsWith('+') ? 'add' : l.startsWith('-') ? 'del' : '')
 
 function StepDetail({ step }: { step: WhyStep }) {
+  const gone = useContext(TextGone)
   if (step.kind === 'model') {
     return (
       <div className="sv-sd">
@@ -319,7 +323,8 @@ function StepDetail({ step }: { step: WhyStep }) {
     ? <p className="sv-sd-err">{[err.exitCode !== null ? t('sessions.why.step.exit', { code: err.exitCode }) : '', err.cause ?? ''].filter(Boolean).join(' · ')}</p>
     : null
   const causeMark = (l: string) => (err?.cause && l.trim() === err.cause ? 'hl' : '')
-  if (!d) return <div className="sv-sd">{head(step.name, step.label)}<p className="sv-sd-desc">{t('sessions.why.step.omitted')}</p></div>
+  if (!d) return <div className="sv-sd">{head(step.name, step.label)}<p className="sv-sd-desc">{t(gone ? 'sessions.why.step.gone' : 'sessions.why.step.omitted')}</p></div>
+  const nothing = t(gone ? 'sessions.why.step.gone' : 'sessions.why.step.noOutput')
   if (step.name === 'Bash') {
     return (
       <div className="sv-sd">
@@ -328,7 +333,7 @@ function StepDetail({ step }: { step: WhyStep }) {
         {errLine}
         <Pre text={d.command ?? ''} />
         <div className="sv-sd-sub">{t('sessions.why.step.output')}</div>
-        <Pre text={d.output || t('sessions.why.step.noOutput')} mark={causeMark} tail />
+        <Pre text={d.output || nothing} mark={causeMark} tail />
       </div>
     )
   }
@@ -365,9 +370,9 @@ function StepDetail({ step }: { step: WhyStep }) {
       {head(step.name, step.label)}
       {errLine}
       <div className="sv-sd-sub">{t('sessions.why.step.input')}</div>
-      <Pre text={d.input ?? ''} />
+      <Pre text={d.input ?? (gone ? nothing : '')} />
       <div className="sv-sd-sub">{t('sessions.why.step.result')}</div>
-      <Pre text={d.output || t('sessions.why.step.noOutput')} mark={causeMark} tail />
+      <Pre text={d.output || nothing} mark={causeMark} tail />
     </div>
   )
 }
@@ -727,30 +732,53 @@ function PrWorkPanel({ work }: { work: WhyPrWork }) {
   )
 }
 
+function FigureRow({ of }: { of: SessionFacts }) {
+  return (
+    <div className="sv-figure-row">
+      <span className="sv-figure"><Usd value={of.cost} tokens={{ inputTokens: of.tokens.input, outputTokens: of.tokens.output, cacheReadTokens: of.tokens.cacheRead, cacheWriteTokens: of.tokens.cacheWrite, calls: of.calls }} /></span>
+      <span className="sv-figure-sub">
+        {t('sessions.why.thisSession')}
+        {of.backgroundCost !== undefined && <> · <span title={t('sessions.why.backgroundTip')}>{t('sessions.why.background', { amount: formatUsd(of.backgroundCost) })}</span></>}
+        {of.helperCount > 0 && <> · <b>{plural('sessions.why.plusHelpers', of.helperCount, { amount: formatUsd(of.helperCost) })}</b></>}
+      </span>
+    </div>
+  )
+}
+
+function CallsAndClock({ of }: { of: SessionFacts }) {
+  const durationMs = Date.parse(of.endedAt) - Date.parse(of.startedAt)
+  return (
+    <>
+      <span><b>{of.calls}</b> {t(`sessions.why.kpi.calls.${of.calls === 1 ? 'one' : 'other'}`)}</span>
+      {durationMs > 0 && <span><b>{formatStepDuration(durationMs)}</b> {t('sessions.why.kpi.wall')}</span>}
+    </>
+  )
+}
+
+/** A log that takes seconds to read: what is known of the session until then. */
+function StoredFacts({ facts }: { facts: SessionFacts }) {
+  return (
+    <section className="sv-verdict" aria-label={t('sessions.why.verdict.label')}>
+      <FigureRow of={facts} />
+      <p className="sv-lead">{t('sessions.why.stored')}</p>
+      <p className="sv-note">{partsLine(facts.parts, facts.tokens, facts.calls)}</p>
+      <p className="sv-note">{facts.models.map(m => `${m.model} ${formatUsd(m.cost)}`).join(' · ')}</p>
+      <div className="sv-kpis"><CallsAndClock of={facts} /></div>
+    </section>
+  )
+}
+
 export function SessionView({ row, filters, medianCost, onBack }: {
   row: SessionDrillRow
   filters: InvestigationFilters
   medianCost?: number
   onBack: () => void
 }) {
-  const [state, setState] = useState<{ data: SessionWhy | null; error: CliError | null }>({ data: null, error: null })
   const [filter, setFilter] = useState<'flag' | 'all'>('flag')
   const [openTurn, setOpenTurn] = useState<number | null>(null)
   const [openStep, setOpenStep] = useState<number | null>(null)
   const [allFindings, setAllFindings] = useState(false)
-
-  // On demand, never memoized: the payload carries transcript text.
-  useEffect(() => {
-    let live = true
-    setState({ data: null, error: null })
-    codeburn.getSessionWhy(row.sessionId).then(
-      data => { if (live) setState({ data, error: null }) },
-      err => { if (live) setState({ data: null, error: normalizeCliError(err) }) },
-    )
-    return () => { live = false }
-  }, [row.sessionId])
-
-  const why = state.data
+  const { facts, why, error, prWork, prompt } = useSessionWhy(row, openTurn)
   const byTurn = useMemo(() => {
     const map = new Map<number, WhyFinding[]>()
     for (const f of why?.findings ?? []) if (f.turn) map.set(f.turn, [...(map.get(f.turn) ?? []), f])
@@ -772,7 +800,7 @@ export function SessionView({ row, filters, medianCost, onBack }: {
       setOpenTurn(first.turn)
       setOpenStep(first.step ?? null)
     }
-  }, [why])
+  }, [row.sessionId, why !== null])
 
   const title = row.title || shortenProjectPath(row.project)
   const header = (
@@ -792,24 +820,22 @@ export function SessionView({ row, filters, medianCost, onBack }: {
   )
 
   if (!why) {
-    if (state.error) {
-      const display = cliErrorDisplay(state.error)
+    if (error) {
       return (
         <div className="sv">
           {header}
-          <Panel title={t('sessions.why.error')}><p className="sv-error">{display.message}</p></Panel>
+          <Panel title={t('sessions.why.error')}><p className="sv-error">{cliErrorDisplay(error).message}</p></Panel>
           {details}
         </div>
       )
     }
-    return <div className="sv">{header}<SectionSkeleton label={t('sessions.why.loading')} rows={6} chart /></div>
+    return <div className="sv">{header}{facts && <StoredFacts facts={facts} />}<SectionSkeleton label={t('sessions.why.loading')} rows={6} chart /></div>
   }
 
   const flaggedTurns = why.turns.filter(x => byTurn.has(x.i))
   const listTurns = filter === 'flag' ? flaggedTurns : why.turns
   const maxTurn = Math.max(...why.turns.map(x => x.cost), 0)
   const findings = allFindings ? why.findings : why.findings.slice(0, FINDINGS_SHOWN)
-  const durationMs = Date.parse(why.endedAt) - Date.parse(why.startedAt)
   const r = why.rules
   const ownTurns = row.turns - (row.subagents ?? []).reduce((sum, entry) => sum + entry.turns, 0)
 
@@ -818,14 +844,8 @@ export function SessionView({ row, filters, medianCost, onBack }: {
       {header}
 
       <section className="sv-verdict" aria-label={t('sessions.why.verdict.label')}>
-        <div className="sv-figure-row">
-          <span className="sv-figure"><Usd value={why.cost} tokens={{ inputTokens: why.tokens.input, outputTokens: why.tokens.output, cacheReadTokens: why.tokens.cacheRead, cacheWriteTokens: why.tokens.cacheWrite, calls: why.calls }} /></span>
-          <span className="sv-figure-sub">
-            {t('sessions.why.thisSession')}
-            {why.backgroundCost !== undefined && <> · <span title={t('sessions.why.backgroundTip')}>{t('sessions.why.background', { amount: formatUsd(why.backgroundCost) })}</span></>}
-            {why.helperCount > 0 && <> · <b>{plural('sessions.why.plusHelpers', why.helperCount, { amount: formatUsd(why.helperCost) })}</b></>}
-          </span>
-        </div>
+        <FigureRow of={why} />
+        {why.textGone && <p className="sv-note">{t('sessions.why.textGone')}</p>}
         {Math.abs(why.cost + why.helperCost - row.cost) > 0.005 && <p className="sv-note">{t('sessions.why.periodNote', { amount: formatUsd(row.cost) })}</p>}
         <p className="sv-lead">{verdict(why)}</p>
         {why.goal && (
@@ -835,8 +855,7 @@ export function SessionView({ row, filters, medianCost, onBack }: {
         )}
         <div className="sv-kpis">
           <span><b>{why.turns.length}</b> {t(`sessions.why.kpi.prompts.${why.turns.length === 1 ? 'one' : 'other'}`)}{why.turns.length !== ownTurns && <small className="sv-kpi-note">{t('sessions.why.kpi.promptsNote', { turns: ownTurns })}</small>}</span>
-          <span><b>{why.calls}</b> {t(`sessions.why.kpi.calls.${why.calls === 1 ? 'one' : 'other'}`)}</span>
-          {durationMs > 0 && <span><b>{formatStepDuration(durationMs)}</b> {t('sessions.why.kpi.wall')}</span>}
+          <CallsAndClock of={why} />
           <span><b>{why.findings.length}</b> {t('sessions.why.kpi.flags')}</span>
         </div>
       </section>
@@ -866,7 +885,9 @@ export function SessionView({ row, filters, medianCost, onBack }: {
         </ul>
       </details>
 
-      {why.prWork && (why.prWork.opened.length > 0 || why.prWork.reviewRuns.length > 0) && <PrWorkPanel work={why.prWork} />}
+      {prWork === undefined && <p className="sv-note">{t('sessions.why.pr.loading')}</p>}
+      {prWork && ('kind' in prWork ? <p className="sv-note">{t('sessions.why.pr.failed')} {cliErrorDisplay(prWork).message}</p>
+        : (prWork.opened.length > 0 || prWork.reviewRuns.length > 0) && <PrWorkPanel work={prWork} />)}
 
       {why.context && <ContextPanel context={why.context} />}
 
@@ -916,14 +937,16 @@ export function SessionView({ row, filters, medianCost, onBack }: {
                   </span>
                   <span className="sv-tr-dur">{formatStepDuration(turn.wallMs)}</span>
                 </button>
-                {isOpen && <PromptDetail turn={turn} findings={fs} why={why} openStep={openStep} onStep={setOpenStep} />}
+                {isOpen && (!prompt ? <div className="sv-td"><p className="sv-note">{t('sessions.why.prompts.loading')}</p></div>
+                  : 'kind' in prompt ? <div className="sv-td"><p className="sv-note">{t('sessions.why.prompts.failed')} {cliErrorDisplay(prompt).message}</p></div>
+                    : <TextGone value={why.textGone === true}><PromptDetail turn={prompt} findings={fs} why={why} openStep={openStep} onStep={setOpenStep} /></TextGone>)}
               </div>
             </Fragment>
           )
         })}
       </Panel>
 
-      {why.detailsOmitted && <p className="sv-note">{t('sessions.why.step.omitted')}</p>}
+      {(why.detailsOmitted || prompt && 'detailsOmitted' in prompt) && <p className="sv-note">{t('sessions.why.step.omitted')}</p>}
       {details}
     </div>
   )

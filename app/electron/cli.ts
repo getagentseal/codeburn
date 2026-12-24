@@ -3,6 +3,8 @@ import { accessSync, constants, existsSync, readdirSync, readFileSync, statSync,
 import { homedir, platform } from 'node:os'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
 
+import { readSource, withSource } from './answer-source'
+
 // Runs entirely in the Electron main process. This module must NOT import
 // `electron` so it stays unit-testable in a plain node environment.
 
@@ -112,6 +114,13 @@ class ServeAnswerTooLarge extends CliError {
 export class Superseded extends CliError {
   constructor() { super('superseded', 'codeburn read superseded') }
 }
+/** What the server of the database said when it left a question to the logs. No reason for one it never takes. */
+type Told = { source?: unknown; reason?: unknown }
+/** The server of the database says that a question is one for the logs. */
+class ForLogs extends CliError {
+  /** `later`: not before the database is filled. `fills`: for the first time. */
+  constructor(readonly told: Told, readonly later: boolean, readonly fills = false) { super('nonzero', 'codeburn answers this from the logs') }
+}
 // A cold-cache CLI spawn costs seconds at ~120% CPU; letting every poll +
 // prefetch launch at once saturates the machine. Cap how many children run
 // concurrently — the rest queue and drain as slots free (interactive first).
@@ -119,7 +128,8 @@ const MAX_CONCURRENT_CLI = 2
 
 // Every live child so `before-quit` can reap them (Electron does not on macOS).
 const activeChildren = new Set<ChildProcess>()
-type Lane = { priority: SpawnPriority; stale?: () => boolean }
+/** `later`: nobody waits for it, so it may wait until the usage database is filled. */
+type Lane = { priority: SpawnPriority; stale?: () => boolean; later?: boolean }
 // `join` answers false when the waiting read it would share was just dropped.
 const readInflight = new Map<string, { flight: Promise<unknown>; join?: (lane: Lane) => boolean }>()
 // Successful mutations advance the epoch before their promise resolves. A read
@@ -255,8 +265,7 @@ function releaseSlot(): void {
 /** Detach every owned child and cancel anything still queued for a slot. */
 function takeAllChildren(): ChildProcess[] {
   const children = new Set(activeChildren)
-  const resident = serveClient?.destroy()
-  if (resident) children.add(resident)
+  for (const resident of serveClient?.destroy() ?? []) children.add(resident)
   serveClient = null
   activeChildren.clear()
   // A queued waiter has no child to reap, so releaseSlot never fires for it;
@@ -764,10 +773,13 @@ async function runScheduledCli(
 //    used by a one-shot cold start;
 //  - a child left idle for CODEBURN_SERVE_IDLE_MS retires; the next request
 //    restarts one through the same lazy path a crash uses;
-//  - any serve failure falls back to a normal spawn for that call;
+//  - any serve failure falls back to a normal spawn for that call, and so does
+//    what serve refuses: compare-periods when the database does not answer it;
 //  - three child deaths (watchdog kills included) with no answer between them
 //    disable serve for this app run; any answer resets that count.
-const SERVE_ROUTED = new Set(['status', 'models', 'sessions', 'compare', 'spend', 'optimize', 'audit', 'report'])
+/** The session page asks for its parts one by one. The server has them from the database or refuses, and puts none of this text into its memo. */
+const asksSessionPage = (args: string[]): boolean => ['--by-prompt', '--prompt', '--pr-work', '--stored'].some(flag => args.includes(flag))
+const SERVE_ROUTED = new Set(['status', 'models', 'sessions', 'compare', 'compare-periods', 'spend', 'optimize', 'audit', 'report'])
 const SERVE_MAX_RESTARTS = 3
 
 type PendingServeRequest = {
@@ -779,6 +791,8 @@ type PendingServeRequest = {
   clear: () => void
   warmsServe: boolean
   decodedBytes: number
+  /** For the server of the logs. */
+  told?: Told
   onStderr?: (chunk: string) => void
 }
 
@@ -786,14 +800,46 @@ type QueuedServeRequest = {
   args: string[]
   timeoutMs: number
   onStderr?: (chunk: string) => void
-  /** One per background caller; the read is dropped only when all of them are stale. */
+  /** One per caller. A read in the background, or one that waits for the usage database, is dropped only when all of them are stale. */
   stales: Array<() => boolean>
+  /** Somebody waits for it, also when it was asked in the background first. */
+  interactive: boolean
+  /** The client that has it now. */
+  owner: ServeClient
+  told?: Told
+  /** Whether all who asked for it can wait for the usage database. */
+  later: boolean
+  /** Since when it does. */
+  waitsSince?: number
   dropped?: true
   resolve: (v: unknown) => void
   reject: (e: Error) => void
 }
 
 const neverStale = () => false
+
+/** Drops a read that nobody waits for any more. */
+const wanted = (entry: QueuedServeRequest): boolean => {
+  if (!entry.stales.every(stale => stale())) return true
+  entry.dropped = true
+  entry.reject(new Superseded())
+  return false
+}
+
+/** The page of a project filter asks again within this, and what the logs hold in memory is gigabytes. */
+const LOGS_IDLE_MS = 120_000
+/** A question that waits for the database is asked again with its first answer and this often, the shorter one when somebody waits for it. */
+const LATER_MS = [30_000, 2_000] as const
+/** Then the logs answer it, however long that takes. */
+const LONGEST_WAIT_MS = 5 * 60_000
+
+type OlderHistory = (waits: boolean, fills: boolean) => void
+let olderHistory: OlderHistory = () => {}
+/** `listener` hears when a screen waits until the usage database has read the older history, and when none does any more. `fills`: it is the first
+ *  fill, so everything waits in the beginning. */
+export function onOlderHistory(listener: OlderHistory): void { olderHistory = listener }
+/** Added to the name of the first server's pid file. */
+const LOGS_PID = '.logs'
 
 class ServeClient {
   private child: ReturnType<typeof spawn> | null = null
@@ -808,6 +854,13 @@ class ServeClient {
   private destroyed = false
   private sending = false
   private interactive: QueuedServeRequest[] = []
+  private forLater: QueuedServeRequest[] = []
+  private laterTimer: NodeJS.Timeout | undefined
+  private saysOlder = false
+  /** Whether it answers from the usage database. One that reads the logs can be busy for minutes. */
+  private fromDatabase = false
+  private fills = false
+  private sent: QueuedServeRequest | undefined
   private background: QueuedServeRequest[] = []
   private idleTimer: NodeJS.Timeout | undefined
   // The renderer stops polling while the window is hidden, so an idle resident
@@ -816,11 +869,16 @@ class ServeClient {
   // the lazy path in spawnCli. 0 (or garbage) keeps the child resident for good.
   // 15 minutes: longer than the slowest cadence a visible window can use (10 min),
   // so only a window nobody is looking at gives the child up.
-  private readonly idleMs = Number(process.env.CODEBURN_SERVE_IDLE_MS ?? 900_000)
+  private readonly idleMs: number
 
-  constructor(private readonly spec: SpawnSpec, private readonly pidFile?: string) {}
+  /** `logs`: the client of a second server, for what the usage database does not answer. While the database is used, the first server
+   *  hands such a question over at once. So a scan of all logs holds up no other answer, and its gigabytes go with that server. */
+  constructor(private readonly spec: SpawnSpec, private readonly pidFile?: string, private readonly logs?: ServeClient) {
+    this.idleMs = Number(process.env.CODEBURN_SERVE_IDLE_MS ?? (logs ? 900_000 : LOGS_IDLE_MS))
+  }
 
   isRunning(): boolean { return this.child !== null }
+  usesDatabase(): boolean { return this.fromDatabase }
   disabled(): boolean { return this.deaths >= SERVE_MAX_RESTARTS }
   isDestroyed(): boolean { return this.destroyed }
 
@@ -860,20 +918,22 @@ class ServeClient {
   private armIdle(): void {
     clearTimeout(this.idleTimer)
     if (!(this.idleMs > 0) || this.pending.size > 0 || !this.child) return
-    this.idleTimer = setTimeout(() => {
-      const child = this.child
-      // A request admitted after the timer was armed clears it, but re-check
-      // anyway: nothing else may kill a child that has work on the wire.
-      if (this.pending.size > 0 || !child) return
-      // Deliberate, like a mutation restart: detach first so the exit event
-      // cannot spend the unexpected-death budget, then close its stdin so it
-      // publishes its held shard window and exits on its own. No restart here —
-      // the next request lazily starts one, and the outgoing child's late exit
-      // is inert once it is no longer `this.child`.
-      this.onDeath(child, false)
-      retireWithFlush(child)
-    }, this.idleMs)
+    this.idleTimer = setTimeout(() => this.rest(), this.idleMs)
     this.idleTimer.unref?.()
+  }
+
+  private rest(): void {
+    const child = this.child
+    // A request admitted after the timer was armed clears it, but re-check
+    // anyway: nothing else may kill a child that has work on the wire.
+    if (this.pending.size > 0 || !child) return
+    // Deliberate, like a mutation restart: detach first so the exit event
+    // cannot spend the unexpected-death budget, then close its stdin so it
+    // publishes its held shard window and exits on its own. No restart here —
+    // the next request lazily starts one, and the outgoing child's late exit
+    // is inert once it is no longer `this.child`.
+    this.onDeath(child, false)
+    retireWithFlush(child)
   }
 
   private onData(child: ReturnType<typeof spawn>, chunk: string): void {
@@ -893,7 +953,7 @@ class ServeClient {
       }
       const line = rawLine.trim()
       if (!line) continue
-      let msg: { id?: number; ready?: boolean; progress?: string; ok?: boolean; refused?: boolean; output?: string; error?: string; usage?: { cpuSec?: number; rssMb?: number } }
+      let msg: { id?: number; ready?: boolean; progress?: string; ok?: boolean; refused?: boolean; beside?: boolean; later?: boolean; fills?: boolean; generation?: { at?: unknown }; output?: string; error?: string; source?: unknown; reason?: unknown; asOf?: unknown; usage?: { cpuSec?: number; rssMb?: number; database?: unknown } }
       try { msg = JSON.parse(line) } catch { continue }
       if (msg.usage) {
         // Kept as a running max: a replaced child's counters restart at zero.
@@ -901,6 +961,7 @@ class ServeClient {
           cpuSec: Math.max(serveUsagePeak?.cpuSec ?? 0, Number(msg.usage.cpuSec) || 0),
           rssMb: Math.max(serveUsagePeak?.rssMb ?? 0, Number(msg.usage.rssMb) || 0),
         }
+        if (msg.usage.database) serveDatabaseFigures = msg.usage.database
       }
       if (msg.ready) continue
       if (typeof msg.id !== 'number') continue
@@ -923,10 +984,15 @@ class ServeClient {
       if (msg.ok && typeof msg.output === 'string') {
         if (waiter.warmsServe) this.warmed = true
         this.deaths = 0
-        try { waiter.resolve(JSON.parse(msg.output)) }
+        this.fromDatabase = msg.source === 'database'
+        if (this.fromDatabase) this.askLaterOnes()
+        // It reads the logs itself again, as when somebody turned the database off.
+        else this.logs?.rest()
+        try { waiter.resolve(withSource(JSON.parse(msg.output), readSource(waiter.told ? { ...waiter.told, asOf: msg.generation?.at } : msg))) }
         catch { waiter.reject(new CliError('bad-json', 'codeburn produced output that was not valid JSON')) }
       } else {
-        waiter.reject(new CliError('nonzero', msg.error ?? 'serve request failed'))
+        if (msg.beside === true) this.fromDatabase = true
+        waiter.reject(msg.beside === true ? new ForLogs({ source: msg.source, reason: msg.reason }, msg.later === true, msg.fills === true) : new CliError('nonzero', msg.error ?? 'serve request failed'))
       }
       this.armIdle()
     }
@@ -977,7 +1043,8 @@ class ServeClient {
     this.parts = []
     this.bufferBytes = 0
     this.warmed = false
-    if (countsTowardBudget) this.deaths += 1
+    // The server of the logs goes by itself when a full pass of the database needs the memory, and only while nobody waits.
+    if (countsTowardBudget && (this.logs || this.pending.size > 0)) this.deaths += 1
     activeChildren.delete(child as never)
     for (const [, waiter] of this.pending) {
       waiter.clear()
@@ -990,6 +1057,7 @@ class ServeClient {
   }
 
   restartAfterMutation(): void {
+    this.fromDatabase = false
     const child = this.child
     if (child) {
       // This is an intentional replacement, not a crash. Detach first so the
@@ -1000,6 +1068,8 @@ class ServeClient {
       this.onDeath(child, false)
       retireWithFlush(child)
     }
+    if (!this.logs) return
+    this.logs.restartAfterMutation()
     this.start()
   }
 
@@ -1010,11 +1080,46 @@ class ServeClient {
   request(args: string[], timeoutMs: number, onStderr: ((chunk: string) => void) | undefined, lane: Lane): { result: Promise<unknown>; join: (lane: Lane) => boolean } {
     let entry!: QueuedServeRequest
     const result = new Promise<unknown>((resolve, reject) => {
-      entry = { args, timeoutMs, onStderr, stales: [lane.stale ?? neverStale], resolve, reject }
+      entry = { args, timeoutMs, onStderr, stales: [lane.stale ?? neverStale], interactive: lane.priority !== 'background', later: lane.later === true, owner: this, resolve, reject }
     })
-    ;(lane.priority === 'background' ? this.background : this.interactive).push(entry)
+    this.queue(entry)
+    return { result, join: next => entry.owner.join(entry, next) }
+  }
+
+  private queue(entry: QueuedServeRequest): void {
+    ;(entry.interactive ? this.interactive : this.background).push(entry)
     this.pump()
-    return { result, join: next => this.join(entry, next) }
+  }
+
+  private keepForLater(entry: QueuedServeRequest): void {
+    if (this.destroyed) return entry.reject(new CliError('nonzero', 'serve not running'))
+    entry.waitsSince ??= performance.now()
+    this.forLater.push(entry)
+    clearTimeout(this.laterTimer)
+    this.laterTimer = setTimeout(() => this.askLaterOnes(), LATER_MS[this.forLater.some(one => !one.later) ? 1 : 0]).unref()
+  }
+
+  private askLaterOnes(): void {
+    clearTimeout(this.laterTimer)
+    this.laterTimer = undefined
+    for (const entry of this.forLater.splice(0).filter(wanted)) (entry.interactive ? this.interactive : this.background).push(entry)
+    this.pump()
+  }
+
+  /** Between two looks a question that waits is on its way for a moment. */
+  private sayOlder(): void {
+    const says = !this.destroyed && [this.sent, ...this.forLater, ...this.interactive, ...this.background].some(entry => entry?.waitsSince !== undefined && !entry.later)
+    if (says === this.saysOlder) return
+    this.saysOlder = says
+    olderHistory(says, this.fills)
+  }
+
+  /** Takes over a question the first server left to the logs. */
+  private adopt(entry: QueuedServeRequest, told: Told): void {
+    entry.owner = this
+    entry.told = told
+    this.start()
+    this.queue(entry)
   }
 
   /** A same-argv caller joined a request. An interactive one takes a waiting
@@ -1022,33 +1127,41 @@ class ServeClient {
    *  selection to the ones keeping it alive. */
   private join(entry: QueuedServeRequest, lane: Lane): boolean {
     if (entry.dropped) return false
-    const at = this.background.indexOf(entry)
-    if (at < 0) return true
-    if (lane.priority === 'background') entry.stales.push(lane.stale ?? neverStale)
-    else {
-      this.background.splice(at, 1)
-      this.interactive.push(entry)
+    if (!lane.later) {
+      entry.later = false
+      if (this.forLater.includes(entry)) this.askLaterOnes()
+    }
+    entry.stales.push(lane.stale ?? neverStale)
+    if (lane.priority !== 'background') {
+      entry.interactive = true
+      const at = this.background.indexOf(entry)
+      if (at >= 0) this.interactive.push(...this.background.splice(at, 1))
     }
     return true
   }
 
   private pump(): void {
-    this.background = this.background.filter(entry => {
-      if (!entry.stales.every(stale => stale())) return true
-      entry.dropped = true
-      entry.reject(new Superseded())
-      return false
-    })
+    this.background = this.background.filter(wanted)
+    this.forLater = this.forLater.filter(wanted)
+    this.sayOlder()
     if (this.sending) return
     const next = this.interactive.shift() ?? this.background.shift()
     if (!next) return
     this.sending = true
-    this.requestNow(next.args, next.timeoutMs, next.onStderr)
-      .then(next.resolve, next.reject)
-      .finally(() => { this.sending = false; this.pump() })
+    this.sent = next
+    this.requestNow(next)
+      .then(next.resolve, error => {
+        if (!(error instanceof ForLogs) || !this.logs) next.reject(error)
+        else if (error.later) {
+          this.fills = error.fills
+          this.keepForLater(next)
+        }
+        else this.logs.adopt(next, error.told)
+      })
+      .finally(() => { this.sending = false; this.sent = undefined; this.pump() })
   }
 
-  private requestNow(args: string[], timeoutMs: number, onStderr?: (chunk: string) => void): Promise<unknown> {
+  private requestNow({ args, timeoutMs, onStderr, interactive, told, later, waitsSince }: QueuedServeRequest): Promise<unknown> {
     clearTimeout(this.idleTimer)
     const child = this.child
     if (!child?.stdin) return Promise.reject(new CliError('nonzero', 'serve not running'))
@@ -1075,11 +1188,12 @@ class ServeClient {
         clear: () => { clearTimeout(idleTimer); clearTimeout(ceiling) },
         warmsServe: args[0] === 'status',
         decodedBytes: 0,
+        ...(told ? { told } : {}),
         ...(onStderr ? { onStderr } : {}),
       }
       entry.arm()
       this.pending.set(id, entry)
-      child.stdin!.write(JSON.stringify({ id, args }) + '\n', (err) => {
+      child.stdin!.write(JSON.stringify({ id, args, ...(this.logs && { beside: true, ...(!interactive && { background: true }), ...(later ? { later } : waitsSince !== undefined && performance.now() - waitsSince > LONGEST_WAIT_MS && { later: false }) }) }) + '\n', (err) => {
         if (err) {
           this.pending.delete(id)
           entry.clear()
@@ -1089,14 +1203,17 @@ class ServeClient {
     })
   }
 
-  destroy(): ChildProcess | null {
+  /** Its child and that of the logs, for whoever ends them. */
+  destroy(): ChildProcess[] {
     clearTimeout(this.idleTimer)
     this.destroyed = true
     this.deaths = SERVE_MAX_RESTARTS
+    this.askLaterOnes()
+    const others = this.logs?.destroy() ?? []
     const child = this.child
-    if (!child) return null
+    if (!child) return others
     this.onDeath(child, false)
-    return child
+    return [child, ...others]
   }
 }
 
@@ -1109,6 +1226,13 @@ let serveUsagePeak: { cpuSec: number; rssMb: number } | null = null
 
 export function serveUsage(): { cpuSec: number; rssMb: number } | null {
   return serveUsagePeak
+}
+
+let serveDatabaseFigures: unknown = null
+
+/** What the resident serve child last said of its usage database (src/db/standing.ts), or null while it uses none. */
+export function serveDatabase(): unknown {
+  return serveDatabaseFigures
 }
 
 /** Start the resident serve child without issuing a query. The first real panel
@@ -1129,8 +1253,12 @@ export function startServe(pidFile?: string): void {
     // Only clients that render the indexing indicator may ask for that; this
     // renderer does. One-shot spawns (including the fallback below) never get
     // it — a one-shot cannot converge.
-    spec.env = { ...spec.env, CODEBURN_PROGRESS: '1', CODEBURN_SERVE_PROGRESSIVE: '1' }
-    serveClient = new ServeClient(spec, pidFile)
+    // The Windows Store build stays with the logs: where its package may keep a database is not known yet.
+    const store = (process as NodeJS.Process & { windowsStore?: boolean }).windowsStore === true
+    // MallocLargeCache: macOS otherwise keeps the large blocks a long answer took, some 70 MB, for as long as the child lives.
+    spec.env = { ...spec.env, CODEBURN_PROGRESS: '1', CODEBURN_SERVE_PROGRESSIVE: '1', MallocLargeCache: '0', ...(store ? { CODEBURN_DB: 'off' } : {}) }
+    const logs = new ServeClient({ ...spec, env: { ...spec.env, CODEBURN_DB: 'off', CODEBURN_SERVE_LOGS: '1' } }, pidFile && pidFile + LOGS_PID)
+    serveClient = new ServeClient(spec, pidFile, logs)
   }
   serveClient.start()
 }
@@ -1138,9 +1266,9 @@ export function startServe(pidFile?: string): void {
 /** Replace the resident child with one spawned for the current target, e.g.
  *  after the Node.js it runs on changed. */
 export function restartServe(pidFile?: string): void {
-  const child = serveClient?.destroy()
+  const children = serveClient?.destroy() ?? []
   serveClient = null
-  if (child) retireWithFlush(child)
+  for (const child of children) retireWithFlush(child)
   startServe(pidFile)
 }
 
@@ -1190,6 +1318,11 @@ export function serveCommandMatches(recorded: string, observed: string | null): 
 }
 
 export function reapOrphanServe(pidFile: string): void {
+  reapOrphan(pidFile)
+  reapOrphan(pidFile + LOGS_PID)
+}
+
+function reapOrphan(pidFile: string): void {
   let record: { pid?: unknown; cmd?: unknown; processGroup?: unknown }
   try { record = JSON.parse(readFileSync(pidFile, 'utf-8')) } catch { return }
   try { unlinkSync(pidFile) } catch { /* stale file is harmless */ }
@@ -1239,7 +1372,7 @@ function isServeCompatibleEnv(extraEnv?: NodeJS.ProcessEnv): boolean {
 
 export function spawnCli(
   args: string[],
-  opts: { timeoutMs?: number; onStderr?: (chunk: string) => void; extraEnv?: NodeJS.ProcessEnv; priority?: SpawnPriority; stale?: () => boolean } = {},
+  opts: { timeoutMs?: number; onStderr?: (chunk: string) => void; extraEnv?: NodeJS.ProcessEnv; priority?: SpawnPriority; stale?: () => boolean; left?: () => boolean; later?: boolean } = {},
 ): Promise<unknown> {
   if (shuttingDown) return Promise.reject(new CliError('nonzero', 'codeburn is shutting down'))
   const target = resolveTarget()
@@ -1255,7 +1388,7 @@ export function spawnCli(
   const key = JSON.stringify([generation, spec.bin, ...spec.args])
   const existing = readInflight.get(key)
   const priority = opts.priority ?? 'interactive'
-  const lane: Lane = priority === 'background' ? { priority, stale: opts.stale } : { priority }
+  const lane: Lane = priority === 'background' ? { priority, stale: opts.stale, later: opts.later } : { priority, stale: opts.left }
   // A same-cadence re-poll during a slow cold warmup coalesces onto the one
   // in-flight child (which already carries onStderr); no second cold parse.
   // Coalesced calls settle here, BEFORE queueing, so they never hold a slot.
@@ -1282,7 +1415,10 @@ export function spawnCli(
   // cache warm-up. CODEBURN_PROGRESS is compatible because startServe sets it
   // on the resident child; any other per-call env needs an isolated one-shot.
   // `--why` returns transcript content, which must not land in serve's output memo.
-  if (SERVE_ROUTED.has(args[0] ?? '') && !args.includes('--why') && isServeCompatibleEnv(opts.extraEnv)) {
+  const served = !args.includes('--why') || asksSessionPage(args) && serveClient?.usesDatabase() === true
+  // Only the database has stored figures. Without it the page waits for the logs as before.
+  const bySelf = () => args.includes('--stored') ? Promise.resolve(null) : runScheduledCli(spec, args[0] ?? '', opts.timeoutMs ?? DEFAULT_TIMEOUT_MS, priority, opts.onStderr)
+  if (SERVE_ROUTED.has(args[0] ?? '') && served && isServeCompatibleEnv(opts.extraEnv)) {
     const serve = serveClient
     // Recover lazily from an unexpected child death. start() is synchronous and
     // idempotent, and the client's consecutive-death budget prevents an endlessly
@@ -1295,13 +1431,7 @@ export function spawnCli(
           // App shutdown is terminal: never turn rejected resident requests
           // into brand-new one-shot children after killAll() has reaped them.
           if (serve.isDestroyed() || err instanceof ServeAnswerTooLarge || err instanceof Superseded) throw err
-          return runScheduledCli(
-            spec,
-            args[0] ?? '',
-            opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-            priority,
-            opts.onStderr,
-          )
+          return bySelf()
         })
         .finally(() => { if (readInflight.get(key)?.flight === flight) readInflight.delete(key) })
       readInflight.set(key, { flight, join })
@@ -1309,13 +1439,7 @@ export function spawnCli(
     }
   }
 
-  const flight = runScheduledCli(
-    spec,
-    args[0] ?? '',
-    opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-    priority,
-    opts.onStderr,
-  )
+  const flight = bySelf()
     .finally(() => { readInflight.delete(key) })
   readInflight.set(key, { flight })
   return flight

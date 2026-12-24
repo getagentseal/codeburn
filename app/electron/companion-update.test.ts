@@ -163,6 +163,14 @@ describe('createCompanionUpdater', () => {
     }
   })
 
+  it('leaves the companions alone in a test build, which has none of its own number', async () => {
+    const { updater, deps, seen } = setup({ appVersion: '0.9.30-rc.1' })
+    await updater.start()
+    await updater.check()
+    expect(deps.runCli).not.toHaveBeenCalled()
+    expect(seen).toEqual([])
+  })
+
   it('asks only for the CLI off macOS and never reads a menubar there', async () => {
     const runCli = fakeEngine([step({ component: 'cli', state: 'done', code: 'ok', from: '0.9.25', to: '0.9.27' })])
     const readMenubarVersion = vi.fn(async () => '0.9.1')

@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { cliErrorReason, cpuBucket, durationBucket, EVENT_NAMES, memBucket, Telemetry } from './telemetry'
+import { ROUTE_REASONS } from '../../src/db/route-reasons'
+import { cliErrorReason, cpuBucket, DATABASE_REASONS, databaseProps, durationBucket, EVENT_NAMES, memBucket, Telemetry } from './telemetry'
 
 let dir: string
 
@@ -491,5 +492,46 @@ describe('cli_error enrichment', () => {
   it('allows the new event names', () => {
     expect(EVENT_NAMES.has('provider_read_fail')).toBe(true)
     expect(EVENT_NAMES.has('update_result')).toBe(true)
+  })
+})
+
+describe('the usage database in the daily snapshot', () => {
+  const figures = {
+    state: 'ready', bytes: 1_100_000_000, sessions: 36_512, kept: 200, setAside: 1,
+    answers: { database: 412, logs: 31 }, reasons: { waiting: 20, filling: 11 }, worker: { deaths: 2, stops: 0 },
+    rebuilds: { price: 1, zone: 0, settings: 0, version: 0 }, check: { compared: 380, different: 0, skipped: { logs: 20, kept: 12, other: 0 } },
+  }
+  const sent = async (raw: unknown, consent = true) => {
+    const { telemetry, posts } = make({ getServeDatabase: () => raw })
+    telemetry.completeOnboarding(consent)
+    telemetry.track('usage_snapshot', { schema: 2, costBucket: '1-10' })
+    await telemetry.flush()
+    const events = (posts[0]?.body as { events: Array<{ name: string; props: Record<string, unknown> }> } | undefined)?.events
+    return events?.find(event => event.name === 'usage_snapshot')?.props
+  }
+
+  it('sends every count as a range, and passes the sanitizer whole', async () => {
+    expect(await sent(figures)).toEqual({ schema: 2, costBucket: '1-10', database: {
+      state: 'ready', size: '1-3GB', sessions: '1k+', kept: '100-1k', setAside: '1-10',
+      answers: { database: '100-1k', logs: '10-100' }, reasons: { waiting: '10-100', filling: '10-100' }, worker: { deaths: '1-10', stops: '0' },
+      rebuilds: { price: '1-10', zone: '0', settings: '0', version: '0' },
+      check: { compared: '100-1k', different: '0', skipped: { logs: '10-100', kept: '10-100', other: '0' } },
+    } })
+  })
+
+  it('sends nothing without a yes, and nothing of a server that uses no database', async () => {
+    expect(await sent(figures, false)).toBeUndefined()
+    expect(await sent(null)).toEqual({ schema: 2, costBucket: '1-10' })
+  })
+
+  it('lets no word through that is not on the list, whatever the server says', () => {
+    const odd = databaseProps({ ...figures, state: '/Users/me/usage.sqlite', file: '/Users/me/usage.sqlite', owner: 'me',
+      reasons: { '/Users/me/secret': 3, waiting: '/Users/me/secret' }, answers: { database: 'secret', logs: 5, '/Users/me': 9 }, worker: 'secret' })
+    expect(JSON.stringify(odd)).not.toMatch(/Users|secret|usage\.sqlite|"me"/)
+    expect(odd).toMatchObject({ state: 'other', reasons: { other: '1-10' }, answers: { database: '0', logs: '1-10' }, worker: { deaths: '0', stops: '0' } })
+  })
+
+  it('knows every reason of the server. Switched off is a state, not a reason', () => {
+    expect([...DATABASE_REASONS].sort()).toEqual(ROUTE_REASONS.filter(reason => reason !== 'off').sort())
   })
 })

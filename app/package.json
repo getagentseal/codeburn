@@ -10,6 +10,7 @@
     "build": "npm run build:electron && npm run build:renderer",
     "dev": "npm run build:electron && concurrently -k -n vite,electron -c cyan,magenta \"vite\" \"wait-on tcp:127.0.0.1:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron .\"",
     "test": "vitest run",
+    "smoke:database": "node scripts/database-smoke.cjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "stage-cli": "npm --prefix .. run build:cli && node scripts/stage-cli.mjs",
     "stage-menubar": "node scripts/stage-menubar.mjs --target nsis",

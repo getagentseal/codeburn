@@ -9,6 +9,7 @@ import { reportMemoKey } from './lib/reportMemoKey'
 import { setActiveCurrency } from './lib/format'
 import { readOverviewHeadline, writeOverviewHeadline } from './lib/overviewSnapshot'
 import type { BranchSpendReport, DateRange, MenubarPayload, ModelReportRow, OptimizeJsonReport, SessionRow, SpendFlow } from './lib/types'
+import { readPersistedNavState } from './lib/navHistory'
 import { INITIAL_VISIBLE } from './sections/Sessions'
 
 const stored = new Map<string, string>()
@@ -44,6 +45,7 @@ const mocks = vi.hoisted(() => ({
   getProjectFilter: vi.fn<() => Promise<{ project: string[]; exclude: string[] }>>(),
   getUnfilteredProjects: vi.fn(),
   setTransientProject: vi.fn<(projectPath: string | null) => Promise<void>>(),
+  onProgress: vi.fn<(listener: (event: unknown) => void) => () => void>(),
   setSelection: vi.fn<(period: string, provider: string, range?: DateRange) => Promise<void>>(),
   getAliases: vi.fn(),
   setCurrency: vi.fn(),
@@ -169,6 +171,7 @@ function installDefaultMocks() {
   mocks.getUnfilteredProjects.mockResolvedValue({ projects: [{ name: 'site', path: '/w/site', cost: 3, sessions: 2 }] })
   mocks.setTransientProject.mockResolvedValue(undefined)
   mocks.setSelection.mockResolvedValue(undefined)
+  mocks.onProgress.mockReturnValue(() => {})
   mocks.getSessions.mockResolvedValue([])
   mocks.getCompareModels.mockResolvedValue([])
   mocks.getQuota.mockResolvedValue([
@@ -464,6 +467,63 @@ describe('App shortcuts', () => {
     render(<App />)
     await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('today', 'all'))
     await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('week', 'all'))
+  })
+
+  describe('while the usage database is filled for the first time', () => {
+    const wait = (fills = true) => act(() => { for (const [listener] of mocks.onProgress.mock.calls) listener({ kind: 'older', waits: true, fills }) })
+    const read = { complete: true as boolean }
+    beforeEach(() => {
+      read.complete = false
+      mocks.onProgress.mockReturnValue(() => {})
+      // Today and 7 days are read. Every other question waits.
+      mocks.getOverview.mockImplementation((period: string) => read.complete ? Promise.resolve(overviewPayload())
+        : period === 'today' || period === 'week' ? Promise.resolve({ ...overviewPayload(), hydration: { complete: false, indexedFiles: 3, totalFiles: 9 } })
+        : new Promise(() => {}))
+    })
+    const shown = () => mocks.setSelection.mock.calls.at(-1)?.[0]
+
+    it('opens on Today, and goes back to the period it was left on once the rest is read', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      localStorage.setItem('codeburn.defaultPeriod', 'all')
+      render(<App />)
+      await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('all', 'all'))
+      wait()
+      await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('today', 'all'))
+      expect(shown()).toBe('today')
+      // Closed now, the app opens on what it was left on.
+      expect(readPersistedNavState()).toMatchObject({ period: 'all' })
+      await act(async () => { await vi.advanceTimersByTimeAsync(6000) })
+      expect(shown()).toBe('today')
+      read.complete = true
+      await act(async () => { await vi.advanceTimersByTimeAsync(6000) })
+      expect(shown()).toBe('all')
+    })
+
+    it('stays on the period the user picks meanwhile', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      localStorage.setItem('codeburn.defaultPeriod', 'all')
+      render(<App />)
+      await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('all', 'all'))
+      wait()
+      await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('today', 'all'))
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+      fireEvent.click(screen.getByRole('tab', { name: '7D' }))
+      await waitFor(() => expect(shown()).toBe('week'))
+      wait()
+      read.complete = true
+      await act(async () => { await vi.advanceTimersByTimeAsync(12_000) })
+      expect(shown()).toBe('week')
+      expect(readPersistedNavState()).toMatchObject({ period: 'week' })
+    })
+
+    it('keeps the period when only the older history of a filled database waits', async () => {
+      localStorage.setItem('codeburn.defaultPeriod', 'all')
+      render(<App />)
+      await waitFor(() => expect(mocks.getOverview).toHaveBeenCalledWith('all', 'all'))
+      wait(false)
+      await act(async () => { await Promise.resolve() })
+      expect(shown()).toBe('all')
+    })
   })
 
   it('leaves a persisted default period alone when today has no sessions', async () => {

@@ -42,16 +42,17 @@ function baselineStatus(currentVersion: string): UpdateStatus {
 }
 
 /** Numeric compare of two `major.minor.patch` strings: -1 / 0 / 1. Missing or
- *  non-numeric parts count as 0. */
+ *  non-numeric parts count as 0. A test build (`0.9.30-rc.1`) comes before its
+ *  own release and after every earlier one. */
 export function compareSemver(a: string, b: string): number {
-  const pa = a.split('.')
-  const pb = b.split('.')
+  const pa = a.split('-')[0]!.split('.')
+  const pb = b.split('-')[0]!.split('.')
   for (let i = 0; i < 3; i++) {
     const x = Number(pa[i] ?? 0) || 0
     const y = Number(pb[i] ?? 0) || 0
     if (x !== y) return x < y ? -1 : 1
   }
-  return 0
+  return Number(b.includes('-')) - Number(a.includes('-'))
 }
 
 /** The newest `desktop-v<semver>` release among the feed, or null if none match.

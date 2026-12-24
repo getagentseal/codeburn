@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
+import { joinSources, sameState, sourceOf, withSource, type AnswerSource } from './answer-source'
 import { CliError, DESKTOP_COLD_TIMEOUT_MS, PROGRESS_LINE_PREFIX, Superseded, type ActionResult, type SpawnPriority } from './cli'
 import type { CompanionUpdateStatus } from './companion-update'
 import type { CompanionStatus, MenubarCompanion } from './menubar'
@@ -30,8 +31,9 @@ export type TelemetryBridge = Pick<Telemetry, 'status' | 'setEnabled' | 'complet
 export const NO_UPDATE_STATUS: UpdateStatus = { currentVersion: '', latestVersion: null, updateAvailable: false, tag: null }
 
 // Result envelope: handlers never throw across IPC so the structured error
-// `kind` survives contextBridge serialization. preload.ts unwraps it.
-export type Envelope<T = unknown> = { ok: true; value: T } | { ok: false; error: { kind: string; message: string; cold?: true; stage?: string } }
+// `kind` survives contextBridge serialization. preload.ts unwraps it. An answer
+// of the resident server also says where it came from, beside its value.
+export type Envelope<T = unknown> = ({ ok: true; value: T } & Partial<AnswerSource>) | { ok: false; error: { kind: string; message: string; cold?: true; stage?: string } }
 
 // The first overview fetch after boot hydrates a cold cache from scratch (a full
 // history parse). That can far exceed the 45s read timeout, and killing it means
@@ -330,6 +332,13 @@ function vToken(value: string): string {
   if (value.startsWith('-')) throw new CliError('bad-args', 'argument must not start with "-"')
   return value
 }
+/** One part of the session page, or without one its prompts and findings. */
+function vSessionPart(part: unknown): string[] {
+  if (part === undefined) return ['--by-prompt']
+  if (part === 'stored' || part === 'pr-work') return [`--${part}`]
+  if (Number.isInteger(part) && (part as number) > 0) return ['--prompt', String(part)]
+  throw new CliError('bad-args', 'unknown part of a session')
+}
 // Exact identities from the cohort facet report, not loose CLI patterns.
 // Keep the value attached to its flag so label-only ids starting with "-"
 // remain data; NUL is invalid in process argv.
@@ -424,7 +433,7 @@ function cliErrorProps(err: unknown, argv: readonly string[] | undefined, starte
 }
 
 export type Deps = {
-  spawnCli: (args: string[], opts?: { timeoutMs?: number; onStderr?: (chunk: string) => void; extraEnv?: NodeJS.ProcessEnv; priority?: SpawnPriority; stale?: () => boolean }) => Promise<unknown>
+  spawnCli: (args: string[], opts?: { timeoutMs?: number; onStderr?: (chunk: string) => void; extraEnv?: NodeJS.ProcessEnv; priority?: SpawnPriority; stale?: () => boolean; left?: () => boolean; later?: boolean }) => Promise<unknown>
   spawnCliAction: (args: string[], opts?: { timeoutMs?: number }) => Promise<ActionResult>
   /** End the running `yield` process, if any. */
   stopYield?: () => void
@@ -525,6 +534,11 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
     const madeFor = onScreen(anyPeriod)
     return madeFor === null ? { priority: 'background' } : { priority: 'background', stale: () => onScreen(anyPeriod) !== madeFor }
   }
+  /** For a read somebody looks at: when it has to wait for the usage database, it is dropped once they left. */
+  const whileShown = <Opts extends object>(opts: Opts | undefined, anyPeriod = false): Opts & { left?: () => boolean } | undefined => {
+    const { stale: left } = background(anyPeriod)
+    return left ? { ...opts, left } as Opts & { left: () => boolean } : opts
+  }
   const telemetry = deps.telemetry ?? null
   // The CLI lists providers it could not read on the payload; forwarded as enums only,
   // and the telemetry budget keeps it to one per provider per day.
@@ -580,20 +594,22 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
     return stillCold() && error.kind === 'timeout' ? { ...error, cold: true } : error
   }
 
-  const run = (build: (...args: any[]) => string[], backgroundIndex?: number): Handler => async (...args: any[]) => {
+  const answered = (value: unknown): Envelope => {
+    const { state: _, ...from } = sourceOf(value) ?? {}
+    return { ok: true, value, ...from }
+  }
+
+  const run = (build: (...args: any[]) => string[], backgroundIndex?: number, extraEnv?: NodeJS.ProcessEnv): Handler => async (...args: any[]) => {
     let argv: string[] | undefined
     const startedAt = Date.now()
     try {
       const isBackground = backgroundIndex !== undefined && args[backgroundIndex] === true
       // `background` is renderer scheduling metadata, not a CLI argument.
       argv = build(...(backgroundIndex === undefined ? args : args.slice(0, backgroundIndex)))
-      const baseOpts = readOpts()
-      return {
-        ok: true,
-        value: await deps.spawnCli(argv, isBackground
-          ? { ...(baseOpts ?? {}), ...background() }
-          : baseOpts),
-      }
+      const baseOpts = extraEnv ? { ...readOpts(), extraEnv } : readOpts()
+      return answered(await deps.spawnCli(argv, isBackground
+        ? { ...(baseOpts ?? {}), ...background() }
+        : whileShown(baseOpts)))
     } catch (err) {
       if (err instanceof Superseded) return { ok: false, error: toEnvelopeError(err) }
       const error = coldError(err)
@@ -665,7 +681,8 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
     }
     const startedAt = Date.now()
     try {
-      const payload = await deps.spawnCli(argv, { ...(readOpts() ?? {}), ...background() })
+      // The Optimize screen asks for new findings (0). The others show the last ones, so theirs can wait for the usage database.
+      const payload = await deps.spawnCli(argv, { ...(readOpts() ?? {}), ...background(), ...(maxAge > 0 && { later: true }) })
       const optimize = (payload as { optimize?: OptimizeBlock } | null)?.optimize
       if (!optimize || !Array.isArray(optimize.topFindings)) {
         return { ok: false, error: { kind: 'nonzero', message: 'No optimize findings in the payload.' } }
@@ -686,12 +703,13 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
   // and defaulting to interactive, so an older preload that omits it is unchanged.
   const getOverview: Handler = async (period: string, provider: string, range?: DateRange, configSource?: string | null, isBackground?: boolean, scope?: string, pullRequests?: boolean) => {
     coldStartBegan ??= Date.now()
-    const lane = isBackground ? background(period === 'lifetime' && !range && pullRequests === true) : undefined
+    const anyPeriod = period === 'lifetime' && !range && pullRequests === true
+    const lane = isBackground ? background(anyPeriod) : whileShown(undefined, anyPeriod)
     const startedAt = Date.now()
     let args: string[] | undefined
     try {
       args = buildOverviewArgs(period, provider, range, configSource, scope, false, pullRequests === true)
-      if (overviewWarmed) return { ok: true, value: trackProviderIssues(await deps.spawnCli(args, lane)) }
+      if (overviewWarmed) return answered(trackProviderIssues(await deps.spawnCli(args, lane)))
       const value = trackProviderIssues(await deps.spawnCli(args, {
         timeoutMs: WARMUP_TIMEOUT_MS,
         extraEnv: { CODEBURN_PROGRESS: '1' },
@@ -701,7 +719,7 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
       overviewWarmed = true
       emitProgress({ kind: 'done' })
       emitColdStart(false)
-      return { ok: true, value }
+      return answered(value)
     } catch (err) {
       if (err instanceof Superseded) return { ok: false, error: toEnvelopeError(err) }
       const error = coldError(err)
@@ -733,9 +751,10 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
     // Timeline variant for the Spend punchcard only: identical payload WITH
     // history.timeline (every other fetch keeps --no-timeline lean). The
     // punchcard reads nothing from the optimize scan, which rereads every
-    // transcript in the period (tens of seconds on a large history).
+    // transcript in the period (tens of seconds on a large history), nor from
+    // the pull request list.
     'codeburn:getTimeline': run((period: string, provider: string, range?: DateRange) => [
-      'status', '--format', 'menubar-json', '--period', vPeriod(period), '--no-optimize',
+      'status', '--format', 'menubar-json', '--period', vPeriod(period), '--no-optimize', '--no-pull-requests',
       ...providerArgs(vProvider(provider)),
       ...projectArgs(),
       ...rangeArgs(vRange(range)),
@@ -769,6 +788,8 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
     // the fallback path), and put back in report order here.
     'codeburn:getSessionsContributions': async (period: string, provider: string, range?: DateRange, background?: boolean) => {
       const entries: Array<{ index: number; row: unknown }> = []
+      const sources: Array<AnswerSource | undefined> = []
+      let again = 0
       for (let part = 0; part < CONTRIBUTION_PARTS; part++) {
         const slice = await run((p: string, pv: string, r?: DateRange) => [
           'sessions', '--format', 'json', '--contributions', '--period', vPeriod(p),
@@ -776,16 +797,24 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
           ...projectArgs(),
           ...rangeArgs(vRange(r)),
           '--part', `${part}/${CONTRIBUTION_PARTS}`,
-        ], 3)(period, provider, range, background)
+        ], 3, again > 1 ? { CODEBURN_DB: 'off' } : undefined)(period, provider, range, background)
         if (!slice.ok) return slice
         if (!Array.isArray(slice.value)) return { ok: false, error: { kind: 'bad-json', message: 'codeburn sessions --part did not answer a list' } }
         entries.push(...slice.value as typeof entries)
+        sources.push(sourceOf(slice.value))
+        // The server reads all slices from the state of the database the first one found. If one came from another state or from the logs
+        // all the same, the report starts anew, and the third time a CLI of its own reads every slice from the logs.
+        if (!sameState(sources)) {
+          part = -1
+          again++
+          entries.length = sources.length = 0
+        }
       }
-      return { ok: true, value: entries.sort((a, b) => a.index - b.index).map(entry => entry.row) }
+      return answered(withSource(entries.sort((a, b) => a.index - b.index).map(entry => entry.row), joinSources(sources)))
     },
     // One session's cost diagnosis. Reads that transcript's content on demand;
     // never routed through serve (its output memo would hold the text).
-    'codeburn:getSessionWhy': run((id: string) => ['sessions', '--id', vToken(id), '--why', '--format', 'json']),
+    'codeburn:getSessionWhy': run((id: string, part?: unknown) => ['sessions', '--id', vToken(id), '--why', '--format', 'json', ...vSessionPart(part)]),
     'codeburn:getCompareModels': run((period: string, provider: string) => [
       'compare', '--format', 'json', '--period', vPeriod(period),
       ...providerArgs(vProvider(provider)),

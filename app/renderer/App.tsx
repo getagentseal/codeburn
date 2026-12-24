@@ -1,3 +1,4 @@
+import { sourceOf, withSource } from '../electron/answer-source'
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { isColdHydrating } from './components/CliErrorPanel'
@@ -12,7 +13,7 @@ import { UpdateBanner } from './components/UpdateBanner'
 import { rangeLabel, TopBar } from './components/TopBar'
 import { Window } from './components/Window'
 import { stopYield } from './hooks/useYieldOnRequest'
-import { clearPolledMemo, hasPolledMemo, pausePolledPersistence, polledMemoSavedAt, polledMemoTimestamp, primePolledMemo, readPolledMemo, usePolled, usePolledInFlight } from './hooks/usePolled'
+import { clearPolledMemo, hasPolledMemo, pausePolledPersistence, polledMemoSavedAt, polledMemoTimestamp, primePolledMemo, readPolledMemo, usePolled, usePolledInFlight, usePolledSource } from './hooks/usePolled'
 import { readDailyBudget } from './lib/budget'
 import { asOfLabel, formatCompact, formatUsd, setActiveCurrency, shortenProjectPath } from './lib/format'
 import {
@@ -44,6 +45,7 @@ import { localDateKey, PERIOD_LABELS } from './lib/period'
 import { generationAt } from './lib/generation'
 import { detectedProviders as detectedProviderList, providerLabel, readDisabledProviders, type DetectedProvider } from './lib/providers'
 import { reportMemoKey } from './lib/reportMemoKey'
+import { sourceLabel, sourceReason } from './lib/sourceLabel'
 import { persistRefreshValue, readRefreshValue, resolveCadenceMs, useOnBattery, RefreshCadenceContext, type RefreshCadence } from './lib/refreshCadence'
 import { OverviewContent, type InvestigateRequest } from './sections/Overview'
 import { OptimizeContent } from './sections/Optimize'
@@ -214,6 +216,8 @@ const PREFETCH_STAGGER_MS = 2000
 // finishes comfortably while an app is left open, without keeping a laptop at
 // sustained high CPU simply to make every possible future click instant.
 const REPORT_PREFETCH_STAGGER_MS = 5000
+/** How soon a first paint is asked for again while the rest of the history is being read. */
+const PARTIAL_REFRESH_MS = 5000
 function isPeriod(value: string): value is Period {
   return (STANDARD_PERIODS as string[]).includes(value)
 }
@@ -409,15 +413,27 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   const [snapshotRevision, setSnapshotRevision] = useState(0)
   const configGenerationRef = useRef(0)
 
+  // While the usage database is filled for the first time the app opens on Today, whatever it was left on: those days are read first, and the older
+  // history takes a minute or two. The period it was left on waits here and comes back with it, unless the user picks one.
+  const parked = useRef<Pick<NavState, 'period' | 'range'> | null>(null)
+  const periodSettled = useRef(false)
+
   /** Commit a new app position: one history entry per committed change, with
    *  identical consecutive states coalesced (poll refreshes never push). */
   const commitNav = useCallback((patch: Partial<NavState>) => {
+    if ('period' in patch || 'range' in patch) { periodSettled.current = true; parked.current = null }
     const current = navRef.current
     const next = { ...current, ...patch }
     if (next === current) return
     navRef.current = next
     setNav(next)
     setHistory(currentHistory => pushState(currentHistory, current, next))
+  }, [])
+
+  /** A move the user did not make: nothing to go back to. */
+  const replaceNav = useCallback((patch: Partial<NavState>) => {
+    navRef.current = { ...navRef.current, ...patch, visibleCount: INITIAL_VISIBLE }
+    setNav(navRef.current)
   }, [])
 
   const goBack = useCallback(() => {
@@ -441,7 +457,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   // Best-effort restart restore of the app position (section, selection,
   // drawer): the snapshot revalidates lazily — the Sessions drawer closes
   // itself when its session is no longer in the reloaded population.
-  useEffect(() => { persistNavState(nav) }, [nav])
+  useEffect(() => { persistNavState({ ...nav, ...parked.current }) }, [nav])
 
   /** A drill-through entry from any report: navigate to Sessions with the
    *  selection applied (and the drawer pre-opened for a session entry). While
@@ -508,7 +524,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     const fetchedAt = polledMemoTimestamp(overviewPollKey)
     if (fetchedAt == null || fetchedAt <= (polledMemoTimestamp(activeOverviewKey) ?? -Infinity)) return
     const { pullRequests: _list, ...current } = polledOverview.data.current
-    primePolledMemo(activeOverviewKey, { ...polledOverview.data, current }, fetchedAt)
+    primePolledMemo(activeOverviewKey, withSource({ ...polledOverview.data, current }, sourceOf(polledOverview.data)), fetchedAt)
   }, [activeOverviewKey, overviewPollKey, polledOverview.data, polledOverview.dataKey, withPullRequests])
   const overview = leanForShell ? { ...polledOverview, data: leanForShell, dataKey: activeOverviewKey } : polledOverview
   const refreshOverview = overview.refresh
@@ -552,8 +568,34 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     const sessions = overview.data?.current.sessions
     if (!autoPeriod.current || sessions === undefined) return
     autoPeriod.current = false
-    if (period === 'today' && sessions === 0) commitNav({ period: 'week', visibleCount: INITIAL_VISIBLE })
+    if (period === 'today' && sessions === 0) replaceNav({ period: 'week' })
   }, [overview.data, period])
+
+  useEffect(() => codeburn.onProgress?.(event => {
+    if (event.kind !== 'older' || !event.waits || !event.fills || periodSettled.current) return
+    periodSettled.current = true
+    const { period, range } = navRef.current
+    if (!range && (period === 'today' || period === 'week')) return
+    parked.current = { period, range }
+    autoPeriod.current = true
+    replaceNav({ period: 'today', range: null })
+  }), [replaceNav])
+  const answered = overview.data != null && overview.lastSuccessAt != null && overview.dataKey === overviewPollKey && !overview.switching
+  const partial = answered && overview.data?.hydration?.complete === false
+  useEffect(() => {
+    if (!answered) return
+    periodSettled.current = true
+    if (partial || !parked.current) return
+    const back = parked.current
+    parked.current = null
+    replaceNav(back)
+  }, [answered, partial, replaceNav])
+  // The rest is read within a minute or two, sooner than the next poll.
+  useEffect(() => {
+    if (!partial || overview.loading) return
+    const timer = setTimeout(() => { if (document.visibilityState !== 'hidden') refreshOverview() }, PARTIAL_REFRESH_MS)
+    return () => clearTimeout(timer)
+  }, [partial, overview.loading, overview.lastSuccessAt, refreshOverview])
 
   const overviewCold = isColdHydrating(overview.error)
   const [ready, setReady] = useState(false)
@@ -1005,6 +1047,8 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   const refreshing = usePolledInFlight() || overview.switching || (!!headlineSnapshot && overview.loading)
   const selectedReportKeys = selectedReportMemoKeys(section, period, provider, customRange, activeOverviewKey)
   const selectedReportTimestamps = selectedReportKeys.map(polledMemoTimestamp)
+  // The branches of the Spend screen come later than the rest and do not hold back the time, but the source of the figures is theirs, too.
+  const sourceKeys = section === 'spend' ? [...selectedReportKeys, reportMemoKey('branchspend', period, provider, customRange)] : selectedReportKeys
   const reportLastSuccessAt = selectedReportKeys.length > 0 && selectedReportTimestamps.every((value): value is number => value != null)
     ? Math.min(...selectedReportTimestamps)
     : null
@@ -1110,7 +1154,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
               { k: shortcutLabel(','), label: t('shell.nav.settings') },
               { k: shortcutLabel('R'), label: t('shell.action.refresh') },
             ]}
-            right={<RefreshedAt lastSuccessAt={selectedLastSuccessAt} savedAt={selectedSavedAt} refreshing={refreshing} />}
+            right={<RefreshedAt reports={sourceKeys} lastSuccessAt={selectedLastSuccessAt} savedAt={selectedSavedAt} refreshing={refreshing} />}
           />
         )}
       </div>
@@ -1123,24 +1167,39 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
  *  the whole tree — sidebar, hero, chart, heatmap, tables — 60 times a minute
  *  for a label one row wide. Props re-renders (a new lastSuccessAt) still land
  *  immediately; the interval only repaints elapsed time. The RefreshMark it
- *  renders keeps the fixed icon and screen-reader state main's footer added. */
-function RefreshedAt({ lastSuccessAt, savedAt, refreshing }: { lastSuccessAt: number | null; savedAt: number | null; refreshing: boolean }) {
+ *  renders keeps the fixed icon and screen-reader state main's footer added.
+ *  When the server says where the figures came from, the note is that and the
+ *  time of the data, which stands still, so nothing ticks. */
+function RefreshedAt({ reports, lastSuccessAt, savedAt, refreshing }: { reports: string[]; lastSuccessAt: number | null; savedAt: number | null; refreshing: boolean }) {
+  const source = usePolledSource(reports)
+  const older = useOlderHistory()
+  const ticking = source === null
   const [, setTick] = useState(0)
   useEffect(() => {
+    if (!ticking) return
     const id = window.setInterval(() => setTick(tick => tick + 1), 1000)
     return () => window.clearInterval(id)
-  }, [])
+  }, [ticking])
+  if (source) return <RefreshMark refreshing={refreshing} label={sourceLabel(source)} title={sourceReason(source)} />
+  if (older && refreshing) return <RefreshMark refreshing label={t('shell.refreshedAt.older')} title={t('shell.refreshedAt.olderWhy')} />
   return <RefreshMark refreshing={refreshing} label={asOfLabel(savedAt) ?? refreshedLabel(lastSuccessAt, refreshing, Date.now())} />
+}
+
+/** Whether a read of this window waits for the first pass over the older history. */
+function useOlderHistory(): boolean {
+  const [waits, setWaits] = useState(false)
+  useEffect(() => codeburn.onProgress?.(event => { if (event.kind === 'older') setWaits(event.waits) }), [])
+  return waits
 }
 
 /** Footer refresh state. The icon is always in the DOM at a fixed 12px so the
  *  "refreshed Ns ago" text never moves between idle and in-flight, and it sits
  *  LAST in a right-anchored row so the label re-flowing never shifts it. */
-function RefreshMark({ refreshing, label }: { refreshing: boolean; label: string }) {
+function RefreshMark({ refreshing, label, title }: { refreshing: boolean; label: string; title?: string }) {
   return (
     <>
       <span className="sr-only" role="status" aria-live="polite">{refreshing ? t('shell.status.refreshing') : ''}</span>
-      <span>{label}</span>
+      <span title={title}>{label}</span>
       <Icon name="refresh-cw" className={refreshing ? 'refresh-mark spinning' : 'refresh-mark'} />
     </>
   )

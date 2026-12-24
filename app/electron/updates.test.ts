@@ -17,6 +17,8 @@ describe('compareSemver', () => {
     ['0.9.16', '0.9.16', 0],
     ['0.9.15', '0.9.16', -1],
     ['0.9.9', '0.9.16', -1], // string sort would rank "9" > "16"; numeric must not
+    ['0.9.29', '0.9.30-rc.1', -1], // a test build is never offered the release before it
+    ['0.9.30', '0.9.30-rc.1', 1],
   ])('compareSemver(%s, %s) === %d', (a, b, expected) => {
     expect(Math.sign(compareSemver(a, b))).toBe(expected)
   })

@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, powerMonitor, s
 import path from 'node:path'
 
 import { createBridgeHandlers as createHandlers, NO_UPDATE_STATUS, type Deps, type Handler } from './bridge-handlers'
-import { killAll, reapOrphanServe, resolveCodeburnPath, serveUsage, shutdownAll, spawnCli, spawnCliAction, startServe, stopYield } from './cli'
+import { killAll, onOlderHistory, reapOrphanServe, resolveCodeburnPath, serveDatabase, serveUsage, shutdownAll, spawnCli, spawnCliAction, startServe, stopYield } from './cli'
 import { MenubarCompanion, readDockEnabled, STARTUP_APPS_SETTINGS_URL } from './menubar'
 import { MacMenubar, type InstallPhase } from './mac-menubar'
 import { getQuota } from './quota'
@@ -343,6 +343,7 @@ function bootstrap(): void {
     // first — orphans hold FSEvents handles and a stale cache refresh lock.
     const servePidFile = path.join(app.getPath('userData'), 'serve.pid')
     reapOrphanServe(servePidFile)
+    onOlderHistory((waits, fills) => broadcastProgress({ kind: 'older', waits, fills }))
     startServe(servePidFile)
     // Consent-gated anonymous telemetry (desktop only). Nothing transmits until
     // the onboarding consent screen is completed and the toggle is on; EU/EEA/
@@ -355,6 +356,7 @@ function bootstrap(): void {
         appVersion: app.getVersion(),
         getAppMetrics: () => app.getAppMetrics(),
         getServeUsage: serveUsage,
+        getServeDatabase: serveDatabase,
       })
       telemetryInstance.settleUpdate(app.getVersion())
       // completeOnboarding tracks the first app_open itself; only already-

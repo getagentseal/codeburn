@@ -195,7 +195,7 @@ export function Sessions({
   const plainReport = usePolled<SessionRow[]>(
     () => range ? codeburn.getSessions(period, provider, range) : codeburn.getSessions(period, provider),
     [period, provider, range?.from, range?.to, refreshToken],
-    { enabled: ready && !investigating, memoKey: reportMemoKey('sessions', period, provider, range) },
+    { enabled: ready && !investigating, memoKey: reportMemoKey('sessions', period, provider, range), shown: true },
   )
   // The contributions report is fetched only while a selection is active: one
   // CLI read per population. The population must COVER the selection: a day
@@ -216,7 +216,7 @@ export function Sessions({
       ? codeburn.getSessionsContributions(period, provider, fetchRange)
       : codeburn.getSessionsContributions(period, provider),
     [period, provider, fetchRange?.from, fetchRange?.to, refreshToken],
-    { enabled: ready && investigating, memoKey: reportMemoKey('sessioncontrib-v2', period, provider, fetchRange) },
+    { enabled: ready && investigating, memoKey: reportMemoKey('sessioncontrib-v2', period, provider, fetchRange), shown: true },
   )
 
   const report = investigating ? contributionReport : plainReport

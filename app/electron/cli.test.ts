@@ -11,7 +11,8 @@ vi.mock('node:child_process', async importOriginal => {
   return { ...actual, spawn: vi.fn(actual.spawn) }
 })
 
-import { spawnCli, spawnCliAction, spawnEnvFor, spawnSpecFor, startServe, stopYield, killAll, serveUsage, shutdownAll, CliError, Superseded, cmdShimArgs, escapeForCmd, nodeManagerDirs, notFoundStage, reapOrphanServe, resolveCodeburnPath, resolveTarget } from './cli'
+import { sourceOf } from './answer-source'
+import { onOlderHistory, spawnCli, spawnCliAction, spawnEnvFor, spawnSpecFor, startServe, stopYield, killAll, serveDatabase, serveUsage, shutdownAll, CliError, Superseded, cmdShimArgs, escapeForCmd, nodeManagerDirs, notFoundStage, reapOrphanServe, resolveCodeburnPath, resolveTarget } from './cli'
 import { createBridgeHandlers } from './bridge-handlers'
 
 let dir: string
@@ -858,6 +859,32 @@ describe('resident serve single-flight', { timeout: 30_000 }, () => {
     expect(readMaybe(files.heavyFile)).toBe('h')
   })
 
+  it('keeps where an answer came from beside the answer, never in it', async () => {
+    fakeBin(
+      'names-source.js',
+      `if (process.argv[2] === 'serve') {
+         require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+           const { id, args } = JSON.parse(line);
+           const from = args[0] === 'models' ? { source: 'database', asOf: '2026-12-23T13:03:00.000Z' }
+             : args[0] === 'audit' ? { source: 'logs', reason: 'filling', asOf: '2026-12-23T13:04:00.000Z' } : {};
+           process.stdout.write(JSON.stringify({ id, ok: true, output: JSON.stringify({ via: 'serve' }), ...from }) + '\\n');
+         });
+       } else process.stdout.write(JSON.stringify({ via: 'spawn' }));`,
+    )
+    startServe()
+    const models = await spawnCli(['models'], { timeoutMs: 5_000 })
+    const audit = await spawnCli(['audit'], { timeoutMs: 5_000 })
+    const older = await spawnCli(['status'], { timeoutMs: 5_000 })
+    const oneShot = await spawnCli(['yield'], { timeoutMs: 5_000 })
+
+    for (const answer of [models, audit, older]) expect(answer).toEqual({ via: 'serve' })
+    expect(sourceOf(models)).toEqual({ source: 'database', asOf: '2026-12-23T13:03:00.000Z' })
+    expect(sourceOf(audit)).toEqual({ source: 'logs', reason: 'filling', asOf: '2026-12-23T13:04:00.000Z' })
+    expect(sourceOf(older)).toBeUndefined()
+    expect(oneShot).toEqual({ via: 'spawn' })
+    expect(sourceOf(oneShot)).toBeUndefined()
+  })
+
   it('lazily starts a new resident after an unexpected death and one-shot fallback', async () => {
     const startsFile = join(dir, 'serve-starts')
     const oneShotsFile = join(dir, 'one-shot-reads')
@@ -1568,7 +1595,7 @@ function fakeRetiringBin(lateExitMs = 0, ignoreEof = false): {
            id: request.id,
            ok: true,
            output: JSON.stringify({ via: 'serve', generation }),
-           usage: generation === 1 ? { cpuSec: 12, rssMb: 1234 } : { cpuSec: 1, rssMb: 10 },
+           usage: generation === 1 ? { cpuSec: 12, rssMb: 1234, database: { state: 'ready' } } : { cpuSec: 1, rssMb: 10 },
          }) + '\\n');
          if (request.args.includes('--slow')) setTimeout(answer, 300); else answer();
        });
@@ -1631,6 +1658,25 @@ describe('resident serve idle retire', { timeout: 30_000 }, () => {
     expect(readMaybe(files.startsFile)).toBe('s')
   })
 
+  posixOnly('starts the server of a Windows Store build without the usage database, and any other as it is', async () => {
+    const process_ = process as unknown as { windowsStore?: boolean }
+    const seen = join(dir, 'database-env')
+    fakeBin('says-env.js', `const fs = require('node:fs'); const readline = require('node:readline');
+      if (process.argv[2] === 'serve') {
+        fs.writeFileSync(${JSON.stringify(seen)}, String(process.env.CODEBURN_DB));
+        readline.createInterface({ input: process.stdin }).on('line', line => process.stdout.write(JSON.stringify({ id: JSON.parse(line).id, ok: true, output: '{}' }) + '\\n'));
+      }`)
+    try {
+      for (const [store, said] of [[false, 'undefined'], [true, 'off']] as const) {
+        process_.windowsStore = store
+        startServe()
+        await spawnCli(['status', '--store', String(store)], { timeoutMs: 5_000 })
+        expect(readMaybe(seen)).toBe(said)
+        killAll()
+      }
+    } finally { delete process_.windowsStore }
+  })
+
   posixOnly('keeps the serve usage peak across a retire', async () => {
     const files = fakeRetiringBin()
     startServe()
@@ -1642,6 +1688,8 @@ describe('resident serve idle retire', { timeout: 30_000 }, () => {
     // app_close reports what the resident cost, so a replacement's counters
     // restarting at zero must not erase the peak.
     expect(serveUsage()).toEqual({ cpuSec: 12, rssMb: 1234 })
+    // Not every answer says how the database stands. What was said last holds.
+    expect(serveDatabase()).toEqual({ state: 'ready' })
   })
 
   posixOnly('keeps the child resident for good when the idle window is 0', async () => {
@@ -2054,6 +2102,253 @@ describe('resident serve lanes', { timeout: 30_000 }, () => {
       if (originalFilter === undefined) delete process.env.CODEBURN_APP_FILTER
       else process.env.CODEBURN_APP_FILTER = originalFilter
     }
+  })
+})
+
+describe('questions for the logs while the usage database answers', { timeout: 30_000 }, () => {
+  /** The server of the database hands `optimize`, and `sessions` with a filter, to that of the logs. `--hold <tag>`: waits for a file. */
+  function fakeTwoServers(gone = false, filling = false) {
+    const sentFile = join(dir, 'sent')
+    const oneShotsFile = join(dir, 'one-shot-reads')
+    const pidsFile = join(dir, 'pids')
+    fakeBin('two-servers.js', `const fs = require('node:fs'); const readline = require('node:readline');
+      if (process.argv[2] !== 'serve') {
+        if (process.argv[2] !== 'currency') fs.appendFileSync(${JSON.stringify(oneShotsFile)}, 'o');
+        process.stdout.write('{}');
+      } else {
+        const who = process.env.CODEBURN_SERVE_LOGS === '1' && process.env.CODEBURN_DB === 'off' ? 'logs' : 'database';
+        fs.appendFileSync(${JSON.stringify(pidsFile)}, who + ' ' + process.pid + '\\n');
+        (async () => {
+          for await (const line of readline.createInterface({ input: process.stdin })) {
+            const { id, args, beside, later, background } = JSON.parse(line);
+            const say = more => process.stdout.write(JSON.stringify({ id, ...more }) + '\\n');
+            if (who === 'database' && !fs.existsSync(${JSON.stringify(join(dir, 'filled'))}) && ${filling}) {
+              fs.appendFileSync(${JSON.stringify(sentFile)}, 'filling ' + args.join(' ') + (later ? ' later' : '') + (background && args.includes('first') ? ' in the background' : '') + '\\n');
+              const long = args.includes('all') && later !== false;
+              if (later || long) say({ ok: false, beside: true, later: true, fills: args.includes('first'), error: 'a question for the logs', source: 'logs' });
+              else say({ ok: true, output: JSON.stringify({ who: 'filling' }) });
+              continue;
+            }
+            if (who === 'database' && beside && (args[0] === 'optimize' || args.includes('--project'))) {
+              say({ ok: false, beside: true, error: 'a question for the logs', source: 'logs', ...(args[0] !== 'optimize' && { reason: 'filter' }) });
+              continue;
+            }
+            fs.appendFileSync(${JSON.stringify(sentFile)}, who + ' ' + args.join(' ') + '\\n');
+            const hold = args.indexOf('--hold');
+            while (hold >= 0 && !fs.existsSync(${JSON.stringify(join(dir, 'release-'))} + args[hold + 1])) await new Promise(resolve => setTimeout(resolve, 5));
+            say({ ok: true, output: JSON.stringify({ who }), generation: { n: 1, at: '2026-12-23T13:00:00.000Z' }, ...(who === 'database' && { source: 'database', asOf: '2026-12-23T13:03:00.000Z' }) });
+            if (${gone} && who === 'logs') setTimeout(() => process.exit(0), 20);
+          }
+        })();
+      }`)
+    return {
+      sent: () => readMaybe(sentFile).split('\n').filter(Boolean),
+      pids: (who: string) => readMaybe(pidsFile).split('\n').filter(line => line.startsWith(who)).map(line => Number(line.split(' ')[1])),
+      release: (tag: string) => writeFileSync(join(dir, `release-${tag}`), ''),
+      filled: () => writeFileSync(join(dir, 'filled'), ''),
+      oneShotsFile,
+    }
+  }
+  const alive = (pid: number) => { try { process.kill(pid, 0); return true } catch { return false } }
+
+  posixOnly('asks the server for the session page only while it answers from the database', async () => {
+    const asked = join(dir, 'asked')
+    const spawned = join(dir, 'spawned')
+    const why = ['sessions', '--id', 'x', '--why', '--format', 'json']
+    fakeBin('session-page.js', `const fs = require('node:fs');
+      if (process.argv[2] !== 'serve') { fs.appendFileSync(${JSON.stringify(spawned)}, process.argv.slice(6).join(' ') + '\\n'); process.stdout.write('{"via":"spawn"}') }
+      else require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+        const { id, args } = JSON.parse(line);
+        const say = more => process.stdout.write(JSON.stringify({ id, ...more }) + '\\n');
+        if (args[0] !== 'sessions') return say({ ok: true, output: '{}', source: args[0] === 'models' ? 'database' : 'logs', asOf: '2026-12-23T13:03:00.000Z' });
+        fs.appendFileSync(${JSON.stringify(asked)}, args.slice(4).join(' ') + '\\n');
+        if (args.includes('--prompt')) say({ ok: true, output: '{"via":"serve"}', source: 'database', asOf: '2026-12-23T13:03:00.000Z' });
+        else say({ ok: false, refused: true, error: 'command not served' });
+      })`)
+    const ask = (...more: string[]) => spawnCli([...why, ...more], { timeoutMs: 5_000 })
+    const read = (file: string) => readMaybe(file).split('\n').filter(Boolean)
+    startServe()
+    await spawnCli(['audit'], { timeoutMs: 5_000 })
+    await expect(ask('--by-prompt')).resolves.toEqual({ via: 'spawn' })
+    await expect(ask('--stored')).resolves.toBeNull()
+    expect(read(asked)).toEqual([])
+
+    await spawnCli(['models'], { timeoutMs: 5_000 })
+    await expect(ask('--prompt', '3')).resolves.toEqual({ via: 'serve' })
+    await expect(ask('--by-prompt')).resolves.toEqual({ via: 'spawn' })
+    await expect(ask('--stored')).resolves.toBeNull()
+    // The whole answer never goes that way.
+    await expect(ask()).resolves.toEqual({ via: 'spawn' })
+    expect(read(asked)).toEqual(['--format json --prompt 3', '--format json --by-prompt', '--format json --stored'])
+    expect(read(spawned)).toEqual(['--format json --by-prompt', '--format json --by-prompt', '--format json'])
+  })
+
+  posixOnly('gives them to a second server, and the first one goes on answering', async () => {
+    const servers = fakeTwoServers()
+    startServe()
+    await expect(spawnCli(['status'], { timeoutMs: 5_000 })).resolves.toEqual({ who: 'database' })
+    expect(servers.pids('logs')).toEqual([])
+
+    const scan = spawnCli(['optimize', '--hold', 'scan'], { timeoutMs: 10_000, priority: 'background' })
+    await waitFor(() => servers.sent().length === 2)
+    await expect(spawnCli(['sessions'], { timeoutMs: 5_000 })).resolves.toEqual({ who: 'database' })
+    servers.release('scan')
+    const answer = await scan
+    expect(answer).toEqual({ who: 'logs' })
+    // The database never takes this question. For one it left to the logs the page says why.
+    expect(sourceOf(answer)).toEqual({ source: 'logs', asOf: '2026-12-23T13:00:00.000Z' })
+    expect(sourceOf(await spawnCli(['sessions', '--project', 'app'], { timeoutMs: 5_000 }))).toEqual({ source: 'logs', reason: 'filter', asOf: '2026-12-23T13:00:00.000Z' })
+    expect(servers.pids('logs')).toHaveLength(1)
+    expect(readMaybe(servers.oneShotsFile)).toBe('')
+  })
+
+  posixOnly('reads one at a time there, drops what nobody waits for any more, and puts first what somebody looks at', async () => {
+    const servers = fakeTwoServers()
+    startServe()
+    await spawnCli(['status'], { timeoutMs: 5_000 })
+    const inBackground = { timeoutMs: 10_000, priority: 'background' } as const
+    let left = false
+    const first = spawnCli(['optimize', '--hold', 'first'], inBackground)
+    await waitFor(() => servers.sent().length === 2)
+    const dropped = spawnCli(['optimize', 'week'], { ...inBackground, stale: () => left })
+    const later = spawnCli(['optimize', 'month'], inBackground)
+    const looked = spawnCli(['sessions', '--project', 'app'], { timeoutMs: 10_000 })
+    // All of them went by the first server, which is free.
+    await expect(spawnCli(['models'], { timeoutMs: 5_000 })).resolves.toEqual({ who: 'database' })
+    left = true
+    servers.release('first')
+    await expect(dropped).rejects.toMatchObject({ kind: 'superseded' })
+    await Promise.all([first, later, looked])
+    expect(servers.sent().filter(line => line.startsWith('logs'))).toEqual(['logs optimize --hold first', 'logs sessions --project app', 'logs optimize month'])
+  })
+
+  posixOnly('ends both with the app, and the second one after a change of a setting', async () => {
+    const servers = fakeTwoServers()
+    startServe()
+    await spawnCli(['status'], { timeoutMs: 5_000 })
+    await spawnCli(['optimize'], { timeoutMs: 5_000 })
+    const [before] = servers.pids('logs')
+    await spawnCliAction(['currency', 'EUR'])
+    await waitFor(() => !alive(before!))
+    const scan = spawnCli(['status'], { timeoutMs: 5_000 }).then(() => spawnCli(['optimize', '--hold', 'never'], { timeoutMs: 10_000 }))
+    scan.catch(() => {})
+    await waitFor(() => servers.pids('logs').length === 2 && servers.sent().at(-1) === 'logs optimize --hold never')
+    await shutdownAll()
+    await expect(scan).rejects.toBeInstanceOf(CliError)
+    expect([...servers.pids('logs'), ...servers.pids('database')].filter(alive)).toEqual([])
+    expect(readMaybe(servers.oneShotsFile)).toBe('')
+  })
+
+  posixOnly('keeps back a scan nobody asked for until the database is filled, and not one of the Optimize screen', async () => {
+    const servers = fakeTwoServers(false, true)
+    startServe()
+    const byItself = { timeoutMs: 10_000, priority: 'background', later: true } as const
+    let left = false
+    const scan = spawnCli(['optimize', 'today'], byItself)
+    const dropped = spawnCli(['optimize', 'week'], { ...byItself, stale: () => left })
+    dropped.catch(() => {})
+    const opened = spawnCli(['optimize', 'month'], byItself)
+    await waitFor(() => servers.sent().length === 3)
+    await expect(spawnCli(['status'], { timeoutMs: 5_000 })).resolves.toEqual({ who: 'filling' })
+    // The same question, now from the screen itself.
+    await expect(spawnCli(['optimize', 'month'], { timeoutMs: 5_000, priority: 'background' })).resolves.toEqual({ who: 'filling' })
+    await expect(opened).resolves.toEqual({ who: 'filling' })
+    expect(servers.pids('logs')).toEqual([])
+    left = true
+    servers.filled()
+    await expect(spawnCli(['status', 'again'], { timeoutMs: 5_000 })).resolves.toEqual({ who: 'database' })
+    await expect(scan).resolves.toEqual({ who: 'logs' })
+    await expect(dropped).rejects.toMatchObject({ kind: 'superseded' })
+    expect(servers.sent().filter(line => line.startsWith('logs'))).toEqual(['logs optimize today'])
+
+    // Whoever still waits hears of the end of the app.
+    rmSync(join(dir, 'filled'))
+    const never = spawnCli(['optimize', 'never'], byItself)
+    never.catch(() => {})
+    await waitFor(() => servers.sent().includes('filling optimize never later'))
+    await new Promise(resolve => setTimeout(resolve, 50))
+    await shutdownAll()
+    await expect(never).rejects.toBeInstanceOf(CliError)
+    expect(readMaybe(servers.oneShotsFile)).toBe('')
+  })
+
+  posixOnly('passes on that the database is filled for the first time, and says which question nobody looks at', async () => {
+    const servers = fakeTwoServers(false, true)
+    const said: Array<[boolean, boolean]> = []
+    onOlderHistory((...heard) => said.push(heard))
+    startServe()
+    const inBackground = spawnCli(['models', 'all', 'first'], { timeoutMs: 5_000, priority: 'background' })
+    await waitFor(() => said.length === 1)
+    const looked = spawnCli(['sessions', 'all', 'first'], { timeoutMs: 5_000 })
+    await waitFor(() => servers.sent().includes('filling sessions all first'))
+    expect(servers.sent()).toContain('filling models all first in the background')
+    servers.filled()
+    await Promise.all([inBackground, looked])
+    expect(said).toEqual([[true, true], [false, true]])
+  })
+
+  posixOnly('keeps a question of many months until the database is filled, says so, and goes on answering short ones', async () => {
+    const servers = fakeTwoServers(false, true)
+    const said: boolean[] = []
+    onOlderHistory(waits => said.push(waits))
+    startServe()
+    let left = false
+    const all = spawnCli(['sessions', 'all'], { timeoutMs: 1_000 })
+    const gone = spawnCli(['models', 'all'], { timeoutMs: 1_000, left: () => left })
+    gone.catch(() => {})
+    await waitFor(() => said.length === 1)
+    await expect(spawnCli(['sessions', 'week'], { timeoutMs: 5_000 })).resolves.toEqual({ who: 'filling' })
+    // Longer than its time limit, which counts from when it is worked on.
+    await new Promise(resolve => setTimeout(resolve, 2_500))
+    expect(servers.sent().filter(line => line === 'filling sessions all').length).toBeGreaterThan(1)
+    expect(said).toEqual([true])
+    left = true
+    servers.filled()
+    await expect(all).resolves.toEqual({ who: 'database' })
+    await expect(gone).rejects.toMatchObject({ kind: 'superseded' })
+    expect(servers.sent()).not.toContain('database models all')
+    await waitFor(() => said.length === 2)
+    expect(said).toEqual([true, false])
+    onOlderHistory(() => {})
+    expect(readMaybe(servers.oneShotsFile)).toBe('')
+  })
+
+  posixOnly('has the logs answer it after five minutes of waiting', async () => {
+    const servers = fakeTwoServers(false, true)
+    startServe()
+    const now = vi.spyOn(performance, 'now')
+    const all = spawnCli(['sessions', 'all'], { timeoutMs: 5_000 })
+    await waitFor(() => servers.sent().length === 1)
+    await new Promise(resolve => setTimeout(resolve, 100))
+    const real = performance.now()
+    now.mockImplementation(() => real + 6 * 60_000)
+    try { await expect(all).resolves.toEqual({ who: 'filling' }) } finally { now.mockRestore() }
+  })
+
+  posixOnly('ends the second one when the first reads the logs itself again', async () => {
+    const servers = fakeTwoServers(false, true)
+    servers.filled()
+    startServe()
+    await expect(spawnCli(['optimize'], { timeoutMs: 5_000 })).resolves.toEqual({ who: 'logs' })
+    const [second] = servers.pids('logs')
+    const alive = () => { try { process.kill(second!, 0); return true } catch { return false } }
+    await expect(spawnCli(['status'], { timeoutMs: 5_000 })).resolves.toEqual({ who: 'database' })
+    expect(alive()).toBe(true)
+    rmSync(join(dir, 'filled'))
+    await expect(spawnCli(['status', 'off'], { timeoutMs: 5_000 })).resolves.toEqual({ who: 'filling' })
+    await waitFor(() => !alive())
+  })
+
+  posixOnly('starts the second one again however often it went by itself', async () => {
+    const servers = fakeTwoServers(true)
+    startServe()
+    await spawnCli(['status'], { timeoutMs: 5_000 })
+    for (let time = 1; time <= 4; time++) {
+      await expect(spawnCli(['optimize', String(time)], { timeoutMs: 5_000 })).resolves.toEqual({ who: 'logs' })
+      await waitFor(() => servers.pids('logs').length === time && !alive(servers.pids('logs').at(-1)!))
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    expect(readMaybe(servers.oneShotsFile)).toBe('')
   })
 })
 

@@ -137,6 +137,14 @@ describe('Splash', () => {
     expect(document.querySelector('.splash-status-line')?.textContent).toBe('Indexing Grok Build')
   })
 
+  it('says that the history is indexed while the usage database is filled for the first time, and not when it only reads anew', () => {
+    render(<Splash hasData={false} hasError={false} />)
+    act(() => { progressCb?.({ kind: 'older', waits: true, fills: false }) })
+    expect(document.querySelector('.splash-status')).toBeNull()
+    act(() => { progressCb?.({ kind: 'older', waits: true, fills: true }) })
+    expect(document.querySelector('.splash-status-line')?.textContent).toBe('Indexing your usage history…')
+  })
+
   it('never reveals the indexing status on a warm launch (providers/ticks without cold)', () => {
     render(<Splash hasData={false} hasError={false} />)
     expect(splashEl()).toBeInTheDocument()

@@ -134,6 +134,8 @@ export function createCompanionUpdater(deps: CompanionUpdateDeps) {
   const stateFile = join(deps.stateDir, STATE_FILE)
 
   const behind = async (): Promise<CompanionComponent[]> => {
+    // Nothing is published under the number of a test build, so there is nothing to bring them up to.
+    if (!VERSION.test(deps.appVersion)) return []
     const menubar = deps.platform === 'darwin' ? await deps.readMenubarVersion().catch(() => null) : null
     const cli = (deps.readCliVersion ?? globalCliVersion)()
     const out: CompanionComponent[] = []

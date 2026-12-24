@@ -114,7 +114,7 @@ function ModelsUsage({
   const report = usePolled<ModelReportRow[]>(
     () => range ? codeburn.getModels(period, provider, byTask, range) : codeburn.getModels(period, provider, byTask),
     [period, provider, byTask, range?.from, range?.to, refreshToken],
-    { enabled: ready, memoKey: reportMemoKey('models', period, provider, range, String(byTask)) },
+    { enabled: ready, memoKey: reportMemoKey('models', period, provider, range, String(byTask)), shown: true },
   )
 
   if (!report.data) {
@@ -166,7 +166,7 @@ function AuditLens({
   const report = usePolled<AuditRow[]>(
     () => range ? codeburn.getAudit(period, provider, range) : codeburn.getAudit(period, provider),
     [period, provider, range?.from, range?.to, refreshToken],
-    { enabled: ready, memoKey: reportMemoKey('audit', period, provider, range) },
+    { enabled: ready, memoKey: reportMemoKey('audit', period, provider, range), shown: true },
   )
 
   if (!report.data) {

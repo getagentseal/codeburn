@@ -3,13 +3,14 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { clearPolledMemo } from '../hooks/usePolled'
 import { EMPTY_FILTERS } from '../lib/investigation'
-import type { SessionRow, SessionWhy, WhyAgent, WhyParts, WhyStep, WhyTurn } from '../lib/types'
+import type { SessionFacts, SessionRow, SessionWhy, WhyAgent, WhyParts, WhyStep, WhyTurn } from '../lib/types'
 import { costByAgent, hasSessionView, SessionView } from './SessionView'
 import { Sessions } from './Sessions'
 
 const { getSessionWhy, getSessions } = vi.hoisted(() => ({
-  getSessionWhy: vi.fn<(id: string) => Promise<SessionWhy>>(),
+  getSessionWhy: vi.fn<(id: string, part?: string | number) => Promise<unknown>>(),
   getSessions: vi.fn<(period: string, provider: string) => Promise<SessionRow[]>>(),
 }))
 vi.mock('../lib/ipc', async orig => {
@@ -68,6 +69,7 @@ const row: SessionRow = {
 }
 
 beforeEach(() => {
+  clearPolledMemo()
   getSessionWhy.mockReset()
   getSessions.mockReset()
 })
@@ -404,6 +406,7 @@ describe('SessionView', () => {
     expect(screen.getByText('plan mode')).toBeInTheDocument()
     expect(container).not.toHaveTextContent('sessions.why.')
     unmount()
+    clearPolledMemo()
 
     getSessionWhy.mockResolvedValue({ ...payload, context: { used: 60_000, window: null, parts: [] } })
     const plain = render(<SessionView row={row} filters={EMPTY_FILTERS} onBack={() => {}} />).container
@@ -511,6 +514,112 @@ describe('SessionView', () => {
     render(<SessionView row={row} filters={EMPTY_FILTERS} onBack={() => {}} />)
     expect(await screen.findByText("Couldn't read this session")).toBeInTheDocument()
     expect(screen.getByText('Session details')).toBeInTheDocument()
+  })
+
+  describe('read part by part', () => {
+    const later = (one: WhyTurn): WhyTurn => ({ ...one, steps: [], helpers: [], later: true })
+    const page: SessionWhy = { ...payload, turns: payload.turns.map(later), prWork: { opened: [], reviewRuns: [], reviewCost: 0 } }
+    const facts: SessionFacts = { ...payload, cost: 2.5, helperCost: 3.01, calls: 7 }
+    type Answers = { page?: () => Promise<unknown>; stored?: () => Promise<unknown>; prWork?: () => Promise<unknown>; prompt?: (n: number) => Promise<unknown> }
+    const answer = ({ page: whole = async () => page, stored = async () => null, prWork = async () => page.prWork, prompt = async n => payload.turns[n - 1] }: Answers = {}) =>
+      getSessionWhy.mockImplementation((_id, part) => part === undefined ? whole() : part === 'stored' ? stored() : part === 'pr-work' ? prWork() : prompt(part as number))
+    const show = (of = row) => render(<SessionView row={of} filters={EMPTY_FILTERS} onBack={() => {}} />)
+    const asked = () => getSessionWhy.mock.calls.map(call => call[1] ?? 'page')
+
+    it('shows the stored figures of a long log, says that the rest is being read, and then the page', async () => {
+      let come!: (value: SessionWhy) => void
+      answer({ stored: async () => facts, page: () => new Promise(resolve => { come = resolve }) })
+      const { container } = show()
+      expect(await screen.findByText('These are the figures of the last update. The prompts and what stands out are still being worked out.')).toBeInTheDocument()
+      expect(container.querySelector('.sv-figure')).toHaveTextContent('$2.50')
+      expect(container).toHaveTextContent('+$3.01 in 6 helpers')
+      expect(container).toHaveTextContent('Fable 5.1 $3.07')
+      expect(container).toHaveTextContent('Reading this session…')
+      come(page)
+      expect(await screen.findByText('Worth a look')).toBeInTheDocument()
+      expect(container.querySelector('.sv-figure')).toHaveTextContent('$3.07')
+      expect(container).not.toHaveTextContent('figures of the last update')
+    })
+
+    it('reads a prompt when it is opened, and shows what is known of the others', async () => {
+      const user = userEvent.setup()
+      const come = new Map<number, (value: WhyTurn) => void>()
+      answer({ prompt: n => new Promise(resolve => { come.set(n, resolve) }) })
+      const { container } = show()
+      expect(await screen.findByText('Reading this prompt…')).toBeInTheDocument()
+      expect(container.querySelectorAll('.sv-bar')).toHaveLength(4)
+      expect(asked()).toEqual(['stored', 'page', 2])
+      come.get(2)!(payload.turns[1]!)
+      await waitFor(() => expect(container.querySelector('#sv-turn-2 .sv-rq')).not.toBeNull())
+      await user.click(container.querySelector('#sv-turn-3 .sv-tr-row')!)
+      expect(screen.getByText('Reading this prompt…')).toBeInTheDocument()
+      come.get(3)!(failingTurn)
+      await waitFor(() => expect(container.querySelector('#sv-turn-3')).toHaveTextContent('Found 1 error.'))
+      expect(asked()).toEqual(['stored', 'page', 2, 3])
+    })
+
+    it('has everything at once when the session is opened again, also what came after the page was left', async () => {
+      let come!: (value: WhyTurn) => void
+      answer({ prompt: () => new Promise(resolve => { come = resolve }) })
+      const first = show()
+      await screen.findByText('Reading this prompt…')
+      first.unmount()
+      come(payload.turns[1]!)
+      await Promise.resolve()
+      const { container } = show()
+      expect(container.querySelector('.sv-figure')).toHaveTextContent('$3.07')
+      await waitFor(() => expect(container.querySelector('#sv-turn-2 .sv-rq')).not.toBeNull())
+      expect(asked()).toEqual(['stored', 'page', 2])
+    })
+
+    it('asks again when the row has newer figures, and keeps the old page until then', async () => {
+      answer()
+      const first = show()
+      await waitFor(() => expect(first.container.querySelector('#sv-turn-2 .sv-rq')).not.toBeNull())
+      first.unmount()
+      let come!: (value: SessionWhy) => void
+      answer({ page: () => new Promise(resolve => { come = resolve }) })
+      const { container } = show({ ...row, cost: 3.5, calls: 9 })
+      expect(container.querySelector('.sv-figure')).toHaveTextContent('$3.07')
+      come({ ...page, cost: 3.5, turns: [...page.turns, later(turn(5, 0.43))] })
+      await waitFor(() => expect(container.querySelector('.sv-figure')).toHaveTextContent('$3.50'))
+      expect(container.querySelectorAll('.sv-bar')).toHaveLength(5)
+      // The prompt that is open did not change, so it is not read again.
+      expect(container.querySelector('#sv-turn-2 .sv-rq')).not.toBeNull()
+      expect(asked()).toEqual(['stored', 'page', 2, 'page'])
+    })
+
+    it('says that the pull requests are still being worked out until they come', async () => {
+      answer({ page: async () => ({ ...page, prWork: undefined }), prWork: async () => ({ opened: [{ url: 'https://github.com/acme/app/pull/7', at: payload.startedAt, head: null, followUpRounds: 0, followUpPushes: 0 }], reviewRuns: [], reviewCost: 0 }) })
+      show()
+      expect(await screen.findByText('The pull requests of this session are still being worked out.')).toBeInTheDocument()
+      expect(await screen.findByText('PR work')).toBeInTheDocument()
+      expect(screen.queryByText('The pull requests of this session are still being worked out.')).not.toBeInTheDocument()
+    })
+
+    it('says so when a prompt cannot be read, and tries again when it is opened again', async () => {
+      const user = userEvent.setup()
+      answer({ prompt: () => Promise.reject({ kind: 'timeout', message: 'took too long' }) })
+      const { container } = show()
+      expect(await screen.findByText(/Couldn't read this prompt\./)).toBeInTheDocument()
+      answer()
+      const head = container.querySelector('#sv-turn-2 .sv-tr-row')!
+      await user.click(head)
+      await user.click(head)
+      await waitFor(() => expect(container.querySelector('#sv-turn-2 .sv-rq')).not.toBeNull())
+    })
+
+    it('says of a session whose log is deleted that its text is gone', async () => {
+      const user = userEvent.setup()
+      const gone = turn(2, 0.41, { helperCost: 3.09, steps: [model(0, 3_000, 0.41, { toolCalls: 2 }), tool(3_000, 3_400, 'Bash', 'npm test', 0, 0, { detail: { command: 'npm test' } }), tool(3_400, 3_500, 'Grep', 'retryAfter', 0, 0)] })
+      answer({ page: async () => ({ ...payload, textGone: true, turns: [payload.turns[0]!, gone, ...payload.turns.slice(2)] }) })
+      const { container } = show()
+      expect(await screen.findByText(/The log of this session was deleted\./)).toBeInTheDocument()
+      for (const name of [/^Bash/, /^Grep/]) await user.click(await screen.findByRole('button', { name }))
+      expect(container.querySelector('#sv-turn-2')).toHaveTextContent('(gone with the deleted log)')
+      expect(container.querySelector('#sv-turn-2')).not.toHaveTextContent('(no output)')
+      expect(asked()).toEqual(['stored', 'page'])
+    })
   })
 
   it('replaces the list when a Claude session is clicked, and Back returns to it', async () => {

@@ -15,6 +15,7 @@ vi.mock('electron', () => ({
   shell: { openExternal: vi.fn() },
 }))
 
+import { withSource } from './answer-source'
 import { createApplicationMenuTemplate, createBeforeQuitHandler, createBridgeHandlers, createQuitPath, externalUrlToOpen, handOffUpdate, readProjectFilter, writeProjectFilter } from './main'
 import { createAutoUpdateChecker, type Updater } from './auto-update'
 import { CliError, Superseded } from './cli'
@@ -126,7 +127,7 @@ const CHANNELS = [
 const ARGV_CASES: Array<{ channel: string; args: unknown[]; argv: string[] }> = [
   { channel: 'codeburn:getOverview', args: ['30days', 'claude'], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--no-pull-requests', '--provider', 'claude'] },
   { channel: 'codeburn:getOverview', args: ['30days', 'all'], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--no-pull-requests'] },
-  { channel: 'codeburn:getTimeline', args: ['30days', 'claude'], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-optimize', '--provider', 'claude'] },
+  { channel: 'codeburn:getTimeline', args: ['30days', 'claude'], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-optimize', '--no-pull-requests', '--provider', 'claude'] },
   { channel: 'codeburn:getPlans', args: ['week'], argv: ['status', '--format', 'json', '--period', 'week'] },
   { channel: 'codeburn:getActReport', args: [], argv: ['act', 'report', '--json'] },
   { channel: 'codeburn:getModels', args: ['week', 'claude', true], argv: ['models', '--format', 'json', '--period', 'week', '--min-cost', '0', '--provider', 'claude', '--by-task'] },
@@ -135,7 +136,10 @@ const ARGV_CASES: Array<{ channel: string; args: unknown[]; argv: string[] }> = 
   { channel: 'codeburn:getSessions', args: ['30days', 'claude', { from: '2026-07-01', to: '2026-07-11' }], argv: ['sessions', '--format', 'json', '--period', '30days', '--provider', 'claude', '--from', '2026-07-01', '--to', '2026-07-11'] },
   { channel: 'codeburn:getSessionsContributions', args: ['week', 'all'], argv: ['sessions', '--format', 'json', '--contributions', '--period', 'week', '--part', '0/8'] },
   { channel: 'codeburn:getSessionsContributions', args: ['30days', 'claude', { from: '2026-07-01', to: '2026-07-11' }], argv: ['sessions', '--format', 'json', '--contributions', '--period', '30days', '--provider', 'claude', '--from', '2026-07-01', '--to', '2026-07-11', '--part', '0/8'] },
-  { channel: 'codeburn:getSessionWhy', args: ['7f3c2a91-4be0'], argv: ['sessions', '--id', '7f3c2a91-4be0', '--why', '--format', 'json'] },
+  { channel: 'codeburn:getSessionWhy', args: ['7f3c2a91-4be0'], argv: ['sessions', '--id', '7f3c2a91-4be0', '--why', '--format', 'json', '--by-prompt'] },
+  { channel: 'codeburn:getSessionWhy', args: ['7f3c2a91-4be0', 'stored'], argv: ['sessions', '--id', '7f3c2a91-4be0', '--why', '--format', 'json', '--stored'] },
+  { channel: 'codeburn:getSessionWhy', args: ['7f3c2a91-4be0', 'pr-work'], argv: ['sessions', '--id', '7f3c2a91-4be0', '--why', '--format', 'json', '--pr-work'] },
+  { channel: 'codeburn:getSessionWhy', args: ['7f3c2a91-4be0', 12], argv: ['sessions', '--id', '7f3c2a91-4be0', '--why', '--format', 'json', '--prompt', '12'] },
   { channel: 'codeburn:getCompareModels', args: ['month', 'codex'], argv: ['compare', '--format', 'json', '--period', 'month', '--provider', 'codex'] },
   { channel: 'codeburn:getCompare', args: ['month', 'all', 'model-a', 'model-b'], argv: ['compare', '--format', 'json', '--period', 'month', '--model-a', 'model-a', '--model-b', 'model-b'] },
   { channel: 'codeburn:getPeriodCompare', args: [{ from: '2026-07-01', to: '2026-07-07' }, { from: '2026-07-08', to: '2026-07-14' }, 'claude'], argv: ['compare-periods', '--format', 'json', '--from-a', '2026-07-01', '--to-a', '2026-07-07', '--from-b', '2026-07-08', '--to-b', '2026-07-14', '--provider', 'claude'] },
@@ -239,6 +243,49 @@ describe('createBridgeHandlers (channel → argv for all channels)', () => {
     const res = await handlers['codeburn:getSessionsContributions']!('all', 'all')
     expect(spawnCli).toHaveBeenCalledTimes(8)
     expect(res).toEqual({ ok: true, value: [{ sessionId: 'a' }, { sessionId: 'b' }, { sessionId: 'c' }, { sessionId: 'd' }] })
+  })
+
+  it('names the source beside the value, and joins it over the slices of one report', async () => {
+    const early = '2026-12-23T10:00:00.000Z'
+    const late = '2026-12-23T11:00:00.000Z'
+    const spawnCli = vi.fn(async (args: string[]) => {
+      if (args[0] === 'models') return withSource([], { source: 'database', asOf: late })
+      if (args[0] === 'sessions') return withSource([], { source: 'logs', asOf: args.includes('3/8') ? early : late })
+      return withSource({}, { source: 'logs', reason: 'filling', asOf: late })
+    })
+    const handlers = createBridgeHandlers(deps({ spawnCli }))
+    expect(await handlers['codeburn:getModels']!('week', 'all', false)).toEqual({ ok: true, value: [], source: 'database', asOf: late })
+    expect(await handlers['codeburn:getAudit']!('week', 'all')).toEqual({ ok: true, value: {}, source: 'logs', reason: 'filling', asOf: late })
+    for (const _ of ['cold', 'warm']) {
+      expect(await handlers['codeburn:getOverview']!('week', 'all')).toEqual({ ok: true, value: {}, source: 'logs', reason: 'filling', asOf: late })
+    }
+    expect(await handlers['codeburn:getSessionsContributions']!('all', 'all')).toEqual({ ok: true, value: [], source: 'logs', asOf: early })
+  })
+
+  it('codeburn:getSessionsContributions never joins slices of two states of the database', async () => {
+    const at = '2026-12-23T10:00:00.000Z'
+    const calls: Array<{ part: string; db: string | undefined }> = []
+    const ask = async (stateOf: (call: number) => string | undefined) => {
+      calls.length = 0
+      const spawnCli = vi.fn(async (args: string[], opts?: { extraEnv?: NodeJS.ProcessEnv }) => {
+        const part = args.at(-1)!
+        const state = opts?.extraEnv ? undefined : stateOf(calls.length)
+        calls.push({ part, db: opts?.extraEnv?.CODEBURN_DB })
+        return withSource([{ index: Number(part[0]), row: part }], state === undefined ? undefined : state === 'logs' ? { source: 'logs', reason: 'updating', asOf: at } : { source: 'database', asOf: at, state })
+      })
+      return createBridgeHandlers(deps({ spawnCli }))['codeburn:getSessionsContributions']!('all', 'all')
+    }
+    const value = Array.from({ length: 8 }, (_, i) => `${i}/8`)
+    expect(await ask(() => 'one')).toEqual({ ok: true, value, source: 'database', asOf: at })
+    expect(calls).toHaveLength(8)
+    // An update came after the third slice: all are asked again.
+    expect(await ask(call => call < 3 ? 'one' : 'two')).toEqual({ ok: true, value, source: 'database', asOf: at })
+    expect(calls.map(call => call.part)).toEqual(['0/8', '1/8', '2/8', '3/8', ...value])
+    // The logs answered one of them.
+    expect(await ask(call => call === 1 ? 'logs' : 'one')).toEqual({ ok: true, value, source: 'database', asOf: at })
+    // It never holds still: the logs alone answer, and nothing fails.
+    expect(await ask(call => `state ${call}`)).toEqual({ ok: true, value })
+    expect(calls.map(call => call.db)).toEqual([undefined, undefined, undefined, undefined, ...value.map(() => 'off')])
   })
 
   it('codeburn:getSessionsContributions fails whole when one slice fails', async () => {

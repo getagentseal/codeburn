@@ -24,7 +24,7 @@ type Progress = {
   claudeDone: number
   claudeTotal: number
   /** True only for a genuine cold hydration (the CLI's `providers` event carries
-   *  `cold: true`). A warm launch's incremental re-parse of a few changed files
+   *  `cold: true`, or the first screen waits for the first fill of the database). A warm launch's incremental re-parse of a few changed files
    *  emits the same providers/tick stream WITHOUT this, so it never reveals the
    *  indexing detail. */
   cold: boolean
@@ -55,6 +55,9 @@ function reduceProgress(state: Progress, event: ScanProgressEvent): Progress {
       for (const p of state.order) status[p] = 'done'
       return { ...state, status }
     }
+    // The usage database is filled by a process that reports no progress of its own.
+    case 'older':
+      return event.waits && event.fills ? { ...state, cold: true } : state
     // 'keepalive' and anything a newer CLI adds: proof of life, no state change.
     // A pinned/dev CLI can be newer than this app, so never fall off the switch.
     default:
