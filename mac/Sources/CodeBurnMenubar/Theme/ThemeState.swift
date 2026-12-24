@@ -82,6 +82,7 @@ final class ThemeState {
         ownColor = own
         preset = chosen
         tones = AccentTones(chosen.color ?? own)
+        if retired[saved] != nil { defaults.set(own.description, forKey: Self.ownColorKey) }
     }
 }
 

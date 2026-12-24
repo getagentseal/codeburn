@@ -24,7 +24,11 @@ struct LimitsSection: View {
     @ViewBuilder
     private var overview: some View {
         if connected.isEmpty {
-            QuietNote(text: L("No limits connected yet. Choose a tool at the top to connect it."))
+            HStack(spacing: 8) {
+                QuietNote(text: L("No limits connected yet."))
+                Button(L("Settings…")) { AppDelegate.current?.openSettings() }
+                    .buttonStyle(PopoverButtonStyle(isSmall: true))
+            }
         } else {
             VStack(alignment: .leading, spacing: 12) {
                 ForEach(connected, id: \.providerFilter) { quota in
@@ -51,7 +55,34 @@ struct LimitsSection: View {
     }
 }
 
+extension AppStore {
+    /// When a tool's limits were last read.
+    func limitsReadAt(_ tool: ProviderFilter) -> Date? {
+        switch tool {
+        case .claude: subscription?.fetchedAt
+        case .codex: codexUsage?.fetchedAt
+        case .kimiCode: kimiUsage?.fetchedAt
+        case .gemini: geminiUsage?.fetchedAt
+        case .copilot: copilotUsage?.fetchedAt
+        case .antigravity: antigravityUsage?.fetchedAt
+        default: nil
+        }
+    }
+
+    /// What to know about a reading before trusting it. Nil when it is fresh.
+    func limitsNote(_ quota: QuotaSummary) -> String? {
+        guard quota.showsWindows else { return nil }
+        let readAt = limitsReadAt(quota.providerFilter)
+        let notes = [
+            quota.connection == .transientFailure ? L("retrying") : nil,
+            readAt.flatMap { QuotaSummary.isFresh(fetchedAt: $0) ? nil : L("as of %@", readingTime($0)) },
+        ].compactMap { $0 }
+        return notes.isEmpty ? nil : notes.joined(separator: " · ")
+    }
+}
+
 private struct LimitsHeading: View {
+    @Environment(AppStore.self) private var store
     let quota: QuotaSummary
 
     var body: some View {
@@ -66,8 +97,8 @@ private struct LimitsHeading: View {
                     .truncationMode(.tail)
             }
             Spacer(minLength: 0)
-            if let state = quota.stateLabel {
-                Text(state)
+            if let note = store.limitsNote(quota) {
+                Text(note)
                     .font(.system(size: 11))
                     .foregroundStyle(PopoverColor.sub)
             }
@@ -77,7 +108,7 @@ private struct LimitsHeading: View {
     }
 }
 
-/// Explains the mark and says how old a last reading is.
+/// Explains the mark on the bars.
 private struct LimitsFootnote: View {
     let quotas: [QuotaSummary]
     @AppStorage(LimitWindowRows.showsClockKey) private var showsClock = false
@@ -92,10 +123,14 @@ private struct LimitsFootnote: View {
 }
 
 extension QuotaSummary.Window {
+    func hasReset(now: Date = Date()) -> Bool {
+        QuotaSummary.hasReset(resetsAt, since: fetchedAt, now: now)
+    }
+
     /// Where an even pace would be by now, 0...1. Nil when the length of the
-    /// window is not known.
+    /// window is not known or the reading is too old to compare with it.
     func evenPace(now: Date = Date()) -> Double? {
-        guard let resetsAt, let windowSeconds, windowSeconds > 0 else { return nil }
+        guard isFresh(at: now), let resetsAt, let windowSeconds, windowSeconds > 0 else { return nil }
         let remaining = resetsAt.timeIntervalSince(now)
         guard remaining > 0, remaining <= Double(windowSeconds) else { return nil }
         return 1 - remaining / Double(windowSeconds)
@@ -142,25 +177,28 @@ struct LimitWindowRows: View {
     }
 
     private func row(_ window: QuotaSummary.Window) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
+        let hasReset = window.hasReset()
+        return VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 8) {
                 Text(window.periodName)
                     .foregroundStyle(PopoverColor.ink)
+                    .lineLimit(2)
                     .truncationMode(.middle)
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(width: 92, alignment: .leading)
                     .help(window.periodName)
-                FillBar(fraction: window.percent, mark: window.evenPace())
+                FillBar(fraction: hasReset ? nil : window.percent, mark: window.evenPace())
                 Button { showsLeft.toggle() } label: {
-                    Text(percentText(window))
+                    Text(hasReset ? "?" : percentText(window))
                         .fontWeight(.medium)
-                        .foregroundStyle(FillLevel(fraction: window.percent).text)
+                        .foregroundStyle(hasReset ? PopoverColor.sub : FillLevel(fraction: window.percent).text)
                         .frame(width: showsLeft ? 60 : 36, alignment: .trailing)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help(L("Used or left"))
                 Button { showsClock.toggle() } label: {
-                    Text(timeText(window))
+                    Text(hasReset ? "" : timeText(window))
                         .font(.system(size: 11))
                         .foregroundStyle(PopoverColor.sub)
                         .frame(width: showsClock ? 66 : 54, alignment: .trailing)
@@ -193,6 +231,8 @@ struct LimitWindowRows: View {
     }
 
     private func note(_ window: QuotaSummary.Window) -> (text: String, isWarning: Bool)? {
+        if window.hasReset() { return (L("Reset since it was last read."), false) }
+        guard QuotaSummary.isFresh(fetchedAt: store.limitsReadAt(quota.providerFilter)) else { return nil }
         let forecast = store.quotaForecast(
             provider: quota.providerFilter.rawValue, label: window.label, resetsAt: window.resetsAt
         )
@@ -270,15 +310,23 @@ private struct ToolLimits: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 14)
         case .connect(let title, let message):
-            card(icon: "link", title: title, message: message, button: L("Connect"), action: connect)
+            card(icon: "link", title: title, message: own(message), button: L("Connect"), action: connect)
         case .missing(let title, let message):
-            card(icon: "key.slash", title: title, message: message, button: L("Try Again"), action: connect)
+            card(icon: "key.slash", title: title, message: own(message), button: L("Try Again"), action: connect)
         case .failed(let error):
-            card(icon: "exclamationmark.triangle", title: L("Couldn't load plan data"), message: error ?? "", button: L("Retry"), action: refresh)
-        case .reconnect(let title, let message):
-            card(icon: "arrow.triangle.2.circlepath", title: title, message: message, button: L("Reconnect"), action: connect)
+            card(icon: "exclamationmark.triangle", title: L("Couldn't load plan data"), message: error.map { Text(verbatim: $0) }, button: L("Retry"), action: refresh)
+        case .reconnect(let title, let reason, let advice):
+            card(
+                icon: "arrow.triangle.2.circlepath", title: title,
+                message: reason.map { Text(verbatim: $0) } ?? own(advice),
+                button: L("Reconnect"), action: connect
+            )
         }
     }
+
+    /// The app's own texts mark commands with backticks. What a service answers
+    /// is shown as it is.
+    private func own(_ message: String) -> Text { Text(.init(message)) }
 
     private enum LimitsState {
         case usage(idleNote: String?)
@@ -286,7 +334,7 @@ private struct ToolLimits: View {
         case connect(title: String, message: String)
         case missing(title: String, message: String)
         case failed(String?)
-        case reconnect(title: String, message: String)
+        case reconnect(title: String, reason: String?, advice: String)
     }
 
     private var state: LimitsState {
@@ -325,7 +373,7 @@ private struct ToolLimits: View {
         case .terminalFailure(let reason):
             return .reconnect(
                 title: L("Reconnect Claude"),
-                message: reason ?? L("Your Claude session has expired. Open Claude Code in your terminal and type `/login`, then click Reconnect.")
+                reason: reason, advice: L("Your Claude session has expired. Open Claude Code in your terminal and type `/login`, then click Reconnect.")
             )
         }
     }
@@ -355,7 +403,7 @@ private struct ToolLimits: View {
         case .terminalFailure(let reason):
             return .reconnect(
                 title: L("Reconnect Codex"),
-                message: reason ?? L("Your ChatGPT session has expired. Run `codex login` in your terminal, then click Reconnect.")
+                reason: reason, advice: L("Your ChatGPT session has expired. Run `codex login` in your terminal, then click Reconnect.")
             )
         }
     }
@@ -373,7 +421,7 @@ private struct ToolLimits: View {
         case .reconnect(let reason):
             .reconnect(
                 title: L("Refresh Kimi Code login"),
-                message: reason ?? L("Kimi Code tokens are short-lived. Run the Kimi CLI once to refresh your login, then click Reconnect.")
+                reason: reason, advice: L("Kimi Code tokens are short-lived. Run the Kimi CLI once to refresh your login, then click Reconnect.")
             )
         case .usage(let idle): .usage(idleNote: idle ? L("Login idle. Run the Kimi CLI to refresh.") : nil)
         }
@@ -392,7 +440,7 @@ private struct ToolLimits: View {
         case .reconnect(let reason):
             .reconnect(
                 title: L("Refresh Gemini login"),
-                message: reason ?? L("Your Gemini login has expired. Run the Gemini CLI once to refresh it, then click Reconnect.")
+                reason: reason, advice: L("Your Gemini login has expired. Run the Gemini CLI once to refresh it, then click Reconnect.")
             )
         case .usage(let idle): .usage(idleNote: idle ? L("Login idle. Run the Gemini CLI to refresh.") : nil)
         }
@@ -420,7 +468,7 @@ private struct ToolLimits: View {
         case .reconnect(let reason):
             .reconnect(
                 title: L("Refresh Copilot login"),
-                message: reason ?? L("Your Copilot sign-in has expired. Sign in via an editor's Copilot plugin again, then click Reconnect.")
+                reason: reason, advice: L("Your Copilot sign-in has expired. Sign in via an editor's Copilot plugin again, then click Reconnect.")
             )
         case .usage(let idle): .usage(idleNote: idle ? L("Login idle. Sign in via an editor's Copilot plugin to refresh.") : nil)
         }
@@ -439,7 +487,7 @@ private struct ToolLimits: View {
         case .reconnect(let reason):
             .reconnect(
                 title: L("Reconnect Antigravity"),
-                message: reason ?? L("Start the Antigravity app, then click Reconnect.")
+                reason: reason, advice: L("Start the Antigravity app, then click Reconnect.")
             )
         case .usage(let idle): .usage(idleNote: idle ? L("Server disconnected. Start the Antigravity app to refresh.") : nil)
         }
@@ -462,15 +510,12 @@ private struct ToolLimits: View {
                     FigureRow(name: L("Parallel sessions"), value: "\(parallel)")
                 }
                 if let idleNote { QuietNote(text: idleNote) }
-                if let fetchedAt = quota.allWindows.first?.fetchedAt, !QuotaSummary.isFresh(fetchedAt: fetchedAt) {
-                    QuietNote(text: L("as of %@", fetchedAt.formatted(date: .omitted, time: .shortened)))
-                }
                 LimitsFootnote(quotas: [quota])
             }
         }
     }
 
-    private func card(icon: String, title: String, message: String, button: String, action: @escaping () -> Void) -> some View {
+    private func card(icon: String, title: String, message: Text?, button: String, action: @escaping () -> Void) -> some View {
         VStack(spacing: 6) {
             Image(systemName: icon)
                 .font(.system(size: 17))
@@ -478,8 +523,8 @@ private struct ToolLimits: View {
             Text(title)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(PopoverColor.ink)
-            if !message.isEmpty {
-                Text(.init(message))
+            if let message {
+                message
                     .font(.system(size: 12))
                     .foregroundStyle(PopoverColor.sub)
                     .lineLimit(6)
@@ -502,11 +547,7 @@ private struct ToolLimits: View {
         switch tool {
         case .claude:
             ClaudeSubscriptionService.clearUsageBlock()
-            if let delegate = AppDelegate.current {
-                delegate.refreshSubscriptionNow()
-            } else {
-                Task { await store.refreshSubscription() }
-            }
+            Task { await store.refreshSubscription() }
         case .codex: Task { await store.refreshCodex() }
         case .kimiCode: Task { await store.refreshKimi() }
         case .gemini: Task { await store.refreshGemini() }

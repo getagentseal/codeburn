@@ -111,25 +111,25 @@ struct SquareButtonStyle: ButtonStyle {
     var size: CGFloat = 28
 
     func makeBody(configuration: Configuration) -> some View {
-        SquareButtonBody(configuration: configuration, tint: tint, isOn: isOn, size: size)
+        configuration.label.modifier(SquareButtonBody(isPressed: configuration.isPressed, tint: tint, isOn: isOn, size: size))
     }
 }
 
-private struct SquareButtonBody: View {
-    let configuration: ButtonStyleConfiguration
+private struct SquareButtonBody: ViewModifier {
+    let isPressed: Bool
     let tint: Color?
     let isOn: Bool
     let size: CGFloat
     @Environment(\.isEnabled) private var isEnabled
     @State private var isHovered = false
 
-    var body: some View {
-        configuration.label
+    func body(content: Content) -> some View {
+        content
             .foregroundStyle(tint ?? (isHovered || isOn ? PopoverColor.ink : PopoverColor.sub))
             .frame(width: size, height: size)
             .background(
                 RoundedRectangle(cornerRadius: 7)
-                    .fill(isEnabled && (isHovered || isOn || configuration.isPressed) ? PopoverColor.track : .clear)
+                    .fill(isEnabled && (isHovered || isOn || isPressed) ? PopoverColor.track : .clear)
             )
             .opacity(isEnabled ? 1 : 0.35)
             .contentShape(Rectangle())
@@ -140,22 +140,22 @@ private struct SquareButtonBody: View {
 /// Text that shows it can be pressed only under the pointer.
 struct TextButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        TextButtonBody(configuration: configuration)
+        configuration.label.modifier(TextButtonBody(isPressed: configuration.isPressed))
     }
 }
 
-private struct TextButtonBody: View {
-    let configuration: ButtonStyleConfiguration
+private struct TextButtonBody: ViewModifier {
+    let isPressed: Bool
     @State private var isHovered = false
 
-    var body: some View {
-        configuration.label
+    func body(content: Content) -> some View {
+        content
             .foregroundStyle(isHovered ? PopoverColor.ink : PopoverColor.sub)
             .padding(.horizontal, 6)
             .frame(minHeight: 22)
             .background(
                 RoundedRectangle(cornerRadius: 6)
-                    .fill(isHovered || configuration.isPressed ? PopoverColor.track : .clear)
+                    .fill(isHovered || isPressed ? PopoverColor.track : .clear)
             )
             .padding(.trailing, -6)
             .contentShape(Rectangle())
@@ -169,19 +169,19 @@ struct PopoverButtonStyle: ButtonStyle {
     var isSmall = false
 
     func makeBody(configuration: Configuration) -> some View {
-        PopoverButtonBody(configuration: configuration, isMain: isMain, isSmall: isSmall)
+        configuration.label.modifier(PopoverButtonBody(isPressed: configuration.isPressed, isMain: isMain, isSmall: isSmall))
     }
 }
 
-private struct PopoverButtonBody: View {
-    let configuration: ButtonStyleConfiguration
+private struct PopoverButtonBody: ViewModifier {
+    let isPressed: Bool
     let isMain: Bool
     let isSmall: Bool
     @Environment(\.isEnabled) private var isEnabled
     @State private var isHovered = false
 
-    var body: some View {
-        configuration.label
+    func body(content: Content) -> some View {
+        content
             .font(.system(size: isSmall ? 12 : 13, weight: isMain ? .semibold : .medium))
             .lineLimit(1)
             .foregroundStyle(isMain ? .white : PopoverColor.ink)
@@ -189,13 +189,13 @@ private struct PopoverButtonBody: View {
             .frame(minHeight: isSmall ? 24 : 28)
             .background(
                 RoundedRectangle(cornerRadius: 7)
-                    .fill(isMain ? Theme.brandAccentFill : (isHovered || configuration.isPressed ? PopoverColor.lift : PopoverColor.tile))
+                    .fill(isMain ? Theme.brandAccentFill : (isHovered || isPressed ? PopoverColor.lift : PopoverColor.tile))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 7)
                     .strokeBorder(isMain ? .clear : PopoverColor.edge, lineWidth: 1)
             )
-            .opacity(isEnabled ? (configuration.isPressed && isMain ? 0.85 : 1) : 0.45)
+            .opacity(isEnabled ? (isPressed && isMain ? 0.85 : 1) : 0.45)
             .contentShape(Rectangle())
             .onHover { isHovered = $0 }
     }
@@ -267,15 +267,15 @@ struct EqualShares: Layout {
     }
 }
 
-/// How full something is: grey, amber from the person's own warning level on,
-/// red from 95%.
+/// How full something is: grey, amber from where the flame in the menu bar turns
+/// orange or from the person's own warning level if that is lower, red from 95%.
 enum FillLevel: Equatable {
     case calm, tight, full
 
     init(fraction: Double, warnAt: Int = QuotaCrossingPreference.warningPercent()) {
         let percent = (fraction * 100).rounded()
         if percent >= 95 { self = .full }
-        else if percent >= Double(warnAt) { self = .tight }
+        else if percent >= min(Double(warnAt), QuotaWarningPresentation.warningThreshold) { self = .tight }
         else { self = .calm }
     }
 
@@ -347,6 +347,8 @@ struct FigureRow: View {
     let name: String
     let value: String
     var note: String?
+    /// A value that is itself a name is shortened before the row's own name is.
+    var isValueName = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -355,12 +357,15 @@ struct FigureRow: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .help(name)
+                    .layoutPriority(isValueName ? 1 : 0)
                 Spacer(minLength: 0)
                 Text(value)
                     .fontWeight(.medium)
                     .monospacedDigit()
                     .lineLimit(1)
-                    .layoutPriority(1)
+                    .truncationMode(.middle)
+                    .help(isValueName ? value : "")
+                    .layoutPriority(isValueName ? 0 : 1)
             }
             .font(.system(size: 13))
             .foregroundStyle(PopoverColor.ink)
@@ -437,11 +442,24 @@ struct LeadFigure: View {
                 Text(note)
                     .font(.system(size: 11))
                     .foregroundStyle(PopoverColor.sub)
+                    .minimumScaleFactor(0.8)
             }
         }
         .lineLimit(1)
         .accessibilityElement(children: .combine)
     }
+}
+
+/// "1 call", "1,204 calls".
+@MainActor func callCount(_ calls: Int, short: Bool = true) -> String {
+    let count = short ? calls.asShortCount() : calls.asThousandsSeparated()
+    return calls == 1 ? L("%@ call", count) : L("%@ calls", count)
+}
+
+/// When something was read: the time, with the date unless it was today.
+func readingTime(_ date: Date) -> String {
+    let format = Date.FormatStyle.dateTime.hour().minute()
+    return date.formatted(Calendar.current.isDateInToday(date) ? format : format.month(.abbreviated).day())
 }
 
 struct SmallHeading: View {

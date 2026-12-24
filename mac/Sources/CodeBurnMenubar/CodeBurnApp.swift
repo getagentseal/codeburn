@@ -1018,8 +1018,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         timer.resume()
     }
 
+    /// `keepingFigures` leaves the figures on show until the new ones are here.
     @MainActor
-    func refreshSubscriptionNow() {
+    func refreshSubscriptionNow(keepingFigures: Bool = false) {
         manualRefreshTask?.cancel()
         manualRefreshGeneration &+= 1
         let generation = manualRefreshGeneration
@@ -1034,7 +1035,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         pendingRefreshWork?.cancel()
         pendingRefreshWork = nil
         stopRefreshTimer()
-        store.resetRefreshState(clearCache: true)
+        store.resetRefreshState(clearCache: !keepingFigures)
         lastRefreshTime = .distantPast
         refreshStatusButton()
 

@@ -218,7 +218,6 @@
 "No %1$@ data for %2$@" = "No %1$@ data for %2$@";
 "Couldn't load %@" = "Couldn't load %@";
 "Retry" = "Retry";
-"Loading %@…" = "Loading %@…";
 "Your AI Bill, Itemized" = "Your AI Bill, Itemized";
 "%1$@ over limit (%2$lld%%)" = "%1$@ over limit (%2$lld%%)";
 "resets in %@" = "resets in %@";
@@ -234,7 +233,6 @@
 "%@ call" = "%@ call";
 "%@ calls" = "%@ calls";
 "Daily budget of %@ exceeded" = "Daily budget of %@ exceeded";
-"Combined unavailable · showing local" = "Combined unavailable · showing local";
 "Saved %@ with local models" = "Saved %@ with local models";
 "%1$lld of %2$lld devices" = "%1$lld of %2$lld devices";
 "%@ · local" = "%@ · local";
@@ -253,7 +251,6 @@
 "Sign in to Claude Code to track quota." = "Sign in to Claude Code to track quota.";
 "Sign in to track quota." = "Sign in to track quota.";
 "%@ usage" = "%@ usage";
-"stale" = "stale";
 "retrying" = "retrying";
 
 /* MARK: Activity section */
@@ -295,7 +292,6 @@
 "Favorite model" = "Favorite model";
 "Most active day" = "Most active day";
 "Sessions" = "Sessions";
-"%1$lld retries across %2$lld retried edits" = "%1$lld retries across %2$lld retried edits";
 "Expanded" = "Expanded";
 "Collapsed" = "Collapsed";
 "Connect Claude subscription" = "Connect Claude subscription";
@@ -746,7 +742,6 @@
 "Daily" = "Daily";
 "%@ does not report any limits." = "%@ does not report any limits.";
 "No limits reported." = "No limits reported.";
-"No limits connected yet. Choose a tool at the top to connect it." = "No limits connected yet. Choose a tool at the top to connect it.";
 "The mark on a bar is an even pace. Times are until the reset." = "The mark on a bar is an even pace. Times are until the reset.";
 "The mark on a bar is an even pace. Times are when it resets." = "The mark on a bar is an even pace. Times are when it resets.";
 "Used or left" = "Used or left";
@@ -766,7 +761,6 @@
 "Week of %@" = "Week of %@";
 "no usage" = "no usage";
 "%lld more" = "%lld more";
-"%1$@ calls · %2$@ tokens" = "%1$@ calls · %2$@ tokens";
 "Active days" = "Active days";
 "of %lld" = "of %lld";
 "by %@" = "by %@";
@@ -785,7 +779,6 @@
 "Cost per edit, best" = "Cost per edit, best";
 "Cost per edit, worst" = "Cost per edit, worst";
 "not known" = "not known";
-"none" = "none";
 "nothing yet" = "nothing yet";
 "Active days this month" = "Active days this month";
 "%1$lld of %2$lld" = "%1$lld of %2$lld";
@@ -793,7 +786,6 @@
 "Tracked spend" = "Tracked spend";
 "Projects" = "Projects";
 "Most expensive session" = "Most expensive session";
-"%1$@ calls · %2$@ in · %3$@ out" = "%1$@ calls · %2$@ in · %3$@ out";
 "%1$@ in · %2$@ out · %3$@ cache" = "%1$@ in · %2$@ out · %3$@ cache";
 "%1$@ in · %2$@ out · %3$@%% read from cache" = "%1$@ in · %2$@ out · %3$@%% read from cache";
 "%@ saved by running locally" = "%@ saved by running locally";
@@ -804,6 +796,14 @@
 
 /* MARK: Popover: savings */
 "Possible savings" = "Possible savings";
+"1 more" = "1 more";
+"the sections below count this Mac only" = "the sections below count this Mac only";
+"%@ of spend" = "%@ of spend";
+"Retries: %1$lld · edits retried: %2$lld" = "Retries: %1$lld · edits retried: %2$lld";
+"No limits connected yet." = "No limits connected yet.";
+"Reset since it was last read." = "Reset since it was last read.";
+"Couldn't refresh. These figures are from %@." = "Couldn't refresh. These figures are from %@.";
+"Other devices can't be reached. Showing this Mac." = "Other devices can't be reached. Showing this Mac.";
 "about %@ tokens" = "about %@ tokens";
 "Also seen, not counted above" = "Also seen, not counted above";
 "Seen in this period" = "Seen in this period";

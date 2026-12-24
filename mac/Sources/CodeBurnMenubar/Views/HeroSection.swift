@@ -37,7 +37,7 @@ struct HeroSection: View {
                     Spacer()
                     ProgressView()
                         .controlSize(.small)
-                    Text(L("Loading %@…", store.selectionLabel))
+                    Text(L("Loading…"))
                         .font(.system(size: 12))
                         .foregroundStyle(PopoverColor.sub)
                         .lineLimit(1)
@@ -65,7 +65,7 @@ struct HeroSection: View {
                     Text(L("%@ in", totals.inputTokens.asShortTokens()))
                     Text(L("%@ out", totals.outputTokens.asShortTokens()))
                 } else {
-                    Text(totals.calls == 1 ? L("%@ call", totals.calls.asThousandsSeparated()) : L("%@ calls", totals.calls.asThousandsSeparated()))
+                    Text(callCount(totals.calls, short: false))
                     Text(combinedUsage != nil
                          ? SessionCountLabel.combinedText
                          : SessionCountLabel.text(sessions: totals.sessions, basis: totals.sessionCountBasis))
@@ -121,7 +121,7 @@ struct HeroSection: View {
 
     private var caption: String {
         let label = store.payload.current.label
-        guard store.hasCachedData, !label.isEmpty else { return store.selectionLabel }
+        guard store.hasCachedData, !label.isEmpty else { return store.selectionName }
         if !store.isDayMode && store.selectedPeriod == .today {
             return "\(label) · \(todayDate)"
         }
@@ -299,7 +299,7 @@ private struct AccountRows: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(rows) { row in
-                let calls = row.calls == 1 ? L("%@ call", row.calls.asThousandsSeparated()) : L("%@ calls", row.calls.asThousandsSeparated())
+                let calls = callCount(row.calls, short: false)
                 SourceRow(
                     icon: .account,
                     name: row.title,
@@ -325,7 +325,8 @@ private struct DeviceRows: View {
                     value: device.error == nil ? device.cost.asShortCurrency() : nil
                 )
             }
-            QuietNote(text: L("%1$lld of %2$lld devices", usage.combined.reachableCount, usage.combined.deviceCount))
+            QuietNote(text: L("%1$lld of %2$lld devices", usage.combined.reachableCount, usage.combined.deviceCount)
+                + " · " + L("the sections below count this Mac only"))
                 .padding(.top, 2)
         }
         .listedBelowTotal()
@@ -368,7 +369,7 @@ private struct SourceRow: View {
 }
 
 private extension View {
-    func listedBelowTotal() -> some View {
+    @MainActor func listedBelowTotal() -> some View {
         padding(.top, 6)
             .overlay(alignment: .top) { Rectangle().fill(PopoverColor.rule).frame(height: 1) }
             .padding(.top, 8)

@@ -77,7 +77,81 @@ struct PopoverSectionsTests {
         let window = TrendWindow(days: [day(2, cost: 5)], period: .today, chosenDays: [], now: Self.now)
         #expect(window.bars.count == 19)
         #expect(window.bars.reduce(0) { $0 + $1.cost } == 5)
-        #expect(window.before?.cost == 0)
+    }
+
+    @Test("the days before are compared only when they were recorded")
+    func trendShortHistory() {
+        func before(_ count: Int) -> Double? {
+            TrendWindow(days: (0..<count).map { day($0, cost: 1) }, period: .today, chosenDays: [], now: Self.now).before?.cost
+        }
+        #expect(before(25) == nil)
+        #expect(before(37) == nil)
+        #expect(before(38) == 19)
+    }
+
+    @Test("chosen days far apart are all on the chart, in weeks")
+    func trendFarApartDays() {
+        let days = (0..<300).map { day($0, cost: 1) }
+        for oldest in [60, 82, 200] {
+            let window = TrendWindow(days: days, period: .today, chosenDays: [key(oldest), key(1)], now: Self.now)
+            #expect(window.unit == (oldest == 60 ? .day : .week))
+            #expect(window.bars.filter(\.isChosen).count == 2, "\(oldest)")
+            #expect(window.lastDay == key(0))
+        }
+    }
+
+    private func window(_ percent: Double, resetsIn: TimeInterval, readAgo: TimeInterval) -> QuotaSummary.Window {
+        .init(
+            label: "Weekly", percent: percent, resetsAt: Self.now + resetsIn, windowSeconds: 604_800,
+            fetchedAt: Self.now - readAgo
+        )
+    }
+
+    @Test("a limit is marked from where the flame turns orange, or earlier when asked for")
+    func fillLevels() {
+        #expect(FillLevel(fraction: 0.69, warnAt: 90) == .calm)
+        #expect(FillLevel(fraction: 0.7, warnAt: 90) == .tight)
+        #expect(FillLevel(fraction: 0.5, warnAt: 50) == .tight)
+        #expect(FillLevel(fraction: 0.95, warnAt: 90) == .full)
+    }
+
+    @Test("an old reading has no even pace")
+    func evenPace() {
+        #expect(window(0.5, resetsIn: 302_400, readAgo: 60).evenPace(now: Self.now) == 0.5)
+        #expect(window(0.5, resetsIn: 302_400, readAgo: 86_400).evenPace(now: Self.now) == nil)
+    }
+
+    @Test("a window that was reset since it was read is not known any more")
+    func resetSinceRead() {
+        #expect(window(0.93, resetsIn: -60, readAgo: 3_600).hasReset(now: Self.now))
+        #expect(!window(0.93, resetsIn: -60, readAgo: 30).hasReset(now: Self.now))
+        #expect(!window(0.93, resetsIn: 60, readAgo: 3_600).hasReset(now: Self.now))
+
+        let past = QuotaSummary.Window(label: "5-hour", percent: 0.97, resetsAt: Date() - 60)
+        let running = QuotaSummary.Window(label: "Weekly", percent: 0.4, resetsAt: Date() + 3_600)
+        let quota = QuotaSummary(
+            providerFilter: .claude, connection: .stale, primary: running, details: [past, running],
+            planLabel: nil, footerLines: []
+        )
+        #expect(quota.worstWindow == running)
+        #expect(!quota.isTight)
+    }
+
+    @Test("the flame does not warn about a window that was reset since it was read")
+    func flameAfterReset() {
+        let store = AppStore()
+        store.subscriptionLoadState = .loaded
+        func usage(resetsAt: Date) -> SubscriptionUsage {
+            SubscriptionUsage(
+                tier: .pro, rawTier: nil, fiveHourPercent: 97, fiveHourResetsAt: resetsAt,
+                sevenDayPercent: 10, sevenDayResetsAt: Date() + 86_400, sevenDayOpusPercent: nil, sevenDayOpusResetsAt: nil,
+                sevenDaySonnetPercent: nil, sevenDaySonnetResetsAt: nil, scopedWeekly: [], fetchedAt: Date() - 3_600
+            )
+        }
+        store.subscription = usage(resetsAt: Date() + 60)
+        #expect(store.aggregateQuotaStatus.severity == .danger)
+        store.subscription = usage(resetsAt: Date() - 60)
+        #expect(store.aggregateQuotaStatus.severity == .normal)
     }
 
     @Test("large amounts drop what does not fit instead of being cut")

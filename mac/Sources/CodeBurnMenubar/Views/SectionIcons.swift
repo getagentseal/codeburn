@@ -168,21 +168,21 @@ private struct IconCellStyle: ButtonStyle {
     let isHeld: Bool
 
     func makeBody(configuration: Configuration) -> some View {
-        IconCellBody(configuration: configuration, isOn: isOn, isHeld: isHeld)
+        configuration.label.modifier(IconCellBody(isPressed: configuration.isPressed, isOn: isOn, isHeld: isHeld))
     }
 }
 
-private struct IconCellBody: View {
-    let configuration: ButtonStyleConfiguration
+private struct IconCellBody: ViewModifier {
+    let isPressed: Bool
     let isOn: Bool
     let isHeld: Bool
     @State private var isHovered = false
 
-    var body: some View {
-        configuration.label
+    func body(content: Content) -> some View {
+        content
             .padding(.horizontal, 2)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(RoundedRectangle(cornerRadius: 7).fill(isOn || isHovered || configuration.isPressed ? PopoverColor.track : .clear))
+            .background(RoundedRectangle(cornerRadius: 7).fill(isOn || isHovered || isPressed ? PopoverColor.track : .clear))
             .background {
                 if isHeld {
                     RoundedRectangle(cornerRadius: 7)

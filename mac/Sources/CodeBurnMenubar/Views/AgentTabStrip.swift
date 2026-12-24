@@ -134,10 +134,13 @@ struct AgentTabStrip: View {
         let visibleWidth = stripViewportWidth - 2 * Self.arrowWidth
         return visibleFilters.contains { filter in
             guard let frame = chipFrames[filter],
-                  before ? frame.maxX < 20 : frame.minX > visibleWidth - 20,
-                  let worst = store.quotaSummary(for: filter).flatMap(MenubarQuotaRowSelection.worstWindow) else { return false }
-            return FillLevel(fraction: worst.percent) != .calm
+                  before ? frame.maxX < 20 : frame.minX > visibleWidth - 20 else { return false }
+            return isTight(filter)
         }
+    }
+
+    private func isTight(_ filter: ProviderFilter) -> Bool {
+        store.quotaSummary(for: filter)?.isTight ?? false
     }
 
     private static let arrowWidth: CGFloat = 18
@@ -154,7 +157,8 @@ struct AgentTabStrip: View {
         // Tabs reflect the selected range. The payload's activity signal keeps
         // token-only and subscription/flat-rate providers visible while hiding
         // providers merely discovered on disk. Older payloads lack the activity
-        // signal, so their zero-cost discovery rows fail closed.
+        // signal, so their zero-cost discovery rows fail closed. A tool near a
+        // limit is always there: it is what colors the flame in the menu bar.
         let activeKeys = ProviderVisibility.activeKeys(
             providerDetails: periodAll.current.providerDetails,
             legacyProviders: periodAll.current.providers
@@ -164,6 +168,7 @@ struct AgentTabStrip: View {
             filter == .all
                 || activeKeys.contains(filter.cliArg)
                 || filter.providerKeys.contains(where: activeKeys.contains)
+                || isTight(filter)
         }
         return detected.sorted { a, b in
             if a == .all { return true }
@@ -284,11 +289,13 @@ private struct AgentTab: View {
 
     private var worst: QuotaSummary.Window? {
         guard let quota, quota.showsWindows else { return nil }
-        return MenubarQuotaRowSelection.worstWindow(quota)
+        return quota.worstWindow
     }
 
-    private var isTight: Bool {
-        worst.map { FillLevel(fraction: $0.percent) != .calm } ?? false
+    private var mark: String? {
+        guard let quota else { return nil }
+        if case .terminalFailure = quota.connection { return "arrow.triangle.2.circlepath" }
+        return quota.isTight ? "exclamationmark.triangle.fill" : nil
     }
 
     var body: some View {
@@ -303,8 +310,8 @@ private struct AgentTab: View {
                     if filter != .all { ToolLogo(filter: filter) }
                     Text(filter.displayLabel)
                         .font(.system(size: 12, weight: isActive ? .semibold : .regular))
-                    if isTight {
-                        Image(systemName: "exclamationmark.triangle.fill")
+                    if let mark {
+                        Image(systemName: mark)
                             .font(.system(size: 9.5))
                             .foregroundStyle(PopoverColor.warn)
                     }
@@ -339,7 +346,7 @@ private struct AgentTab: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isActive ? .isSelected : [])
-        .accessibilityHint(worst.map { "\($0.label) \($0.percentLabel)" } ?? "")
+        .accessibilityHint(worst.map { "\($0.periodName) \($0.percentLabel)" } ?? "")
         .onHover { hovering in
             isHovered = hovering
             hoverEnterTask?.cancel()
@@ -364,6 +371,7 @@ private struct AgentTab: View {
 }
 
 private struct QuotaDetailPopover: View {
+    @Environment(AppStore.self) private var store
     let quota: QuotaSummary
 
     var body: some View {
@@ -372,7 +380,7 @@ private struct QuotaDetailPopover: View {
                 Text(quota.providerFilter.displayLabel)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(PopoverColor.ink)
-                if let state = quota.stateLabel {
+                if let state = store.limitsNote(quota) {
                     Text(state)
                         .font(.system(size: 11))
                         .foregroundStyle(PopoverColor.sub)
@@ -413,12 +421,15 @@ extension QuotaSummary {
         }
     }
 
-    @MainActor var stateLabel: String? {
-        switch connection {
-        case .stale: L("stale")
-        case .transientFailure: L("retrying")
-        case .connected, .disconnected, .loading, .terminalFailure: nil
-        }
+    /// The window nearest its limit. One that was reset since it was read does
+    /// not count.
+    var worstWindow: Window? {
+        allWindows.filter { !$0.hasReset() }.max { $0.percent < $1.percent }
+    }
+
+    var isTight: Bool {
+        guard connection != .disconnected, let worstWindow else { return false }
+        return FillLevel(fraction: worstWindow.percent) != .calm
     }
 
     /// Said where the windows would be.

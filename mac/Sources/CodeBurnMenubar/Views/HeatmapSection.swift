@@ -53,6 +53,16 @@ private func signedPercent(_ value: Double) -> String {
     (value >= 0 ? "+" : "") + String(format: "%.0f%%", value)
 }
 
+extension AppStore {
+    /// The chosen period or days, in the words the window uses.
+    var selectionName: String {
+        let days = selectedDays.sorted()
+        guard let first = days.first, let last = days.last else { return selectedPeriod.displayLabel }
+        guard days.count > 1 else { return shortDate(first) }
+        return L("%lld days", days.count) + " · " + L("%1$@ to %2$@", shortDate(first), shortDate(last))
+    }
+}
+
 extension Int {
     /// "15.5M", "980K", "742".
     @MainActor func asShortTokens() -> String { Double(self).asCompactTokens() }
@@ -90,8 +100,10 @@ struct TrendWindow {
     let unit: Unit
     /// Nil when the bars do not end today.
     let countToToday: Int?
-    /// The same stretch of time before the bars. Nil for weeks.
+    /// The same stretch of time before the bars. Nil for weeks, and when the
+    /// recorded days do not reach back that far.
     let before: (cost: Double, tokens: Double)?
+    let lastDay: String
 
     static let shortest = 19
     static let longestInDays = 45
@@ -135,23 +147,34 @@ struct TrendWindow {
             unit = .week
             countToToday = weeks
             before = nil
+            lastDay = key(0)
             return
         }
 
-        unit = .day
         let ages = chosenDays.compactMap(daysAgo)
         if let oldest = ages.max(), let newest = ages.min(), oldest >= Self.longestInDays {
             // Days from long ago: the stretch around them, not everything since.
             let first = oldest + 9
             let last = max(0, min(newest - 3, first - Self.shortest + 1))
-            bars = (last...max(first, last)).suffix(2 * Self.longestInDays).reversed().map { age in
-                bar([key(age)], isChosen: chosenDays.contains(key(age)))
+            let count = first - last + 1
+            if count > 2 * Self.longestInDays {
+                unit = .week
+                bars = (0..<(count + 6) / 7).reversed().map { week in
+                    let keys = (0..<7).reversed().map { key(last + week * 7 + $0) }
+                    return bar(keys, isChosen: !chosenDays.isDisjoint(with: keys))
+                }
+            } else {
+                unit = .day
+                bars = (last...first).reversed().map { bar([key($0)], isChosen: chosenDays.contains(key($0))) }
             }
             countToToday = nil
             before = nil
+            lastDay = key(last)
             return
         }
 
+        unit = .day
+        lastDay = key(0)
         let chosenCount: Int = if !ages.isEmpty {
             0
         } else {
@@ -168,6 +191,10 @@ struct TrendWindow {
             bar([key(age)], isChosen: ages.isEmpty ? age < chosenCount : chosenDays.contains(key(age)))
         }
         countToToday = count
+        guard let firstDay = days.map(\.date).min().flatMap(daysAgo), firstDay >= 2 * count - 1 else {
+            before = nil
+            return
+        }
         let earlier = (count..<2 * count).compactMap { byDate[key($0)] }
         before = (
             earlier.reduce(0) { $0 + $1.cost },
@@ -227,7 +254,7 @@ struct TrendSection: View {
 
     private func title(_ window: TrendWindow) -> String {
         guard let count = window.countToToday else {
-            return L("%1$@ to %2$@", shortDate(window.bars.first?.date ?? ""), shortDate(window.bars.last?.date ?? ""))
+            return L("%1$@ to %2$@", shortDate(window.bars.first?.date ?? ""), shortDate(window.lastDay))
         }
         return window.unit == .day ? L("Last %lld days", count) : L("Last %lld weeks", count)
     }
@@ -348,7 +375,7 @@ private struct DayCard: View {
                 .foregroundStyle(PopoverColor.sub)
             }
             if models.count > Self.modelLimit {
-                Text(L("%lld more", models.count - Self.modelLimit)).foregroundStyle(PopoverColor.sub)
+                Text(models.count == Self.modelLimit + 1 ? L("1 more") : L("%lld more", models.count - Self.modelLimit)).foregroundStyle(PopoverColor.sub)
             }
         }
         .font(.system(size: 11))
@@ -454,7 +481,7 @@ private struct DayMap: View {
                     title: prettyDate(pointed.date),
                     value: pointed.cost > 0 || pointed.calls > 0 ? pointed.cost.asShortCurrency() : L("no usage"),
                     note: pointed.calls > 0
-                        ? L("%1$@ calls · %2$@ tokens", pointed.calls.asShortCount(), pointed.totalTokens.asShortTokens())
+                        ? callCount(pointed.calls) + " · " + L("%@ tokens", pointed.totalTokens.asShortTokens())
                         : nil
                 )
             }
@@ -861,7 +888,7 @@ struct StatsSection: View {
         let unknown = L("nothing yet")
 
         VStack(alignment: .leading, spacing: 0) {
-            FigureRow(name: L("Favorite model"), value: stats.favoriteModel ?? unknown)
+            FigureRow(name: L("Favorite model"), value: stats.favoriteModel ?? unknown, isValueName: true)
             FigureRow(name: L("Active days this month"), value: L("%1$lld of %2$lld", stats.activeDaysThisMonth, stats.daysSoFarThisMonth))
             FigureRow(name: L("Most active day"), value: stats.peakDay.map { prettyDate($0.date) } ?? unknown)
             if let peak = stats.peakDay {
@@ -904,10 +931,11 @@ struct StatsSection: View {
                     FigureRow(
                         name: session.models.prefix(3).map(\.name).joined(separator: ", "),
                         value: session.cost.asShortCurrency(),
-                        note: L(
-                            "%1$@ calls · %2$@ in · %3$@ out",
-                            session.calls.asShortCount(), session.inputTokens.asShortTokens(), session.outputTokens.asShortTokens()
-                        )
+                        note: [
+                            callCount(session.calls),
+                            L("%@ in", session.inputTokens.asShortTokens()),
+                            L("%@ out", session.outputTokens.asShortTokens()),
+                        ].joined(separator: " · ")
                     )
                 }
             }

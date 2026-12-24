@@ -77,6 +77,7 @@ struct AccentTonesTests {
         let again = ThemeState(defaults: defaults)
         #expect(again.preset == .blue)
         #expect(again.tones == AccentTones(.init(0x2B, 0x62, 0xC4)))
+        #expect(again.ownColor.description == code)
     }
 
     @MainActor

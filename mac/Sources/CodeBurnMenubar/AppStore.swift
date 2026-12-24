@@ -533,6 +533,12 @@ final class AppStore {
             || (effectiveSelectedScope == .combined && consistentCachedPayload(for: localCurrentKey) != nil)
     }
 
+    /// When the figures on show were read.
+    var figuresReadAt: Date? {
+        let key = consistentCachedPayload(for: currentKey) == nil ? localCurrentKey : currentKey
+        return cache[key]?.fetchedAt
+    }
+
     var hasStaleLoading: Bool {
         let now = Date()
         return loadingStartedAtByKey.values.contains {
@@ -2308,7 +2314,7 @@ final class AppStore {
     var aggregateQuotaStatus: AggregateQuotaStatus {
         var order: [String] = []
         var byProvider: [String: [QuotaWarning.Candidate]] = [:]
-        for window in quotaWindows {
+        for window in quotaWindows where !QuotaSummary.hasReset(window.resetsAt, since: window.observedAt) {
             if byProvider[window.providerName] == nil { order.append(window.providerName) }
             byProvider[window.providerName, default: []].append(
                 .init(label: window.label, percent: window.percent, resetsAt: window.resetsAt)

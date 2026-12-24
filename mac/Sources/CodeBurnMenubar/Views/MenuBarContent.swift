@@ -35,7 +35,7 @@ struct MenuBarContent: View {
             }
         }
         .background(KeyWatch(onEvent: handle))
-        .task(id: store.hasCachedData) { await recoverFromStuckLoading() }
+        .task(id: isWaiting) { await recoverFromStuckLoading() }
     }
 
     @ViewBuilder
@@ -53,11 +53,18 @@ struct MenuBarContent: View {
             } else {
                 PopoverRule()
                 SectionIcons(open: $open, showsNumbers: showsNumbers, isDragging: $isDragging, arrange: arrange)
+                if !store.hasCachedData, let error = store.lastError {
+                    PopoverRule()
+                    LoadFailure(error: error, periodLabel: store.selectionName) {
+                        Task { await store.refresh(includeOptimize: false, force: true, showLoading: true) }
+                    }
+                    .padding(.horizontal, 16)
+                }
                 if PopoverLayoutStore.shared.layout.shown.isEmpty {
                     QuietNote(text: L("Every section is hidden."))
                         .padding(.horizontal, 16)
                         .padding(.vertical, 14)
-                } else if let open {
+                } else if let open, store.hasCachedData || store.lastError == nil || open == .limits {
                     PopoverRule()
                     section(open)
                         .padding(.horizontal, 16)
@@ -76,16 +83,10 @@ struct MenuBarContent: View {
         if section == .limits {
             LimitsSection()
         } else if !store.hasCachedData {
-            if let error = store.lastError {
-                LoadFailure(error: error, periodLabel: store.selectionLabel) {
-                    Task { await store.refresh(includeOptimize: false, force: true, showLoading: true) }
-                }
-            } else {
-                VStack(spacing: 14) {
-                    ForEach(0..<6, id: \.self) { _ in Placeholder(height: 18) }
-                }
-                .padding(.vertical, 6)
+            VStack(spacing: 14) {
+                ForEach(0..<6, id: \.self) { _ in Placeholder(height: 18) }
             }
+            .padding(.vertical, 6)
         } else if section.hasContent(store.payload) {
             switch section {
             case .limits: EmptyView()
@@ -101,18 +102,18 @@ struct MenuBarContent: View {
             case .tooling: ToolingSection()
             }
         } else if !isUnused {
-            QuietNote(text: L("Nothing to show for %@", store.selectionLabel))
+            QuietNote(text: L("Nothing to show for %@", store.selectionName))
         }
     }
 
     private var unusedNote: some View {
         let isToday = !store.isDayMode && store.selectedPeriod == .today
         let title = if store.selectedProvider != .all {
-            L("No %1$@ data for %2$@", store.selectedProvider.displayLabel, store.selectionLabel)
+            L("No %1$@ data for %2$@", store.selectedProvider.displayLabel, store.selectionName)
         } else if isToday {
             L("Nothing used yet today")
         } else {
-            L("No data for %@", store.selectionLabel)
+            L("No data for %@", store.selectionName)
         }
         return EmptyState(
             title: title,
@@ -126,15 +127,14 @@ struct MenuBarContent: View {
 
     private var isUnused: Bool {
         let totals = HeroTotals(payload: store.payload, activeScope: store.activeScope)
-        return totals.cost <= 0 && totals.calls == 0 && !providerHasUsageInAllPayload
+        return totals.cost <= 0 && totals.calls == 0 && totals.sessions == 0 && totals.totalTokens == 0 && !isToolActive
     }
 
-    private var providerHasUsageInAllPayload: Bool {
-        guard store.selectedProvider != .all, let allPayload = store.periodAllPayload else { return false }
-        let activeKeys = ProviderVisibility.activeKeys(
-            providerDetails: allPayload.current.providerDetails,
-            legacyProviders: allPayload.current.providers
-        )
+    /// Some tools report that they were used, but not how much.
+    private var isToolActive: Bool {
+        guard let current = store.selectedProvider == .all ? store.payload.current : store.periodAllPayload?.current else { return false }
+        let activeKeys = ProviderVisibility.activeKeys(providerDetails: current.providerDetails, legacyProviders: current.providers)
+        if store.selectedProvider == .all { return !activeKeys.isEmpty }
         return activeKeys.contains(store.selectedProvider.cliArg)
             || store.selectedProvider.providerKeys.contains(where: activeKeys.contains)
     }
@@ -146,14 +146,18 @@ struct MenuBarContent: View {
         // Sticky: once any cached payload has reported providers, keep the tab strip
         // visible. Without this, the strip disappears for one frame on a period
         // switch when the new key's payload is still empty.
-        if store.hasAnyProvidersInCache { return true }
+        if store.hasAnyProvidersInCache || !store.aggregateQuotaStatus.warnings.isEmpty { return true }
         let payload = store.todayPayload ?? (store.hasCachedData ? store.payload : .empty)
         return !payload.current.providers.isEmpty
     }
 
     private var hasNoTool: Bool {
         !showAgentTabs && store.hasCachedData && store.lastError == nil && isUnused
+            && store.payload.history.daily.isEmpty
+            && LimitsSection.tools.allSatisfy { store.quotaSummary(for: $0) == nil }
     }
+
+    private var isWaiting: Bool { !store.hasCachedData && store.lastError == nil }
 
     // MARK: - Arranging and keys
 
@@ -200,7 +204,7 @@ struct MenuBarContent: View {
     /// The first fetch for a tool and period can hang on a slow command line
     /// tool. Try again a few times, then say so instead of loading forever.
     private func recoverFromStuckLoading() async {
-        guard !store.hasCachedData, store.lastError == nil else { return }
+        guard isWaiting else { return }
         var delay: Duration = .seconds(8)
         let maxDelay: Duration = .seconds(60)
         let maxAttempts = 6
@@ -220,7 +224,7 @@ struct MenuBarContent: View {
 private extension AppStore {
     func refreshFromPopover() {
         if let delegate = AppDelegate.current {
-            delegate.refreshSubscriptionNow()
+            delegate.refreshSubscriptionNow(keepingFigures: true)
         } else {
             Task { await refresh(includeOptimize: false, force: true, showLoading: true) }
         }
@@ -451,11 +455,15 @@ private struct Notices: View {
         let isOverBudget = !store.isDayMode && store.selectedPeriod == .today && store.shouldShowDailyBudgetWarning
         let lacksDevices = store.activeScope == .combined && store.payload.combined == nil && store.lastError != nil
         let updateError = updateChecker.updateFailureStage == .check ? nil : updateChecker.updateError
+        let oldFigures = store.lastError == nil || !store.hasCachedData || lacksDevices ? nil : store.figuresReadAt
 
-        if isOverBudget || store.selectedPayloadMayBeIncomplete || sync != nil || lacksDevices || updateError != nil {
+        if isOverBudget || oldFigures != nil || store.selectedPayloadMayBeIncomplete || sync != nil || lacksDevices || updateError != nil {
             VStack(spacing: 5) {
                 if isOverBudget {
                     NoticeLine(text: L("Daily budget of %@ exceeded", store.dailyBudgetLabel), isWarning: true)
+                }
+                if let oldFigures {
+                    NoticeLine(text: L("Couldn't refresh. These figures are from %@.", readingTime(oldFigures)))
                 }
                 if store.selectedPayloadMayBeIncomplete {
                     NoticeLine(text: L("This total may be incomplete."))
@@ -464,7 +472,7 @@ private struct Notices: View {
                     NoticeLine(text: sync.text, isWarning: sync.warn)
                 }
                 if lacksDevices {
-                    NoticeLine(text: L("Combined unavailable · showing local"))
+                    NoticeLine(text: L("Other devices can't be reached. Showing this Mac."))
                 }
                 if let updateError {
                     UpdateFailure(error: updateError)

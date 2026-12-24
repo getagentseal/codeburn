@@ -211,7 +211,6 @@
 "No %1$@ data for %2$@" = "%1$@ 在%2$@沒有資料";
 "Couldn't load %@" = "無法載入%@";
 "Retry" = "重試";
-"Loading %@…" = "正在載入%@…";
 "Your AI Bill, Itemized" = "你的 AI 帳單，逐項明細";
 "%1$@ over limit (%2$lld%%)" = "%1$@ 已超限（%2$lld%%）";
 "resets in %@" = "%@後重置";
@@ -227,7 +226,6 @@
 "%@ call" = "%@ 次呼叫";
 "%@ calls" = "%@ 次呼叫";
 "Daily budget of %@ exceeded" = "已超出每日預算 %@";
-"Combined unavailable · showing local" = "合併資料不可用 · 顯示本機資料";
 "Saved %@ with local models" = "使用本地模型節省了 %@";
 "%1$lld of %2$lld devices" = "%1$lld/%2$lld 臺裝置";
 "%@ · local" = "%@ · 本機";
@@ -246,7 +244,6 @@
 "Sign in to Claude Code to track quota." = "登入 Claude Code 以追蹤配額。";
 "Sign in to track quota." = "登入以追蹤配額。";
 "%@ usage" = "%@ 用量";
-"stale" = "已過期";
 "retrying" = "正在重試";
 
 /* MARK: Activity section */
@@ -288,7 +285,6 @@
 "Favorite model" = "最常用模型";
 "Most active day" = "最活躍的一天";
 "Sessions" = "會話";
-"%1$lld retries across %2$lld retried edits" = "%2$lld 次需要重試的編輯中共 %1$lld 次重試";
 "Expanded" = "已展開";
 "Collapsed" = "已摺疊";
 "Connect Claude subscription" = "連線 Claude 訂閱";
@@ -735,7 +731,6 @@
 "Daily" = "每日";
 "%@ does not report any limits." = "%@ 不提供限額資訊。";
 "No limits reported." = "沒有限額資訊。";
-"No limits connected yet. Choose a tool at the top to connect it." = "尚未連接限額。請在頂部選擇一個工具進行連接。";
 "The mark on a bar is an even pace. Times are until the reset." = "進度條上的標記表示均勻的用量節奏。時間為距重設的剩餘時間。";
 "The mark on a bar is an even pace. Times are when it resets." = "進度條上的標記表示均勻的用量節奏。時間為重設時刻。";
 "Used or left" = "已用或剩餘";
@@ -755,7 +750,6 @@
 "Week of %@" = "%@ 當週";
 "no usage" = "無用量";
 "%lld more" = "另有 %lld 個";
-"%1$@ calls · %2$@ tokens" = "%1$@ 次呼叫 · %2$@ Token";
 "Active days" = "活躍天數";
 "of %lld" = "共 %lld 天";
 "by %@" = "截至 %@";
@@ -774,7 +768,6 @@
 "Cost per edit, best" = "每次編輯花費（最低）";
 "Cost per edit, worst" = "每次編輯花費（最高）";
 "not known" = "未知";
-"none" = "無";
 "nothing yet" = "暫無";
 "Active days this month" = "本月活躍天數";
 "%1$lld of %2$lld" = "%1$lld / %2$lld 天";
@@ -782,7 +775,6 @@
 "Tracked spend" = "已追蹤的支出";
 "Projects" = "專案";
 "Most expensive session" = "花費最高的會話";
-"%1$@ calls · %2$@ in · %3$@ out" = "%1$@ 次呼叫 · 輸入 %2$@ · 輸出 %3$@";
 "%1$@ in · %2$@ out · %3$@ cache" = "輸入 %1$@ · 輸出 %2$@ · 快取 %3$@";
 "%1$@ in · %2$@ out · %3$@%% read from cache" = "輸入 %1$@ · 輸出 %2$@ · %3$@%% 來自快取";
 "%@ saved by running locally" = "本地執行節省了 %@";
@@ -793,6 +785,14 @@
 
 /* MARK: Popover: savings */
 "Possible savings" = "可節省";
+"1 more" = "另有 1 個";
+"the sections below count this Mac only" = "下方各部分僅統計這台 Mac";
+"%@ of spend" = "占支出的 %@";
+"Retries: %1$lld · edits retried: %2$lld" = "重試：%1$lld · 重試過的編輯：%2$lld";
+"No limits connected yet." = "尚未連接限額。";
+"Reset since it was last read." = "上次讀取後已重設。";
+"Couldn't refresh. These figures are from %@." = "無法重新整理。目前資料截至 %@。";
+"Other devices can't be reached. Showing this Mac." = "無法連線其他裝置。正在顯示這台 Mac。";
 "about %@ tokens" = "約 %@ Token";
 "Also seen, not counted above" = "另外發現，未計入上方";
 "Seen in this period" = "此期間發現";

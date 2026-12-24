@@ -211,7 +211,6 @@
 "No %1$@ data for %2$@" = "Aucune donnée %1$@ pour %2$@";
 "Couldn't load %@" = "Impossible de charger %@";
 "Retry" = "Réessayer";
-"Loading %@…" = "Chargement de %@…";
 "Your AI Bill, Itemized" = "Votre facture IA, détaillée";
 "%1$@ over limit (%2$lld%%)" = "%1$@ au-delà de la limite (%2$lld%%)";
 "resets in %@" = "réinitialisation dans %@";
@@ -227,7 +226,6 @@
 "%@ call" = "%@ appel";
 "%@ calls" = "%@ appels";
 "Daily budget of %@ exceeded" = "Budget quotidien de %@ dépassé";
-"Combined unavailable · showing local" = "Combiné indisponible · affichage local";
 "Saved %@ with local models" = "%@ économisés avec des modèles locaux";
 "%1$lld of %2$lld devices" = "%1$lld appareil(s) sur %2$lld";
 "%@ · local" = "%@ · local";
@@ -246,7 +244,6 @@
 "Sign in to Claude Code to track quota." = "Connectez-vous à Claude Code pour suivre le quota.";
 "Sign in to track quota." = "Connectez-vous pour suivre le quota.";
 "%@ usage" = "Usage %@";
-"stale" = "obsolète";
 "retrying" = "nouvel essai";
 
 /* MARK: Activity section */
@@ -288,7 +285,6 @@
 "Favorite model" = "Modèle favori";
 "Most active day" = "Jour le plus actif";
 "Sessions" = "Sessions";
-"%1$lld retries across %2$lld retried edits" = "%1$lld réessais sur %2$lld modifs avec réessai";
 "Expanded" = "Développé";
 "Collapsed" = "Réduit";
 "Connect Claude subscription" = "Connecter l'abonnement Claude";
@@ -739,7 +735,6 @@
 "Daily" = "Jour";
 "%@ does not report any limits." = "%@ n'indique aucune limite.";
 "No limits reported." = "Aucune limite indiquée.";
-"No limits connected yet. Choose a tool at the top to connect it." = "Aucune limite connectée. Choisissez un outil en haut pour le connecter.";
 "The mark on a bar is an even pace. Times are until the reset." = "Le repère indique un rythme régulier. Les durées vont jusqu'à la remise à zéro.";
 "The mark on a bar is an even pace. Times are when it resets." = "Le repère indique un rythme régulier. Les heures sont celles de la remise à zéro.";
 "Used or left" = "Utilisé ou restant";
@@ -753,13 +748,12 @@
 "per day" = "par jour";
 "per week" = "par semaine";
 "per active day" = "par jour actif";
-"%1$@ vs the %2$lld days before" = "%1$@ sur les %2$lld jours précédents";
+"%1$@ vs the %2$lld days before" = "%1$@ par rapport aux %2$lld jours précédents";
 "Last %lld weeks" = "%lld dernières semaines";
 "%1$@ to %2$@" = "%1$@ au %2$@";
 "Week of %@" = "Semaine du %@";
 "no usage" = "aucune utilisation";
 "%lld more" = "%lld autres";
-"%1$@ calls · %2$@ tokens" = "%1$@ appels · %2$@ tokens";
 "Active days" = "Jours actifs";
 "of %lld" = "sur %lld";
 "by %@" = "d'ici le %@";
@@ -778,7 +772,6 @@
 "Cost per edit, best" = "Coût par modif, le meilleur";
 "Cost per edit, worst" = "Coût par modif, le pire";
 "not known" = "inconnu";
-"none" = "aucun";
 "nothing yet" = "rien encore";
 "Active days this month" = "Jours actifs ce mois-ci";
 "%1$lld of %2$lld" = "%1$lld sur %2$lld";
@@ -786,7 +779,6 @@
 "Tracked spend" = "Dépenses suivies";
 "Projects" = "Projets";
 "Most expensive session" = "Session la plus chère";
-"%1$@ calls · %2$@ in · %3$@ out" = "%1$@ appels · %2$@ entrée · %3$@ sortie";
 "%1$@ in · %2$@ out · %3$@ cache" = "%1$@ entrée · %2$@ sortie · %3$@ cache";
 "%1$@ in · %2$@ out · %3$@%% read from cache" = "%1$@ entrée · %2$@ sortie · %3$@%% lu depuis le cache";
 "%@ saved by running locally" = "%@ économisés en local";
@@ -797,6 +789,14 @@
 
 /* MARK: Popover: savings */
 "Possible savings" = "Économies possibles";
+"1 more" = "1 autre";
+"the sections below count this Mac only" = "les sections ci-dessous ne comptent que ce Mac";
+"%@ of spend" = "%@ de la dépense";
+"Retries: %1$lld · edits retried: %2$lld" = "Réessais : %1$lld · modifications réessayées : %2$lld";
+"No limits connected yet." = "Aucune limite connectée.";
+"Reset since it was last read." = "Remise à zéro depuis la dernière lecture.";
+"Couldn't refresh. These figures are from %@." = "Actualisation impossible. Chiffres du %@.";
+"Other devices can't be reached. Showing this Mac." = "Autres appareils injoignables. Affichage de ce Mac.";
 "about %@ tokens" = "environ %@ tokens";
 "Also seen, not counted above" = "Vu aussi, non compté ci-dessus";
 "Seen in this period" = "Vu sur cette période";
@@ -812,5 +812,5 @@
 "Only %lld%% of what was sent came from cache" = "Seulement %lld%% des envois viennent du cache";
 "%lld%% of edits were right the first time" = "%lld%% des modifs bonnes du premier coup";
 "Only %lld%% of edits were right the first time" = "Seulement %lld%% des modifs bonnes du premier coup";
-"Spend down %lld%% vs the 7 days before" = "Dépense en baisse de %lld%% sur les 7 jours précédents";
-"Spend up %lld%% vs the 7 days before" = "Dépense en hausse de %lld%% sur les 7 jours précédents";
+"Spend down %lld%% vs the 7 days before" = "Dépense en baisse de %lld%% par rapport aux 7 jours précédents";
+"Spend up %lld%% vs the 7 days before" = "Dépense en hausse de %lld%% par rapport aux 7 jours précédents";

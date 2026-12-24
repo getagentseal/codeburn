@@ -211,7 +211,6 @@
 "No %1$@ data for %2$@" = "%2$@の%1$@データはありません";
 "Couldn't load %@" = "%@を読み込めませんでした";
 "Retry" = "再試行";
-"Loading %@…" = "%@を読み込み中…";
 "Your AI Bill, Itemized" = "AI利用料の内訳";
 "%1$@ over limit (%2$lld%%)" = "%1$@が上限超過（%2$lld%%）";
 "resets in %@" = "%@後にリセット";
@@ -227,7 +226,6 @@
 "%@ call" = "%@回の呼び出し";
 "%@ calls" = "%@回の呼び出し";
 "Daily budget of %@ exceeded" = "1日の予算%@を超過";
-"Combined unavailable · showing local" = "合算不可 · ローカルを表示中";
 "Saved %@ with local models" = "ローカルモデルで%@節約";
 "%1$lld of %2$lld devices" = "%1$lld/%2$lld台のデバイス";
 "%@ · local" = "%@ · ローカル";
@@ -246,7 +244,6 @@
 "Sign in to Claude Code to track quota." = "Claude Codeにサインインするとクォータを追跡できます。";
 "Sign in to track quota." = "サインインするとクォータを追跡できます。";
 "%@ usage" = "%@の使用量";
-"stale" = "古い";
 "retrying" = "再試行中";
 
 /* MARK: Activity section */
@@ -288,7 +285,6 @@
 "Favorite model" = "よく使うモデル";
 "Most active day" = "最も活発だった日";
 "Sessions" = "セッション";
-"%1$lld retries across %2$lld retried edits" = "リトライした%2$lld件の編集で%1$lld回のリトライ";
 "Expanded" = "展開済み";
 "Collapsed" = "折りたたみ済み";
 "Connect Claude subscription" = "Claudeサブスクリプションを接続";
@@ -739,7 +735,6 @@
 "Daily" = "日次";
 "%@ does not report any limits." = "%@は上限を公開していません。";
 "No limits reported." = "上限の情報はありません。";
-"No limits connected yet. Choose a tool at the top to connect it." = "まだ上限が接続されていません。上部でツールを選んで接続してください。";
 "The mark on a bar is an even pace. Times are until the reset." = "バーの目印は均等なペースです。時間はリセットまでの残りです。";
 "The mark on a bar is an even pace. Times are when it resets." = "バーの目印は均等なペースです。時刻はリセットされる時です。";
 "Used or left" = "使用済みまたは残り";
@@ -759,7 +754,6 @@
 "Week of %@" = "%@の週";
 "no usage" = "使用なし";
 "%lld more" = "ほか%lld件";
-"%1$@ calls · %2$@ tokens" = "%1$@回 · %2$@トークン";
 "Active days" = "稼働日数";
 "of %lld" = "%lld日中";
 "by %@" = "%@まで";
@@ -778,7 +772,6 @@
 "Cost per edit, best" = "編集あたりのコスト（最良）";
 "Cost per edit, worst" = "編集あたりのコスト（最悪）";
 "not known" = "不明";
-"none" = "なし";
 "nothing yet" = "まだなし";
 "Active days this month" = "今月の稼働日数";
 "%1$lld of %2$lld" = "%2$lld日中%1$lld日";
@@ -786,7 +779,6 @@
 "Tracked spend" = "追跡した支出";
 "Projects" = "プロジェクト";
 "Most expensive session" = "最も高額なセッション";
-"%1$@ calls · %2$@ in · %3$@ out" = "%1$@回 · 入力 %2$@ · 出力 %3$@";
 "%1$@ in · %2$@ out · %3$@ cache" = "入力 %1$@ · 出力 %2$@ · キャッシュ %3$@";
 "%1$@ in · %2$@ out · %3$@%% read from cache" = "入力 %1$@ · 出力 %2$@ · キャッシュ読み取り %3$@%%";
 "%@ saved by running locally" = "ローカル実行で%@節約";
@@ -797,6 +789,14 @@
 
 /* MARK: Popover: savings */
 "Possible savings" = "節約の可能性";
+"1 more" = "ほか1件";
+"the sections below count this Mac only" = "下の各項目はこのMacのみの集計です";
+"%@ of spend" = "支出の%@";
+"Retries: %1$lld · edits retried: %2$lld" = "リトライ: %1$lld · リトライした編集: %2$lld";
+"No limits connected yet." = "まだ上限が接続されていません。";
+"Reset since it was last read." = "最後の取得後にリセットされました。";
+"Couldn't refresh. These figures are from %@." = "更新できませんでした。%@時点の数値です。";
+"Other devices can't be reached. Showing this Mac." = "ほかのデバイスに接続できません。このMacを表示しています。";
 "about %@ tokens" = "約%@トークン";
 "Also seen, not counted above" = "そのほか（上の金額に含まず）";
 "Seen in this period" = "この期間に見られたもの";

@@ -111,10 +111,11 @@ private struct ModelRow: View {
                     // an older CLI has none.
                     if model.hasTokenCounts {
                         Text(L("%1$@ in · %2$@ out · %3$@ cache", count(model.inputTokens), count(model.outputTokens), count(model.cacheReadTokens)))
+                            .minimumScaleFactor(0.8)
                             .accessibilityLabel(model.tokenAccessibilityText)
                     }
                     Spacer(minLength: 0)
-                    Text(model.calls == 1 ? L("1 call") : L("%@ calls", model.calls.asShortCount()))
+                    Text(callCount(model.calls))
                         .layoutPriority(1)
                 }
                 .font(.system(size: 11))

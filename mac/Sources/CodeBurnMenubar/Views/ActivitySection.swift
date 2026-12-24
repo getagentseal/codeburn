@@ -23,8 +23,9 @@ struct ActivitySection: View {
                         .fontWeight(.medium)
                     Text(activity.turns.asShortCount())
                         .foregroundStyle(PopoverColor.sub)
-                    Text(activity.oneShotRate.map { "\(Int($0 * 100))%" } ?? L("none"))
+                    Text(activity.oneShotRate.map { "\(Int($0 * 100))%" } ?? "-")
                         .foregroundStyle(PopoverColor.sub)
+                        .accessibilityLabel(activity.oneShotRate.map { "\(Int($0 * 100))%" } ?? L("not known"))
                 }
                 .font(.system(size: 13))
                 .monospacedDigit()

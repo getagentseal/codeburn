@@ -9,7 +9,8 @@ struct SavingsSection: View {
 
     static func hasContent(_ payload: MenubarPayload) -> Bool {
         let signals = computeSignals(payload: payload)
-        return payload.optimize.findingCount > 0
+        return !payload.optimize.topFindings.isEmpty
+            || payload.optimize.savingsUSD > 0
             || payload.current.retryTax.totalUSD > 0
             || payload.current.routingWaste.totalSavingsUSD > 0
             || !signals.wins.isEmpty
@@ -21,26 +22,36 @@ struct SavingsSection: View {
         let optimize = payload.optimize
         let retry = payload.current.retryTax
         let routing = payload.current.routingWaste
-        let hasFindings = optimize.findingCount > 0 && optimize.savingsUSD > 0
+        let hasFindings = !optimize.topFindings.isEmpty || optimize.savingsUSD > 0
+        let seen = retry.totalUSD + routing.totalSavingsUSD
         let signals = computeSignals(payload: payload)
 
         VStack(alignment: .leading, spacing: 0) {
-            if hasFindings {
+            if optimize.savingsUSD > 0 {
                 LeadFigure(
                     label: L("Possible savings"),
                     value: optimize.savingsUSD.asCurrency(),
                     note: L("about %@ tokens", (optimize.savingsUSD / Self.usdPerMillionTokens * 1_000_000).asCompactTokens())
                 )
                 .padding(.bottom, 4)
-                ForEach(Array(optimize.topFindings.prefix(3).enumerated()), id: \.offset) { _, finding in
-                    FigureRow(name: finding.title, value: finding.savingsUSD.asShortCurrency())
-                }
+            } else if !hasFindings, seen > 0 {
+                LeadFigure(
+                    label: L("Possible savings"),
+                    value: seen.asCurrency(),
+                    note: share(seen).map { L("%@ of spend", $0) }
+                )
+                .padding(.bottom, 4)
             }
-            if retry.totalUSD > 0 || routing.totalSavingsUSD > 0 {
-                SmallHeading(text: hasFindings ? L("Also seen, not counted above") : L("Seen in this period"))
+            ForEach(Array(optimize.topFindings.prefix(3).enumerated()), id: \.offset) { _, finding in
+                FigureRow(name: finding.title, value: finding.savingsUSD > 0 ? finding.savingsUSD.asShortCurrency() : "")
+            }
+            if seen > 0 {
+                if hasFindings {
+                    SmallHeading(text: optimize.savingsUSD > 0 ? L("Also seen, not counted above") : L("Seen in this period"))
+                }
                 if retry.totalUSD > 0 {
                     FoldRow(name: L("Paid twice for retries"), value: retry.totalUSD.asShortCurrency(), note: share(retry.totalUSD)) {
-                        QuietNote(text: L("%1$lld retries across %2$lld retried edits", retry.retries, retry.editTurns))
+                        QuietNote(text: L("Retries: %1$lld · edits retried: %2$lld", retry.retries, retry.editTurns))
                         ForEach(Array(retry.byModel.enumerated()), id: \.offset) { _, model in
                             FigureRow(
                                 name: model.name,
@@ -175,7 +186,7 @@ private func computeHistoryStats(history: [DailyHistoryEntry]) -> HistoryStats {
         let pweStr = formatter.string(from: pwe)
         let thisWeek = history.filter { $0.date >= lwsStr }.reduce(0.0) { $0 + $1.cost }
         let prior = history.filter { $0.date >= pwsStr && $0.date <= pweStr }.reduce(0.0) { $0 + $1.cost }
-        if prior > 0 {
+        if prior > 0, let firstDay = history.map(\.date).min(), firstDay <= pwsStr {
             weekDeltaPercent = ((thisWeek - prior) / prior) * 100
         }
     }
