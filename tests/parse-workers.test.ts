@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { availableParallelism, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { createHash } from 'node:crypto'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -11,6 +11,7 @@ import { decideParseWorkers, ParseWorkerPool, parseFilesInOrder, type ClaudeWork
 import { clearSessionCache, parseAllSessions, parseClaudeFileFull } from '../src/parser.js'
 import { parseCodexFileFull, type CodexFullParse } from '../src/providers/codex.js'
 import type { SessionSource } from '../src/providers/types.js'
+import { sessionCacheDir } from '../src/session-cache.js'
 
 // Pass-through, so the test can see a worker's fork-parent lookup land on this thread.
 vi.mock('../src/codex-fork-replay.js', async (importOriginal) => {
@@ -233,7 +234,7 @@ async function writeForkedCodexPair(codexHome: string, day: string, tag: string,
 /// `<provider>.<day>` instead of by file name. An index names pieces by their
 /// nonce, so it is compared through the pieces it names.
 async function shardBodies(cacheDir: string): Promise<Record<string, string>> {
-  const dir = join(cacheDir, 'session-cache.v10')
+  const dir = join(cacheDir, basename(sessionCacheDir()))
   const out: Record<string, string> = {}
   for (const name of (await readdir(dir).catch(() => []))) {
     if (name === 'envelope.json' || name.startsWith('index.') || !name.endsWith('.json')) continue

@@ -539,7 +539,7 @@ async function adoptPreviousVersionCascade(cacheDir: string, state: AntigravityC
   return adopted
 }
 
-function rescueCascades(cacheDir: string, cascades: Array<[string, CachedCascade]>, reason: string): Promise<void> {
+function rescueCascades(cacheDir: string, cascades: Array<[string, CachedCascade]>, reason: string): Promise<boolean> {
   return rescueEntries(cacheDir, cascades.map(([id, cascade]) => ({ tool: 'antigravity', family: 'antigravity-results', version: CACHE_VERSION, path: id, reason, read: () => JSON.stringify(cascade) })))
 }
 

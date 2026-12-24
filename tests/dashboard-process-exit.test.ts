@@ -1,9 +1,11 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
+
+import { sessionCacheDir } from '../src/session-cache.js'
 
 type RunningDashboard = {
   child: ChildProcess
@@ -117,7 +119,7 @@ async function startHydratingDashboard(): Promise<RunningDashboard> {
   child.stdout?.on('data', chunk => { output += String(chunk) })
   child.stderr?.on('data', chunk => { output += String(chunk) })
 
-  const dashboard = { child, home, hydrationLock: join(cacheDir, 'hydrating.lock'), readOutput: () => output }
+  const dashboard = { child, home, hydrationLock: join(cacheDir, `${basename(sessionCacheDir())}.hydrating.lock`), readOutput: () => output }
   running.push(dashboard)
   // The cold background index takes and releases the hydration lock once per
   // phase. The opening phases hold it briefly with gaps in between, so a lock

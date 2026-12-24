@@ -306,6 +306,10 @@ pub fn run() {
             commands::terminals,
             commands::claude_config_dirs,
             commands::set_claude_config_dirs,
+            commands::claude_accounts,
+            commands::read_claude_accounts,
+            commands::add_claude_account,
+            commands::rename_claude_account,
             commands::cursor_sync,
             commands::set_cursor_sync,
             commands::cursor_sync_env_off,
@@ -1486,6 +1490,47 @@ mod commands {
         let stored = crate::settings::claude_config_dirs();
         let _ = app.emit("codeburn://claude-configs-changed", &stored);
         Ok(stored)
+    }
+
+    async fn run_claude_accounts(state: &AppState, args: &[&str]) -> Result<String, String> {
+        let cli = state.cli.lock().map_err(|e| e.to_string())?.clone();
+        cli.claude_accounts(args).await.map_err(|e| e.to_string())
+    }
+
+    fn json_answer(stdout: &str) -> Result<Value, String> {
+        serde_json::from_str(stdout).map_err(|e| format!("CLI returned invalid JSON: {e}"))
+    }
+
+    /// The Claude folders and remembered accounts, without reading a login.
+    #[tauri::command]
+    pub async fn claude_accounts(state: State<'_, AppState>) -> Result<Value, String> {
+        json_answer(&run_claude_accounts(&state, &["claude-accounts", "list", "--format", "json"]).await?)
+    }
+
+    /// Every account's limits in one run. It asks the provider, so the page decides how often.
+    #[tauri::command]
+    pub async fn read_claude_accounts(state: State<'_, AppState>) -> Result<Value, String> {
+        let args = ["quota", "--provider", "claude", "--claude-profiles", "--format", "json"];
+        json_answer(&run_claude_accounts(&state, &args).await?)
+    }
+
+    #[tauri::command]
+    pub async fn add_claude_account(app: AppHandle, state: State<'_, AppState>, folder: String) -> Result<(), String> {
+        run_claude_accounts(&state, &["claude-accounts", "add", "--", &folder]).await?;
+        let _ = app.emit("codeburn://claude-configs-changed", crate::settings::claude_config_dirs());
+        Ok(())
+    }
+
+    #[tauri::command]
+    pub async fn rename_claude_account(
+        app: AppHandle,
+        state: State<'_, AppState>,
+        account: String,
+        name: String,
+    ) -> Result<(), String> {
+        run_claude_accounts(&state, &["claude-accounts", "rename", "--", &account, &name]).await?;
+        let _ = app.emit("codeburn://claude-configs-changed", crate::settings::claude_config_dirs());
+        Ok(())
     }
 
     /// The rate the display currency is worth against the dollar, from the cache the currency

@@ -518,6 +518,9 @@
 "Capacity Dock size" = "캐퍼시티 독 크기";
 "Appearance" = "모양";
 "Gauge shape" = "게이지 모양";
+"Full" = "소진";
+"Show reset time" = "초기화까지 남은 시간 표시";
+"Shown under each gauge at a size of %lld%% or larger." = "크기가 %lld%% 이상일 때 각 게이지 아래에 표시됩니다.";
 "Dock providers" = "독에 표시할 제공업체";
 "Connect a provider from its sidebar page to make it available here." = "사이드바 페이지에서 제공업체를 연결하면 여기에 표시됩니다.";
 "Needs attention" = "확인 필요";
@@ -750,3 +753,16 @@
 "Downloads your own usage export with the Cursor app's login, at most once an hour." = "Cursor 앱의 로그인으로 내 사용량 내보내기를 다운로드합니다(최대 1시간에 1회).";
 "Turned off by CODEBURN_CURSOR_SYNC=0" = "CODEBURN_CURSOR_SYNC=0으로 꺼져 있음";
 "Couldn't save the setting: config.json is invalid or locked" = "설정을 저장할 수 없습니다. config.json이 잘못되었거나 잠겨 있습니다";
+
+/* MARK: Claude accounts in the Capacity Dock */
+"%lld accounts" = "계정 %lld개";
+"Account" = "계정";
+"No reading yet" = "아직 읽은 값 없음";
+"Claude accounts" = "Claude 계정";
+"Account name" = "계정 이름";
+"Remembered" = "기억된 계정";
+"Read before, and no folder is signed in to it now." = "이전에 읽은 계정이며, 지금 로그인된 폴더가 없습니다.";
+"Add Account…" = "계정 추가…";
+"Choose the Claude config folder of the account, for example `~/.claude-work`." = "계정의 Claude 설정 폴더를 선택하세요(예: `~/.claude-work`).";
+"The usage reports read an added folder too." = "추가한 폴더는 사용량 보고서에도 포함됩니다.";
+"Update the CodeBurn CLI to add and name accounts." = "계정을 추가하고 이름을 지정하려면 CodeBurn CLI를 업데이트하세요.";

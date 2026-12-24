@@ -371,6 +371,13 @@ impl CodeburnCli {
         }
     }
 
+    /// A `codeburn claude-accounts` or `quota` run about the accounts of the Claude card. A
+    /// folder and a name come from the reader, so they follow `--` and skip the argument
+    /// allowlist for the reason `export_to` gives.
+    pub async fn claude_accounts(&self, args: &[&str]) -> Result<String> {
+        self.run_capture(args, SILENCE_SECS).await
+    }
+
     /// `codeburn export -f <format> -o <path>`, the mac's `runExport`. The path is built by
     /// `commands::export_usage` rather than supplied by the reader, so it is not put through
     /// the argument allowlist, which would reject a drive letter and a backslash. Nothing is

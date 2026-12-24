@@ -740,6 +740,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         case (false, false):
             break
         }
+        if shouldRefreshClaude {
+            // Not awaited: a run over several accounts can take far longer than this tick.
+            Task { [store] in await store.refreshClaudeAccounts() }
+        }
         await store.quotaCrossingMonitor.record(windows: store.recordQuotaReadings())
         return true
     }
@@ -1122,6 +1126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
             _ = self.store.capacityDockProviderErrors
             _ = self.store.capacityDockProvidersLoading
             _ = self.store.capacityDockProviderTransientFailures
+            _ = self.store.claudeAccounts
         } onChange: { [weak self] in
             DispatchQueue.main.async {
                 guard let self else { return }

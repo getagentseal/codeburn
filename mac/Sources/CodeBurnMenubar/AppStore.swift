@@ -245,9 +245,19 @@ final class AppStore {
     var capacityDockProvidersLoading: Set<String> = []
     var capacityDockProviderTransientFailures: Set<String> = []
     private var capacityDockProviderRefreshGenerations: [String: UInt64] = [:]
+    var claudeAccounts: [ClaudeAccount] = []
+    @ObservationIgnored var claudeAccountsReadInFlight = false
+    @ObservationIgnored var claudeAccountsLoad = 0
+    @ObservationIgnored var nextClaudeAccountsReadAt = Date.distantPast
+    /// Every login listed so far, by folder.
+    @ObservationIgnored var claudeLoginsSeen: [String: Set<String?>] = [:]
+    /// The login of `~/.claude` and since when the lists name it.
+    @ObservationIgnored var ownClaudeLogin: (accountID: String, since: Date)?
+    @ObservationIgnored var claudeAccountsDefaults = UserDefaults.standard
     @ObservationIgnored var capacityDockProviderQuotaService = CapacityDockProviderQuotaService.shared
     /// Injectable seams keep the quota refresh state machine testable without
     /// making the production tests contact provider endpoints.
+    @ObservationIgnored var claudeAccountsCommand: @Sendable ([String]) async throws -> Data = ClaudeAccountsCLI.run
     @ObservationIgnored var claudeQuotaFetcher: @Sendable () async throws -> SubscriptionUsage? = {
         try await ClaudeSubscriptionService.refreshIfBootstrapped()
     }
@@ -2458,6 +2468,15 @@ final class AppStore {
             sessions: sum(\.sessions),
             cacheReadTokens: cacheRead
         )
+    }
+
+    /// When the recent pace fills this window before it resets.
+    func capacityDockRunsOutAt(_ window: QuotaSummary.Window, for provider: CapacityDockProvider) -> Date? {
+        guard let filter = provider.legacyFilter,
+              case let .runsOut(at) = quotaForecast(
+                  provider: filter.rawValue, label: window.label, resetsAt: window.resetsAt
+              ) else { return nil }
+        return at
     }
 
     func capacityDockQuotaSummary(for provider: CapacityDockProvider) -> QuotaSummary? {

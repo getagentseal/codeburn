@@ -44,6 +44,8 @@ enum CapacityDockMetrics {
     private static let baseRingLabelSpacing: CGFloat = 6
     private static let baseProviderIconSize: CGFloat = 26
     private static let basePercentageTextSize: CGFloat = 17
+    private static let baseResetTextSize: CGFloat = 12
+    private static let baseResetLineHeight: CGFloat = 15
     private static let baseDetailWidth: CGFloat = 350
 
     /// Every dock dimension lands on a whole point. Fractional sizes (85%
@@ -68,12 +70,19 @@ enum CapacityDockMetrics {
     static func ringLabelSpacing(scale: CGFloat) -> CGFloat { points(baseRingLabelSpacing, scale) }
     static func providerIconSize(scale: CGFloat) -> CGFloat { points(baseProviderIconSize, scale) }
     static func percentageTextSize(scale: CGFloat) -> CGFloat { points(basePercentageTextSize, scale) }
+    static func resetTextSize(scale: CGFloat) -> CGFloat { points(baseResetTextSize, scale) }
+    static func resetLineHeight(scale: CGFloat) -> CGFloat { points(baseResetLineHeight, scale) }
     static func detailWidth(scale: CGFloat) -> CGFloat { points(baseDetailWidth, scale) }
 
-    static func railHeight(providerCount: Int, alongPad: CGFloat, scale: CGFloat) -> CGFloat {
+    static func railHeight(
+        providerCount: Int,
+        alongPad: CGFloat,
+        resetLineHeight: CGFloat = 0,
+        scale: CGFloat
+    ) -> CGFloat {
         let count = max(providerCount, 1)
         return alongPad
-            + CGFloat(count) * rowHeight(scale: scale)
+            + CGFloat(count) * (rowHeight(scale: scale) + resetLineHeight)
             + CGFloat(max(0, count - 1)) * rowSpacing(scale: scale)
             + alongPad
     }
@@ -87,6 +96,7 @@ enum CapacityDockMetrics {
         provider: CapacityDockProvider,
         sessionCount: Int?,
         hasToday: Bool,
+        accounts: [ClaudeAccount] = [],
         tailEdge: CapacityDockEdge,
         scale: CGFloat
     ) -> CGFloat {
@@ -103,7 +113,9 @@ enum CapacityDockMetrics {
         if !tailEdge.isVertical { height += CapacityDockGlance.tailAllowance }
         if let sessionCount { height += CapacityDockGlance.sessionsHeight(count: sessionCount) }
         if hasToday { height += CapacityDockGlance.todayHeight }
-        if CapacityDockGlance.drawsWindows(quota) {
+        if CapacityDockGlance.drawsAccounts(accounts, connection: quota.connection) {
+            height += CapacityDockGlance.accountsHeight(accounts)
+        } else if CapacityDockGlance.drawsWindows(quota) {
             height += CapacityDockGlance.windows(quota).isEmpty
                 ? CapacityDockGlance.windowsEmptyHeight
                 : CapacityDockGlance.windowsHeight(for: quota)
@@ -341,6 +353,50 @@ enum CapacityDockGlance {
         return height
     }
 
+    static let accountNameLine: CGFloat = 18
+    static let accountDetailLine: CGFloat = 13
+    static let accountRowGap: CGFloat = 8
+    static let accountColumnWidth: CGFloat = 78
+    static let accountColumnGap: CGFloat = 8
+    /// The list scrolls past this many accounts, like the sessions above it.
+    static let maxVisibleAccounts = 4
+
+    /// Several accounts take the place of the one account's windows. An expired login
+    /// of the first account says nothing about the others, so they stay.
+    static func drawsAccounts(_ accounts: [ClaudeAccount], connection: QuotaSummary.Connection) -> Bool {
+        accounts.count > 1 && connection != .disconnected
+    }
+
+    static func accountWindow(_ label: String, in account: ClaudeAccount, now: Date = Date()) -> QuotaSummary.Window? {
+        account.reading?.windows.first { $0.label == label && applies($0, in: account, now: now) }
+    }
+
+    /// Limits beside the 5 hours and the week, such as one model's week, fullest first.
+    static func otherLimits(_ account: ClaudeAccount, now: Date = Date()) -> [QuotaSummary.Window] {
+        (account.reading?.windows ?? [])
+            .filter { !["5-hour", "Weekly"].contains($0.label) && applies($0, in: account, now: now) }
+            .sorted { $0.percent > $1.percent }
+    }
+
+    /// A share read before the window reset says nothing about the window running now, and
+    /// an old one without a reset time may be from any window.
+    static func applies(_ window: QuotaSummary.Window, in account: ClaudeAccount, now: Date = Date()) -> Bool {
+        window.resetsAt.map { $0 > now } ?? account.reading?.isCurrent(at: now) ?? false
+    }
+
+    static func accountHeight(_ account: ClaudeAccount) -> CGFloat {
+        accountNameLine + accountDetailLine + (otherLimits(account).isEmpty ? 0 : accountDetailLine)
+    }
+
+    static func accountListHeight(_ accounts: [ClaudeAccount]) -> CGFloat {
+        let visible = accounts.prefix(maxVisibleAccounts)
+        return visible.reduce(0) { $0 + accountHeight($1) } + CGFloat(max(0, visible.count - 1)) * accountRowGap
+    }
+
+    static func accountsHeight(_ accounts: [ClaudeAccount]) -> CGFloat {
+        sectionPadTop + captionLine + pillGap + accountListHeight(accounts) + contentInset
+    }
+
     static let todayHeight: CGFloat = sectionPadTop + captionLine + pillGap
         + todayContentHeight + sectionPadBottom
 
@@ -438,12 +494,18 @@ final class CapacityDockViewModel {
     }
 
     var restingBodyLength: CGFloat {
-        CapacityDockMetrics.railHeight(providerCount: 1, alongPad: railAlongPad, scale: scale)
+        CapacityDockMetrics.railHeight(
+            providerCount: 1,
+            alongPad: railAlongPad,
+            resetLineHeight: isVertical ? resetLineHeight : 0,
+            scale: scale
+        )
     }
     var expandedBodyLength: CGFloat {
         CapacityDockMetrics.railHeight(
             providerCount: preferences.selectedProviders.count,
             alongPad: railAlongPad,
+            resetLineHeight: isVertical ? resetLineHeight : 0,
             scale: scale
         )
     }
@@ -461,7 +523,7 @@ final class CapacityDockViewModel {
     var railWidth: CGFloat {
         isVertical
             ? CapacityDockMetrics.railWidth(scale: scale)
-            : CapacityDockMetrics.horizontalRailWidth(scale: scale)
+            : CapacityDockMetrics.horizontalRailWidth(scale: scale) + resetLineHeight
     }
     var edgeFlareWidth: CGFloat { CapacityDockMetrics.edgeFlareWidth(scale: scale) }
     var isDocked: Bool { dockedEdge != nil }
@@ -485,7 +547,14 @@ final class CapacityDockViewModel {
             ? CGSize(width: railWidth, height: bodyLength)
             : CGSize(width: bodyLength, height: railWidth)
     }
-    var rowHeight: CGFloat { CapacityDockMetrics.rowHeight(scale: scale) }
+    /// Zero without the reset line, which rows stack under the number: along a
+    /// vertical rail, across a horizontal one.
+    var resetLineHeight: CGFloat {
+        preferences.hasResetLine ? CapacityDockMetrics.resetLineHeight(scale: scale) : 0
+    }
+    var rowHeight: CGFloat {
+        CapacityDockMetrics.rowHeight(scale: scale) + (isVertical ? resetLineHeight : 0)
+    }
     var rowSpacing: CGFloat { CapacityDockMetrics.rowSpacing(scale: scale) }
     // Along-axis content padding: small when floating, plus the docked concave
     // flare depth so content never crowds a necked edge. Cross-axis is a small
@@ -516,6 +585,7 @@ final class CapacityDockViewModel {
 struct CapacityDockView: View {
     let model: CapacityDockViewModel
     let quota: (CapacityDockProvider) -> QuotaSummary?
+    let runsOutAt: (QuotaSummary.Window, CapacityDockProvider) -> Date?
     let onProviderClick: (CapacityDockProvider) -> Void
     let onSwitchGlanceWindow: (CapacityDockProvider) -> Void
     let onHide: () -> Void
@@ -542,6 +612,8 @@ struct CapacityDockView: View {
                     scale: model.scale,
                     gaugeShape: model.preferences.gaugeShape,
                     glanceWindow: model.preferences.glanceWindow(for: provider),
+                    hasResetLine: model.preferences.hasResetLine,
+                    runsOutAt: { runsOutAt($0, provider) },
                     onClick: { onProviderClick(provider) },
                     onSwitchGlanceWindow: { onSwitchGlanceWindow(provider) }
                 )
@@ -645,15 +717,26 @@ private struct CapacityDockProviderRow: View {
     let scale: CGFloat
     let gaugeShape: CapacityDockGaugeShape
     let glanceWindow: CapacityDockGlanceWindowKind
+    let hasResetLine: Bool
+    let runsOutAt: (QuotaSummary.Window) -> Date?
     let onClick: () -> Void
     let onSwitchGlanceWindow: () -> Void
 
-    private var headline: QuotaSummary.Window? {
-        CapacityDockGlanceWindow.resolvedWindow(preferred: glanceWindow, quota: quota)
+    private var gauge: CapacityDockGauge {
+        CapacityDockGlanceWindow.gauge(preferred: glanceWindow, quota: quota)
     }
-    private var percent: Double? { headline?.percent }
+    private var percent: Double? { gauge.percent }
+    private var resetLine: CapacityDockResetLine? {
+        guard hasResetLine, case .window(let window) = gauge else { return nil }
+        return gauge.resetLine(runsOutAt: runsOutAt(window))
+    }
 
     var body: some View {
+        // A wait counts down between two quota readings.
+        TimelineView(.everyMinute) { _ in row }
+    }
+
+    private var row: some View {
         Button(action: onClick) {
             VStack(spacing: CapacityDockMetrics.ringLabelSpacing(scale: scale)) {
                 ZStack {
@@ -692,14 +775,30 @@ private struct CapacityDockProviderRow: View {
                     height: CapacityDockMetrics.ringSize(scale: scale)
                 )
 
-                Text(headline?.percentLabel ?? "--")
-                    .font(.system(
-                        size: CapacityDockMetrics.percentageTextSize(scale: scale),
-                        weight: .medium
-                    ))
-                    .monospacedDigit()
-                    .foregroundStyle(headlinePercentColor)
-                    .contentTransition(.numericText())
+                VStack(spacing: 0) {
+                    Text(gauge.label())
+                        .font(.system(
+                            size: CapacityDockMetrics.percentageTextSize(scale: scale),
+                            weight: .medium
+                        ))
+                        .monospacedDigit()
+                        .foregroundStyle(headlinePercentColor)
+                        .contentTransition(.numericText())
+
+                    // Kept when empty, so every ring stays at the same height.
+                    if hasResetLine {
+                        Text(resetLine?.text ?? "")
+                            .font(.system(size: CapacityDockMetrics.resetTextSize(scale: scale)))
+                            .monospacedDigit()
+                            .foregroundStyle(
+                                resetLine?.runsOut == true ? .red : Color.capacityDockText.opacity(0.72)
+                            )
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .padding(.horizontal, 4 * scale)
+                            .frame(height: CapacityDockMetrics.resetLineHeight(scale: scale))
+                    }
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
@@ -725,8 +824,17 @@ private struct CapacityDockProviderRow: View {
     /// whichever window feeds it, so the window is the part a screen reader
     /// has to say out loud.
     private var accessibilityValue: String {
-        guard let headline else { return L("Unknown") }
-        return "\(localizedWindowLabel(headline.label)) \(headline.percentLabel)"
+        switch gauge {
+        case .window(let window):
+            let used = "\(localizedWindowLabel(window.label)) \(window.percentLabel)"
+            guard let resetLine else { return used }
+            return used + ", " + (resetLine.runsOut ? resetLine.text : L("Resets %@", resetLine.text))
+        case .full(let window, let until):
+            let full = "\(localizedWindowLabel(window.label)) \(window.percentLabel)"
+            return until == nil ? full : full + ", " + L("Resets %@", gauge.label())
+        case .unknown:
+            return L("Unknown")
+        }
     }
 
     private var accessibilityHint: String {
@@ -937,8 +1045,11 @@ struct CapacityDockDetailView: View {
     /// overlays so a hairline never adds a point the height did not reserve.
     @ViewBuilder
     private func glance(for provider: CapacityDockProvider, quota: QuotaSummary) -> some View {
+        let accounts = store.capacityDockAccounts(for: provider)
+        let drawsAccounts = CapacityDockGlance.drawsAccounts(accounts, connection: quota.connection)
         VStack(alignment: .leading, spacing: 0) {
-            headerSection(provider, plan: quota.planLabel).dividerBelow()
+            headerSection(provider, plan: drawsAccounts ? L("%lld accounts", accounts.count) : quota.planLabel)
+                .dividerBelow()
             noticeSection(quota.connection, provider: provider)
             if let sessions = store.capacityDockLiveSessions(for: provider) {
                 sessionsSection(sessions).dividerBelow()
@@ -946,7 +1057,11 @@ struct CapacityDockDetailView: View {
             if let today = store.capacityDockToday(for: provider) {
                 todaySection(today).dividerBelow()
             }
-            if CapacityDockGlance.drawsWindows(quota) { windowsSection(quota) }
+            if drawsAccounts {
+                accountsSection(accounts)
+            } else if CapacityDockGlance.drawsWindows(quota) {
+                windowsSection(quota)
+            }
             Spacer(minLength: 0)
             connectButton(provider, quota: quota)
         }
@@ -1366,6 +1481,139 @@ struct CapacityDockDetailView: View {
             width: width,
             alignment: alignment == .leading ? .leading : .center
         )
+    }
+
+    @ViewBuilder
+    private func accountsSection(_ accounts: [ClaudeAccount]) -> some View {
+        let s = model.detailScale
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: CapacityDockGlance.accountColumnGap * s) {
+                Text(L("Account")).frame(maxWidth: .infinity, alignment: .leading)
+                Text(L("5-hour")).frame(width: CapacityDockGlance.accountColumnWidth * s, alignment: .leading)
+                Text(L("Week")).frame(width: CapacityDockGlance.accountColumnWidth * s, alignment: .leading)
+            }
+            .font(.system(size: 10.5 * s, weight: .semibold))
+            .lineLimit(1)
+            .foregroundStyle(Color.capacityDockText.opacity(0.6))
+            .frame(height: CapacityDockGlance.captionLine * s)
+            ScrollView(.vertical) {
+                VStack(spacing: CapacityDockGlance.accountRowGap * s) {
+                    ForEach(accounts) { account in
+                        accountRow(account)
+                    }
+                }
+            }
+            .scrollIndicators(.automatic)
+            .frame(height: CapacityDockGlance.accountListHeight(accounts) * s)
+            .padding(.top, CapacityDockGlance.pillGap * s)
+        }
+        .padding(.top, CapacityDockGlance.sectionPadTop * s)
+        .padding(.bottom, CapacityDockGlance.contentInset * s)
+        .padding(.horizontal, CapacityDockGlance.contentInset * s)
+    }
+
+    @ViewBuilder
+    private func accountRow(_ account: ClaudeAccount) -> some View {
+        let s = model.detailScale
+        let otherLimits = CapacityDockGlance.otherLimits(account)
+        let isCurrent = account.reading?.isCurrent() ?? false
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: CapacityDockGlance.accountColumnGap * s) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(account.name)
+                        .font(.system(size: 13 * s, weight: .semibold))
+                        .foregroundStyle(Color.capacityDockText)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(account.name)
+                        .frame(height: CapacityDockGlance.accountNameLine * s)
+                    HStack(spacing: 5 * s) {
+                        if let reading = account.reading {
+                            if let plan = reading.plan {
+                                Text(plan).lineLimit(1).truncationMode(.tail)
+                            }
+                            if !isCurrent {
+                                Text(relativeAge(reading.at)).lineLimit(1).fixedSize()
+                            }
+                        }
+                    }
+                    .font(.system(size: 10 * s))
+                    .foregroundStyle(Color.capacityDockText.opacity(0.6))
+                    .frame(height: CapacityDockGlance.accountDetailLine * s)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if account.reading == nil {
+                    Text(account.isSignedOut ? L("Not connected") : L("No reading yet"))
+                        .font(.system(size: 11 * s))
+                        .foregroundStyle(Color.capacityDockText.opacity(0.6))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .frame(
+                            width: (2 * CapacityDockGlance.accountColumnWidth + CapacityDockGlance.accountColumnGap) * s,
+                            height: CapacityDockGlance.accountNameLine * s,
+                            alignment: .leading
+                        )
+                } else {
+                    accountCell(CapacityDockGlance.accountWindow("5-hour", in: account), isCurrent: isCurrent)
+                    accountCell(CapacityDockGlance.accountWindow("Weekly", in: account), isCurrent: isCurrent)
+                }
+            }
+            if !otherLimits.isEmpty {
+                Text(otherLimits.map { "\($0.label) \($0.percentLabel)" }.joined(separator: ", "))
+                    .font(.system(size: 10 * s))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.capacityDockText.opacity(0.6))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(height: CapacityDockGlance.accountDetailLine * s)
+            }
+        }
+        .frame(height: CapacityDockGlance.accountHeight(account) * s, alignment: .top)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private func accountCell(_ window: QuotaSummary.Window?, isCurrent: Bool) -> some View {
+        let s = model.detailScale
+        let font = Font.system(size: 14 * s, weight: .semibold)
+        VStack(alignment: .leading, spacing: 0) {
+            if let window {
+                Group {
+                    if isCurrent {
+                        PercentGaugeText(label: window.percentLabel, fraction: window.percent, font: font)
+                    } else {
+                        // No colour: an old share must not pass for a fine one.
+                        Text(window.percentLabel)
+                            .font(font)
+                            .monospacedDigit()
+                            .foregroundStyle(Color.capacityDockText.opacity(0.6))
+                    }
+                }
+                .frame(height: CapacityDockGlance.accountNameLine * s)
+                Text(window.resetsInLabel)
+                    .font(.system(size: 10 * s))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.capacityDockText.opacity(0.6))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(height: CapacityDockGlance.accountDetailLine * s)
+                    .accessibilityLabel(L("Resets %@", window.resetsInLabel))
+            } else {
+                Text(L("Unknown"))
+                    .font(.system(size: 11 * s))
+                    .foregroundStyle(Color.capacityDockText.opacity(0.6))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(height: CapacityDockGlance.accountNameLine * s)
+            }
+        }
+        .frame(width: CapacityDockGlance.accountColumnWidth * s, alignment: .leading)
+    }
+
+    private func relativeAge(_ date: Date) -> String {
+        let f = RelativeDateTimeFormatter()
+        f.unitsStyle = .short
+        return f.localizedString(for: date, relativeTo: Date())
     }
 
     /// No quota window exists for this provider, so money is the capacity.

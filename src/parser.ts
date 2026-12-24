@@ -69,6 +69,7 @@ import {
   type CacheLoadScope,
   reconcileFile,
   saveCache,
+  sessionCacheDir,
   sourcePathStatCandidates,
 } from './session-cache.js'
 import { acquireCacheRefreshLock, type RefreshLockHandle, type RefreshLockOutcome } from './cache-refresh-lock.js'
@@ -1938,6 +1939,26 @@ function claudeCallsOf(entry: JournalEntry, toolResultMeta?: Map<string, ToolRes
   return calls
 }
 
+/// The saved totals written before any message of `copies` was sent. An empty copy
+/// is written later than its message but keeps its time, and a total carries no
+/// time, so only the next row's time can show that the total is older.
+function totalsSavedBefore(rows: JournalEntry[], copies: JournalEntry[]): Set<JournalEntry> {
+  const sent = copies.map(copy => copy.timestamp ?? '').sort()[0]!
+  const before = new Set<JournalEntry>()
+  let undated: JournalEntry[] = []
+  let latest = ''
+  for (const row of rows) {
+    if (row.savedTotal) undated.push(row)
+    if (!row.timestamp) continue
+    if (row.timestamp >= latest) {
+      latest = row.timestamp
+      if (latest < sent) for (const total of undated) before.add(total)
+    }
+    undated = []
+  }
+  return before
+}
+
 /// The calls a session's `cost-state` rows show it made beyond its transcripts.
 /// Every subagent transcript is read here because the totals include them.
 /// `entries` are the deduplicated `rows` the calls are keyed by.
@@ -1964,11 +1985,13 @@ export async function claudeBackgroundCalls(
     if (!subagentEntries) return none
     for (const entry of dedupeStreamingMessageIds(subagentEntries)) subagentCalls.push(...claudeCallsOf(entry))
   }
-  // The total may include a message whose only copy here is an empty one. Another
-  // session's file may hold and count it, so the rest of the total is left out.
+  // A message whose only copy here is an empty one may be held, and counted, in
+  // another session's file, so a total that may include it is left out.
   const held = new Set([...entries.map(getMessageId), ...subagentCalls.map(call => call.deduplicationKey)])
-  if (rows.some(row => isEmptyUsageCopy(row) && !held.has(getMessageId(row)))) return none
-  const hidden = backgroundCalls(sessionId, entries, entries.map(entry => claudeCallsOf(entry)), subagentCalls)
+  const copies = rows.filter(row => isEmptyUsageCopy(row) && !held.has(getMessageId(row)))
+  const usable = copies.length > 0 ? totalsSavedBefore(rows, copies) : undefined
+  const counted = usable ? entries.map(entry => entry.savedTotal && !usable.has(entry) ? { ...entry, savedTotal: undefined } : entry) : entries
+  const hidden = backgroundCalls(sessionId, counted, entries.map(entry => claudeCallsOf(entry)), subagentCalls)
   return new Map([...hidden].map(([entry, calls]) => [entry, calls.map(applyLocalModelSavings)]))
 }
 
@@ -2644,10 +2667,10 @@ async function scanProjectDirs(
       putOff.push(filePath)
       continue
     } else if (stub && (readOnly || action.action === 'unchanged')) {
-      if (readOnly && action.action !== 'unchanged') readOnlyServedStale = true
+      if (readOnly && action.action !== 'unchanged') readOnlyUnreadMs = Math.min(readOnlyUnreadMs, fp.mtimeMs)
       servedStubs.push([filePath, stub.keys])
     } else if (cached && (readOnly || action.action === 'unchanged')) {
-      if (readOnly && action.action !== 'unchanged') readOnlyServedStale = true
+      if (readOnly && action.action !== 'unchanged') readOnlyUnreadMs = Math.min(readOnlyUnreadMs, fp.mtimeMs)
       unchangedFiles.push({ filePath, dirName, source, cached: section.files[filePath]! })
     } else if (!readOnly) {
       if (action.action === 'appended') {
@@ -2662,7 +2685,7 @@ async function scanProjectDirs(
     } else {
       // Read-only with no cache entry at all: this file is dropped from what
       // we serve, so the snapshot under-reports whatever days it covers.
-      readOnlyServedStale = true
+      readOnlyUnreadMs = Math.min(readOnlyUnreadMs, fp.mtimeMs)
     }
   }
   discoverProgress.finish()
@@ -2849,8 +2872,7 @@ async function scanProjectDirs(
           const tracker = { lastCompleteLineOffset: append.readFromOffset }
           const toolResultMeta = new Map<string, ToolResultMeta>()
           const sessionMeta = emptySessionMeta()
-          const newEntries = (await parseClaudeEntries(filePath, tracker, append.readFromOffset, { toolResultMeta, sessionMeta }))
-            ?.filter(entry => !isEmptyUsageCopy(entry)) ?? null
+          const newEntries = await parseClaudeEntries(filePath, tracker, append.readFromOffset, { toolResultMeta, sessionMeta })
           const cached = append.cached
 
           // Straddle guard: a streamed assistant message id that first appeared in
@@ -2873,10 +2895,11 @@ async function scanProjectDirs(
           const appendedCalls = new Set(newEntries?.flatMap(e => e.type === 'assistant'
             ? normalizeContentBlocks((e.message as AssistantMessageContent | undefined)?.content).flatMap(b => b.type === 'tool_use' ? [(b as ToolUseBlock).id] : [])
             : []))
-          // A saved running total is compared with the whole transcript, never a tail.
+          // A saved running total is compared with the whole transcript, never a tail,
+          // and an empty copy can rule out a total before it.
           const straddles = newEntries !== null && (newEntries.some(e => {
             const id = getMessageId(e)
-            return e.savedTotal !== undefined || (id !== null && cachedIds.has(id))
+            return e.savedTotal !== undefined || isEmptyUsageCopy(e) || (id !== null && cachedIds.has(id))
           }) || [...toolResultMeta].some(([id, m]) => (m.commits || m.isError || m.interrupted || (m.printed && tailAwaitsPrinted)) && !appendedCalls.has(id)))
           if (!straddles) {
             const resume = { openTurn: cached.openTurn }
@@ -4525,12 +4548,12 @@ export async function parseProviderSources(
     if (!readOnly && deferToBackgroundFill(source.path, fp, cached ?? stub)) {
       continue
     } else if (stub && (readOnly || action.action === 'unchanged')) {
-      if (readOnly && action.action !== 'unchanged') readOnlyServedStale = true
+      if (readOnly && action.action !== 'unchanged') readOnlyUnreadMs = Math.min(readOnlyUnreadMs, fp.mtimeMs)
       stubServed.add(source.path)
     } else if (cached && (readOnly || (action.action === 'unchanged' && (cached.failed
       ? Date.now() - Date.parse(cached.failedAt ?? '') < FAILED_SOURCE_RETRY_MS
       : !cachedFileNeedsProviderReparse(providerName, source.path, cached))))) {
-      if (readOnly && action.action !== 'unchanged') readOnlyServedStale = true
+      if (readOnly && action.action !== 'unchanged') readOnlyUnreadMs = Math.min(readOnlyUnreadMs, fp.mtimeMs)
       unchangedSources.push({ source, cached })
     } else if (!readOnly) {
       changedSources.push({ source, fp })
@@ -4538,7 +4561,7 @@ export async function parseProviderSources(
       // Read-only with no cache entry at all — see scanProjectDirs. An unchanged
       // one in months the load left out holds nothing of this range.
       const hidden = cacheHiddenFingerprint(diskCache, providerName, source.path)
-      if (!hidden || reconcileFile(fp, { fingerprint: hidden }).action !== 'unchanged') readOnlyServedStale = true
+      if (!hidden || reconcileFile(fp, { fingerprint: hidden }).action !== 'unchanged') readOnlyUnreadMs = Math.min(readOnlyUnreadMs, fp.mtimeMs)
     }
   }
 
@@ -7076,8 +7099,9 @@ let sessionFirstPaintDeferred = false
 // read-only run under which nothing changed is equivalent to a full parse and
 // stays trustworthy; one that skipped real data is a PARTIAL hydration, and
 // finalizing daily history off it freezes the days it never saw out of the
-// chart (gapStart = lastComputedDate + 1 never looks back at them).
-let readOnlyServedStale = false
+// chart (gapStart = lastComputedDate + 1 never looks back at them). Holds the
+// time of the oldest change left out.
+let readOnlyUnreadMs = Infinity
 
 export type CorpusFingerprint = {
   /** High-resolution epoch time captured before discovery begins. Competing
@@ -7515,10 +7539,10 @@ export function parseAllSessions(
   return parsed.then(projects => excludeAggregateOnlyProjects(projects, providerFilter))
 }
 
-/// One provider's sessions as the session cache stores them: no source is read
-/// and nothing is written. A section stored under another environment
-/// fingerprint (an older parse version, say) is one a report re-reads, so it
-/// holds no sessions here, as it holds no snapshot a report would serve.
+/// One provider's sessions as the session cache stores them: no source is read.
+/// A section stored under another environment fingerprint (an older parse
+/// version, say) is one a report re-reads, so it holds no sessions here, as it
+/// holds no snapshot a report would serve.
 export async function readStoredSessions(providerName: string): Promise<ProjectSummary[]> {
   const cache = await loadCache(undefined, true, providerName)
   const section = cache.providers[providerName]
@@ -7624,16 +7648,24 @@ async function parseAllSessionsInCacheScope(dateRange?: DateRange, providerFilte
   // If another live process is already hydrating, wait for it, then reload the
   // now-warm cache instead of double-parsing. Never a correctness gate: on any
   // doubt it proceeds unlocked.
-  if (!isCacheComplete(diskCache, providerFilter, rangeStartMs)) {
+  const hydrate = async (cache: SessionCache): Promise<ProjectSummary[]> => {
     const hydration = await beginColdHydration(true)
-    if (hydration.waited) diskCache = await loadCache(loadScope, true)
-    const isCold = !isCacheComplete(diskCache, providerFilter, rangeStartMs)
+    if (hydration.waited) cache = await loadCache(loadScope, true)
+    const isCold = !isCacheComplete(cache, providerFilter, rangeStartMs)
     try {
-      return await runParse(key, diskCache, dateRange, providerFilter, { isCold, burstSig, parseStartedAt })
+      return await runParse(key, cache, dateRange, providerFilter, { isCold, burstSig, parseStartedAt })
     } finally {
       await hydration.release()
     }
   }
+  if (!isCacheComplete(diskCache, providerFilter, rangeStartMs)) return hydrate(diskCache)
+
+  // What another process saved can be of no use to this one: read with other
+  // settings (another CODEX_HOME, say), or only as far back as that one asked.
+  // Served read-only it would read as no usage, so the sources are read instead.
+  const serve = (cache: SessionCache): Promise<ProjectSummary[]> => canServeCompleteSnapshot(cache, providerFilter, rangeStartMs)
+    ? runParse(key, cache, dateRange, providerFilter, { readOnly: true, burstSig, parseStartedAt })
+    : hydrate(cache)
 
   if (firstPaintPrefersCompleteSnapshot && canServeCompleteSnapshot(diskCache, providerFilter, rangeStartMs)) {
     return runParse(key, diskCache, dateRange, providerFilter, {
@@ -7652,25 +7684,27 @@ async function parseAllSessionsInCacheScope(dateRange?: DateRange, providerFilte
   // and menubar watchdogs read silence as a dead child - which is how a waiter
   // blocked on an abandoned lock got killed at 45s and minted the next stale
   // lock (#1117). runParse arms its own keepalive; this covers the gap before it.
-  startProgressKeepalive()
   let refresh: RefreshLockOutcome
-  const refreshWaitStarted = performance.now()
-  try {
-    refresh = await acquireCacheRefreshLock()
-  } finally {
-    stopProgressKeepalive()
-  }
-  if (process.env['CODEBURN_VERBOSE'] === '1') {
-    process.stderr.write(`codeburn: startup timing refresh-lock=${(performance.now() - refreshWaitStarted).toFixed(1)}ms outcome=${refresh.outcome}\n`)
-  }
-  if (refresh.outcome === 'timed-out' || refresh.outcome === 'unavailable') {
-    return runParse(key, diskCache, dateRange, providerFilter, { readOnly: true, burstSig, parseStartedAt })
-  }
-  // Every other outcome reloads, so the snapshot goes first: two views of a
-  // large cache are never held at once.
-  diskCache = null
-  if (refresh.outcome === 'completed-by-other') {
-    return runParse(key, await loadCache(loadScope, true), dateRange, providerFilter, { readOnly: true, burstSig, parseStartedAt })
+  for (;;) {
+    startProgressKeepalive()
+    const refreshWaitStarted = performance.now()
+    try {
+      refresh = await acquireCacheRefreshLock({ lockFile: `${basename(sessionCacheDir())}.refresh.lock` })
+    } finally {
+      stopProgressKeepalive()
+    }
+    if (process.env['CODEBURN_VERBOSE'] === '1') {
+      process.stderr.write(`codeburn: startup timing refresh-lock=${(performance.now() - refreshWaitStarted).toFixed(1)}ms outcome=${refresh.outcome}\n`)
+    }
+    if (refresh.outcome === 'timed-out' || refresh.outcome === 'unavailable') return serve(diskCache ?? await loadCache(loadScope, true))
+    // Every other outcome reloads, so the snapshot goes first: two views of a
+    // large cache are never held at once.
+    diskCache = null
+    if (refresh.outcome === 'acquired') break
+    const projects = await serve(await loadCache(loadScope, true))
+    // The other process may have read one tool only. An answer holds everything
+    // that was on disk when its run began, so this one takes a turn of its own.
+    if (Math.floor(readOnlyUnreadMs) > parseStartedAt) return projects
   }
 
   try {
@@ -7680,7 +7714,7 @@ async function parseAllSessionsInCacheScope(dateRange?: DateRange, providerFilte
     return await runParse(key, diskCache, dateRange, providerFilter, { refreshLock: refresh.handle, burstSig, parseStartedAt })
   } catch (err) {
     if (!(err instanceof RefreshFenceLostError) && !(err instanceof RefreshPublicationUnavailableError)) throw err
-    return runParse(key, await loadCache(loadScope, true), dateRange, providerFilter, { readOnly: true, burstSig, parseStartedAt })
+    return serve(await loadCache(loadScope, true))
   } finally {
     await refresh.handle.release()
   }
@@ -7731,7 +7765,7 @@ async function runParseInner(
     process.stderr.write(`codeburn: startup timing ${stage}=${(now - timingPrevious).toFixed(1)}ms total=${(now - timingStarted).toFixed(1)}ms${extra}\n`)
     timingPrevious = now
   }
-  readOnlyServedStale = false
+  readOnlyUnreadMs = Infinity
   deferredRetryableSource = false
   firstPaintDeferredThisRun = 0
   dateFloorSkippedProviders.clear()
@@ -7922,6 +7956,9 @@ async function runParseInner(
     const walked = scopedRun ? readersOf(providerFilter!) : Object.keys(diskCache.providers)
     for (const provider of walked) {
       if (discoveryFailed.has(provider)) continue
+      // A tool with no sources left was not parsed: its section is still the
+      // one an earlier version saved.
+      if (isCold && diskCache.providers[provider]) getOrCreateProviderSection(diskCache, provider)
       const floor = dateFloorSkippedProviders.has(provider) ? rangeStartMs : undefined
       if (markProviderComplete(diskCache, provider, floor)) completenessChanged = true
     }
@@ -7961,7 +7998,7 @@ async function runParseInner(
   // files, or a write run that deferred a changed source on a retryable
   // failure, reached the end of the scan without hydrating everything, and
   // the daily backfill must not finalize history off it.
-  sessionHydrationComplete = (!readOnly || !readOnlyServedStale) && !deferredRetryableSource && !deferredForFirstPaint && permissionSkippedProviders.size === 0
+  sessionHydrationComplete = (!readOnly || readOnlyUnreadMs === Infinity) && !deferredRetryableSource && !deferredForFirstPaint && permissionSkippedProviders.size === 0
   sessionFirstPaintDeferred = deferredForFirstPaint
 
   // Merge across providers by normalised project path so the same repository

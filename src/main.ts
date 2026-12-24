@@ -3609,9 +3609,14 @@ program
   .command('claude-accounts [action] [folder] [label]')
   .description('Claude accounts `quota` shows: listed config folders and remembered accounts. The listed folders are also the ones the usage reports read. claude-accounts list, add <folder> [label], remove <folder|account> [--yes], rename <folder|account> <label>')
   .option('--yes', 'With remove: remove the default ~/.claude or the last listed folder')
-  .action(async (action: string | undefined, folder: string | undefined, label: string | undefined, opts: { yes?: boolean }) => {
-    const { addClaudeAccount, claudeAccountsListing, cleanLabel, cleanText, removeClaudeAccount, renameClaudeAccount } = await import('./quota/accounts.js')
+  .option('--format <format>', 'With list: text, json', 'text')
+  .action(async (action: string | undefined, folder: string | undefined, label: string | undefined, opts: { yes?: boolean; format: string }) => {
+    const { addClaudeAccount, claudeAccountsListing, claudeAccountsReport, cleanLabel, cleanText, removeClaudeAccount, renameClaudeAccount } = await import('./quota/accounts.js')
     try {
+      if ((!action || action === 'list') && opts.format === 'json') {
+        console.log(JSON.stringify(await claudeAccountsReport(), null, 2))
+        return
+      }
       if (!action || action === 'list') {
         console.log(`\n  Claude accounts:\n${await claudeAccountsListing()}`)
       } else if (action === 'add' && folder) {

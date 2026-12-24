@@ -108,6 +108,10 @@
   gap: var(--dock-ring-gap);
 }
 
+/* A top or bottom rail is no thicker with a caption, so the stack uses the rail's own margin
+   instead of squeezing the ring. */
+.dock-row > * { flex-shrink: 0; }
+
 .dock-row:focus-visible {
   outline: none;
 }
@@ -179,6 +183,10 @@
   color: rgba(250, 242, 230, 0.6);
   font-weight: 400;
 }
+
+/* The reset line belongs to the number above it. */
+.dock-row-caption.is-tight { margin-top: calc(-1 * var(--dock-ring-gap)); }
+.dock-row-caption.is-danger { color: var(--dock-red); }
 
 /* Detail bubble */
 
@@ -615,6 +623,92 @@
   color: rgba(250, 242, 230, 0.3);
   white-space: nowrap;
   overflow: hidden;
+}
+
+/* The Claude card with several accounts: name, plan and age on the left, then a column each
+   for the 5 hours and the week. Every text keeps to one line and ends in an ellipsis. */
+
+.dock-accounts {
+  margin-top: var(--glance-pill-gap);
+  display: flex;
+  flex-direction: column;
+  gap: var(--glance-account-gap);
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(250, 242, 230, 0.26) transparent;
+}
+
+.dock-account {
+  flex: 0 0 auto;
+}
+
+.dock-account-row,
+.dock-account-head {
+  display: flex;
+  gap: var(--glance-account-col-gap);
+}
+
+.dock-account-who {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.dock-account-cell {
+  flex: 0 0 var(--glance-account-col);
+  min-width: 0;
+}
+
+.dock-account-none {
+  flex: 0 0 calc(2 * var(--glance-account-col) + var(--glance-account-col-gap));
+}
+
+.dock-account-name,
+.dock-account-detail,
+.dock-account-none,
+.dock-account-unknown {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dock-account-name,
+.dock-account-pct,
+.dock-account-none,
+.dock-account-unknown {
+  height: var(--glance-account-name);
+  line-height: var(--glance-account-name);
+}
+
+.dock-account-name {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.dock-account-pct {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.dock-account-pct.is-old {
+  color: rgba(250, 242, 230, 0.6);
+}
+
+.dock-account-detail {
+  height: var(--glance-account-detail);
+  line-height: var(--glance-account-detail);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(250, 242, 230, 0.6);
+}
+
+.dock-account-none,
+.dock-account-unknown {
+  font-size: 11px;
+  color: rgba(250, 242, 230, 0.6);
 }
 
 /* No quota window exists for this provider, so money is the capacity. */
