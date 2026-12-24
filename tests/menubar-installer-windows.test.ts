@@ -501,6 +501,8 @@ describe('compareMenubarVersions', () => {
     expect(compareMenubarVersions('0.9.9', '0.9.10')).toBe(-1)
     expect(compareMenubarVersions('0.10.0', '0.9.30')).toBe(1)
     expect(compareMenubarVersions('v0.9.23', '0.9.23')).toBe(0)
+    expect(compareMenubarVersions('0.9.30-rc.1', '0.9.29')).toBe(1)
+    expect(compareMenubarVersions('0.9.30-rc.1', '0.9.30')).toBe(-1)
   })
 
   it('treats a missing or unreadable field as the oldest thing there is', () => {

@@ -100,6 +100,8 @@ export type JournalEntry = {
   savedTotal?: SavedTotal
   /// Claude Code `derived-from` rows: the ids of the sessions this one came from.
   derivedFrom?: string[]
+  /// Claude Code `forkedFrom`: a fork copied this line from another session.
+  forked?: true
   [key: string]: unknown
 }
 
@@ -350,6 +352,8 @@ export type SessionSummary = {
   /// `description` ("Review PR 1729 Claude quota dir") is read only by PR
   /// attribution, on demand.
   agentMetaPath?: string
+  /// That description, where the session was read from the usage database.
+  agentDescription?: string
   /// OMP nested-agent file stem. Kept separate from Claude's agentType metadata.
   agentName?: string
   /// OMP nested-agent session-header timestamp.

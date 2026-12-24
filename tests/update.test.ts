@@ -415,6 +415,23 @@ describe('runUpdate --json contract', () => {
     expect(f.events().at(-2)).toMatchObject({ state: 'skipped', code: 'not_propagated' })
   })
 
+  it('a test build offers no menu bar app and is offered its release only', async () => {
+    const cli = (npmLatest: string) => fake({
+      cliVersion: '0.9.30-rc.1', npmLatest, menubarVersions: ['0.9.29'],
+      findGlobalCli: async () => ({ launcher: '/opt/homebrew/bin/codeburn', method: 'npm', root: '/opt/homebrew/lib/node_modules/codeburn', version: '0.9.30-rc.1' }),
+    })
+    const before = cli('0.9.29')
+    expect(await runUpdate({ components: ['cli', 'menubar'], json: true }, before.deps)).toBe(0)
+    expect(before.events().at(-1)).toMatchObject({ components: {
+      cli: { installed: '0.9.30-rc.1', latest: '0.9.29', code: 'up_to_date' },
+      menubar: { installed: '0.9.29', latest: '0.9.29', code: 'up_to_date' },
+    } })
+    expect(before.menubarInstalls).toEqual([])
+    const after = cli('0.9.30')
+    expect(await runUpdate({ components: ['cli'], check: true, json: true }, after.deps)).toBe(0)
+    expect(after.events().at(-1)).toMatchObject({ components: { cli: { latest: '0.9.30', code: 'ok' } } })
+  })
+
   it('menubar: a failed checksum is verify_fail', async () => {
     const f = fake({
       menubarVersions: ['0.9.25'],

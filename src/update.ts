@@ -359,6 +359,10 @@ export async function runUpdate(options: UpdateOptions, deps: UpdateDeps): Promi
     const before = await deps.menubar()
     const target = deps.cliVersion
     if (!before) return finish('menubar', 'skipped', 'not_installed', 'The menu bar app is not installed.', { installed: null, latest: target })
+    // No menu bar app is published under the number of a test build, so there is none to offer.
+    if (target.includes('-')) {
+      return finish('menubar', 'skipped', 'up_to_date', `Menu bar app ${before.version} stays beside the test build ${target}.`, { installed: before.version, latest: before.version })
+    }
     const base = { installed: before.version, latest: target, command: 'codeburn menubar --force' }
     if (versionAtLeast(before.version, target)) {
       return finish('menubar', 'skipped', 'up_to_date', `Menu bar app ${before.version} is up to date.`, base)

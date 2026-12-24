@@ -89,6 +89,9 @@ export type CodeburnConfig = {
   // false stops the automatic download of the Cursor account's own usage
   // export (src/cursor-sync.ts). `codeburn import cursor --sync` still works.
   cursorSync?: boolean
+  // false (`codeburn database off`) keeps the usage database out of use, see
+  // src/db/switch.ts. Absent means the default of the build.
+  usageDatabase?: false
 }
 
 // Read synchronously by the aggregator on every period build, so it is set
@@ -127,9 +130,8 @@ export async function readConfig(): Promise<CodeburnConfig> {
   }
 }
 
-export async function saveConfig(config: CodeburnConfig): Promise<void> {
-  await mkdir(getConfigDir(), { recursive: true })
-  const configPath = getConfigPath()
+/** What the settings file holds. Where that cannot be told the command ends here and nothing is saved. */
+async function savedConfig(configPath: string): Promise<CodeburnConfig> {
   // The caller's config came from readConfig, which falls back to {} on an
   // unreadable file; writing it would erase every setting the file still holds.
   let existing: string | undefined
@@ -141,16 +143,36 @@ export async function saveConfig(config: CodeburnConfig): Promise<void> {
       process.exit(1)
     }
   }
-  if (existing !== undefined) {
-    try {
-      JSON.parse(existing)
-    } catch {
-      const moved = `${configPath}.corrupt-${Date.now()}`
-      await rename(configPath, moved)
-      process.stderr.write(`codeburn: ${configPath} is not valid JSON; moved it to ${moved} and saved nothing. Fix it, move it back and run the command again.\n`)
-      process.exit(1)
-    }
+  if (existing === undefined) return {}
+  try {
+    return JSON.parse(existing) as CodeburnConfig
+  } catch {
+    const moved = `${configPath}.corrupt-${Date.now()}`
+    await rename(configPath, moved)
+    process.stderr.write(`codeburn: ${configPath} is not valid JSON; moved it to ${moved} and saved nothing. Fix it, move it back and run the command again.\n`)
+    process.exit(1)
   }
+}
+
+export async function saveConfig(config: CodeburnConfig): Promise<void> {
+  await mkdir(getConfigDir(), { recursive: true })
+  const configPath = getConfigPath()
+  await savedConfig(configPath)
+  await writeConfig(configPath, config)
+}
+
+/** Changes what the file holds, never the {} readConfig gives for a file that could not be read for a moment.
+ *  `change` returns whether there is something to save. */
+export async function changeConfig(change: (config: CodeburnConfig) => boolean): Promise<CodeburnConfig> {
+  const configPath = getConfigPath()
+  const config = await savedConfig(configPath)
+  if (!change(config)) return config
+  await mkdir(getConfigDir(), { recursive: true })
+  await writeConfig(configPath, config)
+  return config
+}
+
+async function writeConfig(configPath: string, config: CodeburnConfig): Promise<void> {
   // Randomize the temp path so two simultaneous saveConfig calls (from
   // overlapping menubar + CLI runs, for example) do not race on the same
   // staging file. The previous fixed `.tmp` suffix could leave one

@@ -1107,14 +1107,15 @@ export type MenubarInstallMarker = {
 /// missing or non-numeric field counts as 0 so an empty DisplayVersion reads as the oldest
 /// thing there is rather than throwing.
 export function compareMenubarVersions(a: string, b: string): number {
-  const pa = a.trim().replace(/^v/, '').split('.')
-  const pb = b.trim().replace(/^v/, '').split('.')
+  const pa = a.trim().replace(/^v|-.*/g, '').split('.')
+  const pb = b.trim().replace(/^v|-.*/g, '').split('.')
   for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
     const x = Number.parseInt(pa[i] ?? '0', 10) || 0
     const y = Number.parseInt(pb[i] ?? '0', 10) || 0
     if (x !== y) return x < y ? -1 : 1
   }
-  return 0
+  // A test build (0.9.30-rc.1) comes before its own release.
+  return Number(b.includes('-')) - Number(a.includes('-'))
 }
 
 /// `CodeBurn.Menubar_0.9.23_x64_en-US.msi` -> `0.9.23`. The staged file is the release asset

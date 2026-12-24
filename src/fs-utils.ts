@@ -1,7 +1,8 @@
-import { readFile, stat } from 'fs/promises'
+import { open, readFile, stat } from 'fs/promises'
 import { readFileSync, statSync, createReadStream, openSync, readSync, closeSync } from 'fs'
 import { pipeline, type Readable } from 'stream'
 import zlib from 'zlib'
+import { isMainThread } from 'worker_threads'
 
 // Hard cap well below V8's 512 MB string limit. Callers that need line-by-line
 // processing should use readSessionLines(), which avoids materializing the
@@ -64,6 +65,32 @@ export function readTextHeadSync(filePath: string, maxBytes: number): Buffer {
   }
 }
 
+/** Whether a file is there and cannot be read at this moment. */
+export function cannotOpen(filePath: string): boolean {
+  try {
+    if (statSync(filePath).isDirectory()) return false
+    const fd = openSync(filePath, 'r')
+    try { readSync(fd, Buffer.alloc(1), 0, 1, 0) } finally { closeSync(fd) }
+    return false
+  } catch (err) {
+    return !['ENOENT', 'ENOTDIR'].includes((err as NodeJS.ErrnoException).code ?? '')
+  }
+}
+
+/** Whether a log that is there cannot be opened or holds no JSON object: it is empty or nonsense, whatever it held before. */
+export function holdsNoEntry(filePath: string): boolean {
+  if (cannotOpen(filePath)) return true
+  const isEntry = (text: string): boolean => {
+    try { return typeof (JSON.parse(text) ?? undefined) === 'object' } catch { return false }
+  }
+  try {
+    // The first line of a log of lines is enough. A log in one piece is read whole.
+    if (isEntry(readTextHeadSync(filePath, 1 << 20).toString('utf8').trimStart().split('\n', 1)[0]!)) return false
+    const text = readFileSync(filePath, 'utf8')
+    return !isEntry(text) && !text.split('\n').some(isEntry)
+  } catch { return true }
+}
+
 // Always surfaced (not verbose-gated): dropping an entire session file silently
 // understates reported usage with no signal, so oversize skips use this.
 function notice(msg: string): void {
@@ -117,6 +144,52 @@ export function readSessionFileSync(filePath: string): string | null {
   }
 }
 
+// New buffers for the pieces of a file and for its long lines left hundreds of MB of freed memory with the process, so
+// a file is read into one buffer, a line that goes on in the next piece is put together in another, and the next file
+// gets the same two.
+const CHUNK_BYTES = 1024 * 1024
+const ZSTD_BYTES = 256 * 1024
+const LINE_BYTES = 256 * 1024
+const MAX_IDLE = 4
+const idleChunks: Buffer[] = []
+const idleLines: Buffer[] = []
+
+/// The bytes of a file. Each piece is overwritten by the next one.
+async function* fileChunks(filePath: string, start: number): AsyncGenerator<Buffer> {
+  const file = await open(filePath, 'r')
+  const chunk = idleChunks.pop() ?? Buffer.allocUnsafeSlow(CHUNK_BYTES)
+  try {
+    for (let at = start; ;) {
+      // A thread that parses has nothing else to do. Asked for in the background each piece waited for two changes of thread, a third of
+      // the time of a large log on a busy machine.
+      const bytesRead = isMainThread ? (await file.read(chunk, 0, CHUNK_BYTES, at)).bytesRead : readSync(file.fd, chunk, 0, CHUNK_BYTES, at)
+      if (bytesRead === 0) return
+      at += bytesRead
+      yield chunk.subarray(0, bytesRead)
+    }
+  } finally {
+    if (idleChunks.length < MAX_IDLE) idleChunks.push(chunk)
+    await file.close()
+  }
+}
+
+/// The text of a compressed file. The decoder fills one piece of memory after the other, which would stay until a
+/// collection, several GB over all logs. Here each is freed when its last part was read: the decoder is done with it then.
+/// transfer(0) frees it at once. Moved into another object it stayed until that one was collected, half a GB in a first run.
+async function* zstdChunks(filePath: string, start: number): AsyncGenerator<Buffer> {
+  const text = pipeline(createReadStream(filePath, { start }), zlib.createZstdDecompress({ chunkSize: ZSTD_BYTES }), () => {})
+  let read: (ArrayBuffer & { transfer(bytes: number): ArrayBuffer }) | undefined
+  const free = () => { if (read?.byteLength === ZSTD_BYTES) read.transfer(0) }
+  for await (const raw of text) {
+    const chunk = raw as Buffer<ArrayBuffer>
+    if (read !== chunk.buffer) free()
+    read = chunk.buffer as typeof read
+    yield chunk
+  }
+  free()
+}
+
+/// A line handed out as a Buffer is only good until the next line is asked for.
 export type SessionLine = string | Buffer
 
 type ReadSessionLinesOptions = {
@@ -160,26 +233,32 @@ export async function* readSessionLines(
     return
   }
 
-  const stream = createTextReadStream(
-    filePath,
-    options.startByteOffset !== undefined ? { start: options.startByteOffset } : undefined,
-  )
+  const chunks = (filePath.endsWith('.zst') ? zstdChunks : fileChunks)(filePath, options.startByteOffset ?? 0)
   const SKIP_HEAD = 2048
   const largeLineThreshold = options.largeLineThresholdBytes ?? LARGE_STREAM_LINE_BYTES
   const formatLine = (buf: Buffer, lineLen: number, head?: string): SessionLine => {
     if (options.largeLineAsBuffer && lineLen > largeLineThreshold) return buf
     return head !== undefined && lineLen <= SKIP_HEAD ? head : buf.toString('utf-8')
   }
-  let parts: Buffer[] = []
+  // The first `len` bytes hold a line whose end has not been read yet.
+  let line = idleLines.pop() ?? Buffer.allocUnsafeSlow(LINE_BYTES)
   let len = 0
+  const hold = (piece: Buffer): void => {
+    if (len + piece.length > line.length) {
+      const larger = Buffer.allocUnsafeSlow(Math.max(line.length * 2, len + piece.length))
+      line.copy(larger, 0, 0, len)
+      line = larger
+    }
+    piece.copy(line, len)
+    len += piece.length
+  }
   let skipping = false
   let headChecked = false
   let chunkBase = options.startByteOffset ?? 0
   const tracker = options.byteOffsetTracker
 
   try {
-    for await (const raw of stream) {
-      const chunk = raw as Buffer
+    for await (const chunk of chunks) {
       let pos = 0
 
       while (pos < chunk.length) {
@@ -197,24 +276,17 @@ export async function* readSessionLines(
         }
 
         if (nl !== -1) {
-          if (pos < nl) {
-            parts.push(chunk.subarray(pos, nl))
-            len += nl - pos
+          let buf = chunk.subarray(pos, nl)
+          if (len > 0) {
+            hold(buf)
+            buf = line.subarray(0, len)
           }
           pos = nl + 1
           if (tracker) tracker.lastCompleteLineOffset = chunkBase + pos
-
-          if (len === 0) {
-            parts = []
-            headChecked = false
-            continue
-          }
-
-          const buf = parts.length === 1 ? parts[0]! : Buffer.concat(parts, len)
-          const lineLen = len
-          parts = []
+          const lineLen = buf.length
           len = 0
           headChecked = false
+          if (lineLen === 0) continue
 
           if (shouldSkipHead) {
             const head = lineLen > SKIP_HEAD
@@ -226,21 +298,15 @@ export async function* readSessionLines(
             yield formatLine(buf, lineLen)
           }
         } else {
-          const slice = chunk.subarray(pos)
-          parts.push(slice)
-          len += slice.length
+          hold(chunk.subarray(pos))
           pos = chunk.length
 
           // Mid-line skip: once we have enough bytes to check the head,
           // enter scanning mode — just look for \n without accumulating.
           if (shouldSkipHead && !headChecked && len >= SKIP_HEAD) {
             headChecked = true
-            const headBuf = parts.length === 1
-              ? parts[0]!.subarray(0, SKIP_HEAD)
-              : Buffer.concat(parts, len).subarray(0, SKIP_HEAD)
-            if (shouldSkipHead(headBuf.toString('utf-8'))) {
+            if (shouldSkipHead(line.subarray(0, SKIP_HEAD).toString('utf-8'))) {
               skipping = true
-              parts = []
               len = 0
             }
           }
@@ -251,7 +317,7 @@ export async function* readSessionLines(
 
     if (!skipping && len > 0) {
       if (tracker) tracker.unterminatedLineEnd = chunkBase
-      const buf = parts.length === 1 ? parts[0]! : Buffer.concat(parts, len)
+      const buf = line.subarray(0, len)
       const lineLen = len
       if (shouldSkipHead) {
         const head = lineLen > SKIP_HEAD
@@ -270,7 +336,7 @@ export async function* readSessionLines(
     if (filePath.endsWith('.zst')) notice(`could not fully decompress ${filePath} (${code}); usage after the damaged part is NOT counted`)
     else warn(`stream read failed for ${filePath}: ${code}`)
   } finally {
-    stream.destroy()
+    if (idleLines.length < MAX_IDLE && line.length <= 16 * CHUNK_BYTES) idleLines.push(line)
   }
 }
 

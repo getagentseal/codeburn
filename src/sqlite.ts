@@ -301,7 +301,8 @@ function evictSupersededCopies(cacheDir: string, sourceKey: string, keepName: st
   const now = Date.now()
   const superseded: { name: string, mtimeMs: number }[] = []
   for (const name of names) {
-    if (!name.endsWith('.db') || name === keepName) continue
+    // Only what cacheEntryName makes. Anything else in here is not ours.
+    if (!/^[0-9a-f]{32}\.[0-9a-f]{16}\.db$/.test(name) || name === keepName) continue
     let mtimeMs: number
     try {
       mtimeMs = statSync(join(cacheDir, name)).mtimeMs
@@ -431,7 +432,7 @@ const TCC_PROBE_TIMEOUT_MS = 3000
 const TCC_PROBE_CACHE_MS = 60_000
 
 const tccProbeCache = new Map<string, { blocked: boolean; at: number }>()
-const tccProbeRefreshing = new Set<string>()
+const tccProbeRefreshing = new Map<string, Promise<void>>()
 let warnedTccBlocked = false
 
 export function isBlockedDatabaseError(err: unknown): boolean {
@@ -458,12 +459,16 @@ function classifyProbe(
 /// single-threaded serve queue for up to the timeout on every stale read; the
 /// async spawn refreshes the cache without blocking the caller, which keeps
 /// serving on the last known verdict until it lands.
-function refreshProbeAsync(key: string, path: string, script: string, execPath: string, isGroupContainer: boolean): void {
-  if (tccProbeRefreshing.has(key)) return
-  tccProbeRefreshing.add(key)
+function refreshProbeAsync(key: string, path: string, script: string, execPath: string, isGroupContainer: boolean): Promise<void> {
+  const running = tccProbeRefreshing.get(key)
+  if (running) return running
+  let done!: () => void
+  const settled = new Promise<void>(resolve => { done = resolve })
+  tccProbeRefreshing.set(key, settled)
   const settle = (result: { signal: NodeJS.Signals | null; error?: unknown; status: number | null }): void => {
     tccProbeRefreshing.delete(key)
     tccProbeCache.set(key, { blocked: classifyProbe(result, isGroupContainer), at: Date.now() })
+    done()
   }
   let child: ReturnType<typeof spawn>
   try {
@@ -475,7 +480,7 @@ function refreshProbeAsync(key: string, path: string, script: string, execPath: 
     })
   } catch (error) {
     settle({ signal: null, error, status: null })
-    return
+    return settled
   }
   const timer = setTimeout(() => {
     child.kill('SIGKILL')
@@ -484,6 +489,7 @@ function refreshProbeAsync(key: string, path: string, script: string, execPath: 
   timer.unref?.()
   child.once('error', (error) => { clearTimeout(timer); settle({ signal: null, error, status: null }) })
   child.once('exit', (status, signal) => { clearTimeout(timer); settle({ signal, status }) })
+  return settled
 }
 
 /// `script` and `execPath` are only ever overridden by tests, which cannot make
@@ -497,7 +503,7 @@ export function probeDatabaseBlocked(path: string, script = TCC_PROBE, execPath 
     // Stale: refresh in the background so granting FDA later recovers, but never
     // block this (possibly serve) request on spawnSync; answer with the last
     // known verdict until the async re-probe lands.
-    if (now - cached.at >= TCC_PROBE_CACHE_MS) refreshProbeAsync(key, path, script, execPath, isGroupContainer)
+    if (now - cached.at >= TCC_PROBE_CACHE_MS) void refreshProbeAsync(key, path, script, execPath, isGroupContainer)
     return cached.blocked
   }
 
@@ -521,6 +527,14 @@ export function probeDatabaseBlocked(path: string, script = TCC_PROBE, execPath 
 /// fs.watch hangs on it exactly like DatabaseSync does.
 export function isPathBlocked(path: string, script = TCC_PROBE): boolean {
   return path.startsWith(GROUP_CONTAINERS_PREFIX) && probeDatabaseBlocked(path, script)
+}
+
+/// The same answer for a caller that has other work to go on with: a first probe does not stop the process.
+export async function pathBlocked(path: string, script = TCC_PROBE): Promise<boolean> {
+  if (!path.startsWith(GROUP_CONTAINERS_PREFIX)) return false
+  const key = `${script}\u0000${path}`
+  if (!tccProbeCache.has(key)) await refreshProbeAsync(key, path, script, process.execPath, true)
+  return isPathBlocked(path, script)
 }
 
 export function assertDatabaseReadable(path: string, script = TCC_PROBE): void {

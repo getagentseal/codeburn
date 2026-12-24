@@ -191,6 +191,35 @@ describe('readSessionLines', () => {
     spy.mockRestore()
   })
 
+  it('reads a compressed log like the plain one, over many pieces of the decoder, also when the reader stops early', async () => {
+    const text = Array.from({ length: 3000 }, (_, i) => JSON.stringify({ i, text: String(i * 7919).repeat(1 + (i * 37) % 900) })).join('\n')
+    const p = await tmpPath(text), z = await tmpPath('')
+    await writeFile(z + '.zst', zlib.zstdCompressSync(text))
+    const all = async (path: string, stop = Infinity) => {
+      const lines: string[] = []
+      for await (const line of readSessionLines(path, undefined, { largeLineAsBuffer: true })) {
+        lines.push(String(line))
+        if (lines.length >= stop) break
+      }
+      return lines
+    }
+    expect(text.length).toBeGreaterThan(5_000_000)
+    expect(await all(z + '.zst')).toEqual(text.split('\n'))
+    expect(await all(z + '.zst')).toEqual(await all(p))
+    expect(await all(z + '.zst', 500)).toEqual(text.split('\n').slice(0, 500))
+  })
+
+  it('gives each decoded piece of a compressed log back once it was read', async () => {
+    const p = await tmpPath('')
+    await writeFile(p + '.zst', zlib.zstdCompressSync(`${'x'.repeat(999)}\n`.repeat(300_000)))
+    const start = process.memoryUsage().arrayBuffers
+    let most = 0
+    let lines = 0
+    for await (const line of readSessionLines(p + '.zst')) if (line && ++lines % 1000 === 0) most = Math.max(most, process.memoryUsage().arrayBuffers - start)
+    expect(lines).toBe(300_000)
+    expect(most).toBeLessThan(5_000_000)
+  })
+
   it('stream cap is generous enough for multi-GB Codex sessions', () => {
     expect(MAX_STREAM_SESSION_FILE_BYTES).toBe(4 * 1024 * 1024 * 1024)
   })

@@ -122,6 +122,10 @@ function hiddenCall(key: string, model: string, usage: Usage, after: ParsedApiCa
   }
 }
 
+/// Whether the last call of a log is one its saved total revealed. Then what a subagent writes from now on is still taken
+/// off that total, because nothing after it says when it was saved, and the log is read again when one does.
+export const endsInBackground = (keys: ReadonlyArray<readonly string[]> | undefined): boolean => isBackgroundKey(keys?.at(-1)?.at(-1) ?? '')
+
 /// The hidden usage each `cost-state` entry reveals, one call per model, keyed by
 /// that entry; `callsAt` holds each entry's recorded calls. A later total adds only what earlier ones had not shown. The rows
 /// carry no time, so a call takes the time of the last reply before its row.

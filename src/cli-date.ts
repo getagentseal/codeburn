@@ -1,5 +1,8 @@
 import type { DateRange } from './types.js'
-import { toDateString } from './daily-cache.js'
+
+export function toDateString(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+}
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 
@@ -229,4 +232,22 @@ export function periodInfoFromQuery(
     return { range: customRange, label: formatDateRangeLabel(q.from, q.to) }
   }
   return getDateRange(parsePeriodOrThrow(q.period ?? defaultPeriod))
+}
+
+export function statusSelection(opts: {
+  days?: string
+  from?: string
+  to?: string
+  day?: string
+  period?: string
+}) {
+  const daysSelection = parseDaysFlag(opts.days)
+  const customRange = daysSelection ? null : parseDateRangeFlags(opts.from, opts.to)
+  const daySelection = parseDayFlag(opts.day)
+  const periodInfo = daysSelection
+    ? { range: daysSelection.range, label: daysSelection.label }
+    : customRange
+    ? { range: customRange, label: formatDateRangeLabel(opts.from, opts.to) }
+    : daySelection ?? getDateRange(opts.period ?? 'today')
+  return { daysSelection, customRange, daySelection, periodInfo }
 }

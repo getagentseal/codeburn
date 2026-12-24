@@ -1,3 +1,4 @@
+import { existsSync } from 'fs'
 import { stat } from 'fs/promises'
 import { basename, dirname } from 'path'
 
@@ -92,7 +93,9 @@ const rolloutIndexes = new Map<string, Map<string, string | null>>()
 
 function findRollout(home: string, id: string): string | undefined {
   let index = rolloutIndexes.get(home)
-  if (!index?.has(id)) {
+  // Codex moves a rollout when its thread is archived.
+  const known = index?.get(id)
+  if (!index?.has(id) || known && !existsSync(known)) {
     index = new Map()
     walkRolloutFiles(home, path => {
       const id = rolloutStem(basename(path)).slice(ROLLOUT_ID_OFFSET)

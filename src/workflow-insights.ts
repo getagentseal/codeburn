@@ -30,7 +30,7 @@ export const USER_CORRECTION_PATTERNS: RegExp[] = [
   /\bstill (?:wrong|broken|failing|not working)\b/i,
 ]
 
-function matchesCorrection(text: string): boolean {
+export function matchesCorrection(text: string): boolean {
   return USER_CORRECTION_PATTERNS.some(p => p.test(text))
 }
 
@@ -102,6 +102,10 @@ export function medianTimeToFirstEditMs(projects: ProjectSummary[]): number | nu
       if (ms !== null) samples.push(ms)
     }
   }
+  return medianMs(samples)
+}
+
+export function medianMs(samples: number[]): number | null {
   if (samples.length === 0) return null
   samples.sort((a, b) => a - b)
   const mid = Math.floor(samples.length / 2)
@@ -118,11 +122,11 @@ export type ReworkedFile = {
 /// so on Windows they arrive backslashed. Without this the relativize and
 /// basename passes (which split on '/') are no-ops there and the full absolute
 /// path, username included, would ship in a payload that can leave the machine.
-function normalizeSlashes(p: string): string {
+export function normalizeSlashes(p: string): string {
   return p.replace(/\\/g, '/')
 }
 
-function relativizePath(absPath: string, projectPath: string): string {
+export function relativizePath(absPath: string, projectPath: string): string {
   const project = normalizeSlashes(projectPath)
   if (project && (absPath === project || absPath.startsWith(project + '/'))) {
     return absPath.slice(project.length + 1) || absPath
@@ -166,8 +170,11 @@ export function aggregateFileChurn(projects: ProjectSummary[], limit = 15): Rewo
     }
   }
 
-  return [...byPath.values()]
-    .map(a => ({ path: a.path, sessions: a.sessions.size, edits: a.edits }))
+  return rankReworkedFiles([...byPath.values()].map(a => ({ path: a.path, sessions: a.sessions.size, edits: a.edits })), limit)
+}
+
+export function rankReworkedFiles(files: ReworkedFile[], limit = 15): ReworkedFile[] {
+  return files
     .sort((a, b) => b.sessions - a.sessions || b.edits - a.edits || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
     .slice(0, limit)
 }

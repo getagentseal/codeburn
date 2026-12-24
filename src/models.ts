@@ -1,7 +1,9 @@
+import { statSync } from 'fs'
 import { readFile, writeFile, mkdir } from 'fs/promises'
 import { join } from 'path'
 import { createHash } from 'crypto'
 
+import type { CodeburnConfig } from './config.js'
 import { getCodeburnCacheDir } from './cache-dir.js'
 import snapshotData from './data/litellm-snapshot.json' with { type: 'json' }
 import fallbackData from './data/pricing-fallback.json' with { type: 'json' }
@@ -566,12 +568,25 @@ async function fetchAndCachePricing(): Promise<{ pricing: Map<string, ModelCosts
   return { pricing, tiered }
 }
 
-async function loadCachedPricing(): Promise<{ pricing: Map<string, ModelCosts>, tiered: Map<string, ModelCosts> } | null> {
+/** The worker of the usage database never fetches. It prices by the saved list whatever its age, because that is what every other
+ * program here has loaded last: with the bundled prices in its place all costs would jump once a day until the next fetch. Set to
+ * anything else from outside, the variable keeps its meaning. */
+export const SAVED_PRICES = 'saved'
+const pricesFrom = (localOnly = false): string | undefined => process.env['CODEBURN_PRICING_SNAPSHOT_ONLY'] || (localOnly ? SAVED_PRICES : undefined)
+
+/** Which state of the saved list a process that only reads it has loaded. */
+let savedPricesLoaded: string | undefined
+function savedPricesStamp(): string {
+  const at = statSync(getCachePath(), { bigint: true, throwIfNoEntry: false })
+  return JSON.stringify([getCachePath(), at && [at.mtimeNs, at.ctimeNs, at.ino, at.size].map(String)])
+}
+
+async function loadCachedPricing(anyAge = false): Promise<{ pricing: Map<string, ModelCosts>, tiered: Map<string, ModelCosts> } | null> {
   try {
     const raw = await readFile(getCachePath(), 'utf-8')
     const cached = JSON.parse(raw) as { version?: number; timestamp: number; data: Record<string, ModelCosts>; tiered?: Record<string, ModelCosts> }
     if (cached.version !== CACHE_SCHEMA_VERSION) return null
-    if (Date.now() - cached.timestamp > CACHE_TTL_MS) return null
+    if (!anyAge && Date.now() - cached.timestamp > CACHE_TTL_MS) return null
     livePricingTimestamp = cached.timestamp
     return { pricing: new Map(Object.entries(cached.data)), tiered: new Map(Object.entries(cached.tiered ?? {})) }
   } catch {
@@ -598,10 +613,27 @@ function setPricingCache(pricing: Map<string, ModelCosts>, tiered: Map<string, M
   knownNamespaces = null
   shortNameMemo.clear()
   priceMemo.clear()
+  pricingContentDigest = null
 }
 
-export async function loadPricing(): Promise<void> {
-  const cached = await loadCachedPricing()
+export function applyPricingConfig(config: CodeburnConfig): void {
+  setModelAliases(config.modelAliases ?? {})
+  setPriceOverrides(config.priceOverrides ?? {})
+  setPriceDiscounts(config.discounts ?? {})
+  setLocalModelSavings(config.localModelSavings ?? {})
+  setFlatRateModels(config.flatRateModels ?? [])
+  setFlatRateRemoved(config.flatRateModelsRemoved ?? [])
+  setProxyPaths(config.proxyPaths ?? [])
+}
+
+export async function loadPricing(options?: { localOnly?: boolean }): Promise<void> {
+  const from = pricesFrom(options?.localOnly)
+  const saved = from === SAVED_PRICES
+  // Taken before the read, so that a list saved meanwhile is a new one next time.
+  const stamp = saved ? savedPricesStamp() : undefined
+  if (saved && stamp === savedPricesLoaded) return
+  savedPricesLoaded = stamp
+  const cached = await loadCachedPricing(saved)
   if (cached) {
     setPricingCache(mergeSnapshotFallbacks(cached.pricing), cached.tiered)
     return
@@ -610,7 +642,7 @@ export async function loadPricing(): Promise<void> {
   // Test-only escape hatch, set for the whole suite in
   // tests/setup/env-isolation.ts: skip the live LiteLLM fetch and price purely
   // off the bundled snapshot, so an upstream reprice can't turn tests red.
-  if (process.env['CODEBURN_PRICING_SNAPSHOT_ONLY']) {
+  if (from) {
     livePricingTimestamp = null
     setPricingCache(mergeSnapshotFallbacks(new Map()), new Map())
     return
@@ -654,6 +686,19 @@ function getBundledPricingDigest(): string {
 /// a different staleness gap with no other invalidation path of its own.
 export function getPricingGenerationKey(): string {
   return `${CACHE_SCHEMA_VERSION}:${livePricingTimestamp ?? 'bundled'}:${getBundledPricingDigest()}`
+}
+
+let pricingContentDigest: string | null = null
+
+/// Like getPricingGenerationKey, but from the price tables themselves: a fetch that brings back the same prices
+/// gives the same key, so whatever was priced with them needs nothing done again.
+export function getPricingContentKey(): string {
+  // Insertion order is kept: prefix matching breaks ties between equal-length keys by it.
+  return pricingContentDigest ??= createHash('sha256')
+    .update(String(CACHE_SCHEMA_VERSION))
+    .update(JSON.stringify([...pricingCache]))
+    .update(JSON.stringify([...fallbackCosts]))
+    .digest('hex')
 }
 
 // Known model name variants that providers emit but LiteLLM/fallback don't index under.
@@ -1390,6 +1435,8 @@ const KIMI_CODING_K2_5_FROM = Date.parse('2026-01-27T00:00:00Z')
 const KIMI_CODING_K2_6_FROM = Date.parse('2026-04-13T00:00:00Z')
 const KIMI_CODING_K2_7_FROM = Date.parse('2026-06-12T00:00:00Z')
 const KIMI_CODING_K2_8_FROM = Date.parse('2026-09-11T00:00:00Z')
+/// A moment in every span in which pricingModelAt gives a model one answer.
+const PRICING_SPANS = [0, AUTO_REVIEW_LUNA_FROM, KIMI_CODING_K2_5_FROM, KIMI_CODING_K2_6_FROM, KIMI_CODING_K2_7_FROM].map(at => new Date(at).toISOString())
 
 /// The model a call is priced by. Only `codex-auto-review` and the Kimi Code
 /// alias depend on the call's date (see BUILTIN_ALIASES); a user alias for
@@ -1421,6 +1468,21 @@ export function isStandInPricedAt(model: string, timestamp: string | undefined):
 
 export function getModelCosts(model: string): ModelCosts | null {
   return resolvePrice(model)?.costs ?? null
+}
+
+/// What the price list says of these models, and nothing of any other: a new list that leaves their prices as they are
+/// gives the same key. It covers every id a call of a model can be priced by, and the names, because a vendor prefix
+/// is taken off an id only when the list has that vendor.
+export function modelPriceKey(models: Iterable<string>): string {
+  const rows = [...new Set(models)].sort().map(model => {
+    const ids = new Set([model, getLocalSavingsBaseline(model) ?? model, ...PRICING_SPANS.map(at => pricingModelAt(model, at))])
+    const vendors = model.split('/').slice(0, -1).map(vendor => getKnownNamespaces().has(vendor.toLowerCase()))
+    return [model, getShortModelName(model), resolveCanonicalModelId(model), vendors, [...ids].map(id => {
+      const priced = resolvePrice(id)
+      return priced && [id, priced.costs, priced.ownTier, priced.idTier, priced.base, priced.estimated]
+    })]
+  })
+  return createHash('sha256').update(JSON.stringify([CACHE_SCHEMA_VERSION, rows])).digest('hex')
 }
 
 function lookupPrice(model: string): PricedModel | null {
@@ -2369,6 +2431,7 @@ export function snapshotPricingState(): PricingSnapshot {
 
 export function restorePricingState(snapshot: PricingSnapshot): void {
   pricingCache = snapshot.pricing
+  pricingContentDigest = null
   sortedPricingKeys = null
   lowercasePricingIndex = null
   knownNamespaces = null

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 
 import { describe, expect, it, vi } from 'vitest'
 
-import { assertDatabaseReadable, isBlockedDatabaseError, probeDatabaseBlocked } from '../src/sqlite.js'
+import { assertDatabaseReadable, isBlockedDatabaseError, isPathBlocked, pathBlocked, probeDatabaseBlocked } from '../src/sqlite.js'
 
 // A real open() on a Full-Disk-Access-protected path never returns, and no test
 // can reproduce that; a child that just sleeps wedges the preflight the same way.
@@ -28,6 +28,21 @@ describe('Group Container preflight', () => {
     const started = Date.now()
     expect(probeDatabaseBlocked(groupContainerPath('hang.sqlite'), SLEEPS_FOREVER)).toBe(true)
     expect(Date.now() - started).toBeLessThan(10_000)
+  })
+
+  it('blocks a hang on a Group Container path without stopping the process meanwhile', async () => {
+    const file = groupContainerPath('hang-meanwhile.sqlite')
+    let ticks = 0
+    const timer = setInterval(() => ticks++, 50)
+    expect(await Promise.all([pathBlocked(file, SLEEPS_FOREVER), pathBlocked(file, SLEEPS_FOREVER)])).toEqual([true, true])
+    clearInterval(timer)
+    expect(ticks).toBeGreaterThan(10)
+    // Known from here on: no second probe.
+    const started = Date.now()
+    expect(isPathBlocked(file, SLEEPS_FOREVER)).toBe(true)
+    expect(Date.now() - started).toBeLessThan(500)
+    expect(await pathBlocked(groupContainerPath('missing.sqlite'))).toBe(false)
+    expect(await pathBlocked(join(normalDir(), 'never-asked.sqlite'), SLEEPS_FOREVER)).toBe(false)
   })
 
   // mkfifo has no Windows equivalent, so this hang can only be reproduced on POSIX.
