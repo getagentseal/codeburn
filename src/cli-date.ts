@@ -121,20 +121,21 @@ export function parseDateRangeFlags(from: string | undefined, to: string | undef
   if (from === undefined && to === undefined) return null
 
   const now = new Date()
-  // When --from is omitted, default to 6 months back (the same window the
-  // dashboard's "all" period uses) instead of epoch. Previously a bare
-  // `--to 2026-01-01` opened a 55-year scan from 1970 which is rarely what
-  // the user meant and is expensive on machines with many session files.
-  const ALL_TIME_FALLBACK_MS = 6 * 31 * 24 * 60 * 60 * 1000
-  const start = from !== undefined
-    ? parseLocalDate(from)
-    : new Date(now.getTime() - ALL_TIME_FALLBACK_MS)
-
   const endDate = to !== undefined ? parseLocalDate(to) : new Date(now.getFullYear(), now.getMonth(), now.getDate())
   const end = endOfLocalDay(endDate)
 
+  // When --from is omitted, default to about 6 months before the end date
+  // instead of epoch. Previously a bare `--to 2026-01-01` opened a 55-year
+  // scan from 1970 which is rarely what the user meant and is expensive on
+  // machines with many session files. The window hangs off the end date, not
+  // off today, so an end date older than 6 months still has a valid range.
+  const FALLBACK_DAYS = 6 * 31
+  const start = from !== undefined
+    ? parseLocalDate(from)
+    : new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate() - FALLBACK_DAYS)
+
   if (start > end) {
-    throw new UsageQueryError(`--from must not be after --to (got ${from} > ${to})`)
+    throw new UsageQueryError(`--from must not be after --to (got ${from} > ${to ?? 'today'})`)
   }
   return { start, end }
 }
