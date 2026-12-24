@@ -4254,8 +4254,9 @@ export function detectLongContextPremium(projects: ProjectSummary[]): WasteFindi
         for (const call of turn.assistantCalls) {
           if (call.supplementaryAccounting) continue
           totalCalls++
-          const threshold = getModelCosts(pricingModelAt(call.model, call.timestamp))?.longContextTier?.thresholdTokens
+          const threshold = getModelCosts(pricingModelAt(call.model, call.timestamp))?.longContextTiers?.[0]?.thresholdTokens
           if (threshold === undefined) continue
+          // The first tier: a prompt under it pays no premium at all.
           // Priced at the call's speed minus fast, so fast-mode-background owns the fast premium.
           const speed = call.speed === 'fast' ? 'standard' : call.speed
           const premium = repricedCallUSD(call, speed, call.provider) - repricedCallUSD(call, speed, undefined)
