@@ -38,6 +38,21 @@
   .cb-bar :is(.cb-button.plain, .cb-square) { min-height: 36px; min-width: 36px; justify-content: center; }
   .cb-bar [data-arrange] { display: none; }
   .win-next > .ct > .body:has(> .cb-content) { padding: 14px 12px 20px; }
+
+  /* A control is beside the text of its card only when both have room, else below it. */
+  .cb .cb-head > :first-child { flex-basis: 215px; }
+  .cb .cb-head:has(> :is(.cb-button, .cb-segments)) > :first-child { flex-basis: auto; }
+}
+
+/* From one period to the other: a row for each step, its amount beside the name and its bar below. */
+@media (max-width: 480px) {
+  .cb .cb-compare-stairs { grid-template-columns: minmax(0, 1fr); row-gap: var(--space-14); }
+  .cb .cb-compare-stairs > div { position: relative; display: flex; flex-direction: column-reverse; }
+  .cb .cb-compare-stairs > div > div { position: static; height: 12px; margin-top: 6px; border: 0; }
+  .cb .cb-compare-stairs p { padding: 0 90px 0 0; text-align: left; }
+  .cb .cb-compare-stairs i { left: var(--low); right: auto; bottom: 0; width: max(2px, var(--size)); height: 12px; }
+  .cb .cb-compare-stairs div > b { left: auto; top: 0; bottom: auto; }
+  .cb .cb-compare-stairs s { display: none; }
 }
 
 /* A plan on a phone: its whole name and what is used on one line, then the days ahead, then the words. */
