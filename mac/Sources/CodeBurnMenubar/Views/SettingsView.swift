@@ -769,6 +769,17 @@ private struct CapacityDockSettingsSection: View {
             }
             .pickerStyle(.menu)
 
+            Toggle(isOn: Binding(
+                get: { snapshot.showsResetTime },
+                set: { CapacityDockPreferences.setShowsResetTime($0) }
+            )) {
+                Text(L("Show reset time"))
+                Text(L(
+                    "Shown under each gauge at a size of %lld%% or larger.",
+                    CapacityDockPreferences.resetTimeMinimumPercent
+                ))
+            }
+
             Text(L("Dock providers"))
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.secondary)

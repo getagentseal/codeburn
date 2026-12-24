@@ -328,6 +328,73 @@ struct CapacityDockGlanceWindowTests {
         #expect(CapacityDockGlanceWindow.isSwitchable(quota: claudeQuota(), now: Self.now))
     }
 
+    // MARK: - The reset line
+
+    private func resetLine(
+        _ details: [QuotaSummary.Window],
+        runsOutIn: TimeInterval? = nil,
+        now: Date = Date()
+    ) -> CapacityDockResetLine? {
+        CapacityDockGlanceWindow.gauge(preferred: .billing, quota: quota(details), now: now)
+            .resetLine(runsOutAt: runsOutIn.map { now.addingTimeInterval($0) }, now: now)
+    }
+
+    @Test("the line counts down to the reset of the window on the gauge")
+    func resetLineShowsTheWait() {
+        let now = Date()
+        let week = window("Weekly", 0.42, resetsAt: now.addingTimeInterval(2 * 3600 + 14 * 60 + 30))
+        let short = window("5-hour", 0.2, resetsAt: now.addingTimeInterval(600))
+
+        #expect(resetLine([short, week], now: now) == CapacityDockResetLine(text: "2h 14m", runsOut: false))
+    }
+
+    @Test("running out before the reset replaces the wait")
+    func resetLineShowsTheRunOut() {
+        let noon = Calendar.current.startOfDay(for: Date()).addingTimeInterval(12 * 3600)
+        let week = window("Weekly", 0.8, resetsAt: noon.addingTimeInterval(3 * 86400))
+        let clock = QuotaPace.clockLabel(noon.addingTimeInterval(3600), now: noon)
+        let weekday = DateFormatter()
+        weekday.dateFormat = "EEE"
+        let tomorrow = weekday.string(from: noon.addingTimeInterval(86400))
+
+        #expect(resetLine([week], runsOutIn: 3600, now: noon) == CapacityDockResetLine(text: "out \(clock)", runsOut: true))
+        #expect(resetLine([week], runsOutIn: 86400, now: noon) == CapacityDockResetLine(text: "out \(tomorrow)", runsOut: true))
+        #expect(resetLine([week], runsOutIn: 4 * 86400, now: noon)?.runsOut == false)
+        #expect(resetLine([week], runsOutIn: -60, now: noon) == nil)
+
+        let month = window("30-day", 0.8, resetsAt: noon.addingTimeInterval(20 * 86400))
+        #expect(resetLine([month], runsOutIn: 5 * 86400, now: noon)?.runsOut == true)
+        #expect(resetLine([month], runsOutIn: 7 * 86400, now: noon)?.runsOut == false)
+    }
+
+    @Test("no line for an unknown or past reset, or beside a full limit")
+    func resetLineStaysEmpty() {
+        let now = Date()
+        #expect(resetLine([]) == nil)
+        #expect(resetLine([window("Weekly", 0.42)], runsOutIn: 60) == nil)
+        #expect(resetLine([window("Weekly", 0.42, resetsAt: now.addingTimeInterval(-60))]) == nil)
+        #expect(resetLine([window("Weekly", 1, resetsAt: now.addingTimeInterval(600))]) == nil)
+    }
+
+    @Test("the reset line is off until chosen, and needs the 80% size")
+    func resetLinePreference() {
+        let (defaults, suiteName) = defaults()
+        defer { TestDefaults.forget(suiteName) }
+        func hasLine(atScale scale: Double) -> Bool {
+            CapacityDockPreferences.setScale(scale, defaults: defaults)
+            return CapacityDockPreferences.load(defaults: defaults).hasResetLine
+        }
+
+        #expect(!hasLine(atScale: 1.2))
+        CapacityDockPreferences.setShowsResetTime(true, defaults: defaults)
+        #expect(hasLine(atScale: 1.2))
+        #expect(hasLine(atScale: 0.6 + 4 * 0.05))
+        #expect(!hasLine(atScale: 0.75))
+        #expect(!hasLine(atScale: 0.6))
+    }
+
+    // MARK: - Preferences
+
     @Test("the glance window defaults to the billing horizon for every provider")
     func defaultsToBilling() {
         let (defaults, suiteName) = defaults()

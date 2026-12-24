@@ -518,6 +518,8 @@
 "Appearance" = "外观";
 "Gauge shape" = "仪表形状";
 "Full" = "用尽";
+"Show reset time" = "显示重置时间";
+"Shown under each gauge at a size of %lld%% or larger." = "大小为 %lld%% 或更大时，显示在每个仪表下方。";
 "Dock providers" = "Dock 中的服务商";
 "Connect a provider from its sidebar page to make it available here." = "请在边栏的服务商页面中连接服务商，它才会出现在这里。";
 "Needs attention" = "需要处理";

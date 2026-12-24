@@ -71,6 +71,37 @@ enum CapacityDockGauge: Equatable {
     }
 }
 
+/// The line under the number of one Capacity Dock gauge.
+struct CapacityDockResetLine: Equatable {
+    let text: String
+    let runsOut: Bool
+}
+
+extension CapacityDockGauge {
+    /// Beyond six days a weekday could be read as the one this week.
+    private static let weekdayHorizon: TimeInterval = 6 * 86400
+
+    /// The time until the reset, or when the recent pace runs out before it. A
+    /// full limit already shows its wait as the number.
+    func resetLine(runsOutAt: Date?, now: Date = Date()) -> CapacityDockResetLine? {
+        guard case .window(let window) = self, let resetsAt = window.resetsAt, resetsAt > now else { return nil }
+        guard let runsOutAt, runsOutAt < min(resetsAt, now.addingTimeInterval(Self.weekdayHorizon)) else {
+            return CapacityDockResetLine(text: window.resetsInLabel, runsOut: false)
+        }
+        // Overdue since the last reading: neither the old warning nor a calm wait is true.
+        guard runsOutAt > now else { return nil }
+        return CapacityDockResetLine(text: L("out %@", Self.runOutLabel(runsOutAt, now: now)), runsOut: true)
+    }
+
+    /// "15:40" today, "Tue" otherwise: a weekday and a clock do not fit the rail.
+    private static func runOutLabel(_ date: Date, now: Date) -> String {
+        guard !Calendar.current.isDate(date, inSameDayAs: now) else { return QuotaPace.clockLabel(date, now: now) }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "EEE"
+        return formatter.string(from: date)
+    }
+}
+
 /// Pure policy for the Capacity Dock glance: which of a provider's quota
 /// windows its gauge reports, given the stored preference and the windows the
 /// provider actually publishes, and what a click on the gauge switches to.
