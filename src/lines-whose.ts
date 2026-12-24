@@ -505,21 +505,24 @@ class History {
         const { above, below } = free.get(texts[i]!)!
         return [...above.get(lines[up[i]!] ?? NONE) ?? [], ...below.get(lines[down[i]!] ?? NONE) ?? []]
       }
+      const isBelow = (i: number, other: number) => this.text[this.above[other]!] === texts[up[i]!]
+      const isAbove = (i: number, other: number) => this.text[this.below[other]!] === texts[down[i]!]
       for (const i of places) {
         const text = texts[i]!
         if (lines[i] !== NEW || free.has(text)) continue
         const lying = (pool.get(text) ?? []).filter(line => this.seen[line] !== this.turn)
         free.set(text, lying.length === 0 ? NOTHING : { lying, above: groupBy(lying, line => this.above[line]!), below: groupBy(lying, line => this.below[line]!) })
-        for (const line of lying) if (this.only.get(text) === line) {
-          const { commit: first } = this.first[line]!
-          telling.set(first, (telling.get(first) ?? 0) + (near(i).includes(line) ? TELLING : text % 16))
-        }
+        const only = this.only.get(text) ?? NONE
+        if (only === NONE) continue
+        const { commit: first } = this.first[only]!
+        if (lying.includes(only)) telling.set(first, (telling.get(first) ?? 0) + (near(i).includes(only) ? TELLING : text % 16))
+        // From a branch, in a file that was renamed on the way: between the same two lines as there.
+        else if (text % 16 >= TELLING && this.seen[only] !== this.turn && isBelow(i, only) && isAbove(i, only) && !this.isBefore(first, commit)) telling.set(first, TELLING)
       }
       /** Whether somebody else was the first to write such a line here, and beside the same line: it is a copy of theirs. */
       const isCopy = (i: number) => {
         const [twin] = pool.get(texts[i]!) ?? []
-        return twin !== undefined && texts[i]! % 16 >= TELLING && isNobodys(this.first[twin]!.commit)
-          && (this.text[this.above[twin]!] === texts[up[i]!] || this.text[this.below[twin]!] === texts[down[i]!])
+        return twin !== undefined && texts[i]! % 16 >= TELLING && isNobodys(this.first[twin]!.commit) && (isBelow(i, twin) || isAbove(i, twin))
       }
       return [{ file, lines, texts, pool, places, free, near, isCopy, settle, keep, had: new Set(old.flatMap(lines => lines ?? [])) }]
     })

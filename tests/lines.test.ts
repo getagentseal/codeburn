@@ -1269,6 +1269,19 @@ const CASES: Array<[name: string, want: string[], make: (run: Run, dir: string) 
     commit(dir, '2026-04-14', {})
     return run(beside(dir, '2026-04-10', '2026-04-11', '2026-04-14'))
   }],
+  ['a branch of somebody else, squashed, and its file renamed and half replaced on the way', ['30/30, 1 others'], (run, dir) => {
+    put(dir, { 'one.ts': code('one', 0, 10) })
+    commit(dir, '2026-04-01', {}, 'main', BO)
+    git(dir, ['switch', '-q', '-c', 'bo'])
+    put(dir, { 'one.ts': code('one', 0, 40) })
+    commit(dir, '2026-04-10', {}, 'bo', BO)
+    git(dir, ['switch', '-q', 'main'])
+    git(dir, ['merge', '-q', '--squash', 'bo'])
+    git(dir, ['rm', '-q', '-f', 'one.ts'])
+    put(dir, { 'two.ts': code('mine', 0, 30) + code('one', 20, 40) })
+    commit(dir, '2026-04-12', {})
+    return run(beside(dir, '2026-04-12'))
+  }],
   ['a branch of somebody else, squashed, and a function of it moved to another file on the way', ['2/2, 1 others'], (run, dir) => {
     put(dir, { 'two.ts': code('two', 0, 5) })
     commit(dir, '2026-04-01', {}, 'main', BO)
