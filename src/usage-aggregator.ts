@@ -23,7 +23,7 @@ import { callBillableOutputTokens, costBasisShares, sessionBillableOutput, sessi
 import { readersOf, toolOf } from './tools.js'
 import { getDateRange } from './cli-date.js'
 import { activityStreak } from './streak.js'
-import { getDaysInRange, ensureCacheHydrated, loadDailyCache, withProviderRederived, daysInRange, currentTzKey, cachedProjectIdentities, projectDayIdentity, emptyCache, mergeDayEntries, addSliceInto, BACKFILL_DAYS, toDateString, type DailyCache, type DailyEntry, type ProjectDayStats, type ProviderDaySlice } from './daily-cache.js'
+import { getDaysInRange, ensureCacheHydrated, loadDailyCache, withProviderRederived, daysInRange, currentTzKey, cachedProjectIdentities, projectDayIdentity, emptyCache, mergeDayEntries, missingBackground, addSliceInto, BACKFILL_DAYS, toDateString, type DailyCache, type DailyEntry, type ProjectDayStats, type ProviderDaySlice } from './daily-cache.js'
 import { buildGranularHistory, extendGranularHistory } from './granular-history.js'
 import { applyClaudeIdentities, identitySplit } from './claude-identity.js'
 import { spendProjectIdentity } from './spend-flow.js'
@@ -785,9 +785,10 @@ function unionDaysForPeriod(
     if (d.date < rangeStartStr || d.date > historicalRangeEndStr) return false
     const cached = cachedByDate.get(d.date)
     if (cached == null) return true
-    return Object.entries(d.providers).some(
-      ([provider, slice]) => slice.calls > (Object.hasOwn(cached.providers, provider) ? cached.providers[provider].calls : 0),
-    )
+    return Object.entries(d.providers).some(([provider, slice]) => {
+      const saved = Object.hasOwn(cached.providers, provider) ? cached.providers[provider]! : undefined
+      return slice.calls > (saved?.calls ?? 0) || (saved !== undefined && missingBackground(saved, slice) !== null)
+    })
   })
   const reconciledDays = liveForCachedDates.length > 0
     ? mergeDayEntries(liveForCachedDates, historicalDays, false, undefined, 'prefer-richer')

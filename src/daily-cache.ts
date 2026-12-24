@@ -542,7 +542,11 @@ import type { DateRange, ProjectSummary } from './types.js'
 // of its session, so a day's tokens and cost can rise. claude gets no
 // PENDING_REDERIVE_PROVIDER_VERSIONS entry: Claude Code deletes old transcripts,
 // so a day re-derived regardless could fall to the few still on disk.
-export const DAILY_CACHE_VERSION = 113
+// v115: a saved Claude day kept over its re-derivation now takes the background
+// usage it lacks (see missingBackground). Up to v113 it was refused with the
+// rest of the fresh slice, and a complete cache reads no settled day again, so
+// only a new version reaches those days. v114 is taken by unreleased builds.
+export const DAILY_CACHE_VERSION = 115
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
@@ -681,6 +685,9 @@ export type ProviderDaySlice = {
   models?: Record<string, ModelDayStats>
   categories?: Record<string, CategoryDayStats>
   projects?: Record<string, ProjectDayStats>
+  /// The part of all of the above that is Claude background usage. Only on days
+  /// fresh from the logs: mergeDayEntries reads and removes it, no file has it.
+  background?: ProviderDaySlice
 }
 
 export type DailyEntry = {
@@ -1708,6 +1715,39 @@ function baselineExplainsMore(baseline: ProviderDaySlice, fresh: ProviderDaySlic
   return fresh.calls <= baseline.calls
 }
 
+/// Background usage the logs show and a saved slice does not count, or null. It
+/// adds no calls, so the call counts above say nothing about it; the saved
+/// `background` category does. Less than was saved is a subagent's log that
+/// arrived late, or a deleted one, and takes nothing away. A slice without
+/// categories (cut to a project) may count it already, so it gets none.
+export function missingBackground(saved: ProviderDaySlice, fresh: ProviderDaySlice): ProviderDaySlice | null {
+  const found = fresh.background
+  if (!found || !saved.categories) return null
+  const held = saved.categories['background']
+  const worth = found.cost + found.savingsUSD
+  const missing = worth - (held?.cost ?? 0) - (held?.savingsUSD ?? 0)
+  if (missing < CENT) return null
+  if (!held) return found
+  const part = structuredClone(found)
+  const rows = [...Object.values(part.models ?? {}), ...Object.values(part.categories ?? {}), ...Object.values(part.projects ?? {})]
+  for (const row of [part, ...rows]) {
+    row.cost *= missing / worth
+    row.savingsUSD *= missing / worth
+  }
+  for (const key of TOKEN_KEYS) {
+    part[key] = 0
+    for (const model of Object.values(part.models ?? {})) part[key] += model[key] = Math.round(model[key] * missing / worth)
+  }
+  return part
+}
+
+/// What a tz re-derive may take off a saved slice: background usage the slice
+/// never counted would come off the usage of deleted logs instead.
+function explainedOf(saved: ProviderDaySlice, freshUnderOldTz: ProviderDaySlice): ProviderDaySlice {
+  const missing = missingBackground(saved, freshUnderOldTz)
+  return missing ? subtractSlice(freshUnderOldTz, missing) ?? { calls: 0, cost: 0, savingsUSD: 0 } : freshUnderOldTz
+}
+
 /// Index `freshUnderOldTz` (the same parse re-aggregated under the cache's OLD
 /// tzKey) by date then provider, so the merge can subtract exactly what the
 /// fresh parse still explains under the old bucketing.
@@ -1796,7 +1836,7 @@ export function mergeDayEntries(
           for (const [provider, slice] of Object.entries(copy.providers)) {
             const subSlice = subForDate.get(provider)
             if (!subSlice) continue
-            subtractSliceFromDay(copy, provider, subSlice)
+            subtractSliceFromDay(copy, provider, explainedOf(slice, subSlice))
           }
           if (!hasPositiveDayContent(copy)) continue
         }
@@ -1813,10 +1853,11 @@ export function mergeDayEntries(
       const existingSlice = Object.hasOwn(existing.providers, provider) ? existing.providers[provider] : undefined
       let toAdd = slice
       let residual = false
+      let background: ProviderDaySlice | null = null
       if (subtract) {
         const subSlice = subtract.get(day.date)?.get(provider)
         if (subSlice) {
-          const reduced = subtractSlice(slice, subSlice)
+          const reduced = subtractSlice(slice, explainedOf(slice, subSlice))
           if (!reduced) continue
           toAdd = reduced
           // The subtraction already removed the sessions the fresh parse
@@ -1835,8 +1876,10 @@ export function mergeDayEntries(
         // swap the fresh slice back out for it (inverse of addSliceIntoDay, so
         // the day's totals and nested maps stay reconciled with its slices).
         subtractSliceFromDay(existing, provider, existingSlice)
+        background = missingBackground(slice, existingSlice)
       }
       addSliceIntoDay(existing, provider, toAdd, residual)
+      if (background) addSliceIntoDay(existing, provider, background, true)
       // The result day is seeded from `primary`, which has no provenance, so a
       // secondary day already marked carried would silently lose the mark on
       // every date both sides hold. Re-assert it only where this slice brought
@@ -1845,6 +1888,7 @@ export function mergeDayEntries(
       if (markSecondaryCarried || (day.carried && slice.calls > (existingSlice?.calls ?? 0))) existing.carried = true
     }
   }
+  for (const day of byDate.values()) for (const slice of Object.values(day.providers)) delete slice.background
   return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date))
 }
 

@@ -1,4 +1,4 @@
-import { projectDayKey, type DailyEntry, type ProjectDayStats, type ProviderDaySlice } from './daily-cache.js'
+import { addSliceInto, projectDayKey, type DailyEntry, type ProjectDayStats, type ProviderDaySlice } from './daily-cache.js'
 import type { PeriodData } from './menubar-json.js'
 import { CATEGORY_LABELS, type ProjectSummary, type SessionSummary, type TaskCategory } from './types.js'
 import { behavioralCallWeight, isBehavioralTurn } from './behavioral-weight.js'
@@ -266,6 +266,23 @@ export function aggregateProjectsIntoDays(projects: ProjectSummary[], dateKeyFn:
           sliceModel.cacheReadTokens += call.usage.cacheReadInputTokens
           sliceModel.cacheWriteTokens += call.usage.cacheCreationInputTokens
           slice.models![dayModelKey] = sliceModel
+
+          if (turn.category === 'background') {
+            const money = { calls: 0, cost: call.costUSD, savingsUSD: callSavings }
+            const usage = {
+              ...money,
+              inputTokens: call.usage.inputTokens,
+              outputTokens: billableOut,
+              cacheReadTokens: call.usage.cacheReadInputTokens,
+              cacheWriteTokens: call.usage.cacheCreationInputTokens,
+            }
+            slice.background = addSliceInto(slice.background ?? emptySlice(), {
+              ...usage,
+              models: { [dayModelKey]: usage },
+              categories: { background: { ...money, turns: 0, editTurns: 0, oneShotTurns: 0 } },
+              projects: { [projectDayKey(session.project, project.projectPath)]: { ...sliceProject, ...money, sessions: 0 } },
+            })
+          }
         }
       }
     }
