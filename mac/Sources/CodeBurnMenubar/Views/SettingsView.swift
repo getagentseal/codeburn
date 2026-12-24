@@ -824,6 +824,10 @@ private struct CapacityDockSettingsSection: View {
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+
+            if manageableProviders.contains(.claude) {
+                ClaudeAccountsSettings()
+            }
         }
         .onAppear(perform: reload)
         .onReceive(NotificationCenter.default.publisher(for: .capacityDockPreferencesDidChange)) { _ in
@@ -846,6 +850,120 @@ private struct CapacityDockSettingsSection: View {
 
     private func reload() {
         snapshot = CapacityDockPreferences.load()
+    }
+}
+
+struct ClaudeAccountsSettings: View {
+    @Environment(AppStore.self) private var store
+    @State private var error: String?
+    @State private var isAdding = false
+
+    var body: some View {
+        Group {
+            Text(L("Claude accounts"))
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.top, 4)
+                .task { await run { try await store.loadClaudeAccounts() } }
+
+            ForEach(store.claudeAccounts) { account in
+                ClaudeAccountNameRow(account: account) { name in
+                    await run { try await store.renameClaudeAccount(account, to: name) }
+                }
+            }
+
+            if !store.claudeAccounts.isEmpty {
+                Button(L("Add Account…"), action: addAccount)
+                    .controlSize(.small)
+                    .disabled(isAdding)
+            }
+
+            if let error {
+                Text(error)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+
+            Text(L("The usage reports read an added folder too."))
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func addAccount() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.showsHiddenFiles = true
+        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
+        panel.prompt = L("Add")
+        panel.message = L("Choose the Claude config folder of the account, for example `~/.claude-work`.")
+        guard panel.runModal() == .OK, let folder = panel.url?.path else { return }
+        isAdding = true
+        Task {
+            await run { try await store.addClaudeAccount(folder: folder) }
+            isAdding = false
+            await store.refreshClaudeAccounts()
+        }
+    }
+
+    @discardableResult
+    private func run(_ action: () async throws -> Void) async -> Bool {
+        do {
+            try await action()
+            error = nil
+            return true
+        } catch is CancellationError {
+            return false
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+}
+
+private struct ClaudeAccountNameRow: View {
+    let account: ClaudeAccount
+    let onRename: (String) async -> Bool
+    @State private var name = ""
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        HStack(spacing: 10) {
+            TextField(L("Account name"), text: $name)
+                .labelsHidden()
+                .textFieldStyle(.roundedBorder)
+                .lineLimit(1)
+                .focused($isFocused)
+                .onSubmit(save)
+                .onChange(of: isFocused) { _, focused in
+                    if !focused { save() }
+                }
+            Text(account.folder.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? L("Remembered"))
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(account.folder ?? L("Read before, and no folder is signed in to it now."))
+                .frame(width: 170, alignment: .leading)
+        }
+        .onAppear { name = account.name }
+        .onChange(of: account.name) { _, new in name = new }
+    }
+
+    private func save() {
+        let typed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !typed.isEmpty else {
+            name = account.name
+            return
+        }
+        guard typed != account.name else { return }
+        Task {
+            if await !onRename(typed) { name = account.name }
+        }
     }
 }
 
@@ -1044,6 +1162,7 @@ private struct ClaudeConfigDirsSection: View {
             .controlSize(.small)
         }
         .padding(.vertical, 2)
+        .onAppear { dirs = CLIClaudeConfig.load() }
     }
 
     private func addDirectory() {
@@ -1075,6 +1194,7 @@ private struct ClaudeConfigDirsSection: View {
     private func apply(_ next: [String]) {
         dirs = next
         CLIClaudeConfig.persist(dirs: next)
+        Task { try? await store.loadClaudeAccounts() }
         Task { await store.refresh(includeOptimize: false, force: true, showLoading: true) }
     }
 }

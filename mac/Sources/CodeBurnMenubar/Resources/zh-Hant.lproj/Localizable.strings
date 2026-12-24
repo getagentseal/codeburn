@@ -749,3 +749,16 @@
 "Downloads your own usage export with the Cursor app's login, at most once an hour." = "使用 Cursor 應用的登入下載你自己的用量匯出，每小時最多一次。";
 "Turned off by CODEBURN_CURSOR_SYNC=0" = "已被 CODEBURN_CURSOR_SYNC=0 關閉";
 "Couldn't save the setting: config.json is invalid or locked" = "無法儲存設定：config.json 無效或已被鎖定";
+
+/* MARK: Claude accounts in the Capacity Dock */
+"%lld accounts" = "%lld 個帳戶";
+"Account" = "帳戶";
+"No reading yet" = "尚無讀數";
+"Claude accounts" = "Claude 帳戶";
+"Account name" = "帳戶名稱";
+"Remembered" = "已記住";
+"Read before, and no folder is signed in to it now." = "以前讀取過，目前沒有資料夾登入此帳戶。";
+"Add Account…" = "新增帳戶…";
+"Choose the Claude config folder of the account, for example `~/.claude-work`." = "選擇該帳戶的 Claude 設定資料夾，例如 `~/.claude-work`。";
+"The usage reports read an added folder too." = "用量報告也會讀取新增的資料夾。";
+"Update the CodeBurn CLI to add and name accounts." = "請更新 CodeBurn CLI 以新增和命名帳戶。";

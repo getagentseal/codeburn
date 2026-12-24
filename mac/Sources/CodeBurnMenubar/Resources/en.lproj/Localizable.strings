@@ -760,3 +760,16 @@
 "Downloads your own usage export with the Cursor app's login, at most once an hour." = "Downloads your own usage export with the Cursor app's login, at most once an hour.";
 "Turned off by CODEBURN_CURSOR_SYNC=0" = "Turned off by CODEBURN_CURSOR_SYNC=0";
 "Couldn't save the setting: config.json is invalid or locked" = "Couldn't save the setting: config.json is invalid or locked";
+
+/* MARK: Claude accounts in the Capacity Dock */
+"%lld accounts" = "%lld accounts";
+"Account" = "Account";
+"No reading yet" = "No reading yet";
+"Claude accounts" = "Claude accounts";
+"Account name" = "Account name";
+"Remembered" = "Remembered";
+"Read before, and no folder is signed in to it now." = "Read before, and no folder is signed in to it now.";
+"Add Account…" = "Add Account…";
+"Choose the Claude config folder of the account, for example `~/.claude-work`." = "Choose the Claude config folder of the account, for example `~/.claude-work`.";
+"The usage reports read an added folder too." = "The usage reports read an added folder too.";
+"Update the CodeBurn CLI to add and name accounts." = "Update the CodeBurn CLI to add and name accounts.";

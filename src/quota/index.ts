@@ -7,14 +7,15 @@
 
 import { existsSync } from 'node:fs'
 import os from 'node:os'
+import { join } from 'node:path'
 
 import { renderTable } from '../text-table.js'
 import { filterProjectsByClaudeConfigSource, parseAllSessions } from '../parser.js'
 import { getClaudeConfigDirs, type ClaudeConfigSource } from '../providers/claude.js'
 import { buildPeriodData } from '../usage-aggregator.js'
-import { currentClaudeMarker, readIdentityLog, recordClaudePlan } from '../claude-identity.js'
+import { readIdentityLog, recordClaudePlan } from '../claude-identity.js'
 import { readConfig } from '../config.js'
-import { accountLabel, accountName, claudeAccounts, cleanLabel, tilde } from './accounts.js'
+import { accountLabel, accountName, claudeAccounts, cleanLabel, signedInMarker, tilde } from './accounts.js'
 import { fetchAntigravityQuota } from './antigravity.js'
 import { fetchClaudeQuota } from './claude.js'
 import { fetchClinePassQuota } from './clinepass.js'
@@ -31,6 +32,7 @@ import { CLAUDE_ACCOUNT_KEY, MAX_READING_AGE_MS, loadLastReadings, lockLastReadi
 import { KEYCHAIN_TIMEOUT_MS, readKeychainPassword, type KeychainOutcome } from './security.js'
 import { footerHasStep, type ProviderName, type QuotaProvider } from './types.js'
 import type { DateRange } from '../types.js'
+import { wslHomes } from '../wsl.js'
 import { fetchZaiQuota } from './zai.js'
 import { fetchZcodeQuota } from './zcode.js'
 
@@ -112,7 +114,8 @@ export type ProviderReader = (signal: AbortSignal, readCursorKeychain: CursorKey
 
 const READERS: { id: ProviderName; name: string; read: ProviderReader }[] = [
   { id: 'claude', name: 'Claude', read: async signal => {
-    const configDir = (await getClaudeConfigDirs())[0]
+    const configDirs = await getClaudeConfigDirs()
+    const configDir = configDirs.find(dir => existsSync(dir)) ?? configDirs[0]
     return withClaudePlan(configDir, (await fetchClaudeQuota({ signal, allowKeychain: true, configDir })).quota)
   } },
   // No keychain for Codex: it would prefer the menubar's read-only cached token
@@ -362,9 +365,15 @@ export async function collectQuota(options: {
   const discovered = detail === 'none' ? [] : await claudeAccounts().catch(() => [])
   const sources = discovered.filter(source => existsSync(source.path))
   const profileSources = sources.length > 1 ? sources : []
-  // The claude row reads the first configured directory, so that directory's profile is
-  // the claude row itself.
-  const claudeRowSource = profileSources.find(source => source === discovered[0])
+  const firstSource = sources[0] ?? discovered[0]
+  // The claude row may come from a login inside WSL instead, and then stands for no directory.
+  const mayBeWslLogin = firstSource !== undefined && wslHomes().map(home => join(home, '.claude'))
+    .some(dir => dir !== firstSource.path && existsSync(join(dir, '.credentials.json')))
+  const rowSource = mayBeWslLogin ? undefined : firstSource
+  // The claude row reads the first directory on disk, so that directory's profile is the
+  // claude row itself.
+  const claudeRowSource = profileSources.find(source => source === rowSource)
+  const loginsBefore = new Map(await Promise.all(discovered.map(async ({ path }) => [path, await signedInMarker(path)] as const)))
   // Cursor and Grok Bot open the same Cursor session in one run: one keychain read, one prompt.
   let cursorKeychain: Promise<KeychainOutcome> | undefined
   const readCursorKeychain: CursorKeychainReader = (service, accounts) =>
@@ -378,7 +387,7 @@ export async function collectQuota(options: {
       if (quota === 'timeout') {
         return timedOutRow(entry.id, entry.name)
       }
-      return toCommandProvider(entry.id, entry.name, quota, entry.id === 'claude' ? discovered[0]?.path : undefined)
+      return toCommandProvider(entry.id, entry.name, quota, entry.id === 'claude' ? firstSource?.path : undefined)
     } finally {
       clearTimeout(timer)
     }
@@ -464,7 +473,7 @@ export async function collectQuota(options: {
   let remembered: RememberedAccount[] = []
   if (options.remember) {
     const lock = await lockLastReadings()
-    remembered = await rememberReadings(providers, claudeProfiles ?? [], discovered[0], profileSources.length > 0, options.now?.() ?? new Date(), lock !== null).catch(() => [])
+    remembered = await rememberReadings(providers, claudeProfiles ?? [], rowSource, loginsBefore, profileSources.length > 0, options.now?.() ?? new Date(), lock !== null).catch(() => [])
     await lock?.release()
   }
   const report: QuotaReport = claudeProfiles === undefined ? { providers } : { providers, claudeProfiles }
@@ -489,29 +498,33 @@ export function quotaCommandOptions(opts: { json: boolean; claudeProfiles?: bool
 const REWRITE_AFTER_MS = 10 * 60_000
 
 /** Provider rows are kept under the provider id. A Claude row is kept under the account Claude's
- *  settings file names for its folder now, or under the folder's source id when it names none, and
- *  a stored reading is only ever shown under the key it was stored for. */
+ *  settings file names for its folder now, or under the folder's source id when it names none or
+ *  another login came during the read, and a stored reading is only ever shown under the key it was
+ *  stored for. */
 async function rememberReadings(
   providers: QuotaCommandProvider[],
   profiles: ClaudeProfileReport[],
-  firstSource: ClaudeConfigSource | undefined,
+  rowSource: ClaudeConfigSource | undefined,
+  loginsBefore: Map<string, string | undefined>,
   severalFolders: boolean,
   now: Date,
   canSave: boolean,
 ): Promise<RememberedAccount[]> {
   const [{ readings, writable }, config, log] = await Promise.all([loadLastReadings(), readConfig(), readIdentityLog().catch(() => null)])
   const claude: { row: QuotaCommandProvider | ClaudeProfileReport; sourceId: string; path: string }[] = [
-    ...providers.filter(row => row.id === 'claude' && firstSource)
-      .map(row => ({ row, sourceId: firstSource!.id, path: firstSource!.path })),
+    ...providers.filter(row => row.id === 'claude' && rowSource)
+      .map(row => ({ row, sourceId: rowSource!.id, path: rowSource!.path })),
     ...profiles.map(row => ({ row, sourceId: row.id, path: row.path })),
   ]
   // A folder that was not read this run says nothing about who is signed in there.
   const markers = new Map<string, string | undefined>()
   for (const { row, path } of claude) {
-    if (row.windows !== undefined && !markers.has(path)) markers.set(path, await currentClaudeMarker(path).catch(() => undefined))
+    if (row.windows === undefined || markers.has(path)) continue
+    const marker = await signedInMarker(path)
+    markers.set(path, marker === loginsBefore.get(path) ? marker : undefined)
   }
   const rows = [
-    ...providers.filter(row => row.id !== 'claude').map(row => ({ row, key: row.id as string })),
+    ...providers.filter(row => row.id !== 'claude' || !rowSource).map(row => ({ row, key: row.id as string })),
     ...claude.map(({ row, sourceId, path }) => {
       const marker = markers.get(path)
       return { row, marker, folder: marker ? sourceId : undefined, key: marker ? CLAUDE_ACCOUNT_KEY + marker : sourceId }

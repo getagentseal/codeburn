@@ -753,3 +753,16 @@
 "Downloads your own usage export with the Cursor app's login, at most once an hour." = "Cursorアプリのサインインで自分の使用量エクスポートをダウンロードします（1時間に最大1回）。";
 "Turned off by CODEBURN_CURSOR_SYNC=0" = "CODEBURN_CURSOR_SYNC=0によりオフになっています";
 "Couldn't save the setting: config.json is invalid or locked" = "設定を保存できませんでした。config.jsonが無効か、ロックされています";
+
+/* MARK: Claude accounts in the Capacity Dock */
+"%lld accounts" = "%lld件のアカウント";
+"Account" = "アカウント";
+"No reading yet" = "まだ読み取りなし";
+"Claude accounts" = "Claudeアカウント";
+"Account name" = "アカウント名";
+"Remembered" = "記憶済み";
+"Read before, and no folder is signed in to it now." = "以前に読み取ったアカウントで、現在サインインしているフォルダはありません。";
+"Add Account…" = "アカウントを追加…";
+"Choose the Claude config folder of the account, for example `~/.claude-work`." = "アカウントのClaude設定フォルダを選択してください（例：`~/.claude-work`）。";
+"The usage reports read an added folder too." = "追加したフォルダは使用量レポートにも読み込まれます。";
+"Update the CodeBurn CLI to add and name accounts." = "アカウントの追加と命名にはCodeBurn CLIを更新してください。";

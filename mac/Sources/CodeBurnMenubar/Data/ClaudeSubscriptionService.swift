@@ -382,7 +382,7 @@ enum ClaudeSubscriptionService {
         )
     }
 
-    private static func parseDate(_ s: String?) -> Date? {
+    static func parseDate(_ s: String?) -> Date? {
         guard let s, !s.isEmpty else { return nil }
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]

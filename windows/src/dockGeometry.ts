@@ -139,6 +139,11 @@ export type GlanceMetrics = {
   windowPercent: number
   windowReset: number
   windowGap: number
+  accountName: number
+  accountDetail: number
+  accountGap: number
+  accountColumn: number
+  accountColumnGap: number
   connectHeight: number
   /// A 10pt refreshing/retrying line, an 11pt state title, a 10pt guidance line, and the
   /// mac's fixed allowance for the whole reconnect card.
@@ -151,6 +156,7 @@ export type GlanceMetrics = {
 /// The list scrolls past this many pills rather than truncating.
 export const MAX_VISIBLE_SESSION_ROWS = 4
 export const MAX_WINDOW_COLUMNS = 4
+export const MAX_VISIBLE_ACCOUNTS = 4
 
 function buildGlance(detailScale: number): GlanceMetrics {
   const p = (base: number) => points(base, detailScale)
@@ -180,6 +186,11 @@ function buildGlance(detailScale: number): GlanceMetrics {
     windowPercent: p(24),
     windowReset: p(12),
     windowGap: p(2),
+    accountName: p(18),
+    accountDetail: p(13),
+    accountGap: p(8),
+    accountColumn: p(78),
+    accountColumnGap: p(8),
     connectHeight: p(22),
     connLoading: p(16),
     connTitle: p(18),
@@ -205,6 +216,13 @@ export function sessionListHeight(g: GlanceMetrics, count: number): number {
   const visible = Math.min(count, MAX_VISIBLE_SESSION_ROWS)
   if (visible <= 0) return 0
   return visible * g.pillHeight + (visible - 1) * g.pillGap
+}
+
+/// Height of the Claude card's account list, given each account's count of detail lines.
+export function accountListHeight(g: GlanceMetrics, detailLines: number[]): number {
+  const visible = detailLines.slice(0, MAX_VISIBLE_ACCOUNTS)
+  return visible.reduce((sum, lines) => sum + g.accountName + lines * g.accountDetail, 0)
+    + Math.max(0, visible.length - 1) * g.accountGap
 }
 
 /// Four bands, matching the rail's own sense of escalation: comfortable, watch it, nearly
