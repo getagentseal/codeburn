@@ -66,6 +66,7 @@ Sync sends token counts, costs, models, and projects, never prompts or code. Thi
 | `codeburn optimize` | Scan for waste and print copy-paste fixes (last 30 days) |
 | `codeburn optimize -p week` | Scope the waste scan to the last 7 days |
 | `codeburn compare` | Side-by-side model comparison |
+| `codeburn compare --session-a <id> --session-b <id>` | Side-by-side comparison of two sessions |
 | `codeburn yield` | Productive vs reverted, not merged yet or no-commit spend, correlated against git |
 | `codeburn yield -p 30days` | Yield analysis for the last 30 days |
 
@@ -156,6 +157,20 @@ Which model is actually better for *your* work? Press `c` in the dashboard, or r
 | Efficiency | Cache hit rate | Proportion of input from cache |
 
 Also compares per-category one-shot rates, delegation rate, planning rate, average tools per turn, and fast mode usage.
+
+## Compare two sessions
+
+```bash
+codeburn compare --session-a <id> --session-b <id>                  # any two sessions, side by side
+codeburn compare --session-a <id> --session-b <id> --format json    # the same, as JSON
+codeburn compare --session-a 7f3c9e10 --session-b agent-a69ddd26    # unique prefixes work too
+```
+
+You pick both sessions, for example one from before a change to a skill, a prompt or a `CLAUDE.md` and one from after. CodeBurn does not check that they did the same work. Every difference is B minus A, with the percentage of A.
+
+It reports cost, API calls, turns, tool calls, wall clock (first recorded call to last), input, output and cache tokens, retries, edit turns and one-shot edits, then tool calls by tool, MCP calls by server and spend by activity. The totals are the ones `codeburn sessions` shows, so a session includes its subagents; name a subagent by its own id, with or without `agent-`, to compare it alone. An id or prefix that matches two sessions is an error, never a guess. The period defaults to all history; `--from`/`--to`, `--provider` and `--project` narrow the search when the parse is slow.
+
+A value the tool does not record shows as `not recorded` (`null` in JSON), never as zero, and has no difference. Many logs cannot tell the two apart, so a zero counts as recorded only for tool, retry and edit counts from Claude Code and Codex, and for token counts from Claude Code on a Claude model. A cost is `unpriced` when no price is known for the model.
 
 ## Filtering
 
