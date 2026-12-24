@@ -367,12 +367,13 @@ describe.each(VARIANTS)('a message belongs to the session it was written in ($ol
     expect(bySession(await load())).toEqual({ [newer]: ['m1', 'f1'] })
   })
 
-  it('until that one is rewritten without it', async () => {
+  it.each([['', undefined], [' while the days shown are others', JULY]])('until that one is rewritten without it%s', async (_what, range) => {
     await write(older, ...as(older, [...ROWS, reply('m2', '2026-05-01T10:00:09Z')]))
     await settle()
     await write(newer, ...as(older, ROWS), ...as(newer, FORKED))
     await load()
     await write(older, ...as(older, [ROWS[0]!, reply('m2', '2026-05-01T10:00:09Z')]))
+    if (range) await load(range)
     expect(bySession(await load())).toEqual({ [older]: ['m2'], [newer]: ['m1', 'f1'] })
   })
 
@@ -398,6 +399,14 @@ describe.each(VARIANTS)('a message belongs to the session it was written in ($ol
     await load()
     await rm(join(dir, `${older}.jsonl`))
     expect(bySession(await load())).toEqual({ '3-third': ['m1', 'g1'] })
+  })
+
+  it('also when the copied rows start with a long prompt and name it only at their end', async () => {
+    const long = [JSON.stringify({ ...JSON.parse(prompt('2026-05-01T10:00:00Z', 'x'.repeat(300_000))), sessionId: undefined }), ROWS[1]!]
+    await write(newer, ...as(older, long), ...as(newer, FORKED))
+    await settle()
+    await write(older, ...as(older, long))
+    expect(bySession(await load())).toEqual({ [older]: ['m1'], [newer]: ['f1'] })
   })
 
   it('also when a tool in it printed the id of its fork', async () => {

@@ -462,9 +462,9 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // one-owner-v1: a message two transcripts hold is saved under one of them only,
   // and a prompt read before its reply starts its own turn.
   // custom-title-v1: the name Claude shows for a session is its title.
-  // originals-first-v3: a message a fork copied is saved under the session it was written in,
+  // originals-first-v4: a message a fork copied is saved under the session it was written in,
   // also when a first paint put that session off, and the fork's entry says which files it left messages to.
-  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1-recorded-commits-v1-printed-commits-v1-long-commands-v1-git-own-options-v1-result-flags-edit-paths-v1-recorded-effort-v1-background-calls-v1-empty-copy-v1-one-owner-v1-custom-title-v1-originals-first-v3',
+  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1-recorded-commits-v1-printed-commits-v1-long-commands-v1-git-own-options-v1-result-flags-edit-paths-v1-recorded-effort-v1-background-calls-v1-empty-copy-v1-one-owner-v1-custom-title-v1-originals-first-v4',
   // reported-cost-v1: a request's recorded `cost` is kept through the cache
   // instead of being re-priced from tokens on every read.
   cline: 'worktree-project-grouping-v1-reported-cost-v1',
@@ -1149,11 +1149,18 @@ export function cacheHiddenPaths(cache: SessionCache, provider: string): string[
 /** The dedup keys of hidden files, per turn. A transcript parsed now can replay
  *  their message ids (a fork or resume of an old session), and the cached copy
  *  must win, as it does for every loaded month. */
-export async function loadCacheHiddenKeys(cache: SessionCache, provider: string, paths: Iterable<string>): Promise<Array<[path: string, keys: string[][]]>> {
+export const loadCacheHiddenKeys = (cache: SessionCache, provider: string, paths: Iterable<string>): Promise<Array<[path: string, keys: string[][]]>> =>
+  readHidden(cache, provider, paths, readKeyLists)
+
+/** Hidden files in full. */
+export const loadCacheHiddenFiles = (cache: SessionCache, provider: string, paths: Iterable<string>): Promise<Array<[path: string, file: CachedFile]>> =>
+  readHidden(cache, provider, paths, (dir, name, rows) => readMembersAt(join(dir, name), rows))
+
+async function readHidden<T>(cache: SessionCache, provider: string, paths: Iterable<string>, read: (dir: string, piece: string, rows: Array<[string, IndexRow]>) => Promise<Map<string, T>>): Promise<Array<[path: string, value: T]>> {
   const state = stateOf(cache)
   const hidden = hiddenOf(state, cache, provider)
   const base = state.base.get(provider)
-  const out: Array<[path: string, keys: string[][]]> = []
+  const out: Array<[path: string, value: T]> = []
   if (!hidden || !base) return out
   const byPiece = new Map<string, Array<[string, IndexRow]>>()
   for (const path of paths) {
@@ -1162,7 +1169,7 @@ export async function loadCacheHiddenKeys(cache: SessionCache, provider: string,
   }
   for (const [day, rows] of byPiece) {
     const name = base.pieces[day]
-    if (name) out.push(...await readKeyLists(state.dir, name, rows))
+    if (name) out.push(...await read(state.dir, name, rows))
   }
   return out
 }

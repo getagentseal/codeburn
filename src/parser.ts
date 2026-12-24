@@ -58,6 +58,7 @@ import {
   isDurableCachedSource,
   loadCache,
   loadCacheCopyOrigins,
+  loadCacheHiddenFiles,
   loadCacheHiddenKeys,
   loadCacheStubs,
   markCacheDirty,
@@ -2459,12 +2460,20 @@ function sessionOfRow(row: string): string | undefined {
   return undefined
 }
 
+const holdsMessage = (head: Buffer): boolean => {
+  const at = head.indexOf('"message":')
+  return at >= 0 && head.includes('\n', at)
+}
+
 /// The other sessions a transcript's first rows were written in, when they still name them.
 function copiedFrom(filePath: string): string[] {
   try {
     const own = sessionOfPath(filePath)
     const namesOther = (text: string): boolean => [...text.matchAll(/"sessionId":"([^"]+)"/g)].some(m => m[1] !== own)
-    const rows = readTextHeadSync(filePath, COPY_HEAD_BYTES).toString('utf8').split('\n').filter(namesOther)
+    // Some versions write that at the end of a row, and the first prompt can be a long one.
+    let size = COPY_HEAD_BYTES, head = readTextHeadSync(filePath, size)
+    while (head.length === size && !holdsMessage(head)) head = readTextHeadSync(filePath, size *= 8)
+    const rows = head.toString('utf8').split('\n').filter(namesOther)
     return [...new Set(rows.map(sessionOfRow))].filter(id => id !== undefined && id !== own) as string[]
   } catch {
     return []
@@ -2740,7 +2749,7 @@ async function scanProjectDirs(
   // A saved owner can turn out to be the fork: its original was put off when it was read, or was deleted and is back.
   const inOrder = new Set(changedFiles.flatMap(file => file.append ? [] : [file.filePath]))
   const tooEarly = new Set<string>()
-  const replaced = new Map<string, CachedFile>()
+  const replaced = new Map(await loadCacheHiddenFiles(diskCache, 'claude', changedFiles.map(file => file.filePath)))
   const leaveTo = async (filePath: string, from: Set<string>): Promise<void> => {
     const file = section.files[filePath]!
     const saved = [...from].filter(path => !inOrder.has(path) && allDiscoveredFiles.has(path))
