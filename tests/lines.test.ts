@@ -1200,19 +1200,20 @@ const CASES: Array<[name: string, want: string[], make: (run: Run, dir: string) 
     commit(dir, '2026-04-11', {})
     return run(beside(dir, '2026-04-10', '2026-04-11'))
   }],
-  ['a file of somebody else, copied and then changed on a branch, squashed, and the branch is gone from git', ['3/3', '0/0, 1 mixed, 2 gone'], async (run, dir) => {
+  ...([['somebody else', BO, '3/3', '0/0, 1 mixed, 2 gone'], ['the person', undefined, '53/53', '50/50, 1 mixed, 2 gone']] as const).map(([who, by, ...want]): typeof CASES[number] => [`a file of ${who}, copied and then changed on a branch, squashed, and the branch is gone from git`, want, async (run, dir) => {
     put(dir, { 'bill.ts': code('bill', 0, 50) })
-    commit(dir, '2026-04-01', {}, 'main', BO)
+    commit(dir, '2026-04-01', {}, 'main', by)
     git(dir, ['switch', '-q', '-c', 'feat'])
     put(dir, { 'copy.ts': code('bill', 0, 50) })
     commit(dir, '2026-04-10', {}, 'feat')
     put(dir, { 'copy.ts': code('bill', 0, 50) + code('more', 0, 3) })
     commit(dir, '2026-04-11', {}, 'feat')
     squash(dir, 'feat', '2026-04-12')
-    await run(beside(dir, '2026-04-10', '2026-04-11', '2026-04-12'))
+    const sessions = beside(dir, ...by ? [] : ['2026-04-01'], '2026-04-10', '2026-04-11', '2026-04-12')
+    await run(sessions)
     forget(dir, 'feat')
-    return run(beside(dir, '2026-04-10', '2026-04-11', '2026-04-12'))
-  }],
+    return run(sessions)
+  }]),
   ['a file of the person, copied by somebody else and then deleted', ['50/50'], (run, dir) => {
     put(dir, { 'billing.ts': code('bill', 0, 50) })
     commit(dir, '2026-04-10', {})

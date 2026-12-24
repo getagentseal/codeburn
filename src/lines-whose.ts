@@ -356,7 +356,7 @@ const NOTHING: Free = { lying: [], above: new Map(), below: new Map() }
 
 /** Every line of the followed files, by a number: the lines a file has at a time are a list of them. */
 class History {
-  /** Who added the line first and last, the first commit that counts for it, and the first of those that a branch has. */
+  /** Who added the line first, who added or moved it last, the first commit that counts for it, and the first of those that a branch has. */
   private readonly first: File[] = []
   private readonly last: Commit[] = []
   private readonly holder: Array<File | undefined> = []
@@ -384,7 +384,7 @@ class History {
   /** Commits that don't count, by the first one that counts and brought lines of theirs to main; and commits that brought lines that count, or something new to main. */
   private readonly others = new Map<Commit, Commit>()
   private readonly carriers = new Set<Commit>()
-  /** Commits without which it would not be known that a commit holds lines that don't count. */
+  /** Commits without which it would not be known that a commit has lines that don't count for it. */
   private readonly parts = new Map<Commit, Set<Commit>>()
 
   constructor(private readonly commits: readonly Commit[], private readonly fileOf: (path: string) => string, private readonly origins: ReadonlyMap<string, string>, points: number) {
@@ -585,6 +585,7 @@ class History {
       keep()
       file.lines = places.flatMap(i => had.has(lines[i]!) ? [] : [lines[i]!])
       for (const line of file.lines) this.add(line, file)
+      for (const i of places) this.last[lines[i]!] = commit
     }
     if (commit.files.length > files.length && gone.lines.some(line => line !== NONE && this.holder[line])) {
       this.gone.set(commit, gone)
@@ -604,8 +605,7 @@ class History {
 
   private add(line: number, file: File): void {
     const { commit } = file, first = this.first[line]!.commit, had = this.marks[line]! & ON_MAIN
-    if (commit.counts && first !== commit && isNobodys(first)) for (const part of [first, this.last[line]!]) if (!part.main) this.parts.set(commit, (this.parts.get(commit) ?? new Set()).add(part))
-    this.last[line] = commit
+    if (commit.counts && first !== commit) for (const part of isNobodys(first) ? [first, this.last[line]!] : had ? [this.last[line]!] : []) if (part !== commit && !part.main) this.parts.set(commit, (this.parts.get(commit) ?? new Set()).add(part))
     if (commit.counts && commit.main && !had) this.carriers.add(commit)
     // Their own commit, made anew after somebody had copied it. Or an older one of theirs that took the line in since.
     if (commit.theirs && !first.theirs && commit.at < first.at) this.marks[line]! |= UNSURE
