@@ -20,7 +20,7 @@ export function reportOf(written: Record<string, { added: number; left: number[]
     period: { start: '2026-01-01T00:00:00.000Z', end: '2026-12-22T12:00:00.000Z' }, points: POINTS, months,
     added: sum(month => month.added), present: sum(month => month.present.at(-1)!), commits: sum(month => month.commits), repositories: 2,
     byEvidence: evidence({ 'commit-call': { commits: 5, added: sum(month => month.added) } }), notOnMain: none,
-    leftOut: { lines: 0, commits: { others: 0, dropped: 0, 'no-main': 0, 'partial-clone': 0, gone: 0, unreadable: 0, unclear: 0, time: 0 }, sessions: 0 }, ...over,
+    leftOut: { lines: 0, commits: { others: 0, mixed: 0, 'no-lines': 0, dropped: 0, 'no-main': 0, 'partial-clone': 0, gone: 0, unreadable: 0, unclear: 0, time: 0 }, sessions: 0 }, ...over,
   }
 }
 

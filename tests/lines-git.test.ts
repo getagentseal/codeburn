@@ -6,8 +6,8 @@ import { dirname, join } from 'node:path'
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
-import { LARGE_FILE_LINES, readRepository, TimeUp, type RepoAnswer } from '../src/lines-git.js'
-import { judgeKnownCommits, mainTips } from '../src/yield.js'
+import { copyOf, TimeUp, type Copy } from '../src/lines-git.js'
+import { LARGE_FILE_LINES, whoseLines } from '../src/lines-whose.js'
 
 // Each test builds real repositories; slow runners need more than the default.
 vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 })
@@ -68,14 +68,14 @@ class Repo {
 const NOW = Date.parse('2026-06-30T12:00:00Z')
 const day = (text: string) => Date.parse(`${text}T23:59:59Z`)
 
-/** What the check says about `shas`, each matched to main the way `yield` does. */
-async function read(repo: Repo, shas: string[], ends: number[] = [NOW], deadline = Date.now() + 60_000): Promise<RepoAnswer & { of: (sha: string) => [number, ...number[]] | undefined }> {
-  const known = judgeKnownCommits(repo.dir, shas)
-  const answer = await readRepository(join(repo.dir, '.git'), mainTips(repo.dir), known.filter(c => c.inMain).map(c => ({ sha: c.sha, at: c.timestamp.getTime(), carrier: c.carrier })), known.filter(c => !c.inMain).map(c => c.sha), ends, deadline)
-  return { ...answer, of: sha => {
-    const work = answer.works.find(w => w.sha === sha)
-    return work && [work.added, ...work.present]
-  } }
+/** What the check says about `shas`, made by the person or by sessions, whoever their author is. */
+async function read(repo: Repo, shas: string[], ends: number[] = [NOW], deadline = Date.now() + 60_000) {
+  const { works, others } = await whoseLines([copyOf(join(repo.dir, '.git'))], new Map(shas.map(sha => [sha, { recorded: true }])), ends, deadline)
+  return {
+    works, others,
+    of: (sha: string) => works.filter(work => work.sha === sha && work.added > 0).map(work => [work.added, ...work.present])[0],
+    waiting: works.filter(work => work.waiting > 0).map(work => [work.sha, work.waiting]),
+  }
 }
 
 describe('lines that are still on main', () => {
@@ -111,7 +111,7 @@ describe('lines that are still on main', () => {
     expect(answer.of(sha)).toEqual([5, 5])
     expect(answer.of(other)).toEqual([1, 1])
     // What a merge resolves is nobody's new line.
-    expect(answer.of(merge)).toEqual([0, 0])
+    expect(answer.of(merge)).toBeUndefined()
   })
 
   it('finds the lines of a squashed branch, by commit, when main has not moved', async () => {
@@ -126,16 +126,16 @@ describe('lines that are still on main', () => {
     repo.commit('2026-03-10', { 'b.ts': ['first', ...numbered('b', 10).slice(6)] })
     const ends = [day('2026-01-31'), day('2026-02-15'), day('2026-02-28'), NOW]
     const answer = await read(repo, [one, two], ends)
-    // Four of the ten lines were replaced on the branch, two later on main.
-    expect(answer.of(one)).toEqual([10, 0, 0, 6, 4])
+    // Four of the ten lines were replaced on the branch and never were on main, two later on main.
+    expect(answer.of(one)).toEqual([6, 0, 0, 6, 4])
     expect(answer.of(two)).toEqual([2, 0, 0, 2, 2])
     // The squash is a commit of a session as well: its lines are counted once.
     const both = await read(repo, [one, two, squash], ends)
-    expect(both.of(one)).toEqual([10, 0, 0, 6, 4])
-    expect(both.of(squash)).toEqual([0, 0, 0, 0, 0])
+    expect(both.of(one)).toEqual([6, 0, 0, 6, 4])
+    expect(both.of(squash)).toBeUndefined()
     // Only the lines of the branch commit no session made stay with the squash.
     const half = await read(repo, [one, squash], ends)
-    expect(half.of(one)).toEqual([10, 0, 0, 6, 4])
+    expect(half.of(one)).toEqual([6, 0, 0, 6, 4])
     expect(half.of(squash)).toEqual([2, 0, 0, 2, 2])
   })
 
@@ -150,7 +150,7 @@ describe('lines that are still on main', () => {
     repo.squash('feat', '2026-02-20')
     repo.commit('2026-03-10', { 'a.ts': [...numbered('top', 7), ...numbered('a', 30), ...numbered('b', 6).slice(1, 4), 'two', 'b 6'] })
     const answer = await read(repo, [one, two])
-    expect(answer.of(one)).toEqual([6, 4])
+    expect(answer.of(one)).toEqual([5, 4])
     expect(answer.of(two)).toEqual([1, 1])
   })
 
@@ -166,7 +166,7 @@ describe('lines that are still on main', () => {
     repo.commit('2026-03-10', { 'a.ts': ['top', ...numbered('a', 10), 'x', 'z', ...numbered('a', 10, 11)] })
     expect((await read(repo, [sha])).of(sha)).toEqual([3, 2])
     const both = await read(repo, [sha, copy])
-    expect([both.of(sha), both.of(copy)]).toEqual([[3, 2], [0, 0]])
+    expect([both.of(sha), both.of(copy)]).toEqual([[3, 2], undefined])
   })
 
   it('counts the copies of a commit that was amended before its merge once', async () => {
@@ -206,7 +206,7 @@ describe('lines that are still on main', () => {
     repo.git(['commit', '-q', '--amend', '-m', 'better words'], { GIT_COMMITTER_DATE: '2026-02-11T13:00:00Z' })
     repo.squash('feat', '2026-02-20')
     const answer = await read(repo, [one, two])
-    expect([answer.of(one), answer.of(two)]).toEqual([[8, 6], [5, 5]])
+    expect([answer.of(one), answer.of(two)]).toEqual([[6, 6], [5, 5]])
   })
 
   it('sees through an empty commit made right after a squash', async () => {
@@ -230,7 +230,7 @@ describe('lines that are still on main', () => {
     expect((await read(repo, [back])).of(back)).toEqual([1, 1])
   })
 
-  it('follows renamed and moved files, and counts lines moved between files as changed', async () => {
+  it('follows renamed files, and a file made from another one in the same commit', async () => {
     const repo = new Repo()
     repo.commit('2026-01-10', { 'x.ts': ['x'] })
     const sha = repo.commit('2026-02-10', { 'a.ts': numbered('a', 20), 'lib/b.ts': numbered('b', 10), 'c.ts': numbered('c', 6) })
@@ -239,7 +239,7 @@ describe('lines that are still on main', () => {
     renameSync(join(repo.dir, 'lib'), join(repo.dir, 'packages'))
     repo.commit('2026-03-11')
     repo.commit('2026-03-12', { 'c.ts': numbered('c', 3), 'd.ts': numbered('c', 3, 4) })
-    expect((await read(repo, [sha], [day('2026-02-28'), NOW])).of(sha)).toEqual([36, 36, 19 + 10 + 3])
+    expect((await read(repo, [sha], [day('2026-02-28'), NOW])).of(sha)).toEqual([36, 36, 19 + 10 + 6])
   })
 
   it('finds a file that was renamed on main while a branch changed it', async () => {
@@ -263,8 +263,8 @@ describe('lines that are still on main', () => {
     const wrapped = repo.commit('2026-02-12', { 'a.ts': ['a 1', 'a', '2', ...numbered('a', 3, 3)] })
     const answer = await read(repo, [before, indent, crlf, wrapped])
     expect(answer.of(before)).toEqual([5, 4])
-    expect(answer.of(indent)).toEqual([0, 0])
-    expect(answer.of(crlf)).toEqual([0, 0])
+    expect(answer.of(indent)).toBeUndefined()
+    expect(answer.of(crlf)).toBeUndefined()
     expect(answer.of(wrapped)).toEqual([2, 2])
   })
 
@@ -287,7 +287,7 @@ describe('lines that are still on main', () => {
     const modules = readFileSync(join(repo.dir, '.gitmodules'), 'utf-8').trim().split('\n').length
     const answer = await read(repo, [sha])
     expect(answer.of(sha)).toEqual([13 + modules, 13 + modules])
-    expect(answer.leftOut).toBe(50 * 6 + 5 + 1 + 9 * 7 + 3 + LARGE_FILE_LINES + 1)
+    expect(answer.works[0]!.leftOut).toBe(50 * 6 + 5 + 1 + 9 * 7 + 3 + LARGE_FILE_LINES + 1)
   })
 
   it('reads files with strange names', async () => {
@@ -299,7 +299,7 @@ describe('lines that are still on main', () => {
     expect((await read(repo, [sha])).of(sha)).toEqual([names.length * 3, names.length * 2])
   })
 
-  it('leaves a file out of both numbers when its name cannot be handed to git', async () => {
+  it('reads a file whose name is no text', async () => {
     const repo = new Repo()
     repo.commit('2026-01-10', { 'a.ts': ['a'] })
     const blob = repo.git(['hash-object', '-w', '--stdin'], {}, 'one\ntwo\n')
@@ -308,8 +308,7 @@ describe('lines that are still on main', () => {
     const sha = repo.git(['commit-tree', tree, '-p', 'HEAD', '-m', 'odd'], date)
     repo.git(['update-ref', 'refs/heads/main', sha])
     const answer = await read(repo, [sha])
-    expect(answer.of(sha)).toEqual([2, 2])
-    expect(answer.leftOut).toBe(2)
+    expect(answer.of(sha)).toEqual([4, 4])
   })
 
   it('does not take the first commit of a shallow clone for the author of every file', async () => {
@@ -322,7 +321,7 @@ describe('lines that are still on main', () => {
     const answer = await read(new Repo(dir, false), [cut, sha])
     expect(answer.of(sha)).toEqual([5, 5])
     expect(answer.of(cut)).toBeUndefined()
-    expect(answer.unclear).toBe(1)
+    expect(answer.works.map(({ sha, why }) => [sha, why])).toEqual([[cut, 'unclear'], [sha, null]])
   })
 
   it('reads a clone that borrows the objects of another', async () => {
@@ -335,7 +334,7 @@ describe('lines that are still on main', () => {
     expect((await read(clone, [sha])).of(sha)).toEqual([5, 4])
   })
 
-  it('looks at both when the local and the remote main went separate ways', async () => {
+  it('goes by the main that is further ahead when the local and the remote one went separate ways', async () => {
     const repo = new Repo()
     repo.commit('2026-01-10', { 'a.ts': ['a'] })
     repo.git(['switch', '-q', '-c', 'theirs'])
@@ -344,7 +343,7 @@ describe('lines that are still on main', () => {
     repo.git(['switch', '-q', 'main'])
     const local = repo.commit('2026-02-10', { 'c.ts': numbered('c', 3) })
     const answer = await read(repo, [pushed, local])
-    expect([answer.of(pushed), answer.of(local)]).toEqual([[4, 4], [3, 3]])
+    expect([answer.of(pushed), answer.of(local), answer.waiting]).toEqual([[4, 4], undefined, [[local, 3]]])
   })
 
   it('counts a revert as removed and says how many lines wait outside main', async () => {
@@ -356,7 +355,7 @@ describe('lines that are still on main', () => {
     const waiting = repo.commit('2026-04-10', { 'c.ts': numbered('c', 7), 'yarn.lock': numbered('l', 7) })
     const answer = await read(repo, [sha, waiting], [day('2026-02-28'), NOW])
     expect(answer.of(sha)).toEqual([4, 4, 0])
-    expect(answer.loose).toMatchObject([{ sha: waiting, added: 7, present: [] }])
+    expect(answer.waiting).toEqual([[waiting, 7]])
   })
 
   it('finds the lines of a squashed branch that was deleted, for each of its commits', async () => {
@@ -388,7 +387,7 @@ describe('lines that are still on main', () => {
     const later = repo.commit('2026-05-14', { 'c.ts': numbered('c', 3) })
     const answer = await read(repo, [first, second, later])
     expect([answer.of(first), answer.of(second)]).toEqual([[10, 10], [6, 6]])
-    expect(answer.loose).toMatchObject([{ sha: later, added: 3 }])
+    expect(answer.waiting).toEqual([[later, 3]])
   })
 
   it.each([[false], [true]])('tells the lines of two stacked and squashed branches apart (main moved before the first: %s)', async moved => {
@@ -426,7 +425,7 @@ describe('lines that are still on main', () => {
     repo.commit('2026-02-14')
     repo.squash('two', '2026-02-15')
     const answer = await read(repo, [a, c, b])
-    expect([a, c, b].map(answer.of)).toEqual([[10, 10], [8, 8], [7, 6]])
+    expect([a, c, b].map(answer.of)).toEqual([[10, 10], [8, 8], [6, 6]])
   })
 
   it('counts a change once that main has from a cherry-pick and from the merge of its branch', async () => {
@@ -441,7 +440,7 @@ describe('lines that are still on main', () => {
     repo.merge('develop', '2026-03-20')
     expect((await read(repo, [sha])).of(sha)).toEqual([10, 10])
     const both = await read(repo, [sha, copy])
-    expect([both.of(sha), both.of(copy)]).toEqual([[10, 10], [0, 0]])
+    expect([both.of(sha), both.of(copy)]).toEqual([[10, 10], undefined])
   })
 
   describe.each([['checkout'], ['squash'], ['cherry-pick']])('leaves lines that main had first to who wrote them, when a branch takes them over (%s)', how => {
@@ -462,8 +461,9 @@ describe('lines that are still on main', () => {
         repo.git(['switch', '-q', 'main'])
         repo.git(['merge', '-q', '--ff-only', 'feat'])
       } else repo.merge('feat', '2026-04-12')
-      const sum = (answer: RepoAnswer) => answer.works.reduce(([added, present], work) => [added + work.added, present + work.present.at(-1)!], [0, 0])
-      const more = end === 'edited and merged' ? 1 : 0
+      const sum = (answer: Awaited<ReturnType<typeof read>>) => answer.works.reduce(([added, present], work) => [added + work.added, present + work.present.at(-1)!], [0, 0])
+      // A commit that has their name and their date is taken for theirs, whatever was added to it.
+      const more = end === 'edited and merged' && how !== 'cherry-pick' ? 1 : 0
       expect(sum(await read(repo, [own, copy]))).toEqual([6 + more, 6 + more])
       const both = await read(repo, [january, own, copy], [day('2026-02-28'), NOW])
       expect(both.of(january)).toEqual([20, 20, 20])
@@ -489,6 +489,29 @@ describe('lines that are still on main', () => {
     expect([a, b, c, d].map(answer.of)).toEqual([[10, 10], [9, 9], [8, 8], [7, 7]])
   })
 
+  it.each<[string, (repo: Repo, first: string) => void]>([
+    ['lines beside it', repo => repo.commit('2026-02-12', { 'a.ts': numbered('a', 20).map(line => line === 'a 12' ? 'changed on main' : line) })],
+    ['the name of the file', repo => { repo.git(['mv', 'a.ts', 'renamed.ts']); repo.commit('2026-02-12') }],
+    ['a part of the branch, by a cherry-pick', (repo, first) => repo.git(['cherry-pick', first], { GIT_COMMITTER_DATE: '2026-02-12T12:00:00Z' })],
+  ])('finds a small squash after main had changed %s', async (_, move) => {
+    const repo = new Repo()
+    repo.commit('2026-01-01', { 'a.ts': numbered('a', 20), 'z.ts': numbered('z', 5) })
+    repo.git(['switch', '-q', '-c', 'feat'])
+    const [one, two] = [
+      repo.commit('2026-02-10', { 'b.ts': numbered('b', 4) }),
+      repo.commit('2026-02-11', { 'a.ts': numbered('a', 20).map(line => line === 'a 10' ? 'mine 1\nmine 2' : line) }),
+    ]
+    repo.git(['switch', '-q', 'main'])
+    move(repo, one)
+    repo.squash('feat', '2026-02-13')
+    // The branch goes on, and something else lands.
+    repo.git(['switch', '-q', 'feat'])
+    const later = repo.commit('2026-02-14', { 'later.ts': numbered('later', 3) })
+    const answer = await read(repo, [one, two, later])
+    expect([one, two, later].map(answer.of)).toEqual([[4, 4], [2, 2], undefined])
+    expect(answer.waiting).toEqual([[later, 3]])
+  })
+
   it('does not take a commit for shipped that lies below the part of its branch that was', async () => {
     const repo = new Repo()
     repo.commit('2026-01-10', { 'a.ts': numbered('o', 40) })
@@ -503,7 +526,7 @@ describe('lines that are still on main', () => {
     repo.commit('2026-02-15', { 'a.ts': [...lines.slice(1), 'last'] })
     const answer = await read(repo, [below, picked, above, last])
     expect([below, picked, above, last].map(answer.of)).toEqual([undefined, [12, 12], [12, 12], [1, 1]])
-    expect(answer.loose.map(work => [work.sha, work.added])).toEqual([[below, 1]])
+    expect(answer.waiting).toEqual([[below, 1]])
   })
 
   it.each([
@@ -517,8 +540,8 @@ describe('lines that are still on main', () => {
     repo.git(['switch', '-q', 'main'])
     repo.commit('2026-03-10', added(30))
     const answer = await read(repo, [sha])
-    expect(answer.works).toEqual([])
-    expect(answer.loose.map(work => work.added)).toEqual([lines.length * Object.keys(files).length])
+    expect(answer.of(sha)).toBeUndefined()
+    expect(answer.waiting).toEqual([[sha, lines.length * Object.keys(files).length]])
   })
 
   it.each([[false], [true]])('counts lines for the session that wrote them, not for the one that took them over (which landed too: %s)', async both => {
@@ -550,7 +573,7 @@ describe('lines that are still on main', () => {
     repo.commit('2026-02-13', { 'x.ts': ['x'] })
     repo.squash('feat', '2026-02-14')
     const { works } = await read(repo, shas)
-    expect(works.map(work => [work.sha, work.added, ...work.present])).toEqual([[shas[0], 10, 10]])
+    expect(works.map(work => [work.added, ...work.present])).toEqual([[10, 10], [0, 0], [0, 0]])
   })
 
   it.each([['merge'], ['squash']])('leaves the lines of somebody else to them when a commit is amended with their file (%s)', async end => {
@@ -601,7 +624,7 @@ describe('lines that are still on main', () => {
     expect([a, b].map(answer.of)).toEqual([[20, 20], [6, 6]])
   })
 
-  it.each([['cherry-picked', 10], ['written again', 0]])('goes by who wrote a line first when a branch comes to main whose lines a session had %s there', async (how, kept) => {
+  it.each([['cherry-picked'], ['written again']])('goes by who wrote a line first when a branch comes to main whose lines a session had %s there', async how => {
     const repo = new Repo()
     repo.commit('2026-01-10', { 'o.ts': ['o'] })
     repo.git(['switch', '-q', '-c', 'theirs'])
@@ -612,7 +635,7 @@ describe('lines that are still on main', () => {
     const sha = how === 'cherry-picked' ? repo.git(['rev-parse', 'HEAD']) : repo.commit('2026-02-10', { 'a.ts': numbered('a', 10) })
     repo.merge('theirs', '2026-02-11')
     const answer = await read(repo, [sha, more])
-    expect([sha, more].map(answer.of)).toEqual([[kept, kept], [3, 3]])
+    expect([sha, more].map(answer.of)).toEqual([undefined, [3, 3]])
   })
 
   it('counts a cherry-pick once when the first branch takes it in after main had both', async () => {
@@ -632,6 +655,66 @@ describe('lines that are still on main', () => {
     repo.merge('feat', '2026-02-17')
     const { works } = await read(repo, [first, copy, more])
     expect([works.reduce((sum, work) => sum + work.added, 0), works.reduce((sum, work) => sum + work.present[0]!, 0)]).toEqual([13, 13])
+  })
+
+  it.each([['merge', false], ['squash and merge', false], ['squash and merge', true]] as const)('counts a commit once that was cherry-picked and amended before its branch came to main (%s, updated: %s)', async (how, updated) => {
+    const repo = new Repo()
+    repo.commit('2026-01-01', { 'a.ts': numbered('a', 20) })
+    repo.git(['switch', '-q', '-c', 'feat'])
+    const first = repo.commit('2026-02-10', { 'b.ts': numbered('b', 50) })
+    repo.git(['switch', '-q', 'main'])
+    repo.git(['cherry-pick', first], { GIT_COMMITTER_DATE: '2026-02-11T12:00:00Z' })
+    const picked = repo.git(['rev-parse', 'HEAD'])
+    repo.git(['switch', '-q', 'feat'])
+    repo.write({ 'b.ts': [...numbered('b', 50), 'one more'] })
+    repo.git(['commit', '-q', '-a', '--amend', '--no-edit'], { GIT_COMMITTER_DATE: '2026-03-12T12:00:00Z' })
+    const amended = repo.git(['rev-parse', 'HEAD'])
+    const theirs = ['-q', '-X', 'ours', '--no-edit']
+    if (updated) repo.git(['merge', ...theirs, 'main'], { GIT_AUTHOR_DATE: '2026-03-13T12:00:00Z', GIT_COMMITTER_DATE: '2026-03-13T12:00:00Z' })
+    repo.git(['switch', '-q', 'main'])
+    if (how !== 'merge') {
+      repo.git(['merge', '-q', '-X', 'theirs', '--squash', 'feat'])
+      repo.commit('2026-04-13')
+    }
+    repo.git(['merge', '-q', '-X', 'theirs', '--no-ff', '--no-edit', 'feat'], { GIT_AUTHOR_DATE: '2026-05-14T12:00:00Z', GIT_COMMITTER_DATE: '2026-05-14T12:00:00Z' })
+    const answer = await read(repo, [first, picked, amended], [day('2026-02-28'), NOW])
+    const sum = (index: number) => answer.works.reduce((all, work) => all + [work.added, ...work.present][index]!, 0)
+    expect([sum(0), sum(1), sum(2)]).toEqual([51, 50, 51])
+  })
+
+  it.each([['merge'], ['squash']] as const)('counts a file that its branch moved into a folder that does not count (%s)', async how => {
+    const repo = new Repo()
+    repo.commit('2026-01-01', { 'a.ts': numbered('a', 20) })
+    repo.git(['switch', '-q', '-c', 'feat'])
+    const sha = repo.commit('2026-02-10', { 'src/lib.ts': numbered('lib', 100), 'src/own.ts': numbered('own', 10) })
+    repo.git(['mv', 'src/lib.ts', 'src/x.ts'])
+    repo.write({ 'third_party/other.ts': numbered('not of any session', 30) })
+    repo.git(['mv', 'src/x.ts', 'third_party/lib.ts'])
+    repo.commit('2026-02-11')
+    repo[how]('feat', '2026-02-12')
+    expect((await read(repo, [sha])).of(sha)).toEqual([110, 110])
+  })
+
+  it('counts a file once that a second cherry-pick brought back beside the renamed one', async () => {
+    const repo = new Repo()
+    repo.commit('2026-01-01', { 'a.ts': numbered('a', 20) })
+    repo.git(['switch', '-q', '-c', 'feat'])
+    const sha = repo.commit('2026-02-10', { 'b.ts': numbered('b', 14), 'a.ts': [...numbered('a', 20), 'a 21'] })
+    repo.git(['switch', '-q', 'main'])
+    const pick = (day: string) => { repo.git(['cherry-pick', '--allow-empty', sha], { GIT_COMMITTER_DATE: `${day}T12:00:00Z` }); return repo.git(['rev-parse', 'HEAD']) }
+    const first = pick('2026-02-11')
+    repo.git(['mv', 'b.ts', 'renamed.ts'])
+    repo.commit('2026-02-12')
+    const second = pick('2026-02-13')
+    const sums = async (shas: string[]) => {
+      const { works } = await read(repo, shas)
+      return [works.reduce((sum, { added }) => sum + added, 0), works.reduce((sum, { present }) => sum + present[0]!, 0)]
+    }
+    expect(await sums([sha, first, second])).toEqual([15, 15])
+    // Whichever of the two files goes, its lines are still in the other.
+    repo.git(['rm', '-q', 'renamed.ts'])
+    repo.commit('2026-02-14')
+    for (const shas of [[sha, first, second], [first, second]]) expect(await sums(shas)).toEqual([15, 15])
   })
 
   it('counts lines once that were rewritten before main got both commits a second time', async () => {
@@ -668,7 +751,7 @@ describe('lines that are still on main', () => {
     const ends = [day('2026-02-28'), day('2026-03-31'), NOW]
     expect((await read(repo, [sha], ends)).of(sha)).toEqual([10, 10, 0, 10])
     // The commit that brought them back wrote none of them.
-    expect((await read(repo, [sha, again], ends)).of(again)?.[0]).toBe(0)
+    expect((await read(repo, [sha, again], ends)).of(again)).toBeUndefined()
   })
 
   it.each([['on main'], ['in a pull request that was squashed'], ['in the squashed branch that made the change']])('gives lines back to who wrote them when a change of them was reverted %s', async where => {
@@ -690,6 +773,29 @@ describe('lines that are still on main', () => {
     expect(answer.of(others)).toBeUndefined()
   })
 
+  it('gives lines back that a revert brought to a file that was renamed by then', async () => {
+    const repo = new Repo()
+    repo.commit('2026-01-01', { 'b.ts': ['top'], 'z.ts': ['z'] })
+    const sha = repo.commit('2026-02-10', { 'b.ts': ['top', ...numbered('b', 50)] })
+    const removal = repo.commit('2026-02-12', { 'b.ts': ['top', ...numbered('b', 10), ...numbered('b', 10, 41)] })
+    repo.git(['mv', 'b.ts', 'c.ts'])
+    repo.commit('2026-02-13')
+    repo.git(['revert', '--no-edit', removal])
+    expect((await read(repo, [sha], [day('2026-02-13'), Date.now()])).of(sha)).toEqual([50, 20, 50])
+  })
+
+  it('gives lines back that a revert brought when main had them from a squash and a merge of their branch', async () => {
+    const repo = new Repo()
+    repo.commit('2026-01-01', { 'a.ts': ['top'] })
+    repo.git(['switch', '-q', '-c', 'feat'])
+    const sha = repo.commit('2026-02-10', { 'b.ts': numbered('b', 50) })
+    repo.squash('feat', '2026-02-11')
+    repo.merge('feat', '2026-02-12')
+    const removal = repo.commit('2026-02-13', { 'b.ts': [...numbered('b', 10), ...numbered('b', 10, 41)] })
+    repo.git(['revert', '--no-edit', removal])
+    expect((await read(repo, [sha], [day('2026-02-13'), Date.now()])).of(sha)).toEqual([50, 20, 50])
+  })
+
   it('leaves a commit its lines that only says it was a revert', async () => {
     const repo = new Repo()
     const sha = repo.commit('2026-02-10', { 'a.ts': numbered('a', 10) })
@@ -707,14 +813,6 @@ describe('lines that are still on main', () => {
     const written = repo.git(['blame', '-w', '--line-porcelain', 'main', '--', 'Primary.tsx']).split('\n').concat(repo.git(['blame', '-w', '--line-porcelain', 'main', '--', 'Secondary.tsx']).split('\n')).filter(line => line.startsWith(sha)).length
     expect(written).toBe(5)
     expect((await read(repo, [sha])).of(sha)).toEqual([written, written])
-  })
-
-  it('takes a file for what it is most like, though another one was made from that as well', async () => {
-    const repo = new Repo()
-    const [near, far] = [numbered('near', 40), [...numbered('near', 25), ...numbered('far', 15)]]
-    repo.commit('2026-01-10', { 'near.ts': near, 'far.ts': far })
-    const sha = repo.commit('2026-02-10', { 'near.ts': null, 'far.ts': null, 'one.ts': near, 'two.ts': [...near.slice(0, 38), 'x', 'y'] })
-    expect((await read(repo, [sha])).of(sha)).toEqual([2, 2])
   })
 
   it('finds a file that a merge put into a folder main had renamed', async () => {
@@ -761,15 +859,16 @@ describe('lines that are still on main', () => {
     process.env['PATH'] = `${folder}:${path}`
     try { await during(join(folder, 'pid')) } finally { process.env['PATH'] = path }
   }
-  const reading = (repo: Repo, sha: string, deadline: number) => readRepository(join(repo.dir, '.git'), [{ sha }], [{ sha, at: 0 }], [], [NOW], deadline)
+  const reading = (copy: Copy, sha: string, deadline: number) => whoseLines([copy], new Map([[sha, { recorded: true }]]), [NOW], deadline)
   const folders = () => readdirSync(tmpdir()).filter(name => name.startsWith('codeburn-lines-'))
 
   it.skipIf(process.platform === 'win32')('leaves neither a folder nor a git process behind when it is stopped', async () => {
     const repo = new Repo()
     const sha = repo.commit('2026-01-10', { 'a.ts': ['a'] })
+    const copy = copyOf(join(repo.dir, '.git'))
     const listening = process.listenerCount('SIGTERM')
     await withSlowGit(async pid => {
-      const answer = expect(reading(repo, sha, Date.now() + 60_000)).rejects.toThrow()
+      const answer = expect(reading(copy, sha, Date.now() + 60_000)).rejects.toThrow()
       await vi.waitUntil(() => existsSync(pid) && readFileSync(pid, 'utf-8').trim(), { timeout: 10_000 })
       expect(folders()).toHaveLength(1)
       const kill = vi.spyOn(process, 'kill').mockReturnValue(true)
@@ -787,7 +886,8 @@ describe('lines that are still on main', () => {
   it.skipIf(process.platform === 'win32')('ends git when the time is over, and says that it was the time', async () => {
     const repo = new Repo()
     const sha = repo.commit('2026-01-10', { 'a.ts': ['a'] })
-    await withSlowGit(async () => { await expect(reading(repo, sha, Date.now() + 400)).rejects.toBeInstanceOf(TimeUp) })
+    const copy = copyOf(join(repo.dir, '.git'))
+    await withSlowGit(async () => { await expect(reading(copy, sha, Date.now() + 400)).rejects.toBeInstanceOf(TimeUp) })
     expect(folders()).toEqual([])
   })
 
@@ -815,7 +915,7 @@ describe('lines that are still on main', () => {
     }).join('\n')).digest('hex')
     const before = state(repo.dir)
     const temporary = readdirSync(tmpdir()).filter(name => /^codeburn-lines-(?!test)/.test(name)).length
-    const answer = await readRepository(join(repo.dir, '.git'), [{ sha }], [{ sha, at: 0 }], [], [NOW], Date.now() + 60_000)
+    const answer = await read(repo, [sha])
     expect(answer.works).toMatchObject([{ added: 4, present: [4] }])
     expect(state(repo.dir)).toBe(before)
     expect(readdirSync(join(root, 'trap'))).toEqual([])
