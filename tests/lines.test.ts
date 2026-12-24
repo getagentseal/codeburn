@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -64,14 +64,6 @@ const squash = (dir: string, branch: string, day: string, author?: Person, messa
   git(dir, ['merge', '-q', '--squash', branch])
   git(dir, [...as({ name: 'GitHub', email: 'noreply@github.com' }), 'commit', '-q', '-m', message, '--author', author ? `${author.name} <${author.email}>` : 'T <t@example.com>'], `${day}T10:30:00Z`)
   return git(dir, ['rev-parse', 'HEAD'])
-}
-/** Git as it was before it could try a merge without a work tree. */
-const older = () => {
-  const dir = join(root, `bin${made++}`)
-  mkdirSync(dir)
-  const real = execFileSync('which', ['git'], { encoding: 'utf-8' }).trim()
-  writeFileSync(join(dir, 'git'), `#!/bin/sh\nfor arg; do [ "$arg" = merge-tree ] && exit 129; done\nexec '${real}' "$@"\n`, { mode: 0o755 })
-  vi.stubEnv('PATH', `${dir}:${process.env['PATH']}`)
 }
 /** A session that ran for the hour around the commit of that day. */
 const session = (id: string, day: string, extra: Partial<SessionSummary> = {}): SessionSummary => ({
@@ -159,7 +151,7 @@ it('keeps what an earlier run found when the tool deletes its old sessions', asy
   const branch = commit(dir, '2026-04-20', { 'c.ts': 4 }, 'feat')
   use([[dir, [session('one', '2026-04-10'), session('two', '2026-04-20')]]])
   expect(await lines()).toMatchObject({ added: 10, notOnMain: { commits: 1, added: 4 } })
-  const file = join(process.env['CODEBURN_CACHE_DIR']!, 'line-credits.v2.json')
+  const file = join(process.env['CODEBURN_CACHE_DIR']!, 'line-credits.v3.json')
   if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600)
   expect(JSON.parse(readFileSync(file, 'utf-8')).map((credit: { sha: string }) => credit.sha)).toEqual([branch, sha])
 
@@ -174,16 +166,14 @@ it('keeps what an earlier run found when the tool deletes its old sessions', asy
   expect(await lines('all', [], [dir.split('/').pop()!])).toMatchObject({ added: 0 })
   expect(await lines('all', [dir])).toMatchObject({ added: 14 })
 
-  // A session that is still there is judged anew, whatever was saved.
+  // The same when the tool only shortened the session.
   use([[dir, [session('one', '2026-04-12')]]])
-  expect(await lines()).toMatchObject({ added: 4 })
-  use([])
-  expect(await lines()).toMatchObject({ added: 4 })
+  expect(await lines()).toMatchObject({ added: 14 })
 
   renameSync(dir, `${dir}-moved`)
   const gone = await lines()
-  expect(gone).toMatchObject({ added: 0, leftOut: { commits: { gone: 1 } } })
-  expect(formatLines(gone)).toContain('1 commit whose repository or commit is no longer there')
+  expect(gone).toMatchObject({ added: 0, leftOut: { commits: { gone: 2 } } })
+  expect(formatLines(gone)).toContain('2 commits whose repository or commit is no longer there')
 
   writeFileSync(file, '[{"sha":"--output=x","repo":"/","at":1},null,{"sha":1}]')
   expect(await lines()).toMatchObject({ added: 0, leftOut: { commits: { gone: 0 } } })
@@ -351,12 +341,6 @@ it('leaves out all that no session recorded when git does not know who the perso
   expect(await lines()).toMatchObject({ added: 0, leftOut: { commits: { others: 1 } } })
   use([[dir, [calling('one', '2026-04-10', { command: 'git commit', commits: [recorded] }), session('two', '2026-04-11')]]])
   expect(await lines()).toMatchObject({ added: 10, leftOut: { commits: { others: 1 } } })
-  vi.unstubAllEnvs()
-  // What was the person's when it was found stays so when the address changes.
-  use([[dir, [session('two', '2026-04-10')]]])
-  expect(await lines()).toMatchObject({ added: 10 })
-  git(dir, ['config', 'user.email', 'new@example.com'])
-  expect(await lines()).toMatchObject({ added: 10, leftOut: { commits: { others: 0 } } })
 })
 
 describe('a squash of several people', () => {
@@ -369,8 +353,7 @@ describe('a squash of several people', () => {
     return dir
   }
 
-  it.each([['new'], ['older']])('gives the person only the lines that are theirs, and lists the others once (%s git)', async which => {
-    if (which === 'older') older()
+  it('gives the person only the lines that are theirs, and lists the others once', async () => {
     const dir = shared()
     squash(dir, 'feat', '2026-04-12')
     use([[dir, [session('one', '2026-04-10'), session('two', '2026-04-12')]]])
@@ -392,8 +375,7 @@ describe('a squash of several people', () => {
     }
   })
 
-  it.each([['new'], ['older']])('counts nothing of a branch that is somebody else\'s, though the person squashed it after main had moved (%s git)', async which => {
-    if (which === 'older') older()
+  it('counts nothing of a branch that is somebody else\'s, though the person squashed it after main had moved', async () => {
     const dir = repo()
     commit(dir, '2026-04-01', { 'o.ts': 1 })
     commit(dir, '2026-04-10', { 'theirs.ts': 8 }, 'feat', BO)
@@ -426,7 +408,7 @@ describe('a squash of several people', () => {
     use([[dir, [session('two', '2026-04-12')]]])
     const report = await lines()
     expect(report).toMatchObject({ added, leftOut: { commits: { mixed, others: 0 } } })
-    if (mixed) expect(formatLines(report)).toContain('1 commit that several people wrote')
+    if (mixed) expect(formatLines(report)).toContain('1 commit with somebody else named as an author too')
   })
 })
 
@@ -653,5 +635,442 @@ it('leaves out the projects it had no time for, as a whole', async () => {
   use([[dir, [session('one', '2026-04-10')]]])
   const report = await computeLines(linesRange(NOW), 'all', [], [], NOW, 0)
   expect(report).toMatchObject({ added: 0, commits: 0, leftOut: { commits: { time: 1 } } })
-  expect(existsSync(join(process.env['CODEBURN_CACHE_DIR']!, 'line-credits.v2.json'))).toBe(true)
+  expect(existsSync(join(process.env['CODEBURN_CACHE_DIR']!, 'line-credits.v3.json'))).toBe(true)
+})
+
+// --- Whose the lines are: every case that was once answered wrong, in one table ---
+
+const ANA: Person = { name: 'Ana', email: 'ana@work.example' }
+const BOT: Person = { name: 'github-actions[bot]', email: '41898282+github-actions[bot]@users.noreply.github.com' }
+const CLAUDE: Person = { name: 'Claude', email: 'noreply@anthropic.com' }
+const TOOLS = [
+  'Claude <noreply@anthropic.com>', 'Amp <amp@ampcode.com>', 'Warp <agent@warp.dev>', 'Crush <crush@charm.land>', 'Codex <codex@openai.com>', 'Gemini CLI <gemini-cli@google.com>',
+  'Copilot <198982749+Copilot@users.noreply.github.com>', 'Cursor Agent <cursoragent@cursor.com>', 'Devin AI <158243242+devin-ai-integration[bot]@users.noreply.github.com>', 'Qwen-Coder <qwen-coder@alibabacloud.com>', 'Kilo Code <kilocode@kilocode.ai>',
+]
+const several = (tag: string, count: number) => Array.from({ length: count }, (_, i) => `${tag} ${i}\n`).join('')
+const put = (dir: string, texts: Record<string, string>) => { for (const [name, text] of Object.entries(texts)) writeFileSync(join(dir, name), text) }
+/** A repository somebody else began; every folder has its own. */
+const begun = (texts: Record<string, string> = {}) => {
+  const dir = repo()
+  put(dir, texts)
+  commit(dir, '2026-03-01', { 'o.ts': 20 }, 'main', BO)
+  return dir
+}
+/** Squashes on this computer; `texts` are what was changed in the same commit, and settle a conflict. */
+const take = (dir: string, branch: string, day: string, texts?: Record<string, string>, into = 'main') => {
+  git(dir, ['switch', '-q', into])
+  try {
+    git(dir, ['merge', '-q', '--squash', branch])
+  } catch (error) {
+    if (!texts) throw error
+  }
+  put(dir, texts ?? {})
+  return commit(dir, day, {}, into)
+}
+const amend = (dir: string, files: Record<string, number>, day: string) => {
+  write(dir, files)
+  git(dir, ['add', '-A'])
+  execFileSync('git', ['commit', '-q', '--amend', '--no-edit'], { cwd: dir, env: { ...process.env, GIT_COMMITTER_DATE: `${day}T10:35:00Z` } })
+}
+const forget = (dir: string, ...branches: string[]) => {
+  for (const branch of branches) git(dir, ['branch', '-q', '-D', branch])
+  git(dir, ['reflog', 'expire', '--expire=now', '--all'])
+}
+const upstream = (dir: string) => {
+  git(root, ['init', '-q', '--bare', `${dir}.git`])
+  git(dir, ['remote', 'add', 'origin', `${dir}.git`])
+  git(dir, ['push', '-q', '-u', 'origin', 'main'])
+  return () => {
+    git(root, ['clone', '-q', `${dir}.git`, `${dir}-web`])
+    return `${dir}-web`
+  }
+}
+const beside = (dir: string, ...days: string[]): [string, SessionSummary[]] => [dir, days.map(day => session(day, day))]
+/** Written and still there, then what waits and what was left out. */
+const said = ({ added, present, notOnMain, leftOut }: Awaited<ReturnType<typeof lines>>) => [
+  `${added}/${present}`,
+  ...notOnMain.commits ? [`${notOnMain.commits} wait with ${notOnMain.added}`] : [],
+  ...Object.entries(leftOut.commits).flatMap(([reason, count]) => count ? [`${count} ${reason}`] : []),
+  ...leftOut.lines ? [`${leftOut.lines} lines left`] : [],
+].join(', ')
+type Run = (...projects: Array<[path: string, SessionSummary[]]>) => Promise<unknown>
+
+const CASES: Array<[name: string, want: string[], make: (run: Run, dir: string) => unknown]> = [
+  // Lines of somebody else in a commit of the person.
+  ['a branch of somebody else, squashed', ['0/0, 1 others'], (run, dir) => {
+    commit(dir, '2026-04-10', { 'bo.ts': 800 }, 'bo', BO)
+    return run([dir, [calling('one', '2026-04-12', { command: 'git commit', commits: [take(dir, 'bo', '2026-04-12')] })]])
+  }],
+  ['the same with one line of the person in it', ['1/1, 1 others'], (run, dir) => {
+    commit(dir, '2026-04-10', { 'bo.ts': 800 }, 'bo', BO)
+    return run([dir, [calling('one', '2026-04-12', { command: 'git commit', commits: [take(dir, 'bo', '2026-04-12', { 'package.json': '{ "version": "1.2.0" }\n' })] })]])
+  }],
+  ['the same with a conflict of one line that the person settled', ['1/1, 1 others'], (run, dir) => {
+    git(dir, ['switch', '-q', '-c', 'bo'])
+    put(dir, { 'a.ts': 'one\nBO\nthree\n' })
+    commit(dir, '2026-04-10', { 'bo.ts': 800 }, 'bo', BO)
+    git(dir, ['switch', '-q', 'main'])
+    put(dir, { 'a.ts': 'one\nMAIN\nthree\n' })
+    commit(dir, '2026-04-11', {}, 'main', BO)
+    take(dir, 'bo', '2026-04-12', { 'a.ts': 'one\nMAIN BO\nthree\n' })
+    return run(beside(dir, '2026-04-12'))
+  }],
+  ['a branch of both, squashed with one line more', ['6/6, 1 others'], (run, dir) => {
+    commit(dir, '2026-04-10', { 'mine.ts': 5 }, 'feat')
+    commit(dir, '2026-04-11', { 'bo.ts': 800 }, 'feat', BO)
+    take(dir, 'feat', '2026-04-12', { 'a.ts': 'one\ntwo\nthree\nfour\n' })
+    return run(beside(dir, '2026-04-10', '2026-04-12'))
+  }],
+  ['the first of two commits of somebody else, taken over', ['0/0, 1 others'], (run, dir) => {
+    const first = commit(dir, '2026-04-10', { 'bo.ts': 800 }, 'bo', BO)
+    commit(dir, '2026-04-11', { 'more.ts': 5 }, 'bo', BO)
+    git(dir, ['switch', '-q', 'main'])
+    git(dir, ['cherry-pick', '-n', first])
+    commit(dir, '2026-04-12', {})
+    forget(dir)
+    return run(beside(dir, '2026-04-12'))
+  }],
+  ['one file of somebody else\'s branch, and five lines of the person', ['5/5, 1 others'], (run, dir) => {
+    commit(dir, '2026-04-10', { 'bo.ts': 800, 'other.ts': 9 }, 'bo', BO)
+    git(dir, ['switch', '-q', 'main'])
+    git(dir, ['checkout', 'bo', '--', 'bo.ts'])
+    commit(dir, '2026-04-12', { 'mine.ts': 5 })
+    return run(beside(dir, '2026-04-12'))
+  }],
+  ...(['squashed', 'merged'] as const).map((how): typeof CASES[number] => [`a branch of somebody else squashed into the person's own, that one ${how}`, ['5/5, 1 others'], (run, dir) => {
+    commit(dir, '2026-04-10', { 'bo.ts': 800 }, 'bo', BO)
+    git(dir, ['switch', '-q', 'main'])
+    commit(dir, '2026-04-11', { 'mine.ts': 5 }, 'feat')
+    take(dir, 'bo', '2026-04-12', undefined, 'feat')
+    commit(dir, '2026-04-13', { 'z.ts': 3 }, 'main', BO)
+    if (how === 'squashed') take(dir, 'feat', '2026-04-14')
+    else git(dir, ['merge', '-q', '--no-ff', '--no-edit', 'feat'], '2026-04-14T10:30:00Z')
+    return run(beside(dir, '2026-04-11', '2026-04-12', '2026-04-14'))
+  }]),
+  ['a branch of somebody else, squashed while many small commits touch other files', ['0/0, 3 wait with 6, 1 others'], (run, dir) => {
+    for (let i = 1; i < 4; i++) commit(dir, `2026-04-0${i}`, { 'o.ts': 20 + 2 * i }, 'mine')
+    git(dir, ['switch', '-q', 'main'])
+    for (let i = 1; i < 10; i++) commit(dir, `2026-03-1${i}`, { [`old${i}.ts`]: i }, `old${i}`, BO)
+    git(dir, ['switch', '-q', 'main'])
+    for (let i = 1; i < 10; i++) commit(dir, `2026-04-1${i}`, { [`m${i}.ts`]: i }, 'main', BO)
+    commit(dir, '2026-04-20', { 'bo.ts': 800 }, 'bo', BO)
+    take(dir, 'bo', '2026-04-21')
+    return run(beside(dir, '2026-04-01', '2026-04-02', '2026-04-03', '2026-04-21'))
+  }],
+  ['a commit of somebody else that the person rebased', ['5/5, 1 others'], (run, dir) => {
+    commit(dir, '2026-04-10', { 'bo.ts': 300 }, 'bo', BO)
+    commit(dir, '2026-04-11', { 'mine.ts': 5 })
+    git(dir, ['cherry-pick', 'bo'], '2026-04-10T10:40:00Z')
+    return run(beside(dir, '2026-04-10', '2026-04-11'))
+  }],
+  ['a file both have touched', ['61/61, 1 others'], (run, dir) => {
+    put(dir, { 'CHANGELOG.md': '- login\n' })
+    commit(dir, '2026-04-10', { 'login.ts': 60 })
+    put(dir, { 'CHANGELOG.md': '- login\n- billing\n' })
+    git(dir, ['add', '-A'])
+    write(dir, { 'billing.ts': 900 })
+    git(dir, ['add', '-A'])
+    git(dir, [...as(BO), 'commit', '-q', '-m', 'billing'], '2026-04-10T10:50:00Z')
+    return run([dir, [calling('one', '2026-04-10', { edits: [join(dir, 'CHANGELOG.md'), join(dir, 'login.ts')] })]])
+  }],
+  ['a squash that names somebody else, whoever made it, when the branch is gone', ['0/0, 2 mixed'], (run, dir) => {
+    commit(dir, '2026-04-11', { 'billing.ts': 800 }, 'main', undefined, 'Billing\n\nCo-authored-by: Bo <bo@example.com>')
+    commit(dir, '2026-04-12', { 'more.ts': 800 }, 'feat', BO)
+    squash(dir, 'feat', '2026-04-13', undefined, 'More (#4)\n\nCo-authored-by: Bo <bo@example.com>')
+    git(dir, ['switch', '-q', '--detach'])
+    git(dir, ['branch', '-q', '-f', 'feat', 'main'])
+    forget(dir)
+    git(dir, ['switch', '-q', 'main'])
+    return run(beside(dir, '2026-04-11', '2026-04-13'))
+  }],
+  ['tools named as co-authors', ['550/550'], (run, dir) => {
+    const days = TOOLS.map((name, i) => {
+      commit(dir, `2026-04-${10 + i}`, { [`f${i}.ts`]: 50 }, 'main', undefined, `feat\n\nCo-authored-by: ${name}`)
+      return `2026-04-${10 + i}`
+    })
+    return run(beside(dir, ...days))
+  }],
+  ['tools CodeBurn does not know by that name', ['0/0, 2 mixed'], (run, dir) => {
+    commit(dir, '2026-04-10', { 'a.ts': 50 }, 'main', undefined, 'feat\n\nCo-authored-by: Junie <junie@jetbrains.com>')
+    commit(dir, '2026-04-11', { 'b.ts': 50 }, 'main', undefined, 'feat\n\nCo-authored-by: aider (gpt-5) <aider@aider.chat>')
+    return run(beside(dir, '2026-04-10', '2026-04-11'))
+  }],
+  ['the person named by their second computer, before and after `.mailmap` says so', ['0/0, 1 mixed', '50/50'], async (run, dir) => {
+    commit(dir, '2026-04-10', { 'b.ts': 50 }, 'main', undefined, 'feat\n\nCo-authored-by: T <t@laptop.local>')
+    await run(beside(dir, '2026-04-10'))
+    put(dir, { '.mailmap': 'T <t@example.com> <t@laptop.local>\n' })
+    commit(dir, '2026-04-20', {}, 'main', BO)
+    return run(beside(dir, '2026-04-10'))
+  }],
+  ['a co-author line folded in two, and one with control characters', ['50/50'], (run, dir) => {
+    commit(dir, '2026-04-10', { 'b.ts': 50 }, 'main', undefined, 'feat\n\nCo-authored-by: Claude\n <noreply@anthropic.com>')
+    commit(dir, '2026-04-11', { 'c.ts': 5 }, 'bo', BO, 'x\n\nCo-authored-by: Some One\n zz\x1f\x1f1799999999\x1f1799999999\x1ft@example.com\x1ft@example.com\x1f')
+    git(dir, ['switch', '-q', 'main'])
+    return run(beside(dir, '2026-04-10'))
+  }],
+
+  // Who the person is.
+  ['a run as somebody else widens nothing later', ['50/50, 1 others', '700/700, 1 others', '50/50, 1 others'], async (run, dir) => {
+    commit(dir, '2026-04-10', { 'b.ts': 50 })
+    commit(dir, '2026-04-11', { 'c.ts': 700 }, 'main', BO)
+    const all = beside(dir, '2026-04-10', '2026-04-11')
+    await run(all)
+    git(dir, ['config', 'user.email', BO.email])
+    await run(all)
+    git(dir, ['config', '--unset', 'user.email'])
+    return run(all)
+  }],
+  ['a bot that a script left in the config', ['0/0, 2 others'], (run, dir) => {
+    commit(dir, '2026-04-10', { 'b.ts': 50 })
+    commit(dir, '2026-04-11', { 'c.ts': 700 }, 'main', BOT)
+    git(dir, ['config', 'user.name', BOT.name])
+    git(dir, ['config', 'user.email', BOT.email])
+    return run(beside(dir, '2026-04-10', '2026-04-11'))
+  }],
+  ['one recorded commit as a bot, then those of the bot', ['1/1, 2 others'], (run, dir) => {
+    const sha = commit(dir, '2026-04-10', { 'VERSION': 1 }, 'main', BOT)
+    for (const day of ['2026-04-11', '2026-04-12']) commit(dir, day, { [`${day}.md`]: 800 }, 'main', BOT)
+    return run([dir, [calling('one', '2026-04-10', { command: './release.sh', commits: [sha] }), session('two', '2026-04-11'), session('three', '2026-04-12')]])
+  }],
+  ['agents that commit under one name on two computers', ['30/30, 2 others'], (run, dir) => {
+    const sha = commit(dir, '2026-04-10', { 'b.ts': 30 }, 'main', CLAUDE)
+    for (const day of ['2026-04-11', '2026-04-12']) commit(dir, day, { [`${day}.ts`]: 400 }, 'main', CLAUDE)
+    return run([dir, [calling('one', '2026-04-10', { command: 'git commit', commits: [sha] }), session('two', '2026-04-11'), session('three', '2026-04-12')]])
+  }],
+  ['somebody with the same first name', ['20/20, 1 others'], (run, dir) => {
+    commit(dir, '2026-04-10', { 'a.ts': 20 })
+    commit(dir, '2026-04-11', { 'b.ts': 500 }, 'main', { name: 't', email: 't.moreau@example.com' })
+    return run(beside(dir, '2026-04-10', '2026-04-11'))
+  }],
+  ['one refused commit with the words of somebody else', ['0/0, 3 others'], (run, dir) => {
+    commit(dir, '2026-04-10', { 'x.ts': 3 }, 'main', BO, 'fix lint')
+    for (const day of ['2026-04-11', '2026-04-12']) commit(dir, day, { [`${day}.ts`]: 300 }, 'main', BO)
+    return run([dir, [calling('one', '2026-04-10', { command: 'git commit -am "fix lint" && git push' }), session('two', '2026-04-11'), session('three', '2026-04-12')]])
+  }],
+  ['an address for a folder that is reached through a link', ['50/50'], (run) => {
+    const home = process.env['HOME']!, dir = join(root, 'drive', 'work', 'app')
+    mkdirSync(dir, { recursive: true })
+    symlinkSync(join(root, 'drive', 'work'), join(home, 'work'))
+    writeFileSync(join(home, 'linked'), `${readFileSync(process.env['GIT_CONFIG_GLOBAL']!, 'utf-8')}[includeIf "gitdir:~/work/"]\npath = ${home}/work.inc\n`)
+    writeFileSync(join(home, 'work.inc'), `[user]\nemail = ${ANA.email}\n`)
+    vi.stubEnv('GIT_CONFIG_GLOBAL', join(home, 'linked'))
+    git(dir, ['init', '-q'])
+    commit(dir, '2026-03-01', { 'o.ts': 1 }, 'main', BO)
+    commit(dir, '2026-04-10', { 'b.ts': 50 }, 'main', ANA)
+    return run(beside(dir, '2026-04-10'))
+  }],
+  ['the button of a website that writes another address, before and after `.mailmap` says so', ['50/50, 1 others', '80/80'], async (run, dir) => {
+    const web: Person = { name: 't-dev', email: '123+t-dev@users.noreply.github.com' }
+    commit(dir, '2026-04-10', { 'b.ts': 50 }, 'feat')
+    squash(dir, 'feat', '2026-04-11', web)
+    commit(dir, '2026-04-12', { 'README.md': 30 }, 'main', web)
+    await run(beside(dir, '2026-04-10', '2026-04-11', '2026-04-12'))
+    put(dir, { '.mailmap': `T <t@example.com> <${web.email}>\n` })
+    commit(dir, '2026-04-20', {}, 'main', BO)
+    return run(beside(dir, '2026-04-10', '2026-04-11', '2026-04-12'))
+  }],
+
+  // Once each, wherever a commit went.
+  ['amended after it was pushed', ['0/0, 1 wait with 101'], (run, dir) => {
+    upstream(dir)
+    commit(dir, '2026-04-10', { 'b.ts': 100 }, 'feat')
+    git(dir, ['push', '-q', 'origin', 'feat'])
+    amend(dir, { 'b.ts': 101 }, '2026-04-10')
+    return run(beside(dir, '2026-04-10'))
+  }],
+  ['every version kept by a tool, the last one on main', ['100/100'], (run, dir) => {
+    commit(dir, '2026-04-10', { 'b.ts': 20 })
+    for (let i = 2; i <= 5; i++) {
+      git(dir, ['update-ref', `refs/jj/keep/${i}`, 'HEAD'])
+      amend(dir, { 'b.ts': i * 20 }, `2026-04-1${i}`)
+    }
+    return run(beside(dir, '2026-04-10'))
+  }],
+  ['a branch that has the version before', ['101/101'], (run, dir) => {
+    commit(dir, '2026-04-10', { 'b.ts': 100 }, 'feat')
+    git(dir, ['branch', '-q', 'backup'])
+    amend(dir, { 'b.ts': 101 }, '2026-04-10')
+    git(dir, ['switch', '-q', 'main'])
+    git(dir, ['merge', '-q', '--ff-only', 'feat'])
+    return run(beside(dir, '2026-04-10'))
+  }],
+  ['amended as somebody new', ['55/55'], (run, dir) => {
+    commit(dir, '2026-04-10', { 'b.ts': 50 })
+    write(dir, { 'b.ts': 55 })
+    git(dir, ['commit', '-q', '-a', '--amend', '--no-edit', '--reset-author'], '2026-04-10T10:35:00Z')
+    return run(beside(dir, '2026-04-10'))
+  }],
+  ['squashed into a second branch, and that one into main', ['0/0, 2 wait with 80', '80/80'], async (run, dir) => {
+    git(dir, ['branch', '-q', 'develop'])
+    commit(dir, '2026-04-10', { 'b.ts': 50 }, 'feat')
+    commit(dir, '2026-04-11', { 'c.ts': 30 }, 'feat')
+    take(dir, 'feat', '2026-04-12', undefined, 'develop')
+    commit(dir, '2026-04-13', { 'bo.ts': 40 }, 'develop', BO)
+    await run(beside(dir, '2026-04-10', '2026-04-11', '2026-04-12'))
+    squash(dir, 'develop', '2026-04-14', BO)
+    return run(beside(dir, '2026-04-10', '2026-04-11', '2026-04-12'))
+  }],
+  ['on local main by mistake, squashed there and shortened by somebody else since', ['50/10'], (run, dir) => {
+    const web = upstream(dir)
+    commit(dir, '2026-04-10', { 'b.ts': 50 })
+    git(dir, ['push', '-q', 'origin', 'main:feat'])
+    const there = web()
+    commit(there, '2026-04-11', { 'z.ts': 3 }, 'main', BO)
+    squash(there, 'origin/feat', '2026-04-12')
+    for (let i = 1; i < 5; i++) commit(there, `2026-05-0${i}`, { 'b.ts': 10, [`q${i}.ts`]: 3 }, 'main', BO)
+    git(there, ['push', '-q', 'origin', 'main'])
+    git(dir, ['fetch', '-q'])
+    return run(beside(dir, '2026-04-10'))
+  }],
+  ['a branch from local main, squashed there, both merged', ['65/65'], (run, dir) => {
+    const web = upstream(dir)
+    commit(dir, '2026-04-10', { 'b.ts': 5 })
+    commit(dir, '2026-04-11', { 'c.ts': 60 }, 'feat')
+    git(dir, ['push', '-q', 'origin', 'feat'])
+    const there = web()
+    commit(there, '2026-04-12', { 'z.ts': 3 }, 'main', BO)
+    squash(there, 'origin/feat', '2026-04-13')
+    git(there, ['push', '-q', 'origin', 'main'])
+    git(dir, ['switch', '-q', 'main'])
+    git(dir, ['pull', '-q', '--no-rebase', '--no-edit'], '2026-04-14T10:30:00Z')
+    git(dir, ['push', '-q', 'origin', 'main'])
+    return run(beside(dir, '2026-04-10', '2026-04-11'))
+  }],
+  ['branches deleted, sessions deleted, git has cleaned up, and then thrown away the commits', ['100/100', '100/100', '0/0, 2 gone'], async (run, dir) => {
+    for (const [name, day] of [['one', 4], ['two', 6]] as const) {
+      commit(dir, `2026-04-0${day}`, { [`${name}.ts`]: 50 }, name)
+      squash(dir, name, `2026-04-0${day + 1}`, BO)
+    }
+    git(dir, ['branch', '-q', '-D', 'one', 'two'])
+    await run(beside(dir, '2026-04-04', '2026-04-06'))
+    forget(dir)
+    git(dir, ['gc', '-q', '--prune=2.weeks.ago'])
+    await run()
+    git(dir, ['gc', '-q', '--prune=now'])
+    return run()
+  }],
+  ['a branch that was given up, and is gone from git as well', ['10/10, 1 wait with 50', '10/10, 1 gone'], async (run, dir) => {
+    commit(dir, '2026-04-10', { 'b.ts': 10 })
+    commit(dir, '2026-04-11', { 'c.ts': 50 }, 'idea')
+    git(dir, ['switch', '-q', 'main'])
+    await run(beside(dir, '2026-04-10', '2026-04-11'))
+    forget(dir, 'idea')
+    git(dir, ['gc', '-q', '--prune=now'])
+    return run()
+  }],
+  ['one file written in two projects in one second', ['160/160'], (run, dir) => {
+    const other = repo()
+    commit(other, '2026-03-02', { 'other.ts': 20 })
+    commit(dir, '2026-04-10', { 'one.yml': 80 })
+    commit(other, '2026-04-10', { 'two.yml': 80 })
+    return run(beside(dir, '2026-04-10'), beside(other, '2026-04-10'))
+  }],
+
+  // Lines that left main and came back, or moved.
+  ...(['picked, reverted, squashed', 'squashed, reverted, squashed', 'merged, reverted, the revert reverted', 'picked, amended, squashed, merged'] as const).map((how): typeof CASES[number] => [how, [how.includes('amended') ? '51/51' : '50/50'], (run, dir) => {
+    const revert = (day: string, ...rest: string[]) => git(dir, [...as(BO), 'revert', '--no-edit', ...rest, 'HEAD'], `${day}T10:30:00Z`)
+    const join = (day: string, ...how: string[]) => {
+      git(dir, ['switch', '-q', 'main'])
+      git(dir, [...as(BO), 'merge', '-q', '-X', 'theirs', '--no-edit', ...how, 'feat'], `${day}T10:30:00Z`)
+      if (how.includes('--squash')) commit(dir, day, {}, 'main', BO)
+    }
+    commit(dir, '2026-04-10', { 'b.ts': 50 }, 'feat')
+    if (how.startsWith('picked')) {
+      git(dir, ['switch', '-q', 'main'])
+      git(dir, ['cherry-pick', 'feat'], '2026-04-11T10:30:00Z')
+    } else join('2026-04-11', how.startsWith('merged') ? '--no-ff' : '--squash')
+    if (how.includes('amended')) {
+      git(dir, ['switch', '-q', 'feat'])
+      amend(dir, { 'b.ts': 51 }, '2026-04-12')
+      join('2026-04-13', '--squash')
+      join('2026-04-14', '--no-ff')
+    } else if (how.startsWith('merged')) {
+      revert('2026-04-12', '-m', '1')
+      revert('2026-04-13')
+    } else {
+      revert('2026-04-12')
+      commit(dir, '2026-04-13', { 'z.ts': 3 }, 'main', BO)
+      join('2026-04-14', '--squash')
+    }
+    return run(beside(dir, '2026-04-10'))
+  }]),
+  ['picked, amended to fewer lines, merged: what was there first was written too', ['52/22'], (run, dir) => {
+    commit(dir, '2026-04-10', { 'b.ts': 50 }, 'feat')
+    git(dir, ['switch', '-q', 'main'])
+    git(dir, ['cherry-pick', 'feat'], '2026-04-11T10:30:00Z')
+    git(dir, ['switch', '-q', 'feat'])
+    put(dir, { 'b.ts': `${several('b.ts', 20)}new\nother\n` })
+    amend(dir, {}, '2026-04-12')
+    git(dir, ['switch', '-q', 'main'])
+    git(dir, ['merge', '-q', '--no-ff', '-X', 'theirs', '--no-edit', 'feat'], '2026-04-14T10:30:00Z')
+    return run(beside(dir, '2026-04-10'))
+  }],
+  ['one branch on another, the lower one amended, both squashed', ['61/61'], (run, dir) => {
+    commit(dir, '2026-04-10', { 'b.ts': 50 }, 'feat')
+    commit(dir, '2026-04-11', { 'c.ts': 10 }, 'upper')
+    git(dir, ['switch', '-q', 'feat'])
+    amend(dir, { 'b.ts': 51 }, '2026-04-12')
+    squash(dir, 'feat', '2026-04-13', BO)
+    git(dir, ['merge', '-q', '-X', 'ours', '--squash', 'upper'])
+    commit(dir, '2026-04-14', {}, 'main', BO)
+    return run(beside(dir, '2026-04-10', '2026-04-11'))
+  }],
+  ['taken out by somebody else, and that commit reverted after the file was renamed', ['50/50'], (run, dir) => {
+    commit(dir, '2026-04-10', { 'b.ts': 50 })
+    const bad = commit(dir, '2026-04-11', { 'b.ts': 20 }, 'main', BO)
+    git(dir, ['mv', 'b.ts', 'c.ts'])
+    commit(dir, '2026-04-12', {}, 'main', BO)
+    git(dir, [...as(BO), 'revert', '--no-edit', bad], '2026-04-13T10:30:00Z')
+    return run(beside(dir, '2026-04-10'))
+  }],
+  ...(['squashed', 'merged'] as const).map((how): typeof CASES[number] => [`moved to a folder for copied-in code, then ${how}`, ['110/110'], (run, dir) => {
+    commit(dir, '2026-04-10', { 'lib.ts': 100, 'own.ts': 10 }, 'feat')
+    mkdirSync(join(dir, 'third_party'))
+    git(dir, ['mv', 'lib.ts', 'third_party/lib.ts'])
+    commit(dir, '2026-04-11', {}, 'feat', BO)
+    if (how === 'squashed') squash(dir, 'feat', '2026-04-12', BO)
+    else {
+      git(dir, ['switch', '-q', 'main'])
+      git(dir, [...as(BO), 'merge', '-q', '--no-ff', '--no-edit', 'feat'], '2026-04-12T10:30:00Z')
+    }
+    return run(beside(dir, '2026-04-10'))
+  }]),
+
+  // What is said without being counted.
+  ['one that only removes, one that only changes a lock file, one that writes too much', ['5/5, 1 no-lines, 12500 lines left'], (run, dir) => {
+    git(dir, ['rm', '-q', 'o.ts'])
+    commit(dir, '2026-04-10', {})
+    commit(dir, '2026-04-11', { 'yarn.lock': 500 })
+    commit(dir, '2026-04-12', { 'data.ts': 12_000, 'c.ts': 5 })
+    return run(beside(dir, '2026-04-10', '2026-04-11', '2026-04-12'))
+  }],
+  ['one dated after today', ['50/50'], (run, dir) => {
+    commit(dir, '2026-04-10', { 'b.ts': 50 })
+    commit(dir, '2026-08-05', { 'c.ts': 7 })
+    return run(beside(dir, '2026-04-10', '2026-08-05'))
+  }],
+  ['written by hand, shipped by a session: it counts for the session', ['600/600'], (run, dir) => {
+    for (let i = 1; i < 4; i++) commit(dir, `2026-04-0${i}`, { [`hand${i}.ts`]: 200 }, 'feat')
+    squash(dir, 'feat', '2026-05-10')
+    return run(beside(dir, '2026-05-10'))
+  }],
+]
+
+it.each(CASES)('counts right: %s', async (_, want, make) => {
+  const got: string[] = []
+  await make(async (...projects) => {
+    use(projects)
+    got.push(said(await lines()))
+  }, begun({ 'a.ts': 'one\ntwo\nthree\n' }))
+  expect(got).toEqual(want)
+})
+
+it('leaves out what is dated after today also when a later day was asked for', async () => {
+  const dir = begun()
+  commit(dir, '2026-04-10', { 'b.ts': 50 })
+  commit(dir, '2026-08-05', { 'c.ts': 7 })
+  use([beside(dir, '2026-04-10', '2026-08-05')])
+  const until = (end: Date) => computeLines({ start: new Date(2026, 3, 1), end }, 'all', [], [], NOW)
+  expect(said(await until(new Date(2026, 8, 30)))).toBe('50/50')
+  expect(said(await until(new Date(2026, 3, 30)))).toBe('50/50')
 })
