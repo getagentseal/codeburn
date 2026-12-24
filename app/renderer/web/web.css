@@ -49,6 +49,13 @@
   .cb .cb-plans-lane > .says { grid-area: says; margin-left: calc(var(--mark) + var(--space-10)); }
 }
 
+/* Only the name and the cost are left there. */
+@container (max-width: 380px) {
+  .cb .cb-breakdown-tokens :is(th, td):first-child { width: 70%; }
+  .cb .cb-breakdown-grid { grid-template-columns: minmax(88px, 1.2fr) repeat(var(--n), minmax(0, 1fr)); font-size: 12px; }
+  .cb .cb-breakdown-grid > span:nth-child(-n + 5):not(:first-child).cb-sub { padding-inline: 0; }
+}
+
 @media print {
   .next-sidebar, .cb-tabs, .next-menus, .cb-notices, [data-arrange], .cb-acts { display: none !important; }
   html, body, #root, .win, .win-next > .ct, .win-next > .ct > .body { height: auto !important; overflow: visible !important; }
