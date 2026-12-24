@@ -5,7 +5,8 @@ import { formatMoney } from '../../lib/format'
 import { findingName, findingWhy, guess } from '../optimize/Findings'
 import { Card } from '../overview/Card'
 import { OUTCOME_COLORS } from '../overview/cards'
-import { clockText, percentText } from '../text'
+import { hourText, percentText } from '../text'
+import { COLORS } from '../today/DayCard'
 import '../today/today.css'
 
 // Two cards of the app with made-up numbers, for somebody who has none yet. They always say so.
@@ -26,19 +27,19 @@ const Tag = () => <span className="cb-tag">{t('next.first.example')}</span>
 export function DayExample() {
   const title = t('next.today.day.most.today', { project: DAY[0]!.project, share: percentText(DAY[0]!.cost / DAY_COST) })
   const hours = Array.from({ length: (TO - FROM - 1) / 2 + 1 }, (_, i) => FROM + 1 + 2 * i)
-  const kinds = [['committed', t('next.over.result.committed')], ['running', t('next.today.live.legend', { minutes: 10 })], ['notShipped', t('next.over.result.notShipped')]]
+  const kinds = [['committed', t('next.over.result.committed')], ['running', t('next.today.live.legend', { minutes: 10 })], ['notShipped', t('next.over.result.notShipped')]] as const
   return (
     <div className="cb-first-example" role="img" aria-label={`${t('next.first.example')}: ${title}`}>
       <Card title={title} action={<Tag />}>
         <div className="cb-today-day">
-          <div className="cb-today-hours">{hours.map(hour => <span key={hour} style={{ '--x': at(hour) }}>{clockText(new Date(2026, 0, 1, hour))}</span>)}</div>
+          <div className="cb-today-hours">{hours.map(hour => <span key={hour} style={{ '--x': at(hour) }}>{hourText(hour)}</span>)}</div>
           <div className="cb-today-lines">{hours.map(hour => <i key={hour} style={{ '--x': at(hour) }} />)}<i className="now" style={{ '--x': at(NOW) }} /></div>
           {DAY.map(({ project, cost, blocks }) => (
             <div key={project} className="cb-today-project">
               <div><b className="cb-cut">{project}</b><small>{formatMoney(cost)}</small></div>
               <div style={{ '--lanes': 1, '--tall': '24px' }}>
                 {blocks.map(({ from, to, kind, name, after }) => (
-                  <div key={from} className={`cb-today-block ${kind}`} style={{ '--x': at(from), '--w': `${(to - from) / (TO - FROM) * 100}%`, '--lane': 0, '--at': from - FROM } as CSSProperties}>
+                  <div key={from} className={`cb-today-block ${kind}`} style={{ '--c': COLORS[kind], '--x': at(from), '--w': `${(to - from) / (TO - FROM) * 100}%`, '--lane': 0, '--at': from - FROM } as CSSProperties}>
                     <i style={{ '--x': '0%', '--w': '100%' }} />
                     {name && <span className={after ? 'after' : 'cb-cut'} style={after ? undefined : { '--x': '0%', '--w': '100%' }}>{t(`next.first.example.${name}`)}</span>}
                   </div>
@@ -47,7 +48,7 @@ export function DayExample() {
             </div>
           ))}
         </div>
-        <ul className="cb-legend">{kinds.map(([kind, text]) => <li key={kind}><i className={`cb-dot cb-today-kind ${kind}`} />{text}</li>)}</ul>
+        <ul className="cb-legend">{kinds.map(([kind, text]) => <li key={kind}><i className={`cb-dot ${kind}`} style={{ '--c': COLORS[kind] }} />{text}</li>)}</ul>
       </Card>
     </div>
   )

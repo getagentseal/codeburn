@@ -37,7 +37,7 @@ const LITTLE = 0.005
 type Kind = 'running' | Outcome | 'unchecked'
 const KINDS: readonly Kind[] = ['committed', 'running', 'reverted', 'notShipped', 'unclear', 'unchecked']
 /** A name stands on the first, so it is the accent that text can stand on. */
-const COLORS: Record<Kind, string> = { ...OUTCOME_COLORS, committed: 'var(--fill)', running: 'color-mix(in oklab, var(--accent) 22%, var(--tile))', unchecked: 'var(--series-5)' }
+export const COLORS: Record<Kind, string> = { ...OUTCOME_COLORS, committed: 'var(--fill)', running: 'color-mix(in oklab, var(--accent) 22%, var(--tile))', unchecked: 'var(--series-5)' }
 
 const tallOf = (lanes: number) => lanes <= 3 ? 24 : lanes <= 8 ? 14 : 8
 const share = (part: number) => `${Math.round(part * 1e5) / 1e3}%`

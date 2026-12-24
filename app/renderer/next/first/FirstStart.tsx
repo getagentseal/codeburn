@@ -3,11 +3,10 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 import flame from '../../assets/onboarding-flame.png'
 import { ProviderLogo } from '../../components/ProviderLogo'
 import { t } from '../../i18n'
-import { codeburn } from '../../lib/ipc'
 import { isMacPlatform } from '../../lib/platform'
 import { providerLabel } from '../../lib/providers'
-import { Icon } from '../icons'
 import { useAlone } from '../notices/useAlone'
+import { Outside } from '../Outside'
 import { ChangeExample, DayExample } from './Example'
 
 const SENT_URL = 'https://www.codeburn.app/telemetry'
@@ -51,7 +50,7 @@ export function FirstStart({ tools, looking, shares, onDone }: {
     () => [
       words('here'), facts('here', ['account', 'keys', 'upload']),
       <>
-        {shares && <p>{t('next.first.here.stats')} <button type="button" className="cb-link" onClick={() => { void codeburn.openExternal(SENT_URL) }}>{t('onboarding.consent.dataLink')}<Icon name="outside" /></button></p>}
+        {shares && <p>{t('next.first.here.stats')} <Outside url={SENT_URL}>{t('onboarding.consent.dataLink')}</Outside></p>}
         {isMacPlatform() && <p>{t('next.first.here.access')}</p>}
       </>,
     ] as const,

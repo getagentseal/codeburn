@@ -40,7 +40,6 @@ export const nextFirst: SectionCatalog = {
 
     'next.notice.more.one': '{count} more notice',
     'next.notice.more.other': '{count} more notices',
-    'next.notice.again': 'Try again',
     'next.notice.reason': 'The reason given was: {reason}',
     'next.notice.last': "The last update didn't work. These numbers are from {time}.",
     'next.notice.last.unknown': "The last update didn't work. These numbers are from an earlier one.",
@@ -128,7 +127,6 @@ export const nextFirst: SectionCatalog = {
 
     'next.notice.more.one': '{count} autre avis',
     'next.notice.more.other': '{count} autres avis',
-    'next.notice.again': 'Réessayer',
     'next.notice.reason': 'La raison donnée\u00a0: {reason}',
     'next.notice.last': 'La dernière mise à jour des chiffres a échoué. Ils datent de {time}.',
     'next.notice.last.unknown': "La dernière mise à jour des chiffres a échoué. Ils datent d'une mise à jour précédente.",
@@ -216,7 +214,6 @@ export const nextFirst: SectionCatalog = {
 
     'next.notice.more.one': 'ほか{count}件のお知らせ',
     'next.notice.more.other': 'ほか{count}件のお知らせ',
-    'next.notice.again': '再試行',
     'next.notice.reason': '理由: {reason}',
     'next.notice.last': '前回の更新に失敗しました。表示中の数値は{time}時点のものです。',
     'next.notice.last.unknown': '前回の更新に失敗しました。表示中の数値はそれ以前のものです。',
@@ -304,7 +301,6 @@ export const nextFirst: SectionCatalog = {
 
     'next.notice.more.one': '알림 {count}개 더',
     'next.notice.more.other': '알림 {count}개 더',
-    'next.notice.again': '다시 시도',
     'next.notice.reason': '이유: {reason}',
     'next.notice.last': '마지막 업데이트에 실패했습니다. 지금 숫자는 {time} 기준입니다.',
     'next.notice.last.unknown': '마지막 업데이트에 실패했습니다. 지금 숫자는 그 이전 것입니다.',
@@ -392,7 +388,6 @@ export const nextFirst: SectionCatalog = {
 
     'next.notice.more.one': '另有 {count} 条通知',
     'next.notice.more.other': '另有 {count} 条通知',
-    'next.notice.again': '重试',
     'next.notice.reason': '给出的原因：{reason}',
     'next.notice.last': '上次更新未成功。这些数字来自 {time}。',
     'next.notice.last.unknown': '上次更新未成功。这些数字来自更早的一次更新。',
@@ -480,7 +475,6 @@ export const nextFirst: SectionCatalog = {
 
     'next.notice.more.one': '另有 {count} 則通知',
     'next.notice.more.other': '另有 {count} 則通知',
-    'next.notice.again': '重試',
     'next.notice.reason': '給出的原因：{reason}',
     'next.notice.last': '上次更新未成功。這些數字來自 {time}。',
     'next.notice.last.unknown': '上次更新未成功。這些數字來自更早的一次更新。',

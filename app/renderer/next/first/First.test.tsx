@@ -174,6 +174,7 @@ describe('the first start', () => {
     expect(screen.getByRole('img', { name: "Example: website took 65% of today's cost" })).toBe(example())
     for (const name of ['Example', 'website', 'Fix the login', 'Shipped', 'Not shipped']) expect(example()).toHaveTextContent(name)
     expect(example().textContent!.match(/\$[\d.]+/g)).toEqual(amounts())
+    for (const colored of example().querySelectorAll<HTMLElement>('.cb-today-block, .cb-dot')) expect(colored.style.getPropertyValue('--c')).not.toBe('')
     press('Next')
     expect(screen.getByRole('img', { name: 'Example: 71% of the cost went into work that shipped' })).toBe(example())
     for (const name of ['Example', 'Shipped', 'Not shipped', 'Reverted', "Can't tell", 'Long cache paid for, not needed']) expect(example()).toHaveTextContent(name)
