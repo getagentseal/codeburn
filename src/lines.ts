@@ -245,7 +245,7 @@ const LEFT_OUT_WORDS: Record<LinesLeftOut, string> = {
   'gone': 'whose repository or commit is no longer there',
   'unreadable': 'in repositories git could not read',
   'unclear': 'whose own change is not in the clone',
-  'time': 'in repositories there was no time left for',
+  'time': 'in repositories that are too large or that there was no time left for',
 }
 
 export function formatLines(report: LinesReport): string {
@@ -263,13 +263,13 @@ export function formatLines(report: LinesReport): string {
   ]
   return [
     '',
-    ...report.commits === 0 ? ['No lines of a session were found on main in this time.'] : [
+    ...report.added === 0 ? ['No lines of a session were found on main in this time.'] : [
       row('Written', 'Commits', 'Lines', 'Still on main', ''),
-      ...report.months.filter(month => month.commits > 0).map(month => row(month.month, count(month.commits), count(month.added), count(month.present.at(-1)!), share(month.present.at(-1)!, month.added))),
+      ...report.months.filter(month => month.added > 0).map(month => row(month.month, count(month.commits), count(month.added), count(month.present.at(-1)!), share(month.present.at(-1)!, month.added))),
       row('Total', count(report.commits), count(report.added), count(report.present), share(report.present, report.added)),
       '',
-      `From ${report.repositories === 1 ? '1 repository' : `${count(report.repositories)} repositories`}. A line counts until it is changed, moved to another file or removed; indentation does not count.`,
-      'Main is the newest one on this computer: its own, or the server\'s as last fetched.',
+      `From ${report.repositories === 1 ? '1 repository' : `${count(report.repositories)} repositories`}. A line counts until it is changed or removed, wherever it is moved; indentation does not count.`,
+      'Main is the server\'s as last fetched, or the local one when it has that in it and more.',
       ...timed / report.added >= 0.01 ? [`${share(timed, report.added)} of the lines are from commits matched only by the time a session ran.`] : [],
     ],
     ...left.length > 0 ? ['', 'Not counted:', ...left.map(text => `  ${text}`)] : [],

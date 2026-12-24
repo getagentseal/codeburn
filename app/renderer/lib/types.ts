@@ -672,7 +672,7 @@ export type SavedYield = { at: string; report: YieldJsonReport }
 // ————— src/lines.ts (lines --format json) —————
 
 type LineCount = { commits: number; added: number }
-export type LinesLeftOut = 'others' | 'mixed' | 'no-lines' | 'dropped' | 'no-main' | 'partial-clone' | 'gone' | 'unreadable' | 'unclear' | 'time'
+export type LinesLeftOut = 'others' | 'no-session' | 'mixed' | 'no-lines' | 'dropped' | 'no-main' | 'partial-clone' | 'gone' | 'unreadable' | 'unclear' | 'time'
 /** `present`: how many of the month's lines main still had on each of the report's `points`. */
 export type LinesMonth = LineCount & { month: string; present: number[] }
 export type LinesReport = {
