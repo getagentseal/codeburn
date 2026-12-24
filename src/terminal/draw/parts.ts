@@ -1,7 +1,6 @@
 /// The parts every page is made of: panels, bars, lists, tiles, large figures. They know nothing about CodeBurn.
 
 import type { Action, SortKey } from '../state.js'
-import type { Money } from './numbers.js'
 import type { Area, Screen, Style } from './screen.js'
 import { glyphs, textWidth, wrap } from './text.js'
 import type { Surface, Tone } from './theme.js'
@@ -111,29 +110,33 @@ export function figure(screen: Screen, x: number, y: number, text: string, tone:
   return x
 }
 
-export type TileOptions = {
+export type Tile = {
+  area: Area
+  tone: Tone
   label: string
-  value: string | { usd: number; money: Money; atLeast: boolean }
+  /// The longest first. One that isn't a figure is a word, and never drawn large.
+  values: string[]
+  atLeast?: boolean
   valueTone: Tone
-  note?: string
+  /// The longest first. One that has no room is left out, never cut.
+  notes?: string[]
   open: Link
 }
 export const TALL_TILE = 5
+const FIGURE = /^\D{0,3}[\d.,]+[KMB%]?$/
 
-export function tile(screen: Screen, area: Area, tone: Tone, { label, value, valueTone, note = '', open }: TileOptions): void {
-  const tall = area.h >= TALL_TILE, large = tall && !screen.chars.plain
-  const room = panel(screen, area, tone, { title: label, foot: tall ? note : '' })
-  screen.click(area, open.action, open.tip, { glow: 'frame' })
-  const atLeast = typeof value !== 'string' && value.atLeast || typeof value === 'string' && value.startsWith(screen.chars.atLeast)
-  const mark = atLeast ? `${screen.chars.atLeast} ` : ''
-  const text = typeof value === 'string' ? value.slice(mark.length) : value.money.fit(value.usd, room.w - mark.length, large ? figureWidth : textWidth)
-  if (large && /^\D{0,3}[\d.,]+[KMB%]?$/.test(text) && figureWidth(text) + mark.length <= room.w) {
-    const x = screen.put(room.x, room.y, mark, valueTone, { bold: true })
-    figure(screen, x, room.y, text, valueTone)
-    return
+/// Tiles side by side. All their figures are large, or none is.
+export function tiles(screen: Screen, all: Tile[]): void {
+  const marked = (tile: Tile): string => tile.atLeast ? `${screen.chars.atLeast} ` : ''
+  const fitting = (tile: Tile, measure: (text: string) => number): string | undefined => tile.values.find(text => measure(text) + marked(tile).length <= tile.area.w - 4)
+  const isLarge = !screen.chars.plain && all.every(tile => tile.area.h >= TALL_TILE && (!FIGURE.test(tile.values[0]!) || fitting(tile, figureWidth) !== undefined))
+  for (const tile of all) {
+    const { area, tone, valueTone, open } = tile, room = panel(screen, area, tone, { title: tile.label, foot: tile.notes?.find(text => textWidth(text) <= area.w - 6) })
+    screen.click(area, open.action, open.tip, { glow: 'frame' })
+    const large = isLarge && FIGURE.test(tile.values[0]!), y = large ? room.y : room.y + Math.floor((room.h - 1) / 2)
+    if (large) figure(screen, screen.put(room.x, y, marked(tile), valueTone, { bold: true }), y, fitting(tile, figureWidth)!, valueTone)
+    else screen.put(room.x, y, screen.cut(marked(tile) + (fitting(tile, textWidth) ?? tile.values.at(-1)!), room.w), valueTone, { bold: true })
   }
-  const row = room.y + (tall ? 1 : 0), end = screen.put(room.x, row, screen.cut(mark + text, room.w), valueTone, { bold: true })
-  if (!tall && note && end - room.x + 2 + textWidth(note) <= room.w) screen.putRight(room.x + room.w, row, note, 'sub')
 }
 
 export type Column<Row> = {

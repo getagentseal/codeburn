@@ -536,6 +536,30 @@ describe('at first sight', () => {
   })
 })
 
+describe('the four figures at the top', () => {
+  const today = DATA.periods.today!, day = (cost: number, calls: number, sessions: number, atLeast = false): Data => ({ ...DATA, periods: { ...DATA.periods, today: { ...today, cost, calls, sessions, atLeast, sessionsAtLeast: atLeast } } })
+  const DAYS = [DATA, day(395.16, 2126, 7), day(395.16, 2126, 7, true), day(12_345.6, 123_456, 1234, true), day(4_321_987, 12_345_678, 98_765), day(0.004, 3, 1)]
+  const cards = (text: string): string[] => { const rows = text.split('\n'), from = rows.findIndex(row => /─ (Cost|Tokens)/.test(row)); return rows.slice(from, rows.findIndex((row, i) => i > from && row.includes('╰')) + 1) }
+
+  it('are all large or all small, and nothing around them is cut', () => {
+    const seen = new Set<string>()
+    for (const [i, data] of DAYS.entries()) for (const unit of ['cost', 'tokens'] as const) for (const height of [24, 32, 50]) for (const width of [56, 57, 60, 68, 75, 76, 90, 100, 111, 112, 113, 118, 130, 150, 160, 220]) {
+      const rows = cards(lines(draw({ unit }, width, height, data))), at = `day ${i} in ${unit} at ${width} by ${height}`
+      const parts = rows.slice(1, -1).map(row => row.split('││')), large = [0, 1, 2, 3].map(tile => parts.some(part => /[▄▀█]/.test(part[tile]!)))
+      expect(new Set(large).size, `${at}\n${rows.join('\n')}`).toBe(1)
+      expect(rows.join('\n'), at).not.toContain('…')
+      seen.add(`${large[0] ? 'large' : 'small'} ${rows.length}`)
+    }
+    expect([...seen].sort()).toEqual(['large 5', 'small 3'])
+  })
+
+  it('are small in low cards where a window is narrow, however high it is', () => {
+    const rows = cards(lines(draw({}, 60, 50, day(395.16, 2126, 7))))
+    expect(rows).toHaveLength(3)
+    expect(rows[1]).toMatch(/│ \$395\.16 +││ 2,126 +││ 7 +││ \d+% +│/)
+  })
+})
+
 describe('a tool that says what it cost, but counts no tokens', () => {
   const sessions = [{ id: 'a', title: 'Counted work', project: 'atlas', model: 'Opus 4.8', cost: 6, prompts: 2, start: at(18, 9) }, { id: 'k', title: 'Uncounted work', project: 'harbor', model: 'house-model', tool: 'housetool', cost: 40, prompts: 3, start: at(18, 11) }]
   function day(made: typeof sessions): Data {
@@ -575,7 +599,7 @@ describe('tokens', () => {
   it('stand for dollars on every first view, by kind', () => {
     const text = tokens({}, 100, 30)
     expect(text).toMatch(/Tokens.*In .*Out .*From cache[^]*4\.0M.*40\.0K.*60\.0K.*3\.6M/)
-    expect(text.split('\n').filter(line => line.includes('$')).every(line => /Coding|Exploration|Testing/.test(line))).toBe(true)
+    expect(text.split('\n').filter(line => line.includes('$')).every(line => /at API prices|Coding|Exploration|Testing/.test(line))).toBe(true)
     expect(tokens({ page: 'sessions' }, 190)).toMatch(/in +out +cached +written +started +tokens[^]*Add a map.*12\.0K +24\.0K +1\.8M +144\.0K +09:12 +2\.0M/)
   })
 
