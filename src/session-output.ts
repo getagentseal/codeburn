@@ -1,3 +1,4 @@
+import { basename } from 'path'
 import { billableOutputTokens, modelRowKey, ownValue } from './models.js'
 import { toolOf } from './tools.js'
 import type { CostBasis, ParsedApiCall, SessionSummary } from './types.js'
@@ -106,6 +107,10 @@ export function inferSessionProvider(session: SessionSummary): string {
 export function sessionTool(session: SessionSummary): string {
   return toolOf(inferSessionProvider(session))
 }
+
+/** What a Claude Code session's file is called: its id, but for a helper that went on in a fork, whose id says where. */
+export const transcriptName = (session: SessionSummary): string =>
+  session.agentMetaPath ? basename(session.agentMetaPath, '.meta.json') : session.sessionId
 
 /** The kinds of the helpers a call started. Claude Code runs one started without a kind as general-purpose. */
 export function helperKinds(call: Pick<ParsedApiCall, 'provider' | 'tools' | 'subagentTypes'>): string[] {

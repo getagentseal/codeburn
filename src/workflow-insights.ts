@@ -72,8 +72,8 @@ function callHasEditTools(tools: string[]): boolean {
   return tools.some(t => EDIT_TOOLS.has(t))
 }
 
-// What a tool sends while the work on a prompt goes on.
-const SENT_BY_TOOL = /^\s*(<task-notification|<system-reminder|Stop hook feedback|This session is being continued)/i
+// What a tool sends while the work on a prompt goes on. A reminder can also stand before what the person wrote.
+const SENT_BY_TOOL = /^\s*(<task-notification|<system-reminder(?![\s\S]*<\/system-reminder>\s*[^\s<])|Stop hook feedback|This session is being continued)/i
 
 /// Per-session ms from the session's first turn to the first assistant call
 /// that used an edit-family tool. Returns null for sessions that never edited,

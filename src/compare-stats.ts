@@ -6,7 +6,7 @@ import { readSessionLines } from './fs-utils.js'
 import { fileFacts, type FactsPass, type FactsResume } from './scan-facts.js'
 import { behavioralCallWeight, isBehavioralCall } from './behavioral-weight.js'
 import { modelRowKey } from './models.js'
-import { callBillableOutputTokens } from './session-output.js'
+import { callBillableOutputTokens, transcriptName } from './session-output.js'
 import { sessionCacheHitPercent } from './sessions-report.js'
 import type { ComparePrompts } from './compare-prompts.js'
 
@@ -379,11 +379,11 @@ async function collectJsonlFiles(sessionDir: string): Promise<string[]> {
   return files
 }
 
-/// Session ids of every session in `projects`. For Claude transcripts the id IS
-/// the `.jsonl` stem, which is what lets a compare scope the self-correction
-/// scan to the sessions it actually reported on (period and project filter).
+/// The file stem of every session in `projects`, which is what lets a compare
+/// scope the self-correction scan to the sessions it actually reported on
+/// (period and project filter).
 export function projectSessionIds(projects: readonly ProjectSummary[]): Set<string> {
-  return new Set(projects.flatMap(p => p.sessions.map(s => s.sessionId)))
+  return new Set(projects.flatMap(p => p.sessions.map(transcriptName)))
 }
 
 type CorrectionHit = [model: string, ts: string, atMs: number | null]

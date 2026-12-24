@@ -305,39 +305,33 @@ describe('status --overview --breakdown', () => {
     expect(block.sessions).toMatchObject({ count: 2, helpers: 1 })
   })
 
-  it.each([['a-fork', 'main'], ['z-fork', 'main'], ['a-fork', 'a-fork'], ['z-fork', 'z-fork']])('counts it once also when it goes on in the fork (%s, its copied rows say %s)', async (fork, of) => {
-    const day = ago(1), helps = ['10:01', '10:02', '11:30'].map(time => ({ at: at(day, time) })), range = rangeOfDays(day, day)
+  it.each(['a-fork', 'z-fork'].flatMap(fork => ['main', fork].flatMap(of => ['app', 'lib'].map(project => ({ fork, of, project })))))('has what a helper did on in a fork in that fork ($fork in $project, its copied rows say $of)', async ({ fork, of, project }) => {
+    const spawn = { uses: [{ name: 'Agent', input: { subagent_type: 'Explore' } }] }, helps = [at(ago(2), '10:01'), at(ago(2), '10:02'), at(ago(1), '11:30')].map(time => ({ at: time }))
     const original = () => live('h', helps.slice(0, 2), { helper: { of: 'main', type: 'Explore' } })
-    const list = async () => {
+    const list = async (from: string) => {
       clearSessionCache()
-      return foldedSessionRows(mergeProjectSplits(await parseAllSessions(range, 'all'))).map(row => [row.sessionId, row.calls, (row.subagents ?? []).map(child => [child.sessionId, child.calls])]).sort()
+      return foldedSessionRows(mergeProjectSplits(await parseAllSessions(rangeOfDays(from, ago(1)), 'all'))).map(row => [row.sessionId, row.calls, (row.subagents ?? []).map(child => [child.sessionId, child.calls])]).sort()
     }
-    const once = [['main', 4, [['agent-h', 3]]], [fork, 1, []]].sort()
-    await live('main', [{ at: at(day, '10:00'), uses: [{ name: 'Agent', input: { subagent_type: 'Explore' } }] }])
+    await live('main', [{ at: at(ago(2), '10:00'), ...spawn }])
     await original()
     await new Promise(resolve => setTimeout(resolve, 15))
-    await live(fork, [{ at: at(day, '11:00') }])
-    await live('h', helps, { helper: { of, type: 'Explore', folder: fork } })
-    expect(await list()).toEqual(once)
-    // Read again on its own, it comes after the copy.
-    await original()
-    expect(await list()).toEqual(once)
-    const { payload, block } = await ask({ range, label: '' })
+    await live(fork, [{ at: at(ago(1), '11:00') }], { project })
+    await live('h', helps, { project, helper: { of, type: 'Explore', folder: fork } })
+    // The messages are the same ones in another folder too.
+    const copy = join(root, 'home', '.claude', 'projects', `-w-${project}`, fork, 'subagents', 'agent-h.jsonl')
+    await writeFile(copy, (await readFile(copy, 'utf8')).replaceAll(`"${project}h-`, '"apph-'))
+    const inMain = ['main', 3, [['agent-h', 2]]], inFork = [fork, 2, [[`agent-h@${fork}`, 1]]]
+    for (const _ of ['cold', 'the first one read again on its own, after its copy']) {
+      expect(await list(ago(2))).toEqual([inMain, inFork].sort())
+      expect(await list(ago(1))).toEqual([inFork])
+      await original()
+    }
+    const { payload, block } = await ask({ range: rangeOfDays(ago(2), ago(1)), label: '' })
     expect(payload.current).toMatchObject({ cost: 5 * CALL, listedSessions: 2 })
-    expect(block.sessions).toMatchObject({ count: 2, helpers: 1 })
-  })
-
-  it('has it in the session it started in, also on a day the fork went on with it first', async () => {
-    const spawn = { uses: [{ name: 'Agent', input: { subagent_type: 'Explore' } }] }, start = { at: at(ago(2), '10:01') }
-    await live('main', [{ at: at(ago(2), '10:00'), ...spawn }, { at: at(ago(1), '10:00') }])
-    await live('h', [start, { at: at(ago(1), '12:00') }], { helper: { of: 'main', type: 'Explore' } })
-    await live('fork', [{ at: at(ago(1), '11:00') }])
-    await live('h', [start, { at: at(ago(1), '11:30') }], { helper: { of: 'main', type: 'Explore', folder: 'fork' } })
-    const path = join(root, 'home', '.claude', 'projects', '-w-app', 'fork', 'subagents', 'agent-h.jsonl')
-    await writeFile(path, (await readFile(path, 'utf8')).replace('apph-1-0', 'apph-9-0'))
-    clearSessionCache()
-    const [helper] = mergeProjectSplits(await parseAllSessions(rangeOfDays(ago(1), ago(1)), 'all')).flatMap(p => p.sessions).filter(s => s.agentId)
-    expect(helper).toMatchObject({ apiCalls: 2, agentMetaPath: join(path, '..', '..', '..', 'main', 'subagents', 'agent-h.meta.json') })
+    expect(block.sessions).toMatchObject({ count: 2, helpers: 2 })
+    // Alone, it is the helper it was.
+    await rm(join(root, 'home', '.claude', 'projects', '-w-app', 'main'), { recursive: true })
+    expect((await list(ago(2))).flatMap(([id, , helpers]) => [id, ...(helpers as string[][]).map(([helper]) => helper)])).toContain('agent-h')
   })
 
   it('has a helper started without a kind under the kind it ran as, as the list of ten does', async () => {

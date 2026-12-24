@@ -570,7 +570,7 @@ describe('the rest', () => {
   })
   it('names the helpers as their steps do, and none by its id', async () => {
     const helpers = whySample().turns.flatMap(turn => turn.helpers).slice(0, 2)
-    const row = { ...rowSample(), subagents: helpers.map((helper, i) => ({ ...rowSample(), sessionId: helper.id, title: '', opening: undefined, cost: 2 - i })) as SessionDrillRow['subagents'] }
+    const row = { ...rowSample(), subagents: helpers.map((helper, i) => ({ ...rowSample(), sessionId: i ? `${helper.id}@fork` : helper.id, title: '', opening: undefined, cost: 2 - i })) as SessionDrillRow['subagents'] }
     await show(whySample(), { row })
     expect(facts()).toMatchObject({ Helpers: `${helpers[0]!.description} $2.00, ${helpers[1]!.description} $1.00` })
     cleanup()
