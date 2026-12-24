@@ -329,6 +329,10 @@ describe('the first lines', () => {
     expect(figures()).toContain('Sessions4$25.00 a session1 helper')
     expect(figures()).toContain('$25.00 a session')
     cleanup(); clearPolledMemo()
+    // Without a cost and a day to compare with, the helpers are all there is to say.
+    await show(samplePayload({ ...block, total: totals({ cost: 0, sessions: 46, listedSessions: 4 }), before: null, sessions }, { cost: 0 }))
+    expect(screen.getByText('42 helpers').querySelector('br')).toBeNull()
+    cleanup(); clearPolledMemo()
     // The files of all of them are gone.
     await show(samplePayload({ ...block, total: totals({ sessions: 46, listedSessions: 0, everySession: undefined }) }, { sessionCountBasis: 'partial' }))
     expect(figures()).toContain('SessionsNot recordedTop model')
