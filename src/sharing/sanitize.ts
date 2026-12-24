@@ -11,8 +11,9 @@ export function sanitizeForSharing(payload: MenubarPayload): MenubarPayload {
   // always include it, so keep the boundary tolerant while sanitizing.
   const timeline = payload.history?.timeline
   // Live sessions name the project and branch in flight, the most identifying
-  // block of all.
-  const { liveSessions: _liveSessions, ...rest } = payload
+  // block of all. The Claude folder selector holds each folder's name and full
+  // path.
+  const { liveSessions: _liveSessions, claudeConfigs: _claudeConfigs, ...rest } = payload
   // Per-branch rows are keyed by the raw git branch, which encodes ticket ids,
   // customer names and feature codenames as readily as a project name does, so
   // they leave with the project and session rows rather than travelling verbatim.

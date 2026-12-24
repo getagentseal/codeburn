@@ -53,6 +53,13 @@ function fixture(): MenubarPayload {
         }],
       },
     },
+    claudeConfigs: {
+      selectedId: null,
+      options: [
+        { id: 'claude-config:1', label: 'Default Claude', path: '/Users/me/.claude' },
+        { id: 'claude-config:2', label: 'claude-secret-client', path: '/Users/me/.claude-secret-client' },
+      ],
+    },
   } as unknown as MenubarPayload
 }
 
@@ -84,6 +91,13 @@ describe('sanitizeForSharing', () => {
   it('leaks no working-directory key from the session rows', () => {
     const clean = sanitizeForSharing(fixture())
     expect(JSON.stringify(clean)).not.toContain('-Users-me-Projects-secret-project')
+  })
+
+  it('drops the Claude folder selector: it names each folder and its full path', () => {
+    const clean = sanitizeForSharing(fixture())
+    expect(clean.claudeConfigs).toBeUndefined()
+    expect(JSON.stringify(clean)).not.toContain('secret-client')
+    expect(JSON.stringify(clean)).not.toContain('/Users/me')
   })
 
   it('drops the pull-request rows: their urls and labels name the repository', () => {
