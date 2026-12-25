@@ -105,7 +105,7 @@ export class App {
   }
 
   private resized(): void {
-    this.state = { ...this.state, message: '', mouse: null }
+    this.state = { ...this.state, message: '', waitsFor: null, mouse: null }
     this.painter.forget()
     this.refresh()
     this.draw()

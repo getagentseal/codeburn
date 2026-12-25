@@ -24,7 +24,7 @@ export function actionFor(input: Input, state: State, screen: Screen, data: Data
   const action = input.kind === 'mouse' ? forMouse(input, state, screen) : input.kind === 'key' ? forKey(input.key, state, screen, data) : input.kind === 'text' ? forText(input, state, screen, data) : null
   if (action && isSmall(screen.width, screen.height) && !fitsSmall(action, screen.width < WIDTH.small)) return { do: 'say', message: `Make the window ${screen.width < WIDTH.small ? 'wider' : 'taller'} for this.` }
   const time = action?.do === 'go' || action?.do === 'period' ? action.period : action?.do === 'effect' && action.effect.run === 'showTool' ? action.effect.period : undefined
-  if (time !== undefined && !isRead(time, data)) return { do: 'say', message: notRead(time === 'custom' ? data.scope.custom!.name : periodName(time, new Date()), time, data) }
+  if (time !== undefined && !isRead(time, data)) return { do: 'say', message: notRead(time === 'custom' ? data.scope.custom!.name : periodName(time, new Date()), time, data), waitsFor: time }
   // Whatever time the first page shows, its figures lead to the same time.
   return action?.do === 'go' && !action.period && (action.page === 'sessions' || action.page === 'breakdown') ? { ...action, period: shownPeriodId({ state, data }) } : action
 }

@@ -2,7 +2,7 @@
 /// the data alone, so the same input always gives the same frame.
 
 import { type Data, dayBeside, shownPeriodId } from './data/data.js'
-import { isRead, loadingOf, shareRead } from './data/history.js'
+import { isRead, loadingOf, notRead, shareRead } from './data/history.js'
 import type { PlanView } from './data/plans.js'
 import { clock, dateOf, dayMonth, moment, percent } from './draw/numbers.js'
 import { bar, chip, panel, paragraph } from './draw/parts.js'
@@ -39,7 +39,7 @@ const PAGES: Record<PageId, (ctx: Context, area: Area) => void> = {
 
 /// The state as a window of this size can show it. Small views have one page, and Live is always about today.
 export function shownState(state: State, width: number, height: number): State {
-  if (isSmall(width, height)) return { ...initialState({ theme: state.theme }), chart: state.chart, unit: state.unit, hidden: state.hidden, scroll: state.scroll, overlay: state.overlay, selected: state.selected, mouse: state.mouse, message: state.message }
+  if (isSmall(width, height)) return { ...initialState({ theme: state.theme }), chart: state.chart, unit: state.unit, hidden: state.hidden, scroll: state.scroll, overlay: state.overlay, selected: state.selected, mouse: state.mouse, message: state.message, waitsFor: state.waitsFor }
   return state.page === 'live' && state.period !== 'today' ? { ...state, period: 'today' } : state
 }
 
@@ -168,15 +168,21 @@ function buttons(ctx: Context, small: boolean): Button[] {
   ]
 }
 
+/// What was said last. How far a time is read goes on, and once it is there nothing is left to say.
+function messageOf(ctx: Context): string {
+  const { state: { message, waitsFor }, data } = ctx
+  return waitsFor === null ? message : isRead(waitsFor, data) ? '' : notRead(nameOfPeriod(ctx, waitsFor), waitsFor, data)
+}
+
 function bottomBar(ctx: Context, view: View, tip: string, small: boolean, hidden: number, isLoading: boolean): void {
-  const { screen, state, data } = ctx, { chars } = screen, y = screen.height - 1, all = buttons(ctx, small), widthOf = (chips: Button[]): number => chips.reduce((sum, { key, label }) => sum + textWidth(key) + (label ? textWidth(label) + 1 : 0) + 3, -1)
+  const { screen, state, data } = ctx, { chars } = screen, message = messageOf(ctx), y = screen.height - 1, all = buttons(ctx, small), widthOf = (chips: Button[]): number => chips.reduce((sum, { key, label }) => sum + textWidth(key) + (label ? textWidth(label) + 1 : 0) + 3, -1)
   // What it has to say comes before the buttons where there is no room for all of them.
-  while (all.length && textWidth(state.message) > screen.width - widthOf(all) - 2) all.shift()
+  while (all.length && textWidth(message) > screen.width - widthOf(all) - 2) all.shift()
   screen.fill({ x: 0, y, w: screen.width, h: 1 })
   let x = screen.width - widthOf(all)
   const room = x - 2
   for (const { key, label, action, tip: says } of all) x = chip(screen, x, y, label, { action, tip: says ?? label }, { key })
-  if (state.message || tip) { screen.put(1, y, screen.cut(state.message || tip, room), state.message ? 'ink' : 'sub'); return }
+  if (message || tip) { screen.put(1, y, screen.cut(message || tip, room), message ? 'ink' : 'sub'); return }
   const share = isLoading ? null : shareRead(data)
   if (share !== null) { readingLine(ctx, { x: 1, y, w: room, h: 1 }, share); return }
   const page = pageWheel(screen), rest = page && page.last > page.top ? `${chars.down} ${page.last - page.top} more ${page.last - page.top === 1 ? 'line' : 'lines'}` : ''

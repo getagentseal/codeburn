@@ -74,6 +74,8 @@ export type State = Place & {
   selected: { list: string; id: string } | null
   mouse: { x: number; y: number } | null
   message: string
+  /// The time the message is about, while that is not read yet.
+  waitsFor: PeriodId | null
 }
 
 export type Action =
@@ -97,7 +99,7 @@ export type Action =
   | { do: 'open'; overlay: Overlay }
   | { do: 'close' }
   | { do: 'back' }
-  | { do: 'say'; message: string }
+  | { do: 'say'; message: string; waitsFor?: PeriodId }
   | { do: 'effect'; effect: Effect }
 
 const MOST_STEPS_BACK = 20
@@ -109,7 +111,7 @@ export function initialState(start: Partial<Pick<State, 'period' | 'theme' | 'un
   return {
     page: 'overview', period: 'today', tab: 'project', filter: {}, bucket: null, search: '', pick: null, scroll: {},
     back: [], overlay: null, typing: false, sort: 'time', reversed: false, chart: 'bars', unit: 'cost', hidden: [], finding: null, compareTab: 'results', left: null, right: null,
-    theme: 'ember', selected: null, mouse: null, message: '', ...start,
+    theme: 'ember', selected: null, mouse: null, message: '', waitsFor: null, ...start,
   }
 }
 
@@ -167,7 +169,7 @@ export function reduce(before: State, action: Action): State {
   }
 
   const keepsRow = action.do === 'say' || action.do === 'close' || action.do === 'back' || action.do === 'hide' || (action.do === 'open' && action.overlay.kind === 'session')
-  const state: State = { ...before, message: '', selected: keepsRow ? before.selected : null }
+  const state: State = { ...before, message: '', waitsFor: null, selected: keepsRow ? before.selected : null }
   switch (action.do) {
     case 'go': return go(state, action)
     case 'period': return { ...state, period: action.period, bucket: null, scroll: ofPages(state.scroll), overlay: null }
@@ -193,7 +195,7 @@ export function reduce(before: State, action: Action): State {
     case 'close': return { ...state, overlay: null }
     case 'back': return goBack(state)
     // It can come at any time, so it leaves an open box and its text alone.
-    case 'say': return { ...state, message: action.message }
+    case 'say': return { ...state, message: action.message, waitsFor: action.waitsFor ?? null }
     case 'effect': return { ...state, overlay: null, ...(action.effect.run === 'showTool' ? { period: action.effect.period ?? state.period, back: state.back.map(withoutTool), filter: {}, bucket: null, pick: null, finding: null, left: null, right: null, scroll: ofPages(state.scroll) } : {}) }
   }
 }

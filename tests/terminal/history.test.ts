@@ -8,7 +8,7 @@ import { FULL_CHARACTERS } from '../../src/terminal/draw/screen.js'
 import { createTheme } from '../../src/terminal/draw/theme.js'
 import { frame } from '../../src/terminal/frame.js'
 import { actionFor } from '../../src/terminal/keys.js'
-import { initialState, type State } from '../../src/terminal/state.js'
+import { initialState, reduce, type State } from '../../src/terminal/state.js'
 import { fullData, LONG_AGO } from './fixture.js'
 
 const GB = 1024 ** 3
@@ -78,10 +78,18 @@ describe('older days', () => {
 
   it('say how far they are when someone asks for them, by key or by click', () => {
     const screen = draw({}, data), label = screen.text()[0]!.indexOf('Lifetime')
-    expect(actionFor({ kind: 'text', text: '5' }, at(), screen, data)).toEqual({ do: 'say', message: '6 months opens as soon as it is read: 25% so far.' })
-    expect(actionFor({ kind: 'mouse', what: 'press', x: label + 1, y: 0 }, at(), screen, data)).toEqual({ do: 'say', message: 'Lifetime opens as soon as it is read.' })
+    expect(actionFor({ kind: 'text', text: '5' }, at(), screen, data)).toEqual({ do: 'say', message: '6 months opens as soon as it is read: 25% so far.', waitsFor: 'all' })
+    expect(actionFor({ kind: 'mouse', what: 'press', x: label + 1, y: 0 }, at(), screen, data)).toEqual({ do: 'say', message: 'Lifetime opens as soon as it is read.', waitsFor: 'lifetime' })
     expect(actionFor({ kind: 'text', text: '3' }, at(), screen, data)).toEqual({ do: 'period', period: '30days' })
     expect(notRead('Lifetime', 'lifetime', { ...data, history: { ...older, reading: { from: LONG_AGO, done: GB, total: 2 * GB } } })).toContain('50%')
+  })
+
+  it('keep that up to date, and stop saying it once they are there', () => {
+    const asked = reduce(at(), { do: 'say', message: '6 months opens as soon as it is read: 25% so far.', waitsFor: 'all' })
+    const later = { ...data, history: { ...older, reading: { ...older.reading!, done: older.reading!.total * 0.75 } } }
+    expect(text(asked, later)).toContain('6 months opens as soon as it is read: 75% so far.')
+    expect(text(asked, { ...data, history: { ...older, from: begin('all') } })).not.toContain('as soon as')
+    expect(text(reduce(asked, { do: 'say', message: 'Mouse on.' }), later)).toContain('Mouse on.')
   })
 
   it('are read behind a page that works, with a small bar at its foot', () => {

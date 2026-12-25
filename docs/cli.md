@@ -127,6 +127,8 @@ DeepSeek and GLM/Z.ai rows carry a Peak / Off-peak column when their calls have 
 
 Everything can be clicked, and the wheel scrolls the panel under the mouse. The layout follows the size of the window. Colors follow the background of your terminal, and `NO_COLOR=1` turns them off. What is on screen is read again once a minute (`--refresh 0` turns that off).
 
+A session that another one started with a shell command, such as `codex exec` from Claude Code, is its sub session. The list shows the session that started it with `+9 sub sessions` and what all of them cost, and opening it lists each one. Totals do not change. `codeburn sessions --format json` has the id of that session in `startedBy`.
+
 `codeburn --classic` opens the previous dashboard. `today`, `month` and `report` take `--classic` too. A screen reader (`INK_SCREEN_READER=true`) and `TERM=dumb` get it without asking.
 
 ## Your month at a glance
