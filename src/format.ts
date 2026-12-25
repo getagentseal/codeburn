@@ -49,6 +49,9 @@ export function excludedGatewayNote(excludedGatewayCostUSD: number): string | nu
     : null
 }
 
+/// "$25477.82" as "$25,477.82". The digits behind the point stay as they are.
+export const withCommas = (amount: string): string => amount.replace(/(?<!\.\d*)(\d)(?=(\d{3})+(\.|$))/g, '$1,')
+
 /// A moment as lists show it, in the reader's own time. Empty when there is none.
 export function localMinute(iso: string): string {
   const at = new Date(iso), two = (value: number): string => String(value).padStart(2, '0')

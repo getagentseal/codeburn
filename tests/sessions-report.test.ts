@@ -163,7 +163,7 @@ describe('sessions JSON emitter', () => {
     expect(output).toContain('Session')
     expect(output).toContain('session-1')
     expect(output).toContain('Sonnet 4.5')
-    expect(output).toContain('1 sessions')
+    expect(output).toContain('1 session ')
   })
 
   it('shows each session cache hit rate, and a dash when cache use is unmeasured', () => {

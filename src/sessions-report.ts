@@ -1,12 +1,13 @@
 import { readFileSync, statSync } from 'fs'
 import { behavioralCallCount, behavioralTurnCount } from './behavioral-weight.js'
 import { flatString } from './content-utils.js'
-import { ESTIMATED_COST_LEGEND, isEstimatedCost, localMinute, markEstimated } from './format.js'
+import { ESTIMATED_COST_LEGEND, isEstimatedCost, localMinute, markEstimated, withCommas } from './format.js'
 import { modelRowKey } from './models.js'
 import { maxOf } from './math-utils.js'
 import { isHostCall } from './providers/agent-host-session.js'
 import { callCommands, createHead, ghPrCommands, isCommit, namedPr, namedPrNumber, prNumbersIn, prTitles, pushes, readPrNumbers, readsCode, reviewVerdict, roundStarts, type NamedPr } from './pr-signals.js'
 import { costBasisShares, sessionTool, sessionBillableOutputTokens, type CostBasisShares } from './session-output.js'
+import { plural } from './terminal/draw/numbers.js'
 import { cut, textWidth } from './terminal/draw/text.js'
 import { CATEGORY_LABELS } from './types.js'
 import type { CostBasis, ProjectSummary, SessionSummary, TaskCategory } from './types.js'
@@ -100,8 +101,8 @@ export function sessionEffortLabel(calls: SessionSummary['turns'][number]['assis
   return unrecorded > 0 ? 'Partially recorded' : level
 }
 
-function sessionCostLabel(cost: number): string {
-  return `$${cost.toFixed(2)}`
+export function sessionCostLabel(cost: number): string {
+  return withCommas(`$${cost.toFixed(2)}`)
 }
 
 export function sessionCacheHitPercent(input: number, reads: number, writes: number): number | null {
@@ -297,7 +298,7 @@ function cellValue(row: SessionRow, key: SessionColumnKey): string {
     }
     case 'cost': return markEstimated(sessionCostLabel(row.cost), row.isEstimated)
     case 'cache': return cacheHitLabel(row.cacheHitPercent)
-    case 'saved': return `$${row.savingsUSD.toFixed(2)}`
+    case 'saved': return sessionCostLabel(row.savingsUSD)
     case 'calls': return row.calls.toLocaleString('en-US')
     case 'turns': return row.turns.toLocaleString('en-US')
   }
@@ -337,7 +338,7 @@ function sessionColumns(hasSavings: boolean, childrenColumn: boolean): SessionCo
     { key: 'session', header: 'Session', width: 30, minWidth: 12, flex: true },
     ...(childrenColumn ? [{ key: 'children' as const, header: 'Children', width: 8, minWidth: 5, right: true, optional: true }] : []),
     { key: 'project', header: 'Project', width: 24, minWidth: 10, flex: true },
-    { key: 'provider', header: 'Provider', width: 9, minWidth: 8, optional: true },
+    { key: 'provider', header: 'Provider', width: 12, minWidth: 8, optional: true },
     { key: 'models', header: 'Models', width: 22, minWidth: 10, flex: true },
     { key: 'cost', header: 'Cost', width: 9, minWidth: 7, right: true },
     { key: 'cache', header: 'Cache', width: 6, minWidth: 6, right: true, optional: true },
@@ -360,7 +361,7 @@ export function renderTable(rows: SessionRow[], opts: SessionTableOptions = {}):
   const available = Math.max(60, opts.terminalWidth ?? defaultTerminalWidth())
   const totalCost = lines.reduce((sum, { row }) => sum + row.cost, 0)
   const legend = lines.some(({ started }) => started) ? `\n${UNDER.trim()} started by the session above it` : ''
-  const footer = `${rows.length.toLocaleString('en-US')} sessions  \u2022  $${totalCost.toFixed(2)} total  \u2022  newest first${legend}${estimatedLegend(rows)}`
+  const footer = `${plural(rows.length, 'session')}  \u2022  ${sessionCostLabel(totalCost)} total  \u2022  newest first${legend}${estimatedLegend(rows)}`
   return renderSessionGrid(sessionColumns(hasSavings, false), lines, ({ row, started }, key) => (started && key === 'session' ? UNDER : '') + cellValue(row, key), footer, available)
 }
 
@@ -534,7 +535,7 @@ export function renderWorkUnitTable(rows: SessionRow[], resolution: WorkUnitReso
   // ungrouped views total the same spend.
   const totalCost = entries.reduce((total, entry) => total + entry.display.row.cost, 0)
   const unitCount = entries.filter(entry => entry.display.childCount > 0).length
-  const footer = `${rows.length.toLocaleString('en-US')} sessions  \u2022  ${unitCount.toLocaleString('en-US')} work unit${unitCount === 1 ? '' : 's'}  \u2022  $${totalCost.toFixed(2)} total  \u2022  newest first${estimatedLegend(displays.map(d => d.row))}`
+  const footer = `${plural(rows.length, 'session')}  \u2022  ${plural(unitCount, 'work unit')}  \u2022  ${sessionCostLabel(totalCost)} total  \u2022  newest first${estimatedLegend(displays.map(d => d.row))}`
   return renderSessionGrid(sessionColumns(hasSavings, true), displays, workUnitCell, footer, available, ['children', 'turns', 'saved', 'provider', 'calls', 'cache'])
 }
 

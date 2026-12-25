@@ -7,6 +7,7 @@ import { maxOf } from './math-utils.js'
 import { startUserTimingGuard } from './user-timing-guard.js'
 import {
   cacheHitLabel,
+  sessionCostLabel,
   sessionDisplayName,
   sessionModelLabel,
   sessionProjectLabel,
@@ -15,6 +16,7 @@ import {
   underStarter,
   type SessionRow,
 } from './sessions-report.js'
+import { plural } from './terminal/draw/numbers.js'
 import { cut, textWidth } from './terminal/draw/text.js'
 
 const ORANGE = '#FF8C42'
@@ -46,16 +48,19 @@ function durationLabel(ms: number): string {
   return rest ? `${hours}h ${rest}m` : `${hours}h`
 }
 
-/// Projects and models take what they need, session names the rest of the window.
-function columnsFor(rows: SessionRow[], width: number): Column[] {
+/// In a window too small for all three, the name of a session gives way down to 40 columns, then projects and models
+/// down to these, then whichever is widest.
+const LEAST: Partial<Record<Column['key'], number>> = { session: 40, project: 18, models: 14 }
+
+export function columnsFor(rows: SessionRow[], width: number): Column[] {
   const fit = (key: Column['key'], label: string, most: number): Column => ({ key, label, width: Math.min(most, maxOf(rows.map(row => textWidth(cellText(row, !!row.startedBy, key))), label.length)) })
   const all: Column[] = [
     { key: 'started', label: 'STARTED', width: 16 },
-    fit('session', 'SESSION', 60),
+    fit('session', 'SESSION', 120),
     fit('project', 'PROJECT', 30),
-    { key: 'provider', label: 'PROVIDER', width: 9 },
+    fit('provider', 'PROVIDER', 14),
     fit('models', 'MODELS', 32),
-    { key: 'cost', label: 'COST', width: 9, right: true },
+    { ...fit('cost', 'COST', 12), right: true },
     { key: 'cache', label: 'CACHE', width: 6, right: true },
     { key: 'calls', label: 'CALLS', width: 7, right: true },
     { key: 'turns', label: 'TURNS', width: 7, right: true },
@@ -65,9 +70,12 @@ function columnsFor(rows: SessionRow[], width: number): Column[] {
     : width >= 88 ? ['turns', 'calls', 'provider']
     : ['turns', 'calls', 'provider', 'cache', 'models']
   const columns = all.filter(({ key }) => !hidden.includes(key))
-  const names = columns.filter(({ key }) => ['session', 'project', 'models'].includes(key))
-  let over = columns.reduce((sum, column) => sum + column.width + 2, -2) - (width - 4)
-  for (; over > 0; over--) names.reduce((widest, column) => column.width > widest.width ? column : widest).width--
+  const names = columns.filter(({ key }) => LEAST[key]), session = names.filter(({ key }) => key === 'session'), others = names.filter(({ key }) => key !== 'session')
+  const over = columns.reduce((sum, column) => sum + column.width + 2, -2) - (width - 4)
+  for (let i = 0; i < over; i++) {
+    const giving = [session, others].map(group => group.filter(({ key, width: now }) => now > LEAST[key]!)).find(group => group.length) ?? names
+    giving.reduce((widest, column) => column.width > widest.width ? column : widest).width--
+  }
   return columns
 }
 
@@ -78,7 +86,7 @@ function rowValue(row: SessionRow, key: Column['key']): string {
     case 'project': return sessionProjectLabel(row)
     case 'provider': return row.provider
     case 'models': return sessionModelLabel(row.models)
-    case 'cost': return markEstimated(`$${row.cost.toFixed(2)}`, row.isEstimated)
+    case 'cost': return markEstimated(sessionCostLabel(row.cost), row.isEstimated)
     case 'cache': return cacheHitLabel(row.cacheHitPercent)
     case 'calls': return row.calls.toLocaleString('en-US')
     case 'turns': return row.turns.toLocaleString('en-US')
@@ -87,8 +95,11 @@ function rowValue(row: SessionRow, key: Column['key']): string {
 
 const cellText = (row: SessionRow, started: boolean, key: Column['key']): string => (started && key === 'session' ? UNDER : '') + rowValue(row, key)
 
-function tableLine(row: SessionRow, started: boolean, columns: Column[]): string {
-  return columns.map(column => pad(cellText(row, started, column.key), column.width, column.right)).join('  ')
+export function tableLine(row: SessionRow, started: boolean, columns: Column[]): string {
+  return columns.map(({ key, width, right }) => {
+    const text = cellText(row, started, key), models = text.split(', ')
+    return pad(key === 'models' && models.length > 1 && textWidth(text) > width ? `${models[0]} +${models.length - 1}` : text, width, right)
+  }).join('  ')
 }
 
 function headerLine(columns: Column[]): string {
@@ -105,13 +116,13 @@ function DetailPanel({ row, width }: { row: SessionRow; width: number }) {
   const compact = width < 100
   const tokens = row.inputTokens + row.outputTokens + row.cacheReadTokens + row.cacheWriteTokens
   const context = `${shortSessionId(row.sessionId)}  ·  ${sessionProjectLabel(row)}  ·  ${row.provider}  ·  ${sessionModelLabel(row.models)}`
-  const metrics = `${row.calls.toLocaleString('en-US')} calls   ${row.turns.toLocaleString('en-US')} turns   ${durationLabel(row.durationMs)}${compact ? '' : `   ${formatTokens(tokens)} tokens   ${startedLabel(row.startedAt)}`}`
+  const metrics = `${plural(row.calls, 'call')}   ${plural(row.turns, 'turn')}   ${durationLabel(row.durationMs)}${compact ? '' : `   ${formatTokens(tokens)} tokens   ${startedLabel(row.startedAt)}`}`
   return (
     <Box borderStyle="round" borderColor={BORDER} paddingX={1} flexDirection="column" width={width - 2}>
       <Text bold>{cut(sessionDisplayName(row), Math.max(30, width - 8))}</Text>
       <Text color={MUTED}>{cut(context, Math.max(30, width - 8))}</Text>
       <Text>
-        <Text color={ORANGE} bold>{markEstimated(`$${row.cost.toFixed(2)}`, row.isEstimated)}</Text>
+        <Text color={ORANGE} bold>{markEstimated(sessionCostLabel(row.cost), row.isEstimated)}</Text>
         <Text color={MUTED}>{cut(`  ${row.isEstimated ? 'estimated cost' : 'cost'}   ${metrics}`, Math.max(24, width - 18))}</Text>
       </Text>
     </Box>
@@ -195,7 +206,7 @@ function SessionsTui({ rows, period, initialProvider }: { rows: SessionRow[]; pe
     <Box flexDirection="column" paddingX={1} paddingTop={1} width={width}>
       <Box justifyContent="space-between">
         <Text><Text color={ORANGE}>●</Text>  <Text bold>Sessions</Text>  <Text color={MUTED}>{period}</Text></Text>
-        <Text color={MUTED}>{filtered.length.toLocaleString('en-US')} sessions  ·  <Text color="white" bold>${totalCost.toFixed(2)}</Text> total</Text>
+        <Text color={MUTED}>{plural(filtered.length, 'session')}  ·  <Text color="white" bold>{sessionCostLabel(totalCost)}</Text> total</Text>
       </Box>
       <Box marginTop={1} marginBottom={1}>
         <Text color={MUTED}>Provider </Text>

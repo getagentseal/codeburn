@@ -6,7 +6,7 @@ import { CATEGORY_LABELS, type ProjectSummary, type TaskCategory } from './types
 import { formatCost as baseCost, getCurrency } from './currency.js'
 import { findUnpricedModels, modelRowKey, unpricedModelHint } from './models.js'
 import { callBillableOutputTokens, countSessions, sessionBillableOutputTokens, sessionModelBillableOutputTokens } from './session-output.js'
-import { markEstimated, excludedGatewayNote, isEstimatedCost, ESTIMATED_COST_LEGEND } from './format.js'
+import { markEstimated, excludedGatewayNote, isEstimatedCost, ESTIMATED_COST_LEGEND, withCommas } from './format.js'
 import { AGGREGATE_ONLY_PROVIDER } from './parser.js'
 import { toolOf } from './tools.js'
 import { maxOf } from './math-utils.js'
@@ -23,7 +23,7 @@ import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, originRep
 // abbreviate; here we show full, comma-grouped numbers so the tables read like
 // a precise statement. Aggregation uses raw numbers; these only affect render.
 function formatCost(usd: number): string {
-  return baseCost(usd).replace(/(?<!\.\d*)(\d)(?=(\d{3})+(\.|$))/g, '$1,')
+  return withCommas(baseCost(usd))
 }
 function formatDisplayCost(amount: number): string {
   const { rate } = getCurrency()

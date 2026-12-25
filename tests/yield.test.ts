@@ -207,4 +207,12 @@ describe('buildYieldJsonReport', () => {
     expect(text).toMatch(/\$0\.01 proven, \$0\.02 matched, \$0\.00 inferred\n/)
     expect(text).not.toMatch(/-0\.00/)
   })
+
+  it('keeps large amounts readable and below each other', () => {
+    const none = { cost: 0, sessions: 0 }, large = { cost: 25477.82, sessions: 3 }
+    const lines = formatYieldSummary({ productive: large, reverted: none, abandoned: none, ambiguous: none, untracked: none, total: large, details: [] }).split('\n')
+    const ends = ['Productive:', 'Reverted:', 'Total:'].map(label => { const line = lines.find(one => one.startsWith(label))!; return line.search(/\.\d\d /) })
+    expect(lines.find(line => line.startsWith('Total:'))).toContain('$25,477.82')
+    expect(new Set(ends).size).toBe(1)
+  })
 })
