@@ -6,7 +6,7 @@ import { type Column, list, panel, type PanelOptions } from '../draw/parts.js'
 import type { Area } from '../draw/screen.js'
 import { makerTone, type Tone, workTone } from '../draw/theme.js'
 import type { Action, SplitId } from '../state.js'
-import { amount, byTokens, type Context, fullSize, inCost, knowsModels, shownPeriod, sizeOf, sizeText, sizeTone, waiting } from './context.js'
+import { amount, byTokens, type Context, fullSize, inCost, knowsModels, shownPeriod, shownReport, sizeOf, sizeText, sizeTone, waiting } from './context.js'
 
 export const SPLIT_TITLES: Record<SplitId, string> = { project: 'By project', model: 'By model', tool: 'By tool', work: 'By activity', branch: 'By branch' }
 export const SPLIT_TONES: Record<SplitId, Tone> = { project: 'green', model: 'purple', tool: 'teal', work: 'amber', branch: 'violet' }
@@ -21,6 +21,7 @@ export const canFilter = (split: SplitId, row: SplitRow): split is Filterable =>
 
 const TREND_COLUMNS = 10
 const ONE_SHOT = '1-shot'
+const speedText = (speed: number): string => speed.toFixed(1)
 
 /// The bars of the chart, squeezed into ten characters.
 export function trendText(trend: number[] | null, eighths: string): string {
@@ -64,20 +65,24 @@ export type SplitOptions = {
 function figureColumns(ctx: Context, period: PeriodView, split: SplitId): Array<Column<SplitRow>> {
   const known = <Value>(value: Value | null | undefined, text: (value: Value) => string): string => value == null ? '' : text(value)
   const oneShot = (of: (row: SplitRow) => number | null | undefined): Column<SplitRow> => ({ head: ONE_SHOT, leaves: 4, text: row => known(of(row), percent), tone: row => of(row) === 1 ? 'green' : 'sub' })
+  const report = shownReport(ctx)
   if (split === 'model') {
     const of = (row: SplitRow) => period.models.get(row.name ?? '')
-    return [{ head: 'calls', leaves: 6, text: row => known(of(row)?.calls, compact) }, { head: 'cache', leaves: 5, text: row => known(of(row)?.cached, percent) }, oneShot(row => of(row)?.firstTime)]
+    return [{ head: 'tok/s', leaves: 7, text: row => known(report?.speed.get(row.name ?? ''), speedText) }, { head: 'calls', leaves: 6, text: row => known(of(row)?.calls, compact) }, { head: 'cache', leaves: 5, text: row => known(of(row)?.cached, percent) }, oneShot(row => of(row)?.firstTime)]
   }
   if (split === 'work') {
     const of = (row: SplitRow) => period.work.get(row.name ?? '')
     return [{ head: 'prompts', leaves: 5, text: row => known(of(row)?.prompts, compact) }, oneShot(row => of(row)?.firstTime)]
   }
+  if (split !== 'project') return []
+  const overhead: Column<SplitRow> = { head: 'overhead', leaves: 7, text: row => known(report?.overhead.get(row.key ?? ''), compact) }
   // Only when every session is listed do those of a project add up.
-  if (split !== 'project' || period.sessionCount !== period.sessionList.length) return []
+  if (period.sessionCount !== period.sessionList.length) return [overhead]
   const counts = new Map<string | null, number>()
   for (const { project } of period.sessionList) counts.set(project, (counts.get(project) ?? 0) + 1)
   const of = (row: SplitRow) => row.name === null ? undefined : counts.get(row.name)
   return [
+    overhead,
     { head: 'sessions', leaves: 6, text: row => known(of(row), compact) },
     { head: 'each', leaves: 5, text: row => known(of(row), sessions => row.cost ? amount(ctx, { ...row, cost: row.cost / sessions }, 0) : '') },
   ]
@@ -125,7 +130,7 @@ function splitAction(split: SplitId, row: SplitRow, picking: boolean): Action {
 export type Fact = [value: string, words: string]
 
 /// What today's dashboard prints beside each row. Only what is known: a fact without a figure is left out.
-export function splitFacts(period: PeriodView, split: SplitId, row: SplitRow, count: (value: number) => string): Fact[] {
+export function splitFacts(ctx: Context, period: PeriodView, split: SplitId, row: SplitRow, count: (value: number) => string): Fact[] {
   const facts: Fact[] = [], name = row.name ?? ''
   const model = split === 'model' ? period.models.get(name) : undefined, work = split === 'work' ? period.work.get(name) : undefined
   if (model?.calls != null) facts.push([count(model.calls), 'calls'])
@@ -133,5 +138,8 @@ export function splitFacts(period: PeriodView, split: SplitId, row: SplitRow, co
   if (work) facts.push([count(work.prompts), 'prompts'])
   const firstTime = model?.firstTime ?? work?.firstTime
   if (firstTime != null) facts.push([percent(firstTime), ONE_SHOT])
+  const report = shownReport(ctx), speed = split === 'model' ? report?.speed.get(name) : undefined, overhead = split === 'project' ? report?.overhead.get(row.key ?? '') : undefined
+  if (speed) facts.push([speedText(speed), 'tokens a second'])
+  if (overhead) facts.push([`~${compact(overhead)}`, 'tokens before the first prompt'])
   return facts
 }

@@ -3,11 +3,15 @@
 import { type Data, isPart, readPeriods, shownPeriodId } from '../data/data.js'
 import { foldRuns, inBucket, periodName, type PeriodView, type SessionView, type Tokens } from '../data/period.js'
 import type { PlanView } from '../data/plans.js'
+import type { ReportView } from '../data/report.js'
 import { clock, compact, count, dateOf, dayKey, dayMonth, hourLabel, weekday } from '../draw/numbers.js'
 import type { Area, Screen } from '../draw/screen.js'
 import type { BucketId, PeriodId, SessionFilter, State } from '../state.js'
 
 export type Context = { screen: Screen; state: State; data: Data; plans: PlanView[]; now: Date }
+
+/// Null until the full report of the time on screen is there.
+export const shownReport = (ctx: Context): ReportView | null => ctx.data.reports[shownPeriodId(ctx)] ?? null
 
 /// Window widths at which the layout changes.
 export const WIDTH = { wide: 150, roomy: 112, paired: 76, small: 56, least: 36 } as const

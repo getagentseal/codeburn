@@ -24,6 +24,9 @@ import { behavioralCallWeight } from './behavioral-weight.js'
 import { CATEGORY_LABELS, type DateRange, type ProjectSummary, type TaskCategory } from './types.js'
 import type { AppliedFix } from './act/types.js'
 import { aggregateModelEfficiency } from './model-efficiency.js'
+import { aggregateModelTotals, tokensPerSecond } from './model-breakdown.js'
+import { estimateContextBudget } from './context-budget.js'
+import { coachingNotesOf } from './workflow-insights.js'
 import { advancePayloadClock, buildPayloadProjects, buildPeriodData, buildMenubarPayloadForRange, buildDurablePeriod, claudeConfigProjects, costByTool, getDailyCacheConfigHash, projectPlaces, SERVE_HYDRATION_ENV, type DurablePeriod } from './usage-aggregator.js'
 import { aggregateProjectsIntoDays, dateKeyInTz } from './day-aggregator.js'
 import { buildPeriodDiffReport, defaultSevenDayRanges, DIFF_DIMENSIONS, diffSessions, dayKeyToRange, firstKnownDay, historyBasis, localRangeInfo } from './period-diff.js'
@@ -578,7 +581,7 @@ async function runJsonReport(period: Period, provider: string, project: string[]
   const { range, label } = getDateRange(period)
   const durable = await buildDurablePeriod({ range, label }, { provider, project, exclude, identity })
   await reportUnmatchedProjectPatterns(durable.knownProjects, project, exclude)
-  const report: ReturnType<typeof buildJsonReport> & { plan?: JsonPlanSummary; plans?: JsonPlanSummaryMap } = await attachPlanSummaries(buildJsonReport(durable.liveProjects, label, period, durable, await multipleIdentities()))
+  const report: ReturnType<typeof buildJsonReport> & { plan?: JsonPlanSummary; plans?: JsonPlanSummaryMap } = await attachPlanSummaries(await withContextTokens(buildJsonReport(durable.liveProjects, label, period, durable, await multipleIdentities())))
   console.log(JSON.stringify(report, null, 2))
 }
 
@@ -650,6 +653,15 @@ async function reportExcludedGatewayCost(range: DateRange, provider?: string): P
   if (note) process.stderr.write(`codeburn: ${note}\n`)
 }
 
+/// As many as the dashboard has room for. Each one reads a few small files of its folder.
+const PROJECTS_WITH_CONTEXT = 8
+
+/// Adds what a session in each of the first projects starts with before its first prompt, in tokens.
+async function withContextTokens<Report extends { projects: Array<{ path: string }> }>(report: Report): Promise<Report> {
+  const projects = await Promise.all(report.projects.map(async (project, i) => i < PROJECTS_WITH_CONTEXT && isAbsolute(project.path) ? { ...project, contextTokens: (await estimateContextBudget(project.path)).total } : project))
+  return { ...report, projects }
+}
+
 function buildJsonReport(projects: ProjectSummary[], period: string, periodKey: string, durable: DurablePeriod, withIdentities = false) {
   const sessions = projects.flatMap(p => p.sessions)
   const { code } = getCurrency()
@@ -714,7 +726,7 @@ function buildJsonReport(projects: ProjectSummary[], period: string, periodKey: 
   }))
 
   const modelMap: Record<string, { calls: number; cost: number; savings: number; estimatedCost: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; baselineModel: string }> = Object.create(null)
-  const modelEfficiency = aggregateModelEfficiency(projects)
+  const modelEfficiency = aggregateModelEfficiency(projects), modelTotals = aggregateModelTotals(projects)
   // Same durable day set as the headline and `daily`, so the rows sum to it:
   // days whose transcripts have expired keep their models, and the pre-v14 ones
   // that never had any show up as "Unknown (carried)". Day and session rows are
@@ -773,6 +785,7 @@ function buildJsonReport(projects: ProjectSummary[], period: string, periodKey: 
         costPerEdit: efficiency?.costPerEditUSD !== null && efficiency?.costPerEditUSD !== undefined
           ? convertCost(efficiency.costPerEditUSD)
           : null,
+        tokensPerSecond: tokensPerSecond(ownValue(modelTotals, name)),
       }
     })
 
@@ -921,6 +934,7 @@ function buildJsonReport(projects: ProjectSummary[], period: string, periodKey: 
     shellCommands: sortedMap(bashMap),
     skills: Object.entries(skillMap).sort(([, a], [, b]) => (b.cost + b.savings) - (a.cost + a.savings)).map(([name, d]) => ({ name, turns: d.turns, cost: convertCost(d.cost), savings: convertCost(d.savings) })),
     subagents: Object.entries(subagentMap).sort(([, a], [, b]) => (b.cost + b.savings) - (a.cost + a.savings)).map(([name, d]) => ({ name, calls: d.calls, cost: convertCost(d.cost), savings: convertCost(d.savings) })),
+    coachingNotes: coachingNotesOf(projects),
     claudeAgentTypes: Object.entries(agentTypeMap).sort(([, a], [, b]) => (b.cost + b.savings) - (a.cost + a.savings)).map(([name, d]) => ({ name, calls: d.calls, cost: convertCost(d.cost), savings: convertCost(d.savings) })),
     topSessions,
   }
@@ -972,7 +986,7 @@ program
         const periodKey = daySelection ? 'day' : 'custom'
         const durable = await buildDurablePeriod({ range, label }, { provider: opts.provider, project: opts.project, exclude: opts.exclude, identity })
         await reportUnmatchedProjectPatterns(durable.knownProjects, opts.project, opts.exclude)
-        console.log(JSON.stringify(await attachPlanSummaries(buildJsonReport(durable.liveProjects, label, periodKey, durable, await multipleIdentities())), null, 2))
+        console.log(JSON.stringify(await attachPlanSummaries(await withContextTokens(buildJsonReport(durable.liveProjects, label, periodKey, durable, await multipleIdentities()))), null, 2))
       } else {
         await runJsonReport(period, opts.provider, opts.project, opts.exclude, identity)
       }

@@ -6,6 +6,7 @@ import { getDateRange } from '../../src/cli-date.js'
 import type { HistoryState } from '../../src/held-history.js'
 import { type Data, emptyData } from '../../src/terminal/data/data.js'
 import { periodView, withSessionDetails } from '../../src/terminal/data/period.js'
+import type { ReportView } from '../../src/terminal/data/report.js'
 import type { PlanReading } from '../../src/terminal/data/plans.js'
 import type { PeriodId } from '../../src/terminal/state.js'
 
@@ -96,6 +97,9 @@ export const LONG_AGO = getDateRange('lifetime').range.start.getTime()
 /// Every session is read.
 export const ALL_READ: HistoryState = { from: LONG_AGO, version: 1, reading: null, isFirstTime: false }
 
+/// What `report --format json` adds to today.
+export const REPORT: ReportView = { shell: [{ name: 'npm', calls: 80 }, { name: 'git', calls: 41 }], languages: [{ name: 'typescript', calls: 12 }], tips: ['One-shot rate on Coding is 61% over 40 edit turns. Add the constraints up front or split the work into smaller edits.', 'src/map.ts was reworked across 5 sessions (31 edits).'], speed: new Map([['GPT-5.5', 41.3]]), overhead: new Map([['/w/atlas', 10_400]]) }
+
 /// Everything read: what a window looks like after a minute.
 export function fullData(change: Partial<Data> = {}): Data {
   const report = SESSIONS.map(session => ({ sessionId: session.id!, project: session.project!, provider: session.tool ?? 'claude', cost: session.cost, isEstimated: false, turns: session.prompts!, startedAt: session.start!.toISOString(), models: [session.model!], byModel: { [session.model!]: { cost: session.cost, tokens: session.prompts! * 165_000 } }, title: session.title ?? '', endedAt: new Date(session.start!.getTime() + 40 * 60_000).toISOString(), durationMs: 40 * 60_000, cacheHitPercent: 91, inputTokens: session.prompts! * 1_000, outputTokens: session.prompts! * 2_000, cacheReadTokens: session.prompts! * 150_000, cacheWriteTokens: session.prompts! * 12_000 }))
@@ -105,7 +109,7 @@ export function fullData(change: Partial<Data> = {}): Data {
     ...emptyData(), history: ALL_READ, plans: PLANS, live: payload().liveSessions!.sessions,
     periods: { today: view('today'), week: { ...days, id: 'week' }, '30days': days, month: { ...days, id: 'month' }, all: { ...days, id: 'all' }, lifetime: { ...days, id: 'lifetime' } },
     details: { today: report, week: report, '30days': report, month: report, all: report, lifetime: report },
-    shell: { today: [{ name: 'npm', calls: 80 }, { name: 'git', calls: 41 }] }, daily: new Map(DAYS.map((day, i) => [day, { cost: i % 7 * 31.5 + i % 3, calls: i % 7 * 90, tokens: { sum: i % 7 * 100_000, kinds: { input: i % 7 * 1_000, output: i % 7 * 2_000, read: i % 7 * 90_000, written: i % 7 * 7_000 } } }])), yesterday: { day: '2026-03-17', costs: Array.from({ length: 24 }, (_, hour) => hour / 10) },
+    reports: { today: REPORT }, daily: new Map(DAYS.map((day, i) => [day, { cost: i % 7 * 31.5 + i % 3, calls: i % 7 * 90, tokens: { sum: i % 7 * 100_000, kinds: { input: i % 7 * 1_000, output: i % 7 * 2_000, read: i % 7 * 90_000, written: i % 7 * 7_000 } } }])), yesterday: { day: '2026-03-17', costs: Array.from({ length: 24 }, (_, hour) => hour / 10) },
     computer: { cores: [0.9, 0.4, 0.2, 0.1, 0, 0, 0.5, 0.3], memory: { used: 11e9, total: 16e9 }, agents: { names: ['claude'], cores: 0.4, memory: 1.2e9 } },
     findings: {
       summary: { healthScore: 64, healthGrade: 'C', findingCount: 2, potentialSavingsCostUSD: 41.2 },

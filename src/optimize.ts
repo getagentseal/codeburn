@@ -27,7 +27,7 @@ import { cut } from './terminal/draw/text.js'
 import { countSessions, sessionTool, sessionBillableOutputTokens, transcriptName } from './session-output.js'
 import { sessionLines } from './listed-sessions.js'
 import { aggregateSessions, sessionCacheHitPercent, sessionDisplayName, sessionProjectLabel } from './sessions-report.js'
-import { aggregateFileChurn, buildCoachingNotes, scanUserCorrections, medianTimeToFirstEditMs, worstOneShotCategory, type ReworkedFile } from './workflow-insights.js'
+import { aggregateFileChurn, coachingNotesOf, type ReworkedFile } from './workflow-insights.js'
 
 // ============================================================================
 // Display constants
@@ -4899,15 +4899,7 @@ export function renderOptimize(
 // adds no extra file I/O.
 function buildWorkflowReport(projects: ProjectSummary[], placeOf?: Parameters<typeof aggregateFileChurn>[2]): { topReworkedFiles: ReworkedFile[]; coachingNotes: string[] } {
   const topReworkedFiles = aggregateFileChurn(projects, undefined, placeOf)
-  const corrections = scanUserCorrections(projects)
-  const coachingNotes = buildCoachingNotes({
-    worstOneShot: worstOneShotCategory(projects),
-    corrections: corrections.corrections,
-    correctionRate: corrections.correctionRate,
-    topReworkedFile: topReworkedFiles[0] ?? null,
-    medianTimeToFirstEditMs: medianTimeToFirstEditMs(projects),
-  })
-  return { topReworkedFiles, coachingNotes }
+  return { topReworkedFiles, coachingNotes: coachingNotesOf(projects, topReworkedFiles) }
 }
 
 const SESSION_NAME_ROOM = 40

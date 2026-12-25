@@ -273,3 +273,9 @@ export function buildCoachingNotes(input: CoachingInput): string[] {
 
   return notes.slice(0, 3)
 }
+
+/// The notes for what these projects show.
+export function coachingNotesOf(projects: ProjectSummary[], churn: ReworkedFile[] = aggregateFileChurn(projects)): string[] {
+  const { corrections, correctionRate } = scanUserCorrections(projects)
+  return buildCoachingNotes({ worstOneShot: worstOneShotCategory(projects), corrections, correctionRate, topReworkedFile: churn[0] ?? null, medianTimeToFirstEditMs: medianTimeToFirstEditMs(projects) })
+}

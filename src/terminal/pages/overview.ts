@@ -9,7 +9,7 @@ import { drawLines, heightOf, type Line, linesOf, longPage } from '../panels/lon
 import { planPanel, plansAtHand } from '../panels/plans.js'
 import { sessionPanel } from '../panels/sessions.js'
 import { splitPanel, splitRowsOf } from '../panels/splits.js'
-import { ACTION_MEASURES, measurePanel, measureRows } from '../panels/work.js'
+import { actionMeasures, measurePanel, measureRows } from '../panels/work.js'
 import type { PanelId, SplitId } from '../state.js'
 
 const TILE_HEIGHT = 3, TILES_TALL_FROM = 32
@@ -34,11 +34,11 @@ function stripLines(ctx: Context, width: number): Line[] {
 
 /// What was used, under whatever a page starts with. The sessions take the lines that are left.
 export function flow(ctx: Context, area: Area, name: string, first: Line[]): void {
-  const period = shownPeriod(ctx), shownSplits = SPLITS.filter(id => isShown(ctx, id)), measures = ACTION_MEASURES.filter(id => isShown(ctx, id)), across = area.w >= WIDTH.wide ? 4 : area.w >= WIDTH.paired ? 2 : 1
+  const period = shownPeriod(ctx), shownSplits = SPLITS.filter(id => isShown(ctx, id)), measures = actionMeasures(ctx).filter(id => isShown(ctx, id) && (id !== 'languages' || ctx.data.scope.provider !== 'all')), across = area.w >= WIDTH.wide ? 4 : area.w >= WIDTH.paired ? 2 : 1
   const rows = shownSplits.map(split => period ? splitRowsOf(ctx, period, split).rows.length : 3)
   const splits = linesOf(rows.map(count => ({ rows: Math.min(MOST_ROWS, count) + 1, draw: () => {} })), across)
     .map((line, i): Line => ({ ...line, parts: splitLine(shownSplits.slice(i * across, (i + 1) * across), area.w / across < NARROW_PANEL ? SHORT_BAR : LONGEST_BAR), ...(across === SPLITS.length && shownSplits.length === across ? { shares: SHARES } : {}) }))
-  const actions = linesOf(measures.map(id => ({ rows: Math.min(MOST_ACTIONS, measureRows(ctx, id)), draw: (own: Context, part: Area) => measurePanel(own, part, id, ACTIONS) })), across)
+  const actions = linesOf(measures.map(id => ({ rows: Math.min(MOST_ACTIONS, measureRows(ctx, id)), draw: (own: Context, part: Area) => measurePanel(own, part, id, ACTIONS) })), across === SPLITS.length ? Math.max(1, measures.length) : across)
   const others = heightOf(first) + heightOf(splits) + heightOf(actions), sessions = isShown(ctx, 'sessions') ? Math.max(Math.min(LEAST_SESSIONS, listedSessions(ctx).length || 1) + 2, area.h - others) : 0
   // Without the sessions the lines left go to the lists above that have more to show.
   let left = sessions ? 0 : Math.max(0, area.h - others)

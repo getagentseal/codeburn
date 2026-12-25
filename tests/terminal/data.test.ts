@@ -10,6 +10,7 @@ import { getDateRange } from '../../src/cli-date.js'
 import { type Data, dayBeside, emptyData, EVERYTHING, type Need, needs, periodNeed, type Scope } from '../../src/terminal/data/data.js'
 import { insightOf } from '../../src/terminal/data/insight.js'
 import { inBucket, periodView, withSessionDetails } from '../../src/terminal/data/period.js'
+import { reportView } from '../../src/terminal/data/report.js'
 import { limitView, modelOf, newerPlans, type PlanReading, planViews, readPlansFrom, windowSeconds, withToolsInUse } from '../../src/terminal/data/plans.js'
 import { Server } from '../../src/terminal/data/server.js'
 import { Store } from '../../src/terminal/data/store.js'
@@ -104,6 +105,12 @@ describe('a period', () => {
     expect(sessionList.find(session => session.id === 'y')).toMatchObject({ project: 'place', cost: 0 })
     expect(rows.project.find(row => row.name === 'atlas')!.tokens!.sum).toBe(2 * 1_980_000)
     expect(rows.project.find(row => row.name !== 'atlas')!.tokens).toBeNull()
+  })
+
+  it('takes the languages, the tips, the speed and the overhead from the full report, also from one that has none', () => {
+    const report = { shellCommands: [{ name: 'git', calls: 4 }], tools: [{ name: 'Bash', calls: 9 }, { name: 'lang:css', calls: 2 }], models: [{ name: 'GPT-5.5', tokensPerSecond: 41.3 }, { name: 'Opus 4.8', tokensPerSecond: null }], projects: [{ path: '/w/atlas', contextTokens: 10_400 }, { path: 'x' }] }
+    expect(reportView({ ...report, coachingNotes: ['Read first.'] })).toEqual({ shell: report.shellCommands, languages: [{ name: 'css', calls: 2 }], tips: ['Read first.'], speed: new Map([['GPT-5.5', 41.3]]), overhead: new Map([['/w/atlas', 10_400]]) })
+    expect(reportView({ shellCommands: [], tools: [], models: [{ name: 'Opus 4.8' }], projects: [{ path: '/w/atlas' }] })).toEqual({ shell: [], languages: [], tips: [], speed: new Map(), overhead: new Map() })
   })
 
   it('names a session without a title by its first prompt, also beyond the costliest ones', () => {
@@ -302,7 +309,7 @@ describe('what to ask for', () => {
 
   it('asks for one day by its date, and only once', () => {
     const list = ask({ period: 'day:2026-03-17' }, fullData()), own = list.filter(need => need.key.endsWith('day:2026-03-17'))
-    expect(own.map(need => need.key)).toEqual(['period:day:2026-03-17', 'details:day:2026-03-17', 'shell:day:2026-03-17'])
+    expect(own.map(need => need.key)).toEqual(['period:day:2026-03-17', 'details:day:2026-03-17', 'report:day:2026-03-17'])
     for (const need of own) { expect(need.args.join(' ')).toContain('--from 2026-03-17 --to 2026-03-17'); expect(need.maxAge).toBe(Infinity) }
     const taken = own[0]!.take(emptyData(), payload(), NOW)
     expect(taken.periods!['day:2026-03-17']).toMatchObject({ id: 'day:2026-03-17', change: { than: 'the day before' } })
@@ -366,7 +373,7 @@ describe('what to ask for', () => {
     const data = fullData({ periods: { ...fullData().periods, today: periodView('today', idle)! } }), week = ask({}, data).find(need => need.key === 'period:week')!
     expect(week.maxAge).toBeLessThan(Infinity)
     expect(needs(initialState(), data, { small: true, session: null, now: NOW }).find(need => need.key === 'period:week')!.maxAge).toBeLessThan(Infinity)
-    expect(keys(needs(initialState(), data, { small: false, session: null, now: NOW }))).toContain('shell:week')
+    expect(keys(needs(initialState(), data, { small: false, session: null, now: NOW }))).toContain('report:week')
   })
 })
 

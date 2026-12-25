@@ -18,7 +18,7 @@ import { exitAfterCacheCleanup } from './session-cache.js'
 import { getAllProviders, safeDiscoverSessions } from './providers/index.js'
 import { classHeaderLine, classTotals, findingBasis, findingClass, findingUSD, scanAndDetect, totalSavingsUSD, type FindingClass, type WasteFinding, type WasteAction, type OptimizeResult } from './optimize.js'
 import { appliedFixGlyph, formatAppliedFix, type AppliedFix } from './act/types.js'
-import { aggregateFileChurn, buildCoachingNotes, computePricingCoverage, medianTimeToFirstEditMs, scanUserCorrections, worstOneShotCategory, type ReworkedFile } from './workflow-insights.js'
+import { aggregateFileChurn, coachingNotesOf, computePricingCoverage, medianTimeToFirstEditMs, scanUserCorrections, type ReworkedFile } from './workflow-insights.js'
 import { estimateContextBudget, type ContextBudget } from './context-budget.js'
 import { dateKey } from './day-aggregator.js'
 import { behavioralCallCount } from './behavioral-weight.js'
@@ -1265,20 +1265,6 @@ export function buildWorkflowRows(data: WorkflowPanelData): WorkflowRow[] {
   return rows
 }
 
-/// Coaching notes for the footer, over the same inputs as the report's workflow
-/// section. Empty when no signal crosses a threshold.
-export function computeCoachingNotes(projects: ProjectSummary[]): string[] {
-  const corrections = scanUserCorrections(projects)
-  const churn = aggregateFileChurn(projects)
-  return buildCoachingNotes({
-    worstOneShot: worstOneShotCategory(projects),
-    corrections: corrections.corrections,
-    correctionRate: corrections.correctionRate,
-    topReworkedFile: churn[0] ?? null,
-    medianTimeToFirstEditMs: medianTimeToFirstEditMs(projects),
-  })
-}
-
 /// Picks the note to show for a rotation tick. Null when there are no notes.
 export function selectRotatingNote(notes: string[], tick: number): string | null {
   if (notes.length === 0) return null
@@ -1739,7 +1725,7 @@ export function InteractiveDashboard({ initialProjects, initialDailyHistoryProje
   const currentReloadRef = useRef<{ period: Period; provider: string; day: string | null } | null>(null)
   const pendingReloadRef = useRef<{ period: Period; provider: string; day: string | null; background: boolean } | null>(null)
   const findingCount = optimizeResult?.findings.length ?? 0
-  const coachingNotes = useMemo(() => computeCoachingNotes(projects), [projects])
+  const coachingNotes = useMemo(() => coachingNotesOf(projects), [projects])
 
   useEffect(() => {
     if (coachingNotes.length <= 1) return

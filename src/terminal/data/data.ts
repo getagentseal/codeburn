@@ -13,8 +13,9 @@ import { dayOf, dayPeriod, type PeriodId, type State } from '../state.js'
 import type { ComputerView } from './computer.js'
 import { isRead } from './history.js'
 import { type Insight, insightOf } from './insight.js'
-import { type PeriodView, periodView, type SessionDetailRow, type SessionView, type Tokens, type Usage, withSessionDetails } from './period.js'
+import { type PeriodView, periodView, type SessionDetailRow, type SessionView, type Tokens, withSessionDetails } from './period.js'
 import type { PlanReading } from './plans.js'
+import { type ReportView, reportView } from './report.js'
 
 export type DayUse = {
   cost: number
@@ -31,7 +32,7 @@ export type Data = {
   money: Money
   periods: Partial<Record<PeriodId, PeriodView>>
   details: Partial<Record<PeriodId, SessionDetailRow[]>>
-  shell: Partial<Record<PeriodId, Usage[]>>
+  reports: Partial<Record<PeriodId, ReportView>>
   /// Each stored day, whatever period is on screen.
   daily: ReadonlyMap<string, DayUse>
   /// Cost of each hour of the day before `today`.
@@ -75,7 +76,7 @@ export const isPart = (scope: Scope): boolean => scope.provider !== 'all' || isP
 
 export function emptyData(scope: Scope = EVERYTHING): Data {
   return {
-    money: createMoney({ symbol: '$', rate: 1, digits: 2 }), periods: {}, details: {}, shell: {}, daily: new Map(), yesterday: null, live: null, firstDay: null, tools: null, readAt: {}, plans: [], computer: null,
+    money: createMoney({ symbol: '$', rate: 1, digits: 2 }), periods: {}, details: {}, reports: {}, daily: new Map(), yesterday: null, live: null, firstDay: null, tools: null, readAt: {}, plans: [], computer: null,
     findings: null, models: null, comparisons: {}, insights: {}, history: null, empty: false, scope, failures: {},
   }
 }
@@ -166,10 +167,10 @@ function detailsNeed(period: PeriodId, scope: Scope, maxAge: number): Need {
   }
 }
 
-function shellNeed(period: PeriodId, scope: Scope, maxAge: number): Need {
+function reportNeed(period: PeriodId, scope: Scope, maxAge: number): Need {
   return {
-    key: `shell:${period}`, maxAge, args: ['report', '--format', 'json', ...periodArgs(period, scope), ...scopeArgs(scope)],
-    take: (data, answer) => ({ shell: { ...data.shell, [period]: (answer as { shellCommands: Usage[] }).shellCommands } }),
+    key: `report:${period}`, maxAge, args: ['report', '--format', 'json', ...periodArgs(period, scope), ...scopeArgs(scope)],
+    take: (data, answer) => ({ reports: { ...data.reports, [period]: reportView(answer) } }),
   }
 }
 
@@ -245,7 +246,7 @@ export function needs(state: State, data: Data, view: { small: boolean; session:
   if (state.chart === 'total' && period === 'today') list.push(yesterdayNeed(scope, view.now))
   if (isRead(period, data)) {
     if (page === 'sessions' || page === 'overview' || page === 'live' || page === 'breakdown') list.push(fresh(detailsNeed(period, scope, itsLists)))
-    if ((page === 'overview' && !state.hidden.includes('shell')) || (page === 'breakdown' && state.tab === 'actions')) list.push(fresh(shellNeed(period, scope, itsLists)))
+    if (page === 'overview' || page === 'breakdown') list.push(fresh(reportNeed(period, scope, itsLists)))
   }
   list.push(...AHEAD.filter(id => isRead(id, data)).map(id => read(id, Infinity)))
   // They take longest, and whatever a person opens meanwhile has to wait for them.

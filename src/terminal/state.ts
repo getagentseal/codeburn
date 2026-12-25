@@ -17,7 +17,7 @@ export type BreakdownTab = SplitId | 'day' | 'actions' | 'other'
 export const BREAKDOWN_TABS: readonly BreakdownTab[] = [...SPLITS, 'day', 'actions', 'other']
 
 /// What the Overview shows below its figures, in its order. Each can be hidden.
-export const PANELS = ['chart', 'plans', 'project', 'model', 'work', 'tool', 'sessions', 'tools', 'shell', 'servers', 'skills'] as const
+export const PANELS = ['chart', 'plans', 'project', 'model', 'work', 'tool', 'sessions', 'tools', 'shell', 'servers', 'skills', 'languages', 'tips'] as const
 export type PanelId = typeof PANELS[number]
 
 export type SessionFilter = { project?: string; model?: string; tool?: string }

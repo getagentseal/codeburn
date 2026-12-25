@@ -7,7 +7,7 @@ import type { PlanView } from './data/plans.js'
 import { clock, dateOf, dayMonth, moment, percent } from './draw/numbers.js'
 import { bar, chip, panel, paragraph } from './draw/parts.js'
 import { type Area, type Characters, type Click, contains, Screen } from './draw/screen.js'
-import { textWidth } from './draw/text.js'
+import { textWidth, wrap } from './draw/text.js'
 import type { Theme } from './draw/theme.js'
 import { findBox } from './overlays/find.js'
 import { fixedBox, goneBox, helpBox, planBox } from './overlays/boxes.js'
@@ -23,7 +23,7 @@ import { plansPage } from './pages/plans.js'
 import { sessionsPage } from './pages/sessions.js'
 import { lowPage, narrowPage } from './pages/small.js'
 import { welcomePage } from './pages/welcome.js'
-import { type Context, HEIGHT, isSmall, nameOfPeriod, onlyTool, sessionByKey, WIDTH } from './panels/context.js'
+import { type Context, HEIGHT, isSmall, nameOfPeriod, onlyTool, sessionByKey, shownReport, WIDTH } from './panels/context.js'
 import { headline, needsHeadline } from './panels/headline.js'
 import { runningSessions } from './panels/live.js'
 import { pageWheel } from './panels/long.js'
@@ -59,11 +59,11 @@ export function frame(given: State, data: Data, view: View): Screen {
   else if (small) hidden = data.empty ? welcomePage(ctx, body) : lowPage(ctx, body)
   else {
     topBar(ctx)
-    const line = height >= 30 ? 2 : 1, isSaid = !loading && needsHeadline(ctx), top = isSaid ? line + 1 : line, page = { x: 0, y: top, w: width, h: height - 1 - top }
+    const line = height >= 30 ? 2 : 1, isSaid = !loading && needsHeadline(ctx), top = isSaid ? line + 1 : line, tips = loading ? 0 : tipLines(ctx), page = { x: 0, y: top, w: width, h: height - 1 - top - tips }
     if (isSaid) headline(ctx, { ...body, y: line, h: 1 })
     if (loading) loadingPage(ctx, page, loading)
     else if (data.empty && state.page !== 'plans') welcomePage(ctx, page)
-    else PAGES[state.page](ctx, page)
+    else { PAGES[state.page](ctx, page); if (tips) tipOfNow(ctx, { x: 1, y: height - 1 - tips, w: width - 2, h: tips }) }
   }
 
   overlay(ctx)
@@ -72,6 +72,20 @@ export function frame(given: State, data: Data, view: View): Screen {
   const click = pointed ?? clickAt(screen, state)
   if (click) screen.highlight(click)
   return screen
+}
+
+const TIP = 'tip ', TIP_EVERY = 12_000, MOST_TIP_LINES = 2
+
+/// How many lines the longest tip takes, so that nothing moves when the next one comes.
+function tipLines(ctx: Context): number {
+  const { screen: { width, height }, state, data } = ctx, tips = shownReport(ctx)?.tips
+  return state.page !== 'overview' || height < 30 || data.empty || !tips?.length || state.hidden.includes('tips') ? 0
+    : Math.min(MOST_TIP_LINES, Math.max(...tips.map(tip => wrap(tip, width - 2 - TIP.length).length)))
+}
+
+function tipOfNow(ctx: Context, area: Area): void {
+  const { tips } = shownReport(ctx)!, x = ctx.screen.put(area.x, area.y, TIP, 'orange', { bold: true })
+  paragraph(ctx.screen, { ...area, x, w: area.w - TIP.length }, tips[Math.floor(ctx.now.getTime() / TIP_EVERY) % tips.length]!, 'sub')
 }
 
 /// What the mouse is over, or what the arrow keys chose.

@@ -12,12 +12,12 @@ import { encodeLine } from '../../src/terminal/io/paint.js'
 import { isSmall } from '../../src/terminal/panels/context.js'
 import { allProviderNames, providerDisplayName } from '../../src/providers/index.js'
 import { BREAKDOWN_TABS, initialState, type MenuId, PAGES, type PanelId, PANELS, reduce, type State, SESSIONS_LIST } from '../../src/terminal/state.js'
-import { at, fullData, type Made, NOW, payload, PLANS, SESSIONS } from './fixture.js'
+import { at, fullData, type Made, NOW, payload, PLANS, REPORT, SESSIONS } from './fixture.js'
 
 const DATA = fullData()
-type Look = { theme?: ThemeId; depth?: 'none' | '16' | '256' | 'full'; background?: string | null; plain?: boolean }
-function draw(change: Partial<State>, width: number, height: number, data: Data = DATA, { theme = 'ember', depth = 'full', background = '#1d1f27', plain = false }: Look = {}): Screen {
-  return frame({ ...initialState(), ...change }, data, { width, height, theme: createTheme(theme, depth, background), chars: plain ? PLAIN_CHARACTERS : FULL_CHARACTERS, now: NOW, plans: planViews(data.plans, NOW), mouse: true })
+type Look = { theme?: ThemeId; depth?: 'none' | '16' | '256' | 'full'; background?: string | null; plain?: boolean; now?: Date }
+function draw(change: Partial<State>, width: number, height: number, data: Data = DATA, { theme = 'ember', depth = 'full', background = '#1d1f27', plain = false, now = NOW }: Look = {}): Screen {
+  return frame({ ...initialState(), ...change }, data, { width, height, theme: createTheme(theme, depth, background), chars: plain ? PLAIN_CHARACTERS : FULL_CHARACTERS, now, plans: planViews(data.plans, now), mouse: true })
 }
 const lines = (screen: Screen): string => screen.text().join('\n')
 
@@ -52,14 +52,14 @@ function expectSound(screen: Screen, name: string): void {
 
 /// Goes along the edges of every box: both sides go down to the same line, and boxes beside each other touch.
 function openBoxes(screen: Screen): string[] {
-  const faults: string[] = [], at = (x: number, y: number): string => screen.cells[y]?.[x]?.text ?? ''
+  const faults: string[] = [], at = (x: number, y: number): string => screen.cells[y]?.[x]?.text ?? '', tip = screen.text().findIndex(line => line.startsWith(' tip ')), last = tip < 0 ? screen.height - 1 : tip
   for (let y = 0; y < screen.height; y++) for (let x = 0; x < screen.width; x++) {
     if (at(x, y) !== '╭') continue
     let end = x + 1, bottom = y + 1
     while (end < screen.width && at(end, y) !== '╮' && at(end, y) !== '╭') end++
-    // The last line of the window is not part of the page, and a long page goes on below it.
-    while (bottom < screen.height - 1 && at(x, bottom) === '│' && /[│┃]/.test(at(end, bottom))) bottom++
-    if (at(end, y) !== '╮' || !(bottom === screen.height - 1 || (at(x, bottom) === '╰' && at(end, bottom) === '╯'))) faults.push(`the box at ${x},${y} is open at ${bottom}`)
+    // The last line of the window and the tip above it are not part of the page, and a long page goes on below them.
+    while (bottom < last && at(x, bottom) === '│' && /[│┃]/.test(at(end, bottom))) bottom++
+    if (at(end, y) !== '╮' || !(bottom === last || (at(x, bottom) === '╰' && at(end, bottom) === '╯'))) faults.push(`the box at ${x},${y} is open at ${bottom}`)
     if (end + 1 < screen.width && !/^[╭┃│ ]$/.test(at(end + 1, y))) faults.push(`${JSON.stringify(at(end + 1, y))} stands beside the box at ${x},${y}`)
   }
   return faults
@@ -438,7 +438,7 @@ describe('plans', () => {
 })
 
 describe('a window of any size', () => {
-  const OWN = DATA.periods.today!, FULL = { ...DATA, shell: { today: [{ name: 'npm', calls: 5 }, { name: 'git', calls: 3 }] } }
+  const OWN = DATA.periods.today!, FULL = { ...DATA, reports: { today: { ...REPORT, shell: [{ name: 'npm', calls: 5 }, { name: 'git', calls: 3 }] } } }
   const TABLES = ['Plans', 'By project', 'By model', 'By activity', 'By tool', 'Sessions', 'Agent tools', 'Shell commands', 'MCP servers', 'Skills and agents']
   /// In the order of `PANELS`. A figure is named Sessions too, so that one is told by its rows.
   const TITLES = [/By hour/, /─ Plans ─/, /By project/, /By model/, /By activity/, /By tool/, /Fix the login redirect/, /Agent tools/, /Shell commands/, /MCP servers/, /Skills and agents/]
@@ -491,8 +491,8 @@ describe('a window of any size', () => {
   })
 
   it('leaves nothing out of the lists that have no other page', () => {
-    const shell = { today: Array.from({ length: 40 }, (_, i) => ({ name: `command-${i}-`, calls: 90 - i })) }, skills = Array.from({ length: 25 }, (_, i) => ({ name: `helper-${i}-`, cost: 30 - i, calls: 3 })), accounts = skills.map((_, i) => ({ name: `account-${i}-`, cost: 1 }))
-    const data = { ...FULL, shell, periods: { ...DATA.periods, today: { ...OWN, skills, accounts } } }
+    const reports = { today: { ...REPORT, shell: Array.from({ length: 40 }, (_, i) => ({ name: `command-${i}-`, calls: 90 - i })) } }, skills = Array.from({ length: 25 }, (_, i) => ({ name: `helper-${i}-`, cost: 30 - i, calls: 3 })), accounts = skills.map((_, i) => ({ name: `account-${i}-`, cost: 1 }))
+    const data = { ...FULL, reports, periods: { ...DATA.periods, today: { ...OWN, skills, accounts } } }
     for (const [width, height] of [[80, 20], [120, 24], [56, 14]] as const) {
       for (const [tab, name, count] of [['actions', 'command', 40], ['actions', 'helper', 25], ['other', 'account', 25]] as const) {
         const { wheels } = draw({ page: 'breakdown', tab }, width, height, data), at = `${tab} at ${width} by ${height}`
@@ -875,6 +875,40 @@ describe('what the old dashboard said', () => {
     expect(text).toMatch(/explorer +9x +[$]1[.]10[^]*review +4x +[$]1[.]00/)
     const part = periodView('today', payload({ unpriced: ['local-model'] }))!
     expect(lines(draw({}, 160, 50, { ...DATA, periods: { ...DATA.periods, today: part } }))).toContain(' ~$2.50 each ')
+  })
+})
+
+describe('what only the full report says', () => {
+  const TIPS = ['One-shot rate on Coding is 61% over 40 edit turns. Add the constraints up front.', 'src/map.ts was reworked across 5 sessions (31 edits).']
+  const OWN = { ...REPORT, languages: [{ name: 'typescript', calls: 12 }, { name: 'css', calls: 3 }], tips: TIPS, speed: new Map([['Opus 4.8', 41.26]]), overhead: new Map([[DATA.periods.today!.rows.project[0]!.key!, 23_400]]) }
+  const data = { ...DATA, reports: { today: OWN } }, later = (seconds: number): Date => new Date(Math.ceil(NOW.getTime() / 24_000) * 24_000 + seconds * 1000)
+
+  it('stands beside its model and its project, and leaves first where there is no room', () => {
+    expect(lines(draw({ page: 'breakdown', tab: 'model' }, 170, 45, data))).toMatch(/tok[/]s +calls [^]*Opus 4[.]8 .* 41[.]3 .*[^]*41[.]3 tokens a second/)
+    expect(lines(draw({ page: 'breakdown', tab: 'project' }, 170, 45, data))).toMatch(/overhead +sessions [^]* 23[.]4K [^]*~23[.]4K tokens before the first prompt/)
+    for (let width = 56; width <= 170; width++) for (const head of draw({}, width, 45, data).text().filter(line => line.includes('tok/s'))) expect(head, String(width)).toContain('1-shot')
+    expect(lines(draw({ page: 'breakdown', tab: 'model' }, 170, 45, { ...DATA, reports: {} }))).not.toContain('tok/s')
+  })
+
+  it('is a tip above the last line, another one after a while, and nothing moves', () => {
+    const at = (seconds: number, change: Partial<State> = {}, width = 170, height = 45): string[] => draw(change, width, height, data, { now: later(seconds) }).text()
+    expect(at(1).at(-2)).toMatch(/^ tip One-shot rate on Coding is 61% .* up front[.]/)
+    expect(at(13).at(-2)).toMatch(/^ tip src[/]map[.]ts was reworked/)
+    expect(at(1).at(-3)).toBe(at(13).at(-3))
+    // The longest one takes two lines here, so the short one gets them as well.
+    expect(at(1, {}, 76).at(-3)).toMatch(/^ tip One-shot rate/)
+    expect(at(13, {}, 76).at(-3)).toMatch(/^ tip src[/]map[.]ts/)
+    for (const none of [at(1, { hidden: ['tips'] }), at(1, { page: 'sessions' }), at(1, {}, 170, 29)]) expect(none.join()).not.toContain(' tip ')
+  })
+
+  it('are languages on Breakdown, and on the first page once their tool is chosen', () => {
+    expect(lines(draw({ page: 'breakdown', tab: 'actions' }, 160, 50, data))).toMatch(/─ Languages ─[^]*typescript +12/)
+    expect(lines(draw({}, 160, 60, data))).not.toContain('Languages')
+    const chosen = { ...data, scope: { ...data.scope, provider: 'grok' } }
+    expect(lines(draw({}, 160, 60, chosen))).toMatch(/─ Agent tools ─.*─ Skills and agents ─.*─ Languages ─/)
+    const menu: Partial<State> = { hidden: ['tools', 'languages'], overlay: { kind: 'menu', menu: 'panels' } }
+    expect(lines(draw(menu, 160, 60, chosen))).toMatch(/Skills and agents[^]*Languages[^]*Tips[^]*Show all/)
+    expect(lines(draw(menu, 160, 60, data))).not.toContain('Languages')
   })
 })
 

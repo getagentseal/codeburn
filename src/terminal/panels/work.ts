@@ -1,13 +1,12 @@
 /// What the agents did, and the smaller figures of today's dashboard.
 
-import { shownPeriodId } from '../data/data.js'
 import type { PeriodView } from '../data/period.js'
 import { compact, count, duration, percent } from '../draw/numbers.js'
 import { list, panel } from '../draw/parts.js'
 import type { Area } from '../draw/screen.js'
 import type { Tone } from '../draw/theme.js'
 import type { Action } from '../state.js'
-import { amount, atLeast, type Context, shownPeriod, waiting } from './context.js'
+import { amount, atLeast, type Context, shownPeriod, shownReport, waiting } from './context.js'
 
 type Measure = {
   title: string
@@ -25,9 +24,10 @@ const costs = (ctx: Context, { atLeast }: PeriodView, rows: Array<{ name: string
 
 const MEASURES = {
   tools: { title: 'Agent tools', tone: 'teal', unit: 'calls', cut: 10, rows: (_, period) => calls(period.tools) },
-  shell: { title: 'Shell commands', tone: 'amber', unit: 'calls', rows: ctx => { const rows = ctx.data.shell[shownPeriodId(ctx)]; return rows ? calls(rows) : null } },
+  shell: { title: 'Shell commands', tone: 'amber', unit: 'calls', rows: ctx => { const report = shownReport(ctx); return report && calls(report.shell) } },
   servers: { title: 'MCP servers', tone: 'pink', unit: 'calls', cut: 10, rows: (_, period) => calls(period.servers) },
   skills: { title: 'Skills and agents', tone: 'violet', unit: 'cost', rows: (ctx, period) => costs(ctx, period, period.skills) },
+  languages: { title: 'Languages', tone: 'orange', unit: 'answers', rows: ctx => { const report = shownReport(ctx); return report && calls(report.languages) } },
   tokens: {
     title: 'Tokens', tone: 'blue', unit: 'all tools', rows: (ctx, { tokens, tokensAtLeast: least }) => [['Read again', tokens.read], ['Kept for reuse', tokens.written], ['New input', tokens.input], ['Answers', tokens.output]]
       .map(([name, value]) => ({ name: name as string, value: value as number, text: least && !value ? '?' : atLeast(ctx, least) + compact(value as number) })),
@@ -36,7 +36,9 @@ const MEASURES = {
 } satisfies Record<string, Measure>
 
 export type MeasureId = keyof typeof MEASURES
-export const ACTION_MEASURES = ['tools', 'shell', 'servers', 'skills'] satisfies MeasureId[]
+const ACTION_MEASURES = ['tools', 'shell', 'servers', 'skills'] satisfies MeasureId[]
+export const hasLanguages = (ctx: Context): boolean => Boolean(shownReport(ctx)?.languages.length)
+export const actionMeasures = (ctx: Context): Array<typeof ACTION_MEASURES[number] | 'languages'> => hasLanguages(ctx) ? [...ACTION_MEASURES, 'languages'] : ACTION_MEASURES
 export const OTHER_MEASURES: MeasureId[] = ['tokens', 'accounts']
 
 export const measureTitle = (id: MeasureId): string => MEASURES[id].title
@@ -47,7 +49,7 @@ export const measureRows = (ctx: Context, id: MeasureId): number => { const peri
 export function measurePanel(ctx: Context, area: Area, id: MeasureId, open?: { action: Action; tip: string }): void {
   const { screen, state } = ctx, measure: Measure = MEASURES[id], period = shownPeriod(ctx), rows = period && measure.rows(ctx, period), scroll = `measure-${id}`
   const room = panel(screen, area, measure.tone, { title: measure.title, open, note: rows?.length ? (!open && measure.cut && rows.length >= measure.cut ? `first ${measure.cut}, ` : '') + measure.unit : '' })
-  if (!rows) { waiting(ctx, room, id === 'shell' && period ? `shell:${period.id}` : `period:${state.period}`); return }
+  if (!rows) { waiting(ctx, room, (id === 'shell' || id === 'languages') && period ? `report:${period.id}` : `period:${state.period}`); return }
   const most = Math.max(...rows.map(row => row.value), 0)
   if (!rows.length || (!most && !rows.some(row => row.times))) { screen.put(room.x, room.y, 'None used', 'sub'); return }
   list(screen, room, rows, {

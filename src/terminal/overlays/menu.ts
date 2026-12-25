@@ -7,7 +7,7 @@ import { textWidth } from '../draw/text.js'
 import { THEME_IDS, THEMES } from '../draw/theme.js'
 import { type Context, nameOfPeriod, onlyTool, shownPeriod } from '../panels/context.js'
 import { SPLIT_TITLES } from '../panels/splits.js'
-import { measureTitle } from '../panels/work.js'
+import { hasLanguages, measureTitle } from '../panels/work.js'
 import { type Action, type MenuId, type PanelId, PANELS, PERIODS, showTool } from '../state.js'
 import { coverPage } from './box.js'
 
@@ -19,6 +19,7 @@ const panelName = (id: PanelId): string => {
     case 'chart': return 'Cost over time'
     case 'plans': return 'Plans'
     case 'sessions': return 'Sessions'
+    case 'tips': return 'Tips'
     case 'project': case 'model': case 'work': case 'tool': return SPLIT_TITLES[id]
     default: return measureTitle(id)
   }
@@ -49,7 +50,7 @@ export function menuChoices(ctx: Context, menu: MenuId): Choice[] {
       ]
     }
     case 'panels': return [
-      ...PANELS.map((id): Choice => {
+      ...PANELS.filter(id => id !== 'languages' || (hasLanguages(ctx) && data.scope.provider !== 'all')).map((id): Choice => {
         const isHidden = state.hidden.includes(id), name = panelName(id)
         return { name, action: { do: 'hide', hidden: PANELS.filter(other => other === id ? !isHidden : state.hidden.includes(other)) }, chosen: !isHidden, tip: `${isHidden ? 'Show' : 'Hide'} ${name}`, isFaint: isHidden }
       }),

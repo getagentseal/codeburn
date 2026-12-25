@@ -10,7 +10,7 @@ import { amount, atLeast, byTokens, type Context, fullSize, knowsModels, session
 import { drawLines, heightOf, type Line, linesOf, longPage } from '../panels/long.js'
 import { sessionPanel, tokenFigure } from '../panels/sessions.js'
 import { canFilter, changeText, type Fact, isFilterable, SPLIT_TONES, splitFacts, splitPanel, splitRowId, splitRowName, splitRowsOf } from '../panels/splits.js'
-import { ACTION_MEASURES, measurePanel, measureRows, OTHER_MEASURES, WORKFLOW_ROWS, workflowPanel } from '../panels/work.js'
+import { actionMeasures, measurePanel, measureRows, OTHER_MEASURES, WORKFLOW_ROWS, workflowPanel } from '../panels/work.js'
 import { type BreakdownTab, BREAKDOWN_TABS, type SplitId } from '../state.js'
 import { dayPage } from './days.js'
 
@@ -71,7 +71,7 @@ function tabsOf(active: BreakdownTab, width: number): Array<{ label: string; act
 }
 
 function measures(ctx: Context, area: Area, tab: 'actions' | 'other'): void {
-  const { screen } = ctx, ids = tab === 'actions' ? [...ACTION_MEASURES, 'workflow' as const] : OTHER_MEASURES
+  const { screen } = ctx, ids = tab === 'actions' ? [...actionMeasures(ctx), 'workflow' as const] : OTHER_MEASURES
   const tabs = tabsOf(tab, area.w), pad = tabs.reduce((sum, { label }) => sum + textWidth(label) + 2, 0) > area.w - 4 ? '' : ' '
   let x = area.x + 2
   for (const { label, active, action } of tabs) {
@@ -107,7 +107,7 @@ function rowDetails(ctx: Context, area: Area, period: PeriodView, split: SplitId
 
   const own = sessionsOf(ctx, period, split, row)
   const complete = period.sessionCount === period.sessionList.length, known = split !== 'model' || knowsModels(ctx, period)
-  const facts: Fact[] = [...(inTokens && row.cost ? [[amount(ctx, row), 'at API prices'] as Fact] : []), ...splitFacts(period, split, row, countOrCompact), ...(own?.length && complete && known ? [[String(own.length), own.length === 1 ? 'session' : 'sessions'] as Fact] : [])]
+  const facts: Fact[] = [...(inTokens && row.cost ? [[amount(ctx, row), 'at API prices'] as Fact] : []), ...splitFacts(ctx, period, split, row, countOrCompact), ...(own?.length && complete && known ? [[String(own.length), own.length === 1 ? 'session' : 'sessions'] as Fact] : [])]
   const next = factLines(ctx, { ...room, y, h: end - y }, facts)
   y = next > y && room.h >= 8 ? next + 1 : next
   if (!own || y >= end) return
