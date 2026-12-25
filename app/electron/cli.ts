@@ -109,8 +109,8 @@ const MAX_SERVE_FRAME_BYTES = 4 * MAX_OUTPUT_BYTES
 class ServeAnswerTooLarge extends CliError {
   constructor() { super('too-large', `codeburn serve produced more than ${MAX_OUTPUT_BYTES} bytes`) }
 }
-/** A background read whose selection left the screen before it was sent. Not a
- *  failure: nothing ran, so nothing retries, falls back or counts it. */
+/** A read whose selection left the screen before it was sent. Not a failure:
+ *  nothing ran, so nothing retries, falls back or counts it. */
 export class Superseded extends CliError {
   constructor() { super('superseded', 'codeburn read superseded') }
 }
@@ -800,7 +800,7 @@ type QueuedServeRequest = {
   args: string[]
   timeoutMs: number
   onStderr?: (chunk: string) => void
-  /** One per caller. A read in the background, or one that waits for the usage database, is dropped only when all of them are stale. */
+  /** One per caller. A read that waits is dropped only when all of them are stale. */
   stales: Array<() => boolean>
   /** Somebody waits for it, also when it was asked in the background first. */
   interactive: boolean
@@ -1141,6 +1141,7 @@ class ServeClient {
   }
 
   private pump(): void {
+    this.interactive = this.interactive.filter(wanted)
     this.background = this.background.filter(wanted)
     this.forLater = this.forLater.filter(wanted)
     this.sayOlder()

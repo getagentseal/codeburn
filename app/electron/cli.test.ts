@@ -1797,7 +1797,7 @@ function fakeLaneResident(slowMs = 0): {
              while (!fs.existsSync(release)) await new Promise(resolve => setTimeout(resolve, 5));
            }
            if (request.args[0] === 'sessions') await new Promise(resolve => setTimeout(resolve, ${slowMs}));
-           process.stdout.write(JSON.stringify({ id: request.id, ok: true, output: JSON.stringify({ via: 'serve', generation, args: request.args }) }) + '\\n');
+           process.stdout.write(JSON.stringify({ id: request.id, ok: true, output: JSON.stringify(request.args.includes('--part') ? [] : { via: 'serve', generation, args: request.args }) }) + '\\n');
          }
        })();
      } else if (command === 'currency') {
@@ -1945,7 +1945,7 @@ describe('resident serve lanes', { timeout: 30_000 }, () => {
       return ((t ^ (t >>> 14)) >>> 0) / 4294967296
     }
     const pick = <T,>(items: T[]): T => items[Math.floor(random() * items.length)]!
-    type Caller = { interactive: boolean; argv: string[]; result: Promise<unknown> }
+    type Caller = { madeFor: string; argv: string[]; result: Promise<unknown> }
     type Flight = { argv: string; interactive: boolean; madeFor: string[]; callers: Caller[]; dropped: boolean }
 
     for (let round = 0; round < 300; round++) {
@@ -1956,40 +1956,40 @@ describe('resident serve lanes', { timeout: 30_000 }, () => {
       const sentBefore = resident.sent().length
 
       // A model of the rule: a read waits in its lane, joins share one flight, and
-      // every new flight pumps the lanes, dropping a background flight only when
-      // every one of its callers belongs to a selection no longer on screen.
+      // every new flight pumps the lanes, dropping a flight only when every one
+      // of its callers belongs to a selection no longer on screen. '*': to none.
       const flights: Flight[] = []
       const lanes: { interactive: Flight[]; background: Flight[] } = { interactive: [], background: [] }
       const callers: Array<Caller & { flight: Flight }> = []
       const pump = () => {
         for (const flight of flights) {
-          if (!flight.dropped && !flight.interactive && flight.madeFor.every(s => s !== onScreen)) flight.dropped = true
+          if (!flight.dropped && flight.madeFor.every(s => s !== '*' && s !== onScreen)) flight.dropped = true
         }
       }
       for (let op = 0; op < 8; op++) {
         if (random() < 0.3) { onScreen = pick(['S1', 'S2', 'S3']); continue }
         const interactive = random() < 0.4
         const argv = [pick(['compare', 'models', 'sessions']), '--seq', tag]
-        const madeFor = onScreen
+        const madeFor = interactive && random() < 0.5 ? '*' : onScreen
         let flight = flights.find(f => !f.dropped && f.argv === argv.join(' '))
         if (flight) {
-          if (!interactive) flight.madeFor.push(madeFor)
-          else if (!flight.interactive) {
+          flight.madeFor.push(madeFor)
+          if (interactive && !flight.interactive) {
             flight.interactive = true
             lanes.background.splice(lanes.background.indexOf(flight), 1)
             lanes.interactive.push(flight)
           }
         } else {
-          flight = { argv: argv.join(' '), interactive, madeFor: interactive ? [] : [madeFor], callers: [], dropped: false }
+          flight = { argv: argv.join(' '), interactive, madeFor: [madeFor], callers: [], dropped: false }
           flights.push(flight)
           lanes[interactive ? 'interactive' : 'background'].push(flight)
           pump()
         }
         const result = spawnCli(argv, interactive
-          ? { timeoutMs: 5_000 }
+          ? { timeoutMs: 5_000, ...(madeFor !== '*' && { left: () => onScreen !== madeFor }) }
           : { timeoutMs: 5_000, priority: 'background', stale: () => onScreen !== madeFor })
         result.catch(() => {})
-        callers.push({ interactive, argv, result, flight })
+        callers.push({ madeFor, argv, result, flight })
         flight.callers.push(callers[callers.length - 1]!)
       }
       onScreen = pick(['S1', 'S2', 'S3'])
@@ -2003,7 +2003,7 @@ describe('resident serve lanes', { timeout: 30_000 }, () => {
       outcomes.forEach((outcome, i) => {
         const caller = callers[i]!
         if (caller.flight.dropped) {
-          expect(caller.interactive, `round ${round}`).toBe(false)
+          expect(caller.madeFor, `round ${round}`).not.toMatch(/\*/)
           expect(outcome, `round ${round}`).toMatchObject({ status: 'rejected', reason: { kind: 'superseded' } })
         } else {
           expect(outcome, `round ${round}`).toMatchObject({ status: 'fulfilled', value: { via: 'serve', args: caller.argv } })
@@ -2015,16 +2015,56 @@ describe('resident serve lanes', { timeout: 30_000 }, () => {
     expect(readMaybe(resident.oneShotsFile)).toBe('')
   }, 120_000)
 
-  it('never drops the interactive poll, even when it carries a stale check', async () => {
+  it('never sends a waiting read somebody looked at once they left, and keeps one that has no such check or another caller', async () => {
     const resident = fakeLaneResident()
+    let onScreen = 'week'
+    const left = () => onScreen !== 'week'
     const { running } = await occupied(resident)
-    const poll = spawnCli(['status', '--poll'], { timeoutMs: 5_000, stale: () => true })
+    const forWeek = spawnCli(['sessions', '--period', 'week'], { timeoutMs: 5_000, left })
+    const settings = spawnCli(['status', '--settings'], { timeoutMs: 5_000 })
+    const shared = [spawnCli(['models', '--shared'], { timeoutMs: 5_000, left }), spawnCli(['models', '--shared'], { timeoutMs: 5_000 })]
+    onScreen = 'month'
 
     resident.release('running')
 
-    await expect(poll).resolves.toMatchObject({ via: 'serve' })
+    await expect(forWeek).rejects.toBeInstanceOf(Superseded)
+    await expect(settings).resolves.toMatchObject({ via: 'serve' })
+    for (const read of shared) await expect(read).resolves.toMatchObject({ via: 'serve' })
     await running
-    expect(resident.sent()).toContain('status --poll')
+    expect(resident.sent().slice(2)).toEqual(['status --settings', 'models --shared'])
+    expect(readMaybe(resident.oneShotsFile)).toBe('')
+  })
+
+  it('replay: quick clicks through periods and tools of Sessions leave no slices of the choices that are gone', async () => {
+    const originalFilter = process.env.CODEBURN_APP_FILTER
+    process.env.CODEBURN_APP_FILTER = ''
+    try {
+      const resident = fakeLaneResident(20)
+      startServe()
+      const handlers = createBridgeHandlers({ spawnCli, spawnCliAction, resolveCodeburnPath, getQuota: vi.fn(async () => []) })
+      type Answer = { ok: boolean; error?: { kind: string } }
+      const asked: Array<{ period: string; provider: string; answer: Promise<Answer> }> = []
+      const click = async (period: string, provider: string) => {
+        await handlers['codeburn:setSelection']!(period, provider)
+        asked.push({ period, provider, answer: handlers['codeburn:getSessionsContributions']!(period, provider) as Promise<Answer> })
+        await new Promise(resolve => setTimeout(resolve, 25))
+      }
+      // Its page shows the figures of today under any choice.
+      const settings = handlers['codeburn:getOverview']!('today', 'all') as Promise<Answer>
+      for (const period of ['month', 'all', 'week', 'lifetime', '30days', 'month', 'all', 'lifetime']) for (const provider of ['codex', 'claude']) await click(period, provider)
+      await click('week', 'all')
+
+      expect(await asked.at(-1)!.answer).toMatchObject({ ok: true })
+      expect(await settings).toMatchObject({ ok: true })
+      const slices = resident.sent().filter(line => line.includes('--contributions'))
+      expect(slices.filter(line => line.includes('--period week') && !line.includes('--provider'))).toHaveLength(8)
+      // Of a choice on screen for 25 ms two slices of 20 ms can be on their way. All of them would be 136.
+      expect(slices.length).toBeLessThanOrEqual(2 * asked.length + 8)
+      for (const { answer } of asked.slice(0, -1)) expect(await answer).toMatchObject({ ok: false, error: { kind: 'superseded' } })
+    } finally {
+      if (originalFilter === undefined) delete process.env.CODEBURN_APP_FILTER
+      else process.env.CODEBURN_APP_FILTER = originalFilter
+    }
   })
 
   it('a dropped read spends no death budget, spawns no one-shot and keeps the child', async () => {

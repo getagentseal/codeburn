@@ -432,6 +432,9 @@ function cliErrorProps(err: unknown, argv: readonly string[] | undefined, starte
   return props
 }
 
+/** `stale` of a read in the background, `left` of one somebody looks at: whether what it was asked for is no longer on screen. */
+type ReadLane = { priority?: SpawnPriority; stale?: () => boolean; left?: () => boolean }
+
 export type Deps = {
   spawnCli: (args: string[], opts?: { timeoutMs?: number; onStderr?: (chunk: string) => void; extraEnv?: NodeJS.ProcessEnv; priority?: SpawnPriority; stale?: () => boolean; left?: () => boolean; later?: boolean }) => Promise<unknown>
   spawnCliAction: (args: string[], opts?: { timeoutMs?: number }) => Promise<ActionResult>
@@ -530,14 +533,17 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
   const onScreen = (anyPeriod: boolean): string | null => selection === null
     ? null
     : JSON.stringify([projectEpoch, selection.provider, anyPeriod ? null : [selection.period, selection.range]])
-  const background = (anyPeriod = false): { priority: SpawnPriority; stale?: () => boolean } => {
+  const background = (anyPeriod = false): ReadLane => {
     const madeFor = onScreen(anyPeriod)
     return madeFor === null ? { priority: 'background' } : { priority: 'background', stale: () => onScreen(anyPeriod) !== madeFor }
   }
-  /** For a read somebody looks at: when it has to wait for the usage database, it is dropped once they left. */
-  const whileShown = <Opts extends object>(opts: Opts | undefined, anyPeriod = false): Opts & { left?: () => boolean } | undefined => {
-    const { stale: left } = background(anyPeriod)
-    return left ? { ...opts, left } as Opts & { left: () => boolean } : opts
+  /** For a read somebody looks at: nobody does any more once the period, tool or range it names was on screen and another one is. It names them
+   *  first. One for something else (today in Settings, a session, two periods of its own) stays wanted. */
+  const whileShown = ([period, provider, range]: unknown[]): { left?: () => boolean } => {
+    const then = selection
+    if (!then || period !== then.period) return {}
+    const [epoch, ofTool, ofRange] = [projectEpoch, provider === then.provider, JSON.stringify(range ?? null) === then.range]
+    return { left: () => selection !== null && (selection.period !== then.period || projectEpoch !== epoch || ofTool && selection.provider !== then.provider || ofRange && selection.range !== then.range) }
   }
   const telemetry = deps.telemetry ?? null
   // The CLI lists providers it could not read on the payload; forwarded as enums only,
@@ -599,7 +605,7 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
     return { ok: true, value, ...from }
   }
 
-  const run = (build: (...args: any[]) => string[], backgroundIndex?: number, extraEnv?: NodeJS.ProcessEnv): Handler => async (...args: any[]) => {
+  const run = (build: (...args: any[]) => string[], backgroundIndex?: number, extraEnv?: NodeJS.ProcessEnv, laneOfAll?: ReadLane): Handler => async (...args: any[]) => {
     let argv: string[] | undefined
     const startedAt = Date.now()
     try {
@@ -607,9 +613,8 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
       // `background` is renderer scheduling metadata, not a CLI argument.
       argv = build(...(backgroundIndex === undefined ? args : args.slice(0, backgroundIndex)))
       const baseOpts = extraEnv ? { ...readOpts(), extraEnv } : readOpts()
-      return answered(await deps.spawnCli(argv, isBackground
-        ? { ...(baseOpts ?? {}), ...background() }
-        : whileShown(baseOpts)))
+      const lane = laneOfAll ?? (isBackground ? background() : whileShown(args))
+      return answered(await deps.spawnCli(argv, baseOpts || Object.keys(lane).length ? { ...baseOpts, ...lane } : undefined))
     } catch (err) {
       if (err instanceof Superseded) return { ok: false, error: toEnvelopeError(err) }
       const error = coldError(err)
@@ -704,12 +709,12 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
   const getOverview: Handler = async (period: string, provider: string, range?: DateRange, configSource?: string | null, isBackground?: boolean, scope?: string, pullRequests?: boolean) => {
     coldStartBegan ??= Date.now()
     const anyPeriod = period === 'lifetime' && !range && pullRequests === true
-    const lane = isBackground ? background(anyPeriod) : whileShown(undefined, anyPeriod)
+    const lane = isBackground ? background(anyPeriod) : whileShown([period, provider, range])
     const startedAt = Date.now()
     let args: string[] | undefined
     try {
       args = buildOverviewArgs(period, provider, range, configSource, scope, false, pullRequests === true)
-      if (overviewWarmed) return answered(trackProviderIssues(await deps.spawnCli(args, lane)))
+      if (overviewWarmed) return answered(trackProviderIssues(await deps.spawnCli(args, Object.keys(lane).length ? lane : undefined)))
       const value = trackProviderIssues(await deps.spawnCli(args, {
         timeoutMs: WARMUP_TIMEOUT_MS,
         extraEnv: { CODEBURN_PROGRESS: '1' },
@@ -786,18 +791,21 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
     // over all time is ~28MB, past the pipe cap. So it is fetched in fixed
     // slices, one after another (in parallel they would be parallel spawns on
     // the fallback path), and put back in report order here.
-    'codeburn:getSessionsContributions': async (period: string, provider: string, range?: DateRange, background?: boolean) => {
+    'codeburn:getSessionsContributions': async (period: string, provider: string, range?: DateRange, isBackground?: boolean) => {
+      // All slices are for the selection of the first one, so none is asked for when that has left the screen.
+      const lane: ReadLane = isBackground ? background() : whileShown([period, provider, range])
       const entries: Array<{ index: number; row: unknown }> = []
       const sources: Array<AnswerSource | undefined> = []
       let again = 0
       for (let part = 0; part < CONTRIBUTION_PARTS; part++) {
+        if ((lane.left ?? lane.stale)?.()) return { ok: false, error: toEnvelopeError(new Superseded()) }
         const slice = await run((p: string, pv: string, r?: DateRange) => [
           'sessions', '--format', 'json', '--contributions', '--period', vPeriod(p),
           ...providerArgs(vProvider(pv)),
           ...projectArgs(),
           ...rangeArgs(vRange(r)),
           '--part', `${part}/${CONTRIBUTION_PARTS}`,
-        ], 3, again > 1 ? { CODEBURN_DB: 'off' } : undefined)(period, provider, range, background)
+        ], 3, again > 1 ? { CODEBURN_DB: 'off' } : undefined, lane)(period, provider, range, isBackground)
         if (!slice.ok) return slice
         if (!Array.isArray(slice.value)) return { ok: false, error: { kind: 'bad-json', message: 'codeburn sessions --part did not answer a list' } }
         entries.push(...slice.value as typeof entries)
