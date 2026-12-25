@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
 
+import stripAnsi from 'strip-ansi'
 import { addRemote, pullDevices, renderDevices, summarizeDeviceUsage, type DeviceUsage } from '../../src/sharing/host.js'
 
 const clientMock = vi.hoisted(() => ({
@@ -264,5 +265,18 @@ describe('host device flow', () => {
     expect(text).toContain('$0.0028')
     expect(text).not.toContain('$0.0,028')
     expect(text).toContain('$1,234,567.00')
+  })
+
+  it('writes short numbers where the full ones do not fit, and keeps every line inside the window', () => {
+    const results: DeviceUsage[] = [
+      { id: 'a', name: 'a-rather-long-host-name', local: true, payload: { current: { cost: 314.11, calls: 1, sessions: 1, inputTokens: 6_931_678, outputTokens: 6_160_891, cacheReadTokens: 247_667_646, cacheWriteTokens: 16_691_928 } } },
+      { id: 'b', name: 'mini', local: false, error: 'the connection was refused, start sharing on that computer and then run this again' },
+    ]
+    expect(renderDevices(results, 200)).toContain('247,667,646')
+    for (const width of [60, 80, 100]) {
+      const text = renderDevices(results, width)
+      expect(text).toContain('277.5M')
+      expect(Math.max(...stripAnsi(text).split('\n').map(line => line.length))).toBeLessThanOrEqual(width)
+    }
   })
 })

@@ -18,7 +18,7 @@ import { aggregateAudit } from './audit-report.js'
 import { aggregateModels } from './models-report.js'
 import { aggregateModelTaskTurns, sessionDurationMinutes } from './telemetry-snapshot.js'
 import { scanUserCorrections, medianTimeToFirstEditMs, aggregateFileChurn, computePricingCoverage } from './workflow-insights.js'
-import { buildPrAttribution, aggregateByBranch, foldedSessionRows } from './sessions-report.js'
+import { buildPrAttribution, aggregateByBranch, cleanSessionProjectLabel, foldedSessionRows } from './sessions-report.js'
 import { scanAndDetect } from './optimize.js'
 import { callBillableOutputTokens, costBasisShares, sessionBillableOutput, sessionBillableOutputTokens, inferSessionProvider, sessionTool } from './session-output.js'
 import { readersOf, toolOf } from './tools.js'
@@ -1768,7 +1768,7 @@ export function advancePayloadClock(payload: MenubarPayload, timelineRange: Date
 type Placed = Map<string, { key: string; name: string }>
 
 /// The project a folder belongs to, by the name the Overview shows for it.
-export function projectPlaces(projects: ProjectSummary[]): (project: ProjectSummary) => { key: string; name: string } | undefined {
+export function projectPlaces(projects: ProjectSummary[]): (project: Pick<ProjectSummary, 'project' | 'projectPath'>) => { key: string; name: string } | undefined {
   const placed: Placed = new Map()
   buildPayloadProjects(projects, null, homedir(), null, placed)
   const names = apart(new Map([...placed.values()].map(row => [row.key, row.name])))
@@ -1776,6 +1776,12 @@ export function projectPlaces(projects: ProjectSummary[]): (project: ProjectSumm
     const row = placed.get(spendProjectIdentity({ project, projectPath }).id) ?? placed.get(project)
     return row && { key: row.key, name: names.get(row.key) ?? row.name }
   }
+}
+
+/// The same name for text output, where each project needs one.
+export function projectNames(projects: ProjectSummary[]): (project: Pick<ProjectSummary, 'project' | 'projectPath'>) => string {
+  const placeOf = projectPlaces(projects)
+  return project => placeOf(project)?.name ?? cleanSessionProjectLabel(project.project)
 }
 
 /// The accounts of the filter when there are several folders of them, else the logins of the one there is.

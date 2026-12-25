@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 
 import { runAction } from '../src/act/apply.js'
 import { undoAction } from '../src/act/undo.js'
-import { buildApplyModelDefaultPlan, recommendModelDefault } from '../src/act/model-defaults.js'
+import { applyModelCommand, buildApplyModelDefaultPlan, recommendModelDefault } from '../src/act/model-defaults.js'
 import type { ClassifiedTurn, ProjectSummary, SessionSummary, TaskCategory } from '../src/types.js'
 
 const NOW = new Date('2026-07-04T12:00:00.000Z')
@@ -171,6 +171,20 @@ function recommendationProject(overrides: {
     }),
   ], { debuggingTurns: overrides.debuggingTurns })
 }
+
+describe('the command that applies a recommendation', () => {
+  const command = (project: string, projectPath = '') => applyModelCommand({ project, projectPath })
+
+  it('names the folder, or the project where no folder is known', () => {
+    expect(command('-w-atlas', '/w/atlas')).toBe('codeburn act apply-model /w/atlas')
+    expect(command('atlas')).toBe('codeburn act apply-model atlas')
+  })
+
+  it('can be pasted when the name starts with a dash or has spaces', () => {
+    expect(command('-w-atlas')).toBe('codeburn act apply-model -- -w-atlas')
+    expect(command('x', '/w/my app')).toMatch(/^codeburn act apply-model (['"])\/w\/my app\1$/)
+  })
+})
 
 describe('model default recommendations', () => {
   it('recommends a same-provider candidate with enough volume, recent data, similar quality, and <=60% cost per edit', () => {

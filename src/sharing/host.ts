@@ -8,7 +8,8 @@ import { getSharingDir, loadRemotes, saveRemotes, type RemoteDevice } from './st
 import type { CombinedUsage, DeviceSummary, MenubarPayload } from '../menubar-json.js'
 import { formatCost } from '../currency.js'
 import { startProgressKeepalive, stopProgressKeepalive } from '../parser.js'
-import { renderTable } from '../text-table.js'
+import { formatTokens } from '../format.js'
+import { renderTable, tableWidth, terminalWidth, wrapLines, type TableColumn } from '../text-table.js'
 import { Chalk } from 'chalk'
 
 export type { CombinedUsage, DeviceSummary } from '../menubar-json.js'
@@ -210,9 +211,9 @@ export async function pullDevices(
 }
 
 // Joined "Totals by machine" report: one row per device plus a bold Combined
-// row. Tokens are shown as full, comma-grouped numbers.
-export function renderDevices(results: DeviceUsage[]): string {
-  const n = (x: number): string => Math.round(x).toLocaleString()
+// row. Tokens are full, comma-grouped numbers where the window has room for them.
+export function renderDevices(results: DeviceUsage[], width = terminalWidth()): string {
+  const full = (x: number): string => Math.round(x).toLocaleString()
   const money = (x: number): string => formatCost(x).replace(/(?<!\.\d*)(\d)(?=(\d{3})+(\.|$))/g, '$1,')
   const summary = summarizeDeviceUsage(results)
   const rows = summary.perDevice.map((d) => ({
@@ -227,27 +228,26 @@ export function renderDevices(results: DeviceUsage[]): string {
   }))
   const combined = summary.combined
 
-  const tableRows = [
+  const tableRows = (n: (tokens: number) => string): string[][] => [
     ...rows.map((r) =>
       r.error
-        ? [r.name, r.error, '-', '-', '-', '-', '-']
+        ? [r.name, '-', '-', '-', '-', '-', '-']
         : [r.name, money(r.cost), n(r.total), n(r.input), n(r.output), n(r.cacheCreate), n(r.cacheRead)],
     ),
     ['Combined', money(combined.cost), n(combined.totalTokens), n(combined.inputTokens), n(combined.outputTokens), n(combined.cacheCreateTokens), n(combined.cacheReadTokens)],
   ]
-  const table = renderTable(
-    [
-      { header: 'Host' },
-      { header: 'Cost', right: true },
-      { header: 'Total tokens', right: true },
-      { header: 'Input', right: true },
-      { header: 'Output', right: true },
-      { header: 'Cache create', right: true },
-      { header: 'Cache read', right: true },
-    ],
-    tableRows,
-    { boldRows: new Set([tableRows.length - 1]) },
-  )
+  const columns: TableColumn[] = [
+    { header: 'Host', min: 12 },
+    { header: 'Cost', right: true },
+    { header: 'Tokens', right: true },
+    { header: 'Input', right: true, leaves: 1 },
+    { header: 'Output', right: true, leaves: 1 },
+    { header: 'Cache create', right: true, leaves: 2 },
+    { header: 'Cache read', right: true, leaves: 2 },
+  ]
+  const lines = tableRows(tableWidth(columns, tableRows(full)) <= width ? full : formatTokens)
+  const table = renderTable(columns, lines, { boldRows: new Set([rows.length]), width })
   const heading = new Chalk({}).cyan('Totals by machine')
-  return heading + '\n' + table + '\n'
+  const errors = rows.flatMap((r) => r.error ? [wrapLines(`${r.name} could not be read: ${r.error}`, width) + '\n'] : [])
+  return heading + '\n' + table + '\n' + errors.join('')
 }

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { describe, it, expect } from 'vitest'
 
 import { readSessionTitle } from '../src/context-tree.js'
-import { sessionPrimaryLabel } from '../src/context-tui.js'
+import { sessionPrimaryLabel } from '../src/context-tree.js'
 
 describe('sessionPrimaryLabel', () => {
   it('uses the title when present', () => {

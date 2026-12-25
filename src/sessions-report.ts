@@ -1,12 +1,13 @@
 import { readFileSync, statSync } from 'fs'
 import { behavioralCallCount, behavioralTurnCount } from './behavioral-weight.js'
 import { flatString } from './content-utils.js'
-import { ESTIMATED_COST_LEGEND, isEstimatedCost, markEstimated } from './format.js'
+import { ESTIMATED_COST_LEGEND, isEstimatedCost, localMinute, markEstimated } from './format.js'
 import { modelRowKey } from './models.js'
 import { maxOf } from './math-utils.js'
 import { isHostCall } from './providers/agent-host-session.js'
 import { callCommands, createHead, ghPrCommands, isCommit, namedPr, namedPrNumber, prNumbersIn, prTitles, pushes, readPrNumbers, readsCode, reviewVerdict, roundStarts, type NamedPr } from './pr-signals.js'
 import { costBasisShares, sessionTool, sessionBillableOutputTokens, type CostBasisShares } from './session-output.js'
+import { cut, textWidth } from './terminal/draw/text.js'
 import { CATEGORY_LABELS } from './types.js'
 import type { CostBasis, ProjectSummary, SessionSummary, TaskCategory } from './types.js'
 import { resolveWorkUnits, workUnitSessionKey } from './work-units.js'
@@ -16,18 +17,18 @@ export type SessionRow = {
   sessionId: string
   /// Captured human title, empty when the transcript never produced one.
   title: string
-  /// First prompt somebody typed, only without a title and only in the JSON list.
+  /// First prompt somebody typed, only without a title.
   opening?: string
-  /// Git branches its turns ran on, in order, only in the JSON list.
+  /// Git branches its turns ran on, in order.
   branches?: string[]
-  /// The project as the Overview names and joins it, only in the JSON list.
+  /// The project as the Overview names and joins it.
   place?: { key: string; name: string }
-  /// The account it ran under, only in the JSON list and only where another one has a session of the same id.
+  /// The account it ran under, only where another one has a session of the same id.
   account?: string
   project: string
   provider: string
   models: string[]
-  /// What each of `models` had of `cost` and of all tokens, only in the JSON list.
+  /// What each of `models` had of `cost` and of all tokens.
   byModel?: Record<string, { cost: number; tokens: number }>
   cost: number
   /// Portion of `cost` from calls flagged `isEstimated`; `isEstimated` is
@@ -156,7 +157,7 @@ type SessionColumn = {
   header: string
   width: number
   minWidth: number
-  flex?: number
+  flex?: true
   right?: boolean
   optional?: boolean
 }
@@ -191,18 +192,12 @@ function fitColumns(columns: SessionColumn[], available: number, dropOrder?: Ses
   while (frameWidth(fitted) > available) {
     const shrinkable = fitted
       .filter(col => col.width > col.minWidth)
-      .sort((a, b) => (b.flex ?? 0) - (a.flex ?? 0) || b.width - a.width)
+      .sort((a, b) => Number(b.flex ?? false) - Number(a.flex ?? false) || b.width - a.width)
     const col = shrinkable[0]
     if (!col) break
     col.width--
   }
   return fitted
-}
-
-function truncate(value: string, width: number): string {
-  if (value.length <= width) return value
-  if (width <= 1) return value.slice(0, width)
-  return value.slice(0, width - 1) + '\u2026'
 }
 
 export function cleanSessionProjectLabel(raw: string): string {
@@ -251,8 +246,30 @@ export function shortSessionId(value: string): string {
 }
 
 export function sessionDisplayName(row: SessionRow): string {
-  return row.title.trim() || shortSessionId(row.sessionId)
+  return row.title.trim() || row.opening || shortSessionId(row.sessionId)
 }
+
+export function sessionProjectLabel(row: SessionRow): string {
+  return row.place?.name ?? cleanSessionProjectLabel(row.project)
+}
+
+/// Newest first, and each session that another one of `rows` started right under that one.
+export function underStarter<T extends SessionRow>(rows: T[]): Array<{ row: T; started: boolean }> {
+  const tops = new Set(rows.filter(row => !row.startedBy).map(row => row.sessionId)), under = new Map<string, T[]>()
+  const starterOf = ({ startedBy }: T): string | undefined => startedBy && tops.has(startedBy) ? startedBy : undefined
+  const newest = [...rows].sort((a, b) => b.startedAt.localeCompare(a.startedAt))
+  for (const row of newest) {
+    const by = starterOf(row)
+    if (by && !under.get(by)?.push(row)) under.set(by, [row])
+  }
+  return newest.filter(row => !starterOf(row)).flatMap(row => {
+    const started = under.get(row.sessionId) ?? []
+    under.delete(row.sessionId)
+    return [{ row, started: false }, ...started.map(one => ({ row: one, started: true }))]
+  })
+}
+
+export const UNDER = '  \u21b3 '
 
 export function sessionModelLabel(models: string[]): string {
   const visible = models.filter(model => model !== '<synthetic>')
@@ -261,12 +278,12 @@ export function sessionModelLabel(models: string[]): string {
 
 function cellValue(row: SessionRow, key: SessionColumnKey): string {
   switch (key) {
-    case 'started': return (row.startedAt ? row.startedAt.replace('T', ' ').slice(0, 16) : '-') + (row.retained ? RETAINED_MARK : '')
+    case 'started': return (localMinute(row.startedAt) || '-') + (row.retained ? RETAINED_MARK : '')
     case 'session': return sessionDisplayName(row)
     // Only the work-unit view carries a Children column, and it renders
     // through workUnitCell; a bare SessionRow has no child count.
     case 'children': return ''
-    case 'project': return cleanSessionProjectLabel(row.project)
+    case 'project': return sessionProjectLabel(row)
     case 'provider': return row.provider
     case 'models': {
       const models = sessionModelLabel(row.models)
@@ -290,22 +307,17 @@ function cellValue(row: SessionRow, key: SessionColumnKey): string {
 /// and column; fitting, width expansion, and borders are identical for every
 /// table this module emits, so the default sessions table stays byte-identical.
 function renderSessionGrid<T>(columns: SessionColumn[], items: T[], cell: (item: T, key: SessionColumnKey) => string, footer: string, available: number, dropOrder?: SessionColumnKey[]): string {
-  const fitted = fitColumns(columns, available, dropOrder)
-  const values = items.map(item => fitted.map(col => cell(item, col.key)))
+  const longest = new Map(columns.map(col => [col.key, maxOf(items.map(item => textWidth(cell(item, col.key))), col.header.length)]))
+  const fitted = fitColumns(columns.map(col => ({ ...col, width: Math.min(col.width, longest.get(col.key)!) })), available, dropOrder)
   // Content can use spare room, but never grow beyond the terminal frame.
-  for (let i = 0; i < fitted.length; i++) {
-    const col = fitted[i]!
-    const longest = maxOf(values.map(row => row[i]?.length ?? 0), col.header.length)
-    const spare = available - frameWidth(fitted)
-    const wanted = Math.max(0, Math.min(longest - col.width, spare))
-    col.width += wanted
-  }
+  for (const col of fitted) col.width += Math.max(0, Math.min(longest.get(col.key)! - col.width, available - frameWidth(fitted)))
+  const values = items.map(item => fitted.map(col => cell(item, col.key)))
 
   const border = (left: string, middle: string, right: string): string =>
     left + fitted.map(col => '\u2500'.repeat(col.width + 2)).join(middle) + right
   const line = (cells: string[]): string => '\u2502' + fitted.map((col, i) => {
-    const value = truncate(cells[i] ?? '', col.width)
-    const padding = ' '.repeat(Math.max(0, col.width - value.length))
+    const value = cut(cells[i] ?? '', col.width)
+    const padding = ' '.repeat(Math.max(0, col.width - textWidth(value)))
     return ` ${col.right ? padding + value : value + padding} `
   }).join('\u2502') + '\u2502'
 
@@ -322,11 +334,11 @@ function renderSessionGrid<T>(columns: SessionColumn[], items: T[], cell: (item:
 function sessionColumns(hasSavings: boolean, childrenColumn: boolean): SessionColumn[] {
   return [
     { key: 'started', header: 'Started', width: 16, minWidth: 10 },
-    { key: 'session', header: 'Session', width: 30, minWidth: 12, flex: 3 },
+    { key: 'session', header: 'Session', width: 30, minWidth: 12, flex: true },
     ...(childrenColumn ? [{ key: 'children' as const, header: 'Children', width: 8, minWidth: 5, right: true, optional: true }] : []),
-    { key: 'project', header: 'Project', width: 24, minWidth: 10, flex: 2 },
+    { key: 'project', header: 'Project', width: 24, minWidth: 10, flex: true },
     { key: 'provider', header: 'Provider', width: 9, minWidth: 8, optional: true },
-    { key: 'models', header: 'Models', width: 22, minWidth: 10, flex: 2 },
+    { key: 'models', header: 'Models', width: 22, minWidth: 10, flex: true },
     { key: 'cost', header: 'Cost', width: 9, minWidth: 7, right: true },
     { key: 'cache', header: 'Cache', width: 6, minWidth: 6, right: true, optional: true },
     ...(hasSavings ? [{ key: 'saved' as const, header: 'Saved', width: 9, minWidth: 7, right: true, optional: true }] : []),
@@ -343,12 +355,13 @@ function estimatedLegend(rows: SessionRow[]): string {
 }
 
 export function renderTable(rows: SessionRow[], opts: SessionTableOptions = {}): string {
-  const sorted = [...rows].sort((a, b) => b.startedAt.localeCompare(a.startedAt))
-  const hasSavings = sorted.some(row => row.savingsUSD > 0)
+  const lines = underStarter(rows)
+  const hasSavings = rows.some(row => row.savingsUSD > 0)
   const available = Math.max(60, opts.terminalWidth ?? defaultTerminalWidth())
-  const totalCost = sorted.reduce((sum, row) => sum + row.cost, 0)
-  const footer = `${sorted.length.toLocaleString('en-US')} sessions  \u2022  $${totalCost.toFixed(2)} total  \u2022  newest first${estimatedLegend(sorted)}`
-  return renderSessionGrid(sessionColumns(hasSavings, false), sorted, cellValue, footer, available)
+  const totalCost = lines.reduce((sum, { row }) => sum + row.cost, 0)
+  const legend = lines.some(({ started }) => started) ? `\n${UNDER.trim()} started by the session above it` : ''
+  const footer = `${rows.length.toLocaleString('en-US')} sessions  \u2022  $${totalCost.toFixed(2)} total  \u2022  newest first${legend}${estimatedLegend(rows)}`
+  return renderSessionGrid(sessionColumns(hasSavings, false), lines, ({ row, started }, key) => (started && key === 'session' ? UNDER : '') + cellValue(row, key), footer, available)
 }
 
 /// One printed line in the work-unit view: a unit row (aggregate of root plus
@@ -360,7 +373,7 @@ function workUnitCell(display: WorkUnitDisplay, key: SessionColumnKey): string {
   if (key === 'children') return display.childCount > 0 ? String(display.childCount) : ''
   if (key === 'session') {
     const name = sessionDisplayName(display.row)
-    return display.depth === 1 ? `  \u21b3 ${name}` : name
+    return display.depth === 1 ? UNDER + name : name
   }
   return cellValue(display.row, key)
 }
@@ -477,6 +490,16 @@ export function foldedSessionRows(projects: ProjectSummary[]): Array<SessionRow 
     lineage: session.lineage,
   }))))
   return foldSubagentRows(projects.flatMap(summary => aggregateSessions([summary]).map((row, i) => ({ ...row, summary, session: summary.sessions[i]! }))), resolution)
+}
+
+/// The sessions that are a helper's part of another one: the sessions list counts them with theirs.
+export function helperSessions(projects: ProjectSummary[]): Set<SessionSummary> {
+  const sessions = projects.flatMap(project => project.sessions)
+  if (!sessions.some(session => session.lineage)) return new Set()
+  const rows = sessions.map(session => ({ session, sessionId: session.sessionId, provider: sessionTool(session), lineage: session.lineage }))
+  const { units, bySession } = resolveWorkUnits(rows), roots = new Map(units.map(unit => [unit.workUnitId, unit.rootSessionId]))
+  const rootOf = (row: typeof rows[number]) => roots.get(bySession.get(workUnitSessionKey(row.provider, row.sessionId)) ?? '')
+  return new Set(rows.filter(row => (rootOf(row) ?? row.sessionId) !== row.sessionId).map(row => row.session))
 }
 
 /// Which of those rows a session is in, -1 for none. One that worked in several folders is there once. A copy in

@@ -14,7 +14,7 @@ import { toolOf } from './tools.js'
 import { getProvider } from './providers/index.js'
 import { getClaudeConfigDirs, getDesktopSessionsDirs } from './providers/claude.js'
 import { convertCost, formatCost } from './currency.js'
-import { ESTIMATED_COST_LEGEND, excludedGatewayNote, formatTokens, isEstimatedCost, renderStatusBar } from './format.js'
+import { ESTIMATED_COST_LEGEND, excludedGatewayNote, formatTokens, isEstimatedCost, localMinute, renderStatusBar } from './format.js'
 import { toDateString } from './daily-cache.js'
 import { statusSnapshotSemanticKey } from './status-snapshot-semantic.js'
 import { dateKey } from './day-aggregator.js'
@@ -557,7 +557,7 @@ async function runIdentityList(): Promise<void> {
   const { renderTable: renderTextTable } = await import('./text-table.js')
   const observed = renderTextTable(
     [{ header: 'Observed' }, { header: 'Identity' }, { header: 'Account' }, { header: 'Label' }, { header: 'Config dir' }],
-    log.entries.map(e => [e.observedAt.replace('T', ' ').slice(0, 16), identityId(e), e.accountHash, identityLabel(log, identityId(e)), e.configDir.replace(homedir(), '~')]),
+    log.entries.map(e => [localMinute(e.observedAt), identityId(e), e.accountHash, identityLabel(log, identityId(e)), e.configDir.replace(homedir(), '~')]),
   )
   const split = identitySplit(projects, 1) ?? []
   const attributed = renderTextTable(
@@ -2906,7 +2906,7 @@ program
         process.exit(1)
       }
     }
-    await renderCompare(range, opts.provider, opts.modelA, opts.modelB, opts.project, opts.exclude)
+    await renderCompare(range, label, opts.provider, opts.modelA, opts.modelB, opts.project, opts.exclude)
   })
 
 program
@@ -3353,8 +3353,8 @@ program
           String(r.runs),
           String(r.calls),
           modelsCell(r.models),
-          r.firstStarted.slice(0, 10),
-          r.lastEnded.slice(0, 10),
+          dateKey(r.firstStarted),
+          dateKey(r.lastEnded),
         ]),
       )
       // Footer reconciles to the ROUNDED row values actually printed (not the
@@ -3370,7 +3370,8 @@ program
       process.stdout.write(table + `\nRows sum to $${shownAttributed.toFixed(2)} attributed across ${runs} run${runs === 1 ? '' : 's'} (${sessions} PR-linked session${sessions === 1 ? '' : 's'}${subagentNote}). $${unattributedCost.toFixed(2)} of that spend was not tied to a specific PR.${approxNote}\n`)
       return
     }
-    const rows = opts.format === 'json' ? (await import('./session-name.js')).describeSessions(aggregateSessions(projects), projects, projectPlaces(projects)) : aggregateSessions(projects)
+    const { describeSessions } = await import('./session-name.js')
+    const rows = describeSessions(aggregateSessions(projects), projects, projectPlaces(projects))
     const { resolveWorkUnits } = await import('./work-units.js')
     const { sessionTool } = await import('./session-output.js')
     const resolution = resolveWorkUnits(projects.flatMap(project => project.sessions.map(session => ({
@@ -3401,7 +3402,7 @@ program
 
     if (wantsInteractive) {
       const { runSessionsTui } = await import('./sessions-tui.js')
-      await runSessionsTui(grouped, { period: opts.from || opts.to ? formatDateRangeLabel(opts.from, opts.to) : opts.period, provider: opts.provider })
+      await runSessionsTui(grouped, { period: opts.from || opts.to ? formatDateRangeLabel(opts.from, opts.to) : getDateRange(opts.period).label, provider: opts.provider })
       return
     }
     process.stdout.write(renderTable(grouped) + '\n')

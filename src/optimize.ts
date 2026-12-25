@@ -19,11 +19,14 @@ import { billableOutputTokens, cacheWriteCostPerToken, calculateCost, getModelCo
 import { formatCost } from './currency.js'
 import { formatTokens } from './format.js'
 import { detectOneHourCacheUnused } from './optimize-one-hour-cache.js'
-import { recommendModelDefault, type ModelDefaultRecommendation } from './act/model-defaults.js'
+import { applyModelCommand, recommendModelDefault, type ModelDefaultRecommendation } from './act/model-defaults.js'
+import { wrapLines } from './text-table.js'
 import { appliedFixGlyph, formatAppliedFix, type AppliedFix } from './act/types.js'
 import { isUserStartedSession, userStartedProjects } from './session-population.js'
+import { cut } from './terminal/draw/text.js'
 import { countSessions, sessionTool, sessionBillableOutputTokens, transcriptName } from './session-output.js'
-import { sessionCacheHitPercent } from './sessions-report.js'
+import { sessionLines } from './listed-sessions.js'
+import { aggregateSessions, sessionCacheHitPercent, sessionDisplayName, sessionProjectLabel } from './sessions-report.js'
 import { aggregateFileChurn, buildCoachingNotes, scanUserCorrections, medianTimeToFirstEditMs, worstOneShotCategory, type ReworkedFile } from './workflow-insights.js'
 
 // ============================================================================
@@ -4688,21 +4691,7 @@ const SEP = '\u2500'
 const IMPACT_COLORS: Record<Impact, string> = { high: RED, medium: ORANGE, low: DIM }
 const GRADE_COLORS: Record<HealthGrade, string> = { A: GREEN, B: GREEN, C: GOLD, D: ORANGE, F: RED }
 
-function wrap(text: string, width: number, indent: string): string {
-  const words = text.split(' ')
-  const lines: string[] = []
-  let current = ''
-  for (const word of words) {
-    if (current && current.length + word.length + 1 > width) {
-      lines.push(indent + current)
-      current = word
-    } else {
-      current = current ? current + ' ' + word : word
-    }
-  }
-  if (current) lines.push(indent + current)
-  return lines.join('\n')
-}
+const wrap = (text: string, width: number, indent: string): string => wrapLines(text, width).replace(/^(?=.)/gm, indent)
 
 /// Section header for a finding's fix block, declaring its intended
 /// destination. Issue #277: users were dropping one-time session openers
@@ -4820,7 +4809,7 @@ export function renderOptimize(
   coachingNotes: string[],
   appliedHeader?: string,
   previouslyApplied?: Record<string, string>,
-  modelRecommendations?: ModelDefaultRecommendation[],
+  modelRecommendations?: Array<ModelDefaultRecommendation & { name?: string }>,
   appliedFixes: AppliedFix[] = [],
   provider?: string,
 ): string {
@@ -4894,10 +4883,10 @@ export function renderOptimize(
     lines.push(chalk.bold.hex(ORANGE)('  Model defaults recommendation'))
     lines.push(chalk.hex(DIM)('  ' + SEP.repeat(PANEL_WIDTH)))
     for (const rec of modelRecommendations) {
-      lines.push(`  ${rec.project}: ${chalk.bold(rec.currentModel)} -> ${chalk.bold.hex(GREEN)(rec.candidateModel)}`)
+      lines.push(`  ${rec.name ?? rec.project}: ${chalk.bold(rec.currentModel)} -> ${chalk.bold.hex(GREEN)(rec.candidateModel)}`)
       lines.push(chalk.dim(`  Current:  ${(rec.currentOneShotRate*100).toFixed(1)}% one-shot over ${rec.currentEditTurns} edits, ${formatCost(rec.currentCostPerEdit)}/edit`))
       lines.push(chalk.dim(`  Candidate: ${(rec.candidateOneShotRate*100).toFixed(1)}% one-shot over ${rec.candidateEditTurns} edits, ${formatCost(rec.candidateCostPerEdit)}/edit`))
-      lines.push(`  To apply: ${chalk.hex(CYAN)(`codeburn act apply-model ${rec.project}`)}`)
+      lines.push(`  To apply: ${chalk.hex(CYAN)(applyModelCommand(rec))}`)
       lines.push('')
     }
   }
@@ -4920,6 +4909,8 @@ function buildWorkflowReport(projects: ProjectSummary[], placeOf?: Parameters<ty
   })
   return { topReworkedFiles, coachingNotes }
 }
+
+const SESSION_NAME_ROOM = 40
 
 export async function runOptimize(
   projects: ProjectSummary[],
@@ -4949,8 +4940,16 @@ export async function runOptimize(
     return
   }
 
+  const { projectNames, projectPlaces } = await import('./usage-aggregator.js')
+  const { describeSessions } = await import('./session-name.js')
+  const nameOf = projectNames(projects), rows = describeSessions(aggregateSessions(projects), projects, projectPlaces(projects))
+  const byId = new Map(rows.map(row => [row.sessionId, row]))
+  const named = findings.map(finding => ({ ...finding, explanation: sessionLines(finding.explanation, ({ project, id, day }) => {
+    const row = byId.get(id)
+    return `- ${row ? `${cut(sessionDisplayName(row), SESSION_NAME_ROOM)} in ${sessionProjectLabel(row)}` : `${id} in ${project}`}${day ? `, ${day}` : ''}`
+  }).join('\n') }))
   const { topReworkedFiles, coachingNotes } = buildWorkflowReport(projects)
-  const output = renderOptimize(findings, costRate, periodLabel, periodCost, sessionCount, callCount, healthScore, healthGrade, topReworkedFiles, coachingNotes, opts.appliedHeader, opts.previouslyApplied, result.modelRecommendations, opts.appliedFixes, opts.provider)
+  const output = renderOptimize(named, costRate, periodLabel, periodCost, sessionCount, callCount, healthScore, healthGrade, topReworkedFiles, coachingNotes, opts.appliedHeader, opts.previouslyApplied, result.modelRecommendations?.map(rec => ({ ...rec, name: nameOf(rec) })), opts.appliedFixes, opts.provider)
   console.log(output)
 }
 

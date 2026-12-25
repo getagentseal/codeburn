@@ -8,6 +8,7 @@ import { wrap } from '../draw/text.js'
 import type { Tone } from '../draw/theme.js'
 import type { AppliedVerdict } from '../../act/types.js'
 import type { OptimizeJsonReport } from '../../optimize.js'
+import { sessionLines } from '../../listed-sessions.js'
 import { type Context, waiting, WIDTH } from '../panels/context.js'
 import { FINDINGS_LIST } from '../state.js'
 
@@ -70,15 +71,12 @@ function findingDetails(ctx: Context, area: Area, finding: Finding): void {
   if (canFix) chip(screen, room.x, room.y + room.h - 1, 'Fix it', fixAction(finding), { accent: 'violet' })
 }
 
-const NAME_ROOM = 40, LISTED = /(:|;) ([^;:]+?)\/([\w.-]{8,})(?: on ([\d-]{10}))?(?=:| \()/g
+const NAME_ROOM = 40
 /// The sessions a finding lists as project/id, each on a line of its own and by the name it has everywhere else.
 function withNames({ screen, data }: Context, explanation: string): string[] {
   const sessions = Object.values(data.periods).flatMap(period => period?.sessionList ?? [])
   const nameOf = (project: string, id: string): string => sessions.find(session => session.id === id)?.title ?? `${project} ${id.slice(0, 8)}`
-  if (explanation.search(LISTED) < 0) return [explanation]
-  return explanation
-    .replace(/(?:; \+(\d+) more)?\. (?=[A-Z])/, (_, more?: string) => `${more ? `\nand ${more} more` : ''}\n\n`)
-    .replace(LISTED, (_, mark: string, project: string, id: string, day?: string) => `${mark === ':' ? ':' : ''}\n${screen.cut(nameOf(project, id), NAME_ROOM)}${day ? `, ${dayMonth(dateOf(day))}` : ''}`).split('\n')
+  return sessionLines(explanation, ({ project, id, day }) => `${screen.cut(nameOf(project, id), NAME_ROOM)}${day ? `, ${dayMonth(dateOf(day))}` : ''}`)
 }
 
 function findingText(ctx: Context, { explanation, fix }: Finding): Array<{ text: string; tone: Tone }> {
