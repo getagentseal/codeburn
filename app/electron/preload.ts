@@ -12,7 +12,10 @@ async function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
   const res = (await ipcRenderer.invoke(channel, ...args)) as Envelope<T>
   // An object handed to the page is a copy, so where an answer came from can only
   // travel around it. renderer/lib/ipc.ts takes it off again.
-  if (res.ok) return (res.source ? { answer: res.value, source: res.source, reason: res.reason, asOf: res.asOf } : res.value) as T
+  if (res.ok) {
+    const { ok: _, value, ...from } = res
+    return (from.source ? { answer: value, ...from } : value) as T
+  }
   // Reject with a plain object so `kind` is preserved (Error subclasses lose
   // custom fields when cloned across worlds).
   return Promise.reject(res.error)

@@ -4,6 +4,7 @@ import { join } from 'path'
 import { homedir } from 'os'
 
 import { readSessionFile } from './fs-utils.js'
+import { isHeldBack } from './held-places.js'
 import { estimateTokensFromChars } from './token-estimate.js'
 
 const SYSTEM_BASE_TOKENS = 10400
@@ -24,7 +25,7 @@ function estimateTokens(text: string): number {
 }
 
 async function readConfigFile(path: string): Promise<Record<string, unknown> | null> {
-  if (!existsSync(path)) return null
+  if (!existsSync(path) || isHeldBack(path)) return null
   const raw = await readSessionFile(path)
   if (raw === null) return null
   try { return JSON.parse(raw) } catch { return null }
@@ -70,7 +71,7 @@ async function countSkills(projectPath?: string): Promise<number> {
 
   let count = 0
   for (const dir of dirs) {
-    if (!existsSync(dir)) continue
+    if (!existsSync(dir) || isHeldBack(dir)) continue
     try {
       const entries = await readdir(dir)
       for (const entry of entries) {
@@ -102,7 +103,7 @@ async function scanMemoryFiles(projectPath?: string): Promise<Array<{ name: stri
   for (const { path, name } of paths) {
     if (seenPaths.has(path)) continue
     seenPaths.add(path)
-    if (!existsSync(path)) continue
+    if (!existsSync(path) || isHeldBack(path)) continue
     const content = await readSessionFile(path)
     if (content === null) continue
     files.push({ name, tokens: estimateTokens(content) })

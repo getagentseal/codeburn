@@ -2,6 +2,7 @@
 // stands in a small file beside the database, because in it every word would need the write lock and a commit.
 import { readFileSync, rmSync, statSync, utimesSync } from 'node:fs'
 import pkg from '../../package.json' with { type: 'json' }
+import { holdsBackNow } from '../held-places.js'
 import { databasePath } from './home.js'
 import { compareAppVersions } from './owner.js'
 import { writeOwn } from './own-file.js'
@@ -38,7 +39,7 @@ export function workerNote(allTold: () => boolean, seenUpTo: () => number | unde
   let pass = false
   function save() {
     if (ended) return
-    const text = JSON.stringify({ pid: process.pid, version: pkg.version, waiting: Object.fromEntries(waiting), ...(seenUpTo() !== undefined && { deaf: true }), ...(pass && { pass }) })
+    const text = JSON.stringify({ pid: process.pid, version: pkg.version, waiting: Object.fromEntries(waiting), ...(seenUpTo() !== undefined && { deaf: true }), ...(pass && { pass }), ...(holdsBackNow() && { held: true }) })
     try {
       if (text === written) utimesSync(file, new Date(looked), new Date(looked))
       else writeOwn(file, text, new Date(looked))
@@ -108,8 +109,9 @@ export function workerNote(allTold: () => boolean, seenUpTo: () => number | unde
   }
 }
 
-/** `deaf`: the system tells the worker of no change, so it looks by itself, at least once a minute. `pass`: a full pass is due or runs. */
-export type WorkerNote = { pid: number; looked: number; waiting: Record<string, number>; deaf?: true; pass?: true }
+/** `deaf`: the system tells the worker of no change, so it looks by itself, at least once a minute. `pass`: a full pass is due or runs. `held`: macOS
+ * holds back a folder until the user has answered. */
+export type WorkerNote = { pid: number; looked: number; waiting: Record<string, number>; deaf?: true; pass?: true; held?: true }
 
 function lives(pid: number): boolean {
   try { process.kill(pid, 0) } catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH' }
@@ -151,7 +153,7 @@ export function askedDay(): string | undefined {
 export function readWorkerNote(): WorkerNote | undefined {
   try {
     const looked = statSync(noteFile()).mtimeMs
-    const { pid, waiting, deaf, pass } = JSON.parse(readFileSync(noteFile(), 'utf8')) as WorkerNote
-    return lives(pid) ? { pid, looked, waiting, ...(deaf && { deaf }), ...(pass && { pass }) } : undefined
+    const { pid, waiting, deaf, pass, held } = JSON.parse(readFileSync(noteFile(), 'utf8')) as WorkerNote
+    return lives(pid) ? { pid, looked, waiting, ...(deaf && { deaf }), ...(pass && { pass }), ...(held && { held }) } : undefined
   } catch { return undefined }
 }

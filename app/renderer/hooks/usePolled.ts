@@ -193,7 +193,9 @@ function memoSet(key: string, value: unknown, at = Date.now()): void {
     const generation = snapshotGeneration()
     // The same figures from another source are saved again, so a saved label
     // never names a source the last answer did not come from.
-    const source = sourceOf(value)
+    // Whether macOS waits for an answer is true for now only, not for the next start.
+    const from = sourceOf(value)
+    const source = from && { ...from, held: undefined }
     const fingerprint = snapshotFingerprint(json) + (source ? `:${source.source}:${source.reason ?? ''}` : '')
     const storageKey = snapshotStorageKey(key)
     const previous = snapshotHeader(storage.getItem(storageKey))

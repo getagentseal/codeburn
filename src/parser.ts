@@ -18,6 +18,7 @@ import { DB_CWD, DB_PROJECT, DB_SLICE, DB_TAIL, DB_TRANSCRIPT, captureDbFacts, d
 import { beforeLastMessage, compactionsOf, lastMessages, logStarts } from './db/tail.js'
 import { currentUsageSnapshot } from './db/context.js'
 import { noteFolder } from './db/folders.js'
+import { heldBackSoFar, holdsBackNow, isHeldBack } from './held-places.js'
 import { databaseOn, databasePath } from './db/home.js'
 import { evictCachedCodexResults, flushCodexCache, readCachedCodexResults, withCodexCacheDirectory, writeCachedCodexResults } from './codex-cache.js'
 import { HOST_SESSION_DB, hostSessionLineage } from './providers/agent-host-session.js'
@@ -255,17 +256,21 @@ function isCoworkSession(cwd: string, filePath: string): boolean {
 // Stores the Promise, not the resolved value: callers within the same
 // Promise.all batch would otherwise all miss the cache and each re-walk the
 // filesystem before the first walk's result lands.
-const canonicalPathCache = new Map<string, Promise<{ path: string; isWorktree: boolean }>>()
+/// `unsure`: macOS holds the folder back, so a worktree there still looks like
+/// a repository of its own. Never memoized, never stored.
+type CanonicalPath = { path: string; isWorktree: boolean; unsure?: true }
+const canonicalPathCache = new Map<string, Promise<CanonicalPath>>()
 
-async function resolveCanonicalProjectPath(cwd: string): Promise<{ path: string; isWorktree: boolean }> {
+async function resolveCanonicalProjectPath(cwd: string): Promise<CanonicalPath> {
   const cached = canonicalPathCache.get(cwd)
   if (cached) return cached
   const result = resolveCanonicalProjectPathUncached(cwd)
   canonicalPathCache.set(cwd, result)
+  if ((await result).unsure) canonicalPathCache.delete(cwd)
   return result
 }
 
-async function resolveCanonicalProjectPathUncached(cwd: string): Promise<{ path: string; isWorktree: boolean }> {
+async function resolveCanonicalProjectPathUncached(cwd: string): Promise<CanonicalPath> {
   const trimmed = cwd.trim()
   if (!trimmed) return { path: cwd, isWorktree: false }
 
@@ -292,6 +297,7 @@ async function resolveCanonicalProjectPathUncached(cwd: string): Promise<{ path:
       return { path: dir === trimmed ? dir : cwd, isWorktree: false }
     }
     if (entryStat?.isFile()) {
+      if (isHeldBack(gitEntry)) return { path: cwd, isWorktree: false, unsure: true }
       const gitFile = await readFile(gitEntry, 'utf-8').catch(() => null)
       if (gitFile === null) return { path: dir === trimmed ? dir : cwd, isWorktree: false }
       const match = gitFile.match(/^gitdir:\s*(.+?)\s*$/m)
@@ -310,6 +316,13 @@ async function resolveCanonicalProjectPathUncached(cwd: string): Promise<{ path:
     if (parent === dir) return { path: cwd, isWorktree: false }
     dir = parent
   }
+}
+
+/// For what is stored for good: nothing while macOS holds the folder back. The
+/// log then has a working directory and no project, which each report works out.
+async function settledProjectPath(cwd: string): Promise<CanonicalPath | undefined> {
+  const canonical = await resolveCanonicalProjectPath(cwd)
+  return canonical.unsure ? undefined : canonical
 }
 
 const LARGE_JSONL_LINE_BYTES = 32 * 1024
@@ -2908,7 +2921,7 @@ async function scanProjectDirs(
   const installClaudeFile = async (filePath: string, info: FileInfo, parsed: ClaudeFileParse): Promise<void> => {
     const cwd = parsed.workingDirectory
     const trustedCwd = cwd && !isCoworkSession(cwd, filePath) ? cwd : undefined
-    const canonical = trustedCwd ? await resolveCanonicalProjectPath(trustedCwd) : undefined
+    const canonical = trustedCwd ? await settledProjectPath(trustedCwd) : undefined
     const lineage = claudeLineageForParse(parsed.parentSessionId, parsed.agentSpawnLinks)
     section.files[filePath] = {
       fingerprint: info.fp,
@@ -3138,10 +3151,10 @@ async function scanProjectDirs(
             let workingDirectory = cached.workingDirectory
             if (workingDirectory && isCoworkSession(workingDirectory, filePath)) workingDirectory = undefined
             if (canonicalCwd === undefined && newEntries) {
-              const cwd = extractCanonicalCwd(newEntries)
+              const cwd = workingDirectory ?? extractCanonicalCwd(newEntries)
               const trustedCwd = cwd && !isCoworkSession(cwd, filePath) ? cwd : undefined
               workingDirectory = workingDirectory ?? trustedCwd
-              const canonical = trustedCwd ? await resolveCanonicalProjectPath(trustedCwd) : undefined
+              const canonical = trustedCwd ? await settledProjectPath(trustedCwd) : undefined
               canonicalCwd = canonical?.path
               canonicalProjectName = canonical?.isWorktree ? projectNameFromPath(canonical.path, info.dirName) : undefined
             }
@@ -3382,6 +3395,9 @@ async function groupClaudeProjects(
     // with no call in range is dropped whole by the slicer below and classifying
     // it is pure waste (on a week view that is nearly all of history). The
     // carries above still run over the FULL ordered turn list.
+    const late = !cachedFile.canonicalCwd && cachedFile.workingDirectory && !isCoworkSession(cachedFile.workingDirectory, filePath)
+      ? await resolveCanonicalProjectPath(cachedFile.workingDirectory) : undefined
+    const canonicalCwd = cachedFile.canonicalCwd ?? late?.path
     const classifiedTurns: ClassifiedTurn[] = []
     // Each call's own cwd, carried forward over the full turn list like the
     // branch (the cache stores it only when it changes).
@@ -3400,7 +3416,7 @@ async function groupClaudeProjects(
       if (turn.prRefs?.length) carriedPrRefs = turn.prRefs
       if (dateRange && !callsInRange(turn.calls, dateRange)) continue
       const classified = cachedTurnToClassified(turn, carriedBranch)
-      if (cachedFile.canonicalCwd) {
+      if (canonicalCwd) {
         classified.assistantCalls.forEach((call, i) => {
           const cwd = turnCwds[i]
           if (cwd) callCwds.set(call, cwd)
@@ -3435,10 +3451,10 @@ async function groupClaudeProjects(
     if (classifiedTurns.length === 0 && !isSpawnAnchor) continue
 
     const sessionId = basename(filePath, '.jsonl')
-    const projectPath = cachedFile.canonicalCwd ?? claudeSlugFallbackPath(dirName)
-    const projectName = cachedFile.canonicalProjectName ?? dirName
-    const projectKey = cachedFile.canonicalCwd
-      ? normalizeProjectPathKey(cachedFile.canonicalCwd)
+    const projectPath = canonicalCwd ?? claudeSlugFallbackPath(dirName)
+    const projectName = cachedFile.canonicalProjectName ?? (late?.isWorktree ? projectNameFromPath(late.path, dirName) : dirName)
+    const projectKey = canonicalCwd
+      ? normalizeProjectPathKey(canonicalCwd)
       : `slug:${dirName}`
     const fileProject: CallProject = { key: projectKey, path: projectPath, name: projectName }
     const mcpInv = cachedFile.mcpInventory.length > 0 ? cachedFile.mcpInventory : undefined
@@ -5187,6 +5203,7 @@ export async function parseProviderSources(
 
       try {
         let incomplete = false
+        const heldBefore = heldBackSoFar()
         if (!providerCalls) {
           const parser = batch?.createSessionParser(source, parserDedup) ?? provider.createSessionParser(source, parserDedup, dateRange)
           providerCalls = []
@@ -5335,6 +5352,9 @@ export async function parseProviderSources(
           // clears in ceil(n / 9000) refreshes.
           section.files[source.path]!.fingerprint = { ...fp, sizeBytes: -1 }
           deferredRetryableSource = true
+        } else if (heldBackSoFar() !== heldBefore) {
+          // Its project or repository could not be looked up. Read again until macOS lets us in.
+          section.files[source.path]!.fingerprint = { ...fp, sizeBytes: -1 }
         } else if (!providerCalls.length && sourcePathStatCandidates(source.path).some(cannotOpen)) {
           // Nothing was read, and nothing in the file has to change for it to open again.
           section.files[source.path]!.fingerprint = { ...fp, sizeBytes: -1 }
@@ -7539,8 +7559,10 @@ export function filterProjectsByDateRange(projects: ProjectSummary[], dateRange:
 // runParse that reaches completion; a killed run leaves it false.
 let sessionHydrationComplete = false
 export function isSessionHydrationComplete(): boolean {
-  return sessionHydrationComplete
+  // Which project a folder belongs to is saved with the day.
+  return sessionHydrationComplete && !parsedHeldBack && !holdsBackNow()
 }
+let parsedHeldBack = false
 
 // Why the most recent parse was incomplete, when it was: true only when the
 // first-paint floor deferred files. Read by `sessionHydrationSnapshot` so the
@@ -8369,6 +8391,7 @@ async function runParseInner(
     timingPrevious = now
   }
   readOnlyUnreadMs = Infinity
+  const heldBefore = heldBackSoFar()
   deferredRetryableSource = false
   firstPaintDeferredThisRun = 0
   dateFloorSkippedProviders.clear()
@@ -8685,6 +8708,7 @@ async function runParseInner(
   }
   // Learn each checkout's repository while its folder still exists.
   for (const p of result) projectOriginKey(p.projectPath)
+  parsedHeldBack = heldBackSoFar() !== heldBefore
   if (!readOnly) saveGitOrigins()
   // A snapshot is an explicitly stale, source-unvalidated view. Publishing it
   // into either exact-key or burst reuse can suppress the reconciliation that

@@ -4,6 +4,7 @@ import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, win32 } from 'node:path'
 
 import { getCodeburnCacheDir } from './cache-dir.js'
+import { isHeldBack } from './held-places.js'
 import { normalizeProxyPath } from './models.js'
 
 /// The `origin` remote of a checkout, read straight from .git/config. Two clones
@@ -52,10 +53,17 @@ function entryKind(path: string): 'file' | 'dir' | null {
   }
 }
 
+class HeldBack extends Error {}
+
+function read(path: string): string {
+  if (isHeldBack(path)) throw new HeldBack()
+  return readFileSync(path, 'utf8')
+}
+
 function resolveGitCommonDir(gitDir: string): string {
   const marker = join(gitDir, 'commondir')
   if (!existsSync(marker)) return gitDir
-  const rel = readFileSync(marker, 'utf8').trim()
+  const rel = read(marker).trim()
   if (!rel) return gitDir
   if (rel.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(rel)) return rel
   return join(gitDir, rel)
@@ -66,12 +74,18 @@ function resolveGitCommonDir(gitDir: string): string {
 // restart (a resident `serve` child included).
 const originByRoot = new Map<string, string | null>()
 
-export function readGitOriginUrl(path: string): string | null {
+/** Undefined while macOS holds the folder back: nobody can say it yet, and the next question looks again. */
+export function readGitOriginUrl(path: string): string | null | undefined {
   const memo = originByRoot.get(path)
   if (memo !== undefined) return memo
-  const url = readGitOriginUrlUncached(path)
-  originByRoot.set(path, url)
-  return url
+  try {
+    const url = readGitOriginUrlUncached(path)
+    originByRoot.set(path, url)
+    return url
+  } catch (error) {
+    if (error instanceof HeldBack) return undefined
+    throw error
+  }
 }
 
 /// A recorded working directory is usually inside the checkout, not at its root
@@ -99,7 +113,7 @@ function originAt(repoRoot: string): string | null {
     let gitDir = join(repoRoot, '.git')
     const kind = entryKind(gitDir)
     if (kind === 'file') {
-      const match = readFileSync(gitDir, 'utf8').match(/^gitdir:\s*(.+?)\s*$/m)
+      const match = read(gitDir).match(/^gitdir:\s*(.+?)\s*$/m)
       if (!match?.[1]) return null
       gitDir = match[1].startsWith('/') || /^[a-zA-Z]:[\\/]/.test(match[1]) ? match[1] : join(repoRoot, match[1])
     } else if (kind !== 'dir') {
@@ -107,11 +121,12 @@ function originAt(repoRoot: string): string | null {
     }
     for (const configPath of [join(gitDir, 'config'), join(resolveGitCommonDir(gitDir), 'config')]) {
       if (!existsSync(configPath)) continue
-      const url = parseGitConfigSection(readFileSync(configPath, 'utf8'), 'remote "origin"', 'url')
+      const url = parseGitConfigSection(read(configPath), 'remote "origin"', 'url')
       if (url) return url
     }
     return null
-  } catch {
+  } catch (error) {
+    if (error instanceof HeldBack) throw error
     return null
   }
 }
@@ -146,6 +161,7 @@ export function gitOriginKey(path: string): string | null {
   let key: string | null
   if (existsSync(path)) {
     const url = readGitOriginUrl(path)
+    if (url === undefined) return Object.hasOwn(recorded, path) ? recorded[path]! : null
     key = url ? normalizeOriginUrl(url) : null
     if ((Object.hasOwn(recorded, path) ? recorded[path] : null) !== key) {
       if (key) recorded[path] = key

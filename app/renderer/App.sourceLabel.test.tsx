@@ -38,7 +38,7 @@ vi.mock('./lib/ipc', async orig => {
 
 const NOW = new Date(2026, 11, 23, 15, 0)
 const at = (hour: number, minute = 0) => new Date(2026, 11, 23, hour, minute).toISOString()
-type From = { source: 'database' | 'logs'; reason?: string; asOf: string } | null
+type From = { source: 'database' | 'logs'; reason?: string; asOf: string; held?: true } | null
 
 /** A reply as the preload hands it over: framed when the server names a source. */
 const reply = <T,>(value: T, from: From): Promise<T> => Promise.resolve(payloadOf((from ? { answer: value, ...from } : value) as T))
@@ -253,6 +253,20 @@ describe('where the figures on screen came from', () => {
     await refresh()
     expect(line().textContent).toBe('Database · as of 3:00 PM')
     expect(stored.get(key)).toBe(saved)
+  })
+
+  it('says that macOS waits for an answer until it has one, and saves nothing of it for the next start', async () => {
+    answers({ screens: { ...database!, held: true }, rest: logs })
+    render(<App />)
+    await settle()
+    await go('Models')
+    expect(line().textContent).toBe('Database · as of 2:03 PM · macOS is waiting for your answer')
+    const key = [...stored.keys()].find(name => name.includes('.models|'))!
+    expect(stored.get(key)).toContain('"source":"database"')
+    expect(stored.get(key)).not.toContain('held')
+    answers({ screens: database, rest: logs })
+    await refresh()
+    expect(line().textContent).toBe('Database · as of 2:03 PM')
   })
 
   it('asks for nothing more and draws nothing more than without a label', async () => {

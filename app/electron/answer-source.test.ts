@@ -24,6 +24,13 @@ describe('readSource', () => {
   })
 })
 
+it('carries on that macOS waits for the user, whatever answered', () => {
+  const held = readSource({ source: 'database', asOf, held: true })
+  expect(held).toEqual({ source: 'database', asOf, held: true })
+  expect(readSource({ source: 'logs', reason: 'filling', asOf, held: true })).toEqual({ source: 'logs', reason: 'filling', asOf, held: true })
+  expect(joinSources([held, { source: 'logs', reason: 'filling', asOf }])).toEqual({ source: 'logs', reason: 'filling', asOf, held: true })
+})
+
 describe('withSource', () => {
   it('leaves the payload as it was', () => {
     const payload = { rows: [1, 2] }

@@ -115,7 +115,7 @@ export class Superseded extends CliError {
   constructor() { super('superseded', 'codeburn read superseded') }
 }
 /** What the server of the database said when it left a question to the logs. No reason for one it never takes. */
-type Told = { source?: unknown; reason?: unknown }
+type Told = { source?: unknown; reason?: unknown; held?: unknown }
 /** The server of the database says that a question is one for the logs. */
 class ForLogs extends CliError {
   /** `later`: not before the database is filled. `fills`: for the first time. */
@@ -953,7 +953,7 @@ class ServeClient {
       }
       const line = rawLine.trim()
       if (!line) continue
-      let msg: { id?: number; ready?: boolean; progress?: string; ok?: boolean; refused?: boolean; beside?: boolean; later?: boolean; fills?: boolean; generation?: { at?: unknown }; output?: string; error?: string; source?: unknown; reason?: unknown; asOf?: unknown; usage?: { cpuSec?: number; rssMb?: number; database?: unknown } }
+      let msg: { id?: number; ready?: boolean; progress?: string; ok?: boolean; refused?: boolean; beside?: boolean; later?: boolean; fills?: boolean; generation?: { at?: unknown }; output?: string; error?: string; source?: unknown; held?: unknown; reason?: unknown; asOf?: unknown; usage?: { cpuSec?: number; rssMb?: number; database?: unknown } }
       try { msg = JSON.parse(line) } catch { continue }
       if (msg.usage) {
         // Kept as a running max: a replaced child's counters restart at zero.
@@ -992,7 +992,7 @@ class ServeClient {
         catch { waiter.reject(new CliError('bad-json', 'codeburn produced output that was not valid JSON')) }
       } else {
         if (msg.beside === true) this.fromDatabase = true
-        waiter.reject(msg.beside === true ? new ForLogs({ source: msg.source, reason: msg.reason }, msg.later === true, msg.fills === true) : new CliError('nonzero', msg.error ?? 'serve request failed'))
+        waiter.reject(msg.beside === true ? new ForLogs({ source: msg.source, reason: msg.reason, held: msg.held }, msg.later === true, msg.fills === true) : new CliError('nonzero', msg.error ?? 'serve request failed'))
       }
       this.armIdle()
     }

@@ -25,6 +25,11 @@ describe('the source line', () => {
     expect(sourceReason({ source: 'logs', reason: 'a-word-of-a-newer-server', asOf })).toBe(en['shell.source.reason.other'])
   })
 
+  it('says that macOS waits for the user, whoever answered', () => {
+    expect(sourceLabel({ source: 'database', asOf, held: true })).toMatch(/^Database · as of Jan 2.*2:03 PM · macOS is waiting for your answer$/)
+    expect(sourceReason({ source: 'logs', reason: 'filling', asOf, held: true })).toBe(en['shell.source.heldWhy'])
+  })
+
   it.each(LOCALES.filter(locale => locale !== 'en'))('has its own words in %s', locale => {
     setCurrentLocale(locale)
     for (const key of words) {

@@ -2170,7 +2170,7 @@ describe('questions for the logs while the usage database answers', { timeout: 3
               continue;
             }
             if (who === 'database' && beside && (args[0] === 'optimize' || args.includes('--project'))) {
-              say({ ok: false, beside: true, error: 'a question for the logs', source: 'logs', ...(args[0] !== 'optimize' && { reason: 'filter' }) });
+              say({ ok: false, beside: true, error: 'a question for the logs', source: 'logs', ...(args[0] !== 'optimize' && { reason: 'filter', held: true }) });
               continue;
             }
             fs.appendFileSync(${JSON.stringify(sentFile)}, who + ' ' + args.join(' ') + '\\n');
@@ -2237,7 +2237,7 @@ describe('questions for the logs while the usage database answers', { timeout: 3
     expect(answer).toEqual({ who: 'logs' })
     // The database never takes this question. For one it left to the logs the page says why.
     expect(sourceOf(answer)).toEqual({ source: 'logs', asOf: '2026-12-23T13:00:00.000Z' })
-    expect(sourceOf(await spawnCli(['sessions', '--project', 'app'], { timeoutMs: 5_000 }))).toEqual({ source: 'logs', reason: 'filter', asOf: '2026-12-23T13:00:00.000Z' })
+    expect(sourceOf(await spawnCli(['sessions', '--project', 'app'], { timeoutMs: 5_000 }))).toEqual({ source: 'logs', reason: 'filter', asOf: '2026-12-23T13:00:00.000Z', held: true })
     expect(servers.pids('logs')).toHaveLength(1)
     expect(readMaybe(servers.oneShotsFile)).toBe('')
   })

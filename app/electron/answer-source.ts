@@ -5,6 +5,8 @@ export type AnswerSource = {
   reason?: string
   /** ISO time of the data. */
   asOf: string
+  /** macOS lets nobody into some folder of the user before they have answered. */
+  held?: true
   /** Names the state of the database an answer was read from. For whoever joins answers, not for the page. */
   state?: string
 }
@@ -14,10 +16,11 @@ const sources = new WeakMap<object, AnswerSource>()
 /** The source in a frame, or nothing for a server that does not name one. */
 export function readSource(frame: unknown): AnswerSource | undefined {
   if (!frame || typeof frame !== 'object') return undefined
-  const { source, reason, asOf, state } = frame as Record<string, unknown>
+  const { source, reason, asOf, state, held } = frame as Record<string, unknown>
   if (source !== 'database' && source !== 'logs') return undefined
   if (typeof asOf !== 'string' || Number.isNaN(Date.parse(asOf))) return undefined
-  return source === 'logs' && typeof reason === 'string' && /^[\w-]{1,40}$/.test(reason) ? { source, reason, asOf } : { source, asOf, ...(typeof state === 'string' && { state }) }
+  const waits = held === true && { held: true as const }
+  return source === 'logs' && typeof reason === 'string' && /^[\w-]{1,40}$/.test(reason) ? { source, reason, asOf, ...waits } : { source, asOf, ...(typeof state === 'string' && { state }), ...waits }
 }
 
 /** Keeps the source beside a payload, never in it. It goes when the payload goes. */
@@ -45,7 +48,7 @@ export function joinSources(all: ReadonlyArray<AnswerSource | undefined>): Answe
     if (!next) return undefined
     if (!joined) { joined = next; continue }
     const asOf = Date.parse(next.asOf) < Date.parse(joined.asOf) ? next.asOf : joined.asOf
-    joined = { ...(weight(next) > weight(joined) ? next : joined), asOf }
+    joined = { ...(weight(next) > weight(joined) ? next : joined), asOf, ...((next.held || joined.held) && { held: true }) }
   }
   if (joined) delete (joined = { ...joined }).state
   return joined

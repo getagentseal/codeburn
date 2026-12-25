@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
+import { isHeldBack } from '../held-places.js'
 
 /** What was last seen of every folder a session ran in: whether it is there, and the first .git above it. */
 export type Folders = ReadonlyMap<string, readonly unknown[]>
@@ -15,7 +16,8 @@ export function folderLook(): (cwd: string) => readonly unknown[] {
     let value: string | undefined
     try {
       const info = lstatSync(entry, { throwIfNoEntry: false })
-      if (info) value = info.isFile() ? `${dir}\0${readFileSync(entry, 'utf8')}` : dir
+      // One that macOS holds back has no words yet, so that it is a change once it has.
+      if (info) value = info.isFile() ? `${dir}\0${isHeldBack(entry) ? '' : readFileSync(entry, 'utf8')}` : dir
     } catch { /* A folder that may not be looked into holds none, as for the parser. */ }
     value ??= parent === dir ? '' : mark(parent)
     marks.set(dir, value)

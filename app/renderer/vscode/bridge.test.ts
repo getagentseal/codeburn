@@ -35,10 +35,10 @@ describe('createBridge', () => {
   it('passes on where an answer came from around the answer', async () => {
     const { bridge, reply } = setup()
     const pending = bridge.getModels('week', 'all', false)
-    reply({ type: 'result', id: 1, envelope: { ok: true, value: [], source: 'database', asOf: '2026-12-23T13:03:00.000Z' } })
+    reply({ type: 'result', id: 1, envelope: { ok: true, value: [], source: 'database', asOf: '2026-12-23T13:03:00.000Z', held: true } })
     const answer = payloadOf(await pending)
     expect(answer).toEqual([])
-    expect(sourceOf(answer)).toEqual({ source: 'database', asOf: '2026-12-23T13:03:00.000Z' })
+    expect(sourceOf(answer)).toEqual({ source: 'database', asOf: '2026-12-23T13:03:00.000Z', held: true })
   })
 
   it('rejects with the structured error so the renderer keeps its kind', async () => {

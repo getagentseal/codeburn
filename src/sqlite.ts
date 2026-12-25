@@ -7,6 +7,7 @@ import { join, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { getCodeburnCacheDir } from './cache-dir.js'
+import { isHeldBack } from './held-places.js'
 
 /// Thin SQLite read-only wrapper over Node's built-in `node:sqlite` module (stable in
 /// Node 24, experimental in Node 22 / 23). Replaces the earlier `better-sqlite3` binding
@@ -538,6 +539,7 @@ export async function pathBlocked(path: string, script = TCC_PROBE): Promise<boo
 }
 
 export function assertDatabaseReadable(path: string, script = TCC_PROBE): void {
+  if (isHeldBack(path)) throw Object.assign(new Error(`macOS holds back ${path}`), { codeburnBlocked: true })
   if (!isPathBlocked(path, script)) return
 
   if (!warnedTccBlocked) {

@@ -3,7 +3,7 @@ import { join, resolve } from 'path'
 import { homedir, platform } from 'os'
 
 import { calculateCost } from '../models.js'
-import { isSqliteAvailable, getSqliteLoadError, openDatabase, type SqliteDatabase } from '../sqlite.js'
+import { isSqliteAvailable, getSqliteLoadError, isBlockedDatabaseError, openDatabase, type SqliteDatabase } from '../sqlite.js'
 import type { ProbeRoot, Provider, SessionSource, SessionParser, ParsedProviderCall } from './types.js'
 
 /// Crush stores per-project SQLite databases discovered through a JSON registry.
@@ -202,7 +202,9 @@ async function discoverFromDb(dbPath: string, project: string): Promise<SessionS
   let db: SqliteDatabase
   try {
     db = openDatabase(dbPath)
-  } catch {
+  } catch (error) {
+    // Its sessions are not gone, so the tool keeps those it had.
+    if (isBlockedDatabaseError(error)) throw error
     return []
   }
   try {

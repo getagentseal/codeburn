@@ -172,14 +172,11 @@ const originIdentityByRoot = new Map<string, { owner: string; repo: string } | n
 function githubOwnerRepoFromRoot(repoRoot: string): { owner: string; repo: string } | null {
   const memo = originIdentityByRoot.get(repoRoot)
   if (memo !== undefined) return memo
-  const identity = readGithubOwnerRepoFromRoot(repoRoot)
+  const url = readGitOriginUrl(repoRoot)
+  if (url === undefined) return null
+  const identity = url ? githubOwnerRepoFromUrl(url) : null
   originIdentityByRoot.set(repoRoot, identity)
   return identity
-}
-
-function readGithubOwnerRepoFromRoot(repoRoot: string): { owner: string; repo: string } | null {
-  const url = readGitOriginUrl(repoRoot)
-  return url ? githubOwnerRepoFromUrl(url) : null
 }
 
 function extractGithubPullUrls(

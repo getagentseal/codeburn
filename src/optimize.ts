@@ -20,6 +20,7 @@ import { formatTokens } from './format.js'
 import { detectOneHourCacheUnused } from './optimize-one-hour-cache.js'
 import { recommendModelDefault, type ModelDefaultRecommendation } from './act/model-defaults.js'
 import { appliedFixGlyph, formatAppliedFix, type AppliedFix } from './act/types.js'
+import { isHeldBack } from './held-places.js'
 import { isUserStartedSession, userStartedProjects } from './session-population.js'
 import { countSessions, sessionTool, sessionBillableOutputTokens } from './session-output.js'
 import { sessionCacheHitPercent } from './sessions-report.js'
@@ -1407,6 +1408,7 @@ async function scanSessions(dateRange?: DateRange, provider?: string): Promise<S
 // ============================================================================
 
 function readJsonFile(path: string): Record<string, unknown> | null {
+  if (isHeldBack(path)) return null
   const raw = readSessionFileSync(path)
   if (raw === null) return null
   try { return JSON.parse(raw) } catch { return null }
@@ -3294,7 +3296,7 @@ export function detectIdleCompactionBlocked(
 }
 
 function expandImports(filePath: string, seen: Set<string>, depth: number): { totalLines: number; importedFiles: number } {
-  if (depth > MAX_IMPORT_DEPTH || seen.has(filePath)) return { totalLines: 0, importedFiles: 0 }
+  if (depth > MAX_IMPORT_DEPTH || seen.has(filePath) || isHeldBack(filePath)) return { totalLines: 0, importedFiles: 0 }
   seen.add(filePath)
   const content = readSessionFileSync(filePath)
   if (content === null) return { totalLines: 0, importedFiles: 0 }

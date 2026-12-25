@@ -4,6 +4,7 @@ import { getHeapStatistics, setFlagsFromString } from 'node:v8'
 
 import { getConfigFilePath, readConfig } from '../config.js'
 import { collectGarbage, localDateKey } from '../serve.js'
+import { onceLetIn } from '../held-places.js'
 import { clearSessionCache } from '../parser.js'
 import { closeDbWriter, database, isDamaged, refuseNewerOwner, withPublication } from './connection.js'
 import { count, flushCounts } from './counts.js'
@@ -146,6 +147,8 @@ export async function watchDatabase(tokens: string[], configure: Configure) {
   }
   if (!lock) return say({ end: ENDS.busy, event: 'busy' })
   let active = false
+  let placesDue = false
+  onceLetIn(() => { placesDue = true })
   let updated = false
   let stopped = false
   let ending: Stop | undefined
@@ -297,7 +300,8 @@ export async function watchDatabase(tokens: string[], configure: Configure) {
           const db = database()
           const made = db.prepare("SELECT value FROM state WHERE key='snapshot:ready'").get()?.value
           // No event tells of a new remote or a folder that is gone.
-          if (performance.now() - looked >= safetyMs) {
+          if (placesDue || performance.now() - looked >= safetyMs) {
+            placesDue = false
             looked = performance.now()
             baseline.folders = lookAtPlaces(db)
             if (!baseline.folders) {
@@ -354,6 +358,8 @@ export async function watchDatabase(tokens: string[], configure: Configure) {
         failures = 0
         updated = true
         if (result.pass === 'all') {
+          // Another program read the logs, and only a look of this one tells the servers that macOS holds back a folder.
+          placesDue = true
           noteWorker('worked')
           for (const setting of other) count(`rebuild.${setting}`)
         }

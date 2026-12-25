@@ -11,6 +11,8 @@ import { getDateRange, parseDayFlag, periodInfoFromQuery } from './cli-date.js'
 import { getConfigFilePath } from './config.js'
 import type { ParseReuseValidation } from './parser.js'
 import type { RouteReason } from './db/route-reasons.js'
+import { readWorkerNote } from './db/route-note.js'
+import { holdsBackNow, onceLetIn } from './held-places.js'
 import type { Figures } from './db/standing.js'
 import { databaseUsed } from './db/switch.js'
 import { SERVE_HYDRATION_ENV } from './usage-aggregator.js'
@@ -952,6 +954,11 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
     return applied
   })
 
+  // Folders macOS held back can be looked into from now on. Nothing made without them is served again.
+  onceLetIn(() => { queue = queue.then(() => { outputMemo.clear(); clearSessionCache() }) })
+
+  const held = () => (holdsBackNow() || readWorkerNote()?.held) && { held: true }
+
   // Progressive cold start (#1110). Ids of requests received but not yet
   // answered, so work that holds the queue can heartbeat them.
   const awaiting = new Set<string | number>()
@@ -1121,7 +1128,7 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
         if (request.beside === true && (served || database!.takes(request.args))) {
           const day = request.later === true || request.background === true ? undefined : firstDay(request.args)
           if (day) host.wants(day)
-          write({ id: request.id, ok: false, beside: true, later: true, fills: true, error: 'a question for the database, once it is filled', source: routed.source, reason: 'reason' in routed ? routed.reason : undefined })
+          write({ id: request.id, ok: false, beside: true, later: true, fills: true, error: 'a question for the database, once it is filled', source: routed.source, reason: 'reason' in routed ? routed.reason : undefined, ...held() })
           return
         }
         if (request.beside !== true) {
@@ -1137,7 +1144,7 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
         databaseAnswers = true
         const { source, output, asOf, made } = routed
         // `state`: answers with the same one tell of the same state of the database, so they can be shown together.
-        write({ id: request.id, ok: true, output, generation: { n: ++generationCounter, at: asOf }, usage: serveUsage(), source, asOf, state: made.generation })
+        write({ id: request.id, ok: true, output, generation: { n: ++generationCounter, at: asOf }, usage: serveUsage(), source, asOf, state: made.generation, ...held() })
         database!.check(request.args, routed)
         startWorker()
         // What it read from the logs until now is for the other server from here on.
@@ -1158,11 +1165,11 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
         return
       }
       if (later || standing || request.beside === true && databaseAnswers) {
-        write({ id: request.id, ok: false, beside: true, ...(later && { later }), error: 'a question for the logs', source: routed?.source, reason })
+        write({ id: request.id, ok: false, beside: true, ...(later && { later }), error: 'a question for the logs', source: routed?.source, reason, ...held() })
         return
       }
       await logs?.enter(scansTranscripts(request.args), () => beat('waits for another program of CodeBurn\n'))
-      const fromLogs = async (generation: ServeGeneration) => routed && { usage: { ...serveUsage(), database: await database!.figures() }, ...routed, asOf: generation.at }
+      const fromLogs = async (generation: ServeGeneration) => routed && { usage: { ...serveUsage(), database: await database!.figures() }, ...routed, asOf: generation.at, ...held() }
 
       const memoKey = outputMemoKey(request.args)
       const memoHit = outputMemo.get(memoKey)
