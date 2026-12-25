@@ -4871,6 +4871,26 @@ function classifiedTurnSlicedToDays(turn: ClassifiedTurn, days: Set<string>): Cl
 const FAILED_SOURCE_RETRY_MS = 24 * 60 * 60 * 1000
 const failedLongAgo = ({ failedAt }: CachedFile): boolean => !(Date.now() - Date.parse(failedAt ?? '') < FAILED_SOURCE_RETRY_MS)
 
+/** Of the logs a run would leave for later, those that a read of everything takes before one of the same threads that is read now. */
+async function neededNow(threadsOf: NonNullable<Provider['threadsOf']>, logs: Array<{ path: string; now: boolean; later: boolean }>): Promise<Set<string>> {
+  if (!logs.some(log => log.now) || !logs.some(log => log.later)) return new Set()
+  const threads = await mapWithConcurrency(logs, FS_SCAN_CONCURRENCY, log => threadsOf(log.path))
+  const parent = new Map<string, string>()
+  const first = (id: string): string => {
+    for (let up = parent.get(id); up !== undefined; up = parent.get(id)) id = up
+    return id
+  }
+  for (const [own, from] of threads) {
+    if (!own || !from) continue
+    const [child, root] = [first(own), first(from)]
+    if (child !== root) parent.set(child, root)
+  }
+  const last = new Map<string, number>()
+  const family = threads.map(([own], i) => own ? first(own) : `:${i}`)
+  for (const [i, log] of logs.entries()) if (log.now) last.set(family[i]!, i)
+  return new Set(logs.filter((log, i) => log.later && i < (last.get(family[i]!) ?? -1)).map(log => log.path))
+}
+
 export async function parseProviderSources(
   providerName: string,
   sources: SessionSource[],
@@ -4953,6 +4973,20 @@ export async function parseProviderSources(
     }))
   }
 
+  // A piece of a first fill says of its days that they are complete. Only a log that is a file of its own proves that by its time, so
+  // every other tool is read whole with the first piece.
+  const mayDefer = !readOnly && (providerName === 'codex' || !explicitRefresh.getStore()?.piece)
+  const beforeRange = (fp: { mtimeMs: number }): boolean => dateRange !== undefined && fp.mtimeMs < dateRange.start.getTime()
+  const early = provider.threadsOf && mayDefer && (firstPaintFloorMs !== null || dateRange)
+    ? await neededNow(provider.threadsOf, sources.map((source, i) => {
+      const fp = sourceFingerprints[i]
+      const cached = section.files[source.path] ?? stubs?.get(source.path)
+      const changed = fp !== null && fp !== undefined && reconcileLog(source.path, fp, cached).action !== 'unchanged'
+      const later = !!fp && (shouldDeferToBackgroundFill(fp, cached, firstPaintFloorMs, firstPaintIncludesCachedFiles) || (changed && beforeRange(fp)))
+      return { path: source.path, now: changed && !later, later }
+    }))
+    : new Set<string>()
+
   for (const [sourceIndex, source] of sources.entries()) {
     allDiscoveredFiles.add(source.path)
 
@@ -5009,9 +5043,7 @@ export async function parseProviderSources(
     // A cached parse failure at this same fingerprint stays skipped — don't
     // re-read a file that already threw and hasn't changed. It re-parses only
     // when the file changes (then `reconcileFile` reports non-'unchanged').
-    // A piece of a first fill says of its days that they are complete. Only a log that is a file of its own proves that by its time, so
-    // every other tool is read whole with the first piece.
-    if (!readOnly && (providerName === 'codex' || !explicitRefresh.getStore()?.piece) && deferToBackgroundFill(source.path, fp, cached ?? stub)) {
+    if (mayDefer && !early.has(source.path) && deferToBackgroundFill(source.path, fp, cached ?? stub)) {
       continue
     } else if (stub && (readOnly || action.action === 'unchanged')) {
       if (readOnly && action.action !== 'unchanged') readOnlyUnreadMs = Math.min(readOnlyUnreadMs, fp.mtimeMs)
@@ -5113,7 +5145,7 @@ export async function parseProviderSources(
   let pendingBytes = 0
   if (providerName === 'codex' && !readOnly) {
     for (const { source, fp } of changedSources) {
-      if (dateRange && fp.mtimeMs < dateRange.start.getTime()) continue
+      if (beforeRange(fp) && !early.has(source.path)) continue
       if (await readCachedCodexResults(source.path)) continue
       workerJobs.push({ kind: 'codex', source })
       workerPaths.add(source.path)
@@ -5151,11 +5183,9 @@ export async function parseProviderSources(
     ? provider.createWriterBatch?.() : undefined
   try {
     for (const { source, fp } of changedSources) {
-      if (dateRange) {
-        if (fp.mtimeMs < dateRange.start.getTime()) {
-          dateFloorSkippedProviders.add(providerName)
-          continue
-        }
+      if (beforeRange(fp) && !early.has(source.path)) {
+        dateFloorSkippedProviders.add(providerName)
+        continue
       }
       filesParsedFromSource++
 

@@ -108,13 +108,10 @@ function days(from: string) {
 }
 
 const [first, last] = (process.env['SEEDS'] ?? '').split('-').map(Number)
-/** A made-up Codex log has only a running total, and one of a helper that did other work can come to the same as a later one of its parent.
- * Both are then taken for one request, which goes to the older log when that is read. */
-const KNOWN = [85]
 /** An older copy holds the only lines that name the branch. The later lines of the original have it until the copy is read, and then none.
  * Claude names it on every line. */
 const BRANCH = [106]
-const seeds = (first ? Array.from({ length: (last || first) - first + 1 }, (_, i) => first + i) : [1, 2, 3, 4, 15, 25, 78, 80]).filter(seed => !KNOWN.includes(seed))
+const seeds = first ? Array.from({ length: (last || first) - first + 1 }, (_, i) => first + i) : [1, 2, 3, 4, 15, 25, 78, 80, 85, 95]
 
 it.each(seeds.filter(seed => !BRANCH.includes(seed)))('fills home %i in pieces to what it is at once', async seed => {
   randomHome(home, seed)

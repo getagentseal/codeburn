@@ -221,6 +221,10 @@ export type Provider = {
   // The callback belongs to this scan, avoiding stale/shared diagnostic counts.
   discoverSessions(onSkippedVersion?: (version: number) => void): Promise<SessionSource[]>
   createSessionParser(source: SessionSource, seenKeys: Set<string>, dateRange?: DateRange): SessionParser
+  // The thread of a log, and the one it was forked from. A log can say the
+  // requests of another one of its threads once more. Whichever is read first
+  // keeps them, so a run that leaves logs for later has to know.
+  threadsOf?(path: string): Promise<string[]>
   // Optional per-refresh resources for the SQLite writer. A batch closes
   // even when a parser fails. It must not outlive the changed-source loop.
   createWriterBatch?(): {

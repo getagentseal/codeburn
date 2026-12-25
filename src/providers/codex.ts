@@ -270,6 +270,11 @@ async function readFirstLine(filePath: string): Promise<CodexEntry | null> {
   }
 }
 
+/** The thread this one was forked from, or whose agent it is. */
+function parentThread({ payload }: CodexEntry): string {
+  return payload?.forked_from_id || payload?.parent_thread_id || payload?.source?.subagent?.thread_spawn?.parent_thread_id || ''
+}
+
 // Validation is STRUCTURAL, never string-matching on `payload.originator`.
 // `originator` is a free-form CLIENT IDENTITY string, not a format marker: any
 // tool driving `codex app-server` writes structurally identical rollouts under
@@ -1250,10 +1255,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           if (typeof rawSessionCwd === 'string' && rawSessionCwd) sessionCwd = rawSessionCwd
           // Small lines arrive fully parsed (nested `source`), oversized ones
           // through the compact head decoder (flattened `parent_thread_id`).
-          forkedFromId = entry.payload?.forked_from_id
-            || entry.payload?.parent_thread_id
-            || entry.payload?.source?.subagent?.thread_spawn?.parent_thread_id
-            || ''
+          forkedFromId = parentThread(entry)
           parentReplay = undefined
           parentNativeReplay = undefined
           parentReplayAnchored = false
@@ -1939,6 +1941,12 @@ export function createCodexProvider(
 
     /** The logs `discoverSessions` looks at, in its order. */
     logPaths: async () => (await inEveryHome(rolloutsIn)).map(({ path }) => path),
+
+    async threadsOf(path: string): Promise<string[]> {
+      const { valid, meta } = await isValidCodexSession(path)
+      if (!valid || !meta) return []
+      return [meta.payload?.id ?? meta.payload?.session_id ?? rolloutStem(basename(path)), parentThread(meta)].filter(id => typeof id === 'string' && id)
+    },
 
     createSessionParser(source: SessionSource, seenKeys: Set<string>): SessionParser {
       return createParser(source, seenKeys)

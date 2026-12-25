@@ -170,13 +170,20 @@ function codexLogs(home: string, { chance, below, pick }: Dice, place: () => str
     let folder = place()
     let at = LAST - below(18 * DAY)
     let total = 0
+    let day = 5 + s
     const rows: Row[] = [{ type: 'session_meta', timestamp: new Date(at).toISOString(), payload: { id, timestamp: new Date(at).toISOString(), cwd: folder, originator: 'codex_cli_rs', cli_version: '0.144.0',
       ...(chance(0.5) ? { git: { branch: pick(['main', 'codex/x']), repository_url: 'https://github.com/acme/app.git' } } : {}), ...(fork ? { forked_from_id: from!.id } : {}),
       ...(child ? { source: { subagent: { thread_spawn: { parent_thread_id: from!.id, depth: 1, agent_nickname: 'Ada', agent_role: 'worker' } } } } : {}) } }]
     if (fork) {
-      rows.push(...from!.rows)
       at = Math.max(at, from!.at)
       total = from!.total
+      if (from!.rows.length % 2) rows.push(...from!.rows)
+      else {
+        // Codex gives what it repeats the time of the fork, and may take longer over it than a reader takes for a copy. The fork is read last.
+        day += 10
+        rows[0]!['timestamp'] = new Date(at).toISOString()
+        for (const row of from!.rows) rows.push({ ...row, timestamp: new Date(at += 400).toISOString() })
+      }
     }
     for (let turn = 1 + below(5); turn >= 0; turn--) {
       at += 1000 + below(chance(0.3) ? 40 * HOUR : 4 * HOUR)
@@ -195,7 +202,7 @@ function codexLogs(home: string, { chance, below, pick }: Dice, place: () => str
       }
     }
     threads.push({ id, rows: rows.slice(1), at, total })
-    save(join(home, '.codex', 'sessions', '2026', '09', String(5 + s).padStart(2, '0'), `rollout-${id}.jsonl`), rows)
+    save(join(home, '.codex', 'sessions', '2026', '09', String(day).padStart(2, '0'), `rollout-${id}.jsonl`), rows)
   }
 }
 
