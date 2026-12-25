@@ -1,12 +1,13 @@
 /// Lists of sessions, and one session in detail.
 
 import { isExplained } from '../data/data.js'
+import type { Insight } from '../data/insight.js'
 import type { SessionView, TokenKinds } from '../data/period.js'
 import { clock, compact, dayKey, dayMonth, duration, percent, plural, weekday } from '../draw/numbers.js'
 import { bar, chip, type Column, dot, figure, FIGURE_HEIGHT, figureWidth, list, panel, type PanelOptions, paragraph } from '../draw/parts.js'
 import type { Area } from '../draw/screen.js'
 import { makerTone } from '../draw/theme.js'
-import { amount, byTokens, type Context, fullSize, knowsModels, listedSessions, sessionName, shownPeriod, sizeOf, sizeText, sizeTone, waiting } from './context.js'
+import { amount, byTokens, type Context, fullSize, knowsModels, listedSessions, sessionName, shownPeriod, sizeOf, sizeText, sizeTone, waiting, WIDTH } from './context.js'
 import { kindColumns } from './splits.js'
 
 export type SessionListOptions = Pick<PanelOptions, 'title' | 'note'> & {
@@ -59,6 +60,7 @@ export function sessionPanel(ctx: Context, area: Area, options: SessionListOptio
     name: row => row.title ?? 'No title',
     rowId: row => row.key,
     nameTone: row => row.title ? 'ink' : 'sub',
+    tail: row => !row.runs ? '' : full || room.w < WIDTH.paired ? `+${row.runs.length}` : `+${plural(row.runs.length, 'sub session')}`,
     bar: row => (sizeOf(ctx, row) ?? 0) / most,
     chosen: options.chosen === undefined ? undefined : row => row.key === options.chosen,
     open: row => ({ action: options.chosen === undefined ? { do: 'open', overlay: { kind: 'session', key: row.key } } : { do: 'pick', id: row.key }, tip: sessionName(row, now) + fullSize(ctx, row) }),
@@ -69,8 +71,7 @@ export function sessionDetails(ctx: Context, area: Area, session: SessionView): 
   const { screen, data, now } = ctx, end = area.y + area.h
   let y = paragraph(screen, { ...area, h: Math.min(3, area.h) }, session.title ?? 'A session without a title', 'ink', { bold: true })
   const line = (text: string, tone: 'sub' | 'green' | 'gold' = 'sub', x = area.x): void => { if (y < end) screen.put(x, y++, screen.cut(text, area.x + area.w - x), tone) }
-  if (y < end) dot(screen, area.x, y, makerTone(session.tool))
-  line([session.tool, session.model].filter(Boolean).join(', '), 'sub', area.x + 2)
+  if (y < end) line([session.tool, session.model].filter(Boolean).join(', '), 'sub', dot(screen, area.x, y, makerTone(session.tool)))
   const day = dayKey(session.start) === dayKey(now) ? 'Today' : `${weekday(session.start)} ${dayMonth(session.start)}`
   line([`${day} ${clock(session.start)}`, session.minutes === null ? '' : duration(session.minutes), plural(session.prompts, 'prompt')].filter(Boolean).join(', '))
   if (session.project) line(session.project, 'green')
@@ -80,8 +81,39 @@ export function sessionDetails(ctx: Context, area: Area, session: SessionView): 
   if (byTokens(ctx) && session.tokens?.kinds) y = tokenFigure(ctx, { ...area, y, h: end - y }, session.tokens.sum, session.tokens.kinds)
   else y = costFigure(ctx, { ...area, y, h: end - y }, session)
   if (session.cost === null || session.atLeast) line(session.cost === null ? 'CodeBurn knows no price for its model' : 'One of its models has no price')
-  insight(ctx, { ...area, y, h: end - y }, session)
+  if (session.runs) {
+    line(ownShare(ctx, session))
+    y = startedList(ctx, { ...area, y: y + 1, h: Math.min(session.runs.length + 1, MOST_BESIDE, end - y - 1) }, session) + 1
+  }
+  insight(ctx, { ...area, y, h: end - y }, session.itself ?? session)
   if (data.failures[`insight:${session.id}`] && y < end) screen.put(area.x, y, screen.cut('Its prompts could not be read', area.w), 'mute')
+}
+
+const MOST_BESIDE = 7
+
+/// What of a session's cost is its own.
+export function ownShare(ctx: Context, { runs, itself }: SessionView): string {
+  const own = itself!, size = (row: SessionView): string => sizeText(ctx, row, 0)
+  return `${size(own)} itself, the rest in ${plural(runs!.length, 'sub session')}`
+}
+
+type Started = { id: string; name: string; by: string; size: string; tone: 'sub' | 'ink' | 'gold'; key?: string }
+
+/// The sessions a session started, then its helpers if they are known, the dearest first. Answers with the line below.
+export function startedList(ctx: Context, area: Area, session: SessionView, helpers?: Insight['helpers']): number {
+  const { screen, data, state, now } = ctx, { runs = [] } = session, id = `started-${session.id}`
+  if (area.h < 2) return area.y
+  const rows: Started[] = [
+    ...runs.map(run => ({ id: run.key, name: sessionName(run, now), by: run.model ?? run.tool, size: sizeText(ctx, run, area.w), tone: sizeTone(ctx, run), key: run.key })),
+    ...(helpers?.list ?? []).map((helper, i) => ({ id: `helper ${i}`, name: helper.name, by: helper.model, size: helper.cost && !byTokens(ctx) ? data.money.short(helper.cost) : '', tone: 'gold' as const })),
+  ]
+  screen.put(area.x, area.y, [runs.length ? plural(runs.length, 'sub session') : '', helpers?.count ? plural(helpers.count, 'helper') : ''].filter(Boolean).join(' and '), 'pink', { bold: true })
+  list(screen, { ...area, y: area.y + 1, h: area.h - 1 }, rows, {
+    id, scroll: state.scroll[id] ?? 0, nameRoom: 24, name: row => row.name, rowId: row => row.id,
+    columns: [{ text: row => screen.cut(row.by, COLUMN_ROOM), tone: 'sub', leaves: 2 }, { text: row => row.size, tone: row => row.tone }],
+    open: row => ({ action: row.key === undefined ? null : { do: 'open', overlay: { kind: 'session', key: row.key, above: session.key } }, tip: row.name }),
+  })
+  return area.y + area.h
 }
 
 export function costFigure(ctx: Context, area: Area, session: SessionView): number {

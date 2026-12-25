@@ -168,6 +168,8 @@ export type ListOptions<Row> = {
   /// What tells a row from the others for good. Its name, when that is enough.
   rowId?: (row: Row) => string
   nameTone?: (row: Row) => Tone
+  /// What stands right behind the name, and is never cut.
+  tail?: (row: Row) => string
   nameHead?: string
   /// Room a name should have before columns leave for it.
   nameRoom?: number
@@ -179,7 +181,7 @@ export type ListOptions<Row> = {
   chosen?: (row: Row) => boolean
   /// Where the rest is, for a list that can't scroll.
   more?: Link
-  open?: (row: Row) => { action: Action; tip: string }
+  open?: (row: Row) => { action: Action | null; tip: string }
 }
 
 const GAP = 2, SHORTEST_BAR = 5
@@ -207,14 +209,15 @@ export function list<Row>(screen: Screen, area: Area, rows: Row[], options: List
     .map(column => options.heads ? { ...column, room: Math.max(column.room, textWidth(column.head ?? '')) } : column)
   let bars = options.bar ? Math.max(SHORTEST_BAR, Math.min(options.barRoom ?? 14, Math.floor(area.w * 0.26))) : 0
   const nameRoom = (): number => area.w - (bars ? bars + GAP : 0) - dots - columns.reduce((sum, column) => sum + column.room + GAP, 0)
-  const longest = Math.max(0, ...rows.map(row => textWidth(options.name(row))))
+  const tailOf = (row: Row): string => { const tail = options.tail?.(row); return tail ? ` ${tail}` : '' }, widthOf = (row: Row): number => textWidth(options.name(row)) + textWidth(tailOf(row))
+  const longest = Math.max(0, ...rows.map(widthOf))
   while (nameRoom() < Math.min(options.nameRoom ?? 12, Math.max(6, longest))) {
     const next = columns.reduce((most, column) => (column.leaves ?? 0) > (most?.leaves ?? 0) ? column : most, columns[0])
     if (!next?.leaves) break
     columns = columns.filter(column => column !== next)
   }
   if (nameRoom() < 8) bars = 0
-  if (bars) bars = Math.max(SHORTEST_BAR, bars - Math.max(0, Math.max(0, ...visible.map(row => textWidth(options.name(row)))) - nameRoom()))
+  if (bars) bars = Math.max(SHORTEST_BAR, bars - Math.max(0, Math.max(0, ...visible.map(widthOf)) - nameRoom()))
 
   const room = nameRoom(), short = fittingNames(screen, visible.map(options.name), room), end = area.x + area.w, names = area.x + (bars ? bars + GAP : 0) + dots
   if (heads) {
@@ -235,7 +238,9 @@ export function list<Row>(screen: Screen, area: Area, rows: Row[], options: List
     }
     if (bars) bar(screen, area.x, y, bars, options.bar!(row))
     if (dots) dot(screen, names - 2, y, options.dot!(row))
-    screen.put(names, y, short(options.name(row)), options.nameTone?.(row) ?? 'ink')
+    const tail = tailOf(row), name = short(options.name(row))
+    const after = screen.put(names, y, tail ? screen.cut(name, room - textWidth(tail)) : name, options.nameTone?.(row) ?? 'ink')
+    if (tail) screen.put(after, y, tail, 'pink')
     let x = end
     for (const column of [...columns].reverse()) {
       screen.putRight(x, y, column.text(row), typeof column.tone === 'function' ? column.tone(row) : column.tone ?? 'sub')

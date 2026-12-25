@@ -4,7 +4,7 @@ import type { SessionView } from '../data/period.js'
 import { compact, dateOf, dayMonth, hourLabel, plural } from '../draw/numbers.js'
 import { chip, panel } from '../draw/parts.js'
 import type { Area } from '../draw/screen.js'
-import { atLeast, byTokens, type Context, listedSessions, onlyTool, shownPeriod, WIDTH } from '../panels/context.js'
+import { atLeast, byTokens, type Context, countSessions, listedSessions, onlyTool, shownPeriod, WIDTH } from '../panels/context.js'
 import { sessionDetails, sessionPanel } from '../panels/sessions.js'
 import { type SessionFilter, SESSIONS_LIST, type State } from '../state.js'
 
@@ -23,8 +23,8 @@ export function sessionsPage(ctx: Context, area: Area): void {
 
   const chosen = sessionBeside(state, rows)
   const unpriced = rows.some(row => row.cost === null || row.atLeast), sum = rows.reduce((total, row) => total + (row.cost ?? 0), 0)
-  const all = !Object.keys(state.filter).length && state.bucket === null && !state.search, listed = period?.sessionList.length ?? 0
-  const title = !period || !rows.length ? 'Sessions' : period.sessionCount > listed ? `${all ? '' : `${rows.length} of `}the ${plural(listed, 'costliest session')}` : plural(rows.length, 'session')
+  const all = !Object.keys(state.filter).length && state.bucket === null && !state.search, listed = period?.sessionList.length ?? 0, { all: count, started } = countSessions(rows)
+  const title = !period || !rows.length ? 'Sessions' : period.sessionCount > listed ? `${all ? '' : `${count} of `}the ${plural(listed, 'costliest session')}` : plural(count, 'session') + (started ? `, ${started} of them sub sessions` : '')
   sessionPanel(ctx, list, { id: SESSIONS_LIST, full: true, chosen: side ? chosen?.key ?? '' : undefined, title: title[0]!.toUpperCase() + title.slice(1), note: !rows.length ? '' : !byTokens(ctx) ? atLeast(ctx, unpriced) + data.money.full(sum) : rows.some(row => row.tokens) ? `${atLeast(ctx, rows.some(row => !row.tokens))}${compact(rows.reduce((total, row) => total + (row.tokens?.sum ?? 0), 0))} tokens` : '' })
   if (!side) return
   const room = panel(ctx.screen, { x: area.x + list.w, y: list.y, w: side, h: list.h }, 'pink', { title: 'This session' })

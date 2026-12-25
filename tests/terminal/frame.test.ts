@@ -31,6 +31,7 @@ const STATES: Array<[string, Partial<State>]> = [
   ['help', { overlay: { kind: 'help' } }], ['find', { overlay: { kind: 'find', text: 'map', index: 0 } }], ['session', { overlay: { kind: 'session', key: 'a atlas' } }], ['wide letters', { page: 'sessions', overlay: { kind: 'session', key: 'b harbor-with-a-long-name' } }],
   ['no price', { overlay: { kind: 'session', key: 'd atlas' } }], ['gone', { overlay: { kind: 'session', key: 'nobody' } }], ['plan', { page: 'plans', overlay: { kind: 'plan', id: 'claude' } }], ['unread plan', { overlay: { kind: 'plan', id: 'kimi' } }], ['fixed', { page: 'optimize', overlay: { kind: 'fixed' } }],
 ]
+const STARTED: Data = { ...DATA, periods: { ...DATA.periods, today: periodView('today', payload({ startedBy: [[1, 0], [3, 0]] }))! } }
 const SIZES: Array<[number, number]> = [[8, 3], [30, 8], [36, 12], [40, 60], [55, 20], [56, 7], [56, 20], [60, 40], [75, 24], [76, 20], [80, 24], [100, 10], [100, 30], [111, 30], [112, 30], [120, 34], [149, 45], [150, 45], [160, 50], [220, 70]]
 
 function expectSound(screen: Screen, name: string): void {
@@ -87,6 +88,10 @@ describe('every page at every size', () => {
     for (const [data, name] of [[emptyData(), 'nothing read'], [{ ...emptyData(), empty: true }, 'nothing there'], [large, 'huge']] as const) {
       for (const [state, change] of STATES) for (const [width, height] of SIZES) expectSound(draw(change, width, height, data), `${name}, ${state} at ${width} by ${height}`)
     }
+  })
+
+  it('with sessions that others started', () => {
+    for (const [name, state] of STATES) for (const [width, height] of SIZES) expectSound(draw(state, width, height, STARTED), `${name} at ${width} by ${height}`)
   })
 
   it('in every color set, on light and dark, in few colors and in none', () => {
@@ -694,6 +699,43 @@ describe('the tool menu', () => {
   })
 })
 
+describe('sessions that another one started', () => {
+  const list = (change: Partial<State> = {}, data = STARTED, width = 160): string => lines(draw({ page: 'sessions', ...change }, width, 45, data))
+
+  it('are part of it in a list, with their number, and the sum stays the same', () => {
+    expect(list()).toMatch(/4 sessions, 2 of them sub sessions ─+ [$]10[.]00 /)
+    expect(list()).toMatch(/Add a map view to the trip page [+]2 +atlas +[^\n]*[$]8[.]50/)
+    expect(list()).not.toMatch(/行程ページに[^\n]*harbor/)
+    expect(lines(draw({}, 160, 50, STARTED))).toMatch(/Add a map view to the trip page [+]2 sub sessions +atlas +09:12 +[$]8[.]50/)
+  })
+
+  it('keep their number where the name has to be cut', () => {
+    expect(list({}, STARTED, 60)).toMatch(/Add a map[^\n]*… [+]2 +/)
+  })
+
+  it('stand alone where the one that started them is left out', () => {
+    expect(list({ filter: { tool: 'codex' } })).toMatch(/1 session ─+ [$]2[.]10 [^]*行程ページに/)
+    expect(list({ search: 'login' })).toMatch(/1 session ─[^]*Fix the login redirect/)
+  })
+
+  it('are listed in the box of that one, each a way to its own box and back', () => {
+    const top = { kind: 'session', key: 'a atlas' } as const, box = draw({ overlay: top }, 160, 45, STARTED), run = box.clicks.find(({ row }) => row?.id === 'b harbor-with-a-long-name')!
+    expect(lines(box)).toMatch(/[$]6[.]40 itself, the rest in 2 sub sessions/)
+    expect(lines(box)).toMatch(/2 sub sessions and 3 helpers[^]*行程ページに[^\n]*GPT-5[.]5 +[$]2[.]10[^]*Fix the login redirect +local-model +[$]0[.]00[^]*Check the map tiles +Haiku 4[.]5 +[$]1[.]50/)
+    const opened = reduce({ ...initialState(), overlay: top }, run.action!), own = draw(opened, 160, 45, STARTED)
+    expect(lines(own)).toContain('Started by Add a map view to the trip page')
+    expect(reduce(opened, { do: 'back' }).overlay).toEqual(top)
+    expect(reduce(reduce(opened, { do: 'back' }), { do: 'back' }).overlay).toBeNull()
+    expect(reduce(opened, { do: 'close' }).overlay).toBeNull()
+    expect(own.clicks.find(({ tip }) => tip === 'Add a map view to the trip page')?.action).toEqual({ do: 'open', overlay: top })
+  })
+
+  it('leave a session without a price marked, and count its tokens', () => {
+    const own = periodView('today', payload({ startedBy: [[1, 0], [3, 0]], unpriced: ['local-model'] }))!
+    expect(list({}, { ...DATA, periods: { ...DATA.periods, today: own } })).toMatch(/Add a map view to the trip page [^\n]*≥ [$]8[.]50/)
+  })
+})
+
 describe('one session opened', () => {
   const open = { overlay: { kind: 'session', key: 'a atlas' } } as const
 
@@ -792,7 +834,7 @@ describe('what has no price', () => {
   it('is not worth $0 in the box of a session', () => {
     const today = DATA.periods.today!, known = DATA.insights.a!, byModel = { 'Opus 4.8': { cost: 6.4, tokens: 1e6 }, 'local-model': { cost: 0, tokens: 5e6 } }
     const data = { ...DATA, periods: { ...DATA.periods, today: { ...today, unpriced: new Set(unpriced), sessionList: today.sessionList.map(session => session.id === 'a' ? { ...session, atLeast: true, models: Object.keys(byModel), byModel } : session) } },
-      insights: { a: { ...known, models: Object.entries(byModel).map(([name, { cost }]) => ({ name, cost })), helpers: { count: 2, cost: 0 }, prompts: known.prompts.map(prompt => prompt.text.startsWith('Step 1 of') ? { ...prompt, cost: 0, helperCost: 0 } : prompt) } } }
+      insights: { a: { ...known, models: Object.entries(byModel).map(([name, { cost }]) => ({ name, cost })), helpers: { count: 2, cost: 0, list: [] }, prompts: known.prompts.map(prompt => prompt.text.startsWith('Step 1 of') ? { ...prompt, cost: 0, helperCost: 0 } : prompt) } } }
     const text = lines(draw({ overlay: { kind: 'session', key: 'a atlas' } }, 160, 45, data))
     expect(text).toMatch(/local-model +[█-▏░]* +no price/)
     expect(text).toMatch(/plus 2 helpers +no price/)

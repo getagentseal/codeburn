@@ -109,8 +109,9 @@ export type OverviewBlock = {
   /// Costliest first. `half` is how many of them make up half of the cost. `helpers` are sessions other
   /// sessions started: part of their row here, but sessions of their own in `total`.
   /// `folders` are the projects as the session list knows them. One of `projects` can join several.
+  /// `startedBy` are places in `list`: [a session, the one whose shell command started it].
   sessions: {
-    count: number; cost: number; half: number; helpers: number; tools: string[]; projects: string[]; models: string[]; folders: string[]; list: OverviewSession[]
+    count: number; cost: number; half: number; helpers: number; tools: string[]; projects: string[]; models: string[]; folders: string[]; list: OverviewSession[]; startedBy?: Array<[number, number]>
     /// Only for a single day, in the order of `list`. `at` is when a session and its helpers were at work: starts
     /// and ends in minutes since 1970, without silence of more than a quarter of an hour, and empty for a tool that
     /// only knows its days. `call` is what one call of its model paid for reading the conversation at the start of the
@@ -609,12 +610,14 @@ function sessionsOf(input: OverviewInput, one: boolean): OverviewBlock['sessions
     if (title) packed.push(title)
     return packed
   })
+  const places = new Map([...list].reverse().map(([id], i) => [id, list.length - 1 - i]))
+  const startedBy = rows.slice(0, MAX_SESSIONS).flatMap((row, i): Array<[number, number]> => { const by = places.get(row.startedBy ?? ''); return by === undefined || by === i ? [] : [[i, by]] })
   const course = one ? rows.slice(0, MAX_SESSIONS).map(row => {
     const [own, ...helpers] = [row, ...(row.subagents ?? []) as typeof rows].map(({ summary, sessionId }) => summary.sessions.find(session => session.sessionId === sessionId))
     const call = own && callCost(own)
     return { at: stretchesOf([own, ...helpers].filter(session => session !== undefined), input.period.range), ...(call ? { call } : {}) }
   }) : undefined
-  return { ...(course ? { course } : {}), count: rows.length, cost: round(cost), half, helpers: rows.reduce((a, row) => a + (row.subagents?.length ?? 0), 0), tools, projects, models, folders, list }
+  return { ...(course ? { course } : {}), ...(startedBy.length ? { startedBy } : {}), count: rows.length, cost: round(cost), half, helpers: rows.reduce((a, row) => a + (row.subagents?.length ?? 0), 0), tools, projects, models, folders, list }
 }
 
 export function buildOverviewBlock(input: OverviewInput): OverviewBlock {

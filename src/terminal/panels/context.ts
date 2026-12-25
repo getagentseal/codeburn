@@ -1,7 +1,7 @@
 /// What every panel and page gets to draw with, and the questions several of them ask.
 
 import { type Data, isPart, readPeriods, shownPeriodId } from '../data/data.js'
-import { inBucket, periodName, type PeriodView, type SessionView, type Tokens } from '../data/period.js'
+import { foldRuns, inBucket, periodName, type PeriodView, type SessionView, type Tokens } from '../data/period.js'
 import type { PlanView } from '../data/plans.js'
 import { clock, compact, count, dateOf, dayKey, dayMonth, hourLabel, weekday } from '../draw/numbers.js'
 import type { Area, Screen } from '../draw/screen.js'
@@ -75,6 +75,12 @@ export function waiting(ctx: Context, area: Area, key: string): void {
   if (area.h > 1) ctx.screen.put(area.x, area.y + 1, ctx.screen.cut(failure, area.w), 'sub')
 }
 
+/// How many sessions a folded list stands for, and how many of them another one started.
+export function countSessions(rows: SessionView[]): { all: number; started: number } {
+  const started = rows.reduce((sum, { runs }) => sum + (runs?.length ?? 0), 0)
+  return { all: rows.length + started, started }
+}
+
 export const sessionName = (session: SessionView, now: Date): string => session.title ?? `${sessionTime(session, now)}, ${session.project ?? session.tool}`
 export function sessionTime({ start }: SessionView, now: Date): string {
   return dayKey(start) === dayKey(now) ? clock(start) : `${dayMonth(start)} ${clock(start)}`
@@ -96,12 +102,12 @@ export function searchMatcher(search: string): (session: SessionView) => boolean
   }
 }
 
-/// The sessions of the period on screen, as filtered, searched and sorted right now.
+/// The sessions of the period on screen, as filtered, searched and sorted right now. One that another one of them started is part of that one.
 export function listedSessions(ctx: Pick<Context, 'state' | 'data'>): SessionView[] {
   const { state } = ctx, period = shownPeriod(ctx)
   if (!period) return []
   const found = searchMatcher(state.search)
-  const rows = period.sessionList.filter(session => matches(session, state.filter) && (state.bucket === null || inBucket(session, state.bucket, period.to)) && found(session))
+  const rows = foldRuns(period.sessionList.filter(session => matches(session, state.filter) && (state.bucket === null || inBucket(session, state.bucket, period.to)) && found(session)))
   const text = (key: 'title' | 'project' | 'model') => (a: SessionView, b: SessionView): number => Number(a[key] === null) - Number(b[key] === null) || (a[key] ?? '').localeCompare(b[key] ?? '')
   const order: Record<State['sort'], (a: SessionView, b: SessionView) => number> = {
     time: (a, b) => b.start.getTime() - a.start.getTime(), cost: (a, b) => (sizeOf(ctx, b) ?? -1) - (sizeOf(ctx, a) ?? -1), prompts: (a, b) => b.prompts - a.prompts,
@@ -115,7 +121,7 @@ export function listedSessions(ctx: Pick<Context, 'state' | 'data'>): SessionVie
 export function sessionByKey(ctx: Pick<Context, 'state' | 'data'>, key: string): SessionView | null {
   for (const period of [shownPeriod(ctx), ...Object.values(ctx.data.periods).reverse()]) {
     const found = period?.sessionList.find(session => session.key === key)
-    if (found) return found
+    if (found) return foldRuns(period!.sessionList).find(session => session.key === key) ?? found
   }
   return null
 }

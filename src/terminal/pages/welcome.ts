@@ -26,8 +26,7 @@ function knownTools({ screen }: Context, area: Area): void {
   const room = panel(screen, { ...area, h: down + 2 }, 'teal', { title: `Reads ${names.length} tools` })
   names.slice(0, shown).forEach((name, i) => {
     const x = room.x + Math.floor(i / down) * column, y = room.y + i % down
-    dot(screen, x, y, makerTone(name))
-    screen.put(x + 2, y, name, 'ink')
+    screen.put(dot(screen, x, y, makerTone(name)), y, name, 'ink')
   })
-  if (shown < names.length) screen.put(room.x + Math.floor(shown / down) * column + 2, room.y + shown % down, `${names.length - shown} more`, 'sub')
+  if (shown < names.length) screen.put(room.x + Math.floor(shown / down) * column + (screen.theme.maker('ink') ? 2 : 0), room.y + shown % down, `${names.length - shown} more`, 'sub')
 }

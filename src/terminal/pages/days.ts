@@ -1,7 +1,7 @@
 /// Breakdown, Day: every day of a period with its exact cost, or every hour of one day, and what was done in it.
 
 import { dayBeside } from '../data/data.js'
-import { inBucket, type PeriodView, type Tokens, unpricedSessions } from '../data/period.js'
+import { foldRuns, inBucket, type PeriodView, type Tokens, unpricedSessions } from '../data/period.js'
 import { count, dateOf, percent } from '../draw/numbers.js'
 import { type Column, list, panel, type PanelOptions } from '../draw/parts.js'
 import type { Area } from '../draw/screen.js'
@@ -50,7 +50,7 @@ export function dayPage(ctx: Context, area: Area, period: PeriodView, tabs: Pane
     open: row => ({ action: { do: 'pick', id: id(row) }, tip: row.name + fullSize(ctx, row) }),
   })
   if (!chosen || chosen.id === null) return
-  const bucket = chosen.id, day = typeof bucket === 'string' ? dayBeside(data, bucket, 0) : null, own = period.sessionList.filter(session => inBucket(session, bucket, period.to)).sort((a, b) => (sizeOf(ctx, b) ?? -1) - (sizeOf(ctx, a) ?? -1))
+  const bucket = chosen.id, day = typeof bucket === 'string' ? dayBeside(data, bucket, 0) : null, own = foldRuns(period.sessionList.filter(session => inBucket(session, bucket, period.to))).sort((a, b) => (sizeOf(ctx, b) ?? -1) - (sizeOf(ctx, a) ?? -1))
   const open: Action = day ? { do: 'go', page: 'overview', period: day } : { do: 'go', page: 'sessions', period: period.id, bucket }
   sessionPanel(ctx, side ? { ...area, x: area.x + table.w, w: area.w - table.w } : { ...area, y: area.y + table.h, h: area.h - table.h }, {
     id: 'day-sessions', rows: own, title: chosen.name, open: { action: open, tip: `Open ${chosen.name}` }, note: sizeText(ctx, chosen) + (byTokens(ctx) ? ' tokens' : ''),

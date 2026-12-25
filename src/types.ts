@@ -447,6 +447,8 @@ export type SessionSummary = {
   /// the source of truth for by-PR subagent folding and are kept populated
   /// independently of this field.
   lineage?: SessionLineage
+  /// The session whose shell command started this one, in another tool or the same. See started-by.ts.
+  startedBy?: string
   retained?: { since: string }
   /// Claude only, set when sessions are read and the identity log holds two
   /// or more accounts: the account active when the session started.

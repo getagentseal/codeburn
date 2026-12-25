@@ -24,6 +24,8 @@ export type Made = {
   projects?: Record<string, number>
   /// Cost that no hour is known for.
   unplaced?: number
+  /// Places in `sessions`: one, and the one that started it.
+  startedBy?: Array<[number, number]>
 }
 
 const sum = (values: number[]): number => values.reduce((total, value) => total + value, 0)
@@ -38,7 +40,7 @@ export const SESSIONS: Session[] = [
 
 const stored = (date: string, cost: number): MenubarPayload['history']['daily'][number] => ({ date, cost, savingsUSD: 0, calls: Math.round(cost * 30), inputTokens: 1_000, outputTokens: 2_000, cacheReadTokens: 90_000, cacheWriteTokens: 7_000, topModels: [] })
 
-export function payload({ buckets = [...Array(24).keys()], models, sessions = SESSIONS, before = 7, unpriced = [], hydration, projects, unplaced = 0 }: Made = {}): MenubarPayload {
+export function payload({ buckets = [...Array(24).keys()], models, sessions = SESSIONS, before = 7, unpriced = [], hydration, projects, unplaced = 0, startedBy }: Made = {}): MenubarPayload {
   const flat = (cost: number, hour: number): number[] => buckets.map((_, i) => i === hour ? cost : 0)
   const byModel = models ?? { 'Opus 4.8': flat(6.4, Math.min(9, buckets.length - 1)), 'GPT-5.5': flat(2.1, Math.min(11, buckets.length - 1)), 'Sonnet 5': flat(1.5, Math.min(13, buckets.length - 1)) }
   const total = sum(Object.values(byModel).map(sum)) + unplaced, names = Object.keys(byModel)
@@ -59,7 +61,7 @@ export function payload({ buckets = [...Array(24).keys()], models, sessions = SE
     models: names.map(name => ({ name, prompts: 10, promptCost: 0.4, editTurns: 10, oneShotTurns: 7, work: null })),
     flow: { models: [], projects: [], work: [], cells: [], missing: 0 }, hours: { from: '2026-03-12', to: '2026-03-18', cells: [], missing: 0 },
     sessions: {
-      count: sessions.length, cost: total, half: 1, helpers: 0, tools, projects: places, models: used, folders: places,
+      count: sessions.length, cost: total, half: 1, helpers: 0, tools, projects: places, models: used, folders: places, ...(startedBy ? { startedBy } : {}),
       list: sessions.map((session, i) => [session.id ?? `s${i}`, tools.indexOf(session.tool ?? 'claude'), places.indexOf(session.project ?? ''), used.indexOf(session.model ?? ''), Math.floor((session.start ?? at(18, 10)).getTime() / 60_000), session.cost, session.prompts ?? 1, 0, places.indexOf(session.project ?? ''), session.title]),
     },
   }
@@ -120,7 +122,7 @@ export function fullData(change: Partial<Data> = {}): Data {
       categories: [{ category: 'coding', turnsA: 9, editTurnsA: 9, oneShotRateA: 80, turnsB: 9, editTurnsB: 9, oneShotRateB: 85, winner: 'b' }], workingStyle: [{ label: 'Delegation rate', valueA: 7, valueB: 3, formatFn: 'percent' }],
     } },
     insights: { a: {
-      parts: { input: 0.1, output: 2, read: 1.8, written: 2.5 }, tokens: { input: 12_000, output: 24_000, read: 1_800_000, written: 144_000 }, models: [{ name: 'Opus 4.8', cost: 5.9 }, { name: 'Haiku 4.5', cost: 0.5 }], helpers: { count: 3, cost: 1.75 },
+      parts: { input: 0.1, output: 2, read: 1.8, written: 2.5 }, tokens: { input: 12_000, output: 24_000, read: 1_800_000, written: 144_000 }, models: [{ name: 'Opus 4.8', cost: 5.9 }, { name: 'Haiku 4.5', cost: 0.5 }], helpers: { count: 3, cost: 1.75, list: [{ name: 'Check the map tiles', model: 'Haiku 4.5', cost: 1.5 }, { name: 'Read the trip page', model: 'Haiku 4.5', cost: 0.25 }, { name: 'general-purpose', model: '', cost: 0 }] },
       notes: [{ text: 'Prompt 4 cost 6 times a usual one', cost: 2.2, estimated: false }, { text: 'Its first call already held 48.0K tokens', cost: 0.9, estimated: true }, { text: 'Prompt 2 waited 9 min', cost: null, estimated: false }],
       prompts: Array.from({ length: 12 }, (_, i) => ({ at: at(18, 9, 12 + i), text: `Step ${i} of the map view`, cost: 0.5, minutes: i, calls: i + 2, helperCost: i === 3 ? 1.75 : 0 })),
     } },

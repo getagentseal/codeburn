@@ -1,6 +1,6 @@
 /// One split of the cost as a full table, with the chosen row in detail; or what the agents did.
 
-import type { PeriodView, SessionView, SplitRow } from '../data/period.js'
+import { foldRuns, type PeriodView, type SessionView, type SplitRow } from '../data/period.js'
 import { compact, countOrCompact } from '../draw/numbers.js'
 import { bar, chip, figure, FIGURE_HEIGHT, figureWidth, list, panel, type PanelOptions } from '../draw/parts.js'
 import type { Area } from '../draw/screen.js'
@@ -49,17 +49,20 @@ function partOfModel(session: SessionView, model: string, { unpriced }: PeriodVi
   return part ? { ...session, cost: part.cost === 0 && unpriced.has(model) ? null : part.cost, tokens: part.tokens ? { sum: part.tokens, kinds: null } : null, atLeast: false } : session
 }
 
-/// The sessions behind a row, the largest first. Null where a session does not say what it belongs to.
+/// The sessions behind a row. Null where a session does not say what it belongs to.
 function sessionsOf(ctx: Context, period: PeriodView, split: SplitId, row: SplitRow): SessionView[] | null {
   if (!isFilterable(split)) return null
-  return (split === 'model' ? period.sessionList.filter(session => worksWith(session, row.name!)).map(session => partOfModel(session, row.name!, period)) : period.sessionList.filter(session => session[split] === row.name)).sort((a, b) => (sizeOf(ctx, b) ?? -1) - (sizeOf(ctx, a) ?? -1))
+  return (split === 'model' ? period.sessionList.filter(session => worksWith(session, row.name!)).map(session => partOfModel(session, row.name!, period)) : period.sessionList.filter(session => session[split] === row.name))
 }
+
+/// The largest first, with the sessions they started folded in.
+const folded = (ctx: Context, sessions: SessionView[]): SessionView[] => foldRuns(sessions).sort((a, b) => (sizeOf(ctx, b) ?? -1) - (sizeOf(ctx, a) ?? -1))
 
 const allSessions = (split: SplitId, row: SplitRow): PanelOptions['open'] => canFilter(split, row) ? { action: { do: 'go', page: 'sessions', filter: { [split]: row.name! } }, tip: `Sessions of ${splitRowName(row)}` } : undefined
 
 function rowSessions(ctx: Context, area: Area, period: PeriodView, split: SplitId, row: SplitRow, own: SessionView[]): void {
   const title = `Sessions of ${splitRowName(row)}`, open = allSessions(split, row)
-  if (split !== 'model' || knowsModels(ctx, period)) sessionPanel(ctx, area, { title, open, id: TOP_LIST, rows: own, isOneProject: split === 'project', note: split === 'model' && own.some(({ models }) => models && models.length > 1) ? 'its part of each' : '' })
+  if (split !== 'model' || knowsModels(ctx, period)) sessionPanel(ctx, area, { title, open, id: TOP_LIST, rows: folded(ctx, own), isOneProject: split === 'project', note: split === 'model' && own.some(({ models }) => models && models.length > 1) ? 'its part of each' : '' })
   else waiting(ctx, panel(ctx.screen, area, 'pink', { title, open }), `details:${period.id}`)
 }
 
@@ -113,7 +116,7 @@ function rowDetails(ctx: Context, area: Area, period: PeriodView, split: SplitId
   if (room.h >= 14 && size !== null) y = madeOf(ctx, { ...room, y, h: end - y }, size, own, split === 'model' ? 'project' : 'model', period.unpriced)
   if (isListed) return
   if (y < end - 1 && room.h >= 14 && own.length) screen.put(room.x, y++, inTokens ? 'Largest sessions' : 'Most expensive sessions', SPLIT_TONES[split], { bold: true })
-  sessionRows(ctx, { ...room, y, h: end - y }, own)
+  sessionRows(ctx, { ...room, y, h: end - y }, folded(ctx, own))
 }
 
 function factLines({ screen }: Context, area: Area, facts: Fact[]): number {

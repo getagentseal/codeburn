@@ -1,5 +1,6 @@
 /// What is running now, and how busy the computer is with it.
 
+import { foldRuns } from '../data/period.js'
 import { panel, paragraph } from '../draw/parts.js'
 import type { Area } from '../draw/screen.js'
 import { type Context, waiting, WIDTH } from '../panels/context.js'
@@ -22,7 +23,7 @@ export function livePage(ctx: Context, area: Area): void {
   computerPanel(ctx, isNarrow ? { ...area, y: area.y + height, h: COMPUTER_HEIGHT } : { ...area, x: area.x + room, w: side, h: height })
 
   // A running session without room for its card is still in the list.
-  const rows = (ctx.data.periods.today?.sessionList ?? []).filter(session => !shown.some(run => run.id === session.id)).sort((a, b) => b.start.getTime() - a.start.getTime())
+  const rows = foldRuns((ctx.data.periods.today?.sessionList ?? []).filter(session => !shown.some(run => run.id === session.id))).sort((a, b) => b.start.getTime() - a.start.getTime())
   const y = area.y + height + (isNarrow ? COMPUTER_HEIGHT : 0), left = area.y + area.h - y
   if (left >= 3) sessionPanel(ctx, { ...area, y, h: Math.min(left, Math.max(1, rows.length) + 2) }, { title: shown.length < runs.length ? 'Also today' : 'Earlier today', id: 'earlier', rows })
 }

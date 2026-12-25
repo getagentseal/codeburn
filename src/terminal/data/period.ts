@@ -56,6 +56,11 @@ export type SessionView = {
   atLeast?: boolean
   prompts: number
   cacheHit: number | null
+  /// The id of the session whose shell command started it.
+  startedBy: string | null
+  /// Set by `foldRuns`: the sessions it started, the dearest first. Cost and tokens then hold them, and `itself` does not.
+  runs?: SessionView[]
+  itself?: SessionView
 }
 
 export type Bucket = { id: BucketId; cost: number; tokens: number }
@@ -168,12 +173,12 @@ function bucketsOf(block: OverviewBlock): Bucket[] {
   return buckets
 }
 
-export type SessionDetailRow = Pick<SessionRow, 'sessionId' | 'project' | 'provider' | 'models' | 'byModel' | 'title' | 'opening' | 'cost' | 'isEstimated' | 'turns' | 'subagents' | 'startedAt' | 'endedAt' | 'durationMs' | 'cacheHitPercent' | 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens'>
+export type SessionDetailRow = Pick<SessionRow, 'sessionId' | 'project' | 'provider' | 'models' | 'byModel' | 'title' | 'opening' | 'startedBy' | 'cost' | 'isEstimated' | 'turns' | 'subagents' | 'startedAt' | 'endedAt' | 'durationMs' | 'cacheHitPercent' | 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens'>
 
 function sessionViews(block: OverviewBlock, unpriced: ReadonlySet<string>): SessionView[] {
   const { sessions } = block
-  const toolNames = new Map(block.splits.tool.rows.map(row => [row.key ?? row.name, row.name]))
-  return sessions.list.map(([id, tool, project, model, startMinute, cost, prompts, estimated, folder, title]) => ({
+  const toolNames = new Map(block.splits.tool.rows.map(row => [row.key ?? row.name, row.name])), starters = new Map(sessions.startedBy)
+  return sessions.list.map(([id, tool, project, model, startMinute, cost, prompts, estimated, folder, title], i) => ({
     key: sessionKey(id, sessions.folders[folder]),
     id,
     folder: sessions.folders[folder] ?? '',
@@ -192,6 +197,7 @@ function sessionViews(block: OverviewBlock, unpriced: ReadonlySet<string>): Sess
     estimated: estimated === 1,
     prompts,
     cacheHit: null,
+    startedBy: sessions.list[starters.get(i) ?? -1]?.[0] ?? null,
   }))
 }
 
@@ -209,7 +215,7 @@ export function withSessionDetails(period: PeriodView, details: SessionDetailRow
     project: folders.get(row.project) ?? period.rows.project.find(project => project.key === row.project)?.name ?? row.project.split(/[\\/]/).filter(Boolean).at(-1) ?? null,
     model: row.models.find(model => model !== FAILED_REQUEST) ?? null, models: null, byModel: null, start: new Date(row.startedAt), end: null, minutes: null,
     cost: row.cost === 0 && row.models.some(model => period.unpriced.has(model)) ? null : row.cost, tokens: null, estimated: row.isEstimated,
-    prompts: row.turns - (row.subagents ?? []).reduce((sum, helper) => sum + helper.turns, 0), cacheHit: null,
+    prompts: row.turns - (row.subagents ?? []).reduce((sum, helper) => sum + helper.turns, 0), cacheHit: null, startedBy: null,
   }))
   const sessionList = [...period.sessionList, ...beyond.filter(session => !Number.isNaN(session.start.getTime()))].map((session): SessionView => {
     const row = known.get(session.key)
@@ -225,6 +231,7 @@ export function withSessionDetails(period: PeriodView, details: SessionDetailRow
       end: Number.isNaN(end.getTime()) ? null : end,
       minutes: Number.isFinite(row.durationMs) ? row.durationMs / 60_000 : null,
       cacheHit: row.cacheHitPercent === null ? null : row.cacheHitPercent / 100,
+      startedBy: row.startedBy ?? null,
     }
   })
   return withMarks({ ...period, sessionList, rows: { ...period.rows, project: withSessionTokens(period.rows.project, sessionList) } })
@@ -232,15 +239,13 @@ export function withSessionDetails(period: PeriodView, details: SessionDetailRow
 
 const kindsOf = (row: SessionDetailRow): TokenKinds => ({ input: row.inputTokens, output: row.outputTokens, read: row.cacheReadTokens, written: row.cacheWriteTokens })
 
+const NO_TOKENS: TokenKinds = { input: 0, output: 0, read: 0, written: 0 }
+const addKinds = (all: TokenKinds[]): TokenKinds => all.reduce((sum, kinds) => ({ input: sum.input + kinds.input, output: sum.output + kinds.output, read: sum.read + kinds.read, written: sum.written + kinds.written }), NO_TOKENS)
+
 /// Stored days keep the cost of a project without its tokens, so its sessions have to say them.
 function withSessionTokens(rows: SplitRow[], sessions: SessionView[]): SplitRow[] {
   const sums = new Map<string | null, TokenKinds>()
-  for (const { project, tokens } of sessions) {
-    if (!tokens?.kinds) continue
-    const sum = sums.get(project) ?? { input: 0, output: 0, read: 0, written: 0 }
-    for (const kind of ['input', 'output', 'read', 'written'] as const) sum[kind] += tokens.kinds[kind]
-    sums.set(project, sum)
-  }
+  for (const { project, tokens } of sessions) if (tokens?.kinds) sums.set(project, addKinds([sums.get(project) ?? NO_TOKENS, tokens.kinds]))
   return rows.map(row => { const sum = row.name === null ? undefined : sums.get(row.name); return { ...row, tokens: sum ? counted(sum) : null } })
 }
 
@@ -333,6 +338,31 @@ export function periodView(id: PeriodId, payload: MenubarPayload): PeriodView | 
       priced: current.pricingCoverage ?? null,
     },
   })
+}
+
+/// A session with those it started. What they cost is part of it then.
+function withRuns(session: SessionView, started: SessionView[]): SessionView {
+  if (!started.length) return session
+  const runs = [...started].sort((a, b) => (b.cost ?? -1) - (a.cost ?? -1)), all = [session, ...runs], priced = all.filter(({ cost }) => cost !== null), counts = all.flatMap(({ tokens }) => tokens ?? [])
+  const cost = priced.length ? priced.reduce((sum, row) => sum + row.cost!, 0) : null
+  return {
+    ...session, runs, itself: session, cost,
+    estimated: isEstimatedCost(cost ?? 0, priced.reduce((sum, row) => sum + (row.estimated ? row.cost! : 0), 0)),
+    atLeast: cost !== null && all.some(row => row.atLeast || row.cost === null),
+    tokens: counts.length ? { sum: counts.reduce((sum, tokens) => sum + tokens.sum, 0), kinds: counts.every(({ kinds }) => kinds) ? addKinds(counts.map(({ kinds }) => kinds!)) : null } : null,
+  }
+}
+
+/// Each session once: those another one of `sessions` started are part of that one.
+export function foldRuns(sessions: SessionView[]): SessionView[] {
+  const byId = new Map([...sessions].reverse().map(session => [session.id, session])), runs = new Map<SessionView, SessionView[]>()
+  const tops = sessions.filter(session => {
+    const by = session.startedBy === null ? undefined : byId.get(session.startedBy)
+    if (!by || by === session) return true
+    runs.set(by, [...runs.get(by) ?? [], session])
+    return false
+  })
+  return tops.map(session => withRuns(session, runs.get(session) ?? []))
 }
 
 /// The sessions whose cost is not known, or only a part of it.

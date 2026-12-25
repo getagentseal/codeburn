@@ -40,7 +40,8 @@ export function runCard(ctx: Context, area: Area, run: LiveSession): void {
   screen.click(area, before ? { do: 'open', overlay: { kind: 'session', key: before.key } } : { do: 'say', message: 'Its first answer is not counted yet.' }, title, { glow: 'frame', row: { list: 'running', id: run.id } })
 
   const right = room.x + room.w, about = [run.model, run.project, room.w >= 44 ? run.branch : null].filter(Boolean).join(', ')
-  screen.put(dot(screen, room.x, room.y, makerTone(run.model ?? run.provider)), room.y, screen.cut(about, room.w - 2 - (narrow ? textWidth(words) + 1 : 0)), 'sub')
+  const x = dot(screen, room.x, room.y, makerTone(run.model ?? run.provider))
+  screen.put(x, room.y, screen.cut(about, right - x - (narrow ? textWidth(words) + 1 : 0)), 'sub')
   if (narrow) screen.putRight(right, room.y, words, tone)
 
   if (room.h > 1) contextLine(ctx, { ...room, y: room.y + 1, h: 1 }, run)

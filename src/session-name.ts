@@ -11,8 +11,11 @@ import type { ProjectSummary, SessionSummary } from './types.js'
 /// These turn the text around them, up to the end of the line.
 const TURNS_TEXT = /[\u202A-\u202E\u2066-\u2069]/g
 
+/// Whoever shows a name cuts it to the room there is, and marks that.
+const MOST_LETTERS = 200
+
 /// Control codes go first, or they could split a secret so that it isn't recognised.
-const nameOf = (text: string | undefined): string | undefined => text ? cleanSessionTitle(redact(cutAt(stripAnsi(text).replace(TURNS_TEXT, ''), 1000))) : undefined
+const nameOf = (text: string | undefined): string | undefined => text ? cleanSessionTitle(redact(cutAt(stripAnsi(text).replace(TURNS_TEXT, ''), 1000)), MOST_LETTERS) : undefined
 
 /// Cursor's chat records keep each prompt together with its answer, and nothing tells where one ends, so such a chat
 /// goes by the name Cursor gave it.

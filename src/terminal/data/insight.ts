@@ -17,7 +17,7 @@ export type Insight = {
   tokens: TokenKinds
   models: Array<{ name: string; cost: number }>
   /// Not part of the session's own cost.
-  helpers: { count: number; cost: number }
+  helpers: { count: number; cost: number; list: Array<{ name: string; model: string; cost: number }> }
   notes: Note[]
   prompts: Prompt[]
 }
@@ -60,7 +60,10 @@ export const insightOf = ({ parts, tokens, models, helperCount, helperCost, find
   parts: { input: parts.input, output: parts.output, read: parts.cacheRead, written: parts.cacheWrite },
   tokens: { input: tokens.input, output: tokens.output, read: tokens.cacheRead, written: tokens.cacheWrite },
   models: models.map(({ model, cost }) => ({ name: model, cost })),
-  helpers: { count: helperCount, cost: helperCost },
+  helpers: {
+    count: helperCount, cost: helperCost,
+    list: turns.flatMap(turn => turn.helpers).map(({ description, agentType, models: used, cost }) => ({ name: description || agentType || 'A helper', model: used[0] ?? '', cost })).sort((a, b) => b.cost - a.cost),
+  },
   notes: notesOf(findings),
   prompts: turns.map(turn => ({
     at: new Date(turn.ts), text: turn.prompt.kind === 'system' ? 'Started by the tool itself' : turn.prompt.text.replace(/\s+/g, ' ').trim(),

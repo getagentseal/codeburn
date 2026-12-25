@@ -49,6 +49,8 @@ export type SessionRow = {
   /// Subagent sessions folded into this parent row (already included in its
   /// cost, calls, turns and tokens). Absent on rows with none.
   subagents?: SessionRow[]
+  /// The session whose shell command started this one, for a row of its own.
+  startedBy?: string
   retained?: { since: string }
   identity?: { hash: string; label: string }
   /// Recorded reasoning effort over this session's in-range calls: the single
@@ -136,6 +138,7 @@ export function aggregateSessions(projects: ProjectSummary[]): SessionRow[] {
     estimatedCost: session.totalEstimatedCostUSD ?? 0,
     isEstimated: isEstimatedCost(session.totalCostUSD, session.totalEstimatedCostUSD, sessionCostLabel(session.totalCostUSD)),
     costBasis: costBasisShares(session.turns.flatMap(turn => turn.assistantCalls)),
+    ...(session.startedBy ? { startedBy: session.startedBy } : {}),
     ...(session.retained ? { retained: session.retained } : {}),
     ...(session.identity ? { identity: session.identity } : {}),
     ...(session.turns.some(turn => turn.assistantCalls.some(isHostCall)) ? { hasView: true as const } : {}),

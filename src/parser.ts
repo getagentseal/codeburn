@@ -75,6 +75,7 @@ import {
 import { acquireCacheRefreshLock, type RefreshLockHandle, type RefreshLockOutcome } from './cache-refresh-lock.js'
 import { heldHistory, letQuestionsIn } from './held-history.js'
 import type { FileVersion } from './scan-facts.js'
+import { linkStartedSessions } from './started-by.js'
 import { classifyWslCachePath, isWslUncPath, refreshWslHomes, wslMode } from './wsl.js'
 import { decideParseWorkers, parseFilesInOrder, ParseWorkerPool, sessionFolderOf, subagentsFirst, type ClaudeWorkerParse, type ParseJob } from './parse-workers.js'
 import type { CodexFullParse } from './providers/codex.js'
@@ -6443,6 +6444,7 @@ function carryLinkageFields(rebuilt: SessionSummary, original: SessionSummary): 
   if (original.agentName) rebuilt.agentName = original.agentName
   if (original.agentStartedAt) rebuilt.agentStartedAt = original.agentStartedAt
   if (original.lineage) rebuilt.lineage = original.lineage
+  if (original.startedBy) rebuilt.startedBy = original.startedBy
   if (original.retained) rebuilt.retained = original.retained
   if (original.projectSplit) rebuilt.projectSplit = original.projectSplit
   if (original.identity) rebuilt.identity = original.identity
@@ -8193,6 +8195,7 @@ async function runParseInner(
 
   const result = Array.from(mergedMap.values()).sort((a, b) => b.totalCostUSD - a.totalCostUSD)
   correlateCrossProviderPrSessions(result)
+  linkStartedSessions(result)
   // Learn each checkout's repository while its folder still exists.
   for (const p of result) projectOriginKey(p.projectPath)
   if (!readOnly) saveGitOrigins()

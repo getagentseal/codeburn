@@ -32,7 +32,8 @@ export type MenuId = 'period' | 'more' | 'theme' | 'tool' | 'panels' | 'left' | 
 export type Overlay =
   | { kind: 'menu'; menu: MenuId }
   | { kind: 'help' }
-  | { kind: 'session'; key: string }
+  /// `above` is the session whose box it was opened from: one step back leads there.
+  | { kind: 'session'; key: string; above?: string }
   | { kind: 'plan'; id: string }
   | { kind: 'fixed' }
   | { kind: 'find'; text: string; index: number }
@@ -128,7 +129,7 @@ export const canGoBack = (state: State): boolean => state.overlay !== null || st
 const withoutTool = ({ filter: { tool: _, ...filter }, ...place }: Place): Place => ({ ...place, filter })
 
 function goBack(state: State): State {
-  if (state.overlay) return { ...state, overlay: null }
+  if (state.overlay) return { ...state, overlay: state.overlay.kind === 'session' && state.overlay.above !== undefined ? { kind: 'session', key: state.overlay.above } : null }
   if (state.typing) return { ...state, typing: false }
   const last = state.back.at(-1)
   return last ? { ...state, ...last, back: state.back.slice(0, -1) } : { ...state, page: 'overview' }
