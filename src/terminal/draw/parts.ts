@@ -80,8 +80,11 @@ export function bar(screen: Screen, x: number, y: number, room: number, share: n
   }
 }
 
+/// Where the text beside it starts.
 export function dot(screen: Screen, x: number, y: number, tone: Tone): number {
-  screen.put(x, y, screen.chars.dot, tone)
+  const color = screen.theme.maker(tone)
+  if (!color) return x
+  screen.put(x, y, screen.chars.dot, tone, { color })
   return x + 2
 }
 
@@ -199,7 +202,7 @@ export function list<Row>(screen: Screen, area: Area, rows: Row[], options: List
   const heads = options.heads ? 1 : 0, shown = area.h - heads, first = area.y + heads
   if (shown < 1) return { bar: 0 }
   const top = screen.isLong ? 0 : Math.max(0, Math.min(options.scroll, rows.length - shown)), visible = rows.slice(top, top + shown)
-  const dots = options.dot ? 2 : 0, ids = distinct(rows.map(options.rowId ?? options.name))
+  const dots = options.dot && screen.theme.maker('orange') ? 2 : 0, ids = distinct(rows.map(options.rowId ?? options.name))
   let columns = options.columns.map(column => ({ ...column, room: Math.max(0, ...rows.map(row => textWidth(column.text(row)))) })).filter(column => column.room > 0)
     .map(column => options.heads ? { ...column, room: Math.max(column.room, textWidth(column.head ?? '')) } : column)
   let bars = options.bar ? Math.max(SHORTEST_BAR, Math.min(options.barRoom ?? 14, Math.floor(area.w * 0.26))) : 0
@@ -231,7 +234,7 @@ export function list<Row>(screen: Screen, area: Area, rows: Row[], options: List
       if (screen.coarse) screen.put(area.x - 1, y, '>', 'orange', { bold: true })
     }
     if (bars) bar(screen, area.x, y, bars, options.bar!(row))
-    if (options.dot) screen.put(names - 2, y, screen.chars.dot, options.dot(row))
+    if (dots) dot(screen, names - 2, y, options.dot!(row))
     screen.put(names, y, short(options.name(row)), options.nameTone?.(row) ?? 'ink')
     let x = end
     for (const column of [...columns].reverse()) {

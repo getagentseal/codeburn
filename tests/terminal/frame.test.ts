@@ -532,6 +532,14 @@ describe('a window of any size', () => {
 })
 
 describe('at first sight', () => {
+  it('writes the name CodeBurn in its own color, whatever the colors and the size', () => {
+    for (const theme of Object.keys(THEMES) as ThemeId[]) for (const background of ['#ffffff', '#000000', null]) for (const [width, height] of [[150, 40], [40, 30]] as const) {
+      const line = draw({}, width, height, DATA, { theme, background }).cells[0]!, start = line.map(cell => cell.text).join('').indexOf('CodeBurn')
+      expect(start, `${theme} ${width}`).toBeGreaterThanOrEqual(0)
+      expect(new Set(line.slice(start, start + 8).map(cell => cell.fg))).toEqual(new Set(['#ff8c42']))
+    }
+  })
+
   it('a chart takes no more than a strip, and Live has none', () => {
     for (const [width, height] of [[220, 70], [160, 50], [100, 30]] as const) {
       const text = draw({}, width, height).text(), top = text.findIndex(line => line.includes('By hour')), end = text.findIndex((line, y) => y > top && line.startsWith('╰'))

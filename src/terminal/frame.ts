@@ -92,7 +92,7 @@ function topBar(ctx: Context): void {
   const tabs = TABS.filter(({ page }) => !tight || !TIGHT_TAIL.includes(page)).map(tab => ({ ...tab, label: `${pad}${tab.page === 'live' && running && !tight ? `${tab.name} ${running}` : tab.name}${pad}` }))
   const times = PERIODS.map(id => ({ id, label: ` ${id === 'month' ? 'Month' : nameOfPeriod(ctx, id)} ` }))
   const wide = (labels: Array<{ label: string }>): number => labels.reduce((sum, { label }) => sum + textWidth(label), 0), spare = width - wide(tabs) - wide(times) - 2
-  let x = spare > BRAND.length + 3 ? screen.put(1, 0, BRAND, 'orange', { bold: true }) + 2 : 0
+  let x = spare > BRAND.length + 3 ? screen.put(1, 0, BRAND, 'orange', { bold: true, color: screen.theme.brand }) + 2 : 0
   const left = spare - x
   for (const { page, name, key, label } of tabs) {
     const active = state.page === page, start = x

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { compact, createMoney, duration, moment, percent, shortMoment } from '../../src/terminal/draw/numbers.js'
 import { as256, contrast, type Hex, READABLE, to256 } from '../../src/terminal/draw/color.js'
-import { bar, figure, figureWidth } from '../../src/terminal/draw/parts.js'
+import { bar, dot, figure, figureWidth } from '../../src/terminal/draw/parts.js'
 import { FULL_CHARACTERS, PLAIN_CHARACTERS, Screen } from '../../src/terminal/draw/screen.js'
 import { cut, cutMiddle, textWidth, wrap } from '../../src/terminal/draw/text.js'
 import { createTheme, THEMES, type ThemeId, type Tone } from '../../src/terminal/draw/theme.js'
@@ -193,6 +193,16 @@ describe('colors', () => {
         if (reached < READABLE) expect.fail(`${id} ${tone} on ${ground} of ${background}, ${depth}: ${reached}`)
       }
     }
+  })
+
+  it('give a maker the same dot in every set, and none where all dots would look alike', () => {
+    const makers = (['orange', 'green', 'blue', 'teal', 'purple'] as const), dots = (id: ThemeId): Array<string | null> => makers.map(createTheme(id, 'full', '#1d1f27').maker)
+    expect(new Set(dots('ember')).size).toBe(makers.length)
+    for (const id of ['ocean', 'forest', 'violet'] as const) expect(dots(id), id).toEqual(dots('ember'))
+    expect(dots('quiet')).toEqual(makers.map(() => null))
+    expect(createTheme('ember', 'none', null).maker('orange')).toBeNull()
+    const screen = new Screen(4, 1, createTheme('quiet', 'full', '#1d1f27'), FULL_CHARACTERS)
+    expect([dot(screen, 0, 0, 'orange'), screen.text()[0]]).toEqual([0, ''])
   })
 
   it('keep the empty part of a bar apart from whatever it lies on', () => {

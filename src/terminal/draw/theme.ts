@@ -67,6 +67,10 @@ export const lookOf = (background: string): Look => isDark(background) ? 'dark' 
 export type Theme = {
   depth: ColorDepth
   tone: (tone: Tone) => Color
+  /// The name CodeBurn has its own color in every set, on every background.
+  brand: Color
+  /// The dot that says who makes a model or tool: the same color in every set. Null where all of them would look alike.
+  maker: (tone: Tone) => Color | null
   /// A panel's frame: its topic color, halfway to the background.
   frame: (tone: Tone) => Color
   /// From cold to hot, for bars that say "more". 0 to 1.
@@ -77,15 +81,15 @@ export type Theme = {
   empty: (ground?: Color) => Color
 }
 
-const EMPTY = 0.1
+const EMPTY = 0.1, BRAND_COLOR: Hex = '#ff8c42'
 
 export function createTheme(id: ThemeId, depth: ColorDepth, background: string | null): Theme {
   const look = background ? lookOf(background) : 'dark'
-  if (depth === 'none') return { depth, tone: () => 'default', frame: () => 'default', heat: () => 'default', surface: () => null, empty: () => 'default' }
+  if (depth === 'none') return { depth, tone: () => 'default', brand: 'default', maker: () => null, frame: () => 'default', heat: () => 'default', surface: () => null, empty: () => 'default' }
   if (depth === '16') {
     const tone = (name: Tone): Color => name === 'ink' || name === 'sub' || name === 'on' ? 'default' : name === 'mute' || name === 'track' ? 'faint' : ANSI[name]
     const steps: Color[] = id === 'quiet' ? ['default'] : [ANSI.blue, ANSI.amber, ANSI.red]
-    return { depth, tone, frame: tone, heat: (share, faded) => faded ? 'faint' : steps[Math.min(steps.length - 1, Math.floor(Math.max(0, share) * steps.length))]!, surface: () => null, empty: () => 'faint' }
+    return { depth, tone, brand: ANSI.orange, maker: name => id === 'quiet' ? null : tone(name), frame: tone, heat: (share, faded) => faded ? 'faint' : steps[Math.min(steps.length - 1, Math.floor(Math.max(0, share) * steps.length))]!, surface: () => null, empty: () => 'faint' }
   }
 
   const { calm, ...own } = THEMES[id][look]
@@ -97,6 +101,7 @@ export function createTheme(id: ThemeId, depth: ColorDepth, background: string |
   // The colors were chosen on plain black and white. People's own backgrounds lie anywhere in between.
   const shown = (hex: Hex): Hex => depth === '256' ? as256(hex) : hex, grounds = [back, ...Object.values(surfaces).map(shown)]
   for (const name of ['ink', 'sub', 'mute', ...ACCENTS] as const) base[name] = readableOn(grounds, base[name], shown)
+  const maker = (name: Tone): Color | null => calm ? null : name === 'orange' ? readableOn(grounds, PALETTES[look].orange, shown) : tone(name)
   const heat = (share: number, faded = false): Color => {
     const at = Math.max(0, Math.min(0.9999, share)) * (base.heat.length - 1), step = Math.floor(at)
     const color = mix(base.heat[step]!, base.heat[step + 1]!, at - step)
@@ -104,7 +109,7 @@ export function createTheme(id: ThemeId, depth: ColorDepth, background: string |
   }
   const tone = (name: Tone): Color => name === 'track' ? track : name === 'on' ? (look === 'dark' ? PALETTES.dark.back : '#ffffff') : base[name]
   return {
-    depth, tone, heat,
+    depth, tone, brand: BRAND_COLOR, maker, heat,
     frame: name => mix(tone(name), back, 0.5),
     surface: surface => surfaces[surface],
     empty: ground => mix(ground?.startsWith('#') ? ground : back, base.ink, EMPTY),

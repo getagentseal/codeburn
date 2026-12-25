@@ -18,7 +18,7 @@ const LARGE_FROM = 22, COMPUTER_HEIGHT = 5
 /// Today's cost, what runs now, the plans and the computer, and under them all that the Overview has.
 export function narrowPage(ctx: Context, area: Area): void {
   const { screen, data, now } = ctx, { today } = data.periods, runs = runningSessions(ctx)
-  const next = screen.put(area.x + 1, area.y, 'CodeBurn', 'orange', { bold: true })
+  const next = screen.put(area.x + 1, area.y, 'CodeBurn', 'orange', { bold: true, color: screen.theme.brand })
   screen.put(next + 1, area.y, screen.cut(scopeWords(ctx), area.x + area.w - next - 8), 'sub')
   screen.putRight(area.x + area.w - 1, area.y, clock(now), 'sub')
   const room = { ...area, y: area.y + 1, h: area.h - 1 }
