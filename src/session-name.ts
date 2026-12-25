@@ -37,13 +37,17 @@ function openingOf(session: SessionSummary): string | undefined {
 
 /// Looked up again only when a chat has gone on: `serve` answers every few seconds.
 const lookedUp = new Map<string, { at: string; name: string | undefined }>()
+/// While Cursor writes, a look can wait a second. One name after the other would add up to minutes.
+const BUSY_PAUSE_MS = 5000
+let busyAt = -Infinity
 
 function lookUpChats(sessions: SessionSummary[]): void {
   const due = sessions.filter(session => !session.title && holdsAnswers(session) && lookedUp.get(session.sessionId)?.at !== session.lastTimestamp)
   if (!due.length) return
   const names = cursorChatNames(due.map(chat => chat.sessionId))
   // Null while Cursor is writing: the next answer tries again.
-  if (names) for (const { sessionId, lastTimestamp } of due) lookedUp.set(sessionId, { at: lastTimestamp, name: names.get(sessionId) })
+  if (!names) busyAt = Date.now()
+  else for (const { sessionId, lastTimestamp } of due) lookedUp.set(sessionId, { at: lastTimestamp, name: names.get(sessionId) })
 }
 
 /// A tool's own title.
@@ -51,7 +55,7 @@ const titleOf = (title: string | undefined, session: SessionSummary | undefined)
 
 /// A tool's own title, else the first prompt somebody typed.
 export function sessionName(title: string | undefined, session: SessionSummary | undefined): string | undefined {
-  if (!title && session) lookUpChats([session])
+  if (!title && session && Date.now() - busyAt > BUSY_PAUSE_MS) lookUpChats([session])
   return titleOf(title, session) ?? (session && openingOf(session))
 }
 

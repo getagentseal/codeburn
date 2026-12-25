@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { cursorChatNames } from '../src/providers/cursor.js'
-import { describeSessions } from '../src/session-name.js'
+import { describeSessions, sessionName } from '../src/session-name.js'
 import { aggregateSessions, foldSubagentRows } from '../src/sessions-report.js'
 import type { ProjectSummary, SessionSummary } from '../src/types.js'
 import { type WorkUnit, type WorkUnitResolution, workUnitSessionKey } from '../src/work-units.js'
@@ -60,5 +60,21 @@ describe('names in the list of sessions', () => {
     chatNames.mockReturnValue(new Map([['busy', 'Second name']]))
     expect(names(session('busy', ['Hi Hello'], cursor))).toEqual([['First name', undefined]])
     expect(names(session('busy', ['Hi Hello'], { ...cursor, last: '2026-12-10T11:00:00.000Z' }))).toEqual([['Second name', undefined]])
+  })
+
+  it('has the same name for a chat everywhere, and waits only once for Cursor to finish writing', () => {
+    vi.useFakeTimers({ now: Date.now() + 60_000 })
+    try {
+      const chats = ['one', 'two', 'three'].map(id => session(id, ['Hi Hello'], cursor)), named = () => chats.map(chat => sessionName(undefined, chat))
+      chatNames.mockReturnValue(null)
+      expect(named()).toEqual([undefined, undefined, undefined])
+      expect(chatNames).toHaveBeenCalledTimes(1)
+      vi.advanceTimersByTime(5001)
+      chatNames.mockImplementation(ids => new Map(ids.map(id => [id, `Chat ${id}`])))
+      expect(named()).toEqual(['Chat one', 'Chat two', 'Chat three'])
+      expect(names(...chats).map(([title]) => title)).toEqual(['Chat one', 'Chat two', 'Chat three'])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
