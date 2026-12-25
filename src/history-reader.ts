@@ -96,12 +96,14 @@ export class HistoryReader implements HeldHistory {
     private readonly isUnchanged: (since: number) => boolean,
     /// Nothing complete was saved by an earlier start.
     private isCold: boolean,
+    private readonly isAfterUpdate = false,
   ) {}
 
   get state(): HistoryState {
     const { held, part, version, isCold } = this, isShown = part !== null && (isCold || !held)
     return {
       from: held?.range.start.getTime() ?? null, version, reading: isShown ? { from: rangeOf(part).start.getTime(), ...this.meter.bytes } : null, isFirstTime: isCold,
+      ...(isCold && this.isAfterUpdate && { isAfterUpdate: true as const }),
       ...(this.failure && { hasFailed: true as const }),
     }
   }

@@ -1410,6 +1410,14 @@ export async function isColdCacheOnDisk(): Promise<boolean> {
   return (await readEnvelope(sessionCacheDir()))?.complete !== true
 }
 
+const SAVED_SESSIONS = /^session-cache(\.v\d+(-[0-9a-f]{8})?)?(\.json)?$/
+
+/** Whether another version saved sessions here, in any layout there ever was. */
+export async function hasSessionsOfOtherVersion(): Promise<boolean> {
+  const own = basename(sessionCacheDir())
+  return (await readdir(getCodeburnCacheDir()).catch(() => [] as string[])).some(name => SAVED_SESSIONS.test(name) && name !== own)
+}
+
 function isNum(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v)
 }

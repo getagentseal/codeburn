@@ -755,12 +755,12 @@ async function startHistoryReader({ told, replaced, isUnchanged }: {
 }): Promise<HistoryReader> {
   // Whatever else runs on this computer goes first.
   try { setPriority(constants.priority.PRIORITY_BELOW_NORMAL) } catch { /* not allowed here */ }
-  const [{ HistoryReader }, { isColdCacheOnDisk }] = await Promise.all([import('./history-reader.js'), import('./session-cache.js')])
+  const [{ HistoryReader }, { isColdCacheOnDisk, hasSessionsOfOtherVersion }] = await Promise.all([import('./history-reader.js'), import('./session-cache.js')])
   let version = 0
   const reader = new HistoryReader(state => {
     if (state.version !== version) { version = state.version; replaced() }
     told(state)
-  }, isUnchanged, await isColdCacheOnDisk())
+  }, isUnchanged, await isColdCacheOnDisk(), await hasSessionsOfOtherVersion())
   holdHistory(reader)
   void reader.start()
   return reader

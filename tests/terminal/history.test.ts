@@ -33,6 +33,16 @@ describe('the first start', () => {
     }
   })
 
+  it('says after an update that the sessions are read once more, not for the first time', () => {
+    const data = { ...emptyData(), history: first({ isAfterUpdate: true }) }
+    for (const [width, height] of [[160, 50], [80, 24], [44, 30], [80, 9]] as const) {
+      const screen = text({}, data, width, height)
+      expect(screen, `${width} by ${height}`).toMatch(/Reading your sessions once more +25%/)
+      expect(screen).toContain('CodeBurn was updated.')
+      expect(screen).not.toContain('first time')
+    }
+  })
+
   it('is never full before the figures are there, and stands still while they are added up', () => {
     expect(loadingOf(at(), { ...emptyData(), history: first({ reading: { from: MONTH, done: 8 * GB, total: 8 * GB } }) })?.share).toBe(0.99)
     expect(loadingOf(at(), { ...emptyData(), history: older })).toMatchObject({ title: 'Adding it up...', share: 1 })

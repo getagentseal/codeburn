@@ -92,6 +92,7 @@ describe('serve that holds the history', () => {
     const month = await payload('30days')
     // Whoever asks knows from the first word on that this one holds its history.
     expect(first).toMatchObject({ history: { from: null, isFirstTime: true } })
+    expect(states.some(state => state.isAfterUpdate)).toBe(false)
     expect(month.current.calls).toBe(2)
     expect(states.find(state => state.from !== null)).toMatchObject({ from: rangeOf('month').start.getTime(), isFirstTime: true })
     // Whole in itself, even before the older days are there.
@@ -104,6 +105,16 @@ describe('serve that holds the history', () => {
     expect((await payload('lifetime', '--provider', 'codex')).current.calls).toBe(0)
     expect(JSON.parse((await ask('sessions', '--format', 'json', '--period', 'week')).output)).toHaveLength(1)
     expect(states.map(state => state.version)).toEqual([...states.map(state => state.version)].sort((a, b) => a - b))
+  }, 60_000)
+
+  it('knows an update from a first start, until everything is read', async () => {
+    await session('new', 0)
+    await mkdir(join(home, 'cache', 'session-cache.v10'), { recursive: true })
+    start()
+    await payload('today')
+    expect(first).toMatchObject({ history: { isFirstTime: true, isAfterUpdate: true } })
+    await until(() => states.at(-1)?.from === LONG_AGO && !states.at(-1)!.isFirstTime)
+    expect(states.at(-1)).not.toHaveProperty('isAfterUpdate')
   }, 60_000)
 
   it('keeps a question about older days until they are read', async () => {

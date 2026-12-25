@@ -28,6 +28,8 @@ export type HistoryState = {
   reading: { from: number; done: number; total: number } | null
   /// Nothing was saved from an earlier time, so this is the long first reading.
   isFirstTime: boolean
+  /// Another version has read the sessions before, so only this version does it for the first time.
+  isAfterUpdate?: true
   /// The last reading failed. A question about days that are missing gets the reason, it does not wait for them.
   hasFailed?: true
 }

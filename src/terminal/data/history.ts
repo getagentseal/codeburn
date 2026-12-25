@@ -64,5 +64,8 @@ export function loadingOf(state: State, data: Data): Loading | null {
     return { title: 'Reading older days...', share, details: [...(share === null ? [] : [amount(data)]), 'Everything up to 30 days works meanwhile.'] }
   }
   if (!history?.isFirstTime) return { title: 'Opening your sessions...', share: shareRead(data), details: shareRead(data) === null ? [] : [amount(data)] }
-  return { title: 'Reading your sessions for the first time', share: shareRead(data) ?? 0, details: [history.reading?.total ? amount(data) : '', 'This happens only once. Next time CodeBurn opens in seconds.'] }
+  const [title, why] = history.isAfterUpdate
+    ? ['Reading your sessions once more', 'CodeBurn was updated. Next time it opens in seconds.']
+    : ['Reading your sessions for the first time', 'This happens only once. Next time CodeBurn opens in seconds.']
+  return { title, share: shareRead(data) ?? 0, details: [history.reading?.total ? amount(data) : '', why] }
 }
