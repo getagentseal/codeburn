@@ -304,7 +304,7 @@ struct LocalizationCatalogTests {
         let chineseReset = try Self.localized("resets in %@", "zh-Hans", "3 小时 12 分")
         #expect(chineseReset == "3 小时 12 分后重置")
 
-        let cacheHit = try Self.localized("%@%% cache hit", "zh-Hans", "87")
-        #expect(cacheHit == "缓存命中 87%")
+        let cacheHit = try Self.localized("%1$@ in · %2$@ out · %3$@%% read from cache", "zh-Hans", "3.4M", "771K", "87")
+        #expect(cacheHit == "输入 3.4M · 输出 771K · 87% 来自缓存")
     }
 }

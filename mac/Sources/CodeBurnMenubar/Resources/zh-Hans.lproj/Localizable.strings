@@ -33,13 +33,11 @@
 "Romanian Leu" = "罗马尼亚列伊";
 "Russian Ruble" = "俄罗斯卢布";
 "All" = "全部";
-"Plan" = "套餐";
 "Trend" = "趋势";
 "Forecast" = "预测";
 "Calendar" = "日历";
 "Pulse" = "效率";
 "Stats" = "统计";
-"Optimize" = "优化";
 "Today" = "今天";
 "7D" = "7天";
 "30D" = "30天";
@@ -51,18 +49,12 @@
 "6 Months" = "6 个月";
 "Lifetime" = "累计";
 
-/* MARK: Scope toggle */
-"Local" = "本机";
-"Combined" = "合并";
-
 /* MARK: Accent presets */
 "Ember" = "余烬";
 "Blue" = "蓝色";
 "Purple" = "紫色";
 "Pink" = "粉色";
 "Red" = "红色";
-"Orange" = "橙色";
-"Yellow" = "黄色";
 "Green" = "绿色";
 "Graphite" = "石墨色";
 
@@ -217,22 +209,17 @@
 
 /* MARK: Popover chrome, header, footer and banners */
 "This total may be incomplete." = "此总计可能不完整。";
-"Claude config" = "Claude 配置";
 "No %1$@ data for %2$@" = "%1$@ 在%2$@没有数据";
 "Couldn't load %@" = "无法载入%@";
 "Retry" = "重试";
-"Loading %@…" = "正在载入%@…";
 "Your AI Bill, Itemized" = "你的 AI 账单，逐项明细";
 "%1$@ over limit (%2$lld%%)" = "%1$@ 已超限（%2$lld%%）";
 "resets in %@" = "%@后重置";
-"Change accent color" = "更改主题色";
 "Copy update command to clipboard" = "将更新命令复制到剪贴板";
 "Enjoying CodeBurn?" = "喜欢 CodeBurn 吗？";
 "If it has been helping you, a star on GitHub would mean a lot. It keeps the project free and open." = "如果它对您有帮助，在 GitHub 上点个 Star 对我们意义重大。这能让项目保持免费和开源。";
 "Not now" = "以后再说";
 "Star on GitHub" = "在 GitHub 上点 Star";
-"CSV (folder)" = "CSV（文件夹）";
-"JSON" = "JSON";
 "Export" = "导出";
 "Full Report" = "完整报告";
 
@@ -240,8 +227,6 @@
 "%@ call" = "%@ 次调用";
 "%@ calls" = "%@ 次调用";
 "Daily budget of %@ exceeded" = "已超出每日预算 %@";
-"Combined unavailable · showing local" = "合并数据不可用 · 显示本机数据";
-"Combined · %@" = "合并 · %@";
 "Saved %@ with local models" = "使用本地模型节省了 %@";
 "%1$lld of %2$lld devices" = "%1$lld/%2$lld 台设备";
 "%@ · local" = "%@ · 本机";
@@ -255,14 +240,11 @@
 "%lld days" = "%lld 天";
 
 /* MARK: Provider tab strip and quota popover */
-"Show previous providers" = "显示上一组服务商";
-"Show next providers" = "显示下一组服务商";
 "Loading…" = "正在载入…";
 "Sign in with `codex` (ChatGPT mode) to track quota." = "使用 `codex`（ChatGPT 模式）登录以跟踪配额。";
 "Sign in to Claude Code to track quota." = "登录 Claude Code 以跟踪配额。";
 "Sign in to track quota." = "登录以跟踪配额。";
 "%@ usage" = "%@ 用量";
-"stale" = "已过期";
 "retrying" = "正在重试";
 
 /* MARK: Activity section */
@@ -273,13 +255,10 @@
 
 /* MARK: Models section */
 "Models" = "模型";
-"Saved" = "已节省";
 "Calls" = "调用";
 "Tokens" = "Token";
 "%@ in" = "输入 %@";
 "%@ out" = "输出 %@";
-"%1$@ in · %2$@ out · %3$@ cache read" = "输入 %1$@ · 输出 %2$@ · 缓存读取 %3$@";
-"%@%% cache hit" = "缓存命中 %@%%";
 "1 model unpriced, counted at $0 · %@ tokens" = "1 个模型无定价，按 $0 计入 · %@ Token";
 "%1$lld models unpriced, counted at $0 · %2$@ tokens" = "%1$lld 个模型无定价，按 $0 计入 · %2$@ Token";
 "~ estimated cost (priced from estimated tokens)" = "~ 估算成本（按估算的 Token 数计价）";
@@ -290,86 +269,25 @@
 /* MARK: Tooling section */
 "Tooling" = "工具链";
 "Tools" = "工具";
-"Skills & Agents" = "技能与子代理";
-"MCP Servers" = "MCP 服务器";
 
 /* MARK: Tips section */
-"Tips for you" = "为你的建议";
-"%lld signals" = "%lld 条信号";
-"Open Full Optimize" = "打开完整优化报告";
-"Cache hit at %lld%% — most prompts reuse cache" = "缓存命中率 %lld%% — 多数提示复用了缓存";
-"%lld%% one-shot — edits landing first try" = "一次通过率 %lld%% — 编辑大多一次成功";
-"Spend down %lld%% vs last 7 days" = "支出较前 7 天下降 %lld%%";
-"%lld-day usage streak" = "已连续使用 %lld 天";
-"Spend up %lld%% vs prior 7 days" = "支出较前 7 天上升 %lld%%";
-"Cache hit only %lld%% — paying for cold prompts" = "缓存命中率仅 %lld%% — 正在为冷提示付费";
-"%lld%% one-shot — lots of iteration" = "一次通过率 %lld%% — 反复修改较多";
 "On pace for %1$@ this month (+%2$lld%% vs last)" = "按当前速度本月将达 %1$@（较上月 +%2$lld%%）";
-"What's working" = "做得好的";
-"What to improve" = "可以改进的";
-"Risks" = "风险";
 
 /* MARK: Insight tabs (trend, calendar, forecast, pulse, stats, optimize, plan) */
 "Last %lld days" = "最近 %lld 天";
-"%1$@%% vs prior %2$lldd" = "%1$@%% 较前 %2$lld 天";
-"Avg/day" = "日均";
 "Peak" = "峰值";
 "Yesterday" = "昨天";
-"Total" = "总计";
 "%@ tokens" = "%@ Token";
-"%1$@ on %2$@" = "%1$@（%2$@）";
-"Daily activity" = "每日活动";
-"%lld active days" = "%lld 个活跃日";
-"Peak day" = "峰值日";
-"Avg active" = "活跃日均值";
-"Streak" = "连续天数";
 "%lldd" = "%lld 天";
-"Mon" = "一";
-"Wed" = "三";
-"Fri" = "五";
-"Sun" = "日";
-"Daily detail" = "每日明细";
-"Hover a day" = "悬停查看某天";
-"Future day" = "未来日期";
-"No tracked usage" = "无跟踪到的用量";
 "%@: future day" = "%@：未来日期";
 "%@: no tracked usage" = "%@：无跟踪到的用量";
 "%1$@: %2$@, %3$lld calls, %4$@ tokens" = "%1$@：%2$@，%3$lld 次调用，%4$@ Token";
-"Month-to-date" = "本月至今";
 "On pace for" = "预计本月";
-"Avg/day (this wk)" = "日均（本周）";
-"Last 7d" = "最近 7 天";
-"no prior month" = "无上月数据";
-"%1$@%% vs last month (%2$@)" = "%1$@%% 较上月（%2$@）";
-"Cache hit" = "缓存命中";
-"Cost / session" = "每会话花费";
-"Cost/edit" = "每次编辑花费";
-"%@/edit" = "%@/edit";
-"Save ~%1$@ / ~%2$@ tokens · 1 finding" = "可省约 %1$@ / 约 %2$@ Token · 1 项建议";
-"Save ~%1$@ / ~%2$@ tokens · %3$lld findings" = "可省约 %1$@ / 约 %2$@ Token · %3$lld 项建议";
 "Favorite model" = "最常用模型";
-"Active days (month)" = "活跃天数（本月）";
 "Most active day" = "最活跃的一天";
-"Peak day spend" = "峰值日支出";
 "Sessions" = "会话";
-"Current streak" = "当前连续";
-"Longest streak" = "最长连续";
-"Tracked spend (last %lld days)" = "已跟踪支出（最近 %lld 天）";
-"Costliest session" = "花费最高的会话";
-"Retry tax" = "重试成本";
-"%1$lld retries across %2$lld retried edits" = "%2$lld 次需要重试的编辑中共 %1$lld 次重试";
-"%@ ret/edit" = "%@ 次重试/编辑";
-"Hides session details" = "隐藏会话详情";
-"Shows session details" = "显示会话详情";
 "Expanded" = "已展开";
 "Collapsed" = "已折叠";
-"  %lld call" = "  %lld 次调用";
-"  %lld calls" = "  %lld 次调用";
-"Potential savings" = "潜在节省";
-"%lld%% of spend" = "占支出 %lld%%";
-"could be optimized" = "可以优化";
-"Routing waste" = "路由浪费";
-"vs %1$@ @ %2$@/edit" = "对比 %1$@（%2$@/次编辑）";
 "Connect Claude subscription" = "连接 Claude 订阅";
 "CodeBurn will read your Claude Code credentials once. macOS will ask permission. After that, the live quota bar shows next to the Claude tab and updates automatically." = "CodeBurn 只会读取一次你的 Claude Code 凭证，macOS 会请求授权。之后实时配额条会显示在 Claude 标签旁并自动更新。";
 "Reading Claude credentials..." = "正在读取 Claude 凭证…";
@@ -379,11 +297,6 @@
 "Reconnect Claude" = "重新连接 Claude";
 "Your Claude session has expired. Open Claude Code in your terminal and type `/login`, then click Reconnect." = "你的 Claude 会话已过期。在终端中打开 Claude Code 并输入 `/login`，然后点按“重新连接”。";
 "Resets %@" = "重置：%@";
-"5-hour window" = "5 小时窗口";
-"7-day total" = "7 天总计";
-"7-day Opus" = "7 天 Opus";
-"7-day Sonnet" = "7 天 Sonnet";
-"7-day %@" = "7 天 %@";
 "Try Again" = "再试一次";
 "Couldn't load plan data" = "无法载入套餐数据";
 "Connect ChatGPT subscription" = "连接 ChatGPT 订阅";
@@ -394,9 +307,6 @@
 "ChatGPT temporarily unreachable. Retrying." = "暂时无法连接 ChatGPT，正在重试。";
 "Reconnect Codex" = "重新连接 Codex";
 "Your ChatGPT session has expired. Run `codex login` in your terminal, then click Reconnect." = "你的 ChatGPT 会话已过期。在终端中运行 `codex login`，然后点按“重新连接”。";
-"%@ window" = "%@ 窗口";
-"Credits" = "点数";
-"Unlimited" = "无限制";
 "Limit resets" = "限额重置";
 "No Kimi Code credentials found" = "未找到 Kimi Code 凭证";
 "Sign in with the Kimi CLI first. Then click Try Again." = "请先通过 Kimi 命令行工具登录，然后点按“再试一次”。";
@@ -456,10 +366,6 @@
 "none running" = "无运行中";
 "1 running" = "1 个运行中";
 /* 服务商/计划名按目录规则在两种语言中原样保留。 */
-"Kimi Code" = "Kimi Code";
-"Gemini" = "Gemini";
-"Copilot" = "Copilot";
-"Antigravity" = "Antigravity";
 "%lld running" = "%lld 个运行中";
 "%@ left" = "剩余 %@";
 /* 运行中会话行的提示。%@ 为终端应用自身的名称，保持原样。 */
@@ -495,6 +401,9 @@
 "Period" = "时间范围";
 "Scope" = "范围";
 "Accent" = "主题色";
+"Window" = "窗口";
+"Solid" = "不透明";
+"Menu bar window" = "菜单栏窗口";
 "Usage Refresh" = "用量刷新";
 "Update every" = "更新间隔";
 "How often the menubar figure re-reads your local session data. Auto refreshes every 30 seconds while you're plugged in and backs off on battery; Manual only refreshes when you open the popover or click Refresh Now." = "菜单栏数字重新读取本机会话数据的频率。“自动”在接通电源时每 30 秒刷新一次，使用电池时会放慢；“手动”仅在你打开弹窗或点按“立即刷新”时刷新。";
@@ -764,3 +673,145 @@
 "Choose the Claude config folder of the account, for example `~/.claude-work`." = "选择该账户的 Claude 配置文件夹，例如 `~/.claude-work`。";
 "The usage reports read an added folder too." = "用量报告也会读取添加的文件夹。";
 "Update the CodeBurn CLI to add and name accounts." = "请更新 CodeBurn CLI 以添加和命名账户。";
+
+/* MARK: Popover: header, total, notices and footer */
+"This Mac" = "这台 Mac";
+"All devices" = "所有设备";
+"All accounts" = "所有账户";
+"Which usage to count" = "统计哪些用量";
+"Not available" = "不可用";
+"Choose days" = "选择日期";
+"Copy" = "复制";
+"Refresh" = "刷新";
+"Tables (CSV)" = "表格 (CSV)";
+"One file (JSON)" = "单个文件 (JSON)";
+"Show previous tools" = "显示上一组工具";
+"Show next tools" = "显示下一组工具";
+"No tool found on this Mac yet" = "尚未在这台 Mac 上找到工具";
+"CodeBurn reads what your AI tools save on this Mac. Use one of them once and it appears here." = "CodeBurn 读取 AI 工具保存在这台 Mac 上的内容。用过其中一个后，它就会显示在这里。";
+"Look again" = "重新查找";
+"Nothing to show for %@" = "%@没有可显示的内容";
+"Nothing used yet today" = "今天还没有使用";
+"No data for %@" = "%@没有数据";
+"Details appear with the first call." = "首次调用后会显示详细信息。";
+"Show the last 7 days" = "显示最近 7 天";
+
+/* MARK: Popover: section icons and arranging */
+"Sections" = "栏目";
+"Limits" = "限额";
+"Savings" = "节省";
+"Pulls" = "PR";
+"Arrange sections" = "排列栏目";
+"Drag a line, or choose it and press the arrow keys. Sections with a pin are always open, in this order." = "拖动一行，或选中后按方向键。固定的栏目会按此顺序始终展开。";
+"Icons" = "图标";
+"Hidden" = "已隐藏";
+"Every section is hidden." = "所有栏目都已隐藏。";
+"nothing to show now" = "暂无内容";
+"Keep open" = "保持打开";
+"Stop keeping it open" = "取消保持打开";
+"Keep %@ open" = "保持打开%@";
+"%@ stays open" = "%@将保持打开";
+"%@ no longer stays open" = "%@不再保持打开";
+"Hide %@" = "隐藏%@";
+"Show %@" = "显示%@";
+"%@ hidden" = "已隐藏%@";
+"%@ is back" = "已恢复%@";
+"%1$@, place %2$lld of %3$lld" = "%1$@，第 %2$lld 个，共 %3$lld 个";
+"%1$@, %2$@, place %3$lld of %4$lld" = "%1$@，%2$@，第 %3$lld 个，共 %4$lld 个";
+"Arrow keys move it, Delete hides it." = "方向键移动，Delete 键隐藏。";
+"Original order" = "原始顺序";
+
+/* MARK: Popover: color panel */
+"Color" = "颜色";
+"Your own" = "自定义";
+"Strength and brightness" = "饱和度和亮度";
+"Hue" = "色相";
+"Color code" = "颜色代码";
+"In light" = "浅色";
+"In dark" = "深色";
+"Adjusted, so it stays easy to read. The samples show the result." = "已调整，以便清晰易读。示例显示调整后的效果。";
+
+/* MARK: Popover: limits */
+"Weekly" = "每周";
+"Daily" = "每日";
+"%@ does not report any limits." = "%@ 不提供限额信息。";
+"No limits reported." = "没有限额信息。";
+"The mark on a bar is an even pace. Times are until the reset." = "进度条上的标记表示均匀的用量节奏。时间为距重置的剩余时间。";
+"The mark on a bar is an even pace. Times are when it resets." = "进度条上的标记表示均匀的用量节奏。时间为重置时刻。";
+"Used or left" = "已用或剩余";
+"Time left or time of day" = "剩余时间或时刻";
+"Full in %@ at this pace" = "按此速度 %@后用完";
+"Credits remaining · %@" = "剩余点数 · %@";
+"Credits · Unlimited" = "点数 · 无限制";
+
+/* MARK: Popover: trend, calendar and forecast */
+"Average" = "平均";
+"per day" = "每天";
+"per week" = "每周";
+"per active day" = "每个活跃日";
+"%1$@ vs the %2$lld days before" = "%1$@ 较前 %2$lld 天";
+"Last %lld weeks" = "最近 %lld 周";
+"%1$@ to %2$@" = "%1$@至 %2$@";
+"Week of %@" = "%@ 当周";
+"no usage" = "无用量";
+"%lld more" = "另有 %lld 个";
+"Active days" = "活跃天数";
+"of %lld" = "共 %lld 天";
+"by %@" = "截至 %@";
+"So far" = "目前";
+"Month to date" = "本月至今";
+"Last 7 days" = "最近 7 天";
+"Last month" = "上月";
+"so far" = "目前";
+"on pace" = "预计";
+"last month" = "上月";
+
+/* MARK: Popover: pulse, stats, activity, models and tooling */
+"Read from cache" = "来自缓存";
+"Right first time" = "一次成功";
+"Cost per session" = "每会话花费";
+"Cost per edit, best" = "每次编辑花费（最低）";
+"Cost per edit, worst" = "每次编辑花费（最高）";
+"not known" = "未知";
+"nothing yet" = "暂无";
+"Active days this month" = "本月活跃天数";
+"%1$lld of %2$lld" = "%1$lld / %2$lld 天";
+"Cost on that day" = "当天花费";
+"Tracked spend" = "已跟踪的支出";
+"Projects" = "项目";
+"Most expensive session" = "花费最高的会话";
+"%1$@ in · %2$@ out · %3$@ cache" = "输入 %1$@ · 输出 %2$@ · 缓存 %3$@";
+"%1$@ in · %2$@ out · %3$@%% read from cache" = "输入 %1$@ · 输出 %2$@ · %3$@%% 来自缓存";
+"%@ saved by running locally" = "本地运行节省了 %@";
+"Skills and agents" = "技能与子代理";
+"MCP servers" = "MCP 服务器";
+"1 use" = "1 次使用";
+"%@ uses" = "%@ 次使用";
+
+/* MARK: Popover: savings */
+"Possible savings" = "可节省";
+"1 more" = "另有 1 个";
+"the sections below count this Mac only" = "下方各部分仅统计这台 Mac";
+"%@ of spend" = "占支出的 %@";
+"Retries: %1$lld · edits retried: %2$lld" = "重试：%1$lld · 重试过的编辑：%2$lld";
+"No limits connected yet." = "尚未连接限额。";
+"Reset since it was last read." = "上次读取后已重置。";
+"Couldn't refresh. These figures are from %@." = "无法刷新。当前数据截至 %@。";
+"Other devices can't be reached. Showing this Mac." = "无法连接其他设备。正在显示这台 Mac。";
+"about %@ tokens" = "约 %@ Token";
+"Also seen, not counted above" = "另外发现，未计入上方";
+"Seen in this period" = "此期间发现";
+"Paid twice for retries" = "重试造成的重复花费";
+"%@ retries per edit" = "每次编辑重试 %@ 次";
+"A cheaper model would do" = "更便宜的模型即可";
+"compared with %1$@ at %2$@ per edit" = "对比 %1$@，每次编辑 %2$@";
+"%@ per edit" = "每次编辑 %@";
+"Worth a look" = "值得留意";
+"Going well" = "进展良好";
+"All findings" = "所有发现";
+"%lld%% of what was sent came from cache" = "发送内容的 %lld%% 来自缓存";
+"Only %lld%% of what was sent came from cache" = "发送内容仅有 %lld%% 来自缓存";
+"%lld%% of edits were right the first time" = "%lld%% 的编辑一次成功";
+"Only %lld%% of edits were right the first time" = "仅有 %lld%% 的编辑一次成功";
+"Spend down %lld%% vs the 7 days before" = "支出较前 7 天下降 %lld%%";
+"Spend up %lld%% vs the 7 days before" = "支出较前 7 天上升 %lld%%";

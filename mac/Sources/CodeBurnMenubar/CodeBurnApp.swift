@@ -54,6 +54,14 @@ struct CodeBurnApp: App {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSMenuDelegate {
+    /// `NSApp.delegate` is SwiftUI's own object under `NSApplicationDelegateAdaptor`.
+    private(set) static weak var current: AppDelegate?
+
+    override init() {
+        super.init()
+        Self.current = self
+    }
+
     private var statusItem: NSStatusItem!
     private var statusItemPlacementRecoveryTask: Task<Void, Never>?
     private var popover: NSPopover!
@@ -1010,8 +1018,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         timer.resume()
     }
 
+    /// `keepingFigures` leaves the figures on show until the new ones are here.
     @MainActor
-    func refreshSubscriptionNow() {
+    func refreshSubscriptionNow(keepingFigures: Bool = false) {
         manualRefreshTask?.cancel()
         manualRefreshGeneration &+= 1
         let generation = manualRefreshGeneration
@@ -1026,7 +1035,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         pendingRefreshWork?.cancel()
         pendingRefreshWork = nil
         stopRefreshTimer()
-        store.resetRefreshState(clearCache: true)
+        store.resetRefreshState(clearCache: !keepingFigures)
         lastRefreshTime = .distantPast
         refreshStatusButton()
 
@@ -1840,7 +1849,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         openSettings()
     }
 
-    @objc private func openSettings() {
+    @objc func openSettings() {
         Telemetry.shared.track("settings_open")
         // Accessory-policy apps (no Dock icon, no main menu) don't get the
         // SwiftUI Settings scene wired into the responder chain reliably, so
@@ -1914,7 +1923,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         return icon
     }
 
-    @objc private func checkForUpdates() {
+    @objc func checkForUpdates() {
         Task {
             await updateChecker.check()
             let alert = NSAlert()
@@ -1953,7 +1962,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         }
     }
 
-    @objc private func quitApp() {
+    @objc func quitApp() {
         NSApp.terminate(nil)
     }
 

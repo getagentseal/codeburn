@@ -484,11 +484,19 @@ private struct GeneralSettingsTab: View {
                         .foregroundStyle(.secondary)
                 }
                 Picker(L("Accent"), selection: Binding(
-                    get: { store.accentPreset },
-                    set: { store.accentPreset = $0 }
+                    get: { ThemeState.shared.preset },
+                    set: { ThemeState.shared.preset = $0 }
                 )) {
                     ForEach(AccentPreset.allCases) { preset in
                         Text(preset.displayLabel).tag(preset)
+                    }
+                }
+                Picker(L("Menu bar window"), selection: Binding(
+                    get: { ThemeState.shared.look },
+                    set: { ThemeState.shared.look = $0 }
+                )) {
+                    ForEach(PopoverLook.allCases) { look in
+                        Text(look.displayLabel).tag(look)
                     }
                 }
             }

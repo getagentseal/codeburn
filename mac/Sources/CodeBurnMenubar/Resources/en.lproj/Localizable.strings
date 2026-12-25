@@ -39,13 +39,11 @@
 "Romanian Leu" = "Romanian Leu";
 "Russian Ruble" = "Russian Ruble";
 "All" = "All";
-"Plan" = "Plan";
 "Trend" = "Trend";
 "Forecast" = "Forecast";
 "Calendar" = "Calendar";
 "Pulse" = "Pulse";
 "Stats" = "Stats";
-"Optimize" = "Optimize";
 "Today" = "Today";
 "7D" = "7D";
 "30D" = "30D";
@@ -57,18 +55,12 @@
 "6 Months" = "6 Months";
 "Lifetime" = "Lifetime";
 
-/* MARK: Scope toggle */
-"Local" = "Local";
-"Combined" = "Combined";
-
 /* MARK: Accent presets */
 "Ember" = "Ember";
 "Blue" = "Blue";
 "Purple" = "Purple";
 "Pink" = "Pink";
 "Red" = "Red";
-"Orange" = "Orange";
-"Yellow" = "Yellow";
 "Green" = "Green";
 "Graphite" = "Graphite";
 
@@ -223,22 +215,17 @@
 
 /* MARK: Popover chrome, header, footer and banners */
 "This total may be incomplete." = "This total may be incomplete.";
-"Claude config" = "Claude config";
 "No %1$@ data for %2$@" = "No %1$@ data for %2$@";
 "Couldn't load %@" = "Couldn't load %@";
 "Retry" = "Retry";
-"Loading %@…" = "Loading %@…";
 "Your AI Bill, Itemized" = "Your AI Bill, Itemized";
 "%1$@ over limit (%2$lld%%)" = "%1$@ over limit (%2$lld%%)";
 "resets in %@" = "resets in %@";
-"Change accent color" = "Change accent color";
 "Copy update command to clipboard" = "Copy update command to clipboard";
 "Enjoying CodeBurn?" = "Enjoying CodeBurn?";
 "If it has been helping you, a star on GitHub would mean a lot. It keeps the project free and open." = "If it has been helping you, a star on GitHub would mean a lot. It keeps the project free and open.";
 "Not now" = "Not now";
 "Star on GitHub" = "Star on GitHub";
-"CSV (folder)" = "CSV (folder)";
-"JSON" = "JSON";
 "Export" = "Export";
 "Full Report" = "Full Report";
 
@@ -246,8 +233,6 @@
 "%@ call" = "%@ call";
 "%@ calls" = "%@ calls";
 "Daily budget of %@ exceeded" = "Daily budget of %@ exceeded";
-"Combined unavailable · showing local" = "Combined unavailable · showing local";
-"Combined · %@" = "Combined · %@";
 "Saved %@ with local models" = "Saved %@ with local models";
 "%1$lld of %2$lld devices" = "%1$lld of %2$lld devices";
 "%@ · local" = "%@ · local";
@@ -261,14 +246,11 @@
 "%lld days" = "%lld days";
 
 /* MARK: Provider tab strip and quota popover */
-"Show previous providers" = "Show previous providers";
-"Show next providers" = "Show next providers";
 "Loading…" = "Loading…";
 "Sign in with `codex` (ChatGPT mode) to track quota." = "Sign in with `codex` (ChatGPT mode) to track quota.";
 "Sign in to Claude Code to track quota." = "Sign in to Claude Code to track quota.";
 "Sign in to track quota." = "Sign in to track quota.";
 "%@ usage" = "%@ usage";
-"stale" = "stale";
 "retrying" = "retrying";
 
 /* MARK: Activity section */
@@ -279,13 +261,10 @@
 
 /* MARK: Models section */
 "Models" = "Models";
-"Saved" = "Saved";
 "Calls" = "Calls";
 "Tokens" = "Tokens";
 "%@ in" = "%@ in";
 "%@ out" = "%@ out";
-"%1$@ in · %2$@ out · %3$@ cache read" = "%1$@ in · %2$@ out · %3$@ cache read";
-"%@%% cache hit" = "%@%% cache hit";
 "1 model unpriced, counted at $0 · %@ tokens" = "1 model unpriced, counted at $0 · %@ tokens";
 "%1$lld models unpriced, counted at $0 · %2$@ tokens" = "%1$lld models unpriced, counted at $0 · %2$@ tokens";
 "~ estimated cost (priced from estimated tokens)" = "~ estimated cost (priced from estimated tokens)";
@@ -296,86 +275,25 @@
 /* MARK: Tooling section */
 "Tooling" = "Tooling";
 "Tools" = "Tools";
-"Skills & Agents" = "Skills & Agents";
-"MCP Servers" = "MCP Servers";
 
 /* MARK: Tips section */
-"Tips for you" = "Tips for you";
-"%lld signals" = "%lld signals";
-"Open Full Optimize" = "Open Full Optimize";
-"Cache hit at %lld%% — most prompts reuse cache" = "Cache hit at %lld%% — most prompts reuse cache";
-"%lld%% one-shot — edits landing first try" = "%lld%% one-shot — edits landing first try";
-"Spend down %lld%% vs last 7 days" = "Spend down %lld%% vs last 7 days";
-"%lld-day usage streak" = "%lld-day usage streak";
-"Spend up %lld%% vs prior 7 days" = "Spend up %lld%% vs prior 7 days";
-"Cache hit only %lld%% — paying for cold prompts" = "Cache hit only %lld%% — paying for cold prompts";
-"%lld%% one-shot — lots of iteration" = "%lld%% one-shot — lots of iteration";
 "On pace for %1$@ this month (+%2$lld%% vs last)" = "On pace for %1$@ this month (+%2$lld%% vs last)";
-"What's working" = "What's working";
-"What to improve" = "What to improve";
-"Risks" = "Risks";
 
 /* MARK: Insight tabs (trend, calendar, forecast, pulse, stats, optimize, plan) */
 "Last %lld days" = "Last %lld days";
-"%1$@%% vs prior %2$lldd" = "%1$@%% vs prior %2$lldd";
-"Avg/day" = "Avg/day";
 "Peak" = "Peak";
 "Yesterday" = "Yesterday";
-"Total" = "Total";
 "%@ tokens" = "%@ tokens";
-"%1$@ on %2$@" = "%1$@ on %2$@";
-"Daily activity" = "Daily activity";
-"%lld active days" = "%lld active days";
-"Peak day" = "Peak day";
-"Avg active" = "Avg active";
-"Streak" = "Streak";
 "%lldd" = "%lldd";
-"Mon" = "Mon";
-"Wed" = "Wed";
-"Fri" = "Fri";
-"Sun" = "Sun";
-"Daily detail" = "Daily detail";
-"Hover a day" = "Hover a day";
-"Future day" = "Future day";
-"No tracked usage" = "No tracked usage";
 "%@: future day" = "%@: future day";
 "%@: no tracked usage" = "%@: no tracked usage";
 "%1$@: %2$@, %3$lld calls, %4$@ tokens" = "%1$@: %2$@, %3$lld calls, %4$@ tokens";
-"Month-to-date" = "Month-to-date";
 "On pace for" = "On pace for";
-"Avg/day (this wk)" = "Avg/day (this wk)";
-"Last 7d" = "Last 7d";
-"no prior month" = "no prior month";
-"%1$@%% vs last month (%2$@)" = "%1$@%% vs last month (%2$@)";
-"Cache hit" = "Cache hit";
-"Cost / session" = "Cost / session";
-"Cost/edit" = "Cost/edit";
-"%@/edit" = "%@/edit";
-"Save ~%1$@ / ~%2$@ tokens · 1 finding" = "Save ~%1$@ / ~%2$@ tokens · 1 finding";
-"Save ~%1$@ / ~%2$@ tokens · %3$lld findings" = "Save ~%1$@ / ~%2$@ tokens · %3$lld findings";
 "Favorite model" = "Favorite model";
-"Active days (month)" = "Active days (month)";
 "Most active day" = "Most active day";
-"Peak day spend" = "Peak day spend";
 "Sessions" = "Sessions";
-"Current streak" = "Current streak";
-"Longest streak" = "Longest streak";
-"Tracked spend (last %lld days)" = "Tracked spend (last %lld days)";
-"Costliest session" = "Costliest session";
-"Retry tax" = "Retry tax";
-"%1$lld retries across %2$lld retried edits" = "%1$lld retries across %2$lld retried edits";
-"%@ ret/edit" = "%@ ret/edit";
-"Hides session details" = "Hides session details";
-"Shows session details" = "Shows session details";
 "Expanded" = "Expanded";
 "Collapsed" = "Collapsed";
-"  %lld call" = "  %lld call";
-"  %lld calls" = "  %lld calls";
-"Potential savings" = "Potential savings";
-"%lld%% of spend" = "%lld%% of spend";
-"could be optimized" = "could be optimized";
-"Routing waste" = "Routing waste";
-"vs %1$@ @ %2$@/edit" = "vs %1$@ @ %2$@/edit";
 "Connect Claude subscription" = "Connect Claude subscription";
 "CodeBurn will read your Claude Code credentials once. macOS will ask permission. After that, the live quota bar shows next to the Claude tab and updates automatically." = "CodeBurn will read your Claude Code credentials once. macOS will ask permission. After that, the live quota bar shows next to the Claude tab and updates automatically.";
 "Reading Claude credentials..." = "Reading Claude credentials...";
@@ -385,11 +303,6 @@
 "Reconnect Claude" = "Reconnect Claude";
 "Your Claude session has expired. Open Claude Code in your terminal and type `/login`, then click Reconnect." = "Your Claude session has expired. Open Claude Code in your terminal and type `/login`, then click Reconnect.";
 "Resets %@" = "Resets %@";
-"5-hour window" = "5-hour window";
-"7-day total" = "7-day total";
-"7-day Opus" = "7-day Opus";
-"7-day Sonnet" = "7-day Sonnet";
-"7-day %@" = "7-day %@";
 "Try Again" = "Try Again";
 "Couldn't load plan data" = "Couldn't load plan data";
 "Connect ChatGPT subscription" = "Connect ChatGPT subscription";
@@ -400,9 +313,6 @@
 "ChatGPT temporarily unreachable. Retrying." = "ChatGPT temporarily unreachable. Retrying.";
 "Reconnect Codex" = "Reconnect Codex";
 "Your ChatGPT session has expired. Run `codex login` in your terminal, then click Reconnect." = "Your ChatGPT session has expired. Run `codex login` in your terminal, then click Reconnect.";
-"%@ window" = "%@ window";
-"Credits" = "Credits";
-"Unlimited" = "Unlimited";
 "Limit resets" = "Limit resets";
 "No Kimi Code credentials found" = "No Kimi Code credentials found";
 "Sign in with the Kimi CLI first. Then click Try Again." = "Sign in with the Kimi CLI first. Then click Try Again.";
@@ -461,10 +371,6 @@
    provider's own label or the generic horizon, both left verbatim. */
 "Show %@ usage" = "Show %@ usage";
 "none running" = "none running";
-"Kimi Code" = "Kimi Code";
-"Gemini" = "Gemini";
-"Copilot" = "Copilot";
-"Antigravity" = "Antigravity";
 "1 running" = "1 running";
 "%lld running" = "%lld running";
 "%@ left" = "%@ left";
@@ -503,6 +409,9 @@
 "Period" = "Period";
 "Scope" = "Scope";
 "Accent" = "Accent";
+"Window" = "Window";
+"Solid" = "Solid";
+"Menu bar window" = "Menu bar window";
 "Usage Refresh" = "Usage Refresh";
 "Update every" = "Update every";
 "How often the menubar figure re-reads your local session data. Auto refreshes every 30 seconds while you're plugged in and backs off on battery; Manual only refreshes when you open the popover or click Refresh Now." = "How often the menubar figure re-reads your local session data. Auto refreshes every 30 seconds while you're plugged in and backs off on battery; Manual only refreshes when you open the popover or click Refresh Now.";
@@ -773,3 +682,145 @@
 "Choose the Claude config folder of the account, for example `~/.claude-work`." = "Choose the Claude config folder of the account, for example `~/.claude-work`.";
 "The usage reports read an added folder too." = "The usage reports read an added folder too.";
 "Update the CodeBurn CLI to add and name accounts." = "Update the CodeBurn CLI to add and name accounts.";
+
+/* MARK: Popover: header, total, notices and footer */
+"This Mac" = "This Mac";
+"All devices" = "All devices";
+"All accounts" = "All accounts";
+"Which usage to count" = "Which usage to count";
+"Not available" = "Not available";
+"Choose days" = "Choose days";
+"Copy" = "Copy";
+"Refresh" = "Refresh";
+"Tables (CSV)" = "Tables (CSV)";
+"One file (JSON)" = "One file (JSON)";
+"Show previous tools" = "Show previous tools";
+"Show next tools" = "Show next tools";
+"No tool found on this Mac yet" = "No tool found on this Mac yet";
+"CodeBurn reads what your AI tools save on this Mac. Use one of them once and it appears here." = "CodeBurn reads what your AI tools save on this Mac. Use one of them once and it appears here.";
+"Look again" = "Look again";
+"Nothing to show for %@" = "Nothing to show for %@";
+"Nothing used yet today" = "Nothing used yet today";
+"No data for %@" = "No data for %@";
+"Details appear with the first call." = "Details appear with the first call.";
+"Show the last 7 days" = "Show the last 7 days";
+
+/* MARK: Popover: section icons and arranging */
+"Sections" = "Sections";
+"Limits" = "Limits";
+"Savings" = "Savings";
+"Pulls" = "Pulls";
+"Arrange sections" = "Arrange sections";
+"Drag a line, or choose it and press the arrow keys. Sections with a pin are always open, in this order." = "Drag a line, or choose it and press the arrow keys. Sections with a pin are always open, in this order.";
+"Icons" = "Icons";
+"Hidden" = "Hidden";
+"Every section is hidden." = "Every section is hidden.";
+"nothing to show now" = "nothing to show now";
+"Keep open" = "Keep open";
+"Stop keeping it open" = "Stop keeping it open";
+"Keep %@ open" = "Keep %@ open";
+"%@ stays open" = "%@ stays open";
+"%@ no longer stays open" = "%@ no longer stays open";
+"Hide %@" = "Hide %@";
+"Show %@" = "Show %@";
+"%@ hidden" = "%@ hidden";
+"%@ is back" = "%@ is back";
+"%1$@, place %2$lld of %3$lld" = "%1$@, place %2$lld of %3$lld";
+"%1$@, %2$@, place %3$lld of %4$lld" = "%1$@, %2$@, place %3$lld of %4$lld";
+"Arrow keys move it, Delete hides it." = "Arrow keys move it, Delete hides it.";
+"Original order" = "Original order";
+
+/* MARK: Popover: color panel */
+"Color" = "Color";
+"Your own" = "Your own";
+"Strength and brightness" = "Strength and brightness";
+"Hue" = "Hue";
+"Color code" = "Color code";
+"In light" = "In light";
+"In dark" = "In dark";
+"Adjusted, so it stays easy to read. The samples show the result." = "Adjusted, so it stays easy to read. The samples show the result.";
+
+/* MARK: Popover: limits */
+"Weekly" = "Weekly";
+"Daily" = "Daily";
+"%@ does not report any limits." = "%@ does not report any limits.";
+"No limits reported." = "No limits reported.";
+"The mark on a bar is an even pace. Times are until the reset." = "The mark on a bar is an even pace. Times are until the reset.";
+"The mark on a bar is an even pace. Times are when it resets." = "The mark on a bar is an even pace. Times are when it resets.";
+"Used or left" = "Used or left";
+"Time left or time of day" = "Time left or time of day";
+"Full in %@ at this pace" = "Full in %@ at this pace";
+"Credits remaining · %@" = "Credits remaining · %@";
+"Credits · Unlimited" = "Credits · Unlimited";
+
+/* MARK: Popover: trend, calendar and forecast */
+"Average" = "Average";
+"per day" = "per day";
+"per week" = "per week";
+"per active day" = "per active day";
+"%1$@ vs the %2$lld days before" = "%1$@ vs the %2$lld days before";
+"Last %lld weeks" = "Last %lld weeks";
+"%1$@ to %2$@" = "%1$@ to %2$@";
+"Week of %@" = "Week of %@";
+"no usage" = "no usage";
+"%lld more" = "%lld more";
+"Active days" = "Active days";
+"of %lld" = "of %lld";
+"by %@" = "by %@";
+"So far" = "So far";
+"Month to date" = "Month to date";
+"Last 7 days" = "Last 7 days";
+"Last month" = "Last month";
+"so far" = "so far";
+"on pace" = "on pace";
+"last month" = "last month";
+
+/* MARK: Popover: pulse, stats, activity, models and tooling */
+"Read from cache" = "Read from cache";
+"Right first time" = "Right first time";
+"Cost per session" = "Cost per session";
+"Cost per edit, best" = "Cost per edit, best";
+"Cost per edit, worst" = "Cost per edit, worst";
+"not known" = "not known";
+"nothing yet" = "nothing yet";
+"Active days this month" = "Active days this month";
+"%1$lld of %2$lld" = "%1$lld of %2$lld";
+"Cost on that day" = "Cost on that day";
+"Tracked spend" = "Tracked spend";
+"Projects" = "Projects";
+"Most expensive session" = "Most expensive session";
+"%1$@ in · %2$@ out · %3$@ cache" = "%1$@ in · %2$@ out · %3$@ cache";
+"%1$@ in · %2$@ out · %3$@%% read from cache" = "%1$@ in · %2$@ out · %3$@%% read from cache";
+"%@ saved by running locally" = "%@ saved by running locally";
+"Skills and agents" = "Skills and agents";
+"MCP servers" = "MCP servers";
+"1 use" = "1 use";
+"%@ uses" = "%@ uses";
+
+/* MARK: Popover: savings */
+"Possible savings" = "Possible savings";
+"1 more" = "1 more";
+"the sections below count this Mac only" = "the sections below count this Mac only";
+"%@ of spend" = "%@ of spend";
+"Retries: %1$lld · edits retried: %2$lld" = "Retries: %1$lld · edits retried: %2$lld";
+"No limits connected yet." = "No limits connected yet.";
+"Reset since it was last read." = "Reset since it was last read.";
+"Couldn't refresh. These figures are from %@." = "Couldn't refresh. These figures are from %@.";
+"Other devices can't be reached. Showing this Mac." = "Other devices can't be reached. Showing this Mac.";
+"about %@ tokens" = "about %@ tokens";
+"Also seen, not counted above" = "Also seen, not counted above";
+"Seen in this period" = "Seen in this period";
+"Paid twice for retries" = "Paid twice for retries";
+"%@ retries per edit" = "%@ retries per edit";
+"A cheaper model would do" = "A cheaper model would do";
+"compared with %1$@ at %2$@ per edit" = "compared with %1$@ at %2$@ per edit";
+"%@ per edit" = "%@ per edit";
+"Worth a look" = "Worth a look";
+"Going well" = "Going well";
+"All findings" = "All findings";
+"%lld%% of what was sent came from cache" = "%lld%% of what was sent came from cache";
+"Only %lld%% of what was sent came from cache" = "Only %lld%% of what was sent came from cache";
+"%lld%% of edits were right the first time" = "%lld%% of edits were right the first time";
+"Only %lld%% of edits were right the first time" = "Only %lld%% of edits were right the first time";
+"Spend down %lld%% vs the 7 days before" = "Spend down %lld%% vs the 7 days before";
+"Spend up %lld%% vs the 7 days before" = "Spend up %lld%% vs the 7 days before";

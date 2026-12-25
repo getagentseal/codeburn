@@ -29,7 +29,7 @@ struct ModelsSectionTokenLineTests {
 
     /// Cost-descending model rows the way `buildTopModels` emits them: a long
     /// display name with savings, a ≥1B cache-read count, a known-zero row,
-    /// and a legacy row that predates the counts (secondary line hidden).
+    /// and a legacy row that predates the counts.
     private static func savingsPresentPayload() -> MenubarPayload {
         payload(topModels: [
             ModelEntry(name: "Gemini 3.7 Flash Thinking (Preview Channel)", cost: 84.7, savingsUSD: 12.4, savingsBaselineModel: "", calls: 3311,
@@ -42,8 +42,7 @@ struct ModelsSectionTokenLineTests {
         ])
     }
 
-    /// No savings anywhere in the period, so the Saved column is absent and
-    /// the token line gets the extra room — plus a $0-cost row whose observed
+    /// No savings anywhere in the period, plus a $0-cost row whose observed
     /// tokens must still render.
     private static func savingsAbsentPayload() -> MenubarPayload {
         payload(topModels: [
@@ -54,8 +53,8 @@ struct ModelsSectionTokenLineTests {
         ])
     }
 
-    /// Two rows whose payload carries token counts, so each renders the
-    /// secondary `… in · … out · … cache read` line under the model name.
+    /// Two rows whose payload carries token counts, so each says
+    /// `… in · … out · … cache` under the model name.
     private static func tokenCountsPayload() -> MenubarPayload {
         payload(topModels: [
             ModelEntry(name: "Claude Opus 4.8", cost: 331.2, savingsUSD: 0, savingsBaselineModel: "", calls: 4812,
@@ -65,9 +64,8 @@ struct ModelsSectionTokenLineTests {
         ])
     }
 
-    /// The same two rows without counts — the legacy shape that predates
-    /// them, so the secondary line stays hidden and each row is one line
-    /// shorter.
+    /// The same two rows without counts: the legacy shape that predates them,
+    /// so only the calls stand under the model name.
     private static func legacyRowsPayload() -> MenubarPayload {
         payload(topModels: [
             ModelEntry(name: "Claude Opus 4.8", cost: 331.2, savingsUSD: 0, savingsBaselineModel: "", calls: 4812),
@@ -183,10 +181,10 @@ struct ModelsSectionTokenLineTests {
     }
 
     /// Section-only render at the same real width. ImageRenderer sizes its
-    /// bitmap to the content, so the image's dimensions are the section's
-    /// fitted size; returned in points by dividing out the 2x evidence scale.
+    /// bitmap to the content, so the image's height is the section's fitted
+    /// height; returned in points by dividing out the 2x evidence scale.
     @discardableResult
-    private func renderSection(name: String, store: AppStore, proofDir: String?) throws -> CGSize {
+    private func renderSection(name: String, store: AppStore, proofDir: String?) throws -> (height: CGFloat, drawnPixels: Int) {
         let renderer = ImageRenderer(content: ModelsSection()
             .environment(store)
             .environment(\.colorScheme, .dark)
@@ -199,23 +197,25 @@ struct ModelsSectionTokenLineTests {
                 try data.write(to: URL(fileURLWithPath: proofDir).appendingPathComponent("menubar-section-\(name).png"))
             }
         }
-        let scale = renderer.scale
-        return CGSize(width: CGFloat(cgImage.width) / scale, height: CGFloat(cgImage.height) / scale)
+        let bitmap = NSBitmapImageRep(cgImage: cgImage)
+        var drawn = 0
+        for y in 0..<bitmap.pixelsHigh {
+            for x in 0..<bitmap.pixelsWide where (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.5 { drawn += 1 }
+        }
+        return (CGFloat(cgImage.height) / renderer.scale, drawn)
     }
 
     // MARK: - Tests
 
-    @Test("rows with token counts render one more line than the same rows without counts")
-    func tokenLineRendersPerCountedRow() throws {
+    @Test("token counts share the line of the calls and are left out when an older payload has none")
+    func tokenCountsRenderOnlyWhenKnown() throws {
         let proofDir = ProcessInfo.processInfo.environment["CODEBURN_LAYOUT_PROOF_DIR"]
 
         let withCounts = try renderSection(name: "tokens-present", store: makeStore(payload: Self.tokenCountsPayload()), proofDir: proofDir)
         let legacy = try renderSection(name: "tokens-absent", store: makeStore(payload: Self.legacyRowsPayload()), proofDir: proofDir)
 
-        // One secondary text line (10.5pt font plus the row's 2pt spacing) per
-        // row carrying counts; 8pt per row is the conservative floor.
-        let rowsWithCounts = 2
-        #expect(withCounts.height > legacy.height + CGFloat(rowsWithCounts) * 8)
+        #expect(withCounts.height == legacy.height)
+        #expect(withCounts.drawnPixels > legacy.drawnPixels + 1_000)
     }
 
     @Test("full popover renders offscreen with savings present and absent")
