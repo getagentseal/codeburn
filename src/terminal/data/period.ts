@@ -173,7 +173,7 @@ function bucketsOf(block: OverviewBlock): Bucket[] {
   return buckets
 }
 
-export type SessionDetailRow = Pick<SessionRow, 'sessionId' | 'project' | 'provider' | 'models' | 'byModel' | 'title' | 'opening' | 'startedBy' | 'cost' | 'isEstimated' | 'turns' | 'subagents' | 'startedAt' | 'endedAt' | 'durationMs' | 'cacheHitPercent' | 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens'>
+export type SessionDetailRow = Pick<SessionRow, 'sessionId' | 'project' | 'place' | 'provider' | 'models' | 'byModel' | 'title' | 'opening' | 'startedBy' | 'cost' | 'isEstimated' | 'turns' | 'subagents' | 'startedAt' | 'endedAt' | 'durationMs' | 'cacheHitPercent' | 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens'>
 
 function sessionViews(block: OverviewBlock, unpriced: ReadonlySet<string>): SessionView[] {
   const { sessions } = block
@@ -209,10 +209,20 @@ const sessionKey = (id: string, folder = ''): string => `${id} ${folder}`
 export function withSessionDetails(period: PeriodView, details: SessionDetailRow[]): PeriodView {
   const known = new Map(details.map(row => [sessionKey(row.sessionId, row.project), row]))
   const listed = new Set(period.sessionList.map(session => session.key)), folders = new Map(period.sessionList.map(session => [session.folder, session.project]))
-  const beyond = details.filter(row => !listed.has(sessionKey(row.sessionId, row.project))).map((row): SessionView => ({
+  // One that worked in two folders can be in the list under the one and here under the other. A copy is here under both.
+  const elsewhere = new Map(period.sessionList.filter(session => !known.has(session.key)).map(session => [sessionKey(session.id, session.toolKey), session.key]))
+  const isBeyond = (row: SessionDetailRow): boolean => {
+    if (listed.has(sessionKey(row.sessionId, row.project))) return false
+    const own = sessionKey(row.sessionId, row.provider), key = elsewhere.get(own)
+    if (key === undefined) return true
+    elsewhere.delete(own)
+    known.set(key, row)
+    return false
+  }
+  const beyond = details.filter(isBeyond).map((row): SessionView => ({
     key: sessionKey(row.sessionId, row.project), id: row.sessionId, folder: row.project, title: null,
     tool: period.rows.tool.find(tool => tool.key === row.provider)?.name ?? row.provider, toolKey: row.provider,
-    project: folders.get(row.project) ?? period.rows.project.find(project => project.key === row.project)?.name ?? row.project.split(/[\\/]/).filter(Boolean).at(-1) ?? null,
+    project: folders.get(row.project) ?? period.rows.project.find(project => project.key === row.project)?.name ?? row.place?.name ?? row.project.split(/[\\/]/).filter(Boolean).at(-1) ?? null,
     model: row.models.find(model => model !== FAILED_REQUEST) ?? null, models: null, byModel: null, start: new Date(row.startedAt), end: null, minutes: null,
     cost: row.cost === 0 && row.models.some(model => period.unpriced.has(model)) ? null : row.cost, tokens: null, estimated: row.isEstimated,
     prompts: row.turns - (row.subagents ?? []).reduce((sum, helper) => sum + helper.turns, 0), cacheHit: null, startedBy: null,
@@ -282,6 +292,8 @@ function withUnpricedProjects(rows: SplitRow[], sessions: SessionView[]): SplitR
   return [...rows.filter(row => row.name !== null || row.cost), ...[...missing].map((name): SplitRow => ({ name, key: name, project: null, cost: null, tokens: null, estimated: false, change: null, isNew: false, trend: null }))]
 }
 
+/// Fewer edits say nothing about how often a model is right at once.
+const FEWEST_EDITS = 5
 const share = (part: number, whole: number): number | null => whole > 0 ? part / whole : null
 
 export function periodView(id: PeriodId, payload: MenubarPayload): PeriodView | null {
@@ -296,7 +308,7 @@ export function periodView(id: PeriodId, payload: MenubarPayload): PeriodView | 
   const kinds = new Map(current.topModels.flatMap(({ name, inputTokens: input, outputTokens: output, cacheReadTokens: read, cacheWriteTokens: written }): Array<[string, TokenKinds]> => input === undefined || output === undefined || read === undefined || written === undefined ? [] : [[name, { input, output, read, written }]]))
   for (const model of block.models) {
     const known = perModel.get(model.name) ?? { calls: null, cached: null, firstTime: null }
-    perModel.set(model.name, { ...known, firstTime: share(model.oneShotTurns, model.editTurns) })
+    perModel.set(model.name, { ...known, firstTime: model.editTurns < FEWEST_EDITS ? null : share(model.oneShotTurns, model.editTurns) })
   }
   const reworked = current.topReworkedFiles?.[0], sessionList = sessionViews(block, unpriced)
   const rows = (split: SplitId): SplitRow[] => splitRows(block, block.splits[split], split === 'model' ? row => row.name !== null && unpriced.has(row.name) : () => missingPrice.length > 0, split === 'model' ? kinds : undefined), model = rows('model')

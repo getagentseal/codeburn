@@ -119,6 +119,22 @@ describe('a period', () => {
     expect(withSessionDetails(view, [row]).sessionList.map(({ project, title, models }) => [project, title, models])).toEqual([['atlas', null, null], ['harbor', 'Only the second', ['Opus 4.8', 'Sonnet 5']]])
   })
 
+  it('lists a session once that the two reports file under different folders', () => {
+    const view = periodView('today', payload({ sessions: [{ id: 'a', project: 'atlas', model: 'Opus 4.8', cost: 4 }, { id: 'b', project: 'atlas', model: 'Opus 4.8', cost: 1 }] }))!, [first] = fullData().details.today!
+    const moved = { ...first!, sessionId: 'a', provider: view.sessionList[0]!.toolKey, project: '-w-harbor', title: 'Worked in two folders', cost: 4 }
+    expect(withSessionDetails(view, [moved]).sessionList.map(({ id, project, title, cost }) => [id, project, title, cost])).toEqual([['a', 'atlas', 'Worked in two folders', 4], ['b', 'atlas', null, 1]])
+    // The same id of another tool is another session, and so is a copy that is there besides the listed one.
+    const other = { ...moved, provider: 'another-tool', title: 'Not that one' }, own = { ...moved, project: 'atlas', title: 'The listed one' }
+    expect(withSessionDetails(view, [other]).sessionList.map(session => session.title)).toEqual([null, null, 'Not that one'])
+    expect(withSessionDetails(view, [own, moved]).sessionList.map(session => session.title)).toEqual(['The listed one', null, 'Worked in two folders'])
+  })
+
+  it('names the project of a session beyond the costliest ones as the sessions report does', () => {
+    const view = periodView('today', payload())!, [first] = fullData().details.today!
+    const beyond = { ...first!, sessionId: 'z', project: '-Users-ada-Projects-quiet-place', place: { key: 'k', name: 'quiet-place' } }
+    expect(withSessionDetails(view, [beyond]).sessionList.find(session => session.id === 'z')!.project).toBe('quiet-place')
+  })
+
   it('marks what a model without a price leaves out, and names a project that has no price at all', () => {
     const sessions = [{ id: 'a', project: 'atlas', model: 'Opus 4.8', cost: 2 }, { id: 'b', project: 'harbor', model: 'mystery', cost: 0 }], view = periodView('today', payload({ sessions, projects: { atlas: 2 }, unpriced: ['mystery'] }))!
     expect(view.rows.project.map(({ name, cost }) => [name, cost])).toEqual([['atlas', 2], ['harbor', null]])

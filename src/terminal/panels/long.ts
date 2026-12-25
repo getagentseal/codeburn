@@ -19,8 +19,8 @@ export function longPage(ctx: Context, area: Area, name: string, height: number,
 /// The wheel of a page that is longer than the window. Its `rows` are those of every list on it, seen or not.
 export const pageWheel = (screen: Screen): Wheel | undefined => screen.wheels.find(wheel => wheel.rows)
 
-/// Panels side by side, all equally wide and as high as the highest of them needs.
-export type Line = { h: number; parts: Array<(ctx: Context, area: Area) => unknown> }
+/// Panels side by side, as high as the highest of them needs. All equally wide without `shares`, which add up to 1.
+export type Line = { h: number; parts: Array<(ctx: Context, area: Area) => unknown>; shares?: number[] }
 
 /// The same panels in the same order at every width, in as many columns as fit.
 export function linesOf(panels: Array<{ rows: number; draw: Line['parts'][number] }>, across: number): Line[] {
@@ -36,9 +36,14 @@ export const heightOf = (lines: Line[]): number => lines.reduce((sum, line) => s
 
 export function drawLines(ctx: Context, area: Area, lines: Line[]): void {
   let { y } = area
-  for (const { h, parts } of lines) {
+  for (const { h, parts, shares } of lines) {
     const width = Math.floor(area.w / parts.length)
-    parts.forEach((draw, i) => draw(ctx, { x: area.x + i * width, y, w: i === parts.length - 1 ? area.w - i * width : width, h }))
+    let x = area.x
+    parts.forEach((draw, i) => {
+      const w = i === parts.length - 1 ? area.x + area.w - x : shares ? Math.floor(area.w * shares[i]!) : width
+      draw(ctx, { x, y, w, h })
+      x += w
+    })
     y += h
   }
 }

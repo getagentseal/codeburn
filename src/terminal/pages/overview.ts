@@ -36,14 +36,14 @@ function stripLines(ctx: Context, width: number): Line[] {
 export function flow(ctx: Context, area: Area, name: string, first: Line[]): void {
   const period = shownPeriod(ctx), shownSplits = SPLITS.filter(id => isShown(ctx, id)), measures = ACTION_MEASURES.filter(id => isShown(ctx, id)), across = area.w >= WIDTH.wide ? 4 : area.w >= WIDTH.paired ? 2 : 1
   const rows = shownSplits.map(split => period ? splitRowsOf(ctx, period, split).rows.length : 3)
-  const splits = linesOf(rows.map(count => ({ rows: Math.min(MOST_ROWS, count), draw: () => {} })), across)
-    .map((line, i): Line => ({ ...line, parts: splitLine(shownSplits.slice(i * across, (i + 1) * across)) }))
+  const splits = linesOf(rows.map(count => ({ rows: Math.min(MOST_ROWS, count) + 1, draw: () => {} })), across)
+    .map((line, i): Line => ({ ...line, parts: splitLine(shownSplits.slice(i * across, (i + 1) * across), area.w / across < NARROW_PANEL ? SHORT_BAR : LONGEST_BAR), ...(across === SPLITS.length && shownSplits.length === across ? { shares: SHARES } : {}) }))
   const actions = linesOf(measures.map(id => ({ rows: Math.min(MOST_ACTIONS, measureRows(ctx, id)), draw: (own: Context, part: Area) => measurePanel(own, part, id, ACTIONS) })), across)
   const others = heightOf(first) + heightOf(splits) + heightOf(actions), sessions = isShown(ctx, 'sessions') ? Math.max(Math.min(LEAST_SESSIONS, listedSessions(ctx).length || 1) + 2, area.h - others) : 0
   // Without the sessions the lines left go to the lists above that have more to show.
   let left = sessions ? 0 : Math.max(0, area.h - others)
   splits.forEach((line, i) => {
-    const more = Math.min(left, Math.max(...rows.slice(i * across, (i + 1) * across)) + 2 - line.h)
+    const more = Math.min(left, Math.max(...rows.slice(i * across, (i + 1) * across)) + 3 - line.h)
     if (more > 0) { line.h += more; left -= more }
   })
   longPage(ctx, area, name, others + sessions, (own, whole) => drawLines(own, whole, [...first, ...splits, ...sessions ? [{ h: sessions, parts: [sessionPanel] }] : [], ...actions]))
@@ -91,15 +91,17 @@ function figures(ctx: Context, area: Area): void {
   ])
 }
 
-const LONGEST_BAR = 9
+const LONGEST_BAR = 9, SHORT_BAR = 5, NARROW_PANEL = 52
+/// In one line models and activities get more room, for their figures. Two and two are still one half.
+const SHARES = [0.21, 0.29, 0.28, 0.22]
 
 /// Bars side by side are only comparable when they are equally long, so all on a line take the shortest one's room.
-function splitLine(splits: SplitId[]): Line['parts'] {
-  let shortest = LONGEST_BAR
+function splitLine(splits: SplitId[], longest: number): Line['parts'] {
+  let shortest = longest
   return splits.map((split, i) => (ctx: Context, area: Area) => {
     if (i === 0) {
       const { screen } = ctx, trial = new Screen(screen.width, screen.height, screen.theme, screen.chars, screen.isLong)
-      shortest = Math.min(LONGEST_BAR, ...splits.map(other => splitPanel({ ...ctx, screen: trial }, area, other, { barRoom: LONGEST_BAR }).bar).filter(room => room > 0))
+      shortest = Math.min(longest, ...splits.map(other => splitPanel({ ...ctx, screen: trial }, area, other, { barRoom: longest }).bar).filter(room => room > 0))
     }
     splitPanel(ctx, area, split, { barRoom: shortest })
   })

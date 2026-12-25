@@ -24,7 +24,7 @@ const LEFT: Tone = 'orange', RIGHT: Tone = 'purple'
 
 /// The names `compare` prints are for people who know them. These say what is measured.
 const METRIC_NAMES: Record<string, string> = {
-  'Cost / edit': 'Cost of an edit', 'Cost / call': 'Cost of a call', 'One-shot rate': 'Right first time', 'Retry rate': 'Tries again', 'Self-correction': 'Corrects itself',
+  'Cost / edit': 'Cost of an edit', 'Cost / call': 'Cost of a call', 'Retry rate': 'Tries again', 'Self-correction': 'Corrects itself',
   'Output tok / call': 'Tokens out per call', 'Cache hit rate': 'From cache',
   'Delegation rate': 'Uses helpers', 'Planning rate': 'Plans first', 'Avg tools / turn': 'Tools per prompt', 'Fast mode usage': 'Fast mode',
 }
@@ -91,7 +91,7 @@ function resultLines(ctx: Context, report: CompareJsonReport, fewEdits: boolean)
     .map((category): Row => decided({ name: categoryName(category.category), left: category.oneShotRateA, right: category.oneShotRateB, format: percents, most: ALL,
       better: Math.min(category.editTurnsA, category.editTurnsB) < FEW_EDITS ? null : winner(category.winner), edits: { a: category.editTurnsA, b: category.editTurnsB },
     }))
-  return [...report.metrics.filter(metric => !ABOUT_HABITS.includes(metric.label)).map((metric): Row => ({ ...metricRow(ctx, metric), ...(fewEdits && FROM_EDITS.includes(metric.label) ? { better: null } : {}) })), ...(work.length ? ['Right first time, by work', ...work] : [])]
+  return [...report.metrics.filter(metric => !ABOUT_HABITS.includes(metric.label)).map((metric): Row => ({ ...metricRow(ctx, metric), ...(fewEdits && FROM_EDITS.includes(metric.label) ? { better: null } : {}) })), ...(work.length ? ['One-shot rate, by work', ...work] : [])]
 }
 
 const DAY = 86_400_000

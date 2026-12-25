@@ -6,7 +6,7 @@ import { type Column, list, panel, type PanelOptions } from '../draw/parts.js'
 import type { Area } from '../draw/screen.js'
 import { makerTone, type Tone, workTone } from '../draw/theme.js'
 import type { Action, SplitId } from '../state.js'
-import { byTokens, type Context, fullSize, inCost, knowsModels, shownPeriod, sizeOf, sizeText, sizeTone, waiting } from './context.js'
+import { amount, byTokens, type Context, fullSize, inCost, knowsModels, shownPeriod, sizeOf, sizeText, sizeTone, waiting } from './context.js'
 
 export const SPLIT_TITLES: Record<SplitId, string> = { project: 'By project', model: 'By model', tool: 'By tool', work: 'By activity', branch: 'By branch' }
 export const SPLIT_TONES: Record<SplitId, Tone> = { project: 'green', model: 'purple', tool: 'teal', work: 'amber', branch: 'violet' }
@@ -20,8 +20,7 @@ export const splitRowId = (split: SplitId, row: SplitRow): string => `${split}:$
 export const canFilter = (split: SplitId, row: SplitRow): split is Filterable => isFilterable(split) && row.name !== null && row.key !== null
 
 const TREND_COLUMNS = 10
-/// From here a panel has room to say how often a kind of work was right first time.
-const FIRST_TIME_FROM = 40, FIRST_TIME = 'right first time'
+const ONE_SHOT = '1-shot'
 
 /// The bars of the chart, squeezed into ten characters.
 export function trendText(trend: number[] | null, eighths: string): string {
@@ -52,7 +51,7 @@ export function splitRowsOf(ctx: Context, period: PeriodView, split: SplitId): {
 
 export type SplitOptions = {
   tabs?: PanelOptions['tabs']
-  /// The whole table. Without it a row is a bar, a name and its cost.
+  /// The whole table, with change, trend and share. Without it a row is a bar, a name, its figures as far as they fit, and its cost.
   heads?: boolean
   note?: string
   trend?: boolean
@@ -61,12 +60,33 @@ export type SplitOptions = {
   chosen?: string
 }
 
-const firstTimeOf = (period: PeriodView, row: SplitRow): number | null => period.work.get(row.name ?? '')?.firstTime ?? null
+/// What the old dashboard has beside each row. The figure that says most stays longest when there is little room.
+function figureColumns(ctx: Context, period: PeriodView, split: SplitId): Array<Column<SplitRow>> {
+  const known = <Value>(value: Value | null | undefined, text: (value: Value) => string): string => value == null ? '' : text(value)
+  const oneShot = (of: (row: SplitRow) => number | null | undefined): Column<SplitRow> => ({ head: ONE_SHOT, leaves: 4, text: row => known(of(row), percent), tone: row => of(row) === 1 ? 'green' : 'sub' })
+  if (split === 'model') {
+    const of = (row: SplitRow) => period.models.get(row.name ?? '')
+    return [{ head: 'calls', leaves: 6, text: row => known(of(row)?.calls, compact) }, { head: 'cache', leaves: 5, text: row => known(of(row)?.cached, percent) }, oneShot(row => of(row)?.firstTime)]
+  }
+  if (split === 'work') {
+    const of = (row: SplitRow) => period.work.get(row.name ?? '')
+    return [{ head: 'prompts', leaves: 5, text: row => known(of(row)?.prompts, compact) }, oneShot(row => of(row)?.firstTime)]
+  }
+  // Only when every session is listed do those of a project add up.
+  if (split !== 'project' || period.sessionCount !== period.sessionList.length) return []
+  const counts = new Map<string | null, number>()
+  for (const { project } of period.sessionList) counts.set(project, (counts.get(project) ?? 0) + 1)
+  const of = (row: SplitRow) => row.name === null ? undefined : counts.get(row.name)
+  return [
+    { head: 'sessions', leaves: 6, text: row => known(of(row), compact) },
+    { head: 'each', leaves: 5, text: row => known(of(row), sessions => row.cost ? amount(ctx, { ...row, cost: row.cost / sessions }, 0) : '') },
+  ]
+}
 
 export function splitPanel(given: Context, area: Area, split: SplitId, options: SplitOptions = {}): { bar: number } {
   const { screen, state } = given, period = shownPeriod(given), picking = options.chosen !== undefined
-  const { rows, ctx } = period ? splitRowsOf(given, period, split) : { rows: [], ctx: given }, inTokens = byTokens(ctx), isRated = split === 'work' && area.w >= FIRST_TIME_FROM && rows.some(row => firstTimeOf(period!, row) !== null)
-  const note = options.note ?? (byTokens(given) && !inTokens && rows.length ? 'cost' : isRated ? FIRST_TIME : '')
+  const { rows, ctx } = period ? splitRowsOf(given, period, split) : { rows: [], ctx: given }, inTokens = byTokens(ctx)
+  const note = options.note ?? (byTokens(given) && !inTokens && rows.length ? 'cost' : '')
   const more = { action: { do: 'go', page: 'breakdown', tab: split } as const, tip: `Open ${SPLIT_TITLES[split].toLowerCase()}` }
   const room = panel(screen, area, SPLIT_TONES[split], options.tabs ? { tabs: options.tabs, note } : { note, title: SPLIT_TITLES[split], open: more })
   if (!period) { waiting(ctx, room, `period:${state.period}`); return { bar: 0 } }
@@ -80,14 +100,13 @@ export function splitPanel(given: Context, area: Area, split: SplitId, options: 
     // Each cost is rounded on its own, so all of it can be a hair less than the total.
     { text: row => { const size = sizeOf(ctx, row); return size === null || !all ? '?' : percent(all - size < 0.005 ? 1 : size / all) }, leaves: 1, head: 'share' },
   ]
-  const firstTime = (row: SplitRow): string => { const share = firstTimeOf(period, row); return share === null ? '' : percent(share) }
   const columns: Array<Column<SplitRow>> = [
-    ...(isRated ? [{ text: firstTime, leaves: heads ? 4 : undefined, head: 'first time' }] : []),
+    ...(inTokens ? [] : figureColumns(ctx, period, split)),
     ...(heads ? details : []),
     { text: row => sizeText(ctx, row, room.w), tone: row => sizeTone(ctx, row), head: ctx.state.unit },
   ]
   return list(screen, room, rows, {
-    id: `${state.page}-${split}`, scroll: state.scroll[`${state.page}-${split}`] ?? 0, columns, heads, barRoom: options.barRoom, more,
+    id: `${state.page}-${split}`, scroll: state.scroll[`${state.page}-${split}`] ?? 0, columns, heads: true, barRoom: options.barRoom, more,
     name: splitRowName,
     rowId: row => splitRowId(split, row),
     nameTone: row => row.name === null || row.key === null ? 'sub' : split === 'work' ? workTone(row.name) : 'ink',
@@ -113,6 +132,6 @@ export function splitFacts(period: PeriodView, split: SplitId, row: SplitRow, co
   if (model?.cached != null) facts.push([percent(model.cached), 'from cache'])
   if (work) facts.push([count(work.prompts), 'prompts'])
   const firstTime = model?.firstTime ?? work?.firstTime
-  if (firstTime != null) facts.push([percent(firstTime), FIRST_TIME])
+  if (firstTime != null) facts.push([percent(firstTime), ONE_SHOT])
   return facts
 }

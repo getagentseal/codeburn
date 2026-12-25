@@ -178,7 +178,7 @@ describe('what the screens say', () => {
       const screen = draw({ page: 'compare' }, 160, 50, data)
       return screen.cells[screen.text().findIndex(line => line.includes(label))]!.filter(cell => cell.bold).map(cell => cell.text).join('')
     }
-    for (const label of ['Right first time', 'Tries again', 'Cost of an edit']) { expect(bold(3, label), label).toBe(''); expect(bold(30, label), label).not.toBe('') }
+    for (const label of ['One-shot rate', 'Tries again', 'Cost of an edit']) { expect(bold(3, label), label).toBe(''); expect(bold(30, label), label).not.toBe('') }
     // This one does not depend on edits.
     expect(bold(3, 'Cost of a call')).not.toBe('')
   })
@@ -866,9 +866,9 @@ describe('what each day cost', () => {
 })
 
 describe('what the old dashboard said', () => {
-  it('is on the first page too: right first time, the average session, and the cost of skills and agents', () => {
+  it('is on the first page too: the one-shot rate, the average session, and the cost of skills and agents', () => {
     const text = lines(draw({}, 160, 50))
-    expect(text).toMatch(/─ By activity ─+ right first time ─╮/)
+    expect(text).toMatch(/cache +1-shot +cost [^]*1-shot +cost /)
     expect(text).toMatch(/Coding +80% +[$]6[.]00/)
     expect(text).toMatch(/Exploration {5,}[$]3[.]00/)
     expect(text).toContain(' $2.50 each ')
@@ -912,7 +912,7 @@ describe('words that need room', () => {
     expect(lines(draw({ unit: 'tokens' }, 160, 45, data))).toContain('$2,708 at API prices')
     const answer = payload()
     answer.current.topActivities = [{ name: 'Coding', cost: 6, turns: 20, oneShotRate: null }]
-    expect(lines(draw({}, 160, 50, { ...DATA, periods: { ...DATA.periods, today: periodView('today', answer)! } }))).not.toContain('right first time')
+    expect(lines(draw({}, 160, 50, { ...DATA, periods: { ...DATA.periods, today: periodView('today', answer)! } }))).not.toMatch(/Coding +\d+%/)
   })
 })
 
