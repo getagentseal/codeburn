@@ -542,7 +542,9 @@ import type { DateRange, ProjectSummary } from './types.js'
 // of its session, so a day's tokens and cost can rise. claude gets no
 // PENDING_REDERIVE_PROVIDER_VERSIONS entry: Claude Code deletes old transcripts,
 // so a day re-derived regardless could fall to the few still on disk.
-export const DAILY_CACHE_VERSION = 113
+// v114: include agent-prefixed Cursor transcripts missed on sealed days.
+// Existing store and IDE copies still count once.
+export const DAILY_CACHE_VERSION = 114
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at

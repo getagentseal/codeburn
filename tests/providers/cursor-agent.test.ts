@@ -141,6 +141,27 @@ describe('cursor-agent provider', () => {
     expect(sources).toEqual([])
   })
 
+  it('discovers agent-<uuid> transcripts and uses the bare UUID for accounting', async () => {
+    const baseDir = await makeBaseDir()
+    const sessionDir = join(baseDir, 'projects', 'proj-agent-dir', 'agent-transcripts', `agent-${FIXED_UUID}`)
+    const jsonlPath = join(sessionDir, `agent-${FIXED_UUID}.jsonl`)
+    await mkdir(sessionDir, { recursive: true })
+    await writeFile(jsonlPath, [
+      JSON.stringify({ role: 'user', message: { content: [{ type: 'text', text: '<user_query>hello</user_query>' }] } }),
+      JSON.stringify({ role: 'assistant', message: { content: [{ type: 'text', text: 'world' }] } }),
+    ].join('\n'))
+
+    const provider = createCursorAgentProvider(baseDir)
+    const sources = await provider.discoverSessions()
+    expect(sources).toHaveLength(1)
+    expect(sources[0]!.path).toBe(jsonlPath)
+
+    const calls = await collectCalls(provider, sources[0]!)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.sessionId).toBe(FIXED_UUID)
+    expect(calls[0]!.deduplicationKey).toBe(`cursor-agent:${FIXED_UUID}:0`)
+  })
+
   it('prefers jsonl over same-session txt inside UUID transcript dirs', async () => {
     const baseDir = await makeBaseDir()
     const sessionDir = join(baseDir, 'projects', 'proj-with-duplicates', 'agent-transcripts', FIXED_UUID)
@@ -561,12 +582,12 @@ skipUnlessSqlite('cursor-agent store.db sessions', () => {
     expect(calls[0]!.userMessage).toBe('fix the build')
   })
 
-  it('skips a store whose session has a transcript, so it counts once', async () => {
+  it.each([STORE_AGENT_ID, `agent-${STORE_AGENT_ID}`])('prefers transcript %s over the matching store', async (stem) => {
     const baseDir = await makeBaseDir()
     await makeStore(baseDir, { roots: [[SYSTEM_MSG, PROMPT_MSG, STEP_TWO]] })
-    const transcriptDir = join(baseDir, 'projects', 'Users-dev-Projects-store-app', 'agent-transcripts', STORE_AGENT_ID)
+    const transcriptDir = join(baseDir, 'projects', 'Users-dev-Projects-store-app', 'agent-transcripts', stem)
     await mkdir(transcriptDir, { recursive: true })
-    const transcriptPath = join(transcriptDir, `${STORE_AGENT_ID}.jsonl`)
+    const transcriptPath = join(transcriptDir, `${stem}.jsonl`)
     await writeFile(transcriptPath, [
       JSON.stringify({ role: 'user', message: { content: [{ type: 'text', text: '<user_query>fix the build</user_query>' }] } }),
       JSON.stringify({ role: 'assistant', message: { content: [{ type: 'text', text: 'Build fixed.' }] } }),
@@ -574,6 +595,17 @@ skipUnlessSqlite('cursor-agent store.db sessions', () => {
 
     const sources = await createCursorAgentProvider(baseDir).discoverSessions()
     expect(sources.map(s => s.path)).toEqual([transcriptPath])
+  })
+
+  it('keeps the store while the agent-prefixed transcript is empty', async () => {
+    const baseDir = await makeBaseDir()
+    const store = await makeStore(baseDir, { roots: [[SYSTEM_MSG, PROMPT_MSG, STEP_TWO]] })
+    const stem = `agent-${STORE_AGENT_ID}`
+    const dir = join(baseDir, 'projects', 'proj', 'agent-transcripts', stem)
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, `${stem}.jsonl`), '')
+    const sources = await createCursorAgentProvider(baseDir).discoverSessions()
+    expect(sources.map(s => s.path)).toEqual([store])
   })
 
   it('leaves transcripts and stores of Cursor IDE chats to the cursor provider', async () => {
@@ -593,6 +625,8 @@ skipUnlessSqlite('cursor-agent store.db sessions', () => {
     const line = JSON.stringify({ role: 'user', message: { content: [{ type: 'text', text: '<user_query>hi</user_query>' }] } })
     await mkdir(join(transcripts, ideId, 'subagents'), { recursive: true })
     await mkdir(join(transcripts, cliId), { recursive: true })
+    await mkdir(join(transcripts, `agent-${ideId}`), { recursive: true })
+    await writeFile(join(transcripts, `agent-${ideId}`, `agent-${ideId}.jsonl`), line)
     await writeFile(join(transcripts, ideId, `${ideId}.jsonl`), line)
     await writeFile(join(transcripts, ideId, 'subagents', `${subId}.jsonl`), line)
     const cliPath = join(transcripts, cliId, `${cliId}.jsonl`)
@@ -600,7 +634,7 @@ skipUnlessSqlite('cursor-agent store.db sessions', () => {
 
     const sources = await createCursorAgentProvider(baseDir, ideDbPath).discoverSessions()
     expect(sources.map(s => s.path)).toEqual([cliPath])
-    expect(await createCursorAgentProvider(baseDir, join(baseDir, 'missing.vscdb')).discoverSessions()).toHaveLength(4)
+    expect(await createCursorAgentProvider(baseDir, join(baseDir, 'missing.vscdb')).discoverSessions()).toHaveLength(5)
   })
 
   it('keeps messages Cursor summarized out of the latest root', async () => {
