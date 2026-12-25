@@ -30,7 +30,7 @@ export type FastHeadline = Pick<MenubarPayload, 'generated' | 'periodTotals' | '
 type Work = { turns: number; cost: number; savings: number; edits: number; oneShots: number }
 type WorkRow = Work & { category: string }
 /** A turn whose calls are not all on the day of its message, one row for each day it has calls on. `start`: its first day in the range. */
-type OddPart = WorkRow & { id: number; day: number; message: number; first: number; last: number; start: number }
+type OddPart = WorkRow & { id: number; tool: number; day: number; message: number; first: number; last: number; start: number }
 type ModelRow = Sums & { raw: string }
 
 const byText = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
@@ -45,7 +45,7 @@ const plainWork = (run: Run, scope: Scope) => run<WorkRow & { day: number }>(`SE
 function oddTurns(run: Run, scope: Scope): OddPart[][] {
   const whole = { ...scope, days: null }
   const turns = new Map<number, OddPart[]>()
-  for (const part of run<OddPart>(`SELECT o.turn_id AS id, o.day, o.message_day AS message, o.first_day AS first, o.last_day AS last, o.category,
+  for (const part of run<OddPart>(`SELECT o.turn_id AS id, o.provider_id AS tool, o.day, o.message_day AS message, o.first_day AS first, o.last_day AS last, o.category,
       o.counted AS turns, o.counted * o.has_edits AS edits, o.counted * o.one_shot AS oneShots, o.cost_usd AS cost, o.savings_usd AS savings
     FROM odd_turns o WHERE ${inScope(whole, 'o')} ORDER BY o.turn_id, o.day`, scopeArgs(whole))) {
     const parts = turns.get(part.id)
@@ -134,24 +134,35 @@ function liveModels(day: Day): ModelSums[] {
   return [...models.values()].sort((a, b) => a.first - b.first)
 }
 
+/** `night`: the days before today that only have the message of a turn whose calls came later, with the tool. */
+type LiveWork = { work: WorkRow[]; counted: Set<number>; landed: number[]; night: { day: number; tool: number }[] }
 /** The kinds of work read from the logs, and for one tool the days its cut turns count on and those they land on in the daily history. */
-function liveWork(run: Run, set: DaySet): { work: WorkRow[]; counted: Set<number>; landed: number[] } {
-  const { scope, inRange, fromLogs, slices } = set
+function liveWork(run: Run, set: DaySet): LiveWork {
+  const { scope, inRange, fromLogs, slices, saved, joined } = set
   const { tool, from, to, today } = scope
   const logs = [...fromLogs].filter(inRange)
   const work: WorkRow[] = []
   const counted = new Set<number>()
   if (!tool) {
-    if (!logs.includes(today)) return { work, counted, landed: [] }
-    work.push(...plainWork(run, oneDay(scope, today)))
-    // Closed days come from saved rows, so only the part of a turn that ran today counts here.
+    const night: LiveWork['night'] = []
+    if (logs.includes(today)) work.push(...plainWork(run, oneDay(scope, today)))
     for (const parts of oddTurns(run, scope)) {
-      const now = parts.filter(part => part.day === today)
-      if (!now.length) continue
-      const turn = placeTurn(parts, scope, now)
-      if (turn.day === today) work.push(turn)
+      // Closed days come from saved rows, so only the part of a turn that ran today counts here.
+      const now = logs.includes(today) ? parts.filter(part => part.day === today) : []
+      if (now.length) {
+        const turn = placeTurn(parts, scope, now)
+        if (turn.day === today) work.push(turn)
+      }
+      // A closed day that is not saved, or that the logs know more of, is theirs with every turn that counts on it.
+      const kept = parts.filter(part => inRange(part.day))
+      if (!kept.length) continue
+      const turn = placeTurn(parts, scope, kept)
+      const { tool } = parts[0]!
+      if (turn.day === today || !inRange(turn.day) || (saved.has(turn.day) && !joined.get(turn.day)?.some(part => part.tool === tool && part.live))) continue
+      work.push(turn)
+      if (!joined.has(turn.day)) night.push({ day: turn.day, tool })
     }
-    return { work, counted, landed: [] }
+    return { work, counted, landed: [], night }
   }
   if (logs.length) work.push(...plainWork(run, scope).filter(row => fromLogs.has(row.day)))
   const turns = oddTurns(run, scope)
@@ -166,7 +177,7 @@ function liveWork(run: Run, set: DaySet): { work: WorkRow[]; counted: Set<number
     const kept = parts.filter(part => inRange(part.day))
     return kept.length ? [placeTurn(parts, { ...scope, from, to }, kept).day] : []
   })
-  return { work, counted, landed }
+  return { work, counted, landed, night: [] }
 }
 
 function dailyHistory(set: DaySet, models: Map<number, ModelRow[]>, landed: number[], since: number): MenubarPayload['history']['daily'] | undefined {
@@ -227,13 +238,18 @@ const shownIn = (set: DaySet) => {
 }
 
 /** Tools in the order the days of the period name them, then the installed ones without usage. */
-function toolRows(run: Run, set: DaySet, estimated: Map<number, number>, partial: boolean): Current['providerDetails'] | undefined {
+function toolRows(run: Run, set: DaySet, estimated: Map<number, number>, partial: boolean, night: LiveWork['night']): Current['providerDetails'] | undefined {
   const totals = new Map<number, ToolTotal>()
   const shown = shownIn(set)
   const ofTool = (sums: Map<number, number>, tool: number) => [...sums].reduce((sum, [reader, n]) => shown(reader) === tool ? sum + n : sum, 0)
+  const early = new Map<number, number>()
+  for (const { day, tool } of night) early.set(shown(tool), Math.min(day, early.get(shown(tool)) ?? day))
   for (const day of set.days) {
     if (!set.inRange(day.day)) continue
     const parts = partsByTool(day.parts, shown)
+    const before = [...early].filter(([id, first]) => first < day.day && !totals.has(id)).sort((a, b) => a[1] - b[1])
+    if (new Set(before.map(([, first]) => first)).size < before.length) return undefined
+    for (const [id] of before) totals.set(id, { cost: 0, calls: 0, hasUsage: false })
     if (!day.sure && parts.filter(([id]) => !totals.has(id)).length > 1) return undefined
     for (const [id, slice] of parts) {
       let total = totals.get(id)
@@ -357,7 +373,7 @@ export function fastHeadline(db: DatabaseSync, request: StatusRequest & { label:
   const unpricedModels = findUnpricedModels(inSessions.values())
   const costBearing = [...inSessions].reduce((sum, [name, model]) => sum + (name === SYNTHETIC || isExpectedFreeModel(name) ? 0 : model.calls), 0)
 
-  const { work, counted, landed } = liveWork(run, set)
+  const { work, counted, landed, night } = liveWork(run, set)
   const saved = savedDetails(run, set, Math.min(from, since), counted)
   const byKey = new Map<string, ModelRow>()
   for (const row of [...period.flatMap(day => day.source === 'logs' ? liveModels(day) : day.source === 'saved' ? saved.models.get(day.day) ?? [] : []), ...saved.joined]) {
@@ -389,7 +405,7 @@ export function fastHeadline(db: DatabaseSync, request: StatusRequest & { label:
 
   const localModelSavings = localSavings(run, set)
   const daily = dailyHistory(set, saved.models, landed, since)
-  const providerDetails = tool ? [oneToolRow(set, sums, sessions, sessionCountBasis, estimated.get(tool))] : toolRows(run, set, estimated, partial)
+  const providerDetails = tool ? [oneToolRow(set, sums, sessions, sessionCountBasis, estimated.get(tool))] : toolRows(run, set, estimated, partial, night)
   if (!localModelSavings || !daily || !providerDetails) return undefined
   if (!tool && !scope.days && from === today) {
     const codex = providerDetails.find(row => row.id === 'codex')
