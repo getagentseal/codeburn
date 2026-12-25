@@ -706,7 +706,7 @@ button.cb-row:hover { background: var(--lift); }
 .cb-below { margin-top: 12px; }
 .cb-below + .cb-code { margin-top: var(--space-10); }
 .cb-below + .cb-meter { margin-top: var(--space-8); }
-.cb-columns:has(> :nth-child(15)) > :last-child > span { left: auto; right: 0; transform: none; }
+.cb-columns:not(.fits):has(> :nth-child(15)) > :last-child > span { left: auto; right: 0; transform: none; }
 .cb-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: var(--space-20); padding-top: var(--space-14); border-top: 1px solid var(--rule); }
 .cb-ask p { flex: 1 1 300px; }
 .cb-ask b { font-weight: 500; }

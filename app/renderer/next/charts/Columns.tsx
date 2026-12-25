@@ -89,12 +89,13 @@ export function Columns({ label, columns, colors, ticks, average, from, area }: 
   const room = useWidth(row) / columns.length
   const longest = Math.max(...columns.map(column => lettersOf(column.tick))) * LETTER + (columns.length > 8 ? 20 : 6)
   const step = room > 0 ? Math.max(1, Math.ceil(longest / room)) : 1
+  const fits = room > 0 && lettersOf(columns.at(-1)?.tick ?? '') * LETTER <= room
   const amounts = room > 0 && columns.every(column => column.amount.length * LETTER + 4 <= room)
   return (
     <div className="cb-chart" style={{ '--axis': `${axisWidth(ticks)}px` }}>
       <Grid ticks={ticks} />
       {area && <Area values={columns.map(column => column.unknown ? null : column.sum / top)} color={colors[0]!.color} />}
-      <div ref={row} className="cb-columns" role="group" aria-label={label} onKeyDown={event => walkMarks(event)}>
+      <div ref={row} className={fits ? 'cb-columns fits' : 'cb-columns'} role="group" aria-label={label} onKeyDown={event => walkMarks(event)}>
         {columns.map((column, i) => (
           <button
             key={column.key} type="button" data-mark className={column.pale ? 'cb-column pale' : 'cb-column'} aria-pressed={column.on} tabIndex={i ? -1 : 0} aria-label={column.label} aria-current={column.now ? 'date' : undefined}
