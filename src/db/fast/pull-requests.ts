@@ -8,6 +8,7 @@ import { buildSessionSummary, correlateCrossProviderPrSessions, mergeProjectSpli
 import { ghPrCommands } from '../../pr-signals.js'
 import { buildPrAttribution, pullRequestsPayload } from '../../sessions-report.js'
 import type { ClassifiedTurn, ParsedApiCall, SessionSummary } from '../../types.js'
+import { mainPart } from '../projects.js'
 import { each } from '../rows.js'
 import { claudeOf, parentUnsure } from './folders.js'
 import { all, foldersMove, openScope, type FastRequest, type Scope } from './models.js'
@@ -198,12 +199,12 @@ function plainSession(part: Told, q: Scope, header: Header): SessionSummary {
   })
 }
 
-/** The parts of a session of one log that worked in several folders in this period belong together. The dearest is the first. */
+/** The parts of a session of one log that worked in several folders in this period belong together. */
 function splitSessions(parts: Told[]): void {
   for (const group of groups(parts.filter(part => part.summary)).values()) {
     for (const { summary } of group) delete summary!.projectSplit
     if (group.length < 2) continue
-    const best = group.reduce((a, b) => b.summary!.totalCostUSD > a.summary!.totalCostUSD ? b : a)
+    const best = mainPart(group, part => part.summary!)
     for (const part of group) part.summary!.projectSplit = { primaryProject: best.name, primaryProjectPath: best.path, primary: part === best }
   }
 }

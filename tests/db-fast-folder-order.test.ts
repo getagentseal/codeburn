@@ -1,6 +1,6 @@
 // Folders and parts of a session that cost the same, reached by one log on the days asked about in another order than before.
 import { afterEach, describe, expect, it } from 'vitest'
-import { both, claude, world } from './db-route-world.js'
+import { alike, both, claude, world } from './db-route-world.js'
 
 let w: ReturnType<typeof world>
 afterEach(() => w.end(), 30_000)
@@ -34,3 +34,15 @@ describe.each([['of one price', {}], ['without a price', { model: 'mystery-9' }]
     expect(await answers()).toEqual(['database', 'database', 'database', 'database'])
   }, 60_000)
 })
+
+it('names a session after the first of two folders that cost the same', async () => {
+  w = world()
+  claude(w.home, 'early', [{ id: 'e1', at: '2026-09-20T08:00:00.000Z', cwd: '/projects/tool' }], '/a/first')
+  moves()
+  w.refresh()
+  w.note()
+  const [mine, logs, slow] = [w.server(), w.logs(), w.sessions()]
+  const args = ['status', '--format', 'menubar-json', '--no-optimize', '--no-pull-requests', '--no-timeline', ...DAY]
+  expect(await both(mine, logs, args)).toBe('database')
+  alike(JSON.parse((await slow.ask(args)).output), JSON.parse((await logs.ask(args)).output))
+}, 60_000)

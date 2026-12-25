@@ -527,7 +527,7 @@ export function reconcileSlices(projects: ProjectSummary[]) {
     }
   }
   for (const entries of splits.values()) {
-    const best = entries.reduce((a, b) => (b.session.totalCostUSD > a.session.totalCostUSD ? b : a))
+    const best = mainPart(entries, e => e.session)
     for (const { session } of entries) {
       if (entries.length === 1) delete session.projectSplit
       else
@@ -539,6 +539,14 @@ export function reconcileSlices(projects: ProjectSummary[]) {
     }
     addTurnReferences(entries.map(e => e.session))
   }
+}
+
+/** Of the parts of a session that worked in several folders, the one with the most cost, of equal ones the one it worked in first. */
+export function mainPart<T>(parts: T[], sessionOf: (part: T) => SessionSummary): T {
+  return parts.reduce((best, part) => {
+    const [a, b] = [sessionOf(best), sessionOf(part)]
+    return b.totalCostUSD > a.totalCostUSD || (b.totalCostUSD === a.totalCostUSD && b.firstTimestamp < a.firstTimestamp) ? part : best
+  })
 }
 
 function addTurnReferences(sessions: SessionSummary[]) {
