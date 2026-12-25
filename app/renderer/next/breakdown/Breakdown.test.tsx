@@ -253,6 +253,12 @@ describe('one name', () => {
     await show(fullAnswer(breakdown))
     expect(one().textContent).toContain('$70.00 70% of the cost, 20× from $3.50')
   })
+  it('says in the middle of a line that there was none before', async () => {
+    const breakdown = sampleBreakdown()
+    breakdown.splits.project!.rows[0]!.before = { cost: 0 }
+    await show(fullAnswer(breakdown))
+    expect(one().textContent).toContain('$70.00 70% of the cost, none before')
+  })
   it('has a column for every day, also for those without use', async () => {
     await show()
     const marks = [...one().querySelectorAll('[data-mark]')]

@@ -164,7 +164,7 @@ function One({ listing, data, block, compared, than, coming, missing, ways, item
   const change = shiftText(item), before = item.change?.before ?? 0
   const facts = [
     item.value > 0 && t(`next.breakdown.of.${unit}`, { share: percentText(item.value / total) }),
-    change && (before < 0.005 ? change : t('next.over.figures.from', { change, before: compared?.than.kind === 'halves' ? than : costText(before, guess) })),
+    change && (before < 0.005 ? item.value > 0 ? change.toLocaleLowerCase() : change : t('next.over.figures.from', { change, before: compared?.than.kind === 'halves' ? than : costText(before, guess) })),
   ].filter(Boolean).join(', ')
   const counts = [
     detail && detail.sessions > 0 && `${partial(listing, item) ? '≥ ' : ''}${formatCount(detail.sessions, 'session')}`,
