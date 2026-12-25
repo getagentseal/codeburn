@@ -232,6 +232,21 @@ describe('incremental append parsing', () => {
     await rm(warmCache, { recursive: true, force: true })
   })
 
+  it('TITLE: a custom title stays when a later append only brings an ai-title, and a newer one replaces it', async () => {
+    const cacheDir = join(tmpDir, 'cache-title'), title = (type: 'custom' | 'ai', text: string): string => JSON.stringify({ type: `${type}-title`, [`${type}Title`]: text, sessionId: 'sess-1' })
+    const titleNow = async (): Promise<string | undefined> => (await parseWith(cacheDir))[0]!.sessions[0]!.title
+    await writeFile(sessionPath, [...baseLines(), title('custom', 'Design proposal')].join('\n') + '\n')
+    expect(await titleNow()).toBe('Design proposal')
+    readLineCalls.length = 0
+    await appendFile(sessionPath, title('ai', 'generated again') + '\n')
+    expect(await titleNow()).toBe('Design proposal')
+    expect(readLineCalls.some(call => call.filePath === sessionPath && (call.startByteOffset ?? 0) > 0)).toBe(true)
+    await appendFile(sessionPath, title('custom', 'Renamed') + '\n')
+    expect(await titleNow()).toBe('Renamed')
+    await appendFile(sessionPath, title('ai', 'generated last') + '\n')
+    expect(await titleNow()).toBe('Renamed')
+  })
+
   it('SUBAGENT-LINKS: spawnToolUseIds + agentSpawnLinks survive the incremental append path', async () => {
     const warmCache = await mkdtemp(join(tmpdir(), 'incr-spawn-'))
     const agentBlock = (id: string) => ({ type: 'tool_use', name: 'Agent', id, input: {} })

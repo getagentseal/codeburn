@@ -526,6 +526,15 @@ function assertBilling(value: string | undefined, command: string): void {
   process.exit(1)
 }
 
+/// The new terminal screens, until they replace the dashboard: only with CODEBURN_NEW=1, and only for people at a terminal.
+async function openNewTerminal(program: Command, opts: { period: Period; provider: string; project: string[]; exclude: string[]; refresh: number; range?: DateRange | null }): Promise<boolean> {
+  const { CODEBURN_NEW, INK_SCREEN_READER, TERM } = process.env
+  if (CODEBURN_NEW !== '1' || INK_SCREEN_READER === 'true' || TERM === 'dumb' || !process.stdin.isTTY || !process.stdout.isTTY) return false
+  const { openTerminal } = await import('./terminal/index.js')
+  await openTerminal({ ...opts, exactProject: program.opts<{ exactProject?: boolean }>().exactProject === true, refreshSeconds: opts.refresh })
+  return true
+}
+
 async function resolveIdentityFlag(value: string | undefined, command: string): Promise<string[] | undefined> {
   if (value === undefined) return undefined
   const hashes = await resolveIdentity(value)
@@ -980,6 +989,7 @@ program
     // other than the option default (a flag, an env value) is the user's
     // choice and is honored as given.
     const autoPeriod = command.getOptionValueSource('period') === 'default' && !daySelection && !customRange
+    if (await openNewTerminal(program, { ...opts, period: autoPeriod ? 'today' : period, range: daySelection?.range ?? customRange })) return
     await renderDashboard(period, opts.provider, opts.refresh, opts.project, opts.exclude, customRange, customRangeLabel, daySelection?.day, autoPeriod)
   })
 
@@ -1607,6 +1617,7 @@ program
       await runJsonReport('today', opts.provider, opts.project, opts.exclude)
       return
     }
+    if (await openNewTerminal(program, { ...opts, period: 'today' })) return
     await renderDashboard('today', opts.provider, opts.refresh, opts.project, opts.exclude)
   })
 
@@ -1626,6 +1637,7 @@ program
       await runJsonReport('month', opts.provider, opts.project, opts.exclude)
       return
     }
+    if (await openNewTerminal(program, { ...opts, period: 'month' })) return
     await renderDashboard('month', opts.provider, opts.refresh, opts.project, opts.exclude)
   })
 

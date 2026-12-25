@@ -1213,6 +1213,18 @@ function fromStateDb<T>(dbPath: string, read: (db: SqliteDatabase) => T): T | un
   }
 }
 
+/// The names Cursor gave these chats. Null while Cursor is writing.
+export function cursorChatNames(chatIds: string[], dbPath = getCursorDbPath()): Map<string, string> | null {
+  try {
+    return fromStateDb(dbPath, db => new Map(chatIds.flatMap((id): Array<[string, string]> => {
+      const [chat] = db.query<{ name: unknown }>("SELECT json_extract(value, '$.name') AS name FROM cursorDiskKV WHERE key = ? AND json_valid(value, 10)", [`composerData:${id}`])
+      return typeof chat?.name === 'string' && chat.name.trim() ? [[id, chat.name]] : []
+    }))) ?? new Map()
+  } catch {
+    return null
+  }
+}
+
 // The requests state.vscdb holds for one chat, or for every chat.
 function requestsIn(db: SqliteDatabase, chatId?: string): Set<string | null> {
   const prefix = chatId === undefined ? 'bubbleId' : `bubbleId:${chatId}`

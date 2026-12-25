@@ -59,7 +59,8 @@ import { DAILY_CACHE_VERSION } from './daily-cache.js'
 // medianPromptToFirstEditMs starts at a prompt that has a reminder before it.
 // v27: a helper counts for the session whose folder holds its file, also once the session it was copied from is deleted,
 // and pullRequests rows have the text of a here-document when any program could run it.
-export const STATUS_SNAPSHOT_RENDER_VERSION = 27
+// v28: a Cursor chat goes by the name Cursor gave it.
+export const STATUS_SNAPSHOT_RENDER_VERSION = 28
 
 /// The semantic key recorded on every status snapshot. A snapshot whose stored
 /// key differs (an older render revision, or a different daily-cache version)

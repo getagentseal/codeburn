@@ -2,6 +2,8 @@ import stripAnsi from 'strip-ansi'
 
 import { cleanSessionTitle } from './granular-history.js'
 import { typedText } from './opening-prompt.js'
+import { cursorChatNames } from './providers/cursor.js'
+import { sessionBillableOutput } from './session-output.js'
 import { cutAt, redact } from './session-why.js'
 import type { foldedSessionRows, PrRow, SessionRow } from './sessions-report.js'
 import type { ProjectSummary, SessionSummary } from './types.js'
@@ -19,7 +21,8 @@ const nameOf = (text: string | undefined): string | undefined => text
   ? cleanSessionTitle(redact(cutAt(stripAnsi(text).replace(TURNS_TEXT, ''), 1000).replace(TOPIC, `$1$2${KEEP}`)).replaceAll(KEEP, ''))
   : undefined
 
-/// Cursor's chat records keep each prompt together with its answer, and nothing tells where one ends.
+/// Cursor's chat records keep each prompt together with its answer, and nothing tells where one ends, so such a chat
+/// needs the name Cursor gave it.
 const holdsAnswers = (session: SessionSummary) => session.turns.some(turn => turn.assistantCalls.some(call => call.provider === 'cursor' && !call.deduplicationKey.startsWith('cursor:host:')))
 
 /// The first prompt somebody typed.
@@ -32,22 +35,44 @@ function openingOf(session: SessionSummary): string | undefined {
   return undefined
 }
 
-/// A tool's own title, else the first prompt somebody typed.
-export function sessionName(title: string | undefined, session: SessionSummary | undefined): string | undefined {
-  return nameOf(title) ?? (session && openingOf(session))
+/// Looked up again only when a chat has gone on: `serve` answers every few seconds.
+const lookedUp = new Map<string, { at: string; name: string | undefined }>()
+
+function lookUpChats(sessions: SessionSummary[]): void {
+  const due = sessions.filter(session => !session.title && holdsAnswers(session) && lookedUp.get(session.sessionId)?.at !== session.lastTimestamp)
+  if (!due.length) return
+  const names = cursorChatNames(due.map(chat => chat.sessionId))
+  // Null while Cursor is writing: the next answer tries again.
+  if (names) for (const { sessionId, lastTimestamp } of due) lookedUp.set(sessionId, { at: lastTimestamp, name: names.get(sessionId) })
 }
 
-/// What a list needs to name and find a session: the opening prompt of one without a title, its branches and the
-/// project as the Overview calls it. `rows` must be the exact `aggregateSessions(projects)` output.
+/// A tool's own title.
+const titleOf = (title: string | undefined, session: SessionSummary | undefined): string | undefined => nameOf(title || (session && lookedUp.get(session.sessionId)?.name))
+
+/// A tool's own title, else the first prompt somebody typed.
+export function sessionName(title: string | undefined, session: SessionSummary | undefined): string | undefined {
+  if (!title && session) lookUpChats([session])
+  return titleOf(title, session) ?? (session && openingOf(session))
+}
+
+function modelShares(session: SessionSummary): SessionRow['byModel'] {
+  const output = sessionBillableOutput(session).byModel
+  return Object.fromEntries(Object.entries(session.modelBreakdown).map(([model, { costUSD, tokens }]) =>
+    [model, { cost: costUSD, tokens: tokens.inputTokens + (output[model] ?? 0) + tokens.cacheReadInputTokens + tokens.cacheCreationInputTokens }]))
+}
+
+/// What a list needs to name and find a session: the opening prompt of one without a title, its branches, the project
+/// as the Overview calls it, and what each of its models cost. `rows` must be the exact `aggregateSessions(projects)` output.
 export function describeSessions(rows: SessionRow[], projects: ProjectSummary[], placeOf: (project: ProjectSummary) => SessionRow['place']): SessionRow[] {
   const sessions = projects.flatMap(project => { const place = placeOf(project); return project.sessions.map(session => ({ session, place })) })
   const idOf = (row: SessionRow) => [row.provider, row.project, row.sessionId].join('\0'), copies = new Map<string, number>()
   for (const row of rows) copies.set(idOf(row), (copies.get(idOf(row)) ?? 0) + 1)
+  lookUpChats(sessions.map(({ session }) => session))
   return rows.map((row, i) => {
     const { session, place } = sessions[i]!
-    const title = nameOf(row.title), opening = title ? undefined : openingOf(session)
+    const title = titleOf(row.title, session), opening = title ? undefined : openingOf(session)
     const branches = [...new Set(session.turns.flatMap(turn => turn.gitBranch ? [turn.gitBranch] : []))]
-    return { ...row, title: title ?? '', ...(opening ? { opening } : {}), ...(branches.length ? { branches } : {}), ...(place ? { place } : {}), ...(copies.get(idOf(row))! > 1 && session.source ? { account: session.source.id } : {}) }
+    return { ...row, title: title ?? '', ...(opening ? { opening } : {}), ...(branches.length ? { branches } : {}), ...(place ? { place } : {}), ...(copies.get(idOf(row))! > 1 && session.source ? { account: session.source.id } : {}), byModel: modelShares(session) }
   })
 }
 

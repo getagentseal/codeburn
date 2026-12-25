@@ -340,6 +340,9 @@ const SERVE_OPTIONS: Readonly<Record<string, Readonly<Record<string, ServeOption
   },
 }
 
+/// Options of the program itself, which every command takes. Each one only reads.
+const PROGRAM_OPTIONS: Readonly<Record<string, ServeOptionKind>> = { '--exact-project': 'flag' }
+
 type ServeRequest = { id: string | number; args: string[] }
 
 function isServeRequest(value: unknown): value is ServeRequest {
@@ -363,7 +366,7 @@ function allowed(args: string[]): boolean {
     const separator = token.startsWith('--') ? token.indexOf('=') : -1
     const option = separator >= 0 ? token.slice(0, separator) : token
     const inlineValue = separator >= 0
-    const kind = options[option]
+    const kind = options[option] ?? PROGRAM_OPTIONS[option]
     if (!kind) return false
     if (kind === 'flag') {
       if (inlineValue) return false
