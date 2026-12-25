@@ -72,10 +72,10 @@ export function computerPanel(ctx: Context, area: Area): void {
   const { screen, data: { computer } } = ctx
   if (!computer) { const room = panel(screen, area, 'teal', { title: 'This computer' }); screen.put(room.x, room.y, 'Reading...', 'sub'); return }
   const { cores, memory, agents } = computer, busy = cores.reduce((sum, load) => sum + load, 0)
-  const names = agents?.names.join(', ') ?? ''
+  const used = agents ? coresText(agents.cores) : '', names = screen.cut(agents?.names.join(', ') ?? '', area.w - 8 - textWidth(used))
   const room = panel(screen, area, 'teal', {
     title: 'This computer', note: `${one(busy)} of ${cores.length} cores busy`,
-    foot: agents && area.w >= 40 ? agents.names.length ? `${names}: ${coresText(agents.cores)}` : 'no agent found' : '',
+    foot: agents && area.w >= 40 ? agents.names.length ? `${names}: ${used}` : 'no agent found' : '',
   })
   const label = 8, lines = agents?.names.length ? 2 : 1, height = Math.max(1, room.h - lines)
   coreBars(ctx, { x: room.x + label, y: room.y, w: room.w - label, h: height }, cores)

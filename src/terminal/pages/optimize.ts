@@ -1,7 +1,7 @@
 /// What could cost less, what CodeBurn can change about it, and what earlier changes saved.
 
 import { FINDINGS_KEY } from '../data/data.js'
-import { compact, dayMonth } from '../draw/numbers.js'
+import { compact, dateOf, dayMonth } from '../draw/numbers.js'
 import { chip, list, panel, scrolledText } from '../draw/parts.js'
 import type { Area } from '../draw/screen.js'
 import { wrap } from '../draw/text.js'
@@ -34,7 +34,7 @@ export function optimizePage(ctx: Context, area: Area): void {
     if (appliedFixes.length && area.h >= 8) fixedPanel(ctx, { ...area, y: area.y + 4, h: Math.min(area.h - 4, appliedFixes.length + 2) })
     return
   }
-  const beside = area.w >= WIDTH.roomy, wanted = Math.max(findings.length + 3, textHeight(chosen, area.w - Math.floor(area.w * 0.6) - 4) + 6)
+  const beside = area.w >= WIDTH.roomy, wanted = Math.max(findings.length + 3, textHeight(ctx, chosen, area.w - Math.floor(area.w * 0.6) - 4) + 6)
   const height = beside ? Math.min(area.h, wanted) : area.h, below = appliedFixes.length > 0 && area.h - height >= FIXED_HEIGHT
   const table = beside ? { ...area, w: Math.floor(area.w * 0.6), h: height } : { ...area, h: Math.max(3, Math.min(findings.length + 2, height - 9)) }
   const most = Math.max(...findings.map(finding => finding.estimatedSavingsUSD), 0.01)
@@ -66,15 +66,26 @@ function findingDetails(ctx: Context, area: Area, finding: Finding): void {
   const canFix = finding.class === 'fix'
   const above = room.h >= 6 ? 2 : 0
   if (above) screen.put(screen.put(room.x, room.y, savedText(ctx, finding), 'gold', { bold: true }) + 1, room.y, finding.class === 'keep' ? 'extra in 30 days, maybe worth it' : 'could be saved in 30 days', 'sub')
-  scrolledText(screen, { ...room, y: room.y + above, h: room.h - above - (canFix ? room.h >= 8 ? 2 : 1 : 0) }, FINDING_TEXT, state.scroll[FINDING_TEXT] ?? 0, findingText(finding))
+  scrolledText(screen, { ...room, y: room.y + above, h: room.h - above - (canFix ? room.h >= 8 ? 2 : 1 : 0) }, FINDING_TEXT, state.scroll[FINDING_TEXT] ?? 0, findingText(ctx, finding))
   if (canFix) chip(screen, room.x, room.y + room.h - 1, 'Fix it', fixAction(finding), { accent: 'violet' })
 }
 
-function findingText({ explanation, fix }: Finding): Array<{ text: string; tone: Tone }> {
-  const lines = (fix.type === 'file-content' ? `${fix.path}\n${fix.content}` : fix.text).split('\n')
-  return [{ text: explanation, tone: 'ink' }, { text: '', tone: 'ink' }, { text: `${fix.label.replace(/[:.]?\s*$/, '')}:`, tone: 'sub' }, ...lines.map(text => ({ text, tone: 'amber' as const }))]
+const NAME_ROOM = 40, LISTED = /(:|;) ([^;:]+?)\/([\w.-]{8,})(?: on ([\d-]{10}))?(?=:| \()/g
+/// The sessions a finding lists as project/id, each on a line of its own and by the name it has everywhere else.
+function withNames({ screen, data }: Context, explanation: string): string[] {
+  const sessions = Object.values(data.periods).flatMap(period => period?.sessionList ?? [])
+  const nameOf = (project: string, id: string): string => sessions.find(session => session.id === id)?.title ?? `${project} ${id.slice(0, 8)}`
+  if (explanation.search(LISTED) < 0) return [explanation]
+  return explanation
+    .replace(/(?:; \+(\d+) more)?\. (?=[A-Z])/, (_, more?: string) => `${more ? `\nand ${more} more` : ''}\n\n`)
+    .replace(LISTED, (_, mark: string, project: string, id: string, day?: string) => `${mark === ':' ? ':' : ''}\n${screen.cut(nameOf(project, id), NAME_ROOM)}${day ? `, ${dayMonth(dateOf(day))}` : ''}`).split('\n')
 }
-const textHeight = (finding: Finding, width: number): number => findingText(finding).reduce((sum, { text }) => sum + wrap(text, width).length, 0)
+
+function findingText(ctx: Context, { explanation, fix }: Finding): Array<{ text: string; tone: Tone }> {
+  const lines = (fix.type === 'file-content' ? `${fix.path}\n${fix.content}` : fix.text).split('\n')
+  return [...withNames(ctx, explanation).map(text => ({ text, tone: 'ink' as const })), { text: '', tone: 'ink' }, { text: `${fix.label.replace(/[:.]?\s*$/, '')}:`, tone: 'sub' }, ...lines.map(text => ({ text, tone: 'amber' as const }))]
+}
+const textHeight = (ctx: Context, finding: Finding, width: number): number => findingText(ctx, finding).reduce((sum, { text }) => sum + wrap(text, width).length, 0)
 
 const FIXED_LIST = 'fixed'
 const fixedName = ({ findingId, kind }: Fixed): string => { const words = (findingId ?? kind).replace(/-/g, ' '); return words[0]!.toUpperCase() + words.slice(1) }

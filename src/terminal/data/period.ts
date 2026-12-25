@@ -311,7 +311,8 @@ export function periodView(id: PeriodId, payload: MenubarPayload): PeriodView | 
     calls: block.total.calls,
     // The total counts every helper a session started as one more. Expired sessions are only in the total.
     sessions: Math.max(block.sessions.count, current.sessions - block.sessions.helpers),
-    sessionsAtLeast: current.sessionCountBasis === 'partial' || partial,
+    // The days that are kept can't say whether the logs of all their sessions are still there. The calls can.
+    sessionsAtLeast: partial || (current.sessionCountBasis === 'partial' && block.sessions.calls < block.total.calls),
     tokensAtLeast: partial || model.some(row => row.name !== null && !row.tokens),
     tokens: { input: block.total.inputTokens, output: block.total.outputTokens, read: block.total.cacheReadTokens, written: block.total.cacheWriteTokens },
     change: partial ? null : comparison(id, block),

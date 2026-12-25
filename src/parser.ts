@@ -108,7 +108,7 @@ import type {
 } from './types.js'
 import { BASH_COMMAND_CAP, FILE_PATH_CAP } from './types.js'
 import { classifyTurn, BASH_TOOLS, EDIT_TOOLS } from './classifier.js'
-import { extractBashCommands, gitSubcommand, printedIds, resultCommitIds, runsGitCommit } from './bash-utils.js'
+import { extractBashCommands, gitSubcommand, printedIds, resultCommitIds, runsGitCommit, SHELL_GRAMMAR } from './bash-utils.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
 import { helperKinds, inferSessionProvider } from './session-output.js'
 
@@ -2322,6 +2322,7 @@ function buildSessionSummary(
         mcpBreakdown[server].calls++
       }
       for (const cmd of call.bashCommands) {
+        if (SHELL_GRAMMAR.has(cmd)) continue
         bashBreakdown[cmd] = bashBreakdown[cmd] ?? { calls: 0 }
         bashBreakdown[cmd].calls++
       }

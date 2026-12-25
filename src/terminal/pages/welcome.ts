@@ -11,9 +11,9 @@ import { invitePlans } from '../panels/plans.js'
 const LEAST_TOOLS = 5
 
 export function welcomePage(ctx: Context, area: Area): number {
-  const { screen, plans } = ctx, h = Math.min(plans.length ? 4 : 8, area.h), room = panel(screen, { ...area, h }, 'orange', { title: 'Welcome' })
+  const { screen, plans } = ctx, isNarrow = area.w < 58, h = Math.min(plans.length ? 4 : isNarrow ? 9 : 8, area.h), room = panel(screen, { ...area, h }, 'orange', { title: 'Welcome' })
   screen.put(room.x, room.y, screen.cut('Use a coding tool once, then come back.', room.w), 'ink')
-  if (room.h > 1) screen.put(room.x, room.y + 1, screen.cut(room.w < 54 ? 'Not found? See codeburn doctor.' : 'Looked for yours and not found? See codeburn doctor.', room.w), 'sub')
+  if (room.h > 1) screen.put(room.x, room.y + 1, screen.cut(isNarrow ? 'Not found? See codeburn doctor.' : 'Looked for yours and not found? See codeburn doctor.', room.w), 'sub')
   if (!plans.length && room.h > 4) invitePlans(ctx, { ...room, y: room.y + 3, h: room.h - 3 })
   if (area.h - h >= LEAST_TOOLS) knownTools(ctx, { ...area, y: area.y + h, h: area.h - h })
   return 0

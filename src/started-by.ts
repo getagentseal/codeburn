@@ -12,11 +12,12 @@ const COMMANDS: Record<string, string> = {
 const START = new RegExp(`(?<![\\w.-])(${Object.keys(COMMANDS).join('|')})\\s[^;|\\n]*?(?<![\\w-])(?:exec|run|review|chat|-p|--print|--prompt|-x|--execute|-q|-z|--oneshot)(?![\\w-])`, 'g')
 
 const SECOND = 1000, MINUTE = 60 * SECOND
-/// A command counts until its session goes on. Within a minute even then: it can have gone to the background.
+/// A command counts until its session goes on. Within a minute even then: it can have gone to the background, where
+/// only the words of its prompt tell it from others.
 const LEAST = MINUTE, MOST = 10 * MINUTE, SLACK = 5 * SECOND
 const FEWEST_WORDS = 30, MOST_WORDS = 80
 
-type Start = { from: number; until: number; text: string; by: string }
+type Start = { from: number; until: number; latest: number; text: string; by: string }
 
 const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim()
 const providerOf = (session: SessionSummary): string => session.turns.find(turn => turn.assistantCalls.length)?.assistantCalls[0]!.provider ?? ''
@@ -43,7 +44,7 @@ function startsOf(sessions: SessionSummary[], runs: SessionSummary[]): Map<strin
         const until = Math.max(from + LEAST, Math.min(next ? Date.parse(next.timestamp) : Infinity, from + MOST))
         for (const tool of tools) {
           if (!starts.has(tool)) starts.set(tool, [])
-          starts.get(tool)!.push({ from, until, text: oneLine(command), by: sessionId })
+          starts.get(tool)!.push({ from, until, latest: from + MOST, text: oneLine(command), by: sessionId })
         }
       }
     })
@@ -51,15 +52,15 @@ function startsOf(sessions: SessionSummary[], runs: SessionSummary[]): Map<strin
   return starts
 }
 
-/// The only session that can have started it. When several can, the one whose command holds its prompt.
+/// The session whose command holds its prompt, else the only one whose command was still running when it began.
 function starterOf(run: SessionSummary, starts: Start[]): string | undefined {
   const at = Date.parse(run.firstTimestamp)
   // Some tools know the minute only.
   const early = at % MINUTE === 0 ? MINUTE : SLACK
-  const near = starts.filter(start => start.by !== run.sessionId && start.from <= at + early && start.until >= at - SLACK)
+  const before = starts.filter(start => start.by !== run.sessionId && start.from <= at + early && start.latest >= at - SLACK), near = before.filter(start => start.until >= at - SLACK)
   const one = (found: Start[]): string | undefined => new Set(found.map(start => start.by)).size === 1 ? found[0]!.by : undefined
-  const words = oneLine(run.turns[0]?.userMessage ?? '').slice(0, MOST_WORDS)
-  return one(near) ?? (words.length >= FEWEST_WORDS ? one(near.filter(start => start.text.includes(words))) : undefined)
+  const words = oneLine(run.turns[0]?.userMessage ?? '').slice(0, MOST_WORDS), said = words.length >= FEWEST_WORDS ? before.filter(start => start.text.includes(words)) : []
+  return said.length ? one(said) : one(near)
 }
 
 /// Sets `startedBy` where a session's own shell command proves it. Never a guess: when two could have, nobody did.

@@ -11,7 +11,7 @@ import { frame, shownState } from '../../src/terminal/frame.js'
 import { encodeLine } from '../../src/terminal/io/paint.js'
 import { isSmall } from '../../src/terminal/panels/context.js'
 import { allProviderNames, providerDisplayName } from '../../src/providers/index.js'
-import { BREAKDOWN_TABS, initialState, type MenuId, PAGES, type PanelId, PANELS, reduce, type State } from '../../src/terminal/state.js'
+import { BREAKDOWN_TABS, initialState, type MenuId, PAGES, type PanelId, PANELS, reduce, type State, SESSIONS_LIST } from '../../src/terminal/state.js'
 import { at, fullData, type Made, NOW, payload, PLANS, SESSIONS } from './fixture.js'
 
 const DATA = fullData()
@@ -699,6 +699,50 @@ describe('the tool menu', () => {
   })
 })
 
+describe('a small window', () => {
+  it('breaks the facts of a session only between two of them', () => {
+    const box = lines(draw({ overlay: { kind: 'session', key: 'a atlas' } }, 44, 40))
+    expect(box).toMatch(/● Claude, Opus 4[.]8, Today 09:12, +│[^\n]*\n[^\n]*│   40 min, 12 prompts, atlas, +│[^\n]*\n[^\n]*│   91% from cache +│/)
+  })
+
+  it('says a hint in full, in place of the buttons', () => {
+    const said = lines(draw({ message: 'Make the window wider for this.' }, 44, 40))
+    expect(said).toContain('Make the window wider for this.')
+    expect(said).toContain('q Quit')
+    expect(said).not.toContain('Panels')
+    expect(lines(draw({}, 30, 8))).toMatch(/36 by 12 is enough, now 30 by\s+8[.]/)
+  })
+})
+
+describe('a plan without a login', () => {
+  it('says why in full', () => {
+    const problem = 'No Claude Code login found in ~/.claude or in the macOS Keychain. Start claude and log in there once.', plans = DATA.plans!.slice(0, 2).map(plan => ({ ...plan, windows: [], readAt: null, problem }))
+    const page = lines(draw({ page: 'plans' }, 100, 30, { ...DATA, plans }))
+    expect(page.match(/there once[.]/g)).toHaveLength(2)
+    expect(page).not.toContain('…')
+  })
+})
+
+describe('few colors', () => {
+  it('make the chosen row one stripe, with its bar as it was', () => {
+    const screen = draw({ page: 'sessions', selected: { list: SESSIONS_LIST, id: 'a atlas' } }, 120, 40, DATA, { depth: '16', background: null })
+    const y = screen.text().findIndex(line => line.includes('Add a map view')), row = screen.cells[y]!.slice(2, 80), letters = row.filter(cell => /[a-z$\d]/i.test(cell.text))
+    expect(letters.length).toBeGreaterThan(10)
+    expect(new Set(letters.map(cell => `${cell.fg} ${cell.inverse}`)).size).toBe(1)
+    expect(row.filter(cell => /[█░]/.test(cell.text)).every(cell => !cell.inverse)).toBe(true)
+  })
+})
+
+describe('a finding', () => {
+  it('lists its sessions by name, each on its own line', () => {
+    const report = DATA.findings!, first = report.findings[0]!, today = periodView('today', payload({ sessions: [{ id: '5eed0000-aaaa', title: 'Draw the map', model: 'Opus 4.8', cost: 1 }] }))!
+    const told = (explanation: string): string => lines(draw({ page: 'optimize', finding: first.id }, 160, 45, { ...DATA, periods: { today }, findings: { ...report, findings: [{ ...first, explanation }] } }))
+    const listed = told('Sessions costing more than others: -w-atlas/5eed0000-aaaa on 2026-03-18: $6.40; Temporary folders/ses_1234567890 on 2026-03-17: $3.00 (4.1x avg); +7 more. These usually come from broad prompts.')
+    expect(listed).toMatch(/costing more than others:[^]*\n[^\n]* Draw the map, 18 Mar: [$]6[.]40 [^]*\n[^\n]*Temporary folders ses_1234, 17 Mar: [$]3[.]00 \(4[.]1x avg\) [^]*\n[^\n]*and 7 more [^]*\n[^\n]*These usually come/)
+    expect(told('Nothing is listed: only told. As one text.')).toContain('Nothing is listed: only told. As one text.')
+  })
+})
+
 describe('sessions that another one started', () => {
   const list = (change: Partial<State> = {}, data = STARTED, width = 160): string => lines(draw({ page: 'sessions', ...change }, width, 45, data))
 
@@ -728,6 +772,12 @@ describe('sessions that another one started', () => {
     expect(reduce(reduce(opened, { do: 'back' }), { do: 'back' }).overlay).toBeNull()
     expect(reduce(opened, { do: 'close' }).overlay).toBeNull()
     expect(own.clicks.find(({ tip }) => tip === 'Add a map view to the trip page')?.action).toEqual({ do: 'open', overlay: top })
+  })
+
+  it('cost dollars in the box, whatever is chosen elsewhere', () => {
+    const box = lines(draw({ unit: 'tokens', overlay: { kind: 'session', key: 'a atlas' } }, 160, 45, STARTED))
+    expect(box).toMatch(/[$]6[.]40 itself, the rest in 2 sub sessions/)
+    expect(box).toMatch(/GPT-5[.]5 +[$]2[.]10[^]*Check the map tiles +Haiku 4[.]5 +[$]1[.]50/)
   })
 
   it('leave a session without a price marked, and count its tokens', () => {

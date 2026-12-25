@@ -5,7 +5,7 @@ import { type Data, dayBeside, shownPeriodId } from './data/data.js'
 import { isRead, loadingOf, shareRead } from './data/history.js'
 import type { PlanView } from './data/plans.js'
 import { clock, dateOf, dayMonth, moment, percent } from './draw/numbers.js'
-import { bar, chip, panel } from './draw/parts.js'
+import { bar, chip, panel, paragraph } from './draw/parts.js'
 import { type Area, type Characters, type Click, contains, Screen } from './draw/screen.js'
 import { textWidth } from './draw/text.js'
 import type { Theme } from './draw/theme.js'
@@ -48,7 +48,7 @@ export function frame(given: State, data: Data, view: View): Screen {
   const ctx: Context = { screen, state, data, plans: view.plans, now: view.now }, small = isSmall(width, height), body = { x: 0, y: 0, w: width, h: height - 1 }
   if (small && !(width >= WIDTH.small ? height >= HEIGHT.strip : width >= WIDTH.least && height >= HEIGHT.slim)) {
     screen.put(1, 0, screen.cut('Make the window a bit larger:', width - 1), 'ink', { bold: true })
-    screen.put(1, 1, screen.cut(`${WIDTH.least} by ${HEIGHT.slim} is enough, now ${width} by ${height}.`, width - 1), 'sub')
+    paragraph(screen, { x: 1, y: 1, w: width - 1, h: height - 1 }, `${WIDTH.least} by ${HEIGHT.slim} is enough, now ${width} by ${height}.`, 'sub')
     return screen
   }
 
@@ -169,9 +169,11 @@ function buttons(ctx: Context, small: boolean): Button[] {
 }
 
 function bottomBar(ctx: Context, view: View, tip: string, small: boolean, hidden: number, isLoading: boolean): void {
-  const { screen, state, data } = ctx, { chars } = screen, y = screen.height - 1, all = buttons(ctx, small), width = all.reduce((sum, { key, label }) => sum + textWidth(key) + (label ? textWidth(label) + 1 : 0) + 3, -1)
+  const { screen, state, data } = ctx, { chars } = screen, y = screen.height - 1, all = buttons(ctx, small), widthOf = (chips: Button[]): number => chips.reduce((sum, { key, label }) => sum + textWidth(key) + (label ? textWidth(label) + 1 : 0) + 3, -1)
+  // What it has to say comes before the buttons where there is no room for all of them.
+  while (all.length && textWidth(state.message) > screen.width - widthOf(all) - 2) all.shift()
   screen.fill({ x: 0, y, w: screen.width, h: 1 })
-  let x = screen.width - width
+  let x = screen.width - widthOf(all)
   const room = x - 2
   for (const { key, label, action, tip: says } of all) x = chip(screen, x, y, label, { action, tip: says ?? label }, { key })
   if (state.message || tip) { screen.put(1, y, screen.cut(state.message || tip, room), state.message ? 'ink' : 'sub'); return }

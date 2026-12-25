@@ -47,6 +47,11 @@ describe('the session that started another one', () => {
     expect(starters(lead('one', 'Something else'), lead('two', REVIEW), { id: 'run', provider: 'codex', start: '09:10:20', prompt: REVIEW.replace(': ', ':\n  ') })).toEqual({ run: 'two' })
   })
 
+  it('is known by the words of the prompt when the command went on in the background', () => {
+    const lead: Made = { id: 'lead', start: '09:00', commands: [['09:10', `nohup codex exec "${REVIEW}" &`], ['09:10:30', 'ls']] }
+    expect(starters(lead, { id: 'run', provider: 'codex', start: '09:15', prompt: REVIEW }, { id: 'other', provider: 'codex', start: '09:15' }, { id: 'too late', provider: 'codex', start: '09:21', prompt: REVIEW })).toEqual({ run: 'lead' })
+  })
+
   it('allows for a tool that knows the minute only', () => {
     const lead: Made = { id: 'lead', start: '09:00', commands: [['09:10:40', 'cursor-agent -p hi']] }
     expect(starters(lead, { id: 'run', provider: 'cursor-agent', start: '09:10:00' })).toEqual({ run: 'lead' })

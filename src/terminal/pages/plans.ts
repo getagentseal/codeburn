@@ -4,9 +4,9 @@ import { isPartOfProjects } from '../data/data.js'
 import type { SplitRow } from '../data/period.js'
 import { isShort, type PlanView, scarceModel, wasAsked } from '../data/plans.js'
 import { MONTH_NAMES } from '../draw/numbers.js'
-import { bar, panel } from '../draw/parts.js'
+import { bar, panel, paragraph } from '../draw/parts.js'
 import type { Area } from '../draw/screen.js'
-import { textWidth } from '../draw/text.js'
+import { textWidth, wrap } from '../draw/text.js'
 import { amount, type Context, roundAmount, WIDTH } from '../panels/context.js'
 import { invitePlans, limitBar, limitNote, planLink, planVerdict, shortNote, usedText, limitTone } from '../panels/plans.js'
 
@@ -22,7 +22,8 @@ export function plansPage(ctx: Context, area: Area): void {
   const tallest = Math.max(LOWEST_CARD, Math.max(...plans.map(plan => limitsOnCard(plan).length)) + 3)
   // Fewer cards beside each other leave room for whole names and times, as long as every limit stays on screen.
   const across = [NOTE, SHORT_NOTE].map(note => fitting(names + note + PERCENT + SHORT_BAR + FRAME)).find(count => Math.ceil(plans.length / count) * tallest <= area.h) ?? fitting(NARROWEST_CARD), down = Math.ceil(plans.length / across), width = Math.floor(area.w / across)
-  const height = Math.max(LOWEST_CARD, Math.min(tallest, Math.floor(area.h / down)))
+  const told = Math.max(...plans.map(plan => plan.limits.length ? 0 : wrap(emptyText(plan), width - FRAME).length + 4))
+  const height = Math.max(LOWEST_CARD, Math.min(Math.max(tallest, told), Math.floor(area.h / down)))
   const visible = Math.max(1, Math.floor(area.h / height)), last = Math.max(0, down - visible)
   const picked = plans.findIndex(plan => plan.id === state.pick), top = Math.min(state.scroll[CARDS_LIST] ?? (picked < 0 ? 0 : Math.max(0, Math.floor(picked / across) - visible + 1)), last)
   plans.slice(top * across, (top + visible) * across).forEach((plan, i) => {
@@ -33,6 +34,9 @@ export function plansPage(ctx: Context, area: Area): void {
   const used = Math.min(down, visible) * height
   if (area.h - used >= LOWEST_CARD) worthPanel(ctx, { ...area, y: area.y + used, h: area.h - used })
 }
+
+/// What a card without limits says in their place.
+const emptyText = (plan: PlanView): string => !wasAsked(plan) ? 'click to read its limits' : plan.problem ?? 'no limits known'
 
 /// What is left in a pool inside the plan is a detail, shown with all its limits.
 const limitsOnCard = (plan: PlanView): PlanView['limits'] => plan.limits.filter(limit => limit.part !== 'pool')
@@ -61,7 +65,7 @@ function planCard(ctx: Context, area: Area, plan: PlanView, longestName: number)
     screen.putRight(right - notes, y, usedText(limit), limitTone(limit), { bold: true })
     if (notes) screen.putRight(right, y, screen.cut(notes === NOTE ? limitNote(limit, now, notes - 1) : shortNote(limit, now), notes - 1), limitTone(limit, 'mute'))
   })
-  if (!plan.limits.length) screen.put(inside.x, inside.y, screen.cut(!wasAsked(plan) ? 'click to read its limits' : plan.problem ?? 'no limits known', inside.w), 'sub')
+  if (!plan.limits.length) paragraph(screen, { ...inside, h: Math.max(1, inside.h - 2) }, emptyText(plan), 'sub')
   if (inside.h - 1 < Math.max(1, Math.min(limits.length, lines))) return
   worthLine(ctx, { ...inside, y: inside.y + inside.h - 1, h: 1 }, plan, month)
 }

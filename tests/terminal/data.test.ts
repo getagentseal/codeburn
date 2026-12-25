@@ -38,6 +38,12 @@ describe('what stood out in a session', () => {
     expect(said({ kind: 'slowCall', usd: null, timeMs: 180_000 })).toEqual([['Prompt 3 had one answer that took 3 min', null, false]])
   })
 
+  it('is not that the only prompt is all of it', () => {
+    const nothing = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, turn = { ts: '2026-03-18T09:00:00Z', prompt: { kind: 'user', text: 'Draw it' }, cost: 1, wallMs: 60_000, calls: 2, helperCost: 0, helpers: [] }
+    const only = insightOf({ parts: nothing, tokens: nothing, models: [], helperCount: 0, helperCost: 0, turns: [turn], findings: [{ kind: 'hotspot', turn: 1, usd: 1, share: 1, median: 0 }] } as unknown as SessionWhy)
+    expect(only).toMatchObject({ notes: [], prompts: [{ text: 'Draw it' }] })
+  })
+
   it('gives no price to what has none', () => {
     expect(said({ kind: 'coordination', usd: null, model: 'local-model' })).toEqual([['Prompt 3 used local-model mostly to run tools', null, false]])
   })

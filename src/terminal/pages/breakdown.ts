@@ -166,7 +166,7 @@ const TOP_LIST = 'top-sessions'
 function sessionRows(ctx: Context, area: Area, sessions: SessionView[]): void {
   if (area.h < 1) return
   list(ctx.screen, area, sessions, {
-    id: TOP_LIST, scroll: ctx.state.scroll[TOP_LIST] ?? 0, name: session => sessionName(session, ctx.now), rowId: session => session.key, nameTone: session => session.title ? 'ink' : 'sub',
+    id: TOP_LIST, scroll: ctx.state.scroll[TOP_LIST] ?? 0, name: session => sessionName(session, ctx.now), rowId: session => session.key, nameTone: session => session.title ? 'ink' : 'sub', tail: session => session.runs ? `+${session.runs.length}` : '',
     columns: [{ text: session => sizeText(ctx, session, area.w), tone: session => sizeTone(ctx, session) }],
     open: session => ({ action: { do: 'open', overlay: { kind: 'session', key: session.key } }, tip: sessionName(session, ctx.now) + fullSize(ctx, session) }),
   })

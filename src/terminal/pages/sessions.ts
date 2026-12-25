@@ -18,7 +18,7 @@ export const sessionBeside = (state: State, rows: SessionView[]): SessionView | 
 
 export function sessionsPage(ctx: Context, area: Area): void {
   const { state, data } = ctx, rows = listedSessions(ctx), period = shownPeriod(ctx), side = detailsWidth(area.w)
-  const top = ctx.screen.height >= 30 ? area.y + 1 : area.y, list = { ...area, y: top + 1, w: area.w - side, h: area.y + area.h - top - 1 }
+  const top = area.y, list = { ...area, y: top + 1, w: area.w - side, h: area.y + area.h - top - 1 }
   filterLine(ctx, { ...area, y: top, h: 1 })
 
   const chosen = sessionBeside(state, rows)

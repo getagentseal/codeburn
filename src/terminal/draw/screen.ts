@@ -61,6 +61,8 @@ export const PLAIN_CHARACTERS: Characters = {
 }
 
 const BLANK: Cell = { text: ' ', fg: 'default' }
+/// What bars are made of. In a chosen row of a terminal with few colors everything else turns into one plain stripe.
+const BLOCKS = /[\u2580-\u2595]/
 
 export class Screen {
   readonly cells: Cell[][]
@@ -145,7 +147,7 @@ export class Screen {
       for (let x = click.x; x < click.x + click.w; x++) {
         const cell = this.cells[y]?.[x]
         if (!cell) continue
-        if (click.glow === 'row') this.cells[y]![x] = surface ? { ...cell, bg: cell.isBar && cell.bg ? lit(cell.bg) : surface, fg: lit(cell.fg) } : { ...cell, inverse: true }
+        if (click.glow === 'row') this.cells[y]![x] = surface ? { ...cell, bg: cell.isBar && cell.bg ? lit(cell.bg) : surface, fg: lit(cell.fg) } : cell.inverse || BLOCKS.test(cell.text) ? cell : { ...cell, fg: theme.tone('ink'), inverse: true }
         else if ((y === click.y || y === click.y + click.h - 1 || x === click.x || x === click.x + click.w - 1) && Object.values(this.chars.frame).includes(cell.text)) {
           this.cells[y]![x] = { ...cell, fg: this.theme.tone('ink'), bold: true }
         }

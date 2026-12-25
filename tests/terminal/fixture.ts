@@ -61,7 +61,7 @@ export function payload({ buckets = [...Array(24).keys()], models, sessions = SE
     models: names.map(name => ({ name, prompts: 10, promptCost: 0.4, editTurns: 10, oneShotTurns: 7, work: null })),
     flow: { models: [], projects: [], work: [], cells: [], missing: 0 }, hours: { from: '2026-03-12', to: '2026-03-18', cells: [], missing: 0 },
     sessions: {
-      count: sessions.length, cost: total, half: 1, helpers: 0, tools, projects: places, models: used, folders: places, ...(startedBy ? { startedBy } : {}),
+      count: sessions.length, cost: total, calls: totals.calls, half: 1, helpers: 0, tools, projects: places, models: used, folders: places, ...(startedBy ? { startedBy } : {}),
       list: sessions.map((session, i) => [session.id ?? `s${i}`, tools.indexOf(session.tool ?? 'claude'), places.indexOf(session.project ?? ''), used.indexOf(session.model ?? ''), Math.floor((session.start ?? at(18, 10)).getTime() / 60_000), session.cost, session.prompts ?? 1, 0, places.indexOf(session.project ?? ''), session.title]),
     },
   }

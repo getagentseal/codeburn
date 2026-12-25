@@ -58,8 +58,9 @@ export function comparePage(ctx: Context, area: Area): void {
   })
   scrollbar(screen, { x: room.x + room.w + 1, y: below.y, w: 1, h: below.h }, LINES_LIST, top, lines.length)
   screen.wheels.push({ ...below, list: LINES_LIST, top, last, page: shown, ids: [] })
-  const caution = results ? `${count(left.editTurns)} and ${count(right.editTurns)} edits, maybe not equally hard. Lines with fewer than ${FEW_EDITS} name no winner.` : 'Habits are not better or worse, only different.'
-  screen.put(room.x, room.y + room.h - 1, screen.cut(caution, room.w), 'mute')
+  const edits = `${count(left.editTurns)} and ${count(right.editTurns)} edits`, few = `Lines with fewer than ${FEW_EDITS} name no winner.`
+  const cautions = results ? [`${edits}, maybe not equally hard. ${few}`, `${edits}. ${few}`, `Fewer than ${FEW_EDITS} edits name no winner.`] : ['Habits are not better or worse, only different.']
+  screen.put(room.x, room.y + room.h - 1, screen.cut(cautions.find(text => textWidth(text) <= room.w) ?? cautions.at(-1)!, room.w), 'mute')
 }
 
 function name({ screen }: Context, edge: number, y: number, model: string, side: 'left' | 'right', room: number): void {
@@ -76,8 +77,10 @@ function format({ data }: Context, kind: ComparisonRow['formatFn']): Row['format
 }
 
 const winner = (side: string): Row['better'] => side === 'a' || side === 'b' ? side : null
+/// Two values that read the same have no winner.
+const decided = (row: Row): Row => row.left !== null && row.right !== null && row.format(row.left) === row.format(row.right) ? { ...row, better: null } : row
 const metricRow = (ctx: Context, metric: ComparisonRow): Row =>
-  ({ name: METRIC_NAMES[metric.label] ?? metric.label, left: metric.valueA, right: metric.valueB, format: format(ctx, metric.formatFn), better: winner(metric.winner), ...(metric.formatFn === 'percent' ? { most: ALL } : {}) })
+  decided({ name: METRIC_NAMES[metric.label] ?? metric.label, left: metric.valueA, right: metric.valueB, format: format(ctx, metric.formatFn), better: winner(metric.winner), ...(metric.formatFn === 'percent' ? { most: ALL } : {}) })
 
 const FROM_EDITS = ['One-shot rate', 'Retry rate', 'Cost / edit']
 const ABOUT_HABITS = ['Self-correction', 'Output tok / call']
@@ -85,7 +88,7 @@ const categoryName = (category: string): string => category in CATEGORY_LABELS ?
 
 function resultLines(ctx: Context, report: CompareJsonReport, fewEdits: boolean): Line[] {
   const work = report.categories.filter(category => category.editTurnsA && category.editTurnsB)
-    .map((category): Row => ({ name: categoryName(category.category), left: category.oneShotRateA, right: category.oneShotRateB, format: percents, most: ALL,
+    .map((category): Row => decided({ name: categoryName(category.category), left: category.oneShotRateA, right: category.oneShotRateB, format: percents, most: ALL,
       better: Math.min(category.editTurnsA, category.editTurnsB) < FEW_EDITS ? null : winner(category.winner), edits: { a: category.editTurnsA, b: category.editTurnsB },
     }))
   return [...report.metrics.filter(metric => !ABOUT_HABITS.includes(metric.label)).map((metric): Row => ({ ...metricRow(ctx, metric), ...(fewEdits && FROM_EDITS.includes(metric.label) ? { better: null } : {}) })), ...(work.length ? ['Right first time, by work', ...work] : [])]

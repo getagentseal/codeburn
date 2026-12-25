@@ -64,7 +64,8 @@ export const insightOf = ({ parts, tokens, models, helperCount, helperCost, find
     count: helperCount, cost: helperCost,
     list: turns.flatMap(turn => turn.helpers).map(({ description, agentType, models: used, cost }) => ({ name: description || agentType || 'A helper', model: used[0] ?? '', cost })).sort((a, b) => b.cost - a.cost),
   },
-  notes: notesOf(findings),
+  // The only prompt of a session is always all of it.
+  notes: notesOf(turns.length === 1 ? findings.filter(finding => finding.kind !== 'hotspot') : findings),
   prompts: turns.map(turn => ({
     at: new Date(turn.ts), text: turn.prompt.kind === 'system' ? 'Started by the tool itself' : turn.prompt.text.replace(/\s+/g, ' ').trim(),
     cost: turn.cost, minutes: turn.wallMs / 60_000, calls: turn.calls, helperCost: turn.helperCost,

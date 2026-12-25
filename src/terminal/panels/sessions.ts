@@ -6,6 +6,7 @@ import type { SessionView, TokenKinds } from '../data/period.js'
 import { clock, compact, dayKey, dayMonth, duration, percent, plural, weekday } from '../draw/numbers.js'
 import { bar, chip, type Column, dot, figure, FIGURE_HEIGHT, figureWidth, list, panel, type PanelOptions, paragraph } from '../draw/parts.js'
 import type { Area } from '../draw/screen.js'
+import { textWidth } from '../draw/text.js'
 import { makerTone } from '../draw/theme.js'
 import { amount, byTokens, type Context, fullSize, knowsModels, listedSessions, sessionName, shownPeriod, sizeOf, sizeText, sizeTone, waiting, WIDTH } from './context.js'
 import { kindColumns } from './splits.js'
@@ -60,7 +61,7 @@ export function sessionPanel(ctx: Context, area: Area, options: SessionListOptio
     name: row => row.title ?? 'No title',
     rowId: row => row.key,
     nameTone: row => row.title ? 'ink' : 'sub',
-    tail: row => !row.runs ? '' : full || room.w < WIDTH.paired ? `+${row.runs.length}` : `+${plural(row.runs.length, 'sub session')}`,
+    tail: row => !row.runs ? '' : full || room.w < WIDTH.roomy ? `+${row.runs.length}` : `+${plural(row.runs.length, 'sub session')}`,
     bar: row => (sizeOf(ctx, row) ?? 0) / most,
     chosen: options.chosen === undefined ? undefined : row => row.key === options.chosen,
     open: row => ({ action: options.chosen === undefined ? { do: 'open', overlay: { kind: 'session', key: row.key } } : { do: 'pick', id: row.key }, tip: sessionName(row, now) + fullSize(ctx, row) }),
@@ -82,7 +83,7 @@ export function sessionDetails(ctx: Context, area: Area, session: SessionView): 
   else y = costFigure(ctx, { ...area, y, h: end - y }, session)
   if (session.cost === null || session.atLeast) line(session.cost === null ? 'CodeBurn knows no price for its model' : 'One of its models has no price')
   if (session.runs) {
-    line(ownShare(ctx, session))
+    line(ownShare(session, row => sizeText(ctx, row, 0), area.w))
     y = startedList(ctx, { ...area, y: y + 1, h: Math.min(session.runs.length + 1, MOST_BESIDE, end - y - 1) }, session) + 1
   }
   insight(ctx, { ...area, y, h: end - y }, session.itself ?? session)
@@ -91,21 +92,22 @@ export function sessionDetails(ctx: Context, area: Area, session: SessionView): 
 
 const MOST_BESIDE = 7
 
-/// What of a session's cost is its own.
-export function ownShare(ctx: Context, { runs, itself }: SessionView): string {
-  const own = itself!, size = (row: SessionView): string => sizeText(ctx, row, 0)
-  return `${size(own)} itself, the rest in ${plural(runs!.length, 'sub session')}`
+/// What of a session is its own, in as many words as fit. `size` is what stands above it, in dollars or tokens.
+export function ownShare({ runs, itself }: SessionView, size: (row: SessionView) => string, room: number): string {
+  const own = `${size(itself!)} itself`, whole = `${own}, the rest in ${plural(runs!.length, 'sub session')}`
+  return textWidth(whole) <= room ? whole : own
 }
 
 type Started = { id: string; name: string; by: string; size: string; tone: 'sub' | 'ink' | 'gold'; key?: string }
 
-/// The sessions a session started, then its helpers if they are known, the dearest first. Answers with the line below.
-export function startedList(ctx: Context, area: Area, session: SessionView, helpers?: Insight['helpers']): number {
-  const { screen, data, state, now } = ctx, { runs = [] } = session, id = `started-${session.id}`
+/// The sessions a session started, the dearest first, and in its box, which is about dollars whatever is chosen
+/// elsewhere, its helpers once they are known. Answers with the line below.
+export function startedList(ctx: Context, area: Area, session: SessionView, box?: { helpers: Insight['helpers'] | undefined }): number {
+  const { screen, data, state, now } = ctx, { runs = [] } = session, helpers = box?.helpers, id = `started-${session.id}`
   if (area.h < 2) return area.y
   const rows: Started[] = [
-    ...runs.map(run => ({ id: run.key, name: sessionName(run, now), by: run.model ?? run.tool, size: sizeText(ctx, run, area.w), tone: sizeTone(ctx, run), key: run.key })),
-    ...(helpers?.list ?? []).map((helper, i) => ({ id: `helper ${i}`, name: helper.name, by: helper.model, size: helper.cost && !byTokens(ctx) ? data.money.short(helper.cost) : '', tone: 'gold' as const })),
+    ...runs.map(run => ({ id: run.key, name: sessionName(run, now), by: run.model ?? run.tool, size: box ? amount(ctx, run, 0) : sizeText(ctx, run, area.w), tone: box ? run.cost === null ? 'sub' : 'gold' : sizeTone(ctx, run), key: run.key })),
+    ...(helpers?.list ?? []).map((helper, i) => ({ id: `helper ${i}`, name: helper.name, by: helper.model, size: helper.cost ? data.money.short(helper.cost) : '', tone: 'gold' as const })),
   ]
   screen.put(area.x, area.y, [runs.length ? plural(runs.length, 'sub session') : '', helpers?.count ? plural(helpers.count, 'helper') : ''].filter(Boolean).join(' and '), 'pink', { bold: true })
   list(screen, { ...area, y: area.y + 1, h: area.h - 1 }, rows, {
