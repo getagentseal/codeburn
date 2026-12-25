@@ -288,6 +288,8 @@ export type ClassifiedTurn = ParsedTurn & {
   /// holds the turn's first call carries the turn's weight; this one only cost
   /// (it reads as no edits and no retries).
   projectContinuation?: boolean
+  /// When a turn that was cut to a period or a filter began: its `timestamp` is then that of the first call left.
+  promptedAt?: string
 }
 
 export type SessionSourceMetadata = {
@@ -355,8 +357,8 @@ export type SessionSummary = {
   /// OMP nested-agent session-header timestamp.
   agentStartedAt?: string
   /// Claude Code only: for a sidechain (subagent) transcript, the id of the
-  /// session that spawned it (the transcript's internal `sessionId`, which is the
-  /// parent, cross-checked against the owning directory). Lets by-PR attribution
+  /// session that spawned it (the one whose folder holds the transcript, else the
+  /// transcript's internal `sessionId`). Lets by-PR attribution
   /// fold this session's spend into the parent turn that launched it. Undefined
   /// for ordinary (non-sidechain) sessions.
   parentSessionId?: string
@@ -406,9 +408,14 @@ export type SessionSummary = {
   /// reference made before the window into its later, in-range, ref-less turns.
   /// Absent when no PR was referenced before the range (or no range filter).
   prRefsAtRangeStart?: string[]
+  /// What the PRs opened or renamed in this session were called, by URL. From the full transcript, like `everHadBranch`.
+  prTitles?: Record<string, string>
   /// Human title from the transcript or the optional Codex session index.
   /// Codex names are refreshed at report time, independently of usage caches.
   title?: string
+  /// First prompt somebody typed, from the full transcript, so a session is called the same in every period.
+  /// Only without a `title`.
+  openingPrompt?: string
   /// True when the session observed a git branch on ANY turn of its FULL
   /// (pre-date-filter) transcript. Set before turns are sliced to a range so the
   /// by-branch report can still tell a branch-bearing Claude session (whose

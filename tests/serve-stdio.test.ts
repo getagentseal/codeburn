@@ -354,10 +354,20 @@ describe('codeburn serve --stdio', () => {
     }
   }, 60_000)
 
+  it('serves --exact-project for one request without carrying it into the next', async () => {
+    const args = ['status', '--format', 'json', '--period', 'today', '--project', '/work/atlas']
+    expect(await request(355, [...args, '--exact-project'])).toMatchObject({ ok: true })
+    expect(await request(356, args)).toMatchObject({ ok: true })
+    expect(await request(357, [...args, '--exact-project=yes'])).toMatchObject({ ok: false, refused: true })
+  }, 60_000)
+
   it('serves the desktop overview argv that leaves out the pull request list', async () => {
     const res = await request(353, ['status', '--format', 'menubar-json', '--period', 'today', '--no-timeline', '--no-optimize', '--no-pull-requests'])
     expect(res).toMatchObject({ ok: true })
     expect((JSON.parse(res['output'] as string) as { current: Record<string, unknown> }).current).not.toHaveProperty('pullRequests')
+    const full = await request(354, ['status', '--format', 'menubar-json', '--period', 'today', '--no-timeline', '--no-optimize', '--no-pull-requests', '--overview'])
+    expect(full).toMatchObject({ ok: true })
+    expect(JSON.parse(full['output'] as string)).toHaveProperty('overview.splits.model')
   }, 60_000)
 
   // `report` is the interactive dashboard on every format but json, and a TUI

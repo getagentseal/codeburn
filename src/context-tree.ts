@@ -532,17 +532,28 @@ export async function findClaudeSession(idPrefix: string): Promise<SessionRef | 
   return newestFirst(await Promise.all(matches.map(statRef)))[0] ?? null
 }
 
-// Claude Code stores an AI-generated session name as "ai-title" entries (the
-// last one is current; sessions get re-titled) and, in older sessions, as
+// Claude Code stores the name shown in its session list as "custom-title" and an
+// AI-generated one as "ai-title" entries (the last one is current; sessions get
+// re-titled) and, in older sessions, as
 // "summary" entries near the top. Scanning one tail and one head chunk finds
 // it without reading a potentially 100MB transcript.
 const TITLE_CHUNK_BYTES = 262_144
 
-function titleFromChunk(chunk: string): string {
+type Titles = { custom: string; title: string; summary: string }
+
+function titlesFromChunk(chunk: string): Titles {
+  let custom = ''
   let title = ''
   let summary = ''
   for (const line of chunk.split('\n')) {
-    if (line.includes('"type":"ai-title"')) {
+    if (line.includes('"type":"custom-title"')) {
+      try {
+        const t = (JSON.parse(line) as { customTitle?: unknown }).customTitle
+        if (typeof t === 'string' && t.trim()) custom = t
+      } catch {
+        continue
+      }
+    } else if (line.includes('"type":"ai-title"')) {
       try {
         const t = (JSON.parse(line) as { aiTitle?: unknown }).aiTitle
         if (typeof t === 'string' && t) title = t
@@ -558,7 +569,7 @@ function titleFromChunk(chunk: string): string {
       }
     }
   }
-  return title || summary
+  return { custom, title, summary }
 }
 
 export async function readChunk(filePath: string, start: number, length: number): Promise<string> {
@@ -575,9 +586,10 @@ export async function readChunk(filePath: string, start: number, length: number)
 export async function readSessionTitle(ref: SessionRef): Promise<string> {
   try {
     const tailStart = Math.max(0, ref.sizeBytes - TITLE_CHUNK_BYTES)
-    let title = titleFromChunk(await readChunk(ref.filePath, tailStart, TITLE_CHUNK_BYTES))
-    if (!title && tailStart > 0) title = titleFromChunk(await readChunk(ref.filePath, 0, TITLE_CHUNK_BYTES))
-    return title.replace(/\s+/g, ' ').trim()
+    const tail = titlesFromChunk(await readChunk(ref.filePath, tailStart, TITLE_CHUNK_BYTES))
+    // A name somebody gave long ago still counts more than one generated since.
+    const head = !tail.custom && tailStart > 0 ? titlesFromChunk(await readChunk(ref.filePath, 0, TITLE_CHUNK_BYTES)) : tail
+    return (tail.custom || head.custom || tail.title || head.title || tail.summary || head.summary).replace(/\s+/g, ' ').trim()
   } catch {
     return ''
   }

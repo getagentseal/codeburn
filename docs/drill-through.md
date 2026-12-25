@@ -78,3 +78,8 @@ category, git branch, model costs and usage, and active PR set) and canonical id
 (`projectId`, `provider`, `sessionId`). Transcripts never cross the IPC
 boundary; the report is fetched only while a selection is active, and every
 chip combination is computed client-side over the full fetched population.
+With `--id <id>` it answers with that one session.
+
+Session rows name what they can be found by: `branches`, `place` (the project
+as the Overview names it) and `opening` (the first prompt somebody typed,
+secrets hidden) for a session without a title.

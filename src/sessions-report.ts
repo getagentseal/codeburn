@@ -5,7 +5,7 @@ import { ESTIMATED_COST_LEGEND, isEstimatedCost, markEstimated } from './format.
 import { modelRowKey } from './models.js'
 import { maxOf } from './math-utils.js'
 import { isHostCall } from './providers/agent-host-session.js'
-import { callCommands, createHead, ghPrCommands, isCommit, namedPr, namedPrNumber, prNumbersIn, pushes, readPrNumbers, readsCode, reviewVerdict, roundStarts, type NamedPr } from './pr-signals.js'
+import { callCommands, createHead, ghPrCommands, isCommit, namedPr, namedPrNumber, prNumbersIn, prTitles, pushes, readPrNumbers, readsCode, reviewVerdict, roundStarts, type NamedPr } from './pr-signals.js'
 import { costBasisShares, sessionTool, sessionBillableOutputTokens, type CostBasisShares } from './session-output.js'
 import { CATEGORY_LABELS } from './types.js'
 import type { CostBasis, ProjectSummary, SessionSummary, TaskCategory } from './types.js'
@@ -16,9 +16,19 @@ export type SessionRow = {
   sessionId: string
   /// Captured human title, empty when the transcript never produced one.
   title: string
+  /// First prompt somebody typed, only without a title and only in the JSON list.
+  opening?: string
+  /// Git branches its turns ran on, in order, only in the JSON list.
+  branches?: string[]
+  /// The project as the Overview names and joins it, only in the JSON list.
+  place?: { key: string; name: string }
+  /// The account it ran under, only in the JSON list and only where another one has a session of the same id.
+  account?: string
   project: string
   provider: string
   models: string[]
+  /// What each of `models` had of `cost` and of all tokens, only in the JSON list.
+  byModel?: Record<string, { cost: number; tokens: number }>
   cost: number
   /// Portion of `cost` from calls flagged `isEstimated`; `isEstimated` is
   /// `isEstimatedCost(cost, estimatedCost)`, the marker rule every view shares.
@@ -396,6 +406,10 @@ function groupWorkUnitRows<T extends SessionRow>(rows: T[], resolution: WorkUnit
     for (const member of [root, ...children]) {
       for (const model of member.models) if (!models.includes(model)) models.push(model)
     }
+    const byModel = Object.fromEntries(models.map(model => {
+      const parts = members.flatMap(member => member.byModel?.[model] ?? [])
+      return [model, { cost: parts.reduce((total, part) => total + part.cost, 0), tokens: parts.reduce((total, part) => total + part.tokens, 0) }]
+    }))
     const cost = sum(member => member.cost)
     const estimatedCost = sum(member => member.estimatedCost)
     const inputTokens = sum(member => member.inputTokens)
@@ -416,6 +430,7 @@ function groupWorkUnitRows<T extends SessionRow>(rows: T[], resolution: WorkUnit
         ...root,
         ...(foldedEffort ? { effort: foldedEffort } : { effort: undefined }),
         models,
+        ...(root.byModel ? { byModel } : {}),
         cost,
         estimatedCost,
         isEstimated: isEstimatedCost(cost, estimatedCost, sessionCostLabel(cost)),
@@ -449,16 +464,24 @@ export function foldSubagentRows<T extends SessionRow>(rows: T[], resolution: Wo
 }
 
 /// Every session in `projects` with its subagents folded in as in the default
-/// sessions list, each row tagged with the project summary it came from. Ranked
+/// sessions list, each row tagged with the project and session summary it came from. Ranked
 /// lists (top sessions) use this so a parent's cost includes its subagents and
 /// a folded subagent never shows as its own row.
-export function foldedSessionRows(projects: ProjectSummary[]): Array<SessionRow & { summary: ProjectSummary }> {
+export function foldedSessionRows(projects: ProjectSummary[]): Array<SessionRow & { summary: ProjectSummary; session: SessionSummary }> {
   const resolution = resolveWorkUnits(projects.flatMap(summary => summary.sessions.map(session => ({
     sessionId: session.sessionId,
     provider: sessionTool(session),
     lineage: session.lineage,
   }))))
-  return foldSubagentRows(projects.flatMap(summary => aggregateSessions([summary]).map(row => ({ ...row, summary }))), resolution)
+  return foldSubagentRows(projects.flatMap(summary => aggregateSessions([summary]).map((row, i) => ({ ...row, summary, session: summary.sessions[i]! }))), resolution)
+}
+
+/// Which of those rows a session is in, -1 for none. One that worked in several folders is there once. A copy in
+/// another project or account keeps its id and has a row of its own, one whose folder changed stays one session.
+export function rowFinder(rows: ReturnType<typeof foldedSessionRows>): (session: SessionSummary) => number {
+  const identityOf = (session: SessionSummary): string => [sessionTool(session), session.source?.id, session.projectSplit?.primaryProject ?? session.project, session.sessionId].join('\0')
+  const place = new Map(rows.flatMap((row, i) => [row, ...(row.subagents ?? []) as typeof rows].map(({ session }): [string, number] => [identityOf(session), i])))
+  return session => place.get(identityOf(session)) ?? -1
 }
 
 /// The `sessions --by-work-unit` table: one row per multi-session work unit
@@ -502,6 +525,8 @@ export type PrRow = {
   url: string
   /// Short display form, `owner/repo#123` for GitHub URLs, else the URL.
   label: string
+  /// Its title as the command that opened or renamed it says. Absent when no session here did.
+  title?: string
   cost: number
   savingsUSD: number
   sessions: number
@@ -578,19 +603,29 @@ export type PrRow = {
   state: 'open' | 'draft' | 'merged' | 'closed' | null
   /// Start of each follow-up round counted in `followUpRounds`.
   followUpAt: string[]
+  /// Time of the `gh pr close` that `state` 'closed' stands for. Absent in every other state.
+  closedAt?: string
+  /// Time of the last `gh pr merge` when there were several: an earlier one may have failed.
+  lastMergeAt?: string
 }
 
 /// Why a run counts toward a PR: its description named it, it pushed the PR's
 /// head branch, a command named the PR, it opened it, or only the carried tag.
 export type PrRunLink = 'named' | 'pushed-head' | 'gh-pr' | 'opened' | 'carried'
 
-export type PrRun = {
+/// How the session list names a session: with these three a run can be opened there.
+export type PrRunSession = { sessionId: string; provider: string; project: string }
+
+export type PrRun = Partial<PrRunSession> & {
   kind: 'session' | 'subagent'
   description: string | null
   model: string | null
   costUSD: number
   at: string
   link: PrRunLink
+  /// Only in the desktop's overview answer: the session's title or first prompt, and whether its cost is a guess.
+  name?: string
+  estimated?: true
 }
 
 export type PrReviewRun = {
@@ -709,6 +744,7 @@ export type ChildFold = {
   /// last pushed by name).
   branches: Set<string>
   description: string
+  session: PrRunSession
 }
 
 function parseMs(ts: string | undefined): number {
@@ -754,6 +790,8 @@ function providerParentKey(session: SessionSummary): string {
 function rowSessionKey(session: SessionSummary): string {
   return `${linkageProvider(session)}${KEY_SEP}${session.project}${KEY_SEP}${session.sessionId}`
 }
+
+const runSession = (session: SessionSummary): PrRunSession => ({ sessionId: session.sessionId, provider: sessionTool(session), project: session.project })
 
 // Recursive canonical normalizer: sorts every OBJECT's keys so serialization is
 // order-independent, and preserves ARRAY order (the caller pre-sorts arrays whose
@@ -916,6 +954,7 @@ function buildChildFold(child: SessionSummary, index: Map<string, SessionSummary
     ...(child.agentType ? { agentType: child.agentType } : {}),
     mentioned: namedPrNumber(description),
     pushed, committed, readsCode: reads, readPrs, prNumbers, branches, description,
+    session: runSession(child),
   }
   for (const gc of index.get(providerSessionKey(child)) ?? []) {
     // Skip a descendant whose id is ambiguous (two conflicting records share it):
@@ -965,7 +1004,7 @@ const AMBIGUOUS_SPAWN_GRACE_MS = 30 * 60 * 1000
 ///      (mixed UTC offsets order correctly). Activity strictly AFTER the parent's
 ///      last timestamp is unlinked (contributes nothing); before the first turn it
 ///      carries the pre-range set (or unattributed).
-function resolveChild(parent: SessionSummary, fold: ChildFold): ResolvedChild {
+function resolveChild(parent: SessionSummary, turnStarts: readonly number[], fold: ChildFold): ResolvedChild {
   const spawnId = parent.agentSpawnLinks?.[fold.agentId]
   if (spawnId !== undefined && parent.spawnPrSets && Object.prototype.hasOwnProperty.call(parent.spawnPrSets, spawnId)) {
     const prs = parent.spawnPrSets[spawnId]!
@@ -988,8 +1027,8 @@ function resolveChild(parent: SessionSummary, fold: ChildFold): ResolvedChild {
     // `current` to the last turn's PR set.
   }
   let current: string[] | null = parent.prRefsAtRangeStart?.length ? parent.prRefsAtRangeStart : null
-  for (const turn of parent.turns) {
-    const tMs = parseMs(turnStartTs(turn))
+  for (const [i, turn] of parent.turns.entries()) {
+    const tMs = turnStarts[i]!
     if (Number.isNaN(tMs)) continue
     if (tMs <= ms) { if (turn.prRefs?.length) current = turn.prRefs }
     else break
@@ -1053,10 +1092,11 @@ export function resolveSubagentAttribution(projects: ProjectSummary[], scanComma
     const direct = index.get(k)
     if (!direct?.length) return
     const claimed = new Set<string>()               // one claimed set across all direct children
+    const turnStarts = parent.turns.map(turn => parseMs(turnStartTs(turn)))
     const resolved: ResolvedChild[] = []
     for (const child of direct) {
       if (claimed.has(child.sessionId) || selfLinks(child) || ambiguous.has(providerSessionKey(child))) continue
-      resolved.push(resolveChild(parent, buildChildFold(child, index, claimed, ambiguous, scanCommands, descriptions)))
+      resolved.push(resolveChild(parent, turnStarts, buildChildFold(child, index, claimed, ambiguous, scanCommands, descriptions)))
     }
     if (resolved.length) out.set(k, resolved)
   }
@@ -1187,9 +1227,11 @@ export function buildPrAttribution(projects: ProjectSummary[]): PrAttribution {
   // another session, so every head must be known before attributing.
   const linked = projects.flatMap(p => p.sessions.filter(s => s.prLinks?.length))
   const turnCmds = new Map<SessionSummary, TurnCommands[]>()
+  const titles: Record<string, string> = {}
   for (const session of linked) {
     const tc = turnCommands(session)
     turnCmds.set(session, tc)
+    Object.assign(titles, session.prTitles ?? prTitles(session.turns.map((turn, i) => ({ refs: turn.prRefs, prompt: turn.userMessage, commands: tc[i]!.cmds.map(({ cmd }) => cmd) }))))
     matchSessionCreates(session, tc, sig)
   }
   // ponytail: a head branch reused by two PRs maps to neither.
@@ -1284,7 +1326,7 @@ export function buildPrAttribution(projects: ProjectSummary[]): PrAttribution {
       for (const [url, c] of perUrl) {
         attributedCost += c.cost
         addTo(url, sessionKey, c.firstTs || session.firstTimestamp, c.lastTs || session.lastTimestamp, c.cost, c.savingsUSD, c.calls, c.approx, c.models, c.categories)
-        if (c.approx) sig(url).spend.push({ ms: parseMs(session.firstTimestamp), cost: c.cost, review: false, legacy: true, run: { kind: 'session', key: sessionKey, description: null, models: c.models, at: session.firstTimestamp, link: 'carried' } })
+        if (c.approx) sig(url).spend.push({ ms: parseMs(session.firstTimestamp), cost: c.cost, review: false, legacy: true, run: { ...runSession(session), kind: 'session', key: sessionKey, description: null, models: c.models, at: session.firstTimestamp, link: 'carried' } })
       }
       turnSignals(session, sessionKey, tc, turnPrs, sig)
       unattributedCost += unattributed.cost
@@ -1333,6 +1375,7 @@ export function buildPrAttribution(projects: ProjectSummary[]): PrAttribution {
       categories.sort((a, b) => b.cost - a.cost || a.name.localeCompare(b.name))
       return {
         url, label: shortenPrUrl(url),
+        ...(titles[url] ? { title: titles[url] } : {}),
         cost: r.cost, savingsUSD: r.savingsUSD,
         sessions: r.sessions.size, calls: r.calls,
         firstStarted: r.firstStarted, lastEnded: r.lastEnded,
@@ -1348,7 +1391,7 @@ export function buildPrAttribution(projects: ProjectSummary[]): PrAttribution {
   return { rows, totals: { cost: attributedCost + unattributedCost, sessions, subagentSessions, attributedCost, unattributedCost } }
 }
 
-type SpendRun = { kind: 'session' | 'subagent'; key: string; description: string | null; models: Map<string, number>; at: string; link: PrRunLink }
+type SpendRun = PrRunSession & { kind: 'session' | 'subagent'; key: string; description: string | null; models: Map<string, number>; at: string; link: PrRunLink }
 
 type PrSignals = {
   /// Each attributed share with its start time and run; `review` marks review
@@ -1390,7 +1433,7 @@ function foldSignals(s: PrSignals, url: string, fold: ChildFold, share: number, 
     : s.head && fold.branches.has(s.head) ? 'pushed-head'
     : pr && fold.prNumbers.has(pr.number) ? 'gh-pr'
     : 'carried'
-  s.spend.push({ ms: parseMs(fold.firstTs), cost, review, run: { kind: 'subagent', key: fold.agentId, description: fold.description || null, models: fold.models, at: fold.firstTs, link } })
+  s.spend.push({ ms: parseMs(fold.firstTs), cost, review, run: { ...fold.session, kind: 'subagent', key: fold.agentId, description: fold.description || null, models: fold.models, at: fold.firstTs, link } })
   if (review) s.reviews.push({ kind: 'agent', label: fold.agentType ?? 'subagent', model: topModel(fold.models), costUSD: cost, at: fold.firstTs, evidence: 'reads-pr' })
   if (pr && (fold.prNumbers.has(pr.number) || fold.mentioned === pr.number)) s.explicit = true
 }
@@ -1476,7 +1519,7 @@ function turnSignals(session: SessionSummary, sessionKey: string, tc: TurnComman
         : s.head && pushed.includes(s.head) ? 'pushed-head'
         : mentioned ? 'named'
         : 'carried'
-      s.spend.push({ ms: parseMs(at), cost: share, review: !!posted, run: { kind: 'session', key: sessionKey, description: null, models, at, link } })
+      s.spend.push({ ms: parseMs(at), cost: share, review: !!posted, run: { ...runSession(session), kind: 'session', key: sessionKey, description: null, models, at, link } })
       if (posted) s.reviews.push({ kind: 'you', label: reviewVerdict(posted.args), model: topModel(models), costUSD: share, at, evidence: 'gh-pr-review' })
       if (namesPr || mentioned) s.explicit = true
     }
@@ -1547,7 +1590,7 @@ function runList(spend: PrSignals['spend']): PrRun[] {
 // leave it unmatched.
 function rowSignals(url: string, s: PrSignals | undefined, cost: number, scan: PrCommandScan, byNumber: Map<number, string[]>): Pick<PrRow,
   'linkEvidence' | 'openedAt' | 'followUpRounds' | 'followUpPushes' | 'oneShot' | 'reviewRuns' | 'reviewCostUSD' | 'mergedAt' | 'timeToMergeMs' | 'costSplit'
-  | 'carriedUSD' | 'runList' | 'state' | 'followUpAt'> {
+  | 'carriedUSD' | 'runList' | 'state' | 'followUpAt' | 'closedAt' | 'lastMergeAt'> {
   const pr = prParts(url)
   const isRow = (number: number, repo?: string): boolean => {
     const hits = (byNumber.get(number) ?? []).filter(u => !repo || prParts(u)!.repo === repo)
@@ -1564,14 +1607,17 @@ function rowSignals(url: string, s: PrSignals | undefined, cost: number, scan: P
   const starts = tracked || pushMs.length ? roundStarts(pushMs) : null
   const followUpRounds = starts ? starts.length : null
   const events = scan.events.filter(e => isRow(e.number, e.repo) && (opened === null || e.ms >= opened))
-  const merged = Math.min(Infinity, ...events.filter(e => e.verb === 'merge').map(e => e.ms))
+  const merges = events.filter(e => e.verb === 'merge').map(e => e.ms)
+  const merged = Math.min(Infinity, ...merges)
   const mergedMs = Number.isFinite(merged) ? merged : null
   // A plain open says nothing about now (a merge by script is not seen), so
   // only a draft open counts; a reopened draft stays a draft until `gh pr ready`.
   let draft = opened !== null && !!s?.draft
   let state: PrRow['state'] = draft ? 'draft' : null
+  let closedMs = 0
   for (const e of [...events].sort((a, b) => a.ms - b.ms)) {
     if (e.verb === 'ready') draft = false
+    if (e.verb === 'close' && state !== 'closed') closedMs = e.ms
     state = e.verb === 'merge' ? 'merged' : e.verb === 'close' ? 'closed' : draft ? 'draft' : 'open'
   }
   const spend = s?.spend ?? []
@@ -1594,6 +1640,8 @@ function rowSignals(url: string, s: PrSignals | undefined, cost: number, scan: P
     runList: runList(spend),
     state,
     followUpAt: (starts ?? []).map(ms => new Date(ms).toISOString()),
+    ...(state === 'closed' ? { closedAt: new Date(closedMs).toISOString() } : {}),
+    ...(merges.length > 1 ? { lastMergeAt: new Date(Math.max(...merges)).toISOString() } : {}),
   }
 }
 

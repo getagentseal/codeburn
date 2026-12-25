@@ -9,6 +9,7 @@ import { acquireCacheRefreshLock, releaseOwnedRefreshLocksForExit } from './cach
 import { continues, rescueEntries, rescueFiles, type ConversationView, type EvictedEntry } from './history-rescue.js'
 import { parseBillingMode, type BillingMode } from './models.js'
 import { readersOf } from './tools.js'
+import { letQuestionsIn } from './held-history.js'
 import { isGrokbotMirrorPath } from './providers/grokbot.js'
 import { grokHelperUpdates } from './providers/grok-session-dir.js'
 import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, SPEEDS, type Speed, TOOL_STEP_CAUSES, CALL_FAILURES, type CallFailure, type ToolCall, type ToolStep } from './types.js'
@@ -188,11 +189,13 @@ export type CachedFile = {
   // not re-fetched again until the next day.
   retryableFailures?: number
   // Rich-session-capture, Claude session-level.
-  // `title` is the LAST `ai-title` entry's text; `prLinks` accumulates every
+  // `title` is the LAST `custom-title` entry's text (`hasCustomTitle`), else the
+  // last `ai-title`'s; `prLinks` accumulates every
   // `pr-link` entry's URL. `isSidechain` is true when any entry is a sidechain:
   // parentUuid references an intra-file entry uuid, not another session id, so it
   // cannot link sessions — only the boolean marker is reliable. All optional.
   title?: string
+  hasCustomTitle?: boolean
   prLinks?: string[]
   isSidechain?: boolean
   // Subagent-attribution linkage (Claude only). On a SIDECHAIN file,
@@ -213,7 +216,8 @@ export type CachedFile = {
   // inferring lineage from directory layout or time adjacency.
   lineage?: import('./types.js').SessionLineage
   // The provider's own record of what this source was copied from (see
-  // Provider.copyOrigin). Opaque here.
+  // Provider.copyOrigin); for Claude Code, the transcripts it left messages
+  // to that it holds a copy of. Opaque here.
   copyOrigin?: unknown
   // Local date of the first write refresh that kept this entry after its
   // source file was gone. Absent while the source is still present.
@@ -471,7 +475,11 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // and a prompt read before its reply starts its own turn.
   // background-before-copy-v1: an empty copy rules out only the saved totals that
   // may include its message, not every total of the session.
-  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1-recorded-commits-v1-printed-commits-v1-long-commands-v1-git-own-options-v1-result-flags-edit-paths-v1-recorded-effort-v1-background-calls-v1-empty-copy-v1-one-owner-v1-background-before-copy-v1',
+  // custom-title-v2: a session is named by its `custom-title`, as in Claude's own
+  // session list, and `hasCustomTitle` marks it.
+  // originals-first-v4: a message a fork copied is saved under the session it was written in,
+  // also when a first paint put that session off, and the fork's entry says which files it left messages to.
+  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1-recorded-commits-v1-printed-commits-v1-long-commands-v1-git-own-options-v1-result-flags-edit-paths-v1-recorded-effort-v1-background-calls-v1-empty-copy-v1-one-owner-v1-background-before-copy-v1-custom-title-v2-originals-first-v4',
   // reported-cost-v1: a request's recorded `cost` is kept through the cache
   // instead of being re-priced from tokens on every read.
   cline: 'worktree-project-grouping-v1-reported-cost-v1',
@@ -905,6 +913,7 @@ type IndexRow = {
 const ROW_ALWAYS = 1
 const ROW_PR = 2
 const ROW_DURABLE = 4
+const ROW_COPY = 8
 
 // A cached source that is durable on its own (CachedFile.durable). A file or
 // index row written before that stamp existed falls back to the provider's
@@ -992,7 +1001,7 @@ function rowFor(path: string, file: CachedFile): IndexRow {
     fingerprint: file.fingerprint,
     lo,
     hi,
-    flags: (file.failed || file.turns.length === 0 || anchor ? ROW_ALWAYS : 0) | (file.prLinks?.length ? ROW_PR : 0) | (file.durable ? ROW_DURABLE : 0),
+    flags: (file.failed || file.turns.length === 0 || anchor ? ROW_ALWAYS : 0) | (file.prLinks?.length ? ROW_PR : 0) | (file.durable ? ROW_DURABLE : 0) | (file.copyOrigin !== undefined ? ROW_COPY : 0),
     offset: 0,
     length: 0,
   }
@@ -1148,19 +1157,26 @@ export function cacheHiddenFingerprint(cache: SessionCache, provider: string, pa
   return hiddenOf(stateOf(cache), cache, provider)?.get(path)?.fingerprint
 }
 
-/** The hidden files that carry PR links: their entry is kept once the source is gone. */
-export function cacheHiddenPrPaths(cache: SessionCache, provider: string): string[] {
-  return [...hiddenOf(stateOf(cache), cache, provider) ?? []].flatMap(([path, row]) => (row.flags & ROW_PR) !== 0 ? [path] : [])
+/** The hidden files, those whose source is gone included: they stay until a load that sees them. */
+export function cacheHiddenPaths(cache: SessionCache, provider: string): string[] {
+  return [...hiddenOf(stateOf(cache), cache, provider)?.keys() ?? []]
 }
 
 /** The dedup keys of hidden files, per turn. A transcript parsed now can replay
  *  their message ids (a fork or resume of an old session), and the cached copy
  *  must win, as it does for every loaded month. */
-export async function loadCacheHiddenKeys(cache: SessionCache, provider: string, paths: Iterable<string>): Promise<string[][][]> {
+export const loadCacheHiddenKeys = (cache: SessionCache, provider: string, paths: Iterable<string>): Promise<Array<[path: string, keys: string[][]]>> =>
+  readHidden(cache, provider, paths, readKeyLists)
+
+/** Hidden files in full. */
+export const loadCacheHiddenFiles = (cache: SessionCache, provider: string, paths: Iterable<string>): Promise<Array<[path: string, file: CachedFile]>> =>
+  readHidden(cache, provider, paths, (dir, name, rows) => readMembersAt(join(dir, name), rows))
+
+async function readHidden<T>(cache: SessionCache, provider: string, paths: Iterable<string>, read: (dir: string, piece: string, rows: Array<[string, IndexRow]>) => Promise<Map<string, T>>): Promise<Array<[path: string, value: T]>> {
   const state = stateOf(cache)
   const hidden = hiddenOf(state, cache, provider)
   const base = state.base.get(provider)
-  const out: string[][][] = []
+  const out: Array<[path: string, value: T]> = []
   if (!hidden || !base) return out
   const byPiece = new Map<string, Array<[string, IndexRow]>>()
   for (const path of paths) {
@@ -1169,8 +1185,24 @@ export async function loadCacheHiddenKeys(cache: SessionCache, provider: string,
   }
   for (const [day, rows] of byPiece) {
     const name = base.pieces[day]
-    if (name) for (const list of (await readKeyLists(state.dir, name, rows)).values()) out.push(list)
+    if (name) out.push(...await read(state.dir, name, rows))
   }
+  return out
+}
+
+/** The `copyOrigin` of every file of `provider` that has one, by path. */
+export async function loadCacheCopyOrigins(cache: SessionCache, provider: string): Promise<Map<string, unknown>> {
+  const state = stateOf(cache)
+  const files = cache.providers[provider]?.files ?? {}
+  const base = state.base.get(provider)
+  const byPiece = new Map<string, Array<[string, IndexRow]>>()
+  for (const [path, row] of base?.rows ?? []) if ((row.flags & ROW_COPY) !== 0 && !files[path]) pushTo(byPiece, row.day, [path, row])
+  const out = new Map<string, unknown>()
+  for (const [day, rows] of byPiece) {
+    const name = base!.pieces[day]
+    if (name) for (const [path, file] of await readMembersAt(join(state.dir, name), rows)) out.set(path, file.copyOrigin)
+  }
+  for (const [path, file] of Object.entries(files)) if (file.copyOrigin !== undefined) out.set(path, file.copyOrigin)
   return out
 }
 
@@ -1539,6 +1571,7 @@ function validateCachedFile(f: unknown): f is CachedFile {
     && isOptionalString(o['canonicalProjectName'])
     && isStringArray(o['mcpInventory'])
     && isOptionalString(o['title'])
+    && isOptionalBool(o['hasCustomTitle'])
     && (o['prLinks'] === undefined || isStringArray(o['prLinks']))
     && isOptionalBool(o['isSidechain'])
     && isOptionalString(o['agentType'])
@@ -1985,6 +2018,7 @@ async function readMembersAt(path: string, rows: Array<[string, IndexRow]>, scra
     try {
       const sorted = [...rows].sort((a, b) => a[1].offset - b[1].offset)
       for (let i = 0; i < sorted.length;) {
+        await letQuestionsIn()
         const from = sorted[i]![1].offset
         let j = i + 1
         while (j < sorted.length && sorted[j]![1].offset + sorted[j]![1].length - from <= SHARD_READ_CHUNK) j++
@@ -2337,7 +2371,7 @@ async function writeFileOnce(path: string, payload: string): Promise<void> {
   await unlink(staged).catch(() => {})
 }
 
-// Returns whether `to` holds the file. A full disk ends the copy.
+// Returns whether `to` holds the file. A full disk or quota ends the copy.
 async function copyCacheFile(from: string, to: string): Promise<boolean> {
   if (existsSync(to)) return true
   const temp = `${to}.${randomBytes(8).toString('hex')}.tmp`
@@ -2347,7 +2381,7 @@ async function copyCacheFile(from: string, to: string): Promise<boolean> {
     return true
   } catch (err) {
     await unlink(temp).catch(() => {})
-    if ((err as NodeJS.ErrnoException).code === 'ENOSPC') throw err
+    if (['ENOSPC', 'EDQUOT'].includes((err as NodeJS.ErrnoException).code ?? '')) throw err
     return false
   }
 }
@@ -3444,13 +3478,13 @@ function removeOurLockSync(): void {
   } catch { /* best-effort; nothing to clean or already gone */ }
 }
 
-/** Terminate an interactive CLI after synchronously releasing both cache-lock
+/** Terminate an interactive CLI or a resident reader after synchronously releasing both cache-lock
  * families it can own. The process cannot wait for background parsing to drain,
  * but a direct exit must not make the next launch recover a stale live-pid lock. */
-export function exitAfterCacheCleanup(exitCode: number): never {
+export function exitAfterCacheCleanup(exitCode: number, exit: (code: number) => never = code => process.exit(code)): never {
   releaseOwnedRefreshLocksForExit()
   removeOurLockSync()
-  process.exit(exitCode)
+  exit(exitCode)
 }
 
 // Arm once, only while we hold the lock: on a catchable termination (Ctrl-C, or a

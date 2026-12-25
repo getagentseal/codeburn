@@ -291,6 +291,47 @@ describe('codeburn status --format menubar-json', () => {
     }
   })
 
+  it('refuses --overview where there is nothing to add it to', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codeburn-menubar-overview-'))
+    try {
+      for (const args of [['--format', 'json'], ['--format', 'menubar-json', '--days', '2026-12-01,2026-12-05']]) {
+        const run = runCli(['status', '--overview', ...args], home)
+        expect(run.status).toBe(1)
+        expect(run.stderr).toContain('--overview requires --format menubar-json and cannot be combined with --days')
+      }
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps saved answers with and without --overview apart', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codeburn-menubar-overview-saved-'))
+    try {
+      const projectDir = join(home, '.claude', 'projects', 'myapp'), at = (ago: number) => new Date(Date.now() - ago).toISOString()
+      await mkdir(projectDir, { recursive: true })
+      await writeFile(join(projectDir, 'session.jsonl'), [userLine('s1', at(120_000)), assistantLine('s1', at(60_000), 'msg-1')].join('\n'))
+      const ask = (...args: string[]) => Object.keys(JSON.parse(runCli(['status', '--format', 'menubar-json', '--period', 'week', '--no-optimize', ...args], home).stdout) as object).includes('overview')
+      expect([ask(), ask('--overview'), ask()]).toEqual([false, true, false])
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
+  it('holds this month against the same days of the last one, and the same dates against the days right before', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codeburn-menubar-overview-month-'))
+    try {
+      const projectDir = join(home, '.claude', 'projects', 'myapp')
+      await mkdir(projectDir, { recursive: true })
+      await writeFile(join(projectDir, 'session.jsonl'), ['2026-09-20', '2026-11-05', '2026-12-20'].flatMap((day, i) => [userLine('s1', `${day}T12:00:00Z`), assistantLine('s1', `${day}T12:01:00Z`, `msg-${i}`)]).join('\n'))
+      const now = { TZ: 'UTC', CODEBURN_TEST_NOW_MS: String(Date.parse('2026-12-22T12:00:00Z')) }
+      const before = (...args: string[]) => (JSON.parse(runCli(['status', '--format', 'menubar-json', '--no-optimize', '--overview', ...args], home, now).stdout) as { overview: { before: object } }).overview.before
+      expect(before('--period', 'month')).toMatchObject({ from: '2026-11-01', to: '2026-11-22' })
+      expect(before('--from', '2026-12-01', '--to', '2026-12-22')).toMatchObject({ from: '2026-11-09', to: '2026-11-30' })
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
   it('filters menubar payloads to a selected review day with --day', async () => {
     const home = await mkdtemp(join(tmpdir(), 'codeburn-menubar-day-'))
 
@@ -716,6 +757,7 @@ describe('codeburn status --format menubar-json', () => {
         '--period', 'today',
         '--provider', 'all',
         '--no-optimize',
+        '--overview',
       ], home)
 
       expect(combinedResult.status, `stderr: ${combinedResult.stderr}`).toBe(0)
@@ -801,6 +843,8 @@ describe('codeburn status --format menubar-json', () => {
         local: true,
         payload: { current: { cost: payload.current.cost } },
       })
+      expect(payload).toHaveProperty('overview')
+      expect(payload.combinedDevices![0]!.payload).not.toHaveProperty('overview')
 
       const localResult = runCli([
         'status',

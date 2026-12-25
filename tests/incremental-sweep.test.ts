@@ -10,7 +10,9 @@ import {
   clearSessionCache,
   flushPendingShardPublish,
   hasPendingShardPublish,
+  onScanProgress,
   parseAllSessions,
+  saveParseSoFar,
   setShardPublishCoalescing,
   setSweepWatchSource,
 } from '../src/parser.js'
@@ -233,6 +235,39 @@ describe('coalesced shard publication', () => {
     await flushPendingShardPublish()
     expect(hasPendingShardPublish()).toBe(false)
     expect((await claudeFiles()).sort()).toEqual([path, extra].sort())
+  })
+
+  it('leaves what is held to a parse that runs, and never loses it', async () => {
+    const path = await session('p', 's.jsonl', 1)
+    installWatcher()
+    setShardPublishCoalescing(true)
+    await parseAllSessions()
+    const extra = await session('p', 'later.jsonl', 2)
+    fake.changed = [extra]
+    await poll()
+
+    let meanwhile: Promise<void> | undefined
+    onScanProgress(() => { meanwhile ??= flushPendingShardPublish() })
+    try { await poll() } finally { onScanProgress(null) }
+    expect(meanwhile).toBeDefined()
+    await meanwhile
+    expect(await claudeFiles()).toEqual([path])
+
+    await flushPendingShardPublish()
+    expect((await claudeFiles()).sort()).toEqual([path, extra].sort())
+  })
+
+  it('is asked of a first parse that somebody ends halfway', async () => {
+    for (let i = 0; i < 4; i++) await session('p', `s${i}.jsonl`, 1)
+    let early: Promise<string[]> | undefined
+    onScanProgress(event => { if (event.kind === 'tick' && event.done > 0) early ??= saveParseSoFar().then(claudeFiles) })
+    try { await parseAllSessions() } finally { onScanProgress(null) }
+    expect(await claudeFiles()).toHaveLength(4)
+    const saved = await early
+    expect(saved!.length).toBeGreaterThan(0)
+    expect(saved!.length).toBeLessThan(4)
+    // Nobody waits for a parse that does not run.
+    await saveParseSoFar()
   })
 
   it('holds nothing when the corpus did not change', async () => {

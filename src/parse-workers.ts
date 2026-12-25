@@ -1,14 +1,16 @@
 import { availableParallelism, totalmem } from 'os'
+import { sep } from 'path'
 import { MessageChannel, Worker, type MessagePort } from 'worker_threads'
-import { loadCodexParentReplayIndex, type CodexParentReplayIndex } from './codex-fork-replay.js'
+import { billedCallsOf, type BilledCall } from './claude-background.js'
+import { loadCodexParentReplayIndex } from './codex-fork-replay.js'
 import { snapshotPricingState } from './models.js'
-import type { ClaudeFileParse } from './parser.js'
+import type { ClaudeFileParse, NotedAs } from './parser.js'
 import type { SessionSource } from './providers/types.js'
 
-// A worker holds one file's entries plus its serialized result, and the parent
-// buffers up to `pool.size` finished results while it installs one — both are in
-// this budget. A flat 256 MB was measured wrong on Codex: a 260 MB rollout peaks
-// near 430 MB per worker and scales linearly with the pool. So derive it from the
+// A worker holds one file's entries plus its serialized result, which is what this
+// budget is for; the parent keeps the results anyway. A flat 256 MB was measured
+// wrong on Codex: a 260 MB rollout peaks near 430 MB per worker and scales linearly
+// with the pool. So derive it from the
 // average pending file instead, floored at the small-transcript figure and capped
 // at 1 GB. Going over the budget is what turns a parallel parse into a swapping one.
 const MIN_PER_WORKER_RSS_BYTES = 256 * 1024 * 1024
@@ -23,6 +25,23 @@ const MIN_BYTES_PER_WORKER = 200 * 1024 * 1024
 // holding under a megabyte between them spawn threads that make the run ~5%
 // SLOWER, and the file count only starts paying for itself around 400.
 const MIN_PENDING_BYTES = 200 * 1024 * 1024
+
+/// Half of the computer is for the programs people work in. The main thread works as
+/// hard as the others, so it counts as one of the other half.
+const threadsFor = (cores: number): number => Math.max(1, Math.floor(cores / 2) - 1)
+
+let mostWorkers = Infinity
+
+/// Runs `fn` with fewer threads than usual, for reading that nobody waits for.
+export async function withParseWorkers<T>(most: number, fn: () => Promise<T>): Promise<T> {
+  const outer = mostWorkers
+  mostWorkers = most
+  try {
+    return await fn()
+  } finally {
+    mostWorkers = outer
+  }
+}
 
 export type ParseWorkerDecision = { workers: number; reason: string }
 
@@ -75,7 +94,8 @@ export function decideParseWorkers(
   // are as parallelisable as a few thousand small transcripts, and gating the
   // count on files alone would hand a 6 GB / 60-file workload a single thread.
   const workers = Math.min(
-    sys.cores - 1,
+    mostWorkers,
+    threadsFor(sys.cores),
     Math.floor(memoryBudget / perWorker),
     Math.max(
       Math.floor(pending.files / MIN_FILES_PER_WORKER),
@@ -111,30 +131,47 @@ function workerEntryUrl(): string {
 /// One whole-file parse for a worker to run. Both kinds carry exactly what the
 /// serial per-file parse takes, so the worker can run that same function.
 export type ParseJob =
-  | { kind: 'claude'; filePath: string }
+  | { kind: 'claude'; filePath: string; noted?: NotedAs }
   | { kind: 'codex'; source: SessionSource }
 
 export type ParseWorkerResult<T> =
-  | { ok: true; parsed: T | null }
+  /// `size` is how many characters it came as.
+  | { ok: true; parsed: T | null; size: number }
   | { ok: false; error: string }
 
 export type ClaudeWorkerParse = ClaudeFileParse & { msgIds: string[]; path: string }
 
-type Task = { job: ParseJob; resolve: (r: ParseWorkerResult<unknown>) => void }
+/// Hears how many bytes of a file were read since the last time, while it is parsed.
+type Heard = (bytes: number) => void
+type Task = { job: ParseJob; read?: Heard; resolve: (r: ParseWorkerResult<unknown>) => void }
 
-type WorkerMessage = { json?: string | null; error?: string }
+/// `read` comes in between, everything else ends the job.
+export type WorkerMessage = { json?: string | null; error?: string; read?: number }
 
-export type ParentReplayRequest = { id: number; args: Parameters<typeof loadCodexParentReplayIndex> }
-export type ParentReplayReply = { id: number; index?: CodexParentReplayIndex | null; error?: string }
+/// What a worker asks the parent thread for, because the parent has it already or reads it once for all of them.
+export type ParentQuestion =
+  | { about: 'codex-replay'; args: Parameters<typeof loadCodexParentReplayIndex> }
+  | { about: 'subagent-calls'; filePaths: string[] }
+export type ParentRequest = { id: number; question: ParentQuestion }
+export type ParentReply = { id: number; answer?: unknown; error?: string }
 
-function serveParentReplay(port: MessagePort): void {
-  port.on('message', ({ id, args }: ParentReplayRequest) => {
-    loadCodexParentReplayIndex(...args).then(
-      index => port.postMessage({ id, index } satisfies ParentReplayReply),
-      (err: unknown) => port.postMessage({ id, error: err instanceof Error ? err.message : String(err) } satisfies ParentReplayReply),
-    )
-  })
-  port.unref()
+/// The folder of the session a subagent's transcript lies in: `<session>/subagents/**/agent-x.jsonl` is filed beside `<session>.jsonl`.
+export function sessionFolderOf(filePath: string): string | undefined {
+  const at = filePath.lastIndexOf(`${sep}subagents${sep}`)
+  return at < 0 ? undefined : filePath.slice(0, at)
+}
+
+/// The order to parse files in, as indexes: a session's subagents before the session, whose parse asks for their calls.
+export function subagentsFirst(filePaths: readonly string[]): number[] {
+  const subagents = new Map<string, number[]>()
+  for (const [i, filePath] of filePaths.entries()) {
+    const folder = sessionFolderOf(filePath)
+    if (!folder) continue
+    const session = `${folder}.jsonl`, mine = subagents.get(session)
+    if (mine) mine.push(i)
+    else subagents.set(session, [i])
+  }
+  return [...new Set(filePaths.flatMap((filePath, i) => [...subagents.get(filePath) ?? [], i]))]
 }
 
 export class ParseWorkerPool {
@@ -142,7 +179,8 @@ export class ParseWorkerPool {
   private readonly idle: Worker[] = []
   private readonly inflight = new Map<Worker, Task>()
   private readonly queue: Task[] = []
-  private readonly replayPorts: MessagePort[] = []
+  private readonly answerPorts: MessagePort[] = []
+  private readonly subagentParses = new Map<string, Promise<ParseWorkerResult<ClaudeWorkerParse>>>()
   private closed = false
 
   constructor(size: number) {
@@ -151,10 +189,10 @@ export class ParseWorkerPool {
     try {
       for (let i = 0; i < size; i++) {
         const { port1, port2 } = new MessageChannel()
-        serveParentReplay(port1)
-        this.replayPorts.push(port1)
-        const worker = new Worker(boot.source, { eval: boot.eval, workerData: { ...workerData, replayPort: port2 }, transferList: [port2] })
-        worker.on('message', (msg: WorkerMessage) => this.settle(worker, msg))
+        this.answerOn(port1)
+        this.answerPorts.push(port1)
+        const worker = new Worker(boot.source, { eval: boot.eval, workerData: { ...workerData, parentAnswers: port2 }, transferList: [port2] })
+        worker.on('message', (msg: WorkerMessage) => msg.read === undefined ? this.settle(worker, msg) : this.inflight.get(worker)?.read?.(msg.read))
         worker.on('error', (err: Error) => this.settle(worker, { error: err.message }, true))
         worker.on('exit', () => this.drop(worker))
         this.workers.push(worker)
@@ -162,7 +200,7 @@ export class ParseWorkerPool {
       }
     } catch (err) {
       for (const w of this.workers) void w.terminate()
-      for (const p of this.replayPorts) p.close()
+      for (const p of this.answerPorts) p.close()
       this.workers.length = 0
       this.idle.length = 0
       throw err
@@ -176,15 +214,41 @@ export class ParseWorkerPool {
   /// Parse one file off-thread. Never rejects: a worker-side failure (or a dead
   /// pool) comes back as `ok: false` so the caller can fall back to an in-process
   /// parse and never lose a file to a crashed thread.
-  submit<T>(job: ParseJob): Promise<ParseWorkerResult<T>> {
-    return new Promise<ParseWorkerResult<T>>((resolve) => {
+  submit<T>(job: ParseJob, read?: Heard): Promise<ParseWorkerResult<T>> {
+    const result = new Promise<ParseWorkerResult<T>>((resolve) => {
       if (this.closed || this.workers.length === 0) {
         resolve({ ok: false, error: 'parse worker pool unavailable' })
         return
       }
-      this.queue.push({ job, resolve: resolve as (r: ParseWorkerResult<unknown>) => void })
+      this.queue.push({ job, read, resolve: resolve as (r: ParseWorkerResult<unknown>) => void })
       this.pump()
     })
+    if (job.kind === 'claude' && sessionFolderOf(job.filePath)) {
+      this.subagentParses.set(job.filePath, result as Promise<ParseWorkerResult<unknown>> as Promise<ParseWorkerResult<ClaudeWorkerParse>>)
+    }
+    return result
+  }
+
+  private answerOn(port: MessagePort): void {
+    port.on('message', ({ id, question }: ParentRequest) => {
+      const answer = question.about === 'codex-replay' ? loadCodexParentReplayIndex(...question.args) : this.subagentCalls(question.filePaths)
+      answer.then(
+        answer => port.postMessage({ id, answer } satisfies ParentReply),
+        (err: unknown) => port.postMessage({ id, error: err instanceof Error ? err.message : String(err) } satisfies ParentReply),
+      )
+    })
+    port.unref()
+  }
+
+  /// Null for a file no thread has begun: the asking thread may be the only one that could, so waiting might never end.
+  private subagentCalls(filePaths: string[]): Promise<Array<BilledCall[] | null>> {
+    const queued = new Set(this.queue.map(({ job }) => job.kind === 'claude' ? job.filePath : undefined))
+    return Promise.all(filePaths.map(async filePath => {
+      const parse = queued.has(filePath) ? undefined : this.subagentParses.get(filePath)
+      this.subagentParses.delete(filePath)
+      const result = await parse
+      return result?.ok && result.parsed ? billedCallsOf(result.parsed.turns) : null
+    }))
   }
 
   async close(): Promise<void> {
@@ -193,7 +257,7 @@ export class ParseWorkerPool {
     this.queue.length = 0
     for (const task of pending) task.resolve({ ok: false, error: 'parse worker pool closed' })
     await Promise.all(this.workers.map(w => w.terminate()))
-    for (const p of this.replayPorts) p.close()
+    for (const p of this.answerPorts) p.close()
     this.workers.length = 0
     this.idle.length = 0
     this.inflight.clear()
@@ -213,7 +277,7 @@ export class ParseWorkerPool {
     this.inflight.delete(worker)
     if (task) {
       if (msg.error !== undefined) task.resolve({ ok: false, error: msg.error })
-      else task.resolve({ ok: true, parsed: msg.json == null ? null : JSON.parse(msg.json) })
+      else task.resolve({ ok: true, parsed: msg.json == null ? null : JSON.parse(msg.json), size: msg.json?.length ?? 0 })
     }
     if (fatal) return
     if (!this.closed) {
@@ -242,24 +306,51 @@ export class ParseWorkerPool {
   }
 }
 
+/// How many characters of parsed files may wait for a file before them. A session can be as large as thousands of others
+/// together, and with fewer allowed to wait all other threads stood idle behind it.
+const MOST_WAITING = 512 * 1024 * 1024
+
 /// Yield results for `jobs` in the SAME order they were given, no matter which
-/// worker finishes first. Keeps exactly `pool.size` files in flight, so at most
-/// that many parsed results are buffered while the caller installs one.
+/// worker finishes first. `order` is the order to parse them in, and `read`
+/// hears how far each is: the bytes read since the last time, null at its end.
 export async function* parseFilesInOrder<T>(
   pool: ParseWorkerPool,
   jobs: readonly ParseJob[],
+  { order = [...jobs.keys()], read }: { order?: readonly number[]; read?: (job: number, bytes: number | null) => void } = {},
 ): AsyncGenerator<ParseWorkerResult<T>, void, void> {
-  const inflight: Array<Promise<ParseWorkerResult<T>>> = []
-  let next = 0
-  const fill = (): void => {
-    while (inflight.length < Math.max(1, pool.size) && next < jobs.length) {
-      inflight.push(pool.submit<T>(jobs[next++]!))
+  const results = new Map<number, Promise<ParseWorkerResult<T>>>()
+  const sizeOf = (result: ParseWorkerResult<T>): number => result.ok ? result.size : 0
+  const isStarted = new Set<number>()
+  let place = 0, running = 0, waiting = 0
+  const start = (job: number): void => {
+    const result = pool.submit<T>(jobs[job]!, bytes => read?.(job, bytes))
+    isStarted.add(job)
+    results.set(job, result)
+    running++
+    void result.then(result => {
+      running--
+      waiting += sizeOf(result)
+      read?.(job, null)
+      goOn()
+    })
+  }
+  // Every thread has a file to go on with, so that none waits for the next one in line.
+  const goOn = (): void => {
+    for (; place < order.length && running < pool.size * 2 && waiting < MOST_WAITING; place++) {
+      if (!isStarted.has(order[place]!)) start(order[place]!)
     }
   }
-  fill()
-  for (let i = 0; i < jobs.length; i++) {
-    const result = await inflight.shift()!
-    fill()
-    yield result
+  try {
+    for (const job of jobs.keys()) {
+      goOn()
+      // It is needed now, however much waits for it.
+      if (!isStarted.has(job)) start(job)
+      const result = await results.get(job)!
+      results.delete(job)
+      waiting -= sizeOf(result)
+      yield result
+    }
+  } finally {
+    place = order.length
   }
 }

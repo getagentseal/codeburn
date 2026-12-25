@@ -3,7 +3,7 @@ import { appendFile, mkdtemp, mkdir, writeFile, rm } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
 
-import { clearSessionCache, filterProjectsByName, mergeProjectSplits, parseAllSessions } from '../src/parser.js'
+import { clearSessionCache, filterProjectsByDateRange, filterProjectsByName, mergeProjectSplits, parseAllSessions } from '../src/parser.js'
 import { aggregateSessions } from '../src/sessions-report.js'
 import { aggregateProjectsIntoDays } from '../src/day-aggregator.js'
 import { countSessions } from '../src/session-output.js'
@@ -48,6 +48,39 @@ async function writeSession(lines: string[]): Promise<string> {
 const byPath = (projects: ProjectSummary[]) => Object.fromEntries(projects.map(p => [p.projectPath, p]))
 
 describe('Claude per-call cwd', () => {
+  it('takes the pull request it works on along to the next project', async () => {
+    const link = { type: 'pr-link', sessionId: 's1', timestamp: '2099-05-20T10:00:02.000Z', prUrl: 'https://github.com/acme/app/pull/7', prNumber: 7, prRepository: 'acme/app' }
+    await writeSession([
+      user('start', HOME, '2099-05-20T10:00:00.000Z'), assistant('m1', HOME, '2099-05-20T10:00:01.000Z', 9_000_000), JSON.stringify(link),
+      user('next', APP, '2099-06-01T12:00:00.000Z'), assistant('m2', APP, '2099-06-01T12:00:01.000Z', 2_000_000),
+    ])
+    const running = (projects: ProjectSummary[]) => projects.flatMap(p => p.sessions).map(s => s.prRefsAtRangeStart)
+    const whole = await parseAllSessions({ ...RANGE, start: new Date('2099-01-01T00:00:00.000Z') }, 'claude')
+    clearSessionCache()
+    const alone = await parseAllSessions(RANGE, 'claude')
+    expect(running(alone)).toEqual([[link.prUrl]])
+    expect(running(filterProjectsByDateRange(whole, RANGE))).toEqual(running(alone))
+  })
+
+  it('belongs to the project that led in the days that are looked at', async () => {
+    await writeSession([
+      user('start', HOME, '2099-05-20T10:00:00.000Z'), assistant('m1', HOME, '2099-05-20T10:00:01.000Z', 9_000_000),
+      user('more', HOME, '2099-06-01T10:00:00.000Z'), assistant('m2', HOME, '2099-06-01T10:00:01.000Z', 1_000_000),
+      user('next', APP, '2099-06-01T12:00:00.000Z'), assistant('m3', APP, '2099-06-01T12:00:01.000Z', 2_000_000),
+    ])
+    const LATE = { ...RANGE, start: new Date('2099-06-01T11:00:00.000Z') }
+    const splits = (projects: ProjectSummary[]) => projects.map(p => [p.projectPath, p.sessions.map(s => s.projectSplit)])
+    const rows = (projects: ProjectSummary[]) => mergeProjectSplits(projects).map(p => [p.projectPath, p.sessions.map(s => [s.project, s.apiCalls])])
+    const whole = await parseAllSessions({ ...RANGE, start: new Date('2099-01-01T00:00:00.000Z') }, 'claude')
+    expect(rows(whole)).toMatchObject([[HOME, [[expect.any(String), 3]]]])
+    for (const range of [RANGE, LATE]) {
+      clearSessionCache()
+      const alone = await parseAllSessions(range, 'claude'), cut = filterProjectsByDateRange(whole, range)
+      expect(splits(cut)).toEqual(splits(alone))
+      expect(rows(cut)).toEqual(rows(alone))
+    }
+  })
+
   it('splits a session that moved folders by call, keeping totals, turns and the session count whole', async () => {
     await writeSession([
       user('start', HOME, '2099-06-01T10:00:00.000Z'),

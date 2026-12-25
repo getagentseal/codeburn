@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { aggregateModelEfficiency, buildRetryTax } from '../src/model-efficiency.js'
+import { aggregateModelEfficiency, buildRetryTax, reworkByWork } from '../src/model-efficiency.js'
 import type { ClassifiedTurn, ParsedApiCall, ProjectSummary, SessionSummary } from '../src/types.js'
 
 function call(model: string, costUSD = 1): ParsedApiCall {
@@ -29,13 +29,13 @@ function call(model: string, costUSD = 1): ParsedApiCall {
   }
 }
 
-function turn(model: string, opts: { hasEdits?: boolean; retries?: number; costUSD?: number } = {}): ClassifiedTurn {
+function turn(model: string, opts: { hasEdits?: boolean; retries?: number; costUSD?: number; category?: ClassifiedTurn['category'] } = {}): ClassifiedTurn {
   return {
     userMessage: '',
     assistantCalls: [call(model, opts.costUSD ?? 1)],
     timestamp: '2026-05-05T00:00:00Z',
     sessionId: 's1',
-    category: 'coding',
+    category: opts.category ?? 'coding',
     retries: opts.retries ?? 0,
     hasEdits: opts.hasEdits ?? true,
   }
@@ -176,5 +176,37 @@ describe('buildRetryTax', () => {
       expect(m.retries).toBeGreaterThanOrEqual(m.retriedTurns)
       expect(m.retries === 0).toBe(m.retriedTurns === 0)
     }
+  })
+})
+
+describe('reworkByWork', () => {
+  const projects = [project([
+    turn('claude-sonnet-4-5', { retries: 3, costUSD: 10, category: 'coding' }),
+    turn('claude-opus-4-6', { retries: 1, costUSD: 4, category: 'coding' }),
+    turn('claude-opus-4-6', { retries: 0, costUSD: 20, category: 'coding' }),
+    turn('claude-sonnet-4-5', { retries: 2, costUSD: 30, category: 'debugging' }),
+    turn('claude-sonnet-4-5', { retries: 0, costUSD: 7, category: 'refactoring' }),
+    turn('claude-sonnet-4-5', { retries: 2, costUSD: 50, category: 'exploration', hasEdits: false }),
+  ])]
+
+  it('files each edit turn under its kind of work, the most expensive rework first', () => {
+    expect(reworkByWork(projects)).toEqual([
+      { category: 'debugging', name: 'Debugging', editTurns: 1, retriedTurns: 1, retries: 2, taxUSD: 30 },
+      { category: 'coding', name: 'Coding', editTurns: 3, retriedTurns: 2, retries: 4, taxUSD: 14 },
+    ])
+  })
+
+  it('adds up to the retry tax', () => {
+    const tax = buildRetryTax(aggregateModelEfficiency(projects).values()), rows = reworkByWork(projects)
+    expect(rows.reduce((sum, row) => sum + row.taxUSD, 0)).toBe(tax.totalUSD)
+    expect(rows.reduce((sum, row) => sum + row.retries, 0)).toBe(tax.retries)
+    expect(rows.reduce((sum, row) => sum + row.retriedTurns, 0)).toBe(tax.editTurns)
+  })
+
+  it('says how many edits each model made and how many of them were redone', () => {
+    expect(buildRetryTax(aggregateModelEfficiency(projects).values()).byModel).toMatchObject([
+      { name: 'Sonnet 4.5', editTurns: 3, retriedTurns: 2 },
+      { name: 'Opus 4.6', editTurns: 2, retriedTurns: 1 },
+    ])
   })
 })

@@ -36,8 +36,8 @@ function fullSession(primary: boolean): SessionSummary {
     parentSessionId: 'parent', agentId: 'x', agentSpawnLinks: { y: 'toolu_1' }, spawnPrSets: { toolu_1: ['https://github.com/o/r/pull/1'] },
     ambiguousSpawnAgentIds: ['z'], firstTimestamp: TS, lastTimestamp: TS, totalCostUSD: 1, totalSavingsUSD: 0, totalEstimatedCostUSD: 0,
     totalInputTokens: 10, totalOutputTokens: 5, totalReasoningTokens: 0, totalCacheReadTokens: 0, totalCacheWriteTokens: 0,
-    apiCalls: 1, turns: [{ ...turn }], prLinks: ['https://github.com/o/r/pull/1'], prRefsAtRangeStart: ['https://github.com/o/r/pull/1'],
-    title: 't', everHadBranch: true, projectSplit: { primaryProject: 'p', primaryProjectPath: '/tmp/p', primary },
+    apiCalls: 1, turns: [{ ...turn }], prLinks: ['https://github.com/o/r/pull/1'], prRefsAtRangeStart: ['https://github.com/o/r/pull/1'], prTitles: { 'https://github.com/o/r/pull/1': 't' },
+    title: 't', openingPrompt: 'o', everHadBranch: true, projectSplit: { primaryProject: 'p', primaryProjectPath: '/tmp/p', primary },
     modelBreakdown: {}, toolBreakdown: {}, mcpBreakdown: {}, bashBreakdown: {},
     categoryBreakdown: {} as SessionSummary['categoryBreakdown'], skillBreakdown: {}, subagentBreakdown: {},
     mcpInventory: ['mcp__a__b'], lineage: { role: 'child', parentSessionId: 'parent', evidence: 'provider-recorded' },
@@ -58,9 +58,9 @@ describe('a rebuilt session keeps every field of the original', () => {
   })
 
   const rebuilds: Array<[string, () => SessionSummary, string[]]> = [
-    ['date range', () => filterProjectsByDateRange([project('p', fullSession(true))], { start: new Date('2026-07-01T00:00:00Z'), end: new Date('2026-07-02T00:00:00Z') })[0]!.sessions[0]!, []],
-    ['day selection', () => filterProjectsByDays([project('p', fullSession(true))], new Set(['2026-07-01']))[0]!.sessions[0]!, []],
-    ['call filter', () => filterProjectsByCall([project('p', fullSession(true))], () => true)[0]!.sessions[0]!, []],
+    ['date range', () => filterProjectsByDateRange([project('p', fullSession(true)), project('q', fullSession(false))], { start: new Date('2026-07-01T00:00:00Z'), end: new Date('2026-07-02T00:00:00Z') })[0]!.sessions[0]!, []],
+    ['day selection', () => filterProjectsByDays([project('p', fullSession(true)), project('q', fullSession(false))], new Set(['2026-07-01']))[0]!.sessions[0]!, []],
+    ['call filter', () => filterProjectsByCall([project('p', fullSession(true)), project('q', fullSession(false))], () => true)[0]!.sessions[0]!, []],
     // A rejoined session is one record again, so it is no longer a split.
     ['project split rejoin', () => mergeProjectSplits([project('p', fullSession(true)), project('q', fullSession(false))]).flatMap(p => p.sessions)[0]!, ['projectSplit']],
   ]

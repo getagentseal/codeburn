@@ -8,8 +8,8 @@ import { getCodeburnCacheDir } from './cache-dir.js'
 // per file and per file version so a period becomes a walk over stored facts.
 // The facts are computed when written, so a change to any rule that produces
 // them must bump this number, or old facts keep answering under the new rule:
-//   corrections: scanFileCorrections, extractText, SELF_CORRECTION_PATTERNS (compare-stats.ts)
-//   optimize: scanFileRecord, compactOptimizeInput and the tool sets it reads,
+//   corrections: scanFileCorrections, correctionNotes, extractText, SELF_CORRECTION_PATTERNS (compare-stats.ts)
+//   optimize: scanFileRecord, recordNotes, compactOptimizeInput and the tool sets it reads,
 //     commandNames, the opener rules, storeScan/loadScan and their caps
 //     (optimize.ts), isReadShapedBashCommand and maskForSplitting (bash-utils.ts),
 //     parseJsonlLine/parseLargeJsonl (parser.ts)
@@ -25,10 +25,9 @@ const HEAD_BYTES = 4096
 // older file that grows is simply read again in full.
 const RESUMABLE_AGE_MS = 24 * 60 * 60 * 1000
 
-type FactRow<T> = {
+export type FileVersion = { size: number; mtimeMs: number }
+type FactRow<T> = FileVersion & {
   path: string
-  size: number
-  mtimeMs: number
   /// The byte after the last complete line read, where a resumed read starts.
   offset: number
   head: string
@@ -106,8 +105,14 @@ export async function fileFacts<T>(
     resume = { fromOffset: row.offset, facts: row.facts }
   }
   const pass = await scan(resume)
-  const mayGrow = Date.now() - mtimeMs < RESUMABLE_AGE_MS
-  const head = resume ? row!.head : mayGrow ? await headDigest(filePath) : ''
-  if (head !== null) await writeRow(target, { path: filePath, size, mtimeMs, offset: pass.offset, head, facts: pass.facts })
+  await keepFacts(kind, filePath, { size, mtimeMs }, pass, resume && row!.head)
   return pass.facts
+}
+
+/// Stores what a pass over this version of a file yielded. `head` is the digest
+/// of its first bytes, when that is known already.
+export async function keepFacts<T>(kind: string, filePath: string, { size, mtimeMs }: FileVersion, { facts, offset }: FactsPass<T>, head?: string): Promise<void> {
+  const mayGrow = Date.now() - mtimeMs < RESUMABLE_AGE_MS
+  const digest = head ?? (mayGrow ? await headDigest(filePath) : '')
+  if (digest !== null) await writeRow(factPath(kind, filePath), { path: filePath, size, mtimeMs, offset, head: digest, facts })
 }

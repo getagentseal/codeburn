@@ -17,6 +17,7 @@ Run `codeburn` for the dashboard, or use a subcommand below. Most commands also 
 | `codeburn report --from 2026-04-01 --to 2026-04-10` | An exact date range |
 | `codeburn report --format json` | Full dashboard data as JSON, printed to stdout |
 | `codeburn report --refresh 60` | Auto-refresh every 60s (the minimum and default; `--refresh 0` disables) |
+| `codeburn --classic` | The previous dashboard |
 
 **Status & export**
 
@@ -99,7 +100,34 @@ Sync sends token counts, costs, models, and projects, never prompts or code. Thi
 
 DeepSeek and GLM/Z.ai rows carry a Peak / Off-peak column when their calls have usable timestamps. The split is a consumption report, not a repricing: both amounts are shares of the stored list-rate cost, so they always add up to the Cost column. DeepSeek peak hours are Mon–Fri 01:00–04:00 and 06:00–10:00 UTC (excluding Chinese public holidays), and their bill discounts off-peak usage to 0.5x. GLM/Z.ai peak hours are Mon–Fri 14:00–18:00 Singapore time, and the 0.5x off-peak discount applies to plan credits. Only first-party routes are split (`dsh` for DeepSeek, `zcode` for Z.ai): the same model reached through a gateway does not carry the vendor discount, and provider-billed costs are left alone.
 
-Left/right arrow keys switch between Today, 7 Days, 30 Days, Month, 6 Months, and Lifetime (use `--from` / `--to` for an exact historical window). Up/down scroll the full dashboard one line, Page Up/Page Down move one screen, and Home/End jump to either end. The main Daily Activity panel shows at least 10 dates from scrollable full history: use `j`/`k` to move one day, Shift+Space/Space to page, and `g`/`G` to jump to either end. Panels flow in the same order across three columns at maximum width, two at medium width, and one when narrow. In the three-column layout, all columns widen equally by one character for every three additional terminal columns until the dashboard reaches the lesser of 256 characters or the widest renderable source row. Press `q` to quit, `1` `2` `3` `4` `5` `6` as period shortcuts, `c` to open model comparison, or `o` to open optimize. Mouse-wheel scrolling is off so that click and drag still selects text for copying; press `m` to turn the wheel on for the rest of the run. Today, 7 Days, and concrete-day views refresh in place at most once per minute by default (`--refresh 0` to disable) without changing the active view or scroll position. The heavier aggregate views remain static between deliberate navigation changes. The dashboard also shows average cost per session and the five most expensive sessions across all projects.
+### In the terminal
+
+`codeburn` opens on today, or on the last 7 days while today is empty. The very first start reads your history once: the last 30 days open first, 6 months and Lifetime follow when they are read. Later starts show today first.
+
+| Key | What it does |
+|-----|--------------|
+| `w` `i` `s` `e` `l` `o` `c` | Overview, Live, Sessions, Breakdown, Plans, Optimize, Compare |
+| Left, Right or `1` to `6` | Today, 7 days, 30 days, This month, 6 months, Lifetime (use `--from` / `--to` for an exact range) |
+| `d` | One day. Left and Right then go from day to day |
+| `j` `k` or Up, Down | Choose a row. `Enter` opens it, `Esc` or `b` goes back |
+| `Tab` | The next panel |
+| `Space`, Page Up, Page Down, Home, End, `g`, `G` | Scroll |
+| `/` | Find a page, project, model, session or action |
+| `p` | One tool, on every page |
+| `u` | Cost or tokens |
+| `v` | The next tab of a page |
+| `x` | Sort the list on Sessions |
+| `h` | Hide or show panels |
+| `t` | Colors |
+| `f` | Apply the chosen fix on Optimize |
+| `r` | Read the plan limits again |
+| `m` | Mouse on or off. While it is on, hold Shift to select text (Option in iTerm2, Fn in Terminal on a Mac) |
+| `?` | All keys |
+| `q` | Quit |
+
+Everything can be clicked, and the wheel scrolls the panel under the mouse. The layout follows the size of the window. Colors follow the background of your terminal, and `NO_COLOR=1` turns them off. What is on screen is read again once a minute (`--refresh 0` turns that off).
+
+`codeburn --classic` opens the previous dashboard. `today`, `month` and `report` take `--classic` too. A screen reader (`INK_SCREEN_READER=true`) and `TERM=dumb` get it without asking.
 
 ## Your month at a glance
 

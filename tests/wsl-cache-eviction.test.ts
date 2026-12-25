@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mkdtemp, mkdir, rm, writeFile } from 'fs/promises'
-import { join } from 'path'
+import { basename, join } from 'path'
 import { tmpdir } from 'os'
 
 import { CACHE_VERSION, computeEnvFingerprint, loadCache, saveCache, type CachedFile, type SessionCache } from '../src/session-cache.js'
@@ -136,6 +136,19 @@ describe('a stopped WSL distro is an offline root, not a deleted file (#1059)', 
     const after = await loadCache()
     const files = Object.keys(after.providers['claude']?.files ?? {})
     expect(files).not.toContain(WSL_PATH)
+  })
+
+  it('leaves its messages to a fork when it is deleted while its home is active', async () => {
+    await writeFile(join(tmpDir, 'claude', 'projects', '-home-me-live', 'fork.jsonl'), JSON.stringify({
+      type: 'assistant', sessionId: 'wsl-session', timestamp: '2099-05-01T10:00:00.000Z', cwd: '/home/me/live',
+      message: { id: 'dedup-sess-wsl', type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content: [], usage: { input_tokens: 100, output_tokens: 50 } },
+    }) + '\n')
+    const holders = async () => (await parseAllSessions(dayRange('2099-05-01'), 'claude'))
+      .flatMap(p => p.sessions).filter(s => s.turns.some(t => t.assistantCalls.some(c => c.deduplicationKey === 'dedup-sess-wsl'))).map(s => s.sessionId)
+    expect(await holders()).toEqual([basename(WSL_PATH, '.jsonl')])
+    setWslHomes(['\\\\wsl$\\Ubuntu\\home\\me'])
+    clearSessionCache()
+    expect(await holders()).toEqual(['fork'])
   })
 
   it('keeps historical WSL usage while off disables discovery and UNC access', async () => {

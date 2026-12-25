@@ -1,5 +1,6 @@
 import { normalizeContentBlocks } from './content-utils.js'
 import { calculateCost } from './models.js'
+import type { CachedTurn } from './session-cache.js'
 import type { ClassifiedTurn, JournalEntry, ParsedApiCall } from './types.js'
 
 // Claude Code bills calls it never writes to a transcript (auto mode checks,
@@ -14,6 +15,9 @@ const BACKGROUND_KEY_PREFIX = 'claude-background:'
 export function isBackgroundKey(key: string | undefined): boolean {
   return key?.startsWith(BACKGROUND_KEY_PREFIX) ?? false
 }
+
+/// What a saved total is compared with.
+export type BilledCall = Pick<ParsedApiCall, 'model' | 'usage' | 'cacheCreationOneHourTokens' | 'timestamp' | 'deduplicationKey'>
 
 const KINDS = ['input', 'output', 'cacheRead', 'cacheWrite', 'cacheWrite1h', 'webSearch'] as const
 type Usage = Record<typeof KINDS[number], number>
@@ -33,7 +37,7 @@ function add(to: UsageByModel, model: string, usage: Usage): void {
   to.set(modelId(model), sum)
 }
 
-function addCall(to: UsageByModel, call: ParsedApiCall): void {
+function addCall(to: UsageByModel, call: BilledCall): void {
   add(to, call.model, {
     input: call.usage.inputTokens,
     output: call.usage.outputTokens,
@@ -122,6 +126,13 @@ function hiddenCall(key: string, model: string, usage: Usage, after: ParsedApiCa
   }
 }
 
+/// The calls of a parsed transcript that a saved total is compared with.
+export function billedCallsOf(turns: CachedTurn[]): BilledCall[] {
+  return turns.flatMap(turn => turn.calls)
+    .filter(call => !isBackgroundKey(call.deduplicationKey))
+    .map(({ model, timestamp, deduplicationKey, usage }) => ({ model, timestamp, deduplicationKey, usage, cacheCreationOneHourTokens: usage.cacheCreationOneHourTokens }))
+}
+
 /// The hidden usage each `cost-state` entry reveals, one call per model, keyed by
 /// that entry; `callsAt` holds each entry's recorded calls. A later total adds only what earlier ones had not shown. The rows
 /// carry no time, so a call takes the time of the last reply before its row.
@@ -129,7 +140,7 @@ export function backgroundCalls(
   sessionId: string,
   entries: JournalEntry[],
   callsAt: ParsedApiCall[][],
-  subagentCalls: ParsedApiCall[],
+  subagentCalls: BilledCall[],
 ): Map<JournalEntry, ParsedApiCall[]> {
   const out = new Map<JournalEntry, ParsedApiCall[]>()
   const own: UsageByModel = new Map()

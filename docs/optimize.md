@@ -173,7 +173,7 @@ Findings are ranked by urgency (impact weighted against observed waste) and roll
 
 ## Dashboard shortcut
 
-You can also open it inline from the dashboard: press `o` when a finding count appears in the status bar, `b` to return.
+You can also open it from the dashboard: press `o`, choose a finding with Up and Down, press `f` to fix one that CodeBurn can fix by itself, and `b` to return.
 
 ## When results get checked
 

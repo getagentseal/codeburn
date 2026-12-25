@@ -8,20 +8,21 @@ import { homedir } from 'os'
 
 import { isReadShapedBashCommand } from './bash-utils.js'
 import { isBackgroundKey } from './claude-background.js'
+import { CURSOR_IMPORT_KEY_PREFIX } from './cursor-import.js'
 import { fileFacts, type FactsPass } from './scan-facts.js'
 import { EDIT_TOOLS } from './classifier.js'
 import { foldParsedLine, readSessionLines, readSessionFileSync } from './fs-utils.js'
 import { discoverAllSessions, providerDisplayName } from './providers/index.js'
 import { parseJsonlLine, shouldSkipLine } from './parser.js'
 import type { DateRange, ParsedApiCall, ProjectSummary, SessionSummary } from './types.js'
-import { billableOutputTokens, cacheWriteCostPerToken, calculateCost, getModelCosts, getShortModelName, pricingModelAt, type ModelCosts } from './models.js'
+import { billableOutputTokens, cacheWriteCostPerToken, calculateCost, getModelCosts, getShortModelName, hasNoPrice, pricingModelAt, type ModelCosts } from './models.js'
 import { formatCost } from './currency.js'
 import { formatTokens } from './format.js'
 import { detectOneHourCacheUnused } from './optimize-one-hour-cache.js'
 import { recommendModelDefault, type ModelDefaultRecommendation } from './act/model-defaults.js'
 import { appliedFixGlyph, formatAppliedFix, type AppliedFix } from './act/types.js'
 import { isUserStartedSession, userStartedProjects } from './session-population.js'
-import { countSessions, sessionTool, sessionBillableOutputTokens } from './session-output.js'
+import { countSessions, sessionTool, sessionBillableOutputTokens, transcriptName } from './session-output.js'
 import { sessionCacheHitPercent } from './sessions-report.js'
 import { aggregateFileChurn, buildCoachingNotes, scanUserCorrections, medianTimeToFirstEditMs, worstOneShotCategory, type ReworkedFile } from './workflow-insights.js'
 
@@ -526,6 +527,40 @@ export function findingUSD(f: WasteFinding, costRate: number, tokens = f.tokensS
   return f.tokensSaved > 0 ? f.savingsUSD * (tokens / f.tokensSaved) : 0
 }
 
+/// What a session cost, zero on a free model. Undefined when nobody knows its price.
+function knownCost({ totalCostUSD, turns }: SessionSummary): number | undefined {
+  if (totalCostUSD > 0) return totalCostUSD
+  const calls = turns.flatMap(turn => turn.assistantCalls)
+  return calls.length > 0 && !calls.some(hasNoPrice) ? 0 : undefined
+}
+
+/// The blended rate can price a cheap session's tokens above all that session
+/// cost. Its share then ends at its cost, and the finding is the sum of the shares.
+export function capAtSessionCost(f: WasteFinding, projects: ProjectSummary[], costRate: number): WasteFinding {
+  if (!f.sessions) return f
+  const costs = new Map(projects.flatMap(p => p.sessions.map(s => [`${p.project}\0${s.sessionId}`, s] as const)))
+  let capped = false
+  const sessions = f.sessions.map(one => {
+    const session = costs.get(`${one.project}\0${one.sessionId}`), cost = session && knownCost(session)
+    const usd = one.usd ?? (one.tokens ?? 0) * costRate
+    if (f.savingsUSD !== undefined || cost === undefined || usd <= cost) return { ...one, usd, cost }
+    capped = true
+    return { ...one, usd: cost, cost }
+  })
+  return { ...f, sessions, ...(capped ? { savingsUSD: sessions.reduce((sum, one) => sum + one.usd, 0) } : {}) }
+}
+
+/// What findings save together. Several can name the same session, which never saves more than it cost.
+export function totalSavingsUSD(findings: WasteFinding[], costRate: number): number {
+  const sessions = new Map<string, { usd: number; cost: number }>()
+  for (const f of findings) for (const { project, sessionId, usd = 0, cost } of f.sessions ?? []) {
+    if (cost === undefined) continue
+    const key = `${project}\0${sessionId}`
+    sessions.set(key, { cost, usd: (sessions.get(key)?.usd ?? 0) + usd })
+  }
+  return findings.reduce((sum, f) => sum + findingUSD(f, costRate), 0) - [...sessions.values()].reduce((sum, { usd, cost }) => sum + Math.max(0, usd - cost), 0)
+}
+
 export function classTotals(findings: WasteFinding[], costRate: number): Record<FindingClass, ClassTotals> {
   const totals: Record<FindingClass, ClassTotals> = {
     fix: { tokensSaved: 0, savingsUSD: 0, count: 0 },
@@ -543,9 +578,11 @@ export function classTotals(findings: WasteFinding[], costRate: number): Record<
     const tokens = cls === 'fix' ? f.applyTokensSaved ?? f.tokensSaved : f.tokensSaved
     const t = totals[cls]
     t.tokensSaved += tokens
-    t.savingsUSD += findingUSD(f, costRate, tokens)
+    t.savingsUSD += findingUSD(f, costRate, tokens) - findingUSD(f, costRate)
     t.count++
   }
+  // Each class for itself: a session named in two of them is in both.
+  for (const cls of Object.keys(totals) as FindingClass[]) totals[cls].savingsUSD += totalSavingsUSD(findings.filter(f => findingClass(f) === cls), costRate)
   return totals
 }
 
@@ -610,6 +647,10 @@ export type WasteFinding = {
   /// rates or real cost). Absent: `tokensSaved` at the blended `costRate`.
   /// Read through `findingUSD`.
   savingsUSD?: number
+  /// The sessions the finding was made in, each with its share: `usd` when
+  /// `savingsUSD` is set, else `tokens` of `tokensSaved`. `capAtSessionCost`
+  /// adds `usd` to all of them, and the `cost` of the session where it is known.
+  sessions?: Array<{ project: string; sessionId: string; usd?: number; tokens?: number; cost?: number }>
   fix: WasteAction
   trend?: Trend
   apply?: FindingApply
@@ -661,14 +702,17 @@ export type OptimizeJsonReport = {
     class: FindingClass
     basis: FindingBasis
     fix: WasteAction
+    /// The sessions it was made in with each one's share, the biggest first (top 20 of `sessionCount`).
+    sessions?: Array<{ project: string; sessionId: string; savingsUSD: number }>
+    sessionCount?: number
   }>
   /// Files most reworked by edit-family calls, relative to project root (top 15).
   topReworkedFiles: ReworkedFile[]
   /// 1-3 templated one-liners keyed on the strongest workflow signals.
   coachingNotes: string[]
   modelRecommendations?: Array<ModelDefaultRecommendation>
-  /// One entry per still-applied fix, re-measured on every run (see act/report.ts).
-  appliedFixes: Array<Omit<AppliedFix, 'ageDays' | 'note'>>
+  /// One entry per still-applied fix, re-measured on every run (see act/report.ts). Absent when that could not be read.
+  appliedFixes?: Array<Omit<AppliedFix, 'ageDays' | 'note'>>
 }
 
 export type ToolCall = {
@@ -909,33 +953,16 @@ function skipTimestampOf(entry: Record<string, unknown>): string | null {
   return typeof ts === 'string' && ts.length >= 10 ? ts : null
 }
 
-async function scanFileRecord(
-  filePath: string,
-  project: string,
-  // Continue an earlier read of this same file: start at the byte after the
-  // last complete line it consumed, append into the record it produced, and
-  // carry the state the loop had reached. The caller proves the bytes below
-  // that offset have not changed before passing this.
-  resume?: { fromOffset: number; carry: ScanCarry; into: ScanFileRecord },
-): Promise<ScanPass> {
+/// Where an earlier read of a file stopped, and what it had by then. The caller
+/// proves the bytes below `fromOffset` have not changed before passing this.
+type ScanResume = { fromOffset: number; carry: ScanCarry; into: ScanFileRecord }
+
+/// The record of one file, filled entry by entry.
+function recordNotes(filePath: string, project: string, resume?: ScanResume): { add: (entry: Record<string, unknown>) => void; pass: (offset: number) => ScanPass } {
   const record = resume?.into ?? emptyRecord()
   const carry = resume ? { ...resume.carry } : emptyCarry()
   const sessionId = basename(filePath, '.jsonl')
-
-  // Tracks the byte after the last line folded, where the next read resumes
-  // (see foldParsedLine for a last line still missing its newline).
-  const tracker: { lastCompleteLineOffset: number; unterminatedLineEnd?: number } = { lastCompleteLineOffset: resume?.fromOffset ?? 0 }
-  const lines = readSessionLines(filePath, undefined, {
-    largeLineAsBuffer: true,
-    byteOffsetTracker: tracker,
-    ...(resume ? { startByteOffset: resume.fromOffset } : {}),
-  })
-  for await (const line of lines) {
-    if (typeof line === 'string' && !line.trim()) continue
-    if (Buffer.isBuffer(line) && line.length === 0) continue
-    const parsed = parseJsonlLine(line)
-    if (!parsed || !foldParsedLine(tracker, parsed)) continue
-    const entry = parsed as Record<string, unknown>
+  const add = (entry: Record<string, unknown>): void => {
     const skipTs = skipTimestampOf(entry)
 
     if (entry.isSidechain === true) {
@@ -994,10 +1021,10 @@ async function scanFileRecord(
       // An entry with no text at all is not recorded: the opening block is the
       // first user message that carries text, and this one never claims it.
       if (messages.length > 0) record.users.push({ tsMs, commands: messages.flatMap(commandNames), opener })
-      continue
+      return
     }
 
-    if (entry.type !== 'assistant') continue
+    if (entry.type !== 'assistant') return
 
     const msg = entry.message as Record<string, unknown> | undefined
     const usage = msg?.usage as Record<string, unknown> | undefined
@@ -1012,10 +1039,10 @@ async function scanFileRecord(
     }
 
     const blocks = msg?.content
-    if (!Array.isArray(blocks)) continue
+    if (!Array.isArray(blocks)) return
 
     for (const block of blocks) {
-      if (block.type !== 'tool_use') continue
+      if (block?.type !== 'tool_use') continue
       const name = typeof block.name === 'string' ? block.name : ''
       record.calls.push({
         name,
@@ -1026,8 +1053,32 @@ async function scanFileRecord(
       })
     }
   }
+  return { add, pass: offset => ({ record, carry, offset }) }
+}
 
-  return { record, carry, offset: tracker.lastCompleteLineOffset }
+/// Notes a transcript while it is read for something else, for `keepFacts`.
+export function optimizeNotes(filePath: string, project: string): { add: (entry: Record<string, unknown>) => void; pass: (offset: number) => FactsPass<unknown> } {
+  const notes = recordNotes(filePath, project)
+  return { add: notes.add, pass: offset => storeScan(project, notes.pass(offset)) }
+}
+
+async function scanFileRecord(filePath: string, project: string, resume?: ScanResume): Promise<ScanPass> {
+  const notes = recordNotes(filePath, project, resume)
+  // Tracks the byte after the last line folded, where the next read resumes
+  // (see foldParsedLine for a last line still missing its newline).
+  const tracker: { lastCompleteLineOffset: number; unterminatedLineEnd?: number } = { lastCompleteLineOffset: resume?.fromOffset ?? 0 }
+  const lines = readSessionLines(filePath, undefined, {
+    largeLineAsBuffer: true,
+    byteOffsetTracker: tracker,
+    ...(resume ? { startByteOffset: resume.fromOffset } : {}),
+  })
+  for await (const line of lines) {
+    if (typeof line === 'string' && !line.trim()) continue
+    if (Buffer.isBuffer(line) && line.length === 0) continue
+    const parsed = parseJsonlLine(line)
+    if (parsed && foldParsedLine(tracker, parsed)) notes.add(parsed as Record<string, unknown>)
+  }
+  return notes.pass(tracker.lastCompleteLineOffset)
 }
 
 /// One range's view of a scanned file: the items it selected, held by
@@ -1245,6 +1296,9 @@ function rangeProjection(entry: ScanMemoEntry, dateRange: DateRange | undefined,
   return useProjection(projection, recentCutoffMs)
 }
 
+/// The name a file's record is stored under.
+export const OPTIMIZE = 'optimize'
+
 /// The stored form of a file's record (scan-facts.ts). Per-call session and
 /// project are the file's own, so they are not repeated; an instant that did not
 /// parse is NaN in memory and null in JSON, so it is written as null and read
@@ -1306,7 +1360,7 @@ function loadScan(filePath: string, stored: StoredScan): { record: ScanFileRecor
 /// stored one no longer matches the file. Always read back through the stored
 /// form, so a record served from disk is the very one a fresh scan would use.
 async function storedRecord(filePath: string, project: string): Promise<ScanFileRecord> {
-  const stored = await fileFacts<StoredScan>('optimize', filePath, async resume => {
+  const stored = await fileFacts<StoredScan>(OPTIMIZE, filePath, async resume => {
     if (resume && resume.facts.project === project) {
       const { record, carry } = loadScan(filePath, resume.facts)
       return storeScan(project, await scanFileRecord(filePath, project, { fromOffset: resume.fromOffset, carry, into: record }))
@@ -2142,15 +2196,19 @@ function projectProfileKey(project: ProjectSummary): string {
   return projectProfileLabel(project)
 }
 
-function sessionLoadedMcpServer(
-  session: ProjectSummary['sessions'][number],
-  server: string,
-): boolean {
+const loadedMcpServers = new WeakMap<object, Set<string>>()
+
+/// The servers whose tools a session had, from `mcp__<server>__<tool>`.
+function mcpServersLoadedIn(session: ProjectSummary['sessions'][number]): Set<string> {
+  const known = loadedMcpServers.get(session)
+  if (known) return known
+  const servers = new Set<string>()
   for (const fqn of session.mcpInventory ?? []) {
     const parts = fqn.split('__')
-    if (parts.length >= 3 && parts[0] === 'mcp' && parts[1] === server) return true
+    if (parts.length >= 3 && parts[0] === 'mcp' && parts[1]) servers.add(parts[1])
   }
-  return false
+  loadedMcpServers.set(session, servers)
+  return servers
 }
 
 function lowCoverageMcpServers(coverage: McpServerCoverage[]): Set<string> {
@@ -2184,7 +2242,7 @@ function estimateMcpProfileColdSchemaCost(
       let schemaTokens = 0
       for (const [server, toolsAvailable] of serverToolCounts) {
         if (!coldProjectKeysByServer.get(server)?.has(projectKey)) continue
-        if (!sessionLoadedMcpServer(session, server)) continue
+        if (!mcpServersLoadedIn(session).has(server)) continue
         schemaTokens += toolsAvailable * TOKENS_PER_DEFERRED_MCP_TOOL
       }
       if (schemaTokens === 0) continue
@@ -2221,7 +2279,7 @@ export function mcpProjectScopeSchemaPerSession(
     const cost = estimateMcpProfileColdSchemaCost(projects, new Map([[server, tools.get(server) ?? 0]]), new Map([[server, cold]]))
     const sessions = projects
       .filter(p => cold.has(projectProfileKey(p)))
-      .reduce((n, p) => n + p.sessions.filter(s => sessionLoadedMcpServer(s, server)).length, 0)
+      .reduce((n, p) => n + p.sessions.filter(s => mcpServersLoadedIn(s).has(server)).length, 0)
     return [server, sessions > 0 ? cost.effectiveInputTokens / sessions : 0]
   }))
 }
@@ -2257,12 +2315,7 @@ function collectMcpProjectProfiles(
 
   for (const project of projects) {
     for (const session of project.sessions) {
-      const loadedServers = new Set<string>()
-      for (const fqn of session.mcpInventory ?? []) {
-        const parts = fqn.split('__')
-        if (parts.length >= 3 && parts[0] === 'mcp' && parts[1]) loadedServers.add(parts[1])
-      }
-      for (const server of loadedServers) {
+      for (const server of mcpServersLoadedIn(session)) {
         getProjectStats(server, project).loadedSessions++
       }
       for (const [server, data] of Object.entries(session.mcpBreakdown)) {
@@ -3100,7 +3153,7 @@ export function detectMcpAlwaysLoadHygiene(
     const serverTokens = toolsAvailable * TOKENS_PER_MCP_TOOL * loadedSessions
     tokensSaved += serverTokens
     if (pricing) {
-      const sessions = coverage ? allSessions.filter(s => sessionLoadedMcpServer(s, entry.normalized)) : allSessions
+      const sessions = coverage ? allSessions.filter(s => mcpServersLoadedIn(s).has(entry.normalized)) : allSessions
       savingsUSD += perSessionSchemaUSD(pricing, sessions, serverTokens)
     }
     lines.push(`${entry.originals.join(', ')}: ${invocations} call${invocations === 1 ? '' : 's'} across ${totalSessions} session${totalSessions === 1 ? '' : 's'}`)
@@ -3709,9 +3762,11 @@ function sessionTokenTotal(session: ProjectSummary['sessions'][number]): number 
 // Keep that distinction local to optimize instead of deleting sidechains from
 // ProjectSummary, which would under-report the work delegated to subagents.
 // A session left with only Claude Code's background usage, because its messages
-// count in a fork, stays out of them too.
+// count in a fork, stays out of them too. So does a day of an imported bill: it
+// is no session, and nothing says what was edited or committed in it.
 function isOptimizeSession(session: ProjectSummary['sessions'][number]): boolean {
   return isUserStartedSession(session)
+    && !session.turns.some(t => t.assistantCalls.some(c => c.deduplicationKey?.startsWith(CURSOR_IMPORT_KEY_PREFIX)))
     && !(session.apiCalls === 0 && session.turns.some(t => t.assistantCalls.some(c => isBackgroundKey(c.deduplicationKey))))
 }
 
@@ -3927,6 +3982,7 @@ export function detectLowWorthSessions(projects: ProjectSummary[], provider?: st
     impact,
     tokensSaved,
     savingsUSD,
+    sessions: candidates.map(({ project, sessionId, recoverableUSD }) => ({ project, sessionId, usd: recoverableUSD })),
     fix: {
       type: 'paste',
       destination: 'session-opener',
@@ -4043,6 +4099,7 @@ export function detectContextBloat(projects: ProjectSummary[], excludedSessionId
     explanation: `Effective input/cache tokens swamp output in these sessions: ${list}${extra}. This can come from stale context carryover, inherently context-heavy work, or abandoned runs that loaded too much context; starting fresh with only the current goal and relevant files can cut repeated prompt overhead.`,
     impact,
     tokensSaved,
+    sessions: candidates.map(({ project, sessionId, excessInputTokens }) => ({ project, sessionId, tokens: excessInputTokens })),
     fix: {
       type: 'paste',
       destination: 'session-opener',
@@ -4123,6 +4180,7 @@ export function detectSessionOutliers(projects: ProjectSummary[], excludedSessio
     explanation: `Sessions costing more than ${SESSION_OUTLIER_MULTIPLIER}x their peer-session average in the same project: ${list}${extra}. These usually come from broad prompts, runaway loops, or context-heavy work that should be split into smaller sessions.`,
     impact: outliers.length >= 3 || totalExcessCost >= 10 ? 'high' : 'medium',
     tokensSaved,
+    sessions: outliers.map(({ project, sessionId, tokenExcess }) => ({ project, sessionId, tokens: tokenExcess })),
     ...(usedEstimatedCosts ? { basis: 'estimated' as const } : {}),
     fix: {
       type: 'paste',
@@ -4175,6 +4233,7 @@ export function detectLowCacheHitSessions(projects: ProjectSummary[]): WasteFind
     explanation: `These sessions read less than ${LOW_CACHE_HIT_TARGET_PERCENT}% of their input from the prompt cache: ${list}${extra}. Healthy agent sessions usually sit above ${LOW_CACHE_HIT_TARGET_PERCENT}%. Low rates come from switching models or tools mid-session, editing instruction files mid-session, or long pauses that let the cache expire, so the full prompt is paid again.`,
     impact: candidates.length >= 3 || tokensSaved >= CONTEXT_BLOAT_HIGH_INPUT_TOKENS ? 'high' : 'medium',
     tokensSaved,
+    sessions: candidates.map(({ project, sessionId, missedReads }) => ({ project, sessionId, tokens: missedReads * (1 - CACHE_READ_DISCOUNT) })),
     fix: {
       type: 'paste',
       destination: 'manual',
@@ -4246,7 +4305,7 @@ export function detectLongContextPremium(projects: ProjectSummary[]): WasteFindi
   let totalCalls = 0
   let tokensAbove = 0
   let premiumUSD = 0
-  const sessions = new Set<string>()
+  const sessions = new Map<string, { project: string; sessionId: string; usd: number }>()
   const byModel = new Map<string, { threshold: number; calls: number }>()
   for (const project of projects) {
     for (const session of project.sessions) {
@@ -4264,7 +4323,8 @@ export function detectLongContextPremium(projects: ProjectSummary[]): WasteFindi
           const prompt = u.inputTokens + u.cacheReadInputTokens + Math.max(u.cacheCreationInputTokens, call.cacheCreationOneHourTokens ?? 0)
           tokensAbove += Math.max(0, prompt - threshold)
           premiumUSD += premium
-          sessions.add(`${project.projectPath}\0${session.sessionId}`)
+          const key = `${project.projectPath}\0${session.sessionId}`
+          sessions.set(key, { project: project.project, sessionId: session.sessionId, usd: (sessions.get(key)?.usd ?? 0) + premium })
           const name = getShortModelName(call.model)
           const entry = byModel.get(name) ?? { threshold, calls: 0 }
           entry.calls++
@@ -4288,6 +4348,7 @@ export function detectLongContextPremium(projects: ProjectSummary[]): WasteFindi
     impact: premiumImpact(premiumUSD),
     tokensSaved: tokensAbove,
     savingsUSD: premiumUSD,
+    sessions: [...sessions.values()],
     fix: {
       type: 'paste',
       destination: 'manual',
@@ -4409,7 +4470,7 @@ export function computeInputCostRate(projects: ProjectSummary[]): number {
 /// the blended input rate, kept for tokens whose session or model is unpriced.
 export type FindingPricing = {
   fallbackRate: number
-  /// Each session's most-called model, by session id.
+  /// Each session's most-called model, by session id and by the name of its file.
   sessionModels: ReadonlyMap<string, string>
   costs: (model: string) => ModelCosts | null
 }
@@ -4428,7 +4489,10 @@ export function findingPricing(projects: ProjectSummary[], fallbackRate: number)
           if (n > bestCount) { best = call.model; bestCount = n }
         }
       }
-      if (best !== undefined) sessionModels.set(session.sessionId, best)
+      if (best === undefined) continue
+      sessionModels.set(session.sessionId, best)
+      const name = transcriptName(session)
+      if (!sessionModels.has(name)) sessionModels.set(name, best)
     }
   }
   const memo = new Map<string, ModelCosts | null>()
@@ -4586,7 +4650,7 @@ export async function scanAndDetect(
   ]
   for (const detect of syncDetectors) {
     const finding = detect()
-    if (finding) findings.push(finding)
+    if (finding) findings.push(capAtSessionCost(finding, projects, costRate))
   }
 
   const ghostResults = scanCoversClaude
@@ -4793,7 +4857,7 @@ export function renderOptimize(
   }
 
   const totalTokens = findings.reduce((s, f) => s + f.tokensSaved, 0)
-  const totalCost = findings.reduce((s, f) => s + findingUSD(f, costRate), 0)
+  const totalCost = totalSavingsUSD(findings, costRate)
   const pctRaw = periodCost > 0 ? (totalCost / periodCost) * 100 : 0
   const pct = pctRaw >= 1 ? pctRaw.toFixed(0) : pctRaw.toFixed(1)
 
@@ -4844,8 +4908,8 @@ export function renderOptimize(
 // File churn + coaching notes for the workflow-intelligence section. Both are
 // derived from the same parsed projects the detectors already ran on, so this
 // adds no extra file I/O.
-function buildWorkflowReport(projects: ProjectSummary[]): { topReworkedFiles: ReworkedFile[]; coachingNotes: string[] } {
-  const topReworkedFiles = aggregateFileChurn(projects)
+function buildWorkflowReport(projects: ProjectSummary[], placeOf?: Parameters<typeof aggregateFileChurn>[2]): { topReworkedFiles: ReworkedFile[]; coachingNotes: string[] } {
+  const topReworkedFiles = aggregateFileChurn(projects, undefined, placeOf)
   const corrections = scanUserCorrections(projects)
   const coachingNotes = buildCoachingNotes({
     worstOneShot: worstOneShotCategory(projects),
@@ -4880,7 +4944,8 @@ export async function runOptimize(
   const callCount = projects.reduce((s, p) => s + p.totalApiCalls, 0)
 
   if (format === 'json') {
-    console.log(JSON.stringify(buildOptimizeJsonReport(projects, periodLabel, result, dateRange, opts.appliedFixes), null, 2))
+    const { projectPlaces } = await import('./usage-aggregator.js')
+    console.log(JSON.stringify(buildOptimizeJsonReport(projects, periodLabel, result, dateRange, opts.appliedFixes, projectPlaces(projects)), null, 2))
     return
   }
 
@@ -4889,17 +4954,20 @@ export async function runOptimize(
   console.log(output)
 }
 
+const FINDING_SESSIONS_SENT = 20
+
 export function buildOptimizeJsonReport(
   projects: ProjectSummary[],
   periodLabel: string,
   result: OptimizeResult,
   dateRange?: DateRange,
-  appliedFixes: AppliedFix[] = [],
+  appliedFixes?: AppliedFix[],
+  placeOf?: Parameters<typeof aggregateFileChurn>[2],
 ): OptimizeJsonReport {
   const periodCostUSD = projects.reduce((s, p) => s + p.totalCostUSD, 0)
   const calls = projects.reduce((s, p) => s + p.totalApiCalls, 0)
   const potentialSavingsTokens = result.findings.reduce((s, f) => s + f.tokensSaved, 0)
-  const potentialSavingsCostUSD = result.findings.reduce((s, f) => s + findingUSD(f, result.costRate), 0)
+  const potentialSavingsCostUSD = totalSavingsUSD(result.findings, result.costRate)
   const potentialSavingsPercent = periodCostUSD > 0
     ? Math.round((potentialSavingsCostUSD / periodCostUSD) * 1000) / 10
     : null
@@ -4921,9 +4989,7 @@ export function buildOptimizeJsonReport(
       potentialSavingsCostUSD,
       potentialSavingsPercent,
       costRateUSD: result.costRate,
-      measuredSavingsUSD: result.findings
-        .filter(f => findingBasis(f) === 'measured')
-        .reduce((s, f) => s + findingUSD(f, result.costRate), 0),
+      measuredSavingsUSD: totalSavingsUSD(result.findings.filter(f => findingBasis(f) === 'measured'), result.costRate),
       byClass: classTotals(result.findings, result.costRate),
     },
     findings: result.findings.map(f => ({
@@ -4937,10 +5003,17 @@ export function buildOptimizeJsonReport(
       class: findingClass(f),
       basis: findingBasis(f),
       fix: f.fix,
+      ...(f.sessions ? {
+        sessions: [...f.sessions]
+          .map(({ project, sessionId, usd, tokens = 0 }) => ({ project, sessionId, savingsUSD: usd ?? tokens * result.costRate }))
+          .sort((a, b) => b.savingsUSD - a.savingsUSD)
+          .slice(0, FINDING_SESSIONS_SENT),
+        sessionCount: f.sessions.length,
+      } : {}),
     })),
-    ...buildWorkflowReport(projects),
+    ...buildWorkflowReport(projects, placeOf),
     modelRecommendations: result.modelRecommendations,
-    appliedFixes: appliedFixes.map(f => ({
+    appliedFixes: appliedFixes?.map(f => ({
       id: f.id,
       kind: f.kind,
       findingId: f.findingId,
@@ -4949,6 +5022,7 @@ export function buildOptimizeJsonReport(
       estimatedTokens: f.estimatedTokens,
       realizedTokens: f.realizedTokens,
       undoCommand: f.undoCommand,
+      ...(f.temporary ? { temporary: true as const } : {}),
     })),
   }
 }

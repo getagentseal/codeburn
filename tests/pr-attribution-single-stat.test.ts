@@ -63,8 +63,9 @@ describe('PR attribution reads each sub-agent side file once', () => {
     const attribution = buildPrAttribution(projects)
 
     expect(attribution.totals.subagentSessions).toBe(2)
-    // Recorded on the build before this change.
-    expect(createHash('sha256').update(JSON.stringify(attribution)).digest('hex')).toBe('e1ca46f93ce4afbed4a04254921e11d2ef8b13decc5735b7e87b9374d804c4cf')
+    // Recorded on the build before this change, and before runs said which session they are in.
+    const recorded = JSON.stringify(attribution, (key, value) => ['sessionId', 'provider', 'project'].includes(key) ? undefined : value)
+    expect(createHash('sha256').update(recorded).digest('hex')).toBe('e1ca46f93ce4afbed4a04254921e11d2ef8b13decc5735b7e87b9374d804c4cf')
     const metaStats = vi.mocked(statSync).mock.calls.filter(([path]) => String(path).endsWith('.meta.json'))
     expect(metaStats).toHaveLength(2)
   })
