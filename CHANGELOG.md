@@ -41,6 +41,7 @@
 - **Export rows can be added up to match `report`.** Some tools log reasoning tokens inside their output and others beside it, so summing `outputTokens` over the per-call `records` of `codeburn export` could fall short of `report`. Each record now also has `totalOutputTokens`, which counts reasoning once. Closes #2086. Thanks @dyphn1.
 - **The desktop app can check whether work shipped for dates you picked yourself.** `codeburn yield` did not know `--from` and `--to`, so the check failed for every custom date range. It takes both now.
 - **A possible saving in `codeburn optimize` is never larger than what its sessions cost.** Three findings priced extra tokens at the average rate of all sessions, which could promise dollars for a session that had cost cents.
+- **The Mac Capacity Dock card shows the tool's logo in light mode.** It was drawn black on the dark card.
 
 ## 0.9.29 - 2026-12-14
 
