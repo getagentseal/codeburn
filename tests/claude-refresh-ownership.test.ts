@@ -208,6 +208,9 @@ describe.each(VARIANTS)('a message belongs to the session it was written in ($ol
   const FORKED = [prompt('2026-05-01T11:30:00Z', 'fork'), reply('f1', '2026-05-01T11:30:01Z')]
   const bySession = (projects: ProjectSummary[]) => Object.fromEntries(projects.flatMap(p => p.sessions).map(s => [s.sessionId, s.turns.flatMap(t => t.assistantCalls.map(c => c.deduplicationKey))]))
 
+  // Two files written at once can get the same time: Linux and Windows know it to some milliseconds only.
+  const settle = () => new Promise(resolve => setTimeout(resolve, 40))
+
   it('when the fork kept its id on the copied rows, although the fork file is the older one', async () => {
     await write(newer, ...as(older, ROWS), ...as(newer, FORKED))
     await write(older, ...as(older, ROWS))
@@ -216,11 +219,10 @@ describe.each(VARIANTS)('a message belongs to the session it was written in ($ol
 
   it('when the fork wrote its own id on the copied rows', async () => {
     await write(older, ...as(older, ROWS))
+    await settle()
     await write(newer, ...as(newer, [...ROWS, ...FORKED]))
     expect(bySession(await load())).toEqual({ [older]: ['m1'], [newer]: ['f1'] })
   })
-
-  const settle = () => new Promise(resolve => setTimeout(resolve, 15))
 
   // A first start shows the days asked for and reads the older files after that, those a dashboard has saved already included.
   const JUNE: DateRange = { start: new Date('2026-06-12T00:00:00Z'), end: new Date('2026-06-30T00:00:00Z') }
@@ -238,6 +240,7 @@ describe.each(VARIANTS)('a message belongs to the session it was written in ($ol
     const start = (sessionId: string) => [prompt('2026-05-01T10:00:00Z', text), ROWS[1]!].map(r => { const { sessionId: _, ...rest } = JSON.parse(r); return JSON.stringify({ ...rest, sessionId }) + '\n' })
     const more = grown ? [prompt('2026-05-01T11:00:00Z', 'two'), reply('m2', '2026-05-01T11:00:01Z')] : []
     await write(older, ...start(older))
+    await settle()
     await at(older, '2026-05-20T00:00:00Z')
     await write('other', ...as('other', [prompt('2026-04-01T10:00:00Z', 'other'), reply('o1', '2026-04-01T10:00:01Z')]))
     await at('other', '2026-04-01T10:00:01Z')

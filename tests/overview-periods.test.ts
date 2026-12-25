@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdir, mkdtemp, rm, utimes, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
-import { join } from 'path'
+import { delimiter, join } from 'path'
 
 import { getDateRange } from '../src/cli-date.js'
 import { DAILY_CACHE_VERSION, currentTzKey, loadDailyCache, toDateString, type DailyCache, type DailyEntry } from '../src/daily-cache.js'
@@ -146,7 +146,7 @@ describe('status --overview in every period', () => {
 
   it('adds up for one Claude account, and compares it with itself', async () => {
     vi.stubEnv('CLAUDE_CONFIG_DIR', undefined)
-    vi.stubEnv('CLAUDE_CONFIG_DIRS', [join(root, 'home', '.claude'), join(root, 'home', 'work')].join(':'))
+    vi.stubEnv('CLAUDE_CONFIG_DIRS', [join(root, 'home', '.claude'), join(root, 'home', 'work')].join(delimiter))
     await store([gone(ago(80), [['claude', 'Opus 4.8', 5]]), gone(ago(12), [['claude', 'Opus 4.8', 20]])])
     await work('work')
     await live('older', [one(ago(9), '10:01:00'), one(ago(9), '10:02:00')], { config: 'work' })

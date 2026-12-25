@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdir, mkdtemp, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
-import { join } from 'path'
+import { delimiter, join } from 'path'
 
 import { getDateRange } from '../src/cli-date.js'
 import { DAILY_CACHE_VERSION, currentTzKey, toDateString, type DailyCache, type DailyEntry } from '../src/daily-cache.js'
@@ -88,7 +88,7 @@ describe('status --overview at the edges', () => {
   it('reads one Claude folder whose prompt began before the period', async () => {
     await store([])
     vi.stubEnv('CLAUDE_CONFIG_DIR', undefined)
-    vi.stubEnv('CLAUDE_CONFIG_DIRS', [join(root, 'home', '.claude'), join(root, 'home', 'work')].join(':'))
+    vi.stubEnv('CLAUDE_CONFIG_DIRS', [join(root, 'home', '.claude'), join(root, 'home', 'work')].join(delimiter))
     const first = toDateString(getDateRange('week').range.start), start = local(first, '00:00:20')
     await live('night', [{ asked: start - 60_000, answered: start }], 'work')
     await live('other', [{ asked: start, answered: start }])

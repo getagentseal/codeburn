@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
-import { join } from 'path'
+import { delimiter, join } from 'path'
 
 import { buildBranchSpendReport } from '../src/branch-spend.js'
 import type { BreakdownBlock } from '../src/breakdown-block.js'
@@ -179,7 +179,7 @@ describe('status --overview --breakdown', () => {
   })
 
   it('tells sessions of one id in two accounts apart, and says which account each is of', async () => {
-    process.env['CLAUDE_CONFIG_DIRS'] = [join(root, 'home', '.claude'), join(root, 'home', '.claude-work')].join(':')
+    process.env['CLAUDE_CONFIG_DIRS'] = [join(root, 'home', '.claude'), join(root, 'home', '.claude-work')].join(delimiter)
     delete process.env['CLAUDE_CONFIG_DIR']
     await live('a', [{ at: at(ago(1), '10:00') }], { title: 'Fix the cart' })
     await live('a', [{ at: at(ago(1), '11:00'), calls: 3, model: 'claude-sonnet-4-5' }], { config: '.claude-work' })
@@ -380,7 +380,7 @@ describe('status --overview --breakdown', () => {
   })
 
   it('splits by account when there are two, and follows the chosen one', async () => {
-    process.env['CLAUDE_CONFIG_DIRS'] = [join(root, 'home', '.claude'), join(root, 'home', '.claude-work')].join(':')
+    process.env['CLAUDE_CONFIG_DIRS'] = [join(root, 'home', '.claude'), join(root, 'home', '.claude-work')].join(delimiter)
     delete process.env['CLAUDE_CONFIG_DIR']
     await live('a', [{ at: at(ago(1), '10:00'), uses: [{ name: 'Read' }] }])
     expect((await ask()).down.splits).not.toHaveProperty('account')
