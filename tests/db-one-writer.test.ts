@@ -107,7 +107,8 @@ describe.each(['named by the variable', 'at its home'])('a database %s', where =
     const db = look(file())
     const before = [db.writes(), db.marks(), db.calls()]
     appendFileSync(log(), jsonl(reply(1)))
-    const status = ['status', '--format', 'menubar-json', '--period', 'today', '--no-optimize', '--no-timeline', '--no-pull-requests']
+    // Not today: at midnight the call of a minute ago is yesterday's.
+    const status = ['status', '--format', 'menubar-json', '--period', 'week', '--no-optimize', '--no-timeline', '--no-pull-requests']
     expect(JSON.parse(cli(env(), ...status).stdout).current.calls).toBe(2)
     expect(cli(env(), 'export', '--format', 'json', '--output', join(home, 'export.json')).status).toBe(0)
     for (const [args, calls] of [[['serve', '--stdio'], 2], [['db', 'serve', '--stdio'], 1]] as const) {
