@@ -567,7 +567,7 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // an unchanged DB.
   // agent-host-v1: chats made in the renamed desktop app, from its agent host's store.
   // tool-details-v1: files, commands, helper types and failed tools of older chats.
-  cursor: 'composer-anchored-crediting-v1-est-cost-import-guess-est-v1-full-lookback-v1-bubble-id-dedupe-v1-agentkv-first-seen-v1-own-bubble-prompt-v1-agentkv-json-valid-v1-cap-resume-v1-multiline-bash-v1-agent-host-v1-tool-details-v1',
+  cursor: 'composer-anchored-crediting-v1-est-cost-import-guess-est-v1-full-lookback-v1-bubble-id-dedupe-v1-agentkv-first-seen-v1-own-bubble-prompt-v1-agentkv-json-valid-v1-cap-resume-v1-multiline-bash-v1-agent-host-v1-tool-details-v1-folder-v1',
   // full-turn-accounting: every assistant message counts as a turn
   // (previously only the first after each user message survived), tool_use
   // inputs join the output text, and input tokens use the full user text
@@ -581,7 +581,7 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // ide-composer-skip-v1: transcripts of Cursor IDE chats are not read; the
   // cursor provider counts those chats.
   // tool-details-v1: shared tool names, shell commands, files, helper types and failed tools.
-  'cursor-agent': 'workspaceless-transcript-v1-full-turn-accounting-v2-store-db-v1-est-cost-prompt-time-v1-ide-composer-skip-v1-tool-details-v1',
+  'cursor-agent': 'workspaceless-transcript-v1-full-turn-accounting-v2-store-db-v1-est-cost-prompt-time-v1-ide-composer-skip-v1-tool-details-v1-folder-v1',
   // source-provenance-v1 (#944): CLI sessions were misread as VS Code
   // transcripts (both carry producer 'copilot-agent'), skipping the shutdown
   // input/cache rollup; this bump re-parses them so the missing tokens land.
@@ -656,7 +656,7 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // replaces both for every session that has one, one call per model call.
   // session-dir-v1: a session dir gives each turn its prompt, tools and recorded
   // cost, its own requests from the log, and no copy of a fork's or helper's usage.
-  grok: 'authoritative-usage-v4-unified-log-v1-agent-host-usage-v1-multiline-bash-v1-session-dir-v1',
+  grok: 'authoritative-usage-v4-unified-log-v1-agent-host-usage-v1-multiline-bash-v1-session-dir-v1-no-folder-v1',
   // Estimated from message text: Grok Bot's local mirror records no tokens.
   // import-guess-est-v1: synced Grok Bot rows with no dollar amount are estimated.
   grokbot: 'estimated-usage-v1-import-guess-est-v1',
