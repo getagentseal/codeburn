@@ -545,11 +545,12 @@ import type { DateRange, ProjectSummary } from './types.js'
 // v114: a Claude message a fork copied counts for the session it was written in,
 // so a day's cost can move from one project to another. Its calls and cost stay,
 // so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
-// v115: a Cursor or Grok Build session is under the folder it ran in, and under
+// v116: a Cursor or Grok Build session is under the folder it ran in, and under
 // "No folder" when none was recorded, no longer under the last word of a dashed
 // name or the reader's own name. Calls and cost stay, so no
-// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
-export const DAILY_CACHE_VERSION = 115
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed. v115 was only used by test
+// builds of the usage database.
+export const DAILY_CACHE_VERSION = 116
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
