@@ -298,7 +298,8 @@ function workflow(q: Scope): Current['workflow'] {
   return { corrections, correctionRate: userTurns > 0 ? corrections / userTurns : null, medianTimeToFirstEditMs: medianMs(timesToFirstEdit(q)) }
 }
 
-/** From the first message of a session to its first call that edits. A turn that began before the days asked for begins with its first call on them. */
+/** From the first message of a session to its first call that edits. A turn that began before the days asked for begins with its first call on them.
+ * A log of Claude can begin with a reply. Nothing says when its first turn began, and the reports leave the session out. */
 function timesToFirstEdit(q: Scope): number[] {
   const turns = all<{ id: number; session: number; record: number; project: number }>(q, `SELECT DISTINCT o.turn_id id, o.session_id session, o.record, o.project_id project, o.ordinal
       FROM turn_parts o CROSS JOIN sessions s ON s.id = o.session_id WHERE s.is_sidechain = 0 AND o.has_edits = 1 AND ${q.within('o')}
@@ -309,9 +310,10 @@ function timesToFirstEdit(q: Scope): number[] {
   const firstEdit = q.db.prepare(`SELECT c.ts FROM calls c INDEXED BY calls_turn WHERE c.turn_id = $turn AND c.counted = 1 AND ${q.within('c')}
     AND EXISTS (SELECT 1 FROM tool_calls t WHERE t.call_id = c.id AND t.kind = 'name' AND t.tool IN (${EDITS})) ORDER BY c.id LIMIT 1`)
   const cut = new Map(cutMoves(q).map(turn => [`${turn.session} ${turn.record} ${turn.ts}`, turn.start]))
-  const begin = new Map(all<{ session: number; record: number; project: number; turn: number; ts: number }>(q, `SELECT x.*, t.ts turn,
+  const begin = new Map(all<{ session: number; record: number; project: number; turn: number; ts: number | null }>(q, `SELECT x.*, t.ts turn,
       CASE WHEN t.id IN (SELECT o.turn_id FROM turn_parts o WHERE o.odd = 1 AND NOT (${q.within('o')}))
-        THEN (SELECT c.ts FROM calls c INDEXED BY calls_turn WHERE c.turn_id = t.id AND c.counted = 1 AND ${q.within('c')} ORDER BY c.id LIMIT 1) ELSE t.ts END ts FROM (
+        THEN (SELECT c.ts FROM calls c INDEXED BY calls_turn WHERE c.turn_id = t.id AND c.counted = 1 AND ${q.within('c')} ORDER BY c.id LIMIT 1)
+        WHEN t.user_message = '' AND t.provider_id = (SELECT id FROM providers WHERE name = 'claude') THEN NULL ELSE t.ts END ts FROM (
       SELECT d.session_id session, d.record, d.project_id project, min(d.first_ordinal) ordinal FROM session_day d WHERE ${q.within('d')} GROUP BY 1, 2, 3
     ) x CROSS JOIN turns t ON t.session_id = x.session AND t.ordinal = x.ordinal`).map(row => [partKey(row), cut.get(`${row.session} ${row.record} ${row.turn}`) ?? row.ts]))
   const times: number[] = []
@@ -322,7 +324,8 @@ function timesToFirstEdit(q: Scope): number[] {
     const edit = firstEdit.get({ ...q.args, $turn: turn.id })
     if (!edit) continue
     done = key
-    times.push(Math.max(0, Number(edit.ts) - begin.get(key)!))
+    const start = begin.get(key)!
+    if (start !== null) times.push(Math.max(0, Number(edit.ts) - start))
   }
   return times
 }

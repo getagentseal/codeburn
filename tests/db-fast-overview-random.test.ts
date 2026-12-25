@@ -47,3 +47,17 @@ it('leaves calls from the future to the logs, which do not count them', async ()
   begin(home => claude(home, 's1', [{ id: 'a', at: '2026-09-22T10:00:00.000Z' }, { id: 'b', at: '2026-09-22T20:00:00.000Z' }]))
   for (const period of ['today', 'week']) for (const provider of ['all', 'claude']) expect(await ask('--period', period, '--provider', provider)).toBe('question')
 }, 60_000)
+
+it('does not time the first edit of a log that begins with a reply', async () => {
+  begin(home => {
+    // No prompt says when this session began, unless a period begins within its first turn.
+    claude(home, 'reply', [{ id: 'r1', at: '2026-09-19T23:50:00.000Z', ask: '' }, { id: 'r2', at: '2026-09-20T00:20:00.000Z', ask: '' }, { id: 'r3', at: '2026-09-20T00:50:00.000Z', edit: true, ask: '' },
+      { id: 'r4', at: '2026-09-21T09:00:00.000Z', edit: true }])
+    claude(home, 'prompt', [{ id: 'p1', asked: '2026-09-19T10:00:00.000Z', at: '2026-09-19T10:01:00.000Z' }, { id: 'p2', at: '2026-09-19T10:09:00.000Z', edit: true }, { id: 'p3', at: '2026-09-21T10:09:00.000Z', edit: true }])
+  })
+  expect(await ask('--period', 'lifetime')).toBe('database')
+  const from = []
+  for (const [first, last] of [[19, 19], [19, 20], [20, 20], [20, 21], [21, 21], [19, 22]]) from.push(await ask('--from', day(first!), '--to', day(last!), '--provider', 'claude', '--no-timeline'))
+  // Some questions about one tool with a turn over midnight are for the logs.
+  expect(from.filter(source => source !== 'question').join()).toBe('database,database,database,database,database')
+}, 60_000)
