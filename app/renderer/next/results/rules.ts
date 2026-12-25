@@ -75,6 +75,15 @@ export function leftOutOf({ leftOut: { commits, lines, sessions } }: LinesReport
   return all.filter(({ count }) => count > 0)
 }
 
+/** Why there is no line to show. */
+export function noneOf(report: LinesReport): 'waiting' | 'uncounted' | 'bare' | 'others' | 'unnamed' | 'none' {
+  const left = new Set(leftOutOf(report).map(({ id }) => id))
+  if (report.notOnMain.added > 0) return 'waiting'
+  const isBare = left.has('no-lines') || left.has('no-session')
+  const known: Left[] = ['no-lines', 'no-session', 'others', 'sessions', ...isBare ? ['lines' as const] : []]
+  return [...left].some(id => !known.includes(id)) ? 'uncounted' : isBare ? 'bare' : left.has('others') ? 'others' : left.has('sessions') ? 'unnamed' : 'none'
+}
+
 // --- what a merged pull request cost ---
 
 export type Merged = { month: string; count: number; /** Of one, on average. Null where none has a price. */ cost: number | null; guess: boolean; priceless: number }

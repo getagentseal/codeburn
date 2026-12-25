@@ -2368,7 +2368,7 @@ async function writeFileOnce(path: string, payload: string): Promise<void> {
   await unlink(staged).catch(() => {})
 }
 
-// Returns whether `to` holds the file. A full disk ends the copy.
+// Returns whether `to` holds the file. A full disk or quota ends the copy.
 async function copyCacheFile(from: string, to: string): Promise<boolean> {
   if (existsSync(to)) return true
   const temp = `${to}.${randomBytes(8).toString('hex')}.tmp`
@@ -2378,7 +2378,7 @@ async function copyCacheFile(from: string, to: string): Promise<boolean> {
     return true
   } catch (err) {
     await unlink(temp).catch(() => {})
-    if ((err as NodeJS.ErrnoException).code === 'ENOSPC') throw err
+    if (['ENOSPC', 'EDQUOT'].includes((err as NodeJS.ErrnoException).code ?? '')) throw err
     return false
   }
 }
