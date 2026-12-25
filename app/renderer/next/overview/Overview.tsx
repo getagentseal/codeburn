@@ -190,7 +190,7 @@ export function Figures({ data, block, compared, cost, when, combined: computers
   const more = [listed === undefined && helpers > 0 && t('next.over.figures.helpers', { sessions: formatCount(helpers, 'session') }), partial && sessionCountHelp()].filter(Boolean).join(' ')
   const perSession = (!partial && before?.everySession && from(sessions, listed === undefined ? before.sessions : before.listedSessions, whole)) || (total.cost > 0 ? each(total.cost, money) : '')
   const sessionsText = sessions || !partial
-    ? { value: `${partial ? '≥ ' : ''}${whole(sessions)}`, note: listed !== undefined && helpers > 0 ? <>{perSession}<br />{helpersText(helpers)}</> : perSession }
+    ? { value: `${partial ? '≥ ' : ''}${whole(sessions)}`, note: listed !== undefined && helpers > 0 ? <>{perSession}{perSession && <br />}{helpersText(helpers)}</> : perSession }
     : { value: t('next.over.unknown'), words: true as const, note: '' }
   const cachedText = cache === null ? t(own.inputTokens > 0 ? 'next.over.unknown' : 'next.over.figures.none') : percentText(cache)
   /** Without a cost, or without anything to say beside it, the use itself is what there is to see. */

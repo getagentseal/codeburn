@@ -23,4 +23,5 @@
 
 .cb .cb-today-name { min-width: 0; text-align: left; }
 .cb .cb-today-name > * { display: block; }
+.cb .cb-today-name > small { overflow-wrap: anywhere; }
 .cb .cb-today-dear { grid-column: 2 / -1; padding-top: var(--space-4); text-align: left; text-wrap: pretty; }
