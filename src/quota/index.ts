@@ -643,7 +643,7 @@ function wrap(text: string, width = 60): string[] {
   return lines
 }
 
-type QuotaBlock = { id?: string; name: string; plan?: string; windows: QuotaCommandWindow[]; error?: string; state?: QuotaState; message?: string; notes?: string[]; lastReading?: LastReading }
+type QuotaBlock = { id?: string; name: string; plan?: string; available?: boolean; windows: QuotaCommandWindow[]; error?: string; state?: QuotaState; message?: string; notes?: string[]; lastReading?: LastReading }
 
 /** One row per account: the first live one, else the first. */
 function firstPerAccount<T extends { account?: ClaudeAccountRef; available?: boolean }>(rows: T[]): T[] {
@@ -696,10 +696,12 @@ export function renderQuotaTable(report: QuotaReport, opts: { color?: boolean; n
       // Simply no login found prints what origin/main printed, and the footer names it. Antigravity's is agy's own answer.
       const quiet = provider.state === 'noLogin' && provider.id !== 'antigravity'
       if (quiet) noLogin.push(provider.name)
-      const lines = quiet ? ['Not connected'] : wrap(provider.message ?? provider.error ?? 'Not connected')
+      // An uncapped Codex workspace can report credits without a usage window.
+      const lines = (provider.notes ?? []).flatMap(noteLines)
+      const message = quiet ? undefined : provider.message ?? provider.error
+      if (message) lines.unshift(...wrap(message))
+      else if (!provider.available || lines.length === 0) lines.unshift('Not connected')
       lines.forEach((line, index) => rows.push([index === 0 ? title : '', line, '', '']))
-      // A provider with no readable window can still hold a fact worth saying.
-      for (const note of provider.notes ?? []) noteLines(note).forEach(line => rows.push(['', line, '', '']))
       continue
     }
     provider.windows.forEach((window, index) => {
