@@ -151,14 +151,15 @@ export function settleCosts(q: Scope, level: Merged[]): Merged[] | undefined {
 }
 
 /** Whether a report of just these days reads two folders in the order of a read of everything. A folder of another tool with work outside of them can come
- * later there. */
+ * later there. Two that one log of Claude reaches first stand in the order of its turns on these days, which can be another one than before. */
 export function placeKnown(q: Scope): (a: Merged, b: Merged) => boolean {
   const claude = claudeOf(q)
   const outside = q.db.prepare(`SELECT 1 FROM session_day x WHERE x.project_id = $project AND x.provider_id = $provider AND NOT (${q.within('x')}) LIMIT 1`)
   const whole = (folder: Merged) => folder.pieces.every(({ idle, project, tool }) => idle || !outside.get({ ...q.args, $project: project, $provider: tool }))
   // Its first piece gives a folder its place. Those of Claude come first, and folders with a path before those with a name alone.
   const ofClaude = ({ pieces: [first] }: Merged) => first!.tool === claude
-  return (a, b) => ![a, b].some(({ unsure, pieces: [first] }) => unsure || first!.unsure) && (a.byPath !== b.byPath || ofClaude(a) || ofClaude(b) || whole(a) && whole(b))
+  return (a, b) => ![a, b].some(({ unsure, pieces: [first] }) => unsure || first!.unsure) && (a.byPath !== b.byPath
+    || (ofClaude(a) && ofClaude(b) ? a.pieces[0]!.rank !== b.pieces[0]!.rank : ofClaude(a) || ofClaude(b)) || whole(a) && whole(b))
 }
 
 /** What the calls of these pieces cost, added up like a report does: call by call to sessions, those to pieces and all together. With `byTurn` like the
