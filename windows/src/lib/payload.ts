@@ -9,6 +9,9 @@ export type MenubarPayload = {
     calls: number
     sessions: number
     sessionCountBasis?: 'identity' | 'partial'
+    /// `sessions` without helpers, which belong to the session that started them. Absent on
+    /// older CLI payloads.
+    listedSessions?: number
     oneShotRate: number | null
     inputTokens: number
     outputTokens: number
@@ -40,6 +43,8 @@ export type MenubarPayload = {
     /// data — the usage ran, so the figure is unknown, not zero (#1420).
     /// Absent on older CLI payloads; absent or empty -> the Models footnote hides.
     unpricedModels?: Array<{ model: string; calls: number; tokens: number }>
+    /// The Claude logins behind the total. Absent on older CLI payloads.
+    identities?: IdentityRow[]
     providers: Record<string, number>
     providerDetails?: Array<{
       id: string
@@ -67,6 +72,15 @@ export type MenubarPayload = {
   /// Cursor's usage sync from cursor.com. Absent on older CLIs and whenever Cursor is not
   /// on this machine. `error` is one of a few fixed messages, never server text.
   cursorSync?: CursorSyncStatus
+}
+
+export type IdentityRow = {
+  hash: string
+  label: string
+  plan?: string | null
+  cost: number
+  calls: number
+  sessions: number
 }
 
 export type CursorSyncStatus = {
@@ -102,6 +116,8 @@ export type CombinedDevice = {
   local: boolean
   error?: string | null
   cost: number
+  inputTokens?: number
+  outputTokens?: number
   totalTokens: number
 }
 
@@ -120,6 +136,10 @@ export type Model = {
   calls: number
   /// Portion of `cost` priced from estimates. Absent on older CLI payloads.
   estimatedCostUSD?: number
+  /// Absent means not known, never zero.
+  inputTokens?: number
+  outputTokens?: number
+  cacheReadTokens?: number
 }
 
 export type LocalModelSavings = {
@@ -138,7 +158,7 @@ export type ProjectEntry = {
   name: string
   cost: number
   sessions: number
-  avgCostPerSession?: number
+  listedSessions?: number
   sessionCountBasis?: 'identity' | 'partial'
   sessionDetails?: SessionDetailEntry[]
 }

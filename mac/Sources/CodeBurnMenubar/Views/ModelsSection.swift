@@ -2,54 +2,69 @@ import SwiftUI
 
 struct ModelsSection: View {
     @Environment(AppStore.self) private var store
-    @State private var isExpanded: Bool = true
-
-    // Only surface the Saved column when something was actually saved by a
-    // local-model mapping. With no mapping it would be an unlabeled column of
-    // dashes, so we drop it entirely and keep the plain Cost / Calls layout.
-    private var showSavings: Bool {
-        store.payload.current.topModels.contains { $0.savingsUSD > 0 }
-    }
 
     var body: some View {
-        CollapsibleSection(
-            caption: L("Models"),
-            isExpanded: $isExpanded,
-            trailing: {
-                HStack(spacing: 8) {
-                    Text(L("Cost")).frame(minWidth: 54, alignment: .trailing)
-                    if showSavings {
-                        Text(L("Saved")).frame(minWidth: 54, alignment: .trailing)
-                    }
-                    Text(L("Calls")).frame(minWidth: 52, alignment: .trailing)
-                }
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.tertiary)
-                .tracking(-0.05)
+        let current = store.payload.current
+        VStack(alignment: .leading, spacing: 7) {
+            CostSplit(costs: current.topModels.map(\.cost))
+                .padding(.bottom, 2)
+            ForEach(Array(current.topModels.enumerated()), id: \.element.name) { index, model in
+                ModelRow(model: model, color: CostSplit.color(index))
             }
-        ) {
-            VStack(alignment: .leading, spacing: 7) {
-                let maxCost = max(store.payload.current.topModels.map(\.cost).max() ?? 1, 0.01)
-                ForEach(store.payload.current.topModels, id: \.name) { model in
-                    ModelRow(model: model, maxCost: maxCost, showSavings: showSavings)
-                }
-
-                TokensLine()
-                    .padding(.top, 5)
-
-                if store.payload.current.topModels.contains(where: \.isEstimated) {
+            VStack(alignment: .leading, spacing: 2) {
+                QuietNote(text: current.cacheHitPercent > 0 ? L(
+                    "%1$@ in · %2$@ out · %3$@%% read from cache",
+                    current.inputTokens.asShortTokens(),
+                    current.outputTokens.asShortTokens(),
+                    String(format: "%.0f", current.cacheHitPercent)
+                ) : L("%1$@ in · %2$@ out", current.inputTokens.asShortTokens(), current.outputTokens.asShortTokens()))
+                if current.topModels.contains(where: \.isEstimated) {
                     EstimatedLine()
-                        .padding(.top, 3)
                 }
-
                 // The $0-cost rows below the table's floor never render as
                 // rows; without this line "cheap" and "uncounted" read the
                 // same. Hidden entirely when the payload predates the block.
-                if !store.payload.current.unpricedModels.isEmpty {
+                if !current.unpricedModels.isEmpty {
                     UnpricedLine()
-                        .padding(.top, 3)
                 }
             }
+            .padding(.top, 2)
+        }
+    }
+}
+
+/// How the cost divides between the models, in their colors.
+private struct CostSplit: View {
+    let costs: [Double]
+
+    var body: some View {
+        let total = costs.reduce(0, +)
+        if total > 0 {
+            GeometryReader { geo in
+                HStack(spacing: 1.5) {
+                    ForEach(Array(costs.enumerated()), id: \.offset) { index, cost in
+                        let width = geo.size.width * cost / total - 1.5
+                        if width >= 1 {
+                            Rectangle().fill(Self.color(index)).frame(width: width)
+                        }
+                    }
+                }
+            }
+            .frame(height: 10)
+            .clipShape(RoundedRectangle(cornerRadius: 3))
+            .accessibilityHidden(true)
+        }
+    }
+
+    @MainActor static func color(_ index: Int) -> Color {
+        let tones = ThemeState.shared.tones
+        return switch index {
+        case 0: Color(tones.mark)
+        case 1: Color(tones.second)
+        case 2: Color(tones.third)
+        case 3: PopoverColor.sub
+        case 4: PopoverColor.mute
+        default: PopoverColor.rest
         }
     }
 }
@@ -72,66 +87,52 @@ func compactTokenCount(_ n: Int) -> String {
 
 private struct ModelRow: View {
     let model: ModelEntry
-    let maxCost: Double
-    let showSavings: Bool
+    let color: Color
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 8) {
-                // Bar tracks actual cost; for local models the cost is $0 and the
-                // bar will be empty. Saved counterfactual (if any) renders as
-                // green text in the saved column, never summed into the bar.
-                FixedBar(fraction: model.cost / maxCost)
-                    .frame(width: 56, height: 6)
-
-                Text(model.name)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                Text((model.isEstimated ? "~" : "") + model.cost.asCompactCurrency())
-                    .font(.codeMono(size: 12, weight: .medium))
-                    .tracking(-0.2)
-                    .frame(minWidth: 54, alignment: .trailing)
-
-                if showSavings {
-                    Text(model.savingsUSD > 0 ? model.savingsUSD.asCompactCurrency() : "—")
-                        .font(.codeMono(size: 12))
-                        .tracking(-0.2)
-                        .foregroundStyle(model.savingsUSD > 0 ? Color.green : Color.secondary)
-                        .frame(minWidth: 54, alignment: .trailing)
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(color)
+                .frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 10) {
+                    Text(model.name)
+                        .truncationMode(.middle)
+                        .help(model.name)
+                    Spacer(minLength: 0)
+                    Text((model.isEstimated ? "~" : "") + model.cost.asShortCurrency())
+                        .fontWeight(.medium)
+                        .layoutPriority(1)
                 }
-
-                Text("\(model.calls)")
-                    .font(.system(size: 11))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .frame(minWidth: 52, alignment: .trailing)
+                .font(.system(size: 13))
+                .foregroundStyle(PopoverColor.ink)
+                HStack(spacing: 10) {
+                    // Appears only when the payload carries counts for the row:
+                    // an older CLI has none.
+                    if model.hasTokenCounts {
+                        Text(L("%1$@ in · %2$@ out · %3$@ cache", count(model.inputTokens), count(model.outputTokens), count(model.cacheReadTokens)))
+                            .minimumScaleFactor(0.8)
+                            .accessibilityLabel(model.tokenAccessibilityText)
+                    }
+                    Spacer(minLength: 0)
+                    Text(callCount(model.calls))
+                        .layoutPriority(1)
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(PopoverColor.sub)
+                if model.savingsUSD > 0 {
+                    Text(L("%@ saved by running locally", model.savingsUSD.asShortCurrency()))
+                        .font(.system(size: 11))
+                        .foregroundStyle(PopoverColor.sub)
+                }
             }
-
-            // Token counts sit on their own secondary line under the model name:
-            // seven squashed columns cannot stay legible in the narrow popover,
-            // and the cost stays visually attached to its model either way. The
-            // line appears only when the payload carries counts for the row — an
-            // older CLI renders exactly as before.
-            if model.hasTokenCounts {
-                Text(L("%1$@ in · %2$@ out · %3$@ cache read", count(model.inputTokens), count(model.outputTokens), count(model.cacheReadTokens)))
-                    .font(.system(size: 10.5))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .padding(.leading, 64)
-                    .accessibilityLabel(model.tokenAccessibilityText)
-            }
+            .lineLimit(1)
         }
-        .padding(.horizontal, 2)
-        .padding(.vertical, 1)
+        .monospacedDigit()
     }
 
-    // Unknown (absent count) renders as a dash; a known zero renders as "0".
     private func count(_ value: Int?) -> String {
-        value.map(compactTokenCount) ?? "—"
+        value.map(compactTokenCount) ?? L("not known")
     }
 }
 
@@ -165,48 +166,10 @@ extension ModelEntry {
     }
 }
 
-private struct TokensLine: View {
-    @Environment(AppStore.self) private var store
-
-    var body: some View {
-        let t = store.payload.current
-        let cacheHit = String(format: "%.0f", t.cacheHitPercent)
-
-        HStack(spacing: 4) {
-            Text(L("Tokens"))
-                .foregroundStyle(.tertiary)
-            Text(L("%@ in", formatTokens(t.inputTokens)))
-                .foregroundStyle(.secondary)
-            Text(verbatim: "·")
-                .foregroundStyle(.tertiary)
-            Text(L("%@ out", formatTokens(t.outputTokens)))
-                .foregroundStyle(.secondary)
-            Text(verbatim: "·")
-                .foregroundStyle(.tertiary)
-            Text(L("%@%% cache hit", cacheHit))
-                .foregroundStyle(.secondary)
-            Spacer()
-        }
-        .font(.system(size: 10.5))
-        .monospacedDigit()
-    }
-
-    private func formatTokens(_ n: Int) -> String {
-        compactTokenCount(n)
-    }
-}
-
 /// Legend for the `~` marker, worded like the CLI's legend line.
 struct EstimatedLine: View {
     var body: some View {
-        HStack(spacing: 4) {
-            Text(L("~ estimated cost (priced from estimated tokens)"))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer()
-        }
-        .font(.system(size: 10.5))
+        QuietNote(text: L("~ estimated cost (priced from estimated tokens)"))
     }
 }
 
@@ -224,17 +187,9 @@ private struct UnpricedLine: View {
         let tokens = unpriced.reduce(0) { $0 + $1.tokens }
         let tok = compactTokenCount(tokens)
 
-        HStack(spacing: 4) {
-            Text(unpriced.count == 1
-                ? L("1 model unpriced, counted at $0 · %@ tokens", tok)
-                : L("%1$lld models unpriced, counted at $0 · %2$@ tokens", unpriced.count, tok))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer()
-        }
-        .font(.system(size: 10.5))
-        .monospacedDigit()
+        QuietNote(text: unpriced.count == 1
+            ? L("1 model unpriced, counted at $0 · %@ tokens", tok)
+            : L("%1$lld models unpriced, counted at $0 · %2$@ tokens", unpriced.count, tok))
         .accessibilityLabel(unpricedAccessibilityText(unpriced))
     }
 
@@ -244,6 +199,6 @@ private struct UnpricedLine: View {
         let rows = unpriced.map { entry in
             "\(entry.model): \(entry.calls) calls, \(entry.tokens) tokens"
         }
-        return "Unpriced, counted at $0 — " + rows.joined(separator: ", ")
+        return "Unpriced, counted at $0: " + rows.joined(separator: ", ")
     }
 }
