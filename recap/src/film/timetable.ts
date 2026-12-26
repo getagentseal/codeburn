@@ -15,13 +15,16 @@ const PARTS: [name: PartName, bars: number, known: (f: Recap) => unknown][] = [
 /** Every part is a whole number of bars, so every change lands on the music at any tempo. A fact stays for at least `least` of them. */
 export function timetable(facts: Recap, bpm: number, least = 1): Timetable {
   const bar = 240 / bpm
+  const sixteenth = bar / 16
+  const halfHours = facts.word?.half.length || 1
   const T: Timetable = {
     intro: [0, 0],
     days: [0, 0],
     end: [0, 0],
     parts: [],
     total: 0,
-    sixteenth: bar / 16,
+    sixteenth,
+    halfHour: Math.min(sixteenth / 2, (9 * sixteenth) / halfHours),
   }
   for (const [name, most, known] of PARTS) {
     if (!known(facts)) continue

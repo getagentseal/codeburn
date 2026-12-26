@@ -14,6 +14,9 @@ export const textWidth = (c: Canvas2D, text: string, size: number, weight?: numb
 export const fitSize = (c: Canvas2D, text: string, size: number, room: number, weight?: number, spacing?: number) =>
   Math.min(size, (size * room) / textWidth(c, text, size, weight, spacing))
 
+/** The places are made for "My 2026"; "My 30 days" may be a little wider. */
+export const titleSize = (c: Canvas2D, f: Recap, size: number) => fitSize(c, f.title, size, 1.1 * textWidth(c, 'My 2026', size, 800), 800)
+
 export interface Look {
   weight?: number
   spacing?: number
@@ -57,9 +60,13 @@ export function say(c: Canvas2D, text: string, x: number, y: number, size: numbe
   c.globalAlpha = alpha
 }
 
+/** Adds a box to the current path. Safari paints many small shapes far faster as one path than one by one. */
+export function addBox(c: Canvas2D, x: number, y: number, w: number, h: number, radius: number) {
+  if (w > 0 && h > 0) c.roundRect(x, y, w, h, Math.min(radius, w / 2, h / 2))
+}
 export function box(c: Canvas2D, x: number, y: number, w: number, h: number, radius: number) {
   c.beginPath()
-  if (w > 0 && h > 0) c.roundRect(x, y, w, h, Math.min(radius, w / 2, h / 2))
+  addBox(c, x, y, w, h, radius)
 }
 export function dot(c: Canvas2D, x: number, y: number, radius: number) {
   if (radius <= 0) return

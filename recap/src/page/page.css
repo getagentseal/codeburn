@@ -47,9 +47,9 @@ header > button:hover { box-shadow: 0 0 0 1px var(--ink) }
 #play.on::before { clip-path: polygon(0 0, 34% 0, 34% 100%, 66% 100%, 66% 0, 100% 0, 100% 100%, 0 100%) }
 #bar { flex: 1; height: 28px; display: flex; align-items: center; cursor: pointer }
 #clock { font-size: 13px; color: var(--soft); font-variant-numeric: tabular-nums }
-#styles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 16px; margin-top: 18px }
+#styles { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 14px; margin-top: 18px }
 #styles button { text-align: left; font-size: 13px; color: var(--soft) }
-#styles canvas { display: block; width: 100%; aspect-ratio: 16/9; border-radius: 8px; margin-bottom: 8px; outline: 2px solid transparent; outline-offset: 3px }
+#styles canvas { display: block; width: 100%; aspect-ratio: 16/9; border-radius: 8px; margin-bottom: 8px; box-shadow: 0 0 0 1px var(--line); outline: 2px solid transparent; outline-offset: 3px }
 #styles button:is(.on, :hover) { color: var(--ink) }
 #styles button.on { font-weight: 600 }
 #styles button.on canvas { outline-color: var(--ink) }
@@ -106,7 +106,7 @@ textarea { display: block; width: 100%; font: inherit; color: inherit; backgroun
   #cv { display: block; position: static; height: auto; width: min(100%, 74vh * (var(--shape))); border-radius: 12px }
   :is(header, .switch, .chips, #names) button, #go, #play { min-height: 44px }
   #play { width: 44px }
-  #styles { grid-template-columns: repeat(2, 1fr) }
+  #styles { grid-template-columns: repeat(3, 1fr) }
   .switch { overflow-x: auto; scrollbar-width: none }
   textarea { font-size: 16px } /* smaller text would make an iPhone zoom in */
 }

@@ -2,7 +2,7 @@ import type { RecapData, RecapFacts, RecapReading, RecapState } from '../../src/
 
 export type { RecapData, RecapFacts, RecapReading, RecapState }
 
-export type StyleName = 'posters' | 'sparks' | 'line' | 'city' | 'arcade'
+export type StyleName = 'posters' | 'blocks' | 'sparks' | 'line' | 'city' | 'arcade' | 'sentences'
 export type TuneName = 'house' | 'deep' | 'strings' | 'snaps'
 export type FormatName = 'wide' | 'post' | 'story'
 export type FactName = 'days' | 'tools' | 'helpers' | 'word' | 'merged' | 'round' | 'model'
@@ -51,6 +51,8 @@ export interface Timetable extends Partial<Record<FactName, Span>> {
   parts: PartName[]
   total: number
   sixteenth: number
+  /** How soon the next half hour of "One word" follows. */
+  halfHour: number
 }
 
 export interface Format {
