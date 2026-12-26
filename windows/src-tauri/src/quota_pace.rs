@@ -12,7 +12,7 @@ use chrono::{DateTime, TimeZone};
 /// A reading taken further than this before its reset marks a long window.
 const SHORT_WINDOW_MAX_SECS: f64 = 6.0 * 3600.0;
 /// A reading whose reset sits further than this from the window's own is another cycle.
-const SAME_CYCLE_TOLERANCE_SECS: f64 = 120.0;
+pub(crate) const SAME_CYCLE_TOLERANCE_SECS: f64 = 120.0;
 const SHORT_WINDOW_LOOKBACK_SECS: f64 = 3600.0;
 pub const LONG_WINDOW_LOOKBACK_SECS: f64 = 6.0 * 3600.0;
 const MINIMUM_FORECAST_SPAN_SECS: f64 = 10.0 * 60.0;
