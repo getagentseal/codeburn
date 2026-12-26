@@ -5,14 +5,14 @@ import { updateDownloadUrl, useCompanionUpdate, useUpdateStatus } from '../hooks
 import { codeburn } from '../lib/ipc'
 import type { CompanionComponent, CompanionStep, CompanionUpdateStatus, UpdateStatus } from '../lib/types'
 
-const DISMISS_KEY = 'codeburn.updateDismissed'
-const COMPANION_DISMISS_KEY = 'codeburn.companionDismissed'
+export const DISMISS_KEY = 'codeburn.updateDismissed'
+export const COMPANION_DISMISS_KEY = 'codeburn.companionDismissed'
 
-function readDismissed(key: string): string | null {
+export function readDismissed(key: string): string | null {
   try { return globalThis.localStorage?.getItem(key) ?? null } catch { return null }
 }
 
-function writeDismissed(key: string, value: string): void {
+export function writeDismissed(key: string, value: string): void {
   try { globalThis.localStorage?.setItem(key, value) } catch { /* storage can be unavailable */ }
 }
 

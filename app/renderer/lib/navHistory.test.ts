@@ -125,4 +125,9 @@ describe('navHistory', () => {
     persistNavState(on('codex'))
     expect(readPersistedNavState()).toEqual(on('codex'))
   })
+
+  it('fills in the filters a saved position does not know', () => {
+    vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ ...state(), filters: { projects: ['/code/site'] } }) })
+    expect(readPersistedNavState()).toEqual(state({ filters: { ...EMPTY_FILTERS, projects: ['/code/site'] } }))
+  })
 })

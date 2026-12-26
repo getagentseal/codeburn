@@ -19,7 +19,6 @@ Run `codeburn` for the dashboard, or use a subcommand below. Most commands also 
 | `codeburn recap` | Your year with AI as a card, a short film and a ready-made post, in the browser. Nothing is uploaded, and no project, session title or prompt is in it |
 | `codeburn recap -p 30days` | The same for the last 30 days (also what you get while your history is shorter than a month) |
 | `codeburn report --refresh 60` | Auto-refresh every 60s (the minimum and default; `--refresh 0` disables) |
-| `codeburn --classic` | The previous dashboard |
 
 **Status & export**
 
@@ -71,6 +70,8 @@ Sync sends token counts, costs, models, and projects, never prompts or code. Thi
 | `codeburn compare` | Side-by-side model comparison |
 | `codeburn yield` | Productive vs reverted, not merged yet or no-commit spend, correlated against git |
 | `codeburn yield -p 30days` | Yield analysis for the last 30 days |
+| `codeburn --classic` | The previous dashboard |
+| `codeburn lines` | How many of the lines your sessions committed are still on main, by the month they were written |
 
 **Fix & control**
 
@@ -227,7 +228,7 @@ codeburn report --format json | jq '.projects'
 codeburn today --format json | jq '.overview.cost'
 ```
 
-For lighter output, use `status --format json` (today and month totals only), `optimize --format json` (setup health, findings, and copy-paste fixes), `yield --format json` (spend by outcome: productive, reverted, not merged yet, no commit, ambiguous, untracked), or file exports (`export -f json`).
+For lighter output, use `status --format json` (today and month totals only), `optimize --format json` (setup health, findings, and copy-paste fixes), `yield --format json` (spend by outcome: productive, reverted, not merged yet, no commit, ambiguous, untracked), `lines --format json` (lines your sessions committed and how many main still has, by month), or file exports (`export -f json`).
 
 Every dollar says where it came from. Each record in `export -f json` and `records.csv` has a `costBasis`: `recorded` is the tool's own figure, `calculated` is measured tokens at published prices, `estimated` is tokens guessed from content length, `included` is $0 a subscription already paid for, and `unpriced` is $0 for a model with no known price. Sessions and days in the JSON export, `sessions --format json` rows and their `subagents`, and the MCP `get_usage` totals carry `costBasis` as the share of cost that is `recorded`, `calculated` or `estimated`, from 0 to 1, with zero shares left out. Keys like this can be added under the same schema string, so read fields by name.
 
