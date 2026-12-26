@@ -104,11 +104,12 @@ const fan: Picture = (c, f, { x, y, w, h }, p) => {
   for (let i = 0; i < n; i++) dot(c, x + w - radius * 1.4, y + gap * (i + 0.5), radius * pop((p - 1.05 - i * 0.02) / 0.35))
 }
 
-/** One dot for every step. */
+/** One dot for every step, as far as anybody can see single dots. */
 const steps: Picture = (c, f, { x, y, w, h }, p) => {
-  const columns = Math.max(1, Math.round(Math.sqrt((f.oneWord * w) / h)))
-  const cell = Math.min(w / columns, h / Math.ceil(f.oneWord / columns))
-  const shown = Math.floor(f.oneWord * easeInOut((p - 0.5) / 2))
+  const n = Math.min(f.oneWord, 8000)
+  const columns = Math.max(1, Math.round(Math.sqrt((n * w) / h)))
+  const cell = Math.min(w / columns, h / Math.ceil(n / columns))
+  const shown = Math.floor(n * easeInOut((p - 0.5) / 2))
   c.fillStyle = '#1a1410'
   c.beginPath()
   for (let i = 0; i < shown; i++) {
@@ -239,7 +240,7 @@ function hang({ W, H, tall, top }: Format, n: number): Area[] {
   const rows = tall && n > 3 ? [Math.floor(n / 2), Math.ceil(n / 2)] : [n]
   const h = (height - gap * (rows.length - 1)) / rows.length
   return rows.flatMap((columns, row) => {
-    const w = Math.min((W - 2 * left - gap * (columns - 1)) / columns, H * 0.42)
+    const w = Math.min((W - 2 * left - gap * (columns - 1)) / columns, H * 0.55)
     return Array.from({ length: columns }, (_, i) => ({ x: left + i * (w + gap), y: y + row * (h + gap), w, h }))
   })
 }

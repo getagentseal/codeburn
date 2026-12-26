@@ -19,7 +19,13 @@ export async function drawing(folder) {
           try {
             for (let second = 0; second < total; second += 0.7) draw(canvas, style, format, second, 240)
             draw(canvas, style, format, total, 600)
+            const c = canvas.getContext('2d')
+            c.resetTransform()
+            c.fillStyle = '#123456'
+            c.fillRect(0, 0, 1, 1)
             cards[`${style}-${format}`] = canvas.toDataURL('image/png')
+            // A canvas with too much to do stops without an error.
+            if (c.getImageData(0, 0, 1, 1).data[1] !== 0x34) throw new Error('the canvas stopped')
           } catch (problem) {
             wrong.push(`${style} ${format}: ${problem.message}`)
           }
