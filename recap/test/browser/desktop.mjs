@@ -1,0 +1,118 @@
+import { checks, open } from './chrome.mjs'
+
+const STYLES = ['blocks', 'city', 'ring', 'lines']
+const TUNES = ['deep', 'snaps', 'house', 'strings', 'arcade']
+
+/** Uses the page like a person at a computer. */
+export async function desktop() {
+  const { check, failed } = checks('desktop')
+  const { browser, context, page, problems } = await open('sample.html', { permissions: ['clipboard-read', 'clipboard-write'] })
+  const textOf = selector => page.textContent(selector)
+  const played = () => page.evaluate(() => parseFloat(document.querySelector('#bar i').style.width))
+  const ready = () => page.waitForSelector('#go:enabled:has-text("Post on")', { timeout: 90000 })
+  const saved = async selector => {
+    const [file] = await Promise.all([page.waitForEvent('download', { timeout: 90000 }), page.click(selector)])
+    await file.path()
+    return file.suggestedFilename()
+  }
+  const post = async () => {
+    const [tab] = await Promise.all([context.waitForEvent('page'), page.click('#go')])
+    await tab.waitForLoadState()
+    const address = new URL(tab.url())
+    await tab.close()
+    await page.bringToFront()
+    return address
+  }
+
+  await ready()
+  await page.evaluate(() => {
+    window.longest = 0
+    const note = list => list.getEntries().forEach(({ duration }) => (window.longest = Math.max(window.longest, duration)))
+    new PerformanceObserver(note).observe({ type: 'longtask' })
+  })
+  for (const tune of TUNES) {
+    await page.click(`#tunes [data-tune=${tune}]`)
+    await page.waitForFunction(() => parseFloat(document.querySelector('#bar i').style.width) > 0.5, null, { timeout: 10000 }).catch(() => {})
+    check(`plays ${tune}`, (await textOf('#play')) === 'Pause' && (await played()) > 0.5)
+  }
+  const longest = Math.round(await page.evaluate(() => window.longest))
+  check('answers while the music is made', longest < 250, `longest wait ${longest} ms`)
+  await page.click('#tunes [data-tune=off]')
+  await page.waitForTimeout(300)
+  check('plays on without music', (await textOf('#play')) === 'Pause')
+  await page.click('#play')
+  const paused = await played()
+  await page.waitForTimeout(300)
+  check('pauses', (await played()) === paused)
+  await page.click('#tunes [data-tune=house]')
+  for (let i = 0; i < 3; i++) await page.click('#play')
+  await page.waitForTimeout(400)
+  check('ends paused after three quick presses', (await textOf('#play')) === 'Play')
+
+  check('saves the picture', (await saved('#img')) === 'my-2026-with-ai.png')
+  for (const style of STYLES) {
+    await page.click(`#styles [data-style=${style}]`)
+    check(`saves the video of ${style}`, (await saved('#vid')) === 'my-2026-with-ai.mp4')
+  }
+
+  for (const network of ['x', 'linkedin', 'reddit']) {
+    await page.click(`#nets [data-net=${network}]`)
+    await ready()
+    const address = await post()
+    const types = await page.evaluate(async () => (await navigator.clipboard.read()).flatMap(item => item.types))
+    check(`posts on ${network}`, address.searchParams.get('text') === (await page.inputValue('#text')).trim() && types.includes('image/png'))
+    check('says what to press now', (await textOf('#note')).startsWith('Now press'))
+  }
+
+  await page.click('#styles [data-style=ring]')
+  await page.click('#nets [data-net=x]')
+  await page.click('#names button:nth-child(2)')
+  const titles = await page.$$eval('#who button', buttons => buttons.map(button => button.dataset.who))
+  const card = () => page.evaluate(() => ['#cv', '#styles [data-style=ring] canvas'].map(canvas => document.querySelector(canvas).toDataURL()).join())
+  const first = await card()
+  await page.click(`#who [data-who="${titles[1]}"]`)
+  const text = await page.inputValue('#text')
+  check('shows another title on the card and in the text', first !== (await card()) && text.includes(`The ${titles[1]}.`))
+  await page.click(`#who [data-who="${titles[0]}"]`)
+  check('goes back to the first title', first === (await card()))
+  await page.click('#styles [data-style=city]')
+  check('offers titles only with the ring', !(await page.isVisible('#who')))
+
+  await page.click('#names button:nth-child(1)')
+  await page.fill('#text', 'my own words')
+  await page.click('#names button:nth-child(2)')
+  await page.click('#names button:nth-child(1)')
+  check('keeps own words', (await page.inputValue('#text')) === 'my own words')
+  await page.fill('#text', 'a'.repeat(281))
+  check('counts the characters', (await textOf('#count')) === '-1 characters left')
+  await page.click('#copy')
+  check('copies the text', (await page.evaluate(() => navigator.clipboard.readText())).length === 281)
+
+  await page.click('#nets [data-net=reddit]')
+  await page.click('#kind [data-kind=video]')
+  for (const style of STYLES) await page.click(`#styles [data-style=${style}]`)
+  await ready()
+  const [film] = await Promise.all([page.waitForEvent('download'), post()])
+  check('posts a video after quick changes', film.suggestedFilename().endsWith('.mp4'))
+  await page.click('#kind [data-kind=picture]')
+
+  for (const [size, shape] of [['wide', 9 / 16], ['post', 5 / 4], ['story', 16 / 9]]) {
+    await page.click(`#formats [data-format=${size}]`)
+    const now = await page.evaluate(() => document.querySelector('#cv').height / document.querySelector('#cv').width)
+    check(`draws the size ${size}`, Math.abs(now - shape) < 0.01)
+  }
+  check('saves a tall video', (await saved('#vid')).endsWith('.mp4'))
+  await page.click('#formats [data-format=wide]')
+  await page.click('#nets [data-net=instagram]')
+  check('makes the film tall for Instagram', (await textOf('#formats .on')).startsWith('Post'))
+  await ready()
+  const [picture] = await Promise.all([page.waitForEvent('download'), post()])
+  check('saves the picture for Instagram', picture.suggestedFilename().endsWith('.png'))
+  check('copies the text for Instagram', (await page.evaluate(() => navigator.clipboard.readText())) === (await page.inputValue('#text')).trim())
+  await page.evaluate(() => (navigator.clipboard.writeText = () => Promise.reject(new Error('not allowed'))))
+  await Promise.all([page.waitForEvent('download'), post()])
+  check('says so when the text was not copied', (await textOf('#note')).includes('did not allow copying'))
+  check('no errors on the page', !problems.length, problems.join('\n'))
+  await browser.close()
+  return failed()
+}

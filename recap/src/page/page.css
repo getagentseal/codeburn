@@ -1,0 +1,85 @@
+@font-face { font-family: G; src: url(__FONT__); font-weight: 100 900 }
+:root { --ink: #1a1410; --hover: #3a2e25; --soft: #7a6f5f; --off: #8d8271; --paper: #f6f1e7; --field: #fffdf8; --line: #e2d9c8; --bad: #c22a12 }
+* { box-sizing: border-box; margin: 0 }
+body { font: 500 15px/1.45 G, system-ui; color: var(--ink); background: var(--paper); min-height: 100vh; display: grid; place-items: center; padding: 32px }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 372px; gap: 44px; width: min(1400px, 100%); align-items: start }
+h2 { font-size: 28px; font-weight: 700; letter-spacing: -.035em; line-height: 1.1; margin-bottom: 20px }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0 }
+:is(button, textarea, input):focus-visible { outline: 2px solid var(--ink); outline-offset: 2px }
+
+/* film */
+/* always as high as the wide film, so the page does not jump when the size changes */
+#stage { position: relative; aspect-ratio: 16/9; --shape: 16/9 }
+#cv { position: absolute; inset: 0; margin: auto; height: 100%; aspect-ratio: var(--shape); border-radius: 14px; cursor: pointer }
+.top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 30px; margin-bottom: 14px }
+#formats { display: flex; gap: 22px }
+#who { display: flex; flex-wrap: wrap; gap: 4px 18px }
+#who.off { visibility: hidden } /* keeps its place, so nothing jumps */
+#formats small { font-size: 13px; margin-left: 6px; opacity: .75 }
+#bar { height: 18px; display: flex; align-items: center; cursor: pointer; margin-top: 8px }
+#bar span { display: block; width: 100%; height: 4px; border-radius: 4px; background: var(--line); overflow: hidden }
+#bar i { display: block; height: 100%; background: var(--ink) }
+.row { display: flex; gap: 22px; align-items: center; margin-top: 8px }
+#play, #go { background: var(--ink); color: #fff; font-weight: 650 }
+#play { min-width: 92px; border-radius: 99px; padding: 9px 0 }
+#play:hover, #go:hover { background: var(--hover) }
+#vid { min-width: 80px; text-align: right }
+
+/* choices: quiet until chosen */
+:is(#formats, #who, #tunes, #styles, #names, #nets, #kind) button { color: var(--off) }
+:is(#formats, #who, #tunes, #styles, #names, #nets, #kind) button:is(.on, :hover) { color: var(--ink) }
+:is(#formats, #who, #tunes, #names) button.on { font-weight: 650 }
+#tunes { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-right: auto }
+#styles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; margin-top: 26px }
+#styles button { text-align: left }
+#styles canvas { display: block; width: 100%; aspect-ratio: 16/9; border-radius: 8px; margin-bottom: 9px; outline: 2px solid transparent; outline-offset: 3px }
+#styles button.on canvas { outline-color: var(--ink) }
+
+/* sharing */
+#nets, #kind { display: flex; gap: 22px }
+#nets { margin-bottom: 18px }
+#nets button { padding-bottom: 7px; border-bottom: 2px solid transparent }
+#nets button.on { border-color: var(--ink) }
+#names { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-bottom: 14px; font-size: 14px }
+textarea { display: block; width: 100%; font: inherit; color: inherit; background: var(--field); border: 0; border-radius: 10px; padding: 14px 16px; resize: none; overflow: hidden }
+#title { font-weight: 650; margin-bottom: 8px }
+#title[hidden] { display: none }
+.meta { display: flex; justify-content: space-between; font-size: 13.5px; color: var(--soft); margin: 10px 0 20px }
+.meta label { display: flex; gap: 8px; align-items: center; cursor: pointer }
+.meta input { accent-color: var(--ink) }
+#count.bad { color: var(--bad) }
+#kind { margin-bottom: 14px }
+#kind button::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 9px; margin-right: 8px; box-shadow: inset 0 0 0 1.5px currentColor }
+#kind button.on::before { background: currentColor }
+#go { display: block; width: 100%; font-size: 16px; border-radius: 10px; padding: 14px }
+#go:disabled { background: var(--off); cursor: default; transition: background .15s .3s } /* a picture is ready sooner than that */
+#note { font-size: 13.5px; color: var(--soft); margin-top: 12px; min-height: 40px }
+#note.next { font-size: 21px; line-height: 1.3; font-weight: 650; letter-spacing: -.015em; color: var(--ink); margin-top: 18px }
+#copy { font-size: 14px; color: var(--soft); margin-top: 2px }
+#copy:hover { color: var(--ink) }
+
+@media (max-width: 1020px) {
+  main { grid-template-columns: minmax(0, 1fr) }
+  body { padding: 18px; place-items: start center }
+}
+/* phones: the film as large as possible, buttons for thumbs */
+@media (max-width: 620px) {
+  body { padding: 14px 16px calc(28px + env(safe-area-inset-bottom)) }
+  main { gap: 30px }
+  #stage { aspect-ratio: auto }
+  #cv { display: block; position: static; height: auto; width: min(100%, 74vh * (var(--shape))); border-radius: 12px }
+  button { min-height: 44px }
+  #formats, #nets { justify-content: space-between; gap: 10px }
+  #formats { width: 100% }
+  #who { flex-wrap: nowrap; gap: 18px; overflow-x: auto; scrollbar-width: none } /* one line to swipe */
+  #who button { flex: none }
+  #who.off { display: none }
+  #nets button { padding-bottom: 0 }
+  #bar { height: 30px }
+  .row { flex-wrap: wrap; gap: 8px 22px }
+  #tunes { order: 1; width: 100%; gap: 0 20px }
+  #play { margin-right: auto }
+  #styles { grid-template-columns: repeat(2, 1fr); gap: 14px; margin-top: 16px }
+  #names { gap: 0 18px }
+  textarea { font-size: 16px } /* smaller text would make an iPhone zoom in */
+}
