@@ -17,7 +17,6 @@ Run `codeburn` for the dashboard, or use a subcommand below. Most commands also 
 | `codeburn report --from 2026-04-01 --to 2026-04-10` | An exact date range |
 | `codeburn report --format json` | Full dashboard data as JSON, printed to stdout |
 | `codeburn report --refresh 60` | Auto-refresh every 60s (the minimum and default; `--refresh 0` disables) |
-| `codeburn --classic` | The previous dashboard |
 
 **Status & export**
 
