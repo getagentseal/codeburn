@@ -9,9 +9,11 @@ import { acquireCacheRefreshLock, releaseOwnedRefreshLocksForExit } from './cach
 import { continues, rescueEntries, rescueFiles, type ConversationView, type EvictedEntry } from './history-rescue.js'
 import { parseBillingMode, type BillingMode } from './models.js'
 import { readersOf } from './tools.js'
+import { letQuestionsIn } from './held-history.js'
 import { isGrokbotMirrorPath } from './providers/grokbot.js'
 import { grokHelperUpdates } from './providers/grok-session-dir.js'
 import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, SPEEDS, type Speed, TOOL_STEP_CAUSES, CALL_FAILURES, type CallFailure, type ToolCall, type ToolStep } from './types.js'
+import { PROVIDER_ENV_VARS } from './provider-env.js'
 import { isWslUncPath } from './wsl.js'
 
 // ── Types ──────────────────────────────────────────────────────────────
@@ -188,11 +190,13 @@ export type CachedFile = {
   // not re-fetched again until the next day.
   retryableFailures?: number
   // Rich-session-capture, Claude session-level.
-  // `title` is the LAST `ai-title` entry's text; `prLinks` accumulates every
+  // `title` is the LAST `custom-title` entry's text (`hasCustomTitle`), else the
+  // last `ai-title`'s; `prLinks` accumulates every
   // `pr-link` entry's URL. `isSidechain` is true when any entry is a sidechain:
   // parentUuid references an intra-file entry uuid, not another session id, so it
   // cannot link sessions — only the boolean marker is reliable. All optional.
   title?: string
+  hasCustomTitle?: boolean
   prLinks?: string[]
   isSidechain?: boolean
   // Subagent-attribution linkage (Claude only). On a SIDECHAIN file,
@@ -213,7 +217,8 @@ export type CachedFile = {
   // inferring lineage from directory layout or time adjacency.
   lineage?: import('./types.js').SessionLineage
   // The provider's own record of what this source was copied from (see
-  // Provider.copyOrigin). Opaque here.
+  // Provider.copyOrigin); for Claude Code, the transcripts it left messages
+  // to that it holds a copy of. Opaque here.
   copyOrigin?: unknown
   // Local date of the first write refresh that kept this entry after its
   // source file was gone. Absent while the source is still present.
@@ -327,85 +332,7 @@ const TEMP_FILE_MAX_AGE_MS = 5 * 60 * 1000
 // naming a file that no longer exists. No save takes an hour.
 const UNREFERENCED_SHARD_MAX_AGE_MS = 60 * 60 * 1000
 
-// Env vars that change what a provider discovers or how its sessions parse.
-// computeEnvFingerprint hashes exactly these to decide when a provider's cache
-// section is stale; a var read by the provider but missing here means changing
-// it serves the old section silently, reporting nothing from the new root.
-// One read in src/providers/ is deliberately absent: CODEBURN_VERBOSE
-// (sqlite-session-parser.ts:276) only changes logging verbosity, never parsed
-// output.
-//
-// Copilot is deliberately NOT declared here. Declaring any CODEBURN_COPILOT_*
-// var would change its fingerprint, and on a fingerprint change
-// getOrCreateProviderSection (src/parser.ts:2650) keeps only the cached
-// entries whose source path no longer exists — but copilot's OTel discovery
-// returns one source per DB file ({ path: dbPath }, src/providers/copilot.ts:1935)
-// and that DB keeps existing, so its cached entry would be dropped and
-// re-parsed, destroying conversations Copilot has since pruned from the DB
-// that only the cache still holds (see DURABLE_PROVIDER_NAMES below). Do not
-// "complete" the map for copilot until the durable carry-forward learns to
-// merge instead of drop.
-//
-// CODEBURN_COPILOT_SESSION_STORE_DB is covered by that ruling too, and needs
-// no exception: repointing it cannot serve stale data. Copilot's
-// rollup-vs-store reconciliation runs at SERVE time over the cached serve set
-// (parseProviderSources), never against a discovery-time snapshot, so a
-// repointed path is simply a new source parsed on sight while the old path's
-// cached rows persist as durable orphans contributing exactly what they
-// always did. There is no cross-file dependency for the fingerprint to catch,
-// so declaring it would buy nothing and cost the durable-history loss above.
-//
-// CODEBURN_WSL (src/wsl.ts) is also deliberately absent, for claude and codex
-// alike. It is a live read policy, not parsed content: active roots add paths;
-// stopped roots retain historical WSL rows without touching their UNC share;
-// and active-root deletions are reconciled explicitly by src/parser.ts.
-// `off` disables discovery/UNC access while leaving that retained history
-// readable. Hashing the policy here would instead discard the rows that make a
-// shutdown/restart cycle lossless and force a full 9P re-parse after re-enable.
-export const PROVIDER_ENV_VARS: Record<string, string[]> = {
-  amp: ['AMP_DATA_DIR'],
-  claude: ['CLAUDE_CONFIG_DIRS', 'CLAUDE_CONFIG_DIR', 'CODEBURN_DESKTOP_SESSIONS_DIR', 'APPDATA', 'LOCALAPPDATA'],
-  'cline-cli': ['CLINE_SESSION_DATA_DIR', 'CLINE_DATA_DIR', 'CLINE_DIR'],
-  codebuff: ['CODEBUFF_DATA_DIR'],
-  codewhale: ['CODEWHALE_HOME'],
-  'command-code': ['CODEBURN_COMMANDCODE_DIR'],
-  codex: ['CODEX_HOME'],
-  hermes: ['HERMES_HOME', 'LOCALAPPDATA'],
-  'lingtai-tui': ['LINGTAI_HOME', 'LINGTAI_TUI_HOME', 'LINGTAI_TUI_GLOBAL_DIR'],
-  droid: ['FACTORY_DIR'],
-  dsh: ['DSH_HOME'],
-  cursor: ['CODEBURN_CURSOR_MAX_BUBBLES', 'APPDATA', 'XDG_CONFIG_HOME'],
-  // XDG_DATA_HOME is stale here (cursor-agent never reads it) but deliberately
-  // kept: removing it would force a re-parse to fix nothing.
-  'cursor-agent': ['XDG_DATA_HOME'],
-  'open-design': ['CODEBURN_OPEN_DESIGN_DIR', 'APPDATA'],
-  openclaude: ['CODEBURN_OPENCLAUDE_DIR'],
-  opencode: ['XDG_DATA_HOME', 'OPENCODE_DATA_DIR', 'OPENCODE_DB_PREFIX'],
-  goose: ['XDG_DATA_HOME', 'GOOSE_PATH_ROOT'],
-  grok: ['GROK_HOME'],
-  grokbot: ['CODEBURN_GROKBOT_DIR', 'APPDATA'],
-  crush: ['XDG_DATA_HOME', 'CRUSH_GLOBAL_DATA', 'LOCALAPPDATA'],
-  warp: ['WARP_DB_PATH', 'XDG_STATE_HOME', 'LOCALAPPDATA'],
-  antigravity: ['APPDATA', 'CODEBURN_CACHE_DIR'],
-  'kilo-code': ['XDG_DATA_HOME'],
-  kimi: ['KIMI_SHARE_DIR', 'KIMI_MODEL_NAME'],
-  kiro: ['KIRO_HOME'],
-  'mistral-vibe': ['VIBE_HOME'],
-  mux: ['MUX_ROOT', 'CODEBURN_MUX_DIR'],
-  qwen: ['QWEN_DATA_DIR'],
-  'ibm-bob': ['XDG_CONFIG_HOME', 'APPDATA'],
-  quickdesk: ['QUICKWORK_HOME'],
-  kimicode: ['KIMI_CODE_HOME'],
-  pi: ['PI_CODING_AGENT_DIR', 'PI_CODING_AGENT_SESSION_DIR'],
-  zerostack: ['ZS_DATA_DIR', 'XDG_DATA_HOME'],
-  // The gateway credential is a deliberate user override and MUST move the
-  // fingerprint: a read-only refresh (the refresh-lock fallback) serves the
-  // cached report straight from the section (parser.ts:2875 seeds servedSources
-  // before the network re-fetch at parser.ts:2888, which only runs when
-  // !readOnly), so an undeclared credential would keep serving the previous
-  // account's usage after a swap — the exact #920 defect.
-  'vercel-gateway': ['AI_GATEWAY_API_KEY', 'VERCEL_OIDC_TOKEN'],
-}
+export { PROVIDER_ENV_VARS }
 
 // Names of providers whose cache entries are never evicted when source files
 // disappear — they are preserved so month-to-date totals never drop.
@@ -471,7 +398,11 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // and a prompt read before its reply starts its own turn.
   // background-before-copy-v1: an empty copy rules out only the saved totals that
   // may include its message, not every total of the session.
-  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1-recorded-commits-v1-printed-commits-v1-long-commands-v1-git-own-options-v1-result-flags-edit-paths-v1-recorded-effort-v1-background-calls-v1-empty-copy-v1-one-owner-v1-background-before-copy-v1',
+  // custom-title-v2: a session is named by its `custom-title`, as in Claude's own
+  // session list, and `hasCustomTitle` marks it.
+  // originals-first-v4: a message a fork copied is saved under the session it was written in,
+  // also when a first paint put that session off, and the fork's entry says which files it left messages to.
+  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1-recorded-commits-v1-printed-commits-v1-long-commands-v1-git-own-options-v1-result-flags-edit-paths-v1-recorded-effort-v1-background-calls-v1-empty-copy-v1-one-owner-v1-background-before-copy-v1-custom-title-v2-originals-first-v4',
   // reported-cost-v1: a request's recorded `cost` is kept through the cache
   // instead of being re-priced from tokens on every read.
   cline: 'worktree-project-grouping-v1-reported-cost-v1',
@@ -559,7 +490,7 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // an unchanged DB.
   // agent-host-v1: chats made in the renamed desktop app, from its agent host's store.
   // tool-details-v1: files, commands, helper types and failed tools of older chats.
-  cursor: 'composer-anchored-crediting-v1-est-cost-import-guess-est-v1-full-lookback-v1-bubble-id-dedupe-v1-agentkv-first-seen-v1-own-bubble-prompt-v1-agentkv-json-valid-v1-cap-resume-v1-multiline-bash-v1-agent-host-v1-tool-details-v1',
+  cursor: 'composer-anchored-crediting-v1-est-cost-import-guess-est-v1-full-lookback-v1-bubble-id-dedupe-v1-agentkv-first-seen-v1-own-bubble-prompt-v1-agentkv-json-valid-v1-cap-resume-v1-multiline-bash-v1-agent-host-v1-tool-details-v1-folder-v1',
   // full-turn-accounting: every assistant message counts as a turn
   // (previously only the first after each user message survived), tool_use
   // inputs join the output text, and input tokens use the full user text
@@ -573,7 +504,7 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // ide-composer-skip-v1: transcripts of Cursor IDE chats are not read; the
   // cursor provider counts those chats.
   // tool-details-v1: shared tool names, shell commands, files, helper types and failed tools.
-  'cursor-agent': 'workspaceless-transcript-v1-full-turn-accounting-v2-store-db-v1-est-cost-prompt-time-v1-ide-composer-skip-v1-tool-details-v1',
+  'cursor-agent': 'workspaceless-transcript-v1-full-turn-accounting-v2-store-db-v1-est-cost-prompt-time-v1-ide-composer-skip-v1-tool-details-v1-folder-v1',
   // source-provenance-v1 (#944): CLI sessions were misread as VS Code
   // transcripts (both carry producer 'copilot-agent'), skipping the shutdown
   // input/cache rollup; this bump re-parses them so the missing tokens land.
@@ -648,7 +579,7 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // replaces both for every session that has one, one call per model call.
   // session-dir-v1: a session dir gives each turn its prompt, tools and recorded
   // cost, its own requests from the log, and no copy of a fork's or helper's usage.
-  grok: 'authoritative-usage-v4-unified-log-v1-agent-host-usage-v1-multiline-bash-v1-session-dir-v1',
+  grok: 'authoritative-usage-v4-unified-log-v1-agent-host-usage-v1-multiline-bash-v1-session-dir-v1-no-folder-v1',
   // Estimated from message text: Grok Bot's local mirror records no tokens.
   // import-guess-est-v1: synced Grok Bot rows with no dollar amount are estimated.
   grokbot: 'estimated-usage-v1-import-guess-est-v1',
@@ -905,6 +836,7 @@ type IndexRow = {
 const ROW_ALWAYS = 1
 const ROW_PR = 2
 const ROW_DURABLE = 4
+const ROW_COPY = 8
 
 // A cached source that is durable on its own (CachedFile.durable). A file or
 // index row written before that stamp existed falls back to the provider's
@@ -992,7 +924,7 @@ function rowFor(path: string, file: CachedFile): IndexRow {
     fingerprint: file.fingerprint,
     lo,
     hi,
-    flags: (file.failed || file.turns.length === 0 || anchor ? ROW_ALWAYS : 0) | (file.prLinks?.length ? ROW_PR : 0) | (file.durable ? ROW_DURABLE : 0),
+    flags: (file.failed || file.turns.length === 0 || anchor ? ROW_ALWAYS : 0) | (file.prLinks?.length ? ROW_PR : 0) | (file.durable ? ROW_DURABLE : 0) | (file.copyOrigin !== undefined ? ROW_COPY : 0),
     offset: 0,
     length: 0,
   }
@@ -1148,19 +1080,26 @@ export function cacheHiddenFingerprint(cache: SessionCache, provider: string, pa
   return hiddenOf(stateOf(cache), cache, provider)?.get(path)?.fingerprint
 }
 
-/** The hidden files that carry PR links: their entry is kept once the source is gone. */
-export function cacheHiddenPrPaths(cache: SessionCache, provider: string): string[] {
-  return [...hiddenOf(stateOf(cache), cache, provider) ?? []].flatMap(([path, row]) => (row.flags & ROW_PR) !== 0 ? [path] : [])
+/** The hidden files, those whose source is gone included: they stay until a load that sees them. */
+export function cacheHiddenPaths(cache: SessionCache, provider: string): string[] {
+  return [...hiddenOf(stateOf(cache), cache, provider)?.keys() ?? []]
 }
 
 /** The dedup keys of hidden files, per turn. A transcript parsed now can replay
  *  their message ids (a fork or resume of an old session), and the cached copy
  *  must win, as it does for every loaded month. */
-export async function loadCacheHiddenKeys(cache: SessionCache, provider: string, paths: Iterable<string>): Promise<string[][][]> {
+export const loadCacheHiddenKeys = (cache: SessionCache, provider: string, paths: Iterable<string>): Promise<Array<[path: string, keys: string[][]]>> =>
+  readHidden(cache, provider, paths, readKeyLists)
+
+/** Hidden files in full. */
+export const loadCacheHiddenFiles = (cache: SessionCache, provider: string, paths: Iterable<string>): Promise<Array<[path: string, file: CachedFile]>> =>
+  readHidden(cache, provider, paths, (dir, name, rows) => readMembersAt(join(dir, name), rows))
+
+async function readHidden<T>(cache: SessionCache, provider: string, paths: Iterable<string>, read: (dir: string, piece: string, rows: Array<[string, IndexRow]>) => Promise<Map<string, T>>): Promise<Array<[path: string, value: T]>> {
   const state = stateOf(cache)
   const hidden = hiddenOf(state, cache, provider)
   const base = state.base.get(provider)
-  const out: string[][][] = []
+  const out: Array<[path: string, value: T]> = []
   if (!hidden || !base) return out
   const byPiece = new Map<string, Array<[string, IndexRow]>>()
   for (const path of paths) {
@@ -1169,8 +1108,24 @@ export async function loadCacheHiddenKeys(cache: SessionCache, provider: string,
   }
   for (const [day, rows] of byPiece) {
     const name = base.pieces[day]
-    if (name) for (const list of (await readKeyLists(state.dir, name, rows)).values()) out.push(list)
+    if (name) out.push(...await read(state.dir, name, rows))
   }
+  return out
+}
+
+/** The `copyOrigin` of every file of `provider` that has one, by path. */
+export async function loadCacheCopyOrigins(cache: SessionCache, provider: string): Promise<Map<string, unknown>> {
+  const state = stateOf(cache)
+  const files = cache.providers[provider]?.files ?? {}
+  const base = state.base.get(provider)
+  const byPiece = new Map<string, Array<[string, IndexRow]>>()
+  for (const [path, row] of base?.rows ?? []) if ((row.flags & ROW_COPY) !== 0 && !files[path]) pushTo(byPiece, row.day, [path, row])
+  const out = new Map<string, unknown>()
+  for (const [day, rows] of byPiece) {
+    const name = base!.pieces[day]
+    if (name) for (const [path, file] of await readMembersAt(join(state.dir, name), rows)) out.set(path, file.copyOrigin)
+  }
+  for (const [path, file] of Object.entries(files)) if (file.copyOrigin !== undefined) out.set(path, file.copyOrigin)
   return out
 }
 
@@ -1378,6 +1333,14 @@ export async function isColdCacheOnDisk(): Promise<boolean> {
   return (await readEnvelope(sessionCacheDir()))?.complete !== true
 }
 
+const SAVED_SESSIONS = /^session-cache(\.v\d+(-[0-9a-f]{8})?)?(\.json)?$/
+
+/** Whether another version saved sessions here, in any layout there ever was. */
+export async function hasSessionsOfOtherVersion(): Promise<boolean> {
+  const own = basename(sessionCacheDir())
+  return (await readdir(getCodeburnCacheDir()).catch(() => [] as string[])).some(name => SAVED_SESSIONS.test(name) && name !== own)
+}
+
 function isNum(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v)
 }
@@ -1539,6 +1502,7 @@ function validateCachedFile(f: unknown): f is CachedFile {
     && isOptionalString(o['canonicalProjectName'])
     && isStringArray(o['mcpInventory'])
     && isOptionalString(o['title'])
+    && isOptionalBool(o['hasCustomTitle'])
     && (o['prLinks'] === undefined || isStringArray(o['prLinks']))
     && isOptionalBool(o['isSidechain'])
     && isOptionalString(o['agentType'])
@@ -1985,6 +1949,7 @@ async function readMembersAt(path: string, rows: Array<[string, IndexRow]>, scra
     try {
       const sorted = [...rows].sort((a, b) => a[1].offset - b[1].offset)
       for (let i = 0; i < sorted.length;) {
+        await letQuestionsIn()
         const from = sorted[i]![1].offset
         let j = i + 1
         while (j < sorted.length && sorted[j]![1].offset + sorted[j]![1].length - from <= SHARD_READ_CHUNK) j++
@@ -2337,7 +2302,7 @@ async function writeFileOnce(path: string, payload: string): Promise<void> {
   await unlink(staged).catch(() => {})
 }
 
-// Returns whether `to` holds the file. A full disk ends the copy.
+// Returns whether `to` holds the file. A full disk or quota ends the copy.
 async function copyCacheFile(from: string, to: string): Promise<boolean> {
   if (existsSync(to)) return true
   const temp = `${to}.${randomBytes(8).toString('hex')}.tmp`
@@ -2347,7 +2312,7 @@ async function copyCacheFile(from: string, to: string): Promise<boolean> {
     return true
   } catch (err) {
     await unlink(temp).catch(() => {})
-    if ((err as NodeJS.ErrnoException).code === 'ENOSPC') throw err
+    if (['ENOSPC', 'EDQUOT'].includes((err as NodeJS.ErrnoException).code ?? '')) throw err
     return false
   }
 }
@@ -3444,13 +3409,13 @@ function removeOurLockSync(): void {
   } catch { /* best-effort; nothing to clean or already gone */ }
 }
 
-/** Terminate an interactive CLI after synchronously releasing both cache-lock
+/** Terminate an interactive CLI or a resident reader after synchronously releasing both cache-lock
  * families it can own. The process cannot wait for background parsing to drain,
  * but a direct exit must not make the next launch recover a stale live-pid lock. */
-export function exitAfterCacheCleanup(exitCode: number): never {
+export function exitAfterCacheCleanup(exitCode: number, exit: (code: number) => never = code => process.exit(code)): never {
   releaseOwnedRefreshLocksForExit()
   removeOurLockSync()
-  process.exit(exitCode)
+  exit(exitCode)
 }
 
 // Arm once, only while we hold the lock: on a catchable termination (Ctrl-C, or a

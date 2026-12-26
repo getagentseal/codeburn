@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
-import { render, Box, Text, useApp, useInput } from 'ink'
+import { render, Box, Text, useApp, useInput, useWindowSize } from 'ink'
 
-import { formatTokens } from './format.js'
+import { fileSize, formatTokens } from './format.js'
 import { patchStdoutForWindows } from './ink-win.js'
 import { startUserTimingGuard } from './user-timing-guard.js'
 import {
@@ -10,11 +10,13 @@ import {
   contextSource,
   partRows,
   relativeAge,
+  sessionPrimaryLabel,
   snapshotRows,
   type ContextProvider,
   type ContextTreeResult,
   type TitledSessionRef,
 } from './context-tree.js'
+import { cut, textWidth } from './terminal/draw/text.js'
 
 type Scope = 'effective' | 'full'
 
@@ -23,16 +25,9 @@ const DIM = '#555555'
 const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
 const PROVIDERS = CONTEXT_PROVIDERS.map((key) => ({ key, label: CONTEXT_PROVIDER_LABELS[key] }))
 
-function truncate(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text
-}
-
-/// The primary label for a session row: its AI-generated title when present,
-/// else a clear placeholder. The short id is demoted to the dim metadata
-/// cluster, so a titled session reads by what it was about, not its hash.
-export function sessionPrimaryLabel(title: string | undefined): string {
-  const trimmed = (title ?? '').trim()
-  return trimmed || 'untitled session'
+function fit(text: string, width: number): string {
+  const shown = cut(text, width)
+  return shown + ' '.repeat(width - textWidth(shown))
 }
 
 async function loadSessions(provider: ContextProvider): Promise<TitledSessionRef[]> {
@@ -144,7 +139,9 @@ function ContextTuiApp({ initialScope }: { initialScope: Scope }) {
     if ((key.return || input === ' ') && sessions && sessions[cursor]) toggleExpand(sessions[cursor])
   })
 
-  const titleWidth = 46
+  const { columns } = useWindowSize()
+  const projectWidth = Math.min(columns < 100 ? 14 : 24, Math.max(8, ...(sessions ?? []).map((s) => textWidth(s.project))))
+  const titleWidth = Math.max(16, Math.min(60, columns - projectWidth - 34))
 
   return (
     <Box flexDirection="column" paddingX={1} paddingY={1}>
@@ -160,7 +157,6 @@ function ContextTuiApp({ initialScope }: { initialScope: Scope }) {
             </Text>
           </Text>
         ))}
-        <Text color={DIM}>{'   ↑↓ move · enter expand · tab provider · f scope · q quit'}</Text>
       </Box>
       <Box height={1} />
 
@@ -178,11 +174,11 @@ function ContextTuiApp({ initialScope }: { initialScope: Scope }) {
             <Text>
               <Text color={ORANGE}>{selected ? '❯ ' : '  '}</Text>
               <Text bold={selected} color={selected ? ORANGE : undefined}>
-                {truncate(sessionPrimaryLabel(s.title), titleWidth).padEnd(titleWidth)}
+                {fit(sessionPrimaryLabel(s.title), titleWidth)}
               </Text>
               <Text color={DIM}>
                 {'  '}
-                {s.sessionId.slice(0, 8)}  {truncate(s.project, 12).padEnd(12)} {relativeAge(s.mtimeMs).padStart(8)} {`${(s.sizeBytes / 1024 / 1024).toFixed(1)}MB`.padStart(8)}
+                {s.sessionId.slice(0, 8)}  {fit(s.project, projectWidth)} {relativeAge(s.mtimeMs).padStart(8)} {fileSize(s.sizeBytes).padStart(8)}
               </Text>
             </Text>
             {expanded && error && (
@@ -193,7 +189,7 @@ function ContextTuiApp({ initialScope }: { initialScope: Scope }) {
             {expanded && !tree && !error && (
               <Box marginLeft={4} marginBottom={1}>
                 <Text color={ORANGE}>{SPINNER[frame % SPINNER.length]} </Text>
-                <Text color={DIM}>reading transcript ({(s.sizeBytes / 1024 / 1024).toFixed(0)}MB)…</Text>
+                <Text color={DIM}>reading transcript ({fileSize(s.sizeBytes)})…</Text>
               </Box>
             )}
             {expanded && tree && <TreeDetails tree={tree} scope={scope} />}
@@ -202,6 +198,7 @@ function ContextTuiApp({ initialScope }: { initialScope: Scope }) {
       })}
 
       <Box height={1} />
+      <Text color={DIM}>↑↓ move · enter expand · tab provider · f scope · q quit</Text>
       <Text color={DIM}>block tokens are estimates; context (exact) {provider === 'grok' ? "is the app's own count" : 'comes from API usage'}</Text>
     </Box>
   )

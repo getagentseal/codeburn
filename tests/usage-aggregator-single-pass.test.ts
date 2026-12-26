@@ -56,10 +56,11 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true })
 })
 
-// `generated` and `liveSessions` read the wall clock and the temp path.
+// `generated` and `liveSessions` read the wall clock and the temp path. The
+// recorded builds had no `byWork` and no `listedSessions`.
 function digest(payload: { generated?: unknown; liveSessions?: unknown }): string {
   const { generated: _generated, liveSessions: _liveSessions, ...rest } = payload
-  return createHash('sha256').update(JSON.stringify(rest)).digest('hex')
+  return createHash('sha256').update(JSON.stringify(rest, (key, value) => key === 'byWork' || key === 'listedSessions' ? undefined : value)).digest('hex')
 }
 
 describe('provider-scoped status aggregates the live history once', () => {

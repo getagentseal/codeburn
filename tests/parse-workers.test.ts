@@ -1,13 +1,13 @@
 import { spawnSync } from 'node:child_process'
 import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { availableParallelism, tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, join, sep } from 'node:path'
 import { createHash } from 'node:crypto'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { loadCodexParentReplayIndex } from '../src/codex-fork-replay.js'
-import { decideParseWorkers, ParseWorkerPool, parseFilesInOrder, type ClaudeWorkerParse } from '../src/parse-workers.js'
+import { decideParseWorkers, ParseWorkerPool, parseFilesInOrder, subagentsFirst, type ClaudeWorkerParse } from '../src/parse-workers.js'
 import { clearSessionCache, parseAllSessions, parseClaudeFileFull } from '../src/parser.js'
 import { parseCodexFileFull, type CodexFullParse } from '../src/providers/codex.js'
 import type { SessionSource } from '../src/providers/types.js'
@@ -30,25 +30,17 @@ const NO_ENV = {} as NodeJS.ProcessEnv
 const WORKERS = Math.min(3, availableParallelism())
 
 describe('decideParseWorkers', () => {
-  it('scales with cores, memory budget and pending file count', () => {
-    // 15 (cores-1) vs 8 (2 GB budget / 256 MB) vs 100 (5000/50) -> memory cap wins
-    expect(decideParseWorkers(BIG_PENDING, BIG_SYSTEM, NO_ENV).workers).toBe(8)
-    // Fewer cores than the memory budget allows -> cores-1 wins
-    expect(decideParseWorkers(BIG_PENDING, { cores: 6, availableBytes: 32 * 1024 ** 3 }, NO_ENV).workers).toBe(5)
-    // 8 GB reaches the same cap as 32 GB: a quarter of it is the 2 GB budget
-    expect(decideParseWorkers(BIG_PENDING, { cores: 16, availableBytes: 8 * 1024 ** 3 }, NO_ENV).workers).toBe(8)
-    // Under that, the quarter-of-available budget is the binding constraint
-    expect(decideParseWorkers(BIG_PENDING, { cores: 16, availableBytes: 6 * 1024 ** 3 }, NO_ENV).workers).toBe(6)
-    // The smallest machine that clears every gate still only earns 2 threads
-    expect(decideParseWorkers({ files: 200, bytes: 300 * 1024 ** 2 }, { cores: 3, availableBytes: 4 * 1024 ** 3 }, NO_ENV).workers).toBe(2)
-    // Big average file: the per-worker budget scales with it (2 x 260 MB + 128 MB),
-    // so the same 2 GB buys 3 threads instead of the 8 a flat 256 MB would.
+  it('takes half the cores with the main thread, within the memory budget', () => {
+    const threads = [3, 4, 6, 8, 10, 12, 16].map(cores => decideParseWorkers(BIG_PENDING, { cores, availableBytes: 32 * 1024 ** 3 }, NO_ENV).workers)
+    expect(threads).toEqual([1, 1, 2, 3, 4, 5, 7])
+    // Two gigabytes for all of them, however large the computer is.
+    expect(decideParseWorkers(BIG_PENDING, { cores: 64, availableBytes: 256 * 1024 ** 3 }, NO_ENV).workers).toBe(8)
+    // A quarter of the available memory is the budget, and an average file of 260 MB needs 648 MB a thread.
     expect(decideParseWorkers({ files: 250, bytes: 65 * 1024 ** 3 }, BIG_SYSTEM, NO_ENV).workers).toBe(3)
-    // 300 files earn 6, but the 6 GB behind them earn 30 — bytes win, then the
-    // memory budget caps it. A Codex corpus is exactly this shape.
-    expect(decideParseWorkers({ files: 300, bytes: 6 * 1024 ** 3 }, BIG_SYSTEM, NO_ENV).workers).toBe(8)
-    // Few enough files AND bytes that MIN_FILES_PER_WORKER is the binding constraint
-    expect(decideParseWorkers({ files: 300, bytes: 700 * 1024 ** 2 }, BIG_SYSTEM, NO_ENV).workers).toBe(6)
+    expect(decideParseWorkers({ files: 250, bytes: 65 * 1024 ** 3 }, { cores: 16, availableBytes: 6 * 1024 ** 3 }, NO_ENV).workers).toBe(2)
+    // Few files and few bytes earn fewer threads; either of them earns more.
+    expect(decideParseWorkers({ files: 100, bytes: 500 * 1024 ** 2 }, BIG_SYSTEM, NO_ENV).workers).toBe(2)
+    expect(decideParseWorkers({ files: 100, bytes: 6 * 1024 ** 3 }, BIG_SYSTEM, NO_ENV).workers).toBe(7)
   })
 
   it('stays serial on low-spec machines and on warm/small parses', () => {
@@ -67,7 +59,7 @@ describe('decideParseWorkers', () => {
       .toContain('below 210 MB pending')
     // 150 rollouts over the byte gate: far under any file-count threshold, and the
     // biggest workload there is
-    expect(decideParseWorkers({ files: 150, bytes: 4 * 1024 ** 3 }, BIG_SYSTEM, NO_ENV).workers).toBe(8)
+    expect(decideParseWorkers({ files: 150, bytes: 4 * 1024 ** 3 }, BIG_SYSTEM, NO_ENV).workers).toBe(7)
   })
 
   it('honours CODEBURN_PARSE_WORKERS, which also bypasses the auto gates', () => {
@@ -433,6 +425,43 @@ describe('ParseWorkerPool', () => {
     const projects = results.map(r => (r.ok && r.parsed ? r.parsed.turns[0]?.userMessage : undefined))
     expect(projects).toEqual(files.map((_, i) => `task 0 in ${Math.floor(i / 4)}`))
     expect(liveWorkers()).toBe(before)
+  })
+
+  it('keeps every thread busy while the first file takes long, and stops when nobody asks any more', async () => {
+    const started: string[] = [], ends = new Map<string, () => void>()
+    const pool = { size: 2, submit: ({ filePath }: { filePath: string }) => {
+      started.push(filePath)
+      return new Promise(resolve => ends.set(filePath, () => resolve({ ok: true, parsed: filePath, size: 10 })))
+    } } as unknown as ParseWorkerPool
+    const names = Array.from({ length: 1000 }, (_, i) => `${i}`), end = (name: string) => { ends.get(name)!(); return new Promise(setImmediate) }
+    const parsed = parseFilesInOrder<string>(pool, names.map(filePath => ({ kind: 'claude' as const, filePath })))
+    const first = parsed.next()
+    expect(started).toEqual(names.slice(0, 4))
+    for (const name of names.slice(1, 900)) await end(name)
+    expect(started).toHaveLength(903)
+    await end('0')
+    expect((await first).value).toMatchObject({ parsed: '0' })
+    await parsed.return()
+    await end('900')
+    expect(started).toHaveLength(904)
+  })
+
+  it('starts no more files than the threads need while a result is worked on', async () => {
+    const started: string[] = []
+    const pool = { size: 2, submit: ({ filePath }: { filePath: string }) => { started.push(filePath); return Promise.resolve({ ok: true, parsed: filePath, size: 200 * 1024 * 1024 }) } } as unknown as ParseWorkerPool
+    const names = Array.from({ length: 1000 }, (_, i) => `${i}`)
+    const parsed = parseFilesInOrder<string>(pool, names.map(filePath => ({ kind: 'claude' as const, filePath })), { order: [...names.keys()].reverse() })
+    expect((await parsed.next()).value).toMatchObject({ parsed: '0' })
+    for (let turn = 0; turn < 50; turn++) await new Promise(setImmediate)
+    // Those that were running once 512 MB waited, and the one that was asked for.
+    expect(started.length).toBeLessThan(10)
+    expect((await parsed.next()).value).toMatchObject({ parsed: '1' })
+    await parsed.return()
+  })
+
+  it('parses subagents before their session, whatever order they are found in', () => {
+    const paths = ['p/a.jsonl', 'p/a/subagents/agent-1.jsonl', 'p/b/subagents/wf/agent-2.jsonl', 'p/b.jsonl', 'p/c.jsonl', 'p/a/subagents/agent-3.jsonl'].map(path => path.replaceAll('/', sep))
+    expect(subagentsFirst(paths)).toEqual([1, 5, 0, 2, 3, 4])
   })
 
   // A worker that cannot answer must hand the file back, never drop it: the

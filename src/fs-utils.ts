@@ -1,4 +1,4 @@
-import { readFile, stat } from 'fs/promises'
+import { open, readFile, stat } from 'fs/promises'
 import { readFileSync, statSync, createReadStream, openSync, readSync, closeSync } from 'fs'
 import { pipeline, type Readable } from 'stream'
 import zlib from 'zlib'
@@ -8,6 +8,7 @@ import zlib from 'zlib'
 // whole file and can return large lines as Buffers.
 export const MAX_SESSION_FILE_BYTES = 128 * 1024 * 1024
 export const LARGE_STREAM_LINE_BYTES = 32 * 1024
+const READ_BLOCK_BYTES = 1024 * 1024
 
 // Line-by-line streaming has bounded memory (one line at a time) and is not
 // constrained by V8's string limit, so it can safely handle multi-GB session
@@ -117,11 +118,42 @@ export function readSessionFileSync(filePath: string): string | null {
   }
 }
 
+let bytesReadListener: ((bytes: number) => void) | null = null
+/** Tells how much of the plain session files this thread reads, block by block. */
+export function onBytesRead(listener: typeof bytesReadListener): void { bytesReadListener = listener }
+
+/** A file's bytes from `start` in blocks of up to 1 MB. All blocks share one buffer, so each holds only until the
+ * next is asked for. A stream takes new memory and a round trip for every 64 KB, which costs more than the reading. */
+async function* readBlocks(filePath: string, start: number, size: number): AsyncGenerator<Buffer> {
+  const file = await open(filePath, 'r')
+  const read = (buffer: Buffer, position: number): Promise<{ buffer: Buffer; bytesRead: number }> => file.read(buffer, 0, buffer.length, position)
+  // The next block is fetched while this one is worked on.
+  let ahead: ReturnType<typeof read> | undefined
+  try {
+    const length = Math.min(READ_BLOCK_BYTES, Math.max(1, size - start))
+    let { buffer, bytesRead } = await read(Buffer.allocUnsafeSlow(length), start), spare: Buffer | undefined
+    for (let position = start; bytesRead > 0;) {
+      position += bytesRead
+      bytesReadListener?.(bytesRead)
+      ahead = read(spare ?? Buffer.allocUnsafeSlow(position < size ? length : 1), position)
+      yield buffer.subarray(0, bytesRead)
+      spare = buffer
+      ;({ buffer, bytesRead } = await ahead)
+    }
+  } finally {
+    await ahead?.catch(() => {})
+    await file.close()
+  }
+}
+
+/** A line as text, or as bytes when it is large (`largeLineAsBuffer`). The bytes hold only until the next line. */
 export type SessionLine = string | Buffer
 
 type ReadSessionLinesOptions = {
   largeLineAsBuffer?: boolean
   largeLineThresholdBytes?: number
+  // Lines without these bytes are passed over before they are decoded.
+  containing?: Buffer
   startByteOffset?: number
   // unterminatedLineEnd is set to the end of a last line that has no newline
   // yet, just before it is yielded.
@@ -160,10 +192,8 @@ export async function* readSessionLines(
     return
   }
 
-  const stream = createTextReadStream(
-    filePath,
-    options.startByteOffset !== undefined ? { start: options.startByteOffset } : undefined,
-  )
+  const start = options.startByteOffset ?? 0
+  const blocks = filePath.endsWith('.zst') ? createTextReadStream(filePath, { start }) : readBlocks(filePath, start, size)
   const SKIP_HEAD = 2048
   const largeLineThreshold = options.largeLineThresholdBytes ?? LARGE_STREAM_LINE_BYTES
   const formatLine = (buf: Buffer, lineLen: number, head?: string): SessionLine => {
@@ -174,12 +204,11 @@ export async function* readSessionLines(
   let len = 0
   let skipping = false
   let headChecked = false
-  let chunkBase = options.startByteOffset ?? 0
+  let chunkBase = start
   const tracker = options.byteOffsetTracker
 
   try {
-    for await (const raw of stream) {
-      const chunk = raw as Buffer
+    for await (const chunk of blocks as AsyncIterable<Buffer>) {
       let pos = 0
 
       while (pos < chunk.length) {
@@ -215,6 +244,7 @@ export async function* readSessionLines(
           parts = []
           len = 0
           headChecked = false
+          if (options.containing && !buf.includes(options.containing)) continue
 
           if (shouldSkipHead) {
             const head = lineLen > SKIP_HEAD
@@ -226,9 +256,8 @@ export async function* readSessionLines(
             yield formatLine(buf, lineLen)
           }
         } else {
-          const slice = chunk.subarray(pos)
-          parts.push(slice)
-          len += slice.length
+          parts.push(Buffer.from(chunk.subarray(pos)))
+          len += chunk.length - pos
           pos = chunk.length
 
           // Mid-line skip: once we have enough bytes to check the head,
@@ -253,6 +282,7 @@ export async function* readSessionLines(
       if (tracker) tracker.unterminatedLineEnd = chunkBase
       const buf = parts.length === 1 ? parts[0]! : Buffer.concat(parts, len)
       const lineLen = len
+      if (options.containing && !buf.includes(options.containing)) return
       if (shouldSkipHead) {
         const head = lineLen > SKIP_HEAD
           ? buf.subarray(0, SKIP_HEAD).toString('utf-8')
@@ -269,8 +299,6 @@ export async function* readSessionLines(
     // A truncated .zst decodes up to the damage and would pass for a whole session.
     if (filePath.endsWith('.zst')) notice(`could not fully decompress ${filePath} (${code}); usage after the damaged part is NOT counted`)
     else warn(`stream read failed for ${filePath}: ${code}`)
-  } finally {
-    stream.destroy()
   }
 }
 

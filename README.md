@@ -65,10 +65,10 @@ There is no account and no sign-up. CodeBurn looks in the folders your tools alr
 
 Under the total are the tables: cost by tool, by model, by project and by task. Task means what the agent was doing, such as coding, debugging or planning, worked out from the session itself.
 
-Arrow keys move the period, from today out to your whole history. Press <kbd>p</kbd> to switch between tools. Press <kbd>q</kbd> to quit.
+The first start reads your history once and shows how far it is. Arrow keys move the period, from today out to your whole history. Click anything to open it, press <kbd>/</kbd> to find something, <kbd>p</kbd> to see one tool, <kbd>?</kbd> for all keys and <kbd>q</kbd> to quit. `codeburn --classic` opens the previous dashboard.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/readme/terminal.png" alt="The codeburn terminal dashboard: today's cost, per-model and per-project tables, and a daily activity chart" />
+  <img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/readme/terminal.png" alt="The codeburn terminal dashboard: cost, calls and sessions of 30 days, a chart by day, and what each project, model, tool and session cost" />
 </p>
 
 ## See it
@@ -346,7 +346,7 @@ Run `codeburn optimize`. It reads the last 30 days of sessions and your `~/.clau
 <details>
 <summary><strong>Which sessions burn the most, and why?</strong></summary>
 
-The desktop Overview and the terminal dashboard both list the five most expensive sessions. Click one in the app and you land on Sessions with the drawer open on it: project, models, tokens, and the per-model, per-category, per-branch and per-day split of that one session. `codeburn sessions` is the same list in the terminal. `codeburn optimize` flags sessions that cost more than twice their own project's average. The drawer usually shows the cause, such as one model doing most of the work or one category taking most of the turns. See [Drill-through](docs/drill-through.md).
+The desktop Overview lists the five most expensive sessions, and Sessions in the terminal sorts all of them by cost. Click one in the app and you land on Sessions with the drawer open on it: project, models, tokens, and the per-model, per-category, per-branch and per-day split of that one session. `codeburn sessions` is the same list in the terminal. `codeburn optimize` flags sessions that cost more than twice their own project's average. The drawer usually shows the cause, such as one model doing most of the work or one category taking most of the turns. See [Drill-through](docs/drill-through.md).
 
 </details>
 

@@ -172,6 +172,29 @@ describe('medianTimeToFirstEditMs', () => {
     expect(medianTimeToFirstEditMs([project([s])])).toBe(30_000)
   })
 
+  it('can measure from the prompt that led to it, past earlier questions and waiting', () => {
+    const asked = turn({ timestamp: '2026-05-05T00:00:00.000Z', calls: [call({ tools: ['Read'], timestamp: '2026-05-05T00:00:10.000Z' })] })
+    const s = session('s1', [asked, turn({ userMessage: 'now change it', timestamp: '2026-05-05T03:00:00.000Z', calls: [edit('2026-05-05T03:02:00.000Z')] })])
+    expect(medianTimeToFirstEditMs([project([s])])).toBe(3 * 3_600_000 + 120_000)
+    expect(medianTimeToFirstEditMs([project([s])], true)).toBe(120_000)
+    // Without its prompt nobody knows when the work on it began.
+    const cut = session('s2', [asked, turn({ userMessage: '', timestamp: '2026-05-05T03:00:00.000Z', calls: [edit('2026-05-05T03:02:00.000Z')] })])
+    expect(medianTimeToFirstEditMs([project([cut])], true)).toBeNull()
+  })
+
+  it('takes what a tool sent in between, like the report of a helper, for no prompt', () => {
+    const asked = turn({ userMessage: 'fix the bug', timestamp: '2026-05-05T10:00:00.000Z', calls: [call({ timestamp: '2026-05-05T10:01:00.000Z' })] })
+    const sent = (userMessage: string) => turn({ userMessage, timestamp: '2026-05-05T10:20:00.000Z', calls: [edit('2026-05-05T10:21:00.000Z')] })
+    const from = (...turns: ClassifiedTurn[]) => medianTimeToFirstEditMs([project([session('s1', turns)])], true)
+    expect(from(asked, sent('<task-notification>\n<task-id>x</task-id>\n</task-notification>'))).toBe(21 * 60_000)
+    expect(from(asked, sent('This session is being continued from a previous conversation that ran out of context.'))).toBe(21 * 60_000)
+    expect(from(asked, sent('<command-name>/fix</command-name>'))).toBe(60_000)
+    expect(from(sent('<task-notification>\n<task-id>x</task-id>\n</task-notification>'))).toBeNull()
+    const note = '<system-reminder>\nToday is Monday.\n</system-reminder>'
+    expect(from(asked, sent(`${note}\n${note}\n`))).toBe(21 * 60_000)
+    expect(from(asked, sent(`${note}\n${note}\nnow edit it`))).toBe(60_000)
+  })
+
   it('excludes sessions with no edits (not counted as zero)', () => {
     const withEdit = session('s1', [turn({ timestamp: '2026-05-05T00:00:00.000Z', calls: [edit('2026-05-05T00:00:20.000Z')] })])
     const noEdit = session('s2', [turn({ timestamp: '2026-05-05T00:00:00.000Z', calls: [call({ tools: ['Read'], timestamp: '2026-05-05T00:05:00.000Z' })] })])
@@ -184,9 +207,11 @@ describe('medianTimeToFirstEditMs', () => {
     expect(medianTimeToFirstEditMs([project([mk('a', 10), mk('b', 20), mk('c', 30), mk('d', 40)])])).toBe(25_000)
   })
 
-  it('clamps out-of-order timestamps to zero', () => {
-    const s = session('s1', [turn({ timestamp: '2026-05-05T00:01:00.000Z', calls: [edit('2026-05-05T00:00:00.000Z')] })])
-    expect(medianTimeToFirstEditMs([project([s])])).toBe(0)
+  it('leaves out sessions whose times say nothing: all at one moment, or running backward', () => {
+    const at = (id: string, first: string) => session(id, [turn({ timestamp: '2026-05-05T00:01:00.000Z', calls: [edit(first)] })])
+    const same = at('s1', '2026-05-05T00:01:00.000Z'), back = at('s2', '2026-05-05T00:00:00.000Z')
+    expect(medianTimeToFirstEditMs([project([same, back])])).toBeNull()
+    expect(medianTimeToFirstEditMs([project([same, back, at('s3', '2026-05-05T00:01:20.000Z')])])).toBe(20_000)
   })
 
   it('returns null when no session has an edit', () => {
@@ -210,6 +235,12 @@ describe('aggregateFileChurn', () => {
     const files = aggregateFileChurn([project([s1, s2])])
     expect(files[0]).toEqual({ path: 'src/a.ts', sessions: 2, edits: 3 })
     expect(files[1]).toEqual({ path: 'src/b.ts', sessions: 1, edits: 1 })
+  })
+
+  it('names the project of a file when it is told how', () => {
+    const edited = (id: string, file: string) => session(id, [turn({ sessionId: id, calls: [call({ tools: ['Edit'], toolSequence: editSeq(file) })] })])
+    const files = aggregateFileChurn([project([edited('s1', '/w/api/src/a.ts')], '/w/api'), project([edited('s2', '/w/web/src/a.ts')], '/w/web')], 15, ({ projectPath }) => ({ name: projectPath.split('/').pop()! }))
+    expect(files).toEqual([{ path: 'src/a.ts', sessions: 1, edits: 1, project: 'api' }, { path: 'src/a.ts', sessions: 1, edits: 1, project: 'web' }])
   })
 
   it('breaks a session-count tie by edits then path', () => {
