@@ -272,6 +272,8 @@ function createWindow(): BrowserWindow {
     // macOS: integrated title bar (traffic lights float over the sidebar), like
     // Linear/Hermes. Windows/Linux keep their native frame + window controls.
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+    // There the menu shows with Alt; its shortcuts work without it.
+    autoHideMenuBar: true,
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),

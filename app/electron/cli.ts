@@ -1234,6 +1234,8 @@ export function reapOrphanServe(pidFile: string): void {
   const cmd = record.cmd
   if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 1 || pid === process.pid) return
   if (typeof cmd !== 'string' || !cmd) return
+  // Nearly always it is long gone, and asking Windows for its command line holds the window back for seconds.
+  try { process.kill(pid, 0) } catch { return }
   if (!serveCommandMatches(cmd, processCommandLine(pid))) return
   if (record.processGroup === true && platform() !== 'win32') {
     try { process.kill(-pid, 'SIGTERM'); return } catch { /* fall back for a pre-group child */ }
