@@ -300,7 +300,7 @@ function tools(b: Block) {
     c.fillRect(x, top, size, bottom - top)
     logo(c, f, id, x, top - size - 10, size, 'light', pop(q / 0.4))
     const look = { weight: 650, spacing: -0.02, ink: '#1b1147', opacity: easeOut((q - 0.3) / 0.4) }
-    say(c, String(days), x + size / 2, top - size - 22, label, { ...look, align: 'center' })
+    say(c, String(days), x + size / 2, top - size - 22, Math.min(label, step / 2), { ...look, align: 'center' })
   })
 }
 

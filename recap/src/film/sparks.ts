@@ -194,7 +194,8 @@ function plan(f: Recap, T: Timetable, format: Format): Plan {
   const inPair = (name: FactName, later: number): Words['lines'] => pair(f, name).map((line, i) => [line, i ? later : 0.1])
   const underIt = (name: FactName, later: number, value = ''): Words['lines'] => {
     const [first, second] = under(f, name)
-    return [[joined(f, [value, first]), 0.1], [second + stop, later]]
+    const start = joined(f, [value, first])
+    return second ? [[start, 0.1], [second + stop, later]] : [[start + stop, 0.1]]
   }
   const make: Record<PartName, (start: number) => Words['lines']> = {
     intro: start => {
