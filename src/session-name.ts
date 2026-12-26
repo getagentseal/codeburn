@@ -1,0 +1,96 @@
+import stripAnsi from 'strip-ansi'
+
+import { cleanSessionTitle } from './granular-history.js'
+import { typedText } from './opening-prompt.js'
+import { cursorChatNames } from './providers/cursor.js'
+import { sessionBillableOutput } from './session-output.js'
+import { cutAt, redact } from './session-why.js'
+import type { foldedSessionRows, PrRow, SessionRow } from './sessions-report.js'
+import type { ProjectSummary, SessionSummary } from './types.js'
+
+/// These turn the text around them, up to the end of the line.
+const TURNS_TEXT = /[\u202A-\u202E\u2066-\u2069]/g
+
+/// Whoever shows a name cuts it to the room there is, and marks that.
+const MOST_LETTERS = 200
+
+/// Control codes go first, or they could split a secret so that it isn't recognised.
+const nameOf = (text: string | undefined): string | undefined => text ? cleanSessionTitle(redact(cutAt(stripAnsi(text).replace(TURNS_TEXT, ''), 1000)), MOST_LETTERS) : undefined
+
+/// Cursor's chat records keep each prompt together with its answer, and nothing tells where one ends, so such a chat
+/// goes by the name Cursor gave it.
+const holdsAnswers = (session: SessionSummary): boolean => session.turns.some(turn => turn.assistantCalls.some(call => call.provider === 'cursor' && !call.deduplicationKey.startsWith('cursor:host:')))
+
+/// The first prompt somebody typed.
+function openingOf(session: SessionSummary): string | undefined {
+  if (holdsAnswers(session)) return undefined
+  for (const message of [session.openingPrompt ?? '', ...session.turns.map(turn => turn.userMessage)]) {
+    const text = typedText(message)
+    if (text) return nameOf(text)
+  }
+  return undefined
+}
+
+/// A tool's own title, else the first prompt somebody typed.
+export function sessionName(title: string | undefined, session: SessionSummary | undefined): string | undefined {
+  return nameOf(title) ?? (session && openingOf(session))
+}
+
+/// Looked up again only when a chat has gone on: `serve` answers every few seconds.
+const lookedUp = new Map<string, { at: string; name: string | undefined }>()
+
+function chatName({ sessionId }: SessionSummary): string | undefined {
+  return lookedUp.get(sessionId)?.name
+}
+
+function lookUpChats(chats: SessionSummary[]): void {
+  const due = chats.filter(chat => lookedUp.get(chat.sessionId)?.at !== chat.lastTimestamp)
+  if (!due.length) return
+  const names = cursorChatNames(due.map(chat => chat.sessionId))
+  // Null while Cursor is writing: the next answer tries again.
+  if (names) for (const { sessionId, lastTimestamp } of due) lookedUp.set(sessionId, { at: lastTimestamp, name: names.get(sessionId) })
+}
+
+function modelShares(session: SessionSummary): SessionRow['byModel'] {
+  const output = sessionBillableOutput(session).byModel
+  return Object.fromEntries(Object.entries(session.modelBreakdown).map(([model, { costUSD, tokens }]) =>
+    [model, { cost: costUSD, tokens: tokens.inputTokens + (output[model] ?? 0) + tokens.cacheReadInputTokens + tokens.cacheCreationInputTokens }]))
+}
+
+/// What a list needs to name and find a session: the opening prompt of one without a title, its branches and the
+/// project as the Overview calls it; and what each of its models cost. `rows` must be the exact
+/// `aggregateSessions(projects)` output.
+export function describeSessions(rows: SessionRow[], projects: ProjectSummary[], placeOf: (project: ProjectSummary) => SessionRow['place']): SessionRow[] {
+  const sessions = projects.flatMap(project => { const place = placeOf(project); return project.sessions.map(session => ({ session, place })) })
+  const idOf = (row: SessionRow) => [row.provider, row.project, row.sessionId].join('\0'), copies = new Map<string, number>()
+  for (const row of rows) copies.set(idOf(row), (copies.get(idOf(row)) ?? 0) + 1)
+  lookUpChats(sessions.flatMap(({ session }) => !session.title && holdsAnswers(session) ? [session] : []))
+  return rows.map((row, i) => {
+    const { session, place } = sessions[i]!
+    const title = nameOf(row.title || chatName(session)), opening = title ? undefined : openingOf(session)
+    const branches = [...new Set(session.turns.flatMap(turn => turn.gitBranch ? [turn.gitBranch] : []))]
+    return {
+      ...row, title: title ?? '', ...(opening ? { opening } : {}), ...(branches.length ? { branches } : {}), ...(place ? { place } : {}),
+      ...(copies.get(idOf(row))! > 1 && session.source ? { account: session.source.id } : {}), byModel: modelShares(session),
+    }
+  })
+}
+
+/// The runs of each pull request with the row of the session list they are in, its name, and whether its cost is a
+/// guess. A helper is part of the session that started it there.
+export function nameRuns(pulls: PrRow[], sessions: ReturnType<typeof foldedSessionRows>): PrRow[] {
+  const idOf = (session: { provider?: string; project?: string; sessionId?: string }) => [session.provider, session.project, session.sessionId].join('\0')
+  const rows = new Map(sessions.flatMap(row => [row, ...row.subagents ?? []].map(one => [idOf(one), row])))
+  const names = new Map<string, string | undefined>()
+  return pulls.map(pull => ({
+    ...pull,
+    runList: pull.runList.map(run => {
+      const row = rows.get(idOf(run))
+      if (!row) return run
+      const { sessionId, provider, project } = row, id = idOf(row)
+      if (!names.has(id)) names.set(id, sessionName(row.title, row.summary.sessions.find(session => session.sessionId === sessionId)))
+      const name = names.get(id)
+      return { ...run, sessionId, provider, project, ...(name ? { name } : {}), ...(row.isEstimated ? { estimated: true as const } : {}) }
+    }),
+  }))
+}

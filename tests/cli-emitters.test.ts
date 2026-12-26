@@ -74,6 +74,7 @@ describe('CLI JSON emitters', () => {
       const models = JSON.parse(listResult.stdout) as Array<{ model: string; selfCorrections: number }>
       expect(models.map(model => model.model)).toEqual(expect.arrayContaining(['claude-sonnet-4-5', 'claude-opus-4-5']))
       expect(models.every(model => typeof model.selfCorrections === 'number')).toBe(true)
+      expect(models).toContainEqual(expect.objectContaining({ model: 'claude-sonnet-4-5', name: 'Sonnet 4.5' }))
 
       const fullResult = runCli([
         'compare', '--format', 'json', '--period', 'all', '--provider', 'claude',
@@ -81,7 +82,7 @@ describe('CLI JSON emitters', () => {
       ], home)
       expect(fullResult.status, fullResult.stderr).toBe(0)
       const report = JSON.parse(fullResult.stdout)
-      expect(Object.keys(report)).toEqual(['period', 'modelA', 'modelB', 'metrics', 'categories', 'workingStyle'])
+      expect(Object.keys(report)).toEqual(['period', 'modelA', 'modelB', 'metrics', 'categories', 'workingStyle', 'prompts'])
       expect(report.period.provider).toBe('claude')
       expect(report.modelA.model).toBe('claude-sonnet-4-5')
       expect(report.modelB.model).toBe('claude-opus-4-5')
@@ -134,9 +135,15 @@ describe('CLI JSON emitters', () => {
       expect(Object.keys(rows[0]!)).toEqual([
         'sessionId', 'title', 'project', 'provider', 'models', 'cost', 'savingsUSD', 'calls', 'turns',
         'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'cacheHitPercent',
-        'startedAt', 'endedAt', 'durationMs', 'estimatedCost', 'isEstimated', 'costBasis',
+        'startedAt', 'endedAt', 'durationMs', 'estimatedCost', 'isEstimated', 'costBasis', 'opening', 'place', 'byModel',
       ])
       expect(rows[0]!.costBasis).toEqual({ calculated: 1 })
+      expect(rows.map(row => [row.title, row.opening, row.place])).toEqual(Array(2).fill(['', 'implement feature', { key: 'app', name: 'app' }]))
+      for (const row of rows) {
+        const parts = Object.values(row.byModel as Record<string, { cost: number; tokens: number }>)
+        expect(parts.reduce((sum, { cost }) => sum + cost, 0)).toBeCloseTo(row.cost as number, 9)
+        expect(parts.reduce((sum, { tokens }) => sum + tokens, 0)).toBe([row.inputTokens, row.outputTokens, row.cacheReadTokens, row.cacheWriteTokens].reduce<number>((sum, value) => sum + (value as number), 0))
+      }
       expect(rows.every(row => row.provider === 'claude')).toBe(true)
     } finally {
       await rm(home, { recursive: true, force: true })

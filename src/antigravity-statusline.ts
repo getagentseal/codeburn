@@ -4,6 +4,7 @@ import { dirname, join } from 'path'
 import { homedir } from 'os'
 
 import { getCodeburnCacheDir } from './cache-dir.js'
+import { shellQuote } from './shell-quote.js'
 import {
   recordAntigravityStatusLinePayload,
   snapshotAntigravityStatusLinePayload,
@@ -35,14 +36,6 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 function isCodeBurnHook(command: unknown): boolean {
   return typeof command === 'string' && /(?:^|\s)agy-statusline-hook$/.test(command.trim())
-}
-
-function shellQuote(value: string): string {
-  // cmd.exe has no backslash escape, so backslash-escaping a Windows path
-  // corrupts it: double quotes on their own are the whole quoting rule, and a
-  // path can never contain the one character they would need to protect.
-  if (process.platform === 'win32') return `"${value}"`
-  return `'${value.replace(/'/g, `'\\''`)}'`
 }
 
 async function hookCommand(): Promise<string> {

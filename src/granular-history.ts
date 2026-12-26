@@ -126,7 +126,7 @@ function shortSessionId(sessionId: string): string {
   return trimmed.length > 12 ? `${trimmed.slice(0, 6)}…${trimmed.slice(-4)}` : trimmed || 'unknown'
 }
 
-function cleanSessionTitle(title: string | undefined): string | undefined {
+export function cleanSessionTitle(title: string | undefined, most = MAX_SESSION_TITLE_LENGTH): string | undefined {
   if (title === undefined) return undefined
 
   // Match the control-character range used by the model-name sanitizer. ANSI
@@ -138,7 +138,7 @@ function cleanSessionTitle(title: string | undefined): string | undefined {
     .trim()
   if (!cleaned) return undefined
 
-  return Array.from(cleaned).slice(0, MAX_SESSION_TITLE_LENGTH).join('').trimEnd() || undefined
+  return Array.from(cleaned).slice(0, most).join('').trimEnd() || undefined
 }
 
 // SessionSummary.lastTimestamp is normally an ISO timestamp, but fixtures and

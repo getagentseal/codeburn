@@ -36,11 +36,11 @@ function payload(): MenubarPayload {
       ],
       pullRequests: {
         rows: [{
-          url: 'https://github.com/secret-client/repo/pull/42', label: 'secret-client/repo#42',
+          url: 'https://github.com/secret-client/repo/pull/42', label: 'secret-client/repo#42', title: 'Fix the secret client login',
           cost: 4, savingsUSD: 0, sessions: 1, calls: 8,
           firstStarted: '2026-06-01T10:00:00.000Z', lastEnded: '2026-06-01T12:00:00.000Z',
           approx: false, models: ['Opus'],
-          runList: [{ kind: 'subagent', description: 'Fix secret-client/repo#42 on feat/secret', model: 'Opus', costUSD: 4, at: '2026-06-01T10:00:00.000Z', link: 'named' }],
+          runList: [{ kind: 'subagent', description: 'Fix secret-client/repo#42 on feat/secret', model: 'Opus', costUSD: 4, at: '2026-06-01T10:00:00.000Z', link: 'named', sessionId: RAW_SESSION_ID, provider: 'claude', project: RAW_PROJECT_KEY, name: 'Fix the secret client login' }],
         }],
         distinctCost: 4, distinctSessions: 1, attributedCost: 4, unattributedCost: 0,
       },
@@ -120,7 +120,8 @@ describe('redact', () => {
     expect(row.calls).toBe(8)
     expect(JSON.stringify(out)).not.toContain('github.com/secret-client/repo')
     expect(JSON.stringify(out)).not.toContain('secret-client/repo#42')
-    expect(row.runList).toEqual([{ kind: 'subagent', description: null, model: 'Opus', costUSD: 4, at: '2026-06-01T10:00:00.000Z', link: 'named' }])
+    expect(row.runList).toEqual([{ kind: 'subagent', description: null, model: 'Opus', costUSD: 4, at: '2026-06-01T10:00:00.000Z', link: 'named', provider: 'claude', sessionId: expect.stringMatching(/^session-[0-9a-f]+$/) }])
+    for (const secret of [RAW_SESSION_ID, RAW_PROJECT_KEY, 'secret client login']) expect(JSON.stringify(out)).not.toContain(secret)
   })
   it('gives the same PR the same pseudonym across calls, distinct from other PRs', () => {
     const first = redactProjectNames(payload(), false).current.pullRequests!.rows[0]!.url

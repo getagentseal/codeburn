@@ -292,7 +292,7 @@ describe('yield: subagent families', () => {
     expect(category('agent-dead')).toBe('abandoned')
     // Lost both commits to members: not ambiguous, takes the same-repo family verdict.
     expect(category('parent')).toBe('productive')
-    expect(summary.total).toEqual({ cost: 10, sessions: 3 })
+    expect(summary.total).toEqual({ cost: 10, sessions: 3, helpers: 2 })
     expect(summary.abandoned).toMatchObject({ cost: 3, sessions: 1 })
     expect(summary.productive).toMatchObject({ cost: 7, sessions: 2 })
   })
@@ -369,7 +369,7 @@ describe('yield: subagent families', () => {
     expect(row('loner')).toMatchObject({ category: 'abandoned', basis: 'own' })
     expect(row('agent-loser7')).toMatchObject({ category: 'ambiguous', basis: 'own' })
     expect(summary.details.every(d => !('reason' in d))).toBe(true)
-    expect(summary.productive.byFamily).toEqual({ cost: 6, sessions: 2 })
+    expect(summary.productive.byFamily).toEqual({ cost: 6, sessions: 2, helpers: 1 })
     expect(summary.abandoned.byFamily).toEqual({ cost: 0, sessions: 0 })
   })
 

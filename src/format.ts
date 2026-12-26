@@ -49,6 +49,20 @@ export function excludedGatewayNote(excludedGatewayCostUSD: number): string | nu
     : null
 }
 
+/// "$25477.82" as "$25,477.82". The digits behind the point stay as they are.
+export const withCommas = (amount: string): string => amount.replace(/(?<!\.\d*)(\d)(?=(\d{3})+(\.|$))/g, '$1,')
+
+/// A moment as lists show it, in the reader's own time. Empty when there is none.
+export function localMinute(iso: string): string {
+  const at = new Date(iso), two = (value: number): string => String(value).padStart(2, '0')
+  return Number.isNaN(at.getTime()) ? '' : `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}`
+}
+
+export function fileSize(bytes: number): string {
+  const mb = bytes / 1024 ** 2
+  return mb < 1 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : mb < 1024 ? `${mb.toFixed(1)} MB` : `${(mb / 1024).toFixed(1)} GB`
+}
+
 export function formatTokens(n: number): string {
   // Guard against Infinity / NaN / negatives that would otherwise leak into
   // the UI as "Infinity" or "NaN" strings when an upstream calculation glitches.

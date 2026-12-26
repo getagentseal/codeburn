@@ -3,7 +3,7 @@ import { Command, Option } from 'commander'
 import { installMenubarApp, uninstallMenubarApp } from './menubar-installer.js'
 import { COMPONENTS, defaultUpdateDeps, runUpdate, type Component } from './update.js'
 import { exportCsv, exportJson, type PeriodExport } from './export.js'
-import { findUnpricedModels, modelRowKey, loadPricing, ownValue, sanitizeModelForDisplay, setModelAliases, setPriceOverrides, setPriceDiscounts, isValidDiscountPercent, DISCOUNT_KINDS, getModelCosts, setLocalModelSavings, setFlatRateModels, setFlatRateRemoved, setProxyPaths, normalizeProxyPath, unpricedModelHint, isBuiltInFlatRateModel, isSameFlatRateModel, getProxyPathsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getLocalModelSavingsConfigHash, getFlatRateModelsConfigHash, getPricingGenerationKey } from './models.js'
+import { findUnpricedModels, modelRowKey, loadPricing, ownValue, sanitizeModelForDisplay, isValidDiscountPercent, DISCOUNT_KINDS, getModelCosts, normalizeProxyPath, unpricedModelHint, isBuiltInFlatRateModel, isSameFlatRateModel, getProxyPathsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getLocalModelSavingsConfigHash, getFlatRateModelsConfigHash, getPricingGenerationKey } from './models.js'
 import { cachedProjectIdentitiesForRange } from './daily-cache.js'
 import { reportUnmatchedProjectPatterns } from './project-filter-warnings.js'
 import { getVercelGatewayApiKey } from './providers/vercel-gateway.js'
@@ -14,19 +14,22 @@ import { toolOf } from './tools.js'
 import { getProvider } from './providers/index.js'
 import { getClaudeConfigDirs, getDesktopSessionsDirs } from './providers/claude.js'
 import { convertCost, formatCost } from './currency.js'
-import { ESTIMATED_COST_LEGEND, excludedGatewayNote, formatTokens, isEstimatedCost, renderStatusBar } from './format.js'
+import { ESTIMATED_COST_LEGEND, excludedGatewayNote, formatTokens, isEstimatedCost, localMinute, renderStatusBar } from './format.js'
 import { toDateString } from './daily-cache.js'
 import { statusSnapshotSemanticKey } from './status-snapshot-semantic.js'
 import { dateKey } from './day-aggregator.js'
-import { foldedSessionRows, sessionCacheHitPercent } from './sessions-report.js'
+import { foldedSessionRows, rowFinder, sessionCacheHitPercent } from './sessions-report.js'
 import { applyClaudeIdentities, identityId, identityLabel, identitySplit, multipleIdentities, readIdentityLog, recordClaudePlan, resolveIdentity, setIdentityLabel, UNATTRIBUTED } from './claude-identity.js'
 import { behavioralCallWeight } from './behavioral-weight.js'
 import { CATEGORY_LABELS, type DateRange, type ProjectSummary, type TaskCategory } from './types.js'
 import type { AppliedFix } from './act/types.js'
 import { aggregateModelEfficiency } from './model-efficiency.js'
-import { advancePayloadClock, buildPayloadProjects, buildPeriodData, buildMenubarPayloadForRange, buildDurablePeriod, getDailyCacheConfigHash, SERVE_HYDRATION_ENV, type DurablePeriod } from './usage-aggregator.js'
+import { aggregateModelTotals, tokensPerSecond } from './model-breakdown.js'
+import { estimateContextBudget } from './context-budget.js'
+import { coachingNotesOf } from './workflow-insights.js'
+import { advancePayloadClock, buildPayloadProjects, buildPeriodData, buildMenubarPayloadForRange, buildDurablePeriod, claudeConfigProjects, costByTool, getDailyCacheConfigHash, projectPlaces, SERVE_HYDRATION_ENV, type DurablePeriod } from './usage-aggregator.js'
 import { aggregateProjectsIntoDays, dateKeyInTz } from './day-aggregator.js'
-import { buildPeriodDiffReport, defaultSevenDayRanges, diffSessions, dayKeyToRange, historyBasis, localRangeInfo } from './period-diff.js'
+import { buildPeriodDiffReport, defaultSevenDayRanges, DIFF_DIMENSIONS, diffSessions, dayKeyToRange, firstKnownDay, historyBasis, localRangeInfo } from './period-diff.js'
 import { loadStatusSnapshot, saveStatusSnapshot } from './session-cache.js'
 import { renderDashboard } from './dashboard.js'
 import { renderOverview } from './overview.js'
@@ -56,8 +59,8 @@ import {
   runAgyStatusLineHook,
   uninstallAntigravityStatusLineHook,
 } from './antigravity-statusline.js'
-import { getProjectLinksConfigHash, knownOriginKeys, originRepoName, projectLinkFolder, setProjectLinks } from './git-origin.js'
-import { clearPlan, readConfig, readPlan, readPlans, saveConfig, savePlan, getConfigFilePath, setIncludeGatewayInTotals, gatewayIncludedInTotals, type CodeburnConfig, type Plan, type PlanId, type PlanProvider } from './config.js'
+import { getProjectLinksConfigHash, knownOriginKeys, originRepoName, projectLinkFolder } from './git-origin.js'
+import { clearPlan, readConfig, readPlan, readPlans, saveConfig, savePlan, getConfigFilePath, gatewayIncludedInTotals, type CodeburnConfig, type Plan, type PlanId, type PlanProvider } from './config.js'
 import { clampResetDay, copilotCreditsNote, getPlanUsageOrNull, getPlanUsages, type PlanUsage } from './plan-usage.js'
 import { getPresetPlan, isPlanId, isPlanProvider, PLAN_IDS, PLAN_PROVIDERS, planDisplayName } from './plans.js'
 import { createRequire } from 'node:module'
@@ -68,6 +71,7 @@ const { version } = require('../package.json')
 // snapshot read/write path and its regression tests agree on the same value
 // without importing the CLI entry point (which parses argv as a side effect).
 const STATUS_SNAPSHOT_SEMANTIC_KEY = statusSnapshotSemanticKey(version)
+import { applyConfig } from './apply-config.js'
 import { loadCurrency, getCurrency, isValidCurrencyCode } from './currency.js'
 import { sessionCountIsExact } from './session-count-label.js'
 import { CodexThroughputReader, newestCodexSession, renderCodexThroughput } from './codex-throughput.js'
@@ -82,6 +86,8 @@ import { CodexThroughputReader, newestCodexSession, renderCodexThroughput } from
 // leaves through. The drain resolves immediately when nothing is outstanding,
 // which is every other command.
 process.stdout.on('error', (err: NodeJS.ErrnoException) => {
+  // It saves what it read before it ends, see runStdioServe.
+  if (process.argv[2] === 'serve') return
   if (err.code !== 'EPIPE') throw err
   void import('./quota/security.js')
     .then(({ awaitCredentialWrites }) => awaitCredentialWrites())
@@ -488,6 +494,17 @@ function assertProvider(value: string, command: string): void {
   process.exit(1)
 }
 
+function assertClaudeConfigSource({ claudeConfigSource, provider }: { claudeConfigSource?: string; provider: string }): void {
+  if (!claudeConfigSource || provider === 'all' || provider === 'claude') return
+  process.stderr.write(`error: --claude-config-source cannot be combined with --provider ${provider} (a Claude config scopes Claude usage only)\n`)
+  process.exit(1)
+}
+
+/** What a report reads: one tool, or one Claude config where one is chosen. */
+async function parseChosen(range: DateRange, { claudeConfigSource, provider }: { claudeConfigSource?: string; provider: string }): Promise<ProjectSummary[]> {
+  return (claudeConfigSource && await claudeConfigProjects(range, claudeConfigSource)) || parseAllSessions(range, provider)
+}
+
 function assertScope(value: string, allowed: readonly string[], command: string): void {
   if (!allowed.includes(value)) {
     process.stderr.write(
@@ -515,6 +532,15 @@ function assertBilling(value: string | undefined, command: string): void {
   process.exit(1)
 }
 
+/// The terminal screens, for people at a terminal. A screen reader, a terminal that can't be drawn on and `--classic` get the dashboard before them.
+async function openNewTerminal(program: Command, opts: { period: Period; provider: string; project: string[]; exclude: string[]; refresh: number; classic?: boolean; range?: DateRange | null }): Promise<boolean> {
+  const { INK_SCREEN_READER, TERM } = process.env
+  if (opts.classic || INK_SCREEN_READER === 'true' || TERM === 'dumb' || !process.stdin.isTTY || !process.stdout.isTTY) return false
+  const { openTerminal } = await import('./terminal/index.js')
+  await openTerminal({ ...opts, exactProject: program.opts<{ exactProject?: boolean }>().exactProject === true, refreshSeconds: opts.refresh })
+  return true
+}
+
 async function resolveIdentityFlag(value: string | undefined, command: string): Promise<string[] | undefined> {
   if (value === undefined) return undefined
   const hashes = await resolveIdentity(value)
@@ -534,7 +560,7 @@ async function runIdentityList(): Promise<void> {
   const { renderTable: renderTextTable } = await import('./text-table.js')
   const observed = renderTextTable(
     [{ header: 'Observed' }, { header: 'Identity' }, { header: 'Account' }, { header: 'Label' }, { header: 'Config dir' }],
-    log.entries.map(e => [e.observedAt.replace('T', ' ').slice(0, 16), identityId(e), e.accountHash, identityLabel(log, identityId(e)), e.configDir.replace(homedir(), '~')]),
+    log.entries.map(e => [localMinute(e.observedAt), identityId(e), e.accountHash, identityLabel(log, identityId(e)), e.configDir.replace(homedir(), '~')]),
   )
   const split = identitySplit(projects, 1) ?? []
   const attributed = renderTextTable(
@@ -555,7 +581,7 @@ async function runJsonReport(period: Period, provider: string, project: string[]
   const { range, label } = getDateRange(period)
   const durable = await buildDurablePeriod({ range, label }, { provider, project, exclude, identity })
   await reportUnmatchedProjectPatterns(durable.knownProjects, project, exclude)
-  const report: ReturnType<typeof buildJsonReport> & { plan?: JsonPlanSummary; plans?: JsonPlanSummaryMap } = await attachPlanSummaries(buildJsonReport(durable.liveProjects, label, period, durable, await multipleIdentities()))
+  const report: ReturnType<typeof buildJsonReport> & { plan?: JsonPlanSummary; plans?: JsonPlanSummaryMap } = await attachPlanSummaries(await withContextTokens(buildJsonReport(durable.liveProjects, label, period, durable, await multipleIdentities())))
   console.log(JSON.stringify(report, null, 2))
 }
 
@@ -606,16 +632,7 @@ program.hook('preAction', async (thisCommand, actionCommand) => {
     }
     process.env.TZ = tz
   }
-  const config = await readConfig()
-  setModelAliases(config.modelAliases ?? {})
-  setPriceOverrides(config.priceOverrides ?? {})
-  setPriceDiscounts(config.discounts ?? {})
-  setLocalModelSavings(config.localModelSavings ?? {})
-  setFlatRateModels(config.flatRateModels ?? [])
-  setFlatRateRemoved(config.flatRateModelsRemoved ?? [])
-  setProxyPaths(config.proxyPaths ?? [])
-  setProjectLinks(config.projectLinks)
-  setIncludeGatewayInTotals(config.includeGatewayInTotals === true)
+  await applyConfig()
   if (thisCommand.opts<{ verbose?: boolean }>().verbose) {
     process.env['CODEBURN_VERBOSE'] = '1'
   }
@@ -634,6 +651,15 @@ async function reportExcludedGatewayCost(range: DateRange, provider?: string): P
   // Same memo entry the caller just filled, so this is a sum, not a re-parse.
   const note = excludedGatewayNote(aggregateOnlyCostUSD(await parseAllSessions(range, provider, { includeAggregateOnly: true })))
   if (note) process.stderr.write(`codeburn: ${note}\n`)
+}
+
+/// As many as the dashboard has room for. Each one reads a few small files of its folder.
+const PROJECTS_WITH_CONTEXT = 8
+
+/// Adds what a session in each of the first projects starts with before its first prompt, in tokens.
+async function withContextTokens<Report extends { projects: Array<{ path: string }> }>(report: Report): Promise<Report> {
+  const projects = await Promise.all(report.projects.map(async (project, i) => i < PROJECTS_WITH_CONTEXT && isAbsolute(project.path) ? { ...project, contextTokens: (await estimateContextBudget(project.path)).total } : project))
+  return { ...report, projects }
 }
 
 function buildJsonReport(projects: ProjectSummary[], period: string, periodKey: string, durable: DurablePeriod, withIdentities = false) {
@@ -683,7 +709,7 @@ function buildJsonReport(projects: ProjectSummary[], period: string, periodKey: 
   const identities = withIdentities ? identitySplit(projects, 0) : undefined
   // Same durable day set as the headline, so a project's row is what selecting
   // it reports (expired transcripts included), one row per repository.
-  const projectList = buildPayloadProjects(projects, durable.days, homedir(), durable.sessionCountCacheDays).map(p => ({
+  const projectList = buildPayloadProjects(projects, durable.days, homedir(), durable.sessionCountCacheDays, undefined, rowFinder(foldedSessionRows(mergeProjectSplits(projects)))).map(p => ({
     name: p.name,
     path: p.path ?? p.id ?? p.name,
     cost: convertCost(p.cost),
@@ -693,13 +719,14 @@ function buildJsonReport(projects: ProjectSummary[], period: string, periodKey: 
       : {}),
     calls: p.calls ?? 0,
     sessions: p.sessions,
+    ...(p.listedSessions === undefined ? {} : { listedSessions: p.listedSessions }),
     ...(p.sessionCountBasis ? { sessionCountBasis: p.sessionCountBasis } : {}),
     ...(p.temporary ? { temporary: true } : {}),
     ...(p.checkouts ? { checkouts: p.checkouts.map(c => ({ path: c.id, cost: convertCost(c.cost), ...(c.matchedByFolderName ? { matchedByFolderName: true } : {}) })), checkoutCount: p.checkoutCount } : {}),
   }))
 
   const modelMap: Record<string, { calls: number; cost: number; savings: number; estimatedCost: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; baselineModel: string }> = Object.create(null)
-  const modelEfficiency = aggregateModelEfficiency(projects)
+  const modelEfficiency = aggregateModelEfficiency(projects), modelTotals = aggregateModelTotals(projects)
   // Same durable day set as the headline and `daily`, so the rows sum to it:
   // days whose transcripts have expired keep their models, and the pre-v14 ones
   // that never had any show up as "Unknown (carried)". Day and session rows are
@@ -758,6 +785,7 @@ function buildJsonReport(projects: ProjectSummary[], period: string, periodKey: 
         costPerEdit: efficiency?.costPerEditUSD !== null && efficiency?.costPerEditUSD !== undefined
           ? convertCost(efficiency.costPerEditUSD)
           : null,
+        tokensPerSecond: tokensPerSecond(ownValue(modelTotals, name)),
       }
     })
 
@@ -906,6 +934,7 @@ function buildJsonReport(projects: ProjectSummary[], period: string, periodKey: 
     shellCommands: sortedMap(bashMap),
     skills: Object.entries(skillMap).sort(([, a], [, b]) => (b.cost + b.savings) - (a.cost + a.savings)).map(([name, d]) => ({ name, turns: d.turns, cost: convertCost(d.cost), savings: convertCost(d.savings) })),
     subagents: Object.entries(subagentMap).sort(([, a], [, b]) => (b.cost + b.savings) - (a.cost + a.savings)).map(([name, d]) => ({ name, calls: d.calls, cost: convertCost(d.cost), savings: convertCost(d.savings) })),
+    coachingNotes: coachingNotesOf(projects),
     claudeAgentTypes: Object.entries(agentTypeMap).sort(([, a], [, b]) => (b.cost + b.savings) - (a.cost + a.savings)).map(([name, d]) => ({ name, calls: d.calls, cost: convertCost(d.cost), savings: convertCost(d.savings) })),
     topSessions,
   }
@@ -924,6 +953,7 @@ program
   .option('--exclude <name>', 'Exclude projects matching name (repeatable)', collect, [])
   .option('--identity <label|hash>', 'JSON only: Claude usage of one identity (see `codeburn identity list`)')
   .option('--refresh <seconds>', 'Auto-refresh interval in seconds (minimum 60; 0 to disable)', parseInteger, 60)
+  .option('--classic', 'Open the previous dashboard')
   .action(async (opts, command) => {
     assertFormat(opts.format, ['tui', 'json'], 'report')
     assertProvider(opts.provider, 'report')
@@ -956,7 +986,7 @@ program
         const periodKey = daySelection ? 'day' : 'custom'
         const durable = await buildDurablePeriod({ range, label }, { provider: opts.provider, project: opts.project, exclude: opts.exclude, identity })
         await reportUnmatchedProjectPatterns(durable.knownProjects, opts.project, opts.exclude)
-        console.log(JSON.stringify(await attachPlanSummaries(buildJsonReport(durable.liveProjects, label, periodKey, durable, await multipleIdentities())), null, 2))
+        console.log(JSON.stringify(await attachPlanSummaries(await withContextTokens(buildJsonReport(durable.liveProjects, label, periodKey, durable, await multipleIdentities()))), null, 2))
       } else {
         await runJsonReport(period, opts.provider, opts.project, opts.exclude, identity)
       }
@@ -968,6 +998,7 @@ program
     // other than the option default (a flag, an env value) is the user's
     // choice and is honored as given.
     const autoPeriod = command.getOptionValueSource('period') === 'default' && !daySelection && !customRange
+    if (await openNewTerminal(program, { ...opts, period: autoPeriod ? 'today' : period, range: daySelection?.range ?? customRange })) return
     await renderDashboard(period, opts.provider, opts.refresh, opts.project, opts.exclude, customRange, customRangeLabel, daySelection?.day, autoPeriod)
   })
 
@@ -1260,17 +1291,22 @@ program
       await reportUnmatchedProjectPatterns(parsed, opts.project, opts.exclude, () => cachedProjectIdentitiesForRange(range))
       await reportExcludedGatewayCost(range, opts.provider)
     }
-    await runWebDashboard({
-      period: opts.period,
-      provider: opts.provider,
-      from: opts.from,
-      to: opts.to,
-      project: opts.project,
-      exclude: opts.exclude,
-      port: opts.port,
-      open: opts.open,
-      allowedHosts: opts.allowedHost,
-    })
+    try {
+      await runWebDashboard({
+        period: opts.period,
+        provider: opts.provider,
+        from: opts.from,
+        to: opts.to,
+        project: opts.project,
+        exclude: opts.exclude,
+        port: opts.port,
+        open: opts.open,
+        allowedHosts: opts.allowedHost,
+      })
+    } catch (err) {
+      console.error(`\n  Error: ${err instanceof Error ? err.message : String(err)}\n`)
+      process.exit(1)
+    }
   })
 
 program
@@ -1290,6 +1326,8 @@ program
   .option('--no-optimize', 'Skip optimize findings (menubar-json only, faster)')
   .option('--no-timeline', 'Skip the granular timeline (menubar-json only, faster)')
   .option('--no-pull-requests', 'Skip the pull request list (menubar-json only, faster)')
+  .option('--overview', 'Add the splits over time and the comparison with the period before (menubar-json only)')
+  .option('--breakdown', 'With --overview: also what is in every project, folder, branch, model, tool and command')
   .addOption(new Option('--claude-config-source <id>').hideHelp())
   .action(async (opts) => {
     assertFormat(opts.format, ['terminal', 'menubar-json', 'json'], 'status')
@@ -1307,6 +1345,14 @@ program
       process.stderr.write('error: --days cannot be combined with --day, --from, or --to\n')
       process.exit(1)
     }
+    if (opts.overview && (opts.format !== 'menubar-json' || opts.days)) {
+      process.stderr.write('error: --overview requires --format menubar-json and cannot be combined with --days\n')
+      process.exit(1)
+    }
+    if (opts.breakdown && (!opts.overview || opts.scope === 'combined')) {
+      process.stderr.write('error: --breakdown requires --overview and cannot be combined with --scope combined\n')
+      process.exit(1)
+    }
     if (opts.format === 'menubar-json' && opts.scope === 'combined' && opts.days) {
       process.stderr.write('error: --scope combined cannot be combined with --days\n')
       process.exit(1)
@@ -1318,10 +1364,7 @@ program
     // A Claude config source scopes Claude usage only, so it is contradictory
     // with a non-Claude provider filter. 'all' is fine (it resolves to that
     // config's Claude data).
-    if (opts.claudeConfigSource && opts.provider !== 'all' && opts.provider !== 'claude') {
-      process.stderr.write(`error: --claude-config-source cannot be combined with --provider ${opts.provider} (a Claude config scopes Claude usage only)\n`)
-      process.exit(1)
-    }
+    assertClaudeConfigSource(opts)
     if (opts.scope === 'combined' && (opts.provider !== 'all' || opts.project.length > 0 || opts.exclude.length > 0)) {
       process.stderr.write('error: --scope combined cannot be combined with --provider, --project, or --exclude (paired devices report unfiltered usage)\n')
       process.exit(1)
@@ -1360,6 +1403,8 @@ program
         // Only when skipped, so the default query key (and every stored
         // snapshot written under it) stays exactly as before the flag existed.
         ...(opts.pullRequests === false ? { pullRequests: false } : {}),
+        ...(opts.overview ? { overview: !daysSelection && !customRange && !daySelection && opts.period === 'month' ? 'month' as const : true } : {}),
+        ...(opts.breakdown ? { breakdown: true } : {}),
       }
       // The selector renders source labels/options derived from ordered Claude
       // roots, including idle sources. Config order can change those labels
@@ -1480,7 +1525,7 @@ program
               // would follow combinedDevices back into the root payload.
               const detail = device.payload as unknown as typeof payload | undefined
               const detailPayload = detail === undefined ? undefined : (() => {
-                const { combined: _combined, combinedDevices: _combinedDevices, ...rest } = detail
+                const { combined: _combined, combinedDevices: _combinedDevices, overview: _overview, ...rest } = detail
                 return rest as typeof payload
               })()
               return {
@@ -1522,17 +1567,20 @@ program
       const monthData = monthDurable.data
       const monthProjects = monthDurable.liveProjects
       const { code, rate } = getCurrency()
+      const shown = (usd: number) => Math.round(usd * rate * 100) / 100
+      const tools: Record<string, { cost: number; calls: number; estimated?: number; excludedFromTotal?: true }> = {}
+      for (const [name, { cost, calls, estimated, ...apart }] of Object.entries(costByTool(monthDurable, pf))) tools[name] = { cost: shown(cost), calls, ...(estimated ? { estimated: shown(estimated) } : {}), ...apart }
       const payload: {
         currency: string
         today: { cost: number; savings: number; calls: number }
-        month: { cost: number; savings: number; calls: number }
+        month: { cost: number; savings: number; calls: number; tools: typeof tools }
         localModelSavings?: { today: number; month: number; callsToday: number; callsMonth: number }
         plan?: JsonPlanSummary
         plans?: JsonPlanSummaryMap
       } = {
         currency: code,
         today: { cost: Math.round(todayData.cost * rate * 100) / 100, savings: Math.round(todayData.savingsUSD * rate * 100) / 100, calls: todayData.calls },
-        month: { cost: Math.round(monthData.cost * rate * 100) / 100, savings: Math.round(monthData.savingsUSD * rate * 100) / 100, calls: monthData.calls },
+        month: { cost: Math.round(monthData.cost * rate * 100) / 100, savings: Math.round(monthData.savingsUSD * rate * 100) / 100, calls: monthData.calls, tools },
       }
       // Savings DOLLARS keep every call, but these are request COUNTS: a
       // supplementary accounting call (copilot rollup / paired store row) can
@@ -1570,6 +1618,7 @@ program
   .option('--project <name>', 'Show only projects matching name (repeatable)', collect, [])
   .option('--exclude <name>', 'Exclude projects matching name (repeatable)', collect, [])
   .option('--refresh <seconds>', 'Auto-refresh interval in seconds (minimum 60; 0 to disable)', parseInteger, 60)
+  .option('--classic', 'Open the previous dashboard')
   .action(async (opts) => {
     assertFormat(opts.format, ['tui', 'json'], 'today')
     assertProvider(opts.provider, 'today')
@@ -1578,6 +1627,7 @@ program
       await runJsonReport('today', opts.provider, opts.project, opts.exclude)
       return
     }
+    if (await openNewTerminal(program, { ...opts, period: 'today' })) return
     await renderDashboard('today', opts.provider, opts.refresh, opts.project, opts.exclude)
   })
 
@@ -1589,6 +1639,7 @@ program
   .option('--project <name>', 'Show only projects matching name (repeatable)', collect, [])
   .option('--exclude <name>', 'Exclude projects matching name (repeatable)', collect, [])
   .option('--refresh <seconds>', 'Auto-refresh interval in seconds (minimum 60; 0 to disable)', parseInteger, 60)
+  .option('--classic', 'Open the previous dashboard')
   .action(async (opts) => {
     assertFormat(opts.format, ['tui', 'json'], 'month')
     assertProvider(opts.provider, 'month')
@@ -1597,6 +1648,7 @@ program
       await runJsonReport('month', opts.provider, opts.project, opts.exclude)
       return
     }
+    if (await openNewTerminal(program, { ...opts, period: 'month' })) return
     await renderDashboard('month', opts.provider, opts.refresh, opts.project, opts.exclude)
   })
 
@@ -2579,8 +2631,10 @@ program
   .option('--auto-revert', 'Undo applied fixes that measured no reduction (never CLAUDE.md rules)')
   .option('--project <name>', 'Show only projects matching name (repeatable)', collect, [])
   .option('--exclude <name>', 'Exclude projects matching name (repeatable)', collect, [])
+  .addOption(new Option('--claude-config-source <id>').hideHelp())
   .action(async (opts) => {
     assertProvider(opts.provider, 'optimize')
+    assertClaudeConfigSource(opts)
     const format = opts.json ? 'json' : opts.format
     if (opts.apply && format === 'json') {
       process.stderr.write('codeburn optimize: --apply cannot be combined with --json\n')
@@ -2601,7 +2655,7 @@ program
     } else {
       ({ range, label } = getDateRange(opts.period))
     }
-    const parsed = await parseAllSessions(range, opts.provider)
+    const parsed = await parseChosen(range, opts)
     await reportUnmatchedProjectPatterns(parsed, opts.project, opts.exclude, () => cachedProjectIdentitiesForRange(range))
     await reportExcludedGatewayCost(range, opts.provider)
     const projects = filterProjectsByName(parsed, opts.project, opts.exclude)
@@ -2761,8 +2815,10 @@ program
   .option('--to <date>', 'Custom range end (YYYY-MM-DD)')
   .option('--category <category>', 'cohort-json only: keep edit-turn observations of one activity category')
   .option('--project-id <id>', 'cohort-json only: exact canonical project identity (repeatable)', collect, [])
+  .addOption(new Option('--claude-config-source <id>').hideHelp())
   .action(async (opts) => {
     assertProvider(opts.provider, 'compare')
+    assertClaudeConfigSource(opts)
     assertFormat(opts.format, ['tui', 'json', 'cohort-json'], 'compare')
     if (opts.projectId.length > 0 && opts.format !== 'cohort-json') {
       process.stderr.write('codeburn compare: --project-id requires --format cohort-json.\n')
@@ -2782,7 +2838,7 @@ program
     if (opts.format === 'cohort-json') {
       if (opts.category !== undefined) assertCategory(opts.category)
       const { aggregateModelStats, buildCohortComparison, buildCohortFacets, findModelStat, renderCohortJson, selectCohortProjects } = await import('./compare-cohorts.js')
-      const parsed = await parseAllSessions(range, opts.provider)
+      const parsed = await parseChosen(range, opts)
       await reportUnmatchedProjectPatterns(parsed, opts.project, opts.exclude, () => cachedProjectIdentitiesForRange(range))
       await reportExcludedGatewayCost(range, opts.provider)
       const projects = selectCohortProjects(filterProjectsByName(parsed, opts.project, opts.exclude), opts.projectId)
@@ -2819,7 +2875,8 @@ program
     }
     if (opts.format === 'json') {
       const { aggregateModelStats, buildCompareJson, findModelStat, projectSessionIds, renderCompareJson, scanSelfCorrections } = await import('./compare-stats.js')
-      const parsed = await parseAllSessions(range, opts.provider)
+      const { comparePrompts, withNames } = await import('./compare-prompts.js')
+      const parsed = await parseChosen(range, opts)
       await reportUnmatchedProjectPatterns(parsed, opts.project, opts.exclude, () => cachedProjectIdentitiesForRange(range))
       await reportExcludedGatewayCost(range, opts.provider)
       const projects = filterProjectsByName(parsed, opts.project, opts.exclude)
@@ -2837,7 +2894,7 @@ program
       }
 
       if (!opts.modelA && !opts.modelB) {
-        process.stdout.write(JSON.stringify(models, null, 2) + '\n')
+        process.stdout.write(JSON.stringify(withNames(models), null, 2) + '\n')
         return
       }
       if (!opts.modelA || !opts.modelB) {
@@ -2854,7 +2911,7 @@ program
         process.stderr.write(`codeburn compare: model not found: "${opts.modelB}".\n`)
         process.exit(1)
       }
-      process.stdout.write(renderCompareJson(buildCompareJson(projects, modelA, modelB, label, opts.provider)) + '\n')
+      process.stdout.write(renderCompareJson({ ...buildCompareJson(projects, modelA, modelB, label, opts.provider), prompts: comparePrompts(projects, modelA.model, modelB.model) }) + '\n')
       return
     }
     if (opts.modelA || opts.modelB) {
@@ -2863,7 +2920,7 @@ program
         process.exit(1)
       }
     }
-    await renderCompare(range, opts.provider, opts.modelA, opts.modelB, opts.project, opts.exclude)
+    await renderCompare(range, label, opts.provider, opts.modelA, opts.modelB, opts.project, opts.exclude)
   })
 
 program
@@ -2875,13 +2932,15 @@ program
   .option('--to-b <date>', 'Analyzed period B end (YYYY-MM-DD)')
   .option('--provider <provider>', 'Filter by provider (e.g. claude, codex, grok)', 'all')
   .option('--format <format>', 'Output format: json, sessions', 'json')
-  .option('--dimension <dimension>', 'Drill-down dimension for --format sessions: project, model')
-  .option('--key <key>', 'Canonical contribution key for --format sessions (project path or model id from the report)')
+  .option('--dimension <dimension>', 'Drill-down dimension for --format sessions: project, model, tool, branch, work')
+  .option('--key <key>', 'Canonical contribution key for --format sessions (the key of a row in the report)')
   .option('--project <name>', 'Show only projects matching name (repeatable)', collect, [])
   .option('--exclude <name>', 'Exclude projects matching name (repeatable)', collect, [])
   .option('--no-with-history', 'Skip the durable daily-history cross-check (aggregate-only carried days)')
+  .addOption(new Option('--claude-config-source <id>').hideHelp())
   .action(async (opts) => {
     assertProvider(opts.provider, 'compare-periods')
+    assertClaudeConfigSource(opts)
     assertFormat(opts.format, ['json', 'sessions'], 'compare-periods')
 
     // Explicit ranges must come as two complete pairs; otherwise the default
@@ -2913,8 +2972,8 @@ program
 
     if (opts.format === 'sessions') {
       const dimension = opts.dimension
-      if (dimension !== 'project' && dimension !== 'model') {
-        process.stderr.write('codeburn compare-periods: --dimension must be "project" or "model" for --format sessions.\n')
+      if (!DIFF_DIMENSIONS.includes(dimension)) {
+        process.stderr.write(`codeburn compare-periods: --dimension must be one of ${DIFF_DIMENSIONS.join(', ')} for --format sessions.\n`)
         process.exit(1)
       }
       if (!opts.key) {
@@ -2923,8 +2982,8 @@ program
       }
       await loadPricing()
       const [parsedSessionsA, parsedSessionsB] = await Promise.all([
-        parseAllSessions(keyRangeA, opts.provider),
-        parseAllSessions(keyRangeB, opts.provider),
+        parseChosen(keyRangeA, opts),
+        parseChosen(keyRangeB, opts),
       ])
       // Same project filter as the report: a drill-down must never surface a
       // session from a project the active filter hides.
@@ -2937,14 +2996,15 @@ program
         rangeA: localRangeInfo(keyRangeA),
         rangeB: localRangeInfo(keyRangeB),
         sessions: diffSessions(projectsA, projectsB, dimension, opts.key),
+        listed: diffSessions(projectsA, projectsB, dimension, opts.key, true),
       }, null, 2) + '\n')
       return
     }
 
     await loadPricing()
     const [parsedA, parsedB] = await Promise.all([
-      parseAllSessions(keyRangeA, opts.provider),
-      parseAllSessions(keyRangeB, opts.provider),
+      parseChosen(keyRangeA, opts),
+      parseChosen(keyRangeB, opts),
     ])
     await reportUnmatchedProjectPatterns([...parsedA, ...parsedB], opts.project, opts.exclude, () => cachedProjectIdentitiesForRange(keyRangeB))
     await reportExcludedGatewayCost(keyRangeB, opts.provider)
@@ -2956,6 +3016,7 @@ program
     // missing from a transcript-based report. Best-effort: an unavailable
     // daily cache degrades to the report's explicit "detail only" basis note.
     let history
+    let firstDay: string | undefined
     if (opts.withHistory) {
       try {
         const { ensureCacheHydrated } = await import('./daily-cache.js')
@@ -2968,7 +3029,8 @@ program
           isSessionHydrationComplete,
           (projects, tz) => aggregateProjectsIntoDays(projects, (iso) => dateKeyInTz(iso, tz)),
         )
-        history = historyBasis(
+        // The daily history of one config isn't kept apart.
+        if (!opts.claudeConfigSource) history = historyBasis(
           cache,
           localRangeInfo(keyRangeA),
           localRangeInfo(keyRangeB),
@@ -2976,6 +3038,7 @@ program
           aggregateProjectsIntoDays(projectsA),
           aggregateProjectsIntoDays(projectsB),
         )
+        firstDay = firstKnownDay(cache, projectsA, projectsB)
       } catch (err) {
         process.stderr.write(`codeburn compare-periods: daily history check skipped (${err instanceof Error ? err.message : String(err)}).\n`)
       }
@@ -2988,6 +3051,8 @@ program
       projectsA,
       projectsB,
       history,
+      firstDay,
+      toolNames: new Map((await getAllProviders()).map(tool => [tool.name, tool.displayName])),
     })
     process.stdout.write(JSON.stringify(report, null, 2) + '\n')
   })
@@ -3209,19 +3274,21 @@ program
   .option('--by-work-unit', 'Group sessions into provider-recorded work units: one row per orchestration root with its delegated children folded beneath')
   .option('--contributions', 'JSON only: attach per-session contribution segments (day, category, branch, model, PR) to each row')
   .option('--part <i/n>', 'With --contributions: only slice i of n (0-based), as {index, row} entries in report order')
-  .option('--id <id>', 'With --why: the Claude Code, Grok Build, Antigravity or Copilot session to explain')
+  .option('--id <id>', 'With --why: the Claude Code, Grok Build, Antigravity or Copilot session to explain. With --contributions: only this session')
   .option('--why', 'Explain why one session cost what it did: findings, spend by prompt, steps (needs --id; Claude Code and Grok Build, or Antigravity and Copilot from their stored data)')
   .option('--no-pager', 'Print the complete table directly instead of opening the interactive browser')
   .option('--project <name>', 'Show only projects matching name (repeatable)', collect, [])
   .option('--exclude <name>', 'Exclude projects matching name (repeatable)', collect, [])
   .option('--identity <label|hash>', 'Show only Claude sessions of one identity (see `codeburn identity list`)')
+  .addOption(new Option('--claude-config-source <id>').hideHelp())
   .action(async (opts) => {
     assertProvider(opts.provider, 'sessions')
+    assertClaudeConfigSource(opts)
     assertFormat(opts.format, ['table', 'json'], 'sessions')
     assertRoute(opts.route, 'sessions')
     assertBilling(opts.billing, 'sessions')
     const identity = await resolveIdentityFlag(opts.identity, 'sessions')
-    if (opts.why || opts.id) {
+    if (opts.why || (opts.id && !opts.contributions)) {
       if (!opts.why || !opts.id) {
         process.stderr.write('codeburn sessions: --why and --id go together (codeburn sessions --id <id> --why).\n')
         process.exit(1)
@@ -3261,7 +3328,7 @@ program
       range = getDateRange(opts.period).range
     }
 
-    const parsed = await parseAllSessions(range, opts.provider)
+    const parsed = await parseChosen(range, opts)
     await reportUnmatchedProjectPatterns(parsed, opts.project, opts.exclude, () => cachedProjectIdentitiesForRange(range))
     await reportExcludedGatewayCost(range, opts.provider)
     const projects = mergeProjectSplits(filterProjectsByBillingRoute(
@@ -3300,8 +3367,8 @@ program
           String(r.runs),
           String(r.calls),
           modelsCell(r.models),
-          r.firstStarted.slice(0, 10),
-          r.lastEnded.slice(0, 10),
+          dateKey(r.firstStarted),
+          dateKey(r.lastEnded),
         ]),
       )
       // Footer reconciles to the ROUNDED row values actually printed (not the
@@ -3317,7 +3384,8 @@ program
       process.stdout.write(table + `\nRows sum to $${shownAttributed.toFixed(2)} attributed across ${runs} run${runs === 1 ? '' : 's'} (${sessions} PR-linked session${sessions === 1 ? '' : 's'}${subagentNote}). $${unattributedCost.toFixed(2)} of that spend was not tied to a specific PR.${approxNote}\n`)
       return
     }
-    const rows = aggregateSessions(projects)
+    const { describeSessions } = await import('./session-name.js')
+    const rows = describeSessions(aggregateSessions(projects), projects, projectPlaces(projects))
     const { resolveWorkUnits } = await import('./work-units.js')
     const { sessionTool } = await import('./session-output.js')
     const resolution = resolveWorkUnits(projects.flatMap(project => project.sessions.map(session => ({
@@ -3327,7 +3395,8 @@ program
     }))))
     if (opts.contributions) {
       const { foldContributionRows, selectContributionPart, withContributions } = await import('./session-contributions.js')
-      const report = foldContributionRows(withContributions(rows, projects), resolution)
+      const all = foldContributionRows(withContributions(rows, projects), resolution)
+      const report = opts.id ? all.filter(row => row.sessionId === opts.id) : all
       process.stdout.write(JSON.stringify(part ? selectContributionPart(report, part) : report, null, 2) + '\n')
       return
     }
@@ -3347,7 +3416,7 @@ program
 
     if (wantsInteractive) {
       const { runSessionsTui } = await import('./sessions-tui.js')
-      await runSessionsTui(grouped, { period: opts.from || opts.to ? formatDateRangeLabel(opts.from, opts.to) : opts.period, provider: opts.provider })
+      await runSessionsTui(grouped, { period: opts.from || opts.to ? formatDateRangeLabel(opts.from, opts.to) : getDateRange(opts.period).label, provider: opts.provider })
       return
     }
     process.stdout.write(renderTable(grouped) + '\n')
@@ -3357,6 +3426,8 @@ program
   .command('yield')
   .description('Track which AI spend shipped to main vs reverted, not merged yet or with no commit (experimental)')
   .option('-p, --period <period>', 'Analysis period: today, week, 30days, month, all, lifetime', 'week')
+  .option('--from <date>', 'Custom range start (YYYY-MM-DD)')
+  .option('--to <date>', 'Custom range end (YYYY-MM-DD)')
   .option('--provider <provider>', 'Filter by provider (e.g. claude, codex, grok)', 'all')
   .option('--format <format>', 'Output format: text, json', 'text')
   .option('--project <name>', 'Show only projects matching name (repeatable)', collect, [])
@@ -3366,7 +3437,20 @@ program
     assertProvider(opts.provider, 'yield')
     const { computeYield, formatYieldSummary, buildYieldJsonReport } = await import('./yield.js')
     await loadPricing()
-    const { range, label } = getDateRange(opts.period)
+    let range: DateRange
+    let label: string
+    if (opts.from || opts.to) {
+      try {
+        range = parseDateRangeFlags(opts.from, opts.to)!
+        label = formatDateRangeLabel(opts.from, opts.to)
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        console.error(`\n  Error: ${message}\n`)
+        process.exit(1)
+      }
+    } else {
+      ({ range, label } = getDateRange(opts.period))
+    }
     if (opts.format !== 'json') {
       console.log(`\n  Analyzing yield for ${label}...\n`)
     }
@@ -3567,7 +3651,8 @@ registerPluginCommands(program)
 program
   .command('serve')
   .description('Run a resident query server over stdio (used by the desktop app to avoid per-fetch CLI startup cost)')
-  .option('--stdio', 'Serve JSON requests over stdin/stdout (the only mode)')
+  .option('--stdio', 'Serve JSON requests over stdin/stdout')
+  .option('--shared [name]', 'Hold the history for every open app (started by --stdio when it is needed)')
   .action(() => {
     // Never reached: the serve entry is dispatched before commander parses,
     // because serving needs the buildProgram factory itself. Registered so
@@ -3578,17 +3663,20 @@ return program
 }
 
 if (process.argv[2] === 'serve') {
-  const { runStdioServe } = await import('./serve.js')
+  const [, , , how, name] = process.argv
+  const { runStdioServe } = await import('./serve.js'), { runSharedServe } = await import('./shared-serve.js')
   // Bind the REAL exit before serving. runCaptured() replaces process.exit with
   // a throw for the duration of a request, and a request still in flight when
   // the drain bound expires never restores it - so the exit below would throw
   // instead of exiting, which is exactly the orphan this line prevents.
   const hardExit = process.exit.bind(process)
-  await runStdioServe(buildProgram)
+  await (how === '--shared' ? runSharedServe(buildProgram, name) : runStdioServe(buildProgram))
   // stdin closed, so the owning app is gone. Exit outright: any handle that
   // outlives the transport (a watcher, a pending timer) would otherwise leave
-  // this child running as an orphan for as long as the machine is up.
-  hardExit(0)
+  // this child running as an orphan for as long as the machine is up. A reading
+  // it cuts short still holds its lock.
+  const { exitAfterCacheCleanup } = await import('./session-cache.js')
+  exitAfterCacheCleanup(0, hardExit)
 } else {
   // Beat for the app watchdogs from the first moment, not just inside a parse:
   // a one-shot is also silent while it waits on another process's cold

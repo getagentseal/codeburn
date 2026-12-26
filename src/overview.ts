@@ -6,10 +6,11 @@ import { CATEGORY_LABELS, type ProjectSummary, type TaskCategory } from './types
 import { formatCost as baseCost, getCurrency } from './currency.js'
 import { findUnpricedModels, modelRowKey, unpricedModelHint } from './models.js'
 import { callBillableOutputTokens, countSessions, sessionBillableOutputTokens, sessionModelBillableOutputTokens } from './session-output.js'
-import { markEstimated, excludedGatewayNote, isEstimatedCost, ESTIMATED_COST_LEGEND } from './format.js'
+import { markEstimated, excludedGatewayNote, isEstimatedCost, ESTIMATED_COST_LEGEND, withCommas } from './format.js'
 import { AGGREGATE_ONLY_PROVIDER } from './parser.js'
 import { toolOf } from './tools.js'
 import { maxOf } from './math-utils.js'
+import { helperSessions, sessionCacheHitPercent } from './sessions-report.js'
 import { formatSessionCount, SESSION_COUNT_HELP, type SessionCountBasis } from './session-count-label.js'
 import { CURSOR_IMPORT_KEY_PREFIX } from './cursor-import.js'
 import { normalizeAbsProjectPathKey } from './parser.js'
@@ -22,7 +23,7 @@ import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, originRep
 // abbreviate; here we show full, comma-grouped numbers so the tables read like
 // a precise statement. Aggregation uses raw numbers; these only affect render.
 function formatCost(usd: number): string {
-  return baseCost(usd).replace(/(?<!\.\d*)(\d)(?=(\d{3})+(\.|$))/g, '$1,')
+  return withCommas(baseCost(usd))
 }
 function formatDisplayCost(amount: number): string {
   const { rate } = getCurrency()
@@ -155,7 +156,7 @@ export function renderOverview(
     return out.join('\n') + '\n'
   }
 
-  let cost = 0, savings = 0, calls = 0, sessions = 0
+  let cost = 0, savings = 0, calls = 0
   let inTok = 0, outTok = 0, cacheR = 0, cacheW = 0
   let cursorLocalEstimateUSD = 0
   const byProvider = new Map<string, { cost: number; tokens: number }>()
@@ -165,7 +166,12 @@ export function renderOverview(
   const byDay = new Map<string, { cost: number; tokens: number; providers: Set<string> }>()
   const byProject = new Map<string, { cost: number; sessions: number; sample: ProjectSummary; repo?: string; byFolderName?: boolean }>()
 
-  sessions = countSessions(projects)
+  // A helper is part of the session that started it, as in the sessions list.
+  const helpers = helperSessions(projects), all = countSessions(projects)
+  const own = (project: ProjectSummary) => ({ sessions: project.sessions.filter(session => !helpers.has(session)) })
+  // Days whose logs are gone may know of more, helpers among them.
+  const unseen = durable !== undefined && durable.sessions > all
+  const sessions = unseen ? durable.sessions : countSessions(projects.map(own)), helped = unseen ? 0 : all - sessions
   for (const p of projects) {
     cost += p.totalCostUSD
     savings += p.totalSavingsUSD
@@ -176,7 +182,7 @@ export function renderOverview(
     const pkey = origin ? `origin:${origin}` : temporary ? TEMPORARY_PROJECTS : projectAggKey(p)
     const pe = byProject.get(pkey) ?? { cost: 0, sessions: 0, sample: p, ...(origin ? { repo: originRepoName(origin) } : temporary ? { repo: 'Temporary folders' } : {}) }
     pe.cost += p.totalCostUSD
-    pe.sessions += p.sessions.length
+    pe.sessions += own(p).sessions.length
     if (origin && !realOrigin) pe.byFolderName = true
     byProject.set(pkey, pe)
     for (const s of p.sessions) {
@@ -243,7 +249,6 @@ export function renderOverview(
     cost = durable.cost
     savings = durable.savingsUSD
     calls = durable.calls
-    sessions = durable.sessions
     inTok = durable.inputTokens
     outTok = durable.outputTokens
     cacheR = durable.cacheReadTokens
@@ -259,19 +264,19 @@ export function renderOverview(
   }
 
   const totalTokens = inTok + outTok + cacheR + cacheW
-  const cacheHitDenom = inTok + cacheR
-  const cacheHit = cacheHitDenom > 0 ? (cacheR / cacheHitDenom) * 100 : 0
+  const cacheHit = sessionCacheHitPercent(inTok, cacheR, cacheW)
 
   // Totals
   out.push(heading('Totals'))
   const kv = (k: string, v: string): string => '  ' + c.dim(k.padEnd(11)) + v
   out.push(kv('Cost', c.bold(formatCost(cost))))
   out.push(kv('Tokens', formatTokens(totalTokens) + c.dim('   (breakdown below)')))
-  out.push(kv('Calls', formatCount(calls) + c.dim('   ') + formatSessionCount(sessions, durable ? durable.sessionCountBasis : 'identity')))
+  out.push(kv('Calls', formatCount(calls) + c.dim('   ') + formatSessionCount(sessions, durable ? durable.sessionCountBasis : 'identity')
+    + (helped ? c.dim(` and ${formatCount(helped)} helper${helped === 1 ? '' : 's'}`) : '')))
   if (durable && durable.sessionCountBasis !== 'identity' && sessions > 0) {
     out.push(kv('', c.dim(SESSION_COUNT_HELP)))
   }
-  out.push(kv('Cache hit', `${cacheHit.toFixed(1)}%`))
+  out.push(kv('Cache hit', cacheHit === null ? '-' : `${cacheHit.toFixed(1)}%`))
   if (savings > 0) out.push(kv('Savings', formatCost(savings) + c.dim(' (local models)')))
   const unpriced = findUnpricedModels(
     [...byModel.entries()].map(([model, d]) => ({ model, calls: d.calls, cost: d.cost, tokens: d.tokens })),

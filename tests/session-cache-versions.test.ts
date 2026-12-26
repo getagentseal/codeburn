@@ -29,7 +29,7 @@ vi.mock('fs/promises', async (importOriginal) => {
 
 import { rescueRoot } from '../src/history-rescue.js'
 import { clearSessionCache, isSessionHydrationComplete, parseAllSessions, withColdFirstPaintFloor } from '../src/parser.js'
-import { cleanupOrphanedTempFiles, computeEnvFingerprint, isCacheComplete, isColdCacheOnDisk, loadCache, PROVIDER_PARSE_VERSIONS, sessionCacheDir } from '../src/session-cache.js'
+import { cleanupOrphanedTempFiles, computeEnvFingerprint, hasSessionsOfOtherVersion, isCacheComplete, isColdCacheOnDisk, loadCache, PROVIDER_PARSE_VERSIONS, sessionCacheDir } from '../src/session-cache.js'
 import { readCacheOnDisk, writeCacheOnDisk } from './fixtures/session-cache-io.js'
 
 const DAY = 24 * 60 * 60 * 1000
@@ -232,6 +232,22 @@ describe('the first run of a version', () => {
     expect(await savedSessions()).toEqual([claudeFile('a'), claudeFile('gone')])
   })
 
+  it('knows whether another version saved sessions, in every layout there was', async () => {
+    await writeClaudeSession('a', 50)
+    expect(await hasSessionsOfOtherVersion()).toBe(false)
+    await outputTokens()
+    await writeFile(join(dirname(sessionCacheDir()), 'session-cache.v7.json.12ab.tmp'), '')
+    expect(await hasSessionsOfOtherVersion()).toBe(false)
+    for (const name of ['session-cache.json', 'session-cache.v7.json', 'session-cache.v9', 'session-cache.v10', 'session-cache.v10-0123abcd']) {
+      const other = join(dirname(sessionCacheDir()), name)
+      await mkdir(other)
+      expect(await hasSessionsOfOtherVersion(), name).toBe(true)
+      await rm(other, { recursive: true })
+    }
+    runVersion('other')
+    expect(await hasSessionsOfOtherVersion()).toBe(true)
+  })
+
   it('counts as cold until all its own sessions are read', async () => {
     await writeClaudeSession('a', 50)
     await outputTokens()
@@ -286,7 +302,7 @@ describe('the first run of a version', () => {
     expect(refused).toBeGreaterThan(3)
   })
 
-  it('saves nothing when a full disk cuts the copy short, so the next run finishes it', async () => {
+  it.each([['disk', 'ENOSPC'], ['quota', 'EDQUOT']])('saves nothing when a full %s cuts the copy short, so the next run finishes it', async (_, code) => {
     await writeClaudeSession('a', 50)
     await writeClaudeSession('kept', 1, 'https://github.com/o/r/pull/1')
     await outputTokens()
@@ -294,7 +310,7 @@ describe('the first run of a version', () => {
     runVersion('other')
     // Both attempts to copy fail. There is room again for the small save after them.
     let refused = 0
-    publish.before = async path => { if (path.includes('claude') && refused++ < 2) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }) }
+    publish.before = async path => { if (path.includes('claude') && refused++ < 2) throw Object.assign(new Error('full'), { code }) }
     expect(await outputTokens()).toBe(50)
     expect(refused).toBe(2)
     expect(await outputTokens()).toBe(51)

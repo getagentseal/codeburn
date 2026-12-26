@@ -20,7 +20,7 @@ import { estimateTokensFromChars } from '../token-estimate.js'
 import type { DateRange } from '../types.js'
 import { desktopHostRoots, HOST_SESSION_DB, hostCallDetails, hostMetaTitle, hostMetaWorkspace, hostSessionDirs, readHostMeta, readHostSession, requestedEffort, type HostReply, type HostSession, type HostTurn } from './agent-host-session.js'
 import { cursorTool, cursorToolDetails, type CursorTool } from './cursor-tools.js'
-import type { ProbeRoot, Provider, SessionSource, SessionParser, ParsedProviderCall } from './types.js'
+import { NO_FOLDER, type ProbeRoot, type Provider, type SessionSource, type SessionParser, type ParsedProviderCall } from './types.js'
 
 /** Matches cli-date.ts "all" period cap (6 months). */
 const CURSOR_MAX_LOOKBACK_MONTHS = 6
@@ -117,11 +117,18 @@ type WorkspaceMapping = {
 }
 
 const ORPHAN_TAG = '__orphan__'
-// Catch-all project label for composers that did not register against any
-// workspace. When the user has no workspaces at all this is the only label
-// shown, matching the pre-PR `cursor` project so legacy installs are not
-// renamed by the breakdown change.
-const ORPHAN_PROJECT = 'cursor'
+
+/// The folder of a `file://` address; null for one on another machine. Not
+/// fileURLToPath: on Windows it rejects an address without a drive.
+export function folderOfUri(uri: string | null): string | null {
+  if (!uri?.startsWith('file://')) return null
+  try {
+    const { host, pathname } = new URL(uri)
+    return `${host && `//${host}`}${decodeURIComponent(pathname).replace(/^\/(?=[A-Za-z]:)/, '')}`
+  } catch {
+    return null
+  }
+}
 
 function sanitizeWorkspaceUri(uri: string): string {
   // Mirrors Claude's slug convention so two providers reporting the same
@@ -1112,6 +1119,7 @@ function createParser(
       }
 
       const { dbPath, workspaceTag } = decodeSourcePath(source.path)
+      const projectPath = folderOfUri(workspaceTag)
 
       // Decide which composers belong to this source. The workspace map is
       // built once per process from `workspaceStorage/*` and reused across
@@ -1193,7 +1201,7 @@ function createParser(
         }
         if (seenKeys.has(call.deduplicationKey)) continue
         seenKeys.add(call.deduplicationKey)
-        yield call
+        yield { ...call, project: source.project, ...(projectPath ? { projectPath } : {}) }
       }
     },
   }
@@ -1210,6 +1218,18 @@ function fromStateDb<T>(dbPath: string, read: (db: SqliteDatabase) => T): T | un
     return undefined
   } finally {
     db?.close()
+  }
+}
+
+/// The names Cursor gave these chats. Null while Cursor is writing.
+export function cursorChatNames(chatIds: string[], dbPath = getCursorDbPath()): Map<string, string> | null {
+  try {
+    return fromStateDb(dbPath, db => new Map(chatIds.flatMap((id): Array<[string, string]> => {
+      const [chat] = db.query<{ name: unknown }>("SELECT json_extract(value, '$.name') AS name FROM cursorDiskKV WHERE key = ? AND json_valid(value, 10)", [`composerData:${id}`])
+      return typeof chat?.name === 'string' && chat.name.trim() ? [[id, chat.name]] : []
+    }))) ?? new Map()
+  } catch {
+    return null
   }
 }
 
@@ -1314,7 +1334,7 @@ function hostSessionCalls(session: HostSession, dbPath: string): ParsedProviderC
         ...(session.branch ? { gitBranch: session.branch } : {}),
         ...(session.workspace
           ? { project: folderProject(session.workspace), projectPath: session.workspace, workingDirectory: session.workspace }
-          : { project: ORPHAN_PROJECT }),
+          : { project: NO_FOLDER }),
       })
     })
   }
@@ -1337,7 +1357,7 @@ function discoverHostSessions(roots: readonly string[]): SessionSource[] {
     .sort((a, b) => Number(a.meta?.createdAtMs ?? 0) - Number(b.meta?.createdAtMs ?? 0))
     .map(({ dir, meta }) => {
       const workspace = hostMetaWorkspace(meta)
-      return { path: join(dir, HOST_SESSION_DB), project: workspace ? folderProject(workspace) : ORPHAN_PROJECT, provider: 'cursor' }
+      return { path: join(dir, HOST_SESSION_DB), project: workspace ? folderProject(workspace) : NO_FOLDER, provider: 'cursor' }
     })
 }
 
@@ -1391,12 +1411,10 @@ export function createCursorProvider(dbPathOverride?: string, hostRootsOverride?
       // Always emit a catch-all source for composers with no workspace
       // mapping. About a third of composers in real-world Cursor installs
       // are unmapped (multi-root workspaces, "no folder open" sessions,
-      // deleted workspaces with surviving global rows). When the user has
-      // no workspaces at all this source captures everything and the
-      // dashboard looks identical to the pre-PR `cursor` project.
+      // deleted workspaces with surviving global rows).
       sources.push({
         path: encodeSourcePath(dbPath, ORPHAN_TAG),
-        project: ORPHAN_PROJECT,
+        project: NO_FOLDER,
         provider: 'cursor',
       })
       return [...sources, ...hosted]

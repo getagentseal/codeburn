@@ -21,6 +21,8 @@ export type PeriodData = {
   costBasis?: CostBasisShares
   calls: number
   sessions: number
+  /// As many rows as the sessions list has: a helper is part of the session that started it. Of those that still exist.
+  listedSessions?: number
   /// How `sessions` was derived. `identity` is exact unique source ids with no
   /// unknown-cache contribution; `partial` is a lower bound. Omitted on older
   /// PeriodData producers.
@@ -60,13 +62,13 @@ export type PeriodData = {
   unpricedModels?: Array<{ model: string; calls: number; tokens: number }>
   /// `path` and `calls` are set by the durable builder; `checkouts` lists the
   /// clones and worktrees folded into a repository row, when there are several.
-  projects?: Array<{ id?: string; name: string; path?: string; calls?: number; temporary?: boolean; checkouts?: ProjectCheckout[]; checkoutCount?: number; cost: number; savingsUSD: number; sessions: number; sessionCountBasis?: SessionCountBasis; sessionDetails?: Array<{ cost: number; savingsUSD: number; calls: number; inputTokens: number; outputTokens: number; date: string; models: Array<{ name: string; cost: number; savingsUSD: number }>; sessionId?: string; provider?: string }> }>
+  projects?: Array<{ id?: string; name: string; path?: string; calls?: number; temporary?: boolean; checkouts?: ProjectCheckout[]; checkoutCount?: number; cost: number; savingsUSD: number; sessions: number; listedSessions?: number; sessionCountBasis?: SessionCountBasis; sessionDetails?: Array<{ cost: number; savingsUSD: number; calls: number; inputTokens: number; outputTokens: number; date: string; models: Array<{ name: string; cost: number; savingsUSD: number }>; sessionId?: string; provider?: string }> }>
   modelEfficiency?: Array<{ name: string; costPerEdit: number | null; oneShotRate: number | null }>
   topSessions?: Array<{ project: string; cost: number; savingsUSD: number; calls: number; date: string; sessionId?: string; provider?: string; projectKey?: string }>
   /// Workflow-intelligence rollups (issue: workflow intelligence). Optional so
   /// the day-aggregator PeriodData path (which has no per-turn data) can omit
   /// them; the fresh-parse payload path always sets them.
-  workflow?: { corrections: number; correctionRate: number | null; medianTimeToFirstEditMs: number | null }
+  workflow?: { corrections: number; correctionRate: number | null; medianTimeToFirstEditMs: number | null; medianPromptToFirstEditMs?: number | null }
   /// Files most reworked by edit-family calls, relative to project root, ranked
   /// by distinct sessions then edits. Full (top 15) list; the payload basenames
   /// and trims it.
@@ -142,10 +144,12 @@ export type ProviderCost = {
   /** Portion of `cost` priced from estimates (live parse only). Absent when zero. */
   estimatedCostUSD?: number
 }
-import { findingUSD, type OptimizeResult } from './optimize.js'
+import { findingUSD, totalSavingsUSD, type OptimizeResult } from './optimize.js'
 import { getCurrency } from './currency.js'
+import type { OverviewBlock } from './overview-block.js'
 import type { GranularHistory } from './granular-history.js'
 import { getShortModelName, modelRowKey } from './models.js'
+import type { ReworkRow } from './model-efficiency.js'
 import type { ReworkedFile } from './workflow-insights.js'
 import type { CostBasisShares } from './session-output.js'
 import { sessionCacheHitPercent, type PrRow, type BranchRow } from './sessions-report.js'
@@ -218,6 +222,10 @@ export type DeviceSummary = {
   cacheCreateTokens: number
   cacheReadTokens: number
   totalTokens: number
+  /// Without those that helpers ran. Absent from a device whose tool predates it.
+  listedSessions?: number
+  /// Portion of `cost` priced from estimated tokens. Absent when nothing is.
+  estimatedCostUSD?: number
 }
 
 export type CombinedUsage = {
@@ -256,6 +264,8 @@ export type ClaudeConfigOption = {
 export type ClaudeConfigSelector = {
   selectedId: string | null
   options: ClaudeConfigOption[]
+  /** The sessions, compare, compare-periods and optimize reports can be limited to one as well. */
+  reports?: true
 }
 
 /// How much of the corpus is behind the numbers in this payload (#1110).
@@ -266,6 +276,8 @@ export type HydrationState = {
   complete: boolean
   indexedFiles: number
   totalFiles: number
+  /// Everything in the period itself is counted. Only days before it are still to be read, so nothing is compared with them.
+  wholePeriod?: true
 }
 
 export type MenubarPayload = {
@@ -277,6 +289,8 @@ export type MenubarPayload = {
   /// client falls back to that period's own payload. Omitted entirely on scoped
   /// or filtered requests.
   periodTotals?: Partial<Record<'today' | 'week' | '30days' | 'month' | 'all' | 'lifetime', { cost: number; calls: number; inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number }>>
+  /// Everything the desktop Overview draws. Only with `--overview`.
+  overview?: OverviewBlock
   /// Consecutive days with any activity, ending today or yesterday. One value
   /// for the machine: computed across every provider and independent of the
   /// selected period and provider filter, so every surface shows the same
@@ -314,6 +328,9 @@ export type MenubarPayload = {
     cost: number
     calls: number
     sessions: number
+    /// Add-only. The rows of the sessions list, where a helper is part of the session that started it. Of those that
+    /// still exist, so exact only when `sessionCountBasis` is `identity`.
+    listedSessions?: number
     /// How `sessions` was derived. Omitted on older producers.
     sessionCountBasis?: SessionCountBasis
     oneShotRate: number | null
@@ -410,6 +427,8 @@ export type MenubarPayload = {
       cost: number
       savingsUSD: number
       sessions: number
+      /// `sessions` as the sessions list shows them, a helper as part of the one that started it.
+      listedSessions?: number
       /// Always present: menubar 0.9.14-0.9.24 decode it as required (#1541).
       /// Exact only when `sessionCountBasis` is `identity`; a client must not
       /// show it for any other basis.
@@ -465,6 +484,9 @@ export type MenubarPayload = {
       corrections: number
       correctionRate: number | null
       medianTimeToFirstEditMs: number | null
+      /// From the prompt that led to the first edit, not from the start of the
+      /// session. Absent when no session has one.
+      medianPromptToFirstEditMs?: number
       unansweredSessions?: number
     }
     /// Files most reworked by edit-family calls (top 8). Path is basename-only
@@ -483,7 +505,11 @@ export type MenubarPayload = {
         taxUSD: number
         retries: number
         retriesPerEdit: number | null
+        editTurns?: number
+        retriedTurns?: number
       }>
+      /// The same total by kind of work; absent on payloads that predate it.
+      byWork?: ReworkRow[]
     }
     routingWaste: {
       totalSavingsUSD: number
@@ -529,9 +555,11 @@ export type MenubarPayload = {
     findingCount: number
     savingsUSD: number
     topFindings: Array<{
+      id?: string
       title: string
       impact: 'high' | 'medium' | 'low'
       savingsUSD: number
+      explanation?: string
     }>
   }
   history: {
@@ -664,20 +692,28 @@ function buildTopModels(models: PeriodData['models']): MenubarPayload['current']
     }))
 }
 
+/// Sessions an explanation names by folder and id, up to the sentence after them.
+const SESSION_LIST = /: \S+\/\S+ (?:on \d{4}-|\().*?\. (?=[A-Z])/s
+
 function buildOptimize(optimize: OptimizeResult | null): MenubarPayload['optimize'] {
   if (!optimize || optimize.findings.length === 0) {
     return { findingCount: 0, savingsUSD: 0, topFindings: [] }
   }
   const { findings, costRate } = optimize
-  const totalSavingsUSD = findings.reduce((s, f) => s + findingUSD(f, costRate), 0)
-  const topFindings = findings.slice(0, TOP_FINDINGS_LIMIT).map(f => ({
+  const sent = findings.slice(0, TOP_FINDINGS_LIMIT)
+  // They come by urgency, and the app names the largest one.
+  const largest = findings.reduce((most, f) => findingUSD(f, costRate) > findingUSD(most, costRate) ? f : most)
+  if (!sent.includes(largest)) sent[sent.length - 1] = largest
+  const topFindings = sent.map(f => ({
+    id: f.id,
     title: f.title,
     impact: f.impact,
     savingsUSD: findingUSD(f, costRate),
+    explanation: f.explanation.replace(SESSION_LIST, '. '),
   }))
   return {
     findingCount: findings.length,
-    savingsUSD: totalSavingsUSD,
+    savingsUSD: totalSavingsUSD(findings, costRate),
     topFindings,
   }
 }
@@ -728,6 +764,7 @@ function buildTopProjects(projects: PeriodData['projects']): MenubarPayload['cur
       cost: p.cost,
       savingsUSD: p.savingsUSD,
       sessions: p.sessions,
+      ...(p.listedSessions === undefined ? {} : { listedSessions: p.listedSessions }),
       avgCostPerSession: p.sessions > 0 ? p.cost / p.sessions : 0,
       ...(p.sessionCountBasis ? { sessionCountBasis: p.sessionCountBasis } : {}),
       ...(p.checkouts ? { checkouts: p.checkouts, checkoutCount: p.checkoutCount } : {}),
@@ -761,6 +798,7 @@ function buildWorkflow(workflow: PeriodData['workflow']): MenubarPayload['curren
     corrections: workflow?.corrections ?? 0,
     correctionRate: workflow?.correctionRate ?? null,
     medianTimeToFirstEditMs: workflow?.medianTimeToFirstEditMs ?? null,
+    ...(workflow?.medianPromptToFirstEditMs != null ? { medianPromptToFirstEditMs: workflow.medianPromptToFirstEditMs } : {}),
   }
 }
 
@@ -827,6 +865,7 @@ export function buildMenubarPayload(
       cost: current.cost,
       calls: current.calls,
       sessions: current.sessions,
+      ...(current.listedSessions === undefined ? {} : { listedSessions: current.listedSessions }),
       ...(current.sessionCountBasis ? { sessionCountBasis: current.sessionCountBasis } : {}),
       oneShotRate: aggregateOneShotRate(current.categories),
       inputTokens: current.inputTokens,

@@ -406,6 +406,59 @@ describe('session cost diagnosis: content', () => {
     expect(redact('postgres://app:pa55w0rd@db.internal:5432/main')).toBe('postgres://app:••••@db.internal:5432/main')
   })
 
+  it('leaves a topic after "secret" or "token", and hides every other word there', () => {
+    for (const text of ['Add webhook secret rotation UI', 'Token counting.', '(API token management)', 'Fix authorization middleware', 'Password validation', 'the password strength, again']) expect(redact(text)).toBe(text)
+    for (const text of ['Authorization: Bearer mysecrettoken', '--token supersecret', 'gh auth login --with-token abcdefghijkl', 'api_key abcdefghijkl', 'X-Api-Key letmeinplease', 'secret Letmeinplease!', 'token rotationsecret']) expect(redact(text), text).toMatch(/ ••••$/)
+    const masked: Array<[string, string]> = [
+      ['secret hunter2hunter2', 'secret ••••'], ['token ABCDEFGHIJ', 'token ••••'], ['token aBcDeFgHiJ', 'token ••••'], ['Bearer abcdefghijklmnopq', 'Bearer ••••'], ['token header.payload.signature', 'token ••••'],
+      ['password letmeinplease', 'password ••••'], ['Password Validation123', 'Password ••••'], ['secret=rotation', 'secret=••••'], ['token: counting', 'token: ••••'], ['secret rotation token abcd1234efgh', 'secret rotation token ••••'],
+    ]
+    for (const [text, seen] of masked) expect(redact(text)).toBe(seen)
+  })
+
+  it('masks tokens by their well-known beginnings', () => {
+    const run = (n: number) => 'aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xYz'.repeat(4).slice(0, n), hex = (n: number) => 'a1b2c3d4'.repeat(9).slice(0, n)
+    // Taken apart so that secret scanners don't flag the fixture.
+    const tokens: Array<[string, string]> = [
+      ['npm', `_${run(36)}`], ['hf', `_${run(34)}`], ['dop', `_v1_${hex(64)}`], ['doo', `_v1_${hex(64)}`], ['gsk', `_${run(52)}`], ['xai', `-${run(80)}`], ['r8', `_${run(37)}`], ['pplx', `-${run(48)}`],
+      ['shpat', `_${hex(32)}`], ['lin', `_api_${run(40)}`], ['ntn', `_${run(46)}`], ['rubygems', `_${hex(48)}`], ['sbp', `_${hex(40)}`], ['whsec', `_${run(32)}`], ['dapi', hex(32)],
+      ['SG', `.${run(22)}.${run(20)}-${run(22)}`], ['pypi', `-AgEI${run(30)}_${run(60)}`], ['dckr', `_pat_${run(12)}-${run(14)}`], ['figd', `_${run(20)}-${run(19)}`], ['nvapi', `-${run(30)}_${run(33)}`],
+      ['hvs', `.CAES${run(20)}-${run(60)}`], ['xapp', `-1-A${hex(8)}-1234567890123-${hex(64)}`], ['PMAK', `-${hex(24)}-${hex(34)}`], ['ya29', `.${run(30)}-${run(60)}`], ['glsa', `_${run(32)}_${hex(8)}`],
+    ]
+    for (const [start, rest] of tokens) {
+      expect(redact(`use ${start}${rest} please`)).toMatch(/^use \S*•••• please$/)
+      expect(redact(`{"key":"${start}${rest}"}`), start).not.toMatch(/a1b2|aB3d|7hJ9/)
+    }
+  })
+
+  it('masks a password or a key that is told in words, in every language of the app', () => {
+    const told = {
+      'api key: 9f8e7d6c5b4a39281706': 'api key: ••••', 'API key is 9f8e7d6c5b4a39281706, thanks': 'API key is ••••, thanks', 'secret key = 9f8e7d6c5b4a': 'secret key = ••••',
+      'my password is hunter2horse': 'my password is ••••', 'the password is: hunter2': 'the password is: ••••', 'password：hunter2horse': 'password：••••',
+      'Passwort: hunter2horse': 'Passwort: ••••', 'mein Kennwort ist hunter2horse.': 'mein Kennwort ist ••••', 'mot de passe : hunterhorse': 'mot de passe : ••••', 'mon mot de passe est hunter2horse': 'mon mot de passe est ••••', 'mdp: hunter2horse': 'mdp: ••••',
+      'mi contraseña es hunter2horse': 'mi contraseña es ••••', 'contraseña: hunter2horse': 'contraseña: ••••', '密码：hunter2horse，谢谢': '密码：••••，谢谢', '我的密码是hunter2horse': '我的密码是••••', '密碼: hunter2horse': '密碼: ••••',
+      'パスワードはhunter2horseです': 'パスワードは••••です', 'パスワード：hunter2horse': 'パスワード：••••', '비밀번호는 hunter2horse': '비밀번호는 ••••', '비밀번호: hunter2horse': '비밀번호: ••••',
+    }
+    for (const [text, masked] of Object.entries(told)) expect(redact(text)).toBe(masked)
+  })
+
+  it('masks a password on the command line of sshpass and mysql', () => {
+    const typed = {
+      'sshpass -p hunter2horse ssh root@1.2.3.4': 'sshpass -p •••• ssh root@1.2.3.4', 'sshpass -phunterhorse scp a b:': 'sshpass -p•••• scp a b:', "sshpass -v -p 'hunter horse' ssh x": 'sshpass -v -p •••• ssh x', 'sshpass -p hunterhorse ssh x': 'sshpass -p •••• ssh x',
+      'mysql -u root -phunterhorse shop': 'mysql -u root -p•••• shop', 'mysqldump --host=db -uroot -p"hunter horse" shop': 'mysqldump --host=db -uroot -p•••• shop', 'mysql -u root -p hunter2horse': 'mysql -u root -p ••••',
+    }
+    for (const [text, masked] of Object.entries(typed)) expect(redact(text)).toBe(masked)
+  })
+
+  it('leaves ordinary prompts alone', () => {
+    for (const text of [
+      'fix the password reset page', 'my password is not accepted, why?', 'my password is incorrect!', 'the password is case-sensitive and the api key is missing', 'password is base64 encoded', 'Missing API key: OPENAI_API_KEY', 'fix the api key validation',
+      'mysql -p flag does not work', 'the mysql -p, -u and -h flags', 'why does `mysql -p` ask twice', 'sshpass -p flag does not work', 'docker run --name mysql -p 3306:3306 -d mysql:8', 'docker run --name mysql -p3306:3306 mysql:8', 'mysql -u root -p$DB_PASS shop', 'mysql -u root -p shop', 'start mysql, then mkdir -p /var/lib/mysql8', 'start mysql && ssh -p 2222222 host',
+      'revert 3f2a9c1d8e7b6a5f4c3d2e1f0a9b8c7d6e5f4a3b', 'open session 77777777-0000-4000-8000-000000000012', 'read /Users/alex/projects/api/src/billing/invoice-export.ts', 'rename calculateLocalModelSavingsForEveryProviderOfTheMonth2 please', 'npm_config_registry and hf_transfer_enabled are not read', 'pypi-publish-attestations-and-provenance fails',
+      'Passwort zurücksetzen geht nicht', 'mot de passe oublié ne marche pas', 'mon mot de passe est incorrect', 'la contraseña es obligatoria', '密码：请输入新的密码并且确认一次', '密码是必填的', 'パスワードは必須です', '비밀번호는 필수입니다',
+    ]) expect(redact(text)).toBe(text)
+  })
+
   it('keeps the edit diff and the command output for the steps', () => {
     const steps = why.turns[0]!.steps.filter(s => s.kind === 'tool')
     expect(steps.map(s => s.kind === 'tool' && s.name)).toEqual(['Bash', 'Edit', 'Bash'])
@@ -651,6 +704,33 @@ describe('session cost diagnosis: masking before the length caps', () => {
       expect(t.prompt.text.length).toBeLessThanOrEqual(280)
     }
     expect(w.turns[0]!.prompt.text).toBe('.'.repeat(269) + ' AKIA••••')
+  })
+
+  it('does not read the copies of requests that are most of a long transcript', async () => {
+    const parse = vi.spyOn(JSON, 'parse')
+    try {
+      const w = await build(m => {
+        m.prompt('go')
+        m.lines.push(JSON.stringify({ type: 'api-request-blob', sessionId: SID, hash: 'h1', message: { role: 'user', content: [{ type: 'text', text: 'copy '.repeat(9_000) }] } }))
+        m.call(FABLE, { out: 10, cr: 1_000, cw: 100 })
+      })
+      expect([w.turns.length, w.calls]).toEqual([1, 1])
+      expect(parse.mock.calls.some(([text]) => String(text).includes('copy copy'))).toBe(false)
+    } finally { parse.mockRestore() }
+  })
+
+  it('takes a large line of output for no prompt, and one with words of a person for one', async () => {
+    const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(40_000) } }
+    const w = await build(m => {
+      m.prompt('look')
+      m.call(FABLE, { out: 10, cr: 1_000, cw: 100 }, [{ id: 't1', name: 'Read', input: { file_path: '/work/demo/a.png' } }])
+      m.raw({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: [{ type: 'text', text: 'done' }, image] }] } })
+      m.call(FABLE, { out: 10, cr: 1_000, cw: 100 })
+      m.raw({ type: 'user', message: { role: 'user', content: [image, { type: 'text', text: 'and this one' }] } })
+      m.call(FABLE, { out: 10, cr: 1_000, cw: 100 })
+    })
+    expect(w.turns.map(turn => [turn.prompt.text, turn.calls])).toEqual([['look', 2], ['and this one', 1]])
+    expect(w.turns[0]!.steps).toContainEqual(expect.objectContaining({ kind: 'tool', resultChars: 'done\n'.length }))
   })
 
   it('masks a system prompt secret that crosses its cap', async () => {

@@ -3,6 +3,7 @@ import { join } from 'node:path'
 
 import { aggregateModelStats, type ModelStats } from '../compare-stats.js'
 import { withUserStartedSessions } from '../session-population.js'
+import { shellQuote } from '../shell-quote.js'
 import type { ProjectSummary } from '../types.js'
 import { sha256File } from './backup.js'
 import type { ActionPlan } from './types.js'
@@ -28,6 +29,12 @@ export type ModelDefaultRecommendation = {
   candidateCostPerEdit: number
   savingsPct: number
   debuggingHeavy: boolean
+}
+
+/// The command that applies a recommendation, ready to paste.
+export function applyModelCommand({ project, projectPath }: Pick<ModelDefaultRecommendation, 'project' | 'projectPath'>): string {
+  const target = projectPath || project
+  return `codeburn act apply-model ${target.startsWith('-') ? '-- ' : ''}${/^[\w./:@-]+$/.test(target) ? target : shellQuote(target)}`
 }
 
 function oneShotRate(s: ModelStats): number {

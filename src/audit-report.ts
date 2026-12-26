@@ -3,7 +3,7 @@ import { billableOutputTokens, billedCostsFor, cacheWriteCostPerToken, fallbackR
 import { getProvider } from './providers/index.js'
 import { toolOf } from './tools.js'
 import { formatCost, formatTokens } from './format.js'
-import { renderTable, type TableColumn } from './text-table.js'
+import { renderTable, terminalWidth, wrapLines, type TableColumn } from './text-table.js'
 import type { ProjectSummary } from './types.js'
 
 // One (provider, model) bucket, exposing both the raw token fields as recorded
@@ -192,15 +192,15 @@ export async function aggregateAudit(projects: ProjectSummary[]): Promise<AuditR
   return rows
 }
 
-export function renderAuditTable(rows: AuditRow[]): string {
+export function renderAuditTable(rows: AuditRow[], width = terminalWidth()): string {
   const columns: TableColumn[] = [
-    { header: 'Provider' },
-    { header: 'Model' },
+    { header: 'Provider', min: 8 },
+    { header: 'Model', min: 14 },
     { header: 'Calls', right: true },
     { header: 'Input', right: true },
     { header: 'Output', right: true },
-    { header: 'Reason', right: true },
-    { header: 'Cache wr', right: true },
+    { header: 'Reason', right: true, leaves: 2 },
+    { header: 'Cache wr', right: true, leaves: 1 },
     { header: 'Cache rd', right: true },
     { header: 'Cost', right: true },
   ]
@@ -241,7 +241,7 @@ export function renderAuditTable(rows: AuditRow[]): string {
     formatCost(totals.cost),
   ])
 
-  const table = renderTable(columns, body, { boldRows: new Set([body.length - 1]) })
+  const table = renderTable(columns, body, { boldRows: new Set([body.length - 1]), width })
   const legend = [
     '',
     'Columns are the raw token fields each provider records. codeburn then normalizes for pricing:',
@@ -250,7 +250,7 @@ export function renderAuditTable(rows: AuditRow[]): string {
     '  - Cache wr is priced at 1.25x the input rate, Cache rd at 0.1x, when a model omits explicit cache rates',
     'Use --format json for per-component cost, the rates applied, and both raw cache-read fields.',
   ].join('\n')
-  return table + '\n' + legend
+  return table + '\n' + wrapLines(legend, width)
 }
 
 export function renderAuditJson(rows: AuditRow[]): string {

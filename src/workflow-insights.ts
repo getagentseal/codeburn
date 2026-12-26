@@ -72,13 +72,20 @@ function callHasEditTools(tools: string[]): boolean {
   return tools.some(t => EDIT_TOOLS.has(t))
 }
 
+// What a tool sends while the work on a prompt goes on. A reminder can also stand before what the person wrote.
+const SENT_BY_TOOL = /^\s*(<task-notification|<system-reminder(?![\s\S]*<\/system-reminder>\s*[^\s<])|Stop hook feedback|This session is being continued)/i
+
 /// Per-session ms from the session's first turn to the first assistant call
 /// that used an edit-family tool. Returns null for sessions that never edited,
 /// so those are excluded from the median rather than counted as zero.
-export function sessionTimeToFirstEditMs(session: ProjectSummary['sessions'][number]): number | null {
+/// `sincePrompt` counts from the prompt that led to it instead: not the earlier
+/// questions or the waiting for the person. Null where that prompt isn't known.
+export function sessionTimeToFirstEditMs(session: ProjectSummary['sessions'][number], sincePrompt = false): number | null {
   const startMs = Date.parse(session.turns[0]?.timestamp ?? '')
   if (Number.isNaN(startMs)) return null
+  let fromMs = sincePrompt ? NaN : startMs
   for (const turn of session.turns) {
+    if (sincePrompt && !SENT_BY_TOOL.test(turn.userMessage)) fromMs = turn.userMessage.trim() ? Date.parse(turn.promptedAt ?? turn.timestamp) : NaN
     for (const call of turn.assistantCalls) {
       if (!callHasEditTools(call.tools)) continue
       const editMs = Date.parse(call.timestamp)
@@ -86,19 +93,19 @@ export function sessionTimeToFirstEditMs(session: ProjectSummary['sessions'][num
       // unparseable the session's time-to-first-edit is unknown. Skipping to
       // the next parseable edit would silently measure a later one.
       if (Number.isNaN(editMs)) return null
-      // Clamp: out-of-order timestamps across resumed transcripts would
-      // otherwise pull the median negative.
-      return Math.max(0, editMs - startMs)
+      // Some tools keep one time for a whole turn, and resumed transcripts can
+      // run backward. How long the edit took is unknown then, not zero.
+      return editMs > fromMs ? editMs - fromMs : null
     }
   }
   return null
 }
 
-export function medianTimeToFirstEditMs(projects: ProjectSummary[]): number | null {
+export function medianTimeToFirstEditMs(projects: ProjectSummary[], sincePrompt = false): number | null {
   const samples: number[] = []
   for (const project of userStartedProjects(projects)) {
     for (const session of project.sessions) {
-      const ms = sessionTimeToFirstEditMs(session)
+      const ms = sessionTimeToFirstEditMs(session, sincePrompt)
       if (ms !== null) samples.push(ms)
     }
   }
@@ -112,6 +119,8 @@ export type ReworkedFile = {
   path: string
   sessions: number
   edits: number
+  /// The project it is in, by the name the app shows for it. Only in the report of `optimize`.
+  project?: string
 }
 
 /// Forward-slash normalization: tool calls carry model-emitted paths verbatim,
@@ -137,8 +146,8 @@ function relativizePath(absPath: string, projectPath: string): string {
 /// (see parser.ts and session-cache CachedCall.toolSequence). Rank by distinct
 /// sessions first (a file reworked across many sessions is the real churn
 /// signal), then total edit calls.
-export function aggregateFileChurn(projects: ProjectSummary[], limit = 15): ReworkedFile[] {
-  type Acc = { path: string; sessions: Set<string>; edits: number }
+export function aggregateFileChurn(projects: ProjectSummary[], limit = 15, placeOf?: (project: ProjectSummary) => { name: string } | undefined): ReworkedFile[] {
+  type Acc = { path: string; sessions: Set<string>; edits: number; project: ProjectSummary }
   const byPath = new Map<string, Acc>()
 
   for (const project of userStartedProjects(projects)) {
@@ -154,7 +163,7 @@ export function aggregateFileChurn(projects: ProjectSummary[], limit = 15): Rewo
               const file = normalizeSlashes(tc.file)
               let acc = byPath.get(file)
               if (!acc) {
-                acc = { path: relativizePath(file, project.projectPath), sessions: new Set(), edits: 0 }
+                acc = { path: relativizePath(file, project.projectPath), sessions: new Set(), edits: 0, project }
                 byPath.set(file, acc)
               }
               acc.sessions.add(session.sessionId)
@@ -167,9 +176,13 @@ export function aggregateFileChurn(projects: ProjectSummary[], limit = 15): Rewo
   }
 
   return [...byPath.values()]
-    .map(a => ({ path: a.path, sessions: a.sessions.size, edits: a.edits }))
+    .map(a => ({ ...a, sessions: a.sessions.size }))
     .sort((a, b) => b.sessions - a.sessions || b.edits - a.edits || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
     .slice(0, limit)
+    .map(({ path, sessions, edits, project }) => {
+      const place = placeOf?.(project)
+      return { path, sessions, edits, ...(place ? { project: place.name } : {}) }
+    })
 }
 
 /// Share (0-1) of cost-bearing calls that resolved a price. `unpricedCalls` are
@@ -259,4 +272,10 @@ export function buildCoachingNotes(input: CoachingInput): string[] {
   }
 
   return notes.slice(0, 3)
+}
+
+/// The notes for what these projects show.
+export function coachingNotesOf(projects: ProjectSummary[], churn: ReworkedFile[] = aggregateFileChurn(projects)): string[] {
+  const { corrections, correctionRate } = scanUserCorrections(projects)
+  return buildCoachingNotes({ worstOneShot: worstOneShotCategory(projects), corrections, correctionRate, topReworkedFile: churn[0] ?? null, medianTimeToFirstEditMs: medianTimeToFirstEditMs(projects) })
 }

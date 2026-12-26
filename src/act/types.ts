@@ -101,6 +101,8 @@ export type AppliedFix = {
   realizedTokens: number
   note: string
   undoCommand: string
+  // Everything it changed lies in a temporary folder.
+  temporary?: true
 }
 
 const VERDICT_GLYPH: Record<AppliedVerdict, string> = {

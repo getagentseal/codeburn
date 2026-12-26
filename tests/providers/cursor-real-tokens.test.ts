@@ -8,6 +8,7 @@ import { createRequire } from 'node:module'
 import {
   createCursorProvider,
   clearCursorWorkspaceMapCache,
+  cursorChatNames,
 } from '../../src/providers/cursor.js'
 import { isSqliteAvailable } from '../../src/sqlite.js'
 import { getCodeburnCacheDir } from '../../src/cache-dir.js'
@@ -958,5 +959,19 @@ describe.skipIf(skipReason !== null)('cursor real context tokens (#575)', () => 
     const calls = await collectCalls(provider, dbPath)
 
     expect(calls.find(c => c.inputTokens > 0)).toBeUndefined()
+  })
+})
+
+describe('cursorChatNames', () => {
+  it.skipIf(skipReason !== null)('reads the names Cursor gave its chats, and none that is empty, broken or not asked for', () => {
+    const dbPath = buildDb(db => {
+      const chat = db.prepare('INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)')
+      chat.run('composerData:a', JSON.stringify({ name: 'Fix mobile nav' }))
+      chat.run('composerData:b', JSON.stringify({ name: ' ' }))
+      chat.run('composerData:c', '{')
+      chat.run('composerData:d', JSON.stringify({ name: 'Not asked for' }))
+    })
+    expect(cursorChatNames(['a', 'b', 'c', 'gone'], dbPath)).toEqual(new Map([['a', 'Fix mobile nav']]))
+    expect(cursorChatNames(['a'], join(tmpDir, 'nowhere.vscdb'))).toEqual(new Map())
   })
 })

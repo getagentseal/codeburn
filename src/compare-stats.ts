@@ -6,8 +6,9 @@ import { readSessionLines } from './fs-utils.js'
 import { fileFacts, type FactsPass, type FactsResume } from './scan-facts.js'
 import { behavioralCallWeight, isBehavioralCall } from './behavioral-weight.js'
 import { modelRowKey } from './models.js'
-import { callBillableOutputTokens } from './session-output.js'
+import { callBillableOutputTokens, transcriptName } from './session-output.js'
 import { sessionCacheHitPercent } from './sessions-report.js'
+import type { ComparePrompts } from './compare-prompts.js'
 
 const PLANNING_TOOLS = new Set(['TaskCreate', 'TaskUpdate', 'TodoWrite', 'EnterPlanMode', 'ExitPlanMode'])
 
@@ -133,6 +134,7 @@ export type CompareJsonReport = {
   metrics: ComparisonRow[]
   categories: CategoryComparison[]
   workingStyle: WorkingStyleRow[]
+  prompts?: ComparePrompts
 }
 
 type MetricDef = {
@@ -377,12 +379,15 @@ async function collectJsonlFiles(sessionDir: string): Promise<string[]> {
   return files
 }
 
-/// Session ids of every session in `projects`. For Claude transcripts the id IS
-/// the `.jsonl` stem, which is what lets a compare scope the self-correction
-/// scan to the sessions it actually reported on (period and project filter).
+/// The file stem of every session in `projects`, which is what lets a compare
+/// scope the self-correction scan to the sessions it actually reported on
+/// (period and project filter).
 export function projectSessionIds(projects: readonly ProjectSummary[]): Set<string> {
-  return new Set(projects.flatMap(p => p.sessions.map(s => s.sessionId)))
+  return new Set(projects.flatMap(p => p.sessions.map(transcriptName)))
 }
+
+/// The name the corrections of a file are stored under.
+export const CORRECTIONS = 'corrections'
 
 type CorrectionHit = [model: string, ts: string, atMs: number | null]
 
@@ -390,42 +395,24 @@ type CorrectionHit = [model: string, ts: string, atMs: number | null]
 /// matched, keyed the way the scan dedupes (model and raw timestamp) and carrying
 /// its instant for the range test. Within a file the first line of a key decides,
 /// as the scan always did.
-async function scanFileCorrections(file: string, resume?: FactsResume<CorrectionHit[]>): Promise<FactsPass<CorrectionHit[]>> {
-  const hits: CorrectionHit[] = resume ? [...resume.facts] : []
+export function correctionNotes(known: readonly CorrectionHit[] = []): { hits: CorrectionHit[]; add: (rec: Record<string, unknown>) => void } {
+  const hits = [...known]
   // ponytail: a resumed read only knows the keys that matched, so a later line
   // repeating a key an earlier unmatched line claimed would count; measured on
   // 807k assistant lines, no key ever changes verdict inside a file.
   const seen = new Set(hits.map(([model, ts]) => `${model}:${ts}`))
-  const tracker = { lastCompleteLineOffset: resume?.fromOffset ?? 0 }
-  // Streamed: a whole-file string read throws past V8's ~512 MiB string limit.
-  const lines = readSessionLines(file, undefined, {
-    byteOffsetTracker: tracker,
-    ...(resume ? { startByteOffset: resume.fromOffset } : {}),
-  })
-  for await (const line of lines) {
-    const trimmed = line.trim()
-    if (!trimmed) continue
-
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(trimmed)
-    } catch {
-      continue
-    }
-
-    const rec = parsed as Record<string, unknown>
-    if (!rec || typeof rec !== 'object' || rec['type'] !== 'assistant') continue
-
+  const add = (rec: Record<string, unknown>): void => {
+    if (rec['type'] !== 'assistant') return
     const ts = rec['timestamp']
     const msg = rec['message']
-    if (msg === null || typeof msg !== 'object') continue
+    if (msg === null || typeof msg !== 'object') return
 
     const msgRec = msg as Record<string, unknown>
     const model = msgRec['model']
-    if (typeof model !== 'string' || model === '<synthetic>') continue
+    if (typeof model !== 'string' || model === '<synthetic>') return
 
     const dedupeKey = `${model}:${ts}`
-    if (seen.has(dedupeKey)) continue
+    if (seen.has(dedupeKey)) return
     seen.add(dedupeKey)
 
     const text = extractText(msgRec['content'])
@@ -434,7 +421,29 @@ async function scanFileCorrections(file: string, resume?: FactsResume<Correction
       hits.push([model, String(ts), Number.isNaN(atMs) ? null : atMs])
     }
   }
-  return { facts: hits, offset: tracker.lastCompleteLineOffset }
+  return { hits, add }
+}
+
+async function scanFileCorrections(file: string, resume?: FactsResume<CorrectionHit[]>): Promise<FactsPass<CorrectionHit[]>> {
+  const notes = correctionNotes(resume?.facts)
+  const tracker = { lastCompleteLineOffset: resume?.fromOffset ?? 0 }
+  // Streamed: a whole-file string read throws past V8's ~512 MiB string limit.
+  // Most of a transcript is what the tools gave back, which nobody has to parse.
+  const lines = readSessionLines(file, undefined, {
+    byteOffsetTracker: tracker,
+    containing: Buffer.from('"assistant"'),
+    ...(resume ? { startByteOffset: resume.fromOffset } : {}),
+  })
+  for await (const line of lines) {
+    let rec: Record<string, unknown> | null
+    try {
+      rec = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (rec && typeof rec === 'object') notes.add(rec)
+  }
+  return { facts: notes.hits, offset: tracker.lastCompleteLineOffset }
 }
 
 /// `sessionIds`, when given, restricts the scan to transcripts whose file stem
@@ -476,7 +485,7 @@ export async function scanSelfCorrections(projectDirs: string[], sessionIds?: Re
       if (sessionIds && !sessionIds.has(basename(file, '.jsonl'))) continue
       let hits: CorrectionHit[]
       try {
-        hits = await fileFacts('corrections', file, resume => scanFileCorrections(file, resume))
+        hits = await fileFacts(CORRECTIONS, file, resume => scanFileCorrections(file, resume))
       } catch {
         continue
       }

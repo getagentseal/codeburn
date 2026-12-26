@@ -18,7 +18,7 @@ if (major < 22 || (major === 22 && minor < 15)) {
 // imported because React reads NODE_ENV at module load.
 if (!process.env.NODE_ENV) process.env.NODE_ENV = 'production'
 
-import('./main.js').catch((err) => {
+import(process.argv[2] === 'serve' ? './serve-door.js' : './main.js').catch((err) => {
   process.stderr.write(String(err?.message ?? err) + '\n')
   process.exit(1)
 })

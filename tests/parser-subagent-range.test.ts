@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdtemp, mkdir, writeFile, rm } from 'fs/promises'
+import { appendFile, mkdtemp, mkdir, writeFile, rm } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
 
-import { parseAllSessions, filterProjectsByDays, clearSessionCache } from '../src/parser.js'
+import { parseAllSessions, filterProjectsByCall, filterProjectsByDateRange, filterProjectsByDays, clearSessionCache } from '../src/parser.js'
 import { clearLoadCacheMemo } from '../src/session-cache.js'
 import { loadPricing } from '../src/models.js'
 import { aggregateByPr, prLinkedTotals } from '../src/sessions-report.js'
@@ -36,7 +36,8 @@ afterEach(async () => {
   await rm(tmpDir, { recursive: true, force: true })
 })
 
-async function writeTranscripts(): Promise<void> {
+/// `moves`: later turns of the parent, each in another folder.
+async function writeTranscripts(moves: Array<{ cwd: string; at: string }> = []): Promise<void> {
   const projDir = join(configDir, 'projects', 'anchor-proj')
   const subDir = join(projDir, PARENT, 'subagents')
   await mkdir(subDir, { recursive: true })
@@ -49,6 +50,10 @@ async function writeTranscripts(): Promise<void> {
     JSON.stringify({ type: 'assistant', sessionId: PARENT, timestamp: '2026-07-19T23:00:01.000Z', cwd: CWD, message: { id: 'm1', type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content: [{ type: 'tool_use', id: SPAWN, name: 'Agent', input: {} }], usage: { input_tokens: 10, output_tokens: 5 } } }) + '\n' +
     JSON.stringify({ type: 'pr-link', sessionId: PARENT, timestamp: '2026-07-19T23:00:02.000Z', cwd: CWD, prUrl: PR }) + '\n' +
     JSON.stringify({ type: 'user', sessionId: PARENT, timestamp: '2026-07-19T23:05:00.000Z', cwd: CWD, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: SPAWN, content: 'reviewer done' }] }, toolUseResult: { status: 'completed', agentId: AGENT, content: 'reviewer done' } }) + '\n')
+  for (const [i, { cwd, at }] of moves.entries()) await appendFile(join(projDir, `${PARENT}.jsonl`),
+    JSON.stringify({ type: 'user', sessionId: PARENT, timestamp: at, cwd, message: { role: 'user', content: 'go on over there' } }) + '\n' +
+    JSON.stringify({ type: 'assistant', sessionId: PARENT, timestamp: at, cwd, message: { id: `move${i}`, type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content: [], usage: { input_tokens: 100, output_tokens: 10 } } }) + '\n')
+
 
   // Child transcript: the subagent's own work, dated INSIDE the report range.
   await writeFile(join(subDir, `agent-${AGENT}.jsonl`),
@@ -117,5 +122,29 @@ describe('subagent fold across a date-range boundary', () => {
     expect(row).toBeDefined()
     expect(row!.cost).toBeGreaterThan(0)
     expect(prLinkedTotals(dayFiltered).subagentSessions).toBe(1)
+  })
+
+  it.each([
+    ['none of its pieces is left', '2026-07-19T23:30:00.000Z', 1],
+    ['one of its pieces is left', '2026-07-20T09:00:00.000Z', 0],
+  ])('folds the child of a parent that worked in several folders when %s', async (_, lastMove, anchors) => {
+    await loadPricing()
+    await writeTranscripts([{ cwd: '/tmp/anchor-second', at: '2026-07-19T23:10:00.000Z' }, { cwd: '/tmp/anchor-third', at: '2026-07-19T23:20:00.000Z' }, { cwd: '/tmp/anchor-fourth', at: lastMove }])
+
+    const range = { start: new Date('2026-07-20T00:00:00Z'), end: new Date('2026-07-20T23:59:59Z') }
+    const expected = aggregateByPr(await parseAllSessions(range, 'claude')).find(r => r.url === PR)
+    clearSessionCache()
+    const wide = await parseAllSessions({ start: new Date('2026-07-18T00:00:00Z'), end: range.end }, 'claude')
+    expect(wide.filter(p => p.sessions.some(s => s.sessionId === PARENT))).toHaveLength(4)
+
+    for (const slice of [
+      filterProjectsByDateRange(wide, range),
+      filterProjectsByDays(wide, new Set(['2026-07-20'])),
+      filterProjectsByCall(wide, call => call.timestamp >= '2026-07-20'),
+    ]) {
+      expect(slice.flatMap(p => p.subagentAnchors ?? [])).toHaveLength(anchors)
+      expect(prLinkedTotals(slice).subagentSessions).toBe(1)
+      expect(aggregateByPr(slice).find(r => r.url === PR)!.cost).toBeCloseTo(expected!.cost, 6)
+    }
   })
 })

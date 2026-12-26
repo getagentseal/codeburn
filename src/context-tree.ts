@@ -5,7 +5,10 @@ import { homedir } from 'os'
 import chalk from 'chalk'
 
 import { readSessionLines, type SessionLine } from './fs-utils.js'
-import { formatTokens } from './format.js'
+import { fileSize, formatTokens } from './format.js'
+import { cleanSessionProjectLabel } from './sessions-report.js'
+import { cut } from './terminal/draw/text.js'
+import { terminalWidth } from './text-table.js'
 import { estimateTokensFromChars } from './token-estimate.js'
 
 // Block token counts are chars/4 estimates; the "context (exact)" line comes
@@ -499,7 +502,7 @@ async function listSessionFiles(): Promise<SessionFile[]> {
         files.push({
           filePath: join(root, dir, name),
           sessionId: name.slice(0, -'.jsonl'.length),
-          project: dir.split('-').filter(Boolean).pop() ?? dir,
+          project: cleanSessionProjectLabel(dir),
         })
       }
     }
@@ -517,32 +520,56 @@ async function statRef(file: SessionFile): Promise<SessionRef | null> {
   }
 }
 
+/// The folder a session ran in, as its first lines say. The name of the folder Claude keeps it in can't tell which
+/// dashes were slashes.
+async function withProject(ref: SessionRef): Promise<SessionRef> {
+  try {
+    const cwd = /"cwd":("(?:[^"\\]|\\.)+")/.exec(await readChunk(ref.filePath, 0, TITLE_CHUNK_BYTES))
+    const folder = cwd && (JSON.parse(cwd[1]!) as string).replace(/[\\/]\.claude[\\/]worktrees[\\/].*$/, '').split(/[\\/]/).filter(Boolean).pop()
+    return folder ? { ...ref, project: folder } : ref
+  } catch {
+    return ref
+  }
+}
+
 function newestFirst(refs: Array<SessionRef | null>): SessionRef[] {
   return refs.filter((r): r is SessionRef => r !== null).sort((a, b) => b.mtimeMs - a.mtimeMs)
 }
 
 export async function listRecentSessions(limit = 15): Promise<SessionRef[]> {
   const files = await listSessionFiles()
-  return newestFirst(await Promise.all(files.map(statRef))).slice(0, limit)
+  return Promise.all(newestFirst(await Promise.all(files.map(statRef))).slice(0, limit).map(withProject))
 }
 
 // Id lookups match filenames directly so only the matching files get stated.
 export async function findClaudeSession(idPrefix: string): Promise<SessionRef | null> {
   const matches = (await listSessionFiles()).filter((f) => f.sessionId.startsWith(idPrefix))
-  return newestFirst(await Promise.all(matches.map(statRef)))[0] ?? null
+  const [newest] = newestFirst(await Promise.all(matches.map(statRef)))
+  return newest ? withProject(newest) : null
 }
 
-// Claude Code stores an AI-generated session name as "ai-title" entries (the
-// last one is current; sessions get re-titled) and, in older sessions, as
+// Claude Code stores the name shown in its session list as "custom-title" and an
+// AI-generated one as "ai-title" entries (the last one is current; sessions get
+// re-titled) and, in older sessions, as
 // "summary" entries near the top. Scanning one tail and one head chunk finds
 // it without reading a potentially 100MB transcript.
 const TITLE_CHUNK_BYTES = 262_144
 
-function titleFromChunk(chunk: string): string {
+type Titles = { custom: string; title: string; summary: string }
+
+function titlesFromChunk(chunk: string): Titles {
+  let custom = ''
   let title = ''
   let summary = ''
   for (const line of chunk.split('\n')) {
-    if (line.includes('"type":"ai-title"')) {
+    if (line.includes('"type":"custom-title"')) {
+      try {
+        const t = (JSON.parse(line) as { customTitle?: unknown }).customTitle
+        if (typeof t === 'string' && t.trim()) custom = t
+      } catch {
+        continue
+      }
+    } else if (line.includes('"type":"ai-title"')) {
       try {
         const t = (JSON.parse(line) as { aiTitle?: unknown }).aiTitle
         if (typeof t === 'string' && t) title = t
@@ -558,7 +585,7 @@ function titleFromChunk(chunk: string): string {
       }
     }
   }
-  return title || summary
+  return { custom, title, summary }
 }
 
 export async function readChunk(filePath: string, start: number, length: number): Promise<string> {
@@ -575,9 +602,10 @@ export async function readChunk(filePath: string, start: number, length: number)
 export async function readSessionTitle(ref: SessionRef): Promise<string> {
   try {
     const tailStart = Math.max(0, ref.sizeBytes - TITLE_CHUNK_BYTES)
-    let title = titleFromChunk(await readChunk(ref.filePath, tailStart, TITLE_CHUNK_BYTES))
-    if (!title && tailStart > 0) title = titleFromChunk(await readChunk(ref.filePath, 0, TITLE_CHUNK_BYTES))
-    return title.replace(/\s+/g, ' ').trim()
+    const tail = titlesFromChunk(await readChunk(ref.filePath, tailStart, TITLE_CHUNK_BYTES))
+    // A name somebody gave long ago still counts more than one generated since.
+    const head = !tail.custom && tailStart > 0 ? titlesFromChunk(await readChunk(ref.filePath, 0, TITLE_CHUNK_BYTES)) : tail
+    return (tail.custom || head.custom || tail.title || head.title || tail.summary || head.summary).replace(/\s+/g, ' ').trim()
   } catch {
     return ''
   }
@@ -685,9 +713,8 @@ export function renderContextTree(result: ContextTreeResult, opts: { full?: bool
 
   lines.push('')
   lines.push(`  ${chalk.bold('Context Token Usage')} ${chalk.dim(`(${scopeLabel})`)}`)
-  const sizeMb = (result.session.sizeBytes / 1024 / 1024).toFixed(1)
   const project = result.session.project ? `${result.session.project} · ` : ''
-  lines.push(chalk.dim(`  session ${result.session.sessionId.slice(0, 8)} · ${project}${result.model} · ${relativeAge(result.session.mtimeMs)} · ${sizeMb}MB on disk`))
+  lines.push(chalk.dim(`  session ${result.session.sessionId.slice(0, 8)} · ${project}${result.model} · ${relativeAge(result.session.mtimeMs)} · ${fileSize(result.session.sizeBytes)} on disk`))
   lines.push('')
 
   const masked = Math.max(0, result.full.tokens - result.effective.tokens)
@@ -727,15 +754,19 @@ export function renderContextTree(result: ContextTreeResult, opts: { full?: bool
 
 export type TitledSessionRef = SessionRef & { title: string }
 
+/// What a row of the list is called: the name its app gave it, else a clear placeholder.
+export function sessionPrimaryLabel(title: string | undefined): string {
+  return title?.trim() || 'untitled session'
+}
+
 function renderSessionList(refs: TitledSessionRef[], provider: ContextProvider): string {
   const heading = `Recent ${CONTEXT_PROVIDER_LABELS[provider]} sessions`
   const hint = `codeburn context <id>${provider === 'claude' ? '' : ` --provider ${provider}`} to inspect one`
   const lines = ['', `  ${chalk.bold(heading)}`, '']
   const projectWidth = Math.max(...refs.map((r) => r.project.length))
+  const titleRoom = Math.max(16, Math.min(48, terminalWidth() - projectWidth - 33))
   for (const ref of refs) {
-    const sizeMb = (ref.sizeBytes / 1024 / 1024).toFixed(1).padStart(6)
-    const shortTitle = ref.title.length > 48 ? `${ref.title.slice(0, 47)}…` : ref.title
-    lines.push(`  ${chalk.cyan(ref.sessionId.slice(0, 8))}  ${chalk.dim(`${sizeMb}MB`)}  ${relativeAge(ref.mtimeMs).padStart(7)}  ${chalk.dim(ref.project.padEnd(projectWidth))}  ${shortTitle}`)
+    lines.push(`  ${chalk.cyan(ref.sessionId.slice(0, 8))}  ${chalk.dim(fileSize(ref.sizeBytes).padStart(8))}  ${relativeAge(ref.mtimeMs).padStart(7)}  ${chalk.dim(ref.project.padEnd(projectWidth))}  ${cut(sessionPrimaryLabel(ref.title), titleRoom)}`)
   }
   lines.push('')
   lines.push(chalk.dim(`  ${hint}`))

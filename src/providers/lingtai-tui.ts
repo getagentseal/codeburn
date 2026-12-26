@@ -4,6 +4,7 @@ import { homedir } from 'os'
 
 import { readSessionLines } from '../fs-utils.js'
 import { calculateCost, getShortModelName } from '../models.js'
+import { cwdLingTaiHomes } from './lingtai-homes.js'
 import type { ProbeRoot, ParsedProviderCall, Provider, SessionParser, SessionSource } from './types.js'
 
 type JsonObject = Record<string, unknown>
@@ -113,18 +114,6 @@ async function readRegisteredProjectPaths(globalDir: string): Promise<string[]> 
   }
 
   return projects
-}
-
-function cwdLingTaiHomes(cwd: string): string[] {
-  const homes: string[] = []
-  let current = resolve(cwd)
-  for (;;) {
-    homes.push(join(current, '.lingtai'))
-    const parent = dirname(current)
-    if (parent === current) break
-    current = parent
-  }
-  return homes
 }
 
 async function getLingTaiHomes(options: LingTaiProviderOptions): Promise<LingTaiHome[]> {

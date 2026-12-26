@@ -9,7 +9,8 @@ import { existsSync } from 'node:fs'
 import os from 'node:os'
 import { join } from 'node:path'
 
-import { renderTable } from '../text-table.js'
+import { textWidth, wrap as wrapText } from '../terminal/draw/text.js'
+import { renderTable, tableWidth, terminalWidth, wrapLines, type TableColumn } from '../text-table.js'
 import { filterProjectsByClaudeConfigSource, parseAllSessions } from '../parser.js'
 import { getClaudeConfigDirs, type ClaudeConfigSource } from '../providers/claude.js'
 import { buildPeriodData } from '../usage-aggregator.js'
@@ -614,8 +615,8 @@ export function hiddenAccountsNote(count: number): string {
   return note
 }
 
-function noteLines(note: string): string[] {
-  return WRAPPED_NOTES.has(note) ? wrap(note) : [note]
+function noteLines(note: string, room?: number): string[] {
+  return WRAPPED_NOTES.has(note) || room !== undefined ? wrap(note, room) : [note]
 }
 
 function ageLabel(at: Date, now: Date): string {
@@ -633,15 +634,7 @@ function resetLabel(iso: string | undefined): string {
 }
 
 /** Message lines short enough that one long message does not widen the whole column. */
-function wrap(text: string, width = 60): string[] {
-  const lines: string[] = []
-  for (const word of text.split(' ')) {
-    const last = lines.length - 1
-    if (last >= 0 && lines[last]!.length + 1 + word.length <= width) lines[last] += ` ${word}`
-    else lines.push(word)
-  }
-  return lines
-}
+const wrap = (text: string, room = 60): string[] => wrapText(text, room)
 
 type QuotaBlock = { id?: string; name: string; plan?: string; windows: QuotaCommandWindow[]; error?: string; state?: QuotaState; message?: string; notes?: string[]; lastReading?: LastReading }
 
@@ -656,9 +649,9 @@ function firstPerAccount<T extends { account?: ClaudeAccountRef; available?: boo
   return rows.filter(row => !row.account || chosen.get(row.account.id) === row)
 }
 
-export function renderQuotaTable(report: QuotaReport, opts: { color?: boolean; now?: Date } = {}): string {
+/** The table's rows. With `room`, no text in them is wider than that. */
+function quotaRows(report: QuotaReport, now: Date, room?: number): { rows: string[][]; noLogin: string[] } {
   const rows: string[][] = []
-  const now = opts.now ?? new Date()
   // Profiles carry windows only once each account was read; then they replace the single claude row.
   // The same account signed in through two folders is shown once.
   const accounts = firstPerAccount(report.claudeProfiles?.filter(profile => profile.windows !== undefined) ?? [])
@@ -681,7 +674,7 @@ export function renderQuotaTable(report: QuotaReport, opts: { color?: boolean; n
     if (last) {
       const at = new Date(last.at)
       const plan = provider.plan ?? last.plan
-      wrap(`Not live: ${provider.message ?? provider.error ?? 'Not connected.'}`)
+      wrap(`Not live: ${provider.message ?? provider.error ?? 'Not connected.'}`, room)
         .forEach((line, index) => rows.push([index === 0 ? (plan ? `${provider.name} (${plan})` : provider.name) : '', line, '', '']))
       rows.push(['', `As of ${at.toLocaleString()} (${ageLabel(at, now)}):`, '', ''])
       for (const window of last.windows) {
@@ -696,19 +689,32 @@ export function renderQuotaTable(report: QuotaReport, opts: { color?: boolean; n
       // Simply no login found prints what origin/main printed, and the footer names it. Antigravity's is agy's own answer.
       const quiet = provider.state === 'noLogin' && provider.id !== 'antigravity'
       if (quiet) noLogin.push(provider.name)
-      const lines = quiet ? ['Not connected'] : wrap(provider.message ?? provider.error ?? 'Not connected')
+      const lines = quiet ? ['Not connected'] : wrap(provider.message ?? provider.error ?? 'Not connected', room)
       lines.forEach((line, index) => rows.push([index === 0 ? title : '', line, '', '']))
       // A provider with no readable window can still hold a fact worth saying.
-      for (const note of provider.notes ?? []) noteLines(note).forEach(line => rows.push(['', line, '', '']))
+      for (const note of provider.notes ?? []) noteLines(note, room).forEach(line => rows.push(['', line, '', '']))
       continue
     }
     provider.windows.forEach((window, index) => {
       rows.push([index === 0 ? title : '', window.label, `${window.usedPct}%`, resetLabel(window.resetsAt)])
     })
-    for (const note of provider.notes ?? []) noteLines(note).forEach(line => rows.push(['', line, '', '']))
+    for (const note of provider.notes ?? []) noteLines(note, room).forEach(line => rows.push(['', line, '', '']))
   }
-  const columns = [{ header: 'Provider' }, { header: 'Window' }, { header: 'Used', right: true }, { header: 'Resets' }]
-  const table = renderTable(columns, rows, { color: opts.color })
+  return { rows, noLogin }
+}
+
+const LEAST_ROOM = 24
+const QUOTA_COLUMNS: TableColumn[] = [{ header: 'Provider', min: 12 }, { header: 'Window' }, { header: 'Used', right: true }, { header: 'Resets' }]
+
+export function renderQuotaTable(report: QuotaReport, opts: { color?: boolean; now?: Date; width?: number } = {}): string {
+  const { width = terminalWidth(), color, now = new Date() } = opts
+  let { rows, noLogin } = quotaRows(report, now)
+  const over = tableWidth(QUOTA_COLUMNS, rows) - width
+  if (over > 0) {
+    const texts = Math.max(...rows.map(row => textWidth(row[1]!)))
+    rows = quotaRows(report, now, Math.max(LEAST_ROOM, texts - over)).rows
+  }
+  const table = renderTable(QUOTA_COLUMNS, rows, { color, width })
   return noLogin.length === 0 ? table
-    : `${table}\nNo login found for ${noLogin.join(', ')}. Run codeburn quota --format json to see where CodeBurn looked.`
+    : `${table}\n${wrapLines(`No login found for ${noLogin.join(', ')}. Run codeburn quota --format json to see where CodeBurn looked.`, width)}`
 }

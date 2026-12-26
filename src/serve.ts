@@ -3,16 +3,21 @@ import { readFile, stat } from 'fs/promises'
 import { join } from 'path'
 import { createHash } from 'crypto'
 import { createInterface } from 'readline'
+import { constants, setPriority } from 'os'
 import { getHeapStatistics } from 'v8'
 
 import type { Command } from 'commander'
 import { getDateRange, parseDayFlag, periodInfoFromQuery } from './cli-date.js'
+import { applyConfig } from './apply-config.js'
 import { getConfigFilePath } from './config.js'
+import { answerFirst, holdHistory, type HistoryState } from './held-history.js'
+import type { HistoryReader } from './history-reader.js'
 import type { ParseReuseValidation } from './parser.js'
 import { SERVE_HYDRATION_ENV } from './usage-aggregator.js'
 import { suppressProjectFilterWarnings } from './project-filter-warnings.js'
 import { isPathBlocked } from './sqlite.js'
 import { codexSessionIndexFingerprint } from './codex-session-index.js'
+import { SharedAnswers } from './shared-reader.js'
 
 // ---------------------------------------------------------------------------
 // codeburn serve --stdio: a resident query server for the desktop app.
@@ -192,6 +197,8 @@ export async function releaseResidentMemos(): Promise<void> {
 // giving up and exiting. CODEBURN_SERVE_DRAIN_MS overrides it so the e2e can
 // prove the bound without a 45-second test.
 const DEFAULT_DRAIN_MS = 45_000
+/// How long a reading that is closed halfway may take to save what it has.
+const LAST_SAVE_MS = 10_000
 
 // How long the background fill waits after a cold first paint before taking the
 // queue. Long enough for the client's opening burst (it is serial, so its next
@@ -292,7 +299,7 @@ const SERVE_OPTIONS: Readonly<Record<string, Readonly<Record<string, ServeOption
     '--format': 'value', '--scope': 'value', '--provider': 'value', '--project': 'value',
     '--exclude': 'value', '--period': 'value', '--day': 'value', '--from': 'value',
     '--to': 'value', '--days': 'value', '--no-optimize': 'flag', '--no-timeline': 'flag',
-    '--no-pull-requests': 'flag', '--claude-config-source': 'value',
+    '--no-pull-requests': 'flag', '--overview': 'flag', '--breakdown': 'flag', '--claude-config-source': 'value',
   },
   overview: {
     '-p': 'value', '--period': 'value', '--from': 'value', '--to': 'value',
@@ -310,14 +317,14 @@ const SERVE_OPTIONS: Readonly<Record<string, Readonly<Record<string, ServeOption
     '--provider': 'value', '--route': 'value', '--billing': 'value',
     '--format': 'value', '--by-pr': 'flag', '--no-pager': 'flag',
     '--project': 'value', '--exclude': 'value',
-    '--contributions': 'flag', '--part': 'value',
+    '--contributions': 'flag', '--part': 'value', '--id': 'value', '--claude-config-source': 'value',
   },
   compare: {
     '-p': 'value', '--period': 'value', '--from': 'value', '--to': 'value',
     '--provider': 'value', '--format': 'value',
     '--model-a': 'value', '--model-b': 'value',
     '--project': 'value', '--exclude': 'value',
-    '--category': 'value', '--project-id': 'value',
+    '--category': 'value', '--project-id': 'value', '--claude-config-source': 'value',
   },
   yield: {
     '-p': 'value', '--period': 'value', '--provider': 'value', '--format': 'value',
@@ -331,7 +338,7 @@ const SERVE_OPTIONS: Readonly<Record<string, Readonly<Record<string, ServeOption
   optimize: {
     '-p': 'value', '--period': 'value', '--from': 'value', '--to': 'value',
     '--provider': 'value', '--format': 'value', '--json': 'flag',
-    '--project': 'value', '--exclude': 'value',
+    '--project': 'value', '--exclude': 'value', '--claude-config-source': 'value',
   },
   audit: {
     '-p': 'value', '--period': 'value', '--from': 'value', '--to': 'value',
@@ -339,6 +346,9 @@ const SERVE_OPTIONS: Readonly<Record<string, Readonly<Record<string, ServeOption
     '--project': 'value', '--exclude': 'value',
   },
 }
+
+/// Options of the program itself, which every command takes. Each one only reads.
+const PROGRAM_OPTIONS: Readonly<Record<string, ServeOptionKind>> = { '--exact-project': 'flag' }
 
 type ServeRequest = { id: string | number; args: string[] }
 
@@ -363,7 +373,7 @@ function allowed(args: string[]): boolean {
     const separator = token.startsWith('--') ? token.indexOf('=') : -1
     const option = separator >= 0 ? token.slice(0, separator) : token
     const inlineValue = separator >= 0
-    const kind = options[option]
+    const kind = options[option] ?? PROGRAM_OPTIONS[option]
     if (!kind) return false
     if (kind === 'flag') {
       if (inlineValue) return false
@@ -394,9 +404,13 @@ function readServeOption(args: string[], name: string): string | undefined {
   return undefined
 }
 
+/// Asks this child to read the whole history once and to keep it in memory, so that every answer comes from there.
+/// It tells how far that is in frames of their own: `{"history":{...}}` (see HistoryState).
+export const SERVE_HOLD_ENV = 'CODEBURN_SERVE_HOLD'
+
 /// Opt-in by whichever client spawned this child. A partial answer is only
-/// honest on a surface that renders the indicator, and each client holds its
-/// OWN serve child: the desktop app sets this (app/electron/cli.ts) and shows
+/// honest on a surface that renders the indicator, and each client starts its
+/// own serve child: the desktop app sets this (app/electron/cli.ts) and shows
 /// `indexing history · N/M files`; the Swift menubar, GNOME and Windows clients
 /// do not, so their children keep the full cold parse until those UIs can label
 /// a partial payload. Unset means "answer only with complete data".
@@ -455,7 +469,7 @@ export function coldFirstPaintRangeStart(
 /// The request id of a protocol line, without committing to handling it. The
 /// client's watchdog is a NO-OUTPUT timer, so a request waiting behind the
 /// background fill has to be heartbeated by id before its turn comes.
-function peekRequestId(line: string): string | number | null {
+export function requestIdOf(line: string): string | number | null {
   try {
     const id = (JSON.parse(line) as { id?: unknown } | null)?.id
     return typeof id === 'string' || typeof id === 'number' ? id : null
@@ -734,7 +748,76 @@ async function startRootWatchers(): Promise<RootWatcherState | null> {
   }
 }
 
-export async function runStdioServe(buildProgram: () => Command): Promise<void> {
+async function startHistoryReader({ told, replaced, isUnchanged }: {
+  told: (state: HistoryState) => void
+  /// What is held is no longer what earlier answers were made from.
+  replaced: () => void
+  isUnchanged: (since: number) => boolean
+}): Promise<HistoryReader> {
+  // Whatever else runs on this computer goes first.
+  try { setPriority(constants.priority.PRIORITY_BELOW_NORMAL) } catch { /* not allowed here */ }
+  const [{ HistoryReader }, { isColdCacheOnDisk, hasSessionsOfOtherVersion }] = await Promise.all([import('./history-reader.js'), import('./session-cache.js')])
+  let version = 0
+  const reader = new HistoryReader(state => {
+    if (state.version !== version) { version = state.version; replaced() }
+    told(state)
+  }, isUnchanged, await isColdCacheOnDisk(), await hasSessionsOfOtherVersion())
+  holdHistory(reader)
+  void reader.start()
+  return reader
+}
+
+/// Whoever asks. Over stdio there is only one.
+export type ServeApp = { write: (frame: unknown) => void; isGone: () => boolean }
+
+export type ServeHost = {
+  take: (line: string, app: ServeApp) => void
+  /// Another app is there. What it changed before it came may be in no file that is watched.
+  joined: () => void
+  /// Whether every question can be answered from the history that is held.
+  isWhole: () => boolean
+  /// Ends when everything new is read. Others are answered meanwhile.
+  catchUp: () => Promise<void>
+}
+
+/// How questions come in and answers go out.
+export type ServeTransport = {
+  open: (host: ServeHost) => void
+  /// For everybody who wants to know how far the history is read.
+  tell: (frame: { history: HistoryState }) => void
+  /// When nobody needs this process any longer.
+  closed: Promise<void>
+}
+
+/// The app that started this process, on the other end of its pipes.
+function stdioTransport(): ServeTransport {
+  if (process.stdin.isTTY) {
+    process.stderr.write('codeburn serve speaks JSON over stdio and exists for the desktop app to hold warm.\nNothing interactive happens here; press Ctrl+C to exit.\n')
+  }
+  // Keep the protocol transport anchored to the real stdout. runCaptured()
+  // temporarily replaces process.stdout.write to collect command output; a
+  // dynamic lookup here would swallow progress frames into the final payload.
+  const protocolWrite = process.stdout.write.bind(process.stdout)
+  const app: ServeApp = { write: frame => { protocolWrite(JSON.stringify(frame) + '\n') }, isGone: () => false }
+  let close = (): void => {}
+  return {
+    tell: app.write,
+    open: ({ take }) => {
+      app.write({ ready: true, pid: process.pid })
+      const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
+      rl.on('line', line => take(line, app))
+      rl.once('close', () => close())
+      process.stdin.once('end', () => { close(); rl.close() })
+      process.stdin.once('error', () => { close(); rl.close() })
+      process.stdout.once('error', () => { close(); rl.close() })
+    },
+    closed: new Promise<void>(resolve => { close = resolve }),
+  }
+}
+
+export const runStdioServe = (buildProgram: () => Command): Promise<void> => runServe(buildProgram, stdioTransport())
+
+export async function runServe(buildProgram: () => Command, transport: ServeTransport): Promise<void> {
   // Every stderr write becomes a progress frame below, so the project-filter
   // warning has to stay quiet for the life of this process.
   suppressProjectFilterWarnings()
@@ -801,16 +884,6 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
   // stamp its output was derived under.
   let generationCounter = 0
   let observedConfigFingerprint: string | null | undefined
-  if (process.stdin.isTTY) {
-    process.stderr.write('codeburn serve speaks JSON over stdio and exists for the desktop app to hold warm.\nNothing interactive happens here; press Ctrl+C to exit.\n')
-  }
-  // Keep the protocol transport anchored to the real stdout. runCaptured()
-  // temporarily replaces process.stdout.write to collect command output; a
-  // dynamic lookup here would swallow progress frames into the final payload.
-  const protocolWrite = process.stdout.write.bind(process.stdout)
-  const write = (value: unknown): void => { protocolWrite(JSON.stringify(value) + '\n') }
-  write({ ready: true, pid: process.pid })
-
   // What this resident child costs, riding along on the answers it already
   // sends. The desktop app cannot measure it: serve is a plain CLI child, so it
   // is absent from Electron's app.getAppMetrics(). The parent turns these into
@@ -823,6 +896,13 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
     const cpu = process.cpuUsage()
     return { cpuSec: (cpu.user + cpu.system) / 1e6, rssMb: Math.round(peakRss / (1024 * 1024)) }
   }
+
+  const reader = process.env[SERVE_HOLD_ENV] === '1' ? await startHistoryReader({
+    told: history => transport.tell({ history }),
+    replaced: () => outputMemo.clear(),
+    isUnchanged: since => rootReuseValidation?.(since) === 'clean',
+  }) : null
+  const shared = reader ? null : new SharedAnswers()
 
   // Memory guard: a resident process accumulates parse memos that a one-shot
   // CLI never lives long enough to hold (up to 10 entries of full
@@ -840,6 +920,9 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
     const { pressure, reading: { rss } } = await serveMemoryPressureAfterCollect(readMemory, lastClearRss, heapFraction)
     if (pressure === 'heap') outputMemo.clear()
     if (pressure) {
+      reader?.shed()
+      // It works on some of them right now.
+      if (reader?.isReading) return
       await releaseResidentMemos()
       lastClearRss = rss
     } else if (rss <= SERVE_MAX_RSS_BYTES) {
@@ -860,6 +943,7 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
       const result = await apply()
       outputMemo.clear()
       clearSessionCache()
+      await reader?.readAgain()
       return result
     })
     queue = applied.then(() => undefined, () => undefined)
@@ -868,9 +952,9 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
 
   // Progressive cold start (#1110). Ids of requests received but not yet
   // answered, so work that holds the queue can heartbeat them.
-  const awaiting = new Set<string | number>()
+  const awaiting = new Set<{ id: string | number; write: ServeApp['write'] }>()
   const beat = (progress: string): void => {
-    for (const id of awaiting) write({ id, progress })
+    for (const { id, write } of awaiting) write({ id, progress })
   }
   // Cold detection runs at most once per paintable request until it answers
   // "warm"; from then on this child is warm for good and every request takes
@@ -897,6 +981,16 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
   }
 
   const settleMenubar = createMenubarSettler(scheduleSettlingCollection)
+
+  /// What was read here while no other app was there to answer.
+  let isReleased = true
+  const releaseOwn = async (): Promise<void> => {
+    if (isReleased) return
+    isReleased = true
+    outputMemo.clear()
+    await releaseResidentMemos()
+    scheduleSettlingCollection()
+  }
 
   // The other half of the first paint: the same request, unfloored. It is an
   // ordinary parse, so what it writes to the session and daily caches is
@@ -953,13 +1047,13 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
     fillTimer.unref?.()
   }
 
-  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
-  rl.on('line', (line) => {
+  const take = (line: string, { write, isGone }: ServeApp): void => {
     const trimmed = line.trim()
     if (!trimmed) return
-    const waitingId = peekRequestId(trimmed)
-    if (waitingId !== null) awaiting.add(waitingId)
+    const id = requestIdOf(trimmed), waiting = id === null ? null : { id, write }
+    if (waiting) awaiting.add(waiting)
     queue = queue.then(async () => {
+      if (isGone()) return
       let request: unknown
       try {
         request = JSON.parse(trimmed)
@@ -976,11 +1070,22 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
         write({ id: request.id, ok: false, refused: true, error: 'command not served' })
         return
       }
+      // Another app holds the whole history, so nothing is read or kept a second time.
+      if (await shared?.ask(request, write)) {
+        await releaseOwn()
+        return
+      }
+      isReleased = false
       const configFingerprint = await getConfigFingerprint()
       if (observedConfigFingerprint !== undefined && configFingerprint !== observedConfigFingerprint) {
         outputMemo.clear()
+        if (reader) {
+          await applyConfig()
+          await reader.readAgain()
+        }
       }
       observedConfigFingerprint = configFingerprint
+      reader?.lookAgain()
       // A permission or transient read failure must shorten reuse, never make
       // an old result look current.
       if (configFingerprint === null) outputMemo.clear()
@@ -991,7 +1096,7 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
         configFingerprint !== null
         && memoHit?.configFingerprint === configFingerprint
         && Date.now() - memoHit.createdAt < OUTPUT_MEMO_CAP_MS
-        && rootReuseValidation?.(memoHit.validatedFrom) === 'clean'
+        && (reader !== null || rootReuseValidation?.(memoHit.validatedFrom) === 'clean')
       ) {
         write({ id: request.id, ok: true, output: memoHit.output, generation: memoHit.generation, usage: serveUsage() })
         return
@@ -1001,7 +1106,7 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
       // rest are indexed behind it. Same cold test as the TUI (session-cache
       // envelope missing or complete !== true), same floor, and the answer says
       // so in-band via `hydration.complete: false`.
-      const paintFrom = firstPaintSettled ? null : coldFirstPaintRangeStart(request.args, getDateRange)
+      const paintFrom = firstPaintSettled || reader ? null : coldFirstPaintRangeStart(request.args, getDateRange)
       let floor: Date | null = null
       if (paintFrom) {
         const { isColdCacheOnDisk } = await import('./session-cache.js')
@@ -1024,12 +1129,12 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
       const { startProgressKeepalive, stopProgressKeepalive, withColdFirstPaintFloor } = await import('./parser.js')
       startProgressKeepalive()
       try {
-        const parseStartedAt = Date.now()
-        const run = () => runCaptured(
+        const parseStartedAt = Date.now(), version = reader?.state.version
+        const run = () => answerFirst(() => runCaptured(
           buildProgram,
           request.args,
           progress => write({ id: request.id, progress }),
-        )
+        ))
         let deferredFiles = 0
         let result: Awaited<ReturnType<typeof run>>
         if (floor) {
@@ -1056,7 +1161,7 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
           // remaining deferral is the cold first paint, counted right here.
           // Any future debounce must either be bypassed in serve too or
           // surface a count like `deferredFiles` for this gate.
-          if (configFingerprint !== null && deferredFiles === 0) {
+          if (configFingerprint !== null && deferredFiles === 0 && reader?.state.version === version) {
             outputMemo.set(memoKey, createOutputMemoEntry(parseStartedAt, Date.now(), output, configFingerprint, generation))
           }
           if (outputMemo.size > 32) {
@@ -1075,22 +1180,25 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
       }
       await shedIfPressured()
     }).finally(() => {
-      if (waitingId !== null) awaiting.delete(waitingId)
+      if (waiting) awaiting.delete(waiting)
     })
+  }
+
+  // Behind the first word on the history, so that whoever waits for `ready` knows whether there is one.
+  transport.open({
+    take,
+    joined: () => outputMemo.clear(),
+    isWhole: () => reader?.isComplete === true,
+    catchUp: async () => reader?.catchUp(),
   })
 
   // The app owns this process: stdin closing (or failing) means the app is
   // gone. Always release FSEvents handles and the module-global validator;
   // otherwise an existing Claude root keeps a naturally closed child alive.
-  const transportClosed = new Promise<void>((resolve) => {
-    rl.once('close', resolve)
-    process.stdin.once('end', resolve)
-    process.stdin.once('error', resolve)
-  })
   try {
-    await transportClosed
+    await transport.closed
   } finally {
-    rl.close()
+    reader?.close()
     // Drain the in-flight request BEFORE returning. The caller exits the process
     // once this resolves, and runCaptured() has process.exit monkeypatched into
     // a thrown ExitSignal - returning mid-request would lose that request's
@@ -1106,6 +1214,12 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
     let drainTimer: ReturnType<typeof setTimeout> | undefined
     await Promise.race([queue, new Promise<void>(resolve => { drainTimer = setTimeout(resolve, drainMs) })])
     clearTimeout(drainTimer)
+    if (reader?.isReading) {
+      // The next start goes on from there.
+      const { saveParseSoFar } = await import('./parser.js')
+      await Promise.race([saveParseSoFar(), new Promise<void>(resolve => { drainTimer = setTimeout(resolve, LAST_SAVE_MS) })])
+      clearTimeout(drainTimer)
+    }
     // Publish whatever the coalescing window still holds. Bounded for the same
     // reason the drain is, and non-fatal: an unpublished window costs the next
     // start a re-parse of those appends, never a wrong number.

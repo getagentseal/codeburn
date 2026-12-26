@@ -5,10 +5,13 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { cachedProjectIdentitiesForRange } from './daily-cache.js'
 import { fingerprint, fitsAnswer, readRepoFile, sweepRepoFiles, writeRepoFile, type Answers, type Fingerprint } from './yield-git-cache.js'
 import { gitInvocationsIn } from './bash-utils.js'
+import { withCommas } from './format.js'
 import { reportUnmatchedProjectPatterns } from './project-filter-warnings.js'
 import { beatProgressIfDue, filterProjectsByName, parseAllSessions } from './parser.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
 import { inferSessionProvider } from './session-output.js'
+import { helperSessions } from './sessions-report.js'
+import { wrapLines } from './text-table.js'
 import { COMMIT_ID, MAX_CALL_COMMITS, PRINTED_ID, type DateRange, type ProjectSummary, type SessionSummary } from './types.js'
 
 export type YieldCategory = 'productive' | 'reverted' | 'abandoned' | 'ambiguous' | 'untracked'
@@ -42,7 +45,8 @@ export type SessionYield = {
   evidence?: YieldEvidence
 }
 
-type YieldBucket = { cost: number; sessions: number }
+/** `helpers`: how many of `sessions` another one started as a part of itself. */
+type YieldBucket = { cost: number; sessions: number; helpers?: number }
 
 /** `none`: a verdict that rests on no credited commit (no commit, or rescued by a merged branch). */
 type ByEvidence<T> = Record<YieldEvidence | 'none', T>
@@ -1560,6 +1564,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     details: [],
   }
 
+  const helpers = helperSessions(projects)
   const listings: Listings = new Map()
   const identityCache = new Map<string, RepoIdentity | null>()
   useSavedAnswers(listings, identityCache)
@@ -2017,6 +2022,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     const add = (bucket: YieldBucket) => {
       bucket.cost += cost
       bucket.sessions += 1
+      if (helpers.has(member.session)) bucket.helpers = (bucket.helpers ?? 0) + 1
     }
     add(summary[category])
     add(summary.total)
@@ -2062,17 +2068,24 @@ const REASON_WORDS: Record<UntrackedReason, string> = {
 
 const MATCHED: ReadonlyArray<YieldEvidence> = ['confirmed', 'commit-call', 'edited-files']
 
+/** A helper is judged by its own work, but counted apart: the sessions list has it as a part of its session. */
+function countOf({ sessions, helpers = 0 }: YieldBucket): string {
+  const many = (count: number, word: string) => `${count.toLocaleString('en-US')} ${word}${count === 1 ? '' : 's'}`
+  return helpers === 0 ? many(sessions, 'session') : helpers === sessions ? many(helpers, 'helper') : `${many(sessions - helpers, 'session')} and ${many(helpers, 'helper')}`
+}
+
 export function formatYieldSummary(summary: YieldSummary): string {
   const { productive, reverted, abandoned, ambiguous, untracked, total } = summary
 
   const pct = (n: number) => total.cost > 0 ? Math.round((n / total.cost) * 100) : 0
   // A sum that cancels to a hair below zero prints 0.00, never -0.00.
-  const fmt = (n: number) => `$${n.toFixed(2).replace(/^-(?=0\.00$)/, '')}`
+  const fmt = (n: number) => withCommas(`$${n.toFixed(2).replace(/^-(?=0\.00$)/, '')}`)
+  const amount = (n: number) => fmt(n).padStart(Math.max(8, fmt(total.cost).length))
 
-  const viaFamily = (bucket: { byFamily?: YieldBucket }) => bucket.byFamily?.sessions ? `, of which ${bucket.byFamily.sessions} sessions through their family` : ''
+  const viaFamily = (bucket: { byFamily?: YieldBucket }) => bucket.byFamily?.sessions ? `, of which ${countOf(bucket.byFamily)} through their family` : ''
   const reasons = UNTRACKED_REASONS.flatMap(reason => {
     const bucket = untracked.reasons?.[reason]
-    return bucket?.sessions ? [`${' '.repeat(18)}${fmt(bucket.cost).padStart(8)} - ${bucket.sessions} sessions: ${REASON_WORDS[reason]}`] : []
+    return bucket?.sessions ? [`${' '.repeat(18)}${amount(bucket.cost)} - ${countOf(bucket)}: ${REASON_WORDS[reason]}`] : []
   })
   // Proven: the tool recorded the commit; matched: its message or files; inferred: everything else, so the three add up to productive.
   const shipped = productive.byEvidence
@@ -2081,27 +2094,27 @@ export function formatYieldSummary(summary: YieldSummary): string {
   const shippedSplit = shipped && productive.sessions ? [`${' '.repeat(18)}${fmt(proven)} proven, ${fmt(matched)} matched, ${fmt(productive.cost - proven - matched)} inferred`] : []
   // Only an unmerged verdict can come through the family: a family verdict always rests on commits.
   const unshipped = [
-    abandoned.unmerged?.sessions ? [`Not merged yet: ${fmt(abandoned.unmerged.cost).padStart(8)} (${pct(abandoned.unmerged.cost)}%) - ${abandoned.unmerged.sessions} sessions with commits not on main yet${viaFamily(abandoned)}`] : [],
-    abandoned.noCommit?.sessions ? [`No commit:      ${fmt(abandoned.noCommit.cost).padStart(8)} (${pct(abandoned.noCommit.cost)}%) - ${abandoned.noCommit.sessions} sessions with no commit in their time window`] : [],
+    abandoned.unmerged?.sessions ? [`Not merged yet: ${amount(abandoned.unmerged.cost)} (${pct(abandoned.unmerged.cost)}%) - ${countOf(abandoned.unmerged)} with commits not on main yet${viaFamily(abandoned)}`] : [],
+    abandoned.noCommit?.sessions ? [`No commit:      ${amount(abandoned.noCommit.cost)} (${pct(abandoned.noCommit.cost)}%) - ${countOf(abandoned.noCommit)} with no commit in their time window`] : [],
   ].flat()
 
   const lines = [
     '',
-    `Productive:     ${fmt(productive.cost).padStart(8)} (${pct(productive.cost)}%) - ${productive.sessions} sessions shipped to main${viaFamily(productive)}`,
+    `Productive:     ${amount(productive.cost)} (${pct(productive.cost)}%) - ${countOf(productive)} shipped to main${viaFamily(productive)}`,
     ...shippedSplit,
-    `Reverted:       ${fmt(reverted.cost).padStart(8)} (${pct(reverted.cost)}%) - ${reverted.sessions} sessions were reverted`,
+    `Reverted:       ${amount(reverted.cost)} (${pct(reverted.cost)}%) - ${countOf(reverted)} reverted`,
     ...unshipped,
-    `Ambiguous:      ${fmt(ambiguous.cost).padStart(8)} (${pct(ambiguous.cost)}%) - ${ambiguous.sessions} sessions lost commits to concurrent sessions`,
-    `Untracked:      ${fmt(untracked.cost).padStart(8)} (${pct(untracked.cost)}%) - ${untracked.sessions} sessions that could not be judged`,
+    `Ambiguous:      ${amount(ambiguous.cost)} (${pct(ambiguous.cost)}%) - ${countOf(ambiguous)} lost commits to concurrent sessions`,
+    `Untracked:      ${amount(untracked.cost)} (${pct(untracked.cost)}%) - ${countOf(untracked)} that could not be judged`,
     ...reasons,
     '',
     'Evidence, strongest first: commits git reported, commit calls and edits matched to commits, then family and timing',
     '',
-    `Total:          ${fmt(total.cost).padStart(8)}     - ${total.sessions} sessions`,
+    `Total:          ${amount(total.cost)}     - ${countOf(total)}`,
     '',
   ]
 
-  return lines.join('\n')
+  return wrapLines(lines.join('\n'))
 }
 
 export function buildYieldJsonReport(
