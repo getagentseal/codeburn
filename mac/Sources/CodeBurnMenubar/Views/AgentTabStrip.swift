@@ -173,6 +173,7 @@ struct AgentTabStrip: View {
         let costs = Dictionary(uniqueKeysWithValues: ProviderFilter.allCases.map { ($0, cost(for: $0)) })
         let detected = ProviderFilter.allCases.filter { filter in
             filter == .all
+                || filter == store.selectedProvider
                 || activeKeys.contains(filter.cliArg)
                 || filter.providerKeys.contains(where: activeKeys.contains)
                 || isTight(filter)

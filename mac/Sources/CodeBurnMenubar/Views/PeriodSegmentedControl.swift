@@ -169,7 +169,7 @@ private struct CalendarPopover: View {
 
     private var canGoForward: Bool {
         let nextMonth = calendar.date(byAdding: .month, value: 1, to: displayMonth) ?? displayMonth
-        return calendar.startOfDay(for: nextMonth) <= calendar.startOfDay(for: Date())
+        return calendar.compare(nextMonth, to: Date(), toGranularity: .month) != .orderedDescending
     }
 
     private var selectionSummary: String {

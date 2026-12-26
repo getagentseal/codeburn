@@ -780,6 +780,8 @@
 "Projects" = "项目";
 "Most expensive session" = "花费最高的会话";
 "%1$@ in · %2$@ out · %3$@ cache" = "输入 %1$@ · 输出 %2$@ · 缓存 %3$@";
+"Pull requests are counted for all tools together." = "拉取请求按所有工具合并统计。";
+"See-through" = "半透明";
 "Others" = "其他";
 "%1$@ in · %2$@ out" = "输入 %1$@ · 输出 %2$@";
 "%1$@ in · %2$@ out · %3$@%% read from cache" = "输入 %1$@ · 输出 %2$@ · %3$@%% 来自缓存";

@@ -1983,6 +1983,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
 
     func popoverWillClose(_ notification: Notification) {
         ignoresNextClick = popoverAnchor?.isPressed ?? false
+        guard ignoresNextClick else { return }
+        Task { [weak self] in
+            // Released somewhere else, the press never arrives as a click.
+            while NSEvent.pressedMouseButtons & 1 == 1 { try? await Task.sleep(for: .milliseconds(50)) }
+            try? await Task.sleep(for: .milliseconds(100))
+            self?.ignoresNextClick = false
+        }
     }
 
     func popoverDidClose(_ notification: Notification) {

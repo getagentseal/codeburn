@@ -782,6 +782,8 @@
 "Projects" = "プロジェクト";
 "Most expensive session" = "最も高額なセッション";
 "%1$@ in · %2$@ out · %3$@ cache" = "入力 %1$@ · 出力 %2$@ · キャッシュ %3$@";
+"Pull requests are counted for all tools together." = "プルリクエストはすべてのツールの合計で集計されます。";
+"See-through" = "半透明";
 "Others" = "その他";
 "%1$@ in · %2$@ out" = "入力 %1$@ · 出力 %2$@";
 "%1$@ in · %2$@ out · %3$@%% read from cache" = "入力 %1$@ · 出力 %2$@ · キャッシュ読み取り %3$@%%";

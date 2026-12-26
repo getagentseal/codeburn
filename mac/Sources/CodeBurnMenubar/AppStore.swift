@@ -608,6 +608,9 @@ final class AppStore {
             return providerPayloadContradictsAll(cached.payload, for: key)
         } || hasStaleLoading
     }
+    /// One tool or one Claude account, not everything on this Mac.
+    var countsOneSource: Bool { selectedProvider != .all || selectedClaudeConfigSourceId != nil }
+
 
     /// True if any cached payload reports at least one provider. Used to keep the
     /// AgentTabStrip visible across period/provider switches even when the current
@@ -1313,7 +1316,8 @@ final class AppStore {
         }
         let inFlightToken = claimInFlight(key)
         attemptedKeys.insert(key)
-        lastErrorByKey[key] = nil
+        // Older figures stay marked as such until there are newer ones.
+        if cache[key] == nil { lastErrorByKey[key] = nil }
         let didShowLoading = showLoading || cache[key] == nil
         if didShowLoading {
             beginLoading(for: key)

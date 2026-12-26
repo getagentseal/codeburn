@@ -782,6 +782,8 @@
 "Projects" = "프로젝트";
 "Most expensive session" = "가장 비싼 세션";
 "%1$@ in · %2$@ out · %3$@ cache" = "입력 %1$@ · 출력 %2$@ · 캐시 %3$@";
+"Pull requests are counted for all tools together." = "풀 리퀘스트는 모든 도구를 합쳐서 집계됩니다.";
+"See-through" = "반투명";
 "Others" = "기타";
 "%1$@ in · %2$@ out" = "입력 %1$@ · 출력 %2$@";
 "%1$@ in · %2$@ out · %3$@%% read from cache" = "입력 %1$@ · 출력 %2$@ · 캐시에서 %3$@%%";

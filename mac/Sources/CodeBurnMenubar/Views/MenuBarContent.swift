@@ -203,7 +203,9 @@ struct MenuBarContent: View {
             case .tooling: ToolingSection()
             }
         } else {
-            QuietNote(text: L("Nothing to show for %@", store.selectionName))
+            QuietNote(text: section == .pulls && store.countsOneSource
+                ? L("Pull requests are counted for all tools together.")
+                : L("Nothing to show for %@", store.selectionName))
         }
     }
 

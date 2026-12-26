@@ -53,7 +53,7 @@ enum PopoverLook: String, CaseIterable, Identifiable {
     var displayLabel: String {
         switch self {
         case .solid: L("Solid")
-        case .glass: L("Liquid Glass")
+        case .glass: if #available(macOS 26, *) { L("Liquid Glass") } else { L("See-through") }
         }
     }
 }

@@ -789,6 +789,8 @@
 "Projects" = "Projects";
 "Most expensive session" = "Most expensive session";
 "%1$@ in · %2$@ out · %3$@ cache" = "%1$@ in · %2$@ out · %3$@ cache";
+"Pull requests are counted for all tools together." = "Pull requests are counted for all tools together.";
+"See-through" = "See-through";
 "Others" = "Others";
 "%1$@ in · %2$@ out" = "%1$@ in · %2$@ out";
 "%1$@ in · %2$@ out · %3$@%% read from cache" = "%1$@ in · %2$@ out · %3$@%% read from cache";

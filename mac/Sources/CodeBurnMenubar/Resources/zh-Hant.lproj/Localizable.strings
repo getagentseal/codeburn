@@ -778,6 +778,8 @@
 "Projects" = "專案";
 "Most expensive session" = "花費最高的會話";
 "%1$@ in · %2$@ out · %3$@ cache" = "輸入 %1$@ · 輸出 %2$@ · 快取 %3$@";
+"Pull requests are counted for all tools together." = "拉取請求按所有工具合併統計。";
+"See-through" = "半透明";
 "Others" = "其他";
 "%1$@ in · %2$@ out" = "輸入 %1$@ · 輸出 %2$@";
 "%1$@ in · %2$@ out · %3$@%% read from cache" = "輸入 %1$@ · 輸出 %2$@ · %3$@%% 來自快取";
