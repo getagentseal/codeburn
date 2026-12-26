@@ -39,6 +39,11 @@ struct HeroSection: View {
                     .font(.system(size: 20, weight: .medium))
                     .foregroundStyle(PopoverColor.sub)
                     .frame(height: 44)
+            } else if store.isReadingForFirstTime {
+                Text(L("Reading…"))
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundStyle(PopoverColor.sub)
+                    .frame(height: 44)
             } else {
                 HStack {
                     Placeholder(width: 150, height: 26)

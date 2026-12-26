@@ -20,6 +20,7 @@ struct MenuBarContent: View {
         case section(PopoverSection)
         case unusedNote
         case loadFailure
+        case reading
 
         var isSection: Bool { if case .section = self { true } else { false } }
     }
@@ -129,6 +130,8 @@ struct MenuBarContent: View {
                                 Task { await store.refresh(includeOptimize: false, force: true, showLoading: true) }
                             }
                             .padding(.horizontal, 16)
+                        case .reading:
+                            ReadingProgress(amount: store.reading.amount ?? ReadAmount(), hasToday: store.todayPayload != nil)
                         }
                     }
                     .background(marked == part ? PopoverColor.track : .clear)
@@ -152,6 +155,8 @@ struct MenuBarContent: View {
         if store.hasCachedData {
             showsNote = isUnused
             if isUnused { sections = open.filter { $0.hasContent(store.payload) } }
+        } else if store.isReadingForFirstTime {
+            return [.reading] + open.filter { $0 == .limits }.map(Part.section)
         } else if store.lastError == nil {
             showsNote = settled.parts.contains(.unusedNote)
             sections = open.filter { !settled.open.contains($0) || settled.parts.contains(.section($0)) }
@@ -315,11 +320,14 @@ struct MenuBarContent: View {
         var delay: Duration = .seconds(8)
         let maxDelay: Duration = .seconds(60)
         let maxAttempts = 6
-        for attempt in 1...maxAttempts {
+        var attempt = 1
+        while attempt <= maxAttempts {
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled, !store.hasCachedData else { return }
+            if store.reading.isAlive() { continue }
             await store.recoverFromStuckLoading()
             if attempt < maxAttempts { delay = min(delay * 2, maxDelay) }
+            attempt += 1
         }
         guard !Task.isCancelled, !store.hasCachedData else { return }
         store.setRecoveryExhausted(for: store.selectionLabel)
@@ -403,6 +411,47 @@ private struct EmptyState: View {
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 28)
         .padding(.vertical, 22)
+    }
+}
+
+/// The first reading of a large history takes a while, so it says how far it is.
+private struct ReadingProgress: View {
+    let amount: ReadAmount
+    let hasToday: Bool
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Text(hasToday ? L("Reading older days") : L("Reading your sessions"))
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(PopoverColor.ink)
+            GeometryReader { geo in
+                Capsule().fill(PopoverColor.track)
+                    .overlay(alignment: .leading) {
+                        Capsule().fill(Theme.brandAccent).frame(width: max(6, geo.size.width * amount.share))
+                    }
+            }
+            .frame(height: 6)
+            Text(L("%1$@ of %2$@", size(amount.done), size(amount.total)))
+                .font(.system(size: 12))
+                .monospacedDigit()
+                .foregroundStyle(PopoverColor.ink)
+            Text(hasToday ? L("Today works meanwhile.") : L("This happens only once. Next time CodeBurn opens in seconds."))
+                .font(.system(size: 12))
+                .foregroundStyle(PopoverColor.sub)
+        }
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 28)
+        .padding(.vertical, 22)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func size(_ bytes: Int64) -> String {
+        let gigabyte = 1_073_741_824.0, megabyte = 1_048_576.0
+        return Double(amount.total) >= gigabyte
+            ? String(format: "%.1f GB", Double(bytes) / gigabyte)
+            : String(format: "%.0f MB", Double(bytes) / megabyte)
     }
 }
 

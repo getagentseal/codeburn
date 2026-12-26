@@ -240,6 +240,12 @@
 
 /* MARK: Provider tab strip and quota popover */
 "Loading…" = "불러오는 중…";
+"Reading…" = "읽는 중…";
+"Reading your sessions" = "세션을 읽는 중";
+"Reading older days" = "이전 날짜를 읽는 중";
+"%1$@ of %2$@" = "%2$@ 중 %1$@";
+"Today works meanwhile." = "그동안 오늘은 볼 수 있습니다.";
+"This happens only once. Next time CodeBurn opens in seconds." = "한 번만 진행됩니다. 다음부터 CodeBurn이 몇 초 만에 열립니다.";
 "Sign in with `codex` (ChatGPT mode) to track quota." = "할당량을 추적하려면 `codex`(ChatGPT 모드)로 로그인하세요.";
 "Sign in to Claude Code to track quota." = "할당량을 추적하려면 Claude Code에 로그인하세요.";
 "Sign in to track quota." = "할당량을 추적하려면 로그인하세요.";

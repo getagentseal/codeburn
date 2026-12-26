@@ -240,6 +240,12 @@
 
 /* MARK: Provider tab strip and quota popover */
 "Loading…" = "読み込み中…";
+"Reading…" = "読み取り中…";
+"Reading your sessions" = "セッションを読み取っています";
+"Reading older days" = "以前の日を読み取っています";
+"%1$@ of %2$@" = "%1$@ / %2$@";
+"Today works meanwhile." = "その間も「今日」は使えます。";
+"This happens only once. Next time CodeBurn opens in seconds." = "これは一度だけです。次回からCodeBurnは数秒で開きます。";
 "Sign in with `codex` (ChatGPT mode) to track quota." = "`codex`（ChatGPTモード）でサインインするとクォータを追跡できます。";
 "Sign in to Claude Code to track quota." = "Claude Codeにサインインするとクォータを追跡できます。";
 "Sign in to track quota." = "サインインするとクォータを追跡できます。";

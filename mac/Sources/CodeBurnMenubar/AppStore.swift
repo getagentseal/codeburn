@@ -608,9 +608,11 @@ final class AppStore {
             return providerPayloadContradictsAll(cached.payload, for: key)
         } || hasStaleLoading
     }
+
     /// One tool or one Claude account, not everything on this Mac.
     var countsOneSource: Bool { selectedProvider != .all || selectedClaudeConfigSourceId != nil }
 
+    var isReadingForFirstTime: Bool { !hasCachedData && lastError == nil && reading.amount != nil }
 
     /// True if any cached payload reports at least one provider. Used to keep the
     /// AgentTabStrip visible across period/provider switches even when the current
@@ -804,13 +806,13 @@ final class AppStore {
         if provider != .all && provider != .claude {
             selectedClaudeConfigSourceId = nil
         }
+        // Other devices only tell their total over all tools.
+        if provider != .all { selectedScope = .local }
         startInteractiveSelectionRefresh()
     }
 
     func switchTo(claudeConfigSourceId: String?) {
         guard selectedClaudeConfigSourceId != claudeConfigSourceId else { return }
-        // Other devices only tell their total over all tools.
-        if provider != .all { selectedScope = .local }
         selectedClaudeConfigSourceId = claudeConfigSourceId
         if claudeConfigSourceId != nil {
             selectedProvider = .all
@@ -962,10 +964,12 @@ final class AppStore {
     }
 
     private let loadingWatchdogSeconds: TimeInterval = 60
+    @ObservationIgnored var reading = SessionReading.shared
 
     @discardableResult
     func clearStaleLoadingIfNeeded() -> Bool {
         let now = Date()
+        guard !reading.isAlive(at: now) else { return false }
         let staleLoading = loadingStartedAtByKey.filter {
             now.timeIntervalSince($0.value) > loadingWatchdogSeconds
         }
@@ -3248,6 +3252,7 @@ final class AppStore {
     private func effectiveTokensInLast7Days(history: [DailyHistoryEntry], asOf now: Date) -> Double {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"
+        f.locale = Locale(identifier: "en_US_POSIX")
         f.timeZone = .current
         let cutoff = f.string(from: now.addingTimeInterval(-7 * 86400))
         return history
@@ -3256,7 +3261,6 @@ final class AppStore {
     }
 
     /// Run CapacityEstimator over each window's accumulated snapshots. Only snapshots with a
-        f.locale = Locale(identifier: "en_US_POSIX")
     /// non-nil effectiveTokens contribute. Result lives in capacityEstimates dict for UI gating.
     private func refreshCapacityEstimates() async {
         var next: [String: CapacityEstimate] = [:]

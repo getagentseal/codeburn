@@ -247,6 +247,12 @@
 
 /* MARK: Provider tab strip and quota popover */
 "Loading…" = "Loading…";
+"Reading…" = "Reading…";
+"Reading your sessions" = "Reading your sessions";
+"Reading older days" = "Reading older days";
+"%1$@ of %2$@" = "%1$@ of %2$@";
+"Today works meanwhile." = "Today works meanwhile.";
+"This happens only once. Next time CodeBurn opens in seconds." = "This happens only once. Next time CodeBurn opens in seconds.";
 "Sign in with `codex` (ChatGPT mode) to track quota." = "Sign in with `codex` (ChatGPT mode) to track quota.";
 "Sign in to Claude Code to track quota." = "Sign in to Claude Code to track quota.";
 "Sign in to track quota." = "Sign in to track quota.";
