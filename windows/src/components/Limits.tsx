@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 
 import { t } from '../lib/i18n'
 import { evenPace, hasReset, levelOf, limitsNote, missingReason, periodName, reconnectAdvice, resetText, showsWindows, signInAdvice, windowNote } from '../lib/limits'
@@ -111,12 +112,16 @@ function ProjectedRows({ quota, readAt }: { quota: QuotaSummary; readAt: number 
   useEffect(() => {
     if (!isClaude) return
     let isGone = false
+    let lastRead = 0
     const read = () => {
+      if (Date.now() - lastRead < LAST_CYCLE_REFRESH_MS) return
+      lastRead = Date.now()
       invoke<PlanUsage>('plan_usage').then(usage => { if (!isGone) setLastCycle(lastCycleOf(usage)) }).catch(() => {})
     }
     read()
-    const timer = window.setInterval(read, LAST_CYCLE_REFRESH_MS)
-    return () => { isGone = true; window.clearInterval(timer) }
+    // Only when the card opens: closed it stays mounted.
+    const unlisten = listen('codeburn://shown', read)
+    return () => { isGone = true; void unlisten.then(stop => stop()) }
   }, [isClaude])
   return <LimitWindowRows quota={quota} readAt={readAt} lastCycle={lastCycle} />
 }

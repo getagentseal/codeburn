@@ -1084,12 +1084,17 @@ mod commands {
         }
     }
 
+    /// One change after the other, so the last choice is the one that stays when its rate was
+    /// known sooner than the one before.
+    static CURRENCY_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tauri::command]
     pub async fn set_currency(
         app: AppHandle,
         code: String,
         state: State<'_, AppState>,
     ) -> Result<crate::fx::CurrencyApplied, String> {
+        let _turn = CURRENCY_TURN.lock().await;
         let symbol = crate::fx::symbol_for(&code);
         let rate = state
             .fx

@@ -200,11 +200,12 @@ export async function writeSettings(patch: Partial<AppSettings>): Promise<void> 
 }
 
 /// Mirrors the popover's own writes (theme, accent, tray badge) into the store so the
-/// settings window shows what the popover just did.
+/// settings window shows what the popover just did. A listener hears nothing before the file is
+/// read: the defaults would replace the colors of the last start.
 export function subscribeSettings(listener: Listener): () => void {
   listeners.push(listener)
-  listener(current)
-  if (!loaded) void loadSettings()
+  if (loaded) listener(current)
+  else void loadSettings()
   if (listeners.length === 1) {
     void listen<Record<string, unknown>>('codeburn://settings-changed', event => {
       publish(parseSettings(event.payload ?? {}))

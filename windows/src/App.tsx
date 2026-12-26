@@ -12,6 +12,7 @@ import {
 } from './lib/appSettings'
 import { PayloadCache, sameSelection, selectionKey, type Selection } from './lib/cache'
 import { USD, formatCurrency, formatTokens, isEstimatedCost, trayBadgeText, type CurrencyState } from './lib/currency'
+import { todayKey } from './lib/dates'
 import { t, useI18nRevision } from './lib/i18n'
 import type { MenubarPayload } from './lib/payload'
 import type { Period, Scope } from './lib/period'
@@ -133,8 +134,8 @@ export function App() {
   const cadence = useRef(settings.usageRefreshSeconds)
   cadence.current = settings.usageRefreshSeconds
 
-  /// All tools over the same span: what the tool tabs show.
-  const periodKey: Selection = { ...TODAY_ALL, period, days }
+  /// All tools over the same span and of the same account: what the tool tabs show.
+  const periodKey: Selection = { ...TODAY_ALL, period, days, claudeConfigSourceId }
   const periodRef = useRef(periodKey)
   periodRef.current = periodKey
 
@@ -144,7 +145,7 @@ export function App() {
 
   const fetchKey = useCallback(async (key: Selection, opts: FetchOptions) => {
     if (payloadCache.isInFlight(key)) return
-    payloadCache.markInFlight(key)
+    const flight = payloadCache.begin(key)
     const isSelected = () => sameSelection(selection.current, key)
     if (opts.isAwaited && isSelected()) setAwaiting(true)
     try {
@@ -156,6 +157,8 @@ export function App() {
         claudeConfigSource: key.claudeConfigSourceId,
         includeOptimize: opts.includeOptimize,
       })
+      // The day is over, or another read was started meanwhile: this answer is an old one.
+      if (!payloadCache.isLatest(key, flight) || flight.day !== todayKey()) return
       // A quiet (no-optimize) refresh must not wipe findings a previous full fetch had.
       if (!opts.includeOptimize) {
         const previous = payloadCache.get(key)
@@ -165,6 +168,7 @@ export function App() {
       setRevision(revision => revision + 1)
       if (isSelected()) setError(null)
     } catch (err) {
+      if (!payloadCache.isLatest(key, flight)) return
       const message = reasonOf(err)
       if (message.includes('CLI not found')) {
         const status = await invoke<CliStatus>('cli_status').catch(() => null)
@@ -173,10 +177,12 @@ export function App() {
         setError(message)
       }
     } finally {
-      payloadCache.clearInFlight(key)
-      if (isSelected()) {
-        setAwaiting(false)
-        setReading(NO_READING)
+      if (payloadCache.isLatest(key, flight)) {
+        payloadCache.clearInFlight(key)
+        if (isSelected()) {
+          setAwaiting(false)
+          setReading(NO_READING)
+        }
       }
     }
   }, [])
@@ -279,6 +285,12 @@ export function App() {
     // The selection is a fresh object each render, so the key string is what changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectionKeyValue, cliReady, fetchKey])
+
+  // The settings window can give the tray figure another span, which nobody has read yet.
+  const menubarKeyValue = selectionKey(menubarKey)
+  useEffect(() => {
+    if (cliReady && payloadCache.get(menubarRef.current) === null) fetchKey(menubarRef.current, { includeOptimize: false, isAwaited: false })
+  }, [menubarKeyValue, cliReady, fetchKey])
 
   useEffect(() => {
     const unlistenRefresh = listen('codeburn://refresh', () => userRefresh())
@@ -457,14 +469,15 @@ export function App() {
     const periodLabel = t(MENUBAR_PERIODS.find(choice => choice.id === settings.menubarPeriod)?.label ?? 'Today')
     let text = isToday ? t('Today · no usage yet') : t('%@ · no usage yet', periodLabel)
     if (trayCurrent) {
-      const calls = trayCurrent.calls === 1 ? t('1 call') : t('%lld calls', trayCurrent.calls)
+      const count = trayCombined?.calls ?? trayCurrent.calls
+      const calls = count === 1 ? t('1 call') : t('%lld calls', count)
       text = isToday ? t('Today · %1$@ · %2$@', `${trayFigure}`, calls) : `${periodLabel} · ${trayFigure} · ${calls}`
       if (trayShortfall) text += ` · ${t('%1$lld of %2$lld devices', trayShortfall.reachable, trayShortfall.total)}`
     }
     // When this fails the row already on the menu stays.
     invoke('set_tray_usage', { text }).catch(() => {})
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trayCurrent, trayFigure, settings.menubarPeriod, trayShortfall?.reachable, trayShortfall?.total, i18nRevision])
+  }, [trayCurrent, trayCombined, trayFigure, settings.menubarPeriod, trayShortfall?.reachable, trayShortfall?.total, i18nRevision])
 
   const accentWrite = useRef(0)
   const chooseAccent = ({ accent, accentOwn }: Accent) => {

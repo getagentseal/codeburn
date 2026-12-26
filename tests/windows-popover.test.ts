@@ -4,16 +4,18 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }))
 
 import { ACCENT_PRESETS, parseAccent } from '../windows/src/lib/accent'
+import { PayloadCache, type Selection } from '../windows/src/lib/cache'
 import { addDays, formatDateKey } from '../windows/src/lib/dates'
 import { trendWindow } from '../windows/src/lib/history'
 import { evenPace, hasReset, levelOf, tightLines } from '../windows/src/lib/limits'
-import type { DailyEntry } from '../windows/src/lib/payload'
-import type { QuotaSummary } from '../windows/src/lib/quota'
+import type { DailyEntry, MenubarPayload } from '../windows/src/lib/payload'
+import { EMPTY_QUOTA, type QuotaSummary } from '../windows/src/lib/quota'
 import { NO_READING, amountRead, hear, isAlive } from '../windows/src/lib/reading'
 import {
   ORIGINAL_LAYOUT, SECTIONS, hide, iconGrid, layoutLines, linesMoving, moveToLine, openSections, parseLayout, togglePin,
   visitedAfter, type Layout,
 } from '../windows/src/lib/sections'
+import { ALL_TOOLS, toolsOf } from '../windows/src/lib/tools'
 import { contrast, fromHSB, parseHex, toHSB, toHex, tonesOf, type RGB } from '../windows/src/lib/tones'
 
 // The rules are the menu bar app's, see PopoverLayoutTests, AccentTonesTests and
@@ -221,5 +223,33 @@ describe('the first reading of the session files', () => {
     expect(isAlive(older, 40_000)).toBe(true)
     expect(isAlive(hear(older, 'cut {', 50_000), 90_000)).toBe(true)
     expect(isAlive(older, 50_000)).toBe(false)
+  })
+})
+
+describe('what was read', () => {
+  const today: Selection = { period: 'today', provider: ALL_TOOLS, days: [], scope: 'local', claudeConfigSourceId: null }
+
+  it('is over at midnight', () => {
+    vi.useFakeTimers({ now: new Date(2026, 11, 26, 23, 59, 50) })
+    const cache = new PayloadCache<number>()
+    cache.set(today, 12)
+    expect(cache.get(today)).toBe(12)
+    vi.setSystemTime(new Date(2026, 11, 27, 0, 0, 10))
+    expect([cache.get(today), cache.age(today)]).toEqual([null, Infinity])
+    vi.useRealTimers()
+  })
+
+  it('comes from the read that was started last', () => {
+    const cache = new PayloadCache<number>()
+    const slow = cache.begin(today)
+    cache.clearInFlight(today)
+    const second = cache.begin(today)
+    expect([cache.isLatest(today, slow), cache.isLatest(today, second)]).toEqual([false, true])
+  })
+
+  it('leaves a way back from a period without the chosen tool', () => {
+    const empty = { current: { cost: 0, providerDetails: [] } } as unknown as MenubarPayload
+    expect(toolsOf(empty, 'cursor', EMPTY_QUOTA).map(tool => tool.id)).toEqual([ALL_TOOLS])
+    expect(toolsOf(empty, ALL_TOOLS, EMPTY_QUOTA)).toEqual([])
   })
 })
