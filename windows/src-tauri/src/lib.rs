@@ -161,6 +161,11 @@ pub fn run() {
                 return Ok(());
             }
 
+            let handle = app.handle().clone();
+            let _ = cli::ON_PROGRESS.set(Box::new(move |line| {
+                let _ = handle.emit_to("popover", "codeburn://reading", line);
+            }));
+
             app.manage(AppState {
                 cli: Mutex::new(CodeburnCli::resolve()),
                 config: Mutex::new(CurrencyConfig::load_or_default()),
@@ -302,7 +307,6 @@ pub fn run() {
             commands::settings_load,
             commands::settings_patch,
             commands::i18n_catalog,
-            commands::i18n_format,
             commands::terminals,
             commands::claude_config_dirs,
             commands::set_claude_config_dirs,
@@ -672,7 +676,7 @@ fn next_theme(current: &str) -> &'static str {
 }
 
 /// The item names the state it moves to rather than the one it is in, because a menu item
-/// reads as a verb. The sentence is the same English key the popover's More menu uses.
+/// reads as a verb.
 fn theme_menu_text(current: &str) -> String {
     let key = match next_theme(current) {
         "light" => "Switch to Light Theme",
@@ -725,7 +729,7 @@ fn cycle_theme(app: &AppHandle) {
     }
 }
 
-/// Keeps the item honest when the theme changed somewhere else: the popover's More menu or
+/// Keeps the item honest when the theme changed somewhere else: the popover's color panel or
 /// the settings window.
 #[cfg(not(target_os = "linux"))]
 pub fn sync_theme_menu_item() {
@@ -908,78 +912,74 @@ fn show_popover(app: &AppHandle, anchor: Option<(i32, i32)>) {
     position_popover(&window, anchor);
     let _ = window.show();
     let _ = window.unminimize();
-    position_popover(&window, anchor);
+    let from_top = position_popover(&window, anchor);
     // A popover on screen is proof the session is unlocked and the displays are on, so a
     // notification this process never received cannot latch the refresh loop off.
     session::note_attended();
     let _ = window.set_focus();
-    let _ = window.emit("codeburn://shown", ());
+    let _ = window.emit("codeburn://shown", serde_json::json!({ "fromTop": from_top }));
 }
 
-/// Places the popover against the taskbar / panel edge of the monitor that owns the click
-/// (or the cursor, when the request came from a menu). The work area already excludes the
-/// taskbar on Windows and panels on Linux, so we never need to guess their heights: the
-/// card sits `GUTTER` inside the work area, horizontally centred on the anchor and
-/// clamped to the screen.
-fn position_popover(window: &tauri::WebviewWindow, anchor: Option<(i32, i32)>) {
-    const CARD_WIDTH_LOGICAL: f64 = 360.0;
-    const CARD_HEIGHT_LOGICAL: f64 = 660.0;
-    /// Transparent margin the page paints the card shadow into, and the gap the card
-    /// keeps from the work-area edge. One value for both: the shadow needs the room and
-    /// the card needs the inset, so the window edge is exactly where the inset ends.
-    const GUTTER_LOGICAL: f64 = 12.0;
-    const POPOVER_WIDTH_LOGICAL: f64 = CARD_WIDTH_LOGICAL + 2.0 * GUTTER_LOGICAL;
-    const POPOVER_HEIGHT_LOGICAL: f64 = CARD_HEIGHT_LOGICAL + 2.0 * GUTTER_LOGICAL;
-    const MARGIN_LOGICAL: f64 = 0.0;
-
+/// Places the popover on the monitor that owns the click, or the cursor when the request came
+/// from a menu. True when it hangs down from the top of the screen.
+fn position_popover(window: &tauri::WebviewWindow, anchor: Option<(i32, i32)>) -> bool {
     let point = anchor
         .filter(|(x, y)| *x > 0 || *y > 0)
-        .map(|(x, y)| (x as f64, y as f64))
-        .or_else(|| window.cursor_position().ok().map(|p| (p.x, p.y)));
+        .or_else(|| window.cursor_position().ok().map(|p| (p.x as i32, p.y as i32)));
 
     let monitor = point
-        .and_then(|(x, y)| window.monitor_from_point(x, y).ok().flatten())
+        .and_then(|(x, y)| window.monitor_from_point(x as f64, y as f64).ok().flatten())
         .or_else(|| window.primary_monitor().ok().flatten());
     let Some(monitor) = monitor else {
-        return;
+        return false;
     };
 
-    let scale = monitor.scale_factor();
-    let pop_w = (POPOVER_WIDTH_LOGICAL * scale).round() as i32;
-    let pop_h = (POPOVER_HEIGHT_LOGICAL * scale).round() as i32;
-    let margin = (MARGIN_LOGICAL * scale).round() as i32;
-
     let area = monitor.work_area();
-    let area_x = area.position.x;
-    let area_y = area.position.y;
-    let area_w = area.size.width as i32;
-    let area_h = area.size.height as i32;
-    let screen = monitor.size();
-    let screen_pos = monitor.position();
+    let (frame, from_top) = popover_frame(
+        rect(area.position, area.size),
+        rect(*monitor.position(), *monitor.size()),
+        point,
+        monitor.scale_factor(),
+    );
+    // The position first: moving to a monitor with another scale resizes the window.
+    let _ = window.set_position(tauri::PhysicalPosition::new(frame.x, frame.y));
+    let _ = window.set_size(tauri::PhysicalSize::new(frame.w as u32, frame.h as u32));
+    from_top
+}
 
-    let (anchor_x, anchor_y) = point
-        .map(|(x, y)| (x as i32, y as i32))
-        .unwrap_or((area_x + area_w - pop_w / 2 - margin, area_y + area_h));
+fn rect(position: tauri::PhysicalPosition<i32>, size: tauri::PhysicalSize<u32>) -> dock::Rect {
+    dock::Rect { x: position.x, y: position.y, w: size.width as i32, h: size.height as i32 }
+}
 
-    let min_x = area_x + margin;
-    let max_x = (area_x + area_w - pop_w - margin).max(min_x);
-    let x = (anchor_x - pop_w / 2).clamp(min_x, max_x);
+/// The window is as tall as the card can get and the page draws the card at the taskbar's end
+/// of it, so the card follows its content without the window moving. The work area already
+/// excludes the taskbar on Windows and panels on Linux, so their heights are never guessed.
+fn popover_frame(
+    area: dock::Rect,
+    screen: dock::Rect,
+    anchor: Option<(i32, i32)>,
+    scale: f64,
+) -> (dock::Rect, bool) {
+    /// The page paints the card's shadow into it, and the card keeps it from the screen's edge.
+    const GUTTER: f64 = 12.0;
+    const WIDTH: f64 = 360.0 + 2.0 * GUTTER;
+    /// The tallest card, see `.popover` in popover.css.
+    const HEIGHT: f64 = 900.0 + 2.0 * GUTTER;
+
+    let w = (WIDTH * scale).round() as i32;
+    let h = ((HEIGHT * scale).round() as i32).min(area.h);
+    let (area_right, area_bottom) = (area.x + area.w, area.y + area.h);
+    let (anchor_x, anchor_y) = anchor.unwrap_or((area_right - w / 2, area_bottom));
+    let x = (anchor_x - w / 2).clamp(area.x, (area_right - w).max(area.x));
 
     // Which edge holds the taskbar? Whichever side the work area was trimmed on. If the
     // taskbar is at the top (or the anchor is in the top half with no bottom taskbar) the
     // popover drops down from the top edge; otherwise it rises from the bottom edge.
-    let trimmed_top = area_y > screen_pos.y;
-    let trimmed_bottom = (area_y + area_h) < (screen_pos.y + screen.height as i32);
-    let anchor_in_top_half = anchor_y < screen_pos.y + (screen.height as i32) / 2;
-    let open_downward = trimmed_top || (!trimmed_bottom && anchor_in_top_half);
-
-    let y = if open_downward {
-        area_y + margin
-    } else {
-        (area_y + area_h - pop_h - margin).max(area_y + margin)
-    };
-
-    let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+    let trimmed_top = area.y > screen.y;
+    let trimmed_bottom = area_bottom < screen.y + screen.h;
+    let from_top = trimmed_top || (!trimmed_bottom && anchor_y < screen.y + screen.h / 2);
+    let y = if from_top { area.y } else { area_bottom - h };
+    (dock::Rect { x, y, w, h }, from_top)
 }
 
 mod commands {
@@ -1429,15 +1429,10 @@ mod commands {
     }
 
     /// The resolved catalog. A missing key is the English sentence, which the page returns
-    /// when the map has no entry. Placeholder fill is `i18n_format`, not this map.
+    /// when the map has no entry, and it fills the placeholders itself.
     #[tauri::command]
     pub fn i18n_catalog() -> std::collections::BTreeMap<String, String> {
         crate::i18n::active_catalog()
-    }
-
-    #[tauri::command]
-    pub fn i18n_format(key: String, args: Vec<serde_json::Value>) -> String {
-        crate::i18n::format_message(&key, &args)
     }
 
     /// The consoles the settings window offers, each marked with whether it is on this
@@ -1672,7 +1667,56 @@ mod commands {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_second_launch, SecondLaunch};
+    use super::dock::Rect;
+    use super::{parse_second_launch, popover_frame, SecondLaunch};
+
+    const fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    #[test]
+    fn the_popover_stands_on_a_taskbar_at_the_bottom() {
+        let (frame, from_top) =
+            popover_frame(rect(0, 0, 1920, 1040), rect(0, 0, 1920, 1080), Some((1700, 1060)), 1.0);
+        assert_eq!((frame, from_top), (rect(1508, 116, 384, 924), false));
+    }
+
+    #[test]
+    fn the_popover_hangs_from_a_taskbar_at_the_top() {
+        let (frame, from_top) =
+            popover_frame(rect(0, 40, 1920, 1040), rect(0, 0, 1920, 1080), Some((1900, 20)), 1.0);
+        assert_eq!((frame, from_top), (rect(1536, 40, 384, 924), true));
+    }
+
+    #[test]
+    fn the_popover_keeps_clear_of_a_taskbar_at_a_side() {
+        let screen = rect(0, 0, 1920, 1080);
+        let (left, _) = popover_frame(rect(60, 0, 1860, 1080), screen, Some((30, 1050)), 1.0);
+        assert_eq!(left, rect(60, 156, 384, 924));
+        let (right, _) = popover_frame(rect(0, 0, 1860, 1080), screen, Some((1890, 1050)), 1.0);
+        assert_eq!(right, rect(1476, 156, 384, 924));
+    }
+
+    #[test]
+    fn the_popover_takes_the_scale_of_its_monitor() {
+        // A second monitor to the left and higher up, at 150 percent.
+        let (frame, from_top) = popover_frame(
+            rect(-2560, -300, 2560, 1380),
+            rect(-2560, -300, 2560, 1440),
+            Some((-200, 1110)),
+            1.5,
+        );
+        assert_eq!((frame, from_top), (rect(-576, -300, 576, 1380), false));
+        let (frame, _) = popover_frame(rect(0, 0, 2560, 1390), rect(0, 0, 2560, 1440), None, 1.25);
+        assert_eq!(frame, rect(2080, 235, 480, 1155));
+    }
+
+    #[test]
+    fn the_popover_is_never_taller_than_the_work_area() {
+        let (frame, _) =
+            popover_frame(rect(0, 0, 1366, 728), rect(0, 0, 1366, 768), Some((1300, 750)), 1.0);
+        assert_eq!(frame, rect(982, 0, 384, 728));
+    }
 
     fn argv(args: &[&str]) -> Vec<String> {
         args.iter().map(|arg| (*arg).to_owned()).collect()

@@ -1,60 +1,34 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 
-import type { MenubarPayload } from './lib/payload'
-import type { CurrencyState } from './lib/currency'
-import { USD, formatCurrency, formatTokens, isEstimatedCost, trayBadgeText } from './lib/currency'
-import { PayloadCache, sameSelection, selectionKey, type Selection } from './lib/cache'
-import { relativePast } from './lib/dates'
-import { applyTheme, readSetting, writeSetting } from './lib/settings'
+import './popover.css'
+import { Popover } from './components/Popover'
+import type { ExportFormat } from './components/Footer'
+import type { CliStatus } from './components/SetupState'
+import { applyAccent, type Accent } from './lib/accent'
 import {
-  DEFAULT_SETTINGS, MENUBAR_PERIODS, MENUBAR_SUFFIX, cacheThemeAndAccent, nextTheme, subscribeSettings,
-  writeSettings, type AppSettings, type ThemeChoice,
+  DEFAULT_SETTINGS, MENUBAR_PERIODS, MENUBAR_SUFFIX, subscribeSettings, writeSettings, type AppSettings, type ThemeChoice,
 } from './lib/appSettings'
-import { formatMessage, t, useI18nRevision } from './lib/i18n'
+import { PayloadCache, sameSelection, selectionKey, type Selection } from './lib/cache'
+import { USD, formatCurrency, formatTokens, isEstimatedCost, trayBadgeText, type CurrencyState } from './lib/currency'
+import { t, useI18nRevision } from './lib/i18n'
+import type { MenubarPayload } from './lib/payload'
+import type { Period, Scope } from './lib/period'
 import { TRAY_BADGE_SUPPORTED } from './lib/platform'
-import { usageRefreshPlan } from './lib/refresh'
 import { EMPTY_QUOTA, refreshQuota, refreshQuotaIfDue, subscribeQuota, worstSeverity, type QuotaState } from './lib/quota'
-import { AgentTabStrip, ALL_PROVIDER, providerLabel, providerTabs } from './components/AgentTabStrip'
-import type { Provider } from './components/AgentTabStrip'
-import { ModelsSection } from './components/ModelsSection'
-import { InsightPills, INSIGHT_ORDER, isInsightMode, type InsightMode } from './components/InsightPills'
-import { TrendInsight, trendDayCount } from './components/TrendInsight'
-import { CalendarInsight } from './components/CalendarInsight'
-import { OptimizeInsight } from './components/OptimizeInsight'
-import { ForecastInsight } from './components/ForecastInsight'
-import { PulseInsight } from './components/PulseInsight'
-import { StatsInsight } from './components/StatsInsight'
-import { PlanInsight, planTarget } from './components/PlanInsight'
-import { FindingsSection } from './components/FindingsSection'
-import { PullRequestsSection } from './components/PullRequestsSection'
-import { ToolingSection } from './components/ToolingSection'
-import { ActivitySection } from './components/ActivitySection'
-import { LoadingOverlay } from './components/LoadingOverlay'
-import { EmptyProviderState } from './components/EmptyProviderState'
-import { NoDataState } from './components/NoDataState'
-import { SetupState, type CliStatus } from './components/SetupState'
-import { StarBanner } from './components/StarBanner'
-import { TelemetryNotice } from './components/TelemetryNotice'
-import { HeroSection } from './components/HeroSection'
-import { PeriodTabs, PERIOD_LABELS, daySelectionLabel } from './components/PeriodTabs'
-import { ScopeControl, type Scope } from './components/ScopeControl'
-import type { DaySelection, Period } from './components/PeriodTabs'
-import { FooterBar } from './components/FooterBar'
-import { ErrorToast } from './components/ErrorToast'
-import { FetchErrorOverlay } from './components/FetchErrorOverlay'
-import { Header } from './components/Header'
-import { CLIUpdateBanner } from './components/CLIUpdateBanner'
-import { accentById, applyAccent, type AccentPreset } from './lib/accent'
+import { NO_READING, amountRead, hear, isAlive } from './lib/reading'
+import { usageRefreshPlan } from './lib/refresh'
+import { applyTheme } from './lib/settings'
 import { track } from './lib/telemetry'
+import { ALL_TOOLS } from './lib/tools'
 
 const payloadCache = new PayloadCache<MenubarPayload>()
 
-/// The tab strip's costs read this one key, whatever the popover is showing.
+/// Every tool on this PC. The tray flame reads today's, whatever the popover is showing.
 const TODAY_ALL: Selection = {
   period: 'today',
-  provider: 'all',
+  provider: ALL_TOOLS,
   days: [],
   scope: 'local',
   claudeConfigSourceId: null,
@@ -64,13 +38,7 @@ const TODAY_ALL: Selection = {
 /// mac keeps a second payload key for exactly this, since the popover and the tray can be
 /// looking at different spans.
 function menubarSelection(settings: AppSettings): Selection {
-  return {
-    period: settings.menubarPeriod,
-    provider: 'all',
-    days: [],
-    scope: settings.menubarScope,
-    claudeConfigSourceId: null,
-  }
+  return { ...TODAY_ALL, period: settings.menubarPeriod, scope: settings.menubarScope }
 }
 
 /// What a background tick does, mirroring mac/Sources/CodeBurnMenubar/RefreshCadence.swift:
@@ -82,7 +50,7 @@ function menubarSelection(settings: AppSettings): Selection {
 /// than STALE_MS are left alone when the popover is re-opened.
 const STALE_MS = 60_000
 
-/// Stuck-load recovery, from the mac BurnLoadingOverlay task: while the popover has
+/// Stuck-load recovery, from the mac's recoverFromStuckLoading: while the popover has
 /// nothing to show, retry the fetch on a doubling delay and then give up with a message
 /// rather than spinning forever. The first delay is longer than a healthy CLI run.
 const RECOVERY_FIRST_MS = 8_000
@@ -95,10 +63,18 @@ const RECOVERY_ATTEMPTS = 6
 /// still going to answer.
 const FLIGHT_WATCHDOG_MS = 120_000
 
+/// How long a failed export or terminal is mentioned.
+const FAILURE_SHOWN_MS = 8_000
+/// Dragging in the color field changes the color many times a second; the file gets the last one.
+const ACCENT_WRITE_MS = 250
+
 type FetchOptions = {
   includeOptimize: boolean
-  showOverlay: boolean
+  /// Somebody waits for this one, so the refresh button rests meanwhile.
+  isAwaited: boolean
 }
+
+const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
 /// The two daily alert thresholds from the CLI config. Only the one the display metric is
 /// measured in is ever shown, as on the mac; `null` means that alert is off. `cost` arrives in
@@ -110,33 +86,34 @@ export function App() {
   const [period, setPeriod] = useState<Period>('today')
   // Days picked in the calendar. Non-empty overrides the period, as isDayMode does on
   // the mac; the period stays put so clearing the picker returns to it.
-  const [days, setDays] = useState<DaySelection>([])
+  const [days, setDays] = useState<string[]>([])
   const [scope, setScope] = useState<Scope>('local')
   const [claudeConfigSourceId, setClaudeConfigSourceId] = useState<string | null>(null)
-  const [provider, setProvider] = useState<Provider>(ALL_PROVIDER)
-  const [payload, setPayload] = useState<MenubarPayload | null>(null)
-  const [todayPayload, setTodayPayload] = useState<MenubarPayload | null>(null)
+  const [provider, setProvider] = useState(ALL_TOOLS)
+  // The payloads live in the cache; this only says that it has a new one.
+  const [, setRevision] = useState(0)
   const [currency, setCurrency] = useState<CurrencyState>(USD)
-  const [overlay, setOverlay] = useState(false)
+  const [isAwaiting, setAwaiting] = useState(false)
+  /// Why the selection on screen could not be read.
   const [error, setError] = useState<string | null>(null)
-  const [insight, setInsight] = useState<InsightMode>(() => {
-    const saved = readSetting('insight')
-    return isInsightMode(saved) ? saved : 'trend'
-  })
+  const [reading, setReading] = useState(NO_READING)
+  const readingRef = useRef(reading)
+  readingRef.current = reading
+  /// Why something the reader asked for did not work.
+  const [failure, setFailure] = useState<string | null>(null)
   const [cliStatus, setCliStatus] = useState<CliStatus | null>(null)
   const [cliChecking, setCliChecking] = useState(false)
   const [version, setVersion] = useState('')
-  const [lastUpdated, setLastUpdated] = useState<Date | null>(null)
   const [quota, setQuota] = useState<QuotaState>(EMPTY_QUOTA)
   // The window starts hidden and is shown by a tray click, which emits `codeburn://shown`.
   const [popoverVisible, setPopoverVisible] = useState(false)
+  /// The taskbar is at the top, so the popover hangs down from it.
+  const [isFromTop, setFromTop] = useState(false)
   const [budgets, setBudgets] = useState<Budgets>({ cost: null, tokens: null })
   // Every preference the settings window owns arrives here through one store, so a change
   // made in that window reaches this one without a reload.
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS)
   const i18nRevision = useI18nRevision()
-  const [menubarPayload, setMenubarPayload] = useState<MenubarPayload | null>(null)
-  const accent: AccentPreset = accentById(settings.accent)
   const trayBadge = TRAY_BADGE_SUPPORTED && settings.trayBadge
 
   // The CLI refuses combined scope alongside a multi-day pick, since paired devices
@@ -156,6 +133,11 @@ export function App() {
   const cadence = useRef(settings.usageRefreshSeconds)
   cadence.current = settings.usageRefreshSeconds
 
+  /// All tools over the same span: what the tool tabs show.
+  const periodKey: Selection = { ...TODAY_ALL, period, days }
+  const periodRef = useRef(periodKey)
+  periodRef.current = periodKey
+
   const menubarKey = menubarSelection(settings)
   const menubarRef = useRef(menubarKey)
   menubarRef.current = menubarKey
@@ -164,7 +146,7 @@ export function App() {
     if (payloadCache.isInFlight(key)) return
     payloadCache.markInFlight(key)
     const isSelected = () => sameSelection(selection.current, key)
-    if (opts.showOverlay && isSelected()) setOverlay(true)
+    if (opts.isAwaited && isSelected()) setAwaiting(true)
     try {
       const json = await invoke<MenubarPayload>('fetch_payload', {
         period: key.period,
@@ -180,17 +162,10 @@ export function App() {
         if (previous) json.optimize = previous.optimize
       }
       payloadCache.set(key, json)
-      if (isSelected()) {
-        setError(null)
-        setPayload(json)
-        // "updated Xs ago" describes what the user is looking at, so only a fetch of the
-        // visible key may stamp it - a background today/all tick must not.
-        setLastUpdated(new Date())
-      }
-      if (sameSelection(key, TODAY_ALL)) setTodayPayload(json)
-      if (sameSelection(key, menubarRef.current)) setMenubarPayload(json)
+      setRevision(revision => revision + 1)
+      if (isSelected()) setError(null)
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
+      const message = reasonOf(err)
       if (message.includes('CLI not found')) {
         const status = await invoke<CliStatus>('cli_status').catch(() => null)
         if (status) setCliStatus(status)
@@ -199,18 +174,21 @@ export function App() {
       }
     } finally {
       payloadCache.clearInFlight(key)
-      if (isSelected()) setOverlay(false)
+      if (isSelected()) {
+        setAwaiting(false)
+        setReading(NO_READING)
+      }
     }
   }, [])
 
   const refreshAll = useCallback(async (opts: FetchOptions) => {
     const key = selection.current
-    // Three keys can be in play at once: what the popover shows, today for the tab strip
-    // costs, and whatever span and scope the tray figure was set to. Usually they collapse
-    // into one, and each extra key is a whole CLI run, so only genuine differences are
-    // fetched.
-    const quiet = { includeOptimize: false, showOverlay: false }
-    const extras = [TODAY_ALL, menubarRef.current].filter(
+    // Four keys can be in play at once: what the popover shows, all tools over the same span
+    // for the tabs, today for the flame, and whatever span and scope the tray figure was set
+    // to. Usually they collapse into one, and each extra key is a whole CLI run, so only
+    // genuine differences are fetched.
+    const quiet = { includeOptimize: false, isAwaited: false }
+    const extras = [periodRef.current, TODAY_ALL, menubarRef.current].filter(
       (extra, index, all) =>
         !sameSelection(extra, key) && all.findIndex(other => sameSelection(other, extra)) === index,
     )
@@ -225,7 +203,7 @@ export function App() {
   /// thing that outranks the quota cadence, as the mac's force path does.
   const userRefresh = useCallback(() => {
     void refreshQuota()
-    refreshAll({ includeOptimize: true, showOverlay: true })
+    refreshAll({ includeOptimize: true, isAwaited: true })
   }, [refreshAll])
 
   /// The single source of truth for the CLI gate. Nothing else writes a "compatible"
@@ -237,10 +215,10 @@ export function App() {
       const status = await invoke<CliStatus>('cli_status')
       setCliStatus(status)
       if (status.found && status.compatible) {
-        refreshAll({ includeOptimize: true, showOverlay: true })
+        refreshAll({ includeOptimize: true, isAwaited: true })
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(reasonOf(err))
     } finally {
       setCliChecking(false)
     }
@@ -277,10 +255,10 @@ export function App() {
       }
       if (stopped) return
       if (refresh && !plan.skip) {
-        if (popoverVisible) refreshAll({ includeOptimize: true, showOverlay: false })
+        if (popoverVisible) refreshAll({ includeOptimize: true, isAwaited: false })
         // Hidden, the tray figure is the only thing anyone can see, so only its key is
         // refreshed and the optimize pass is skipped.
-        else fetchKey(menubarRef.current, { includeOptimize: false, showOverlay: false })
+        else fetchKey(menubarRef.current, { includeOptimize: false, isAwaited: false })
       }
       if (plan.intervalMs === null) return
       timer = window.setTimeout(() => { void step(true) }, plan.intervalMs)
@@ -292,23 +270,20 @@ export function App() {
   const selectionKeyValue = selectionKey(current)
   useEffect(() => {
     const key = selection.current
-    const cached = payloadCache.get(key)
-    // The error describes the selection that failed, so it goes with it.
+    // Both describe the selection before.
     setError(null)
-    setPayload(cached)
+    setAwaiting(false)
     if (!cliReady) return
-    if (!cached) {
-      fetchKey(key, { includeOptimize: true, showOverlay: true })
-    } else if (payloadCache.age(key) > STALE_MS) {
-      fetchKey(key, { includeOptimize: true, showOverlay: false })
-    }
+    if (payloadCache.age(key) > STALE_MS) fetchKey(key, { includeOptimize: true, isAwaited: payloadCache.get(key) === null })
+    if (payloadCache.age(periodRef.current) > STALE_MS) fetchKey(periodRef.current, { includeOptimize: false, isAwaited: false })
     // The selection is a fresh object each render, so the key string is what changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectionKeyValue, cliReady, fetchKey])
 
   useEffect(() => {
     const unlistenRefresh = listen('codeburn://refresh', () => userRefresh())
-    const unlistenShown = listen('codeburn://shown', () => {
+    const unlistenShown = listen<{ fromTop: boolean }>('codeburn://shown', event => {
+      setFromTop(event.payload.fromTop)
       setPopoverVisible(true)
       // The popover is hidden rather than closed, so it mounts once a launch: an open is
       // this event, not this component appearing.
@@ -318,7 +293,7 @@ export function App() {
       // not earned yet, down to the interactive floor.
       void refreshQuotaIfDue(true)
       if (payloadCache.age(selection.current) > STALE_MS) {
-        refreshAll({ includeOptimize: true, showOverlay: false })
+        refreshAll({ includeOptimize: true, isAwaited: false })
       }
     })
     const unlistenHidden = listen('codeburn://hidden', () => setPopoverVisible(false))
@@ -327,8 +302,9 @@ export function App() {
     // the wake path passes forcePayload only outside Manual.
     const unlistenWake = listen('codeburn://wake', () => {
       if (cadence.current === 0) return
-      refreshAll({ includeOptimize: false, showOverlay: false })
+      refreshAll({ includeOptimize: false, isAwaited: false })
     })
+    const unlistenReading = listen<string>('codeburn://reading', event => setReading(reading => hear(reading, event.payload)))
     const unlistenBudget = listen<Budgets>('codeburn://budget-changed', event => {
       if (event.payload) setBudgets(event.payload)
     })
@@ -343,6 +319,7 @@ export function App() {
       unlistenShown.then(fn => fn())
       unlistenHidden.then(fn => fn())
       unlistenWake.then(fn => fn())
+      unlistenReading.then(fn => fn())
       unlistenBudget.then(fn => fn())
       unlistenCurrency.then(fn => fn())
     }
@@ -353,17 +330,16 @@ export function App() {
   // this surface without a reload.
   useEffect(() => subscribeSettings(next => {
     setSettings(next)
-    applyAccent(accentById(next.accent))
+    applyAccent(next)
     applyTheme(next.theme === 'system' ? null : next.theme)
-    cacheThemeAndAccent(next)
   }), [])
 
   useEffect(() => {
     invoke<CurrencyState>('currency').then(setCurrency).catch(() => {})
   }, [])
 
-  // The limit lives in the CLI config, which package C's settings window will write, so
-  // it is re-read whenever the popover comes back rather than cached for the session.
+  // The limit lives in the CLI config, so it is re-read whenever the popover comes back
+  // rather than cached for the session.
   const readDailyBudget = () => {
     invoke<Budgets>('daily_budgets').then(setBudgets).catch(() => {})
   }
@@ -372,19 +348,24 @@ export function App() {
   // Nothing on screen and nothing coming: retry on a doubling delay, then say so. A
   // fetch torn down across sleep can leave its in-flight mark behind, which would make
   // every retry bail on the guard, so a mark older than the watchdog is cleared first.
-  const coldLoading = overlay && payload === null && error === null
+  const payload = payloadCache.get(current)
+  const coldLoading = payload === null && error === null
   useEffect(() => {
     if (!coldLoading || !cliReady) return
     let attempt = 0
     let delay = RECOVERY_FIRST_MS
     let timer = 0
     const tick = () => {
+      if (isAlive(readingRef.current)) {
+        timer = window.setTimeout(tick, delay)
+        return
+      }
       attempt += 1
       const key = selection.current
       if (payloadCache.flightAge(key) > FLIGHT_WATCHDOG_MS) payloadCache.clearInFlight(key)
-      fetchKey(key, { includeOptimize: false, showOverlay: true })
+      fetchKey(key, { includeOptimize: false, isAwaited: true })
       if (attempt >= RECOVERY_ATTEMPTS) {
-        setError(`Could not load ${label}. Check that the codeburn CLI is installed and working.`)
+        setError(t('Check that the codeburn CLI is installed and working.'))
         return
       }
       delay = Math.min(delay * 2, RECOVERY_MAX_MS)
@@ -392,23 +373,20 @@ export function App() {
     }
     timer = window.setTimeout(tick, delay)
     return () => window.clearTimeout(timer)
-    // `label` only decorates the give-up message; re-arming the ladder on a relabel
-    // would restart the clock for no reason.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [coldLoading, cliReady, fetchKey])
+  }, [coldLoading, cliReady, selectionKeyValue, fetchKey])
 
   // The quota store polls only while something is watching it, so it starts here and stops
   // with the page. A manual Refresh asks it for a fresh answer too.
   useEffect(() => subscribeQuota(setQuota), [])
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') invoke('hide_popover').catch(() => {})
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [])
+    if (failure === null) return
+    const timer = window.setTimeout(() => setFailure(null), FAILURE_SHOWN_MS)
+    return () => window.clearTimeout(timer)
+  }, [failure])
 
+  const todayPayload = payloadCache.get(TODAY_ALL)
+  const menubarPayload = payloadCache.get(menubarKey)
   const todayCost = todayPayload?.current?.cost ?? null
   const trayCurrent = menubarPayload?.current ?? null
   // The tray figure is measured over the settings window's period, which is not always
@@ -438,23 +416,12 @@ export function App() {
 
   useEffect(() => {
     if (trayFigure === null) return
-    let live = true
     const figure = `${trayFigure}${traySuffix}`
-    void (async () => {
-      try {
-        const text = trayShortfall
-          ? await formatMessage('CodeBurn %1$@ · %2$lld of %3$lld devices reporting', [
-              figure,
-              trayShortfall.reachable,
-              trayShortfall.total,
-            ])
-          : `CodeBurn · ${figure}`
-        if (live) await invoke('set_tray_tooltip', { text })
-      } catch {
-        // The previous tooltip stays until the next figure arrives.
-      }
-    })()
-    return () => { live = false }
+    const text = trayShortfall
+      ? t('CodeBurn %1$@ · %2$lld of %3$lld devices reporting', figure, trayShortfall.reachable, trayShortfall.total)
+      : `CodeBurn · ${figure}`
+    // When this fails the previous tooltip stays until the next figure arrives.
+    invoke('set_tray_tooltip', { text }).catch(() => {})
     // Only the counts matter here, not the object identity a render makes fresh every time.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trayFigure, traySuffix, trayShortfall?.reachable, trayShortfall?.total, i18nRevision])
@@ -470,7 +437,7 @@ export function App() {
       : isTokenMetric
         ? (trayTokens === null ? null : formatTokens(trayTokens))
         : (trayCost === null ? null : trayBadgeText(trayCost, currency))
-    invoke('set_tray_badge', { text, muted: trayShortfall !== null }).catch(err => setError(`Tray badge: ${String(err)}`))
+    invoke('set_tray_badge', { text, muted: trayShortfall !== null }).catch(err => setFailure(`Tray badge: ${String(err)}`))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trayCost, trayTokens, currency, trayBadge, settings.metric, isTokenMetric, trayShortfall?.reachable, trayShortfall?.total])
 
@@ -486,87 +453,56 @@ export function App() {
   }, [quota, todayCost, todayTokens, budgets])
 
   useEffect(() => {
-    let live = true
-    const periodLabel = MENUBAR_PERIODS.find(p => p.id === settings.menubarPeriod)?.label ?? 'Today'
-    const figure = `${trayFigure}`
-    void (async () => {
-      try {
-        let text: string
-        if (!trayCurrent) {
-          text = settings.menubarPeriod === 'today'
-            ? t('Today · no usage yet')
-            : await formatMessage('%@ · no usage yet', [t(periodLabel)])
-        } else {
-          const calls = trayCurrent.calls === 1
-            ? t('1 call')
-            : await formatMessage('%lld calls', [trayCurrent.calls])
-          text = settings.menubarPeriod === 'today'
-            ? await formatMessage('Today · %1$@ · %2$@', [figure, calls])
-            : `${t(periodLabel)} · ${figure} · ${calls}`
-          if (trayShortfall) {
-            text += ` · ${await formatMessage('%1$lld of %2$lld devices', [trayShortfall.reachable, trayShortfall.total])}`
-          }
-        }
-        if (live) await invoke('set_tray_usage', { text })
-      } catch {
-        // The row already on the menu stays until the webview can send another.
-      }
-    })()
-    return () => { live = false }
+    const isToday = settings.menubarPeriod === 'today'
+    const periodLabel = t(MENUBAR_PERIODS.find(choice => choice.id === settings.menubarPeriod)?.label ?? 'Today')
+    let text = isToday ? t('Today · no usage yet') : t('%@ · no usage yet', periodLabel)
+    if (trayCurrent) {
+      const calls = trayCurrent.calls === 1 ? t('1 call') : t('%lld calls', trayCurrent.calls)
+      text = isToday ? t('Today · %1$@ · %2$@', `${trayFigure}`, calls) : `${periodLabel} · ${trayFigure} · ${calls}`
+      if (trayShortfall) text += ` · ${t('%1$lld of %2$lld devices', trayShortfall.reachable, trayShortfall.total)}`
+    }
+    // When this fails the row already on the menu stays.
+    invoke('set_tray_usage', { text }).catch(() => {})
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trayCurrent, trayFigure, settings.menubarPeriod, trayShortfall?.reachable, trayShortfall?.total, i18nRevision])
 
-  const chooseAccent = (preset: AccentPreset) => {
-    applyAccent(preset)
-    void writeSettings({ accent: preset.id })
+  const accentWrite = useRef(0)
+  const chooseAccent = ({ accent, accentOwn }: Accent) => {
+    const choice = { accent, accentOwn }
+    applyAccent(choice)
+    setSettings(previous => ({ ...previous, ...choice }))
+    window.clearTimeout(accentWrite.current)
+    accentWrite.current = window.setTimeout(() => { void writeSettings(choice) }, ACCENT_WRITE_MS)
   }
 
-  const chooseTheme = (choice: ThemeChoice) => {
-    applyTheme(choice === 'system' ? null : choice)
-    void writeSettings({ theme: choice })
+  const chooseTheme = (theme: ThemeChoice) => {
+    applyTheme(theme === 'system' ? null : theme)
+    void writeSettings({ theme })
   }
 
-  const cycleTheme = () => {
-    chooseTheme(nextTheme(settings.theme))
+  const applyCurrency = (code: string) => {
+    invoke<CurrencyState>('set_currency', { code }).then(setCurrency).catch(err => setFailure(reasonOf(err)))
   }
 
-  const setTrayBadgePref = (on: boolean) => {
-    void writeSettings({ trayBadge: on })
-  }
-
-  const applyCurrency = async (code: string) => {
-    try {
-      setCurrency(await invoke<CurrencyState>('set_currency', { code }))
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    }
-  }
-
-  const openTerminal = (args: string[]) => {
-    invoke('open_terminal_command', { args }).catch(err => setError(String(err)))
-  }
+  const run = (command: string, args?: Record<string, unknown>) =>
+    invoke(command, args).catch(err => setFailure(reasonOf(err)))
 
   /// The mac's runExport: into the Downloads folder as codeburn-<stamp>, then revealed in
   /// the file manager with the result selected. The stamp is the mac's local-time
   /// `yyyy-MM-dd-HHmmss`, which is why it is formatted here rather than in Rust.
-  const runExport = (format: 'csv' | 'json') => {
+  const runExport = (format: ExportFormat) => {
     const now = new Date()
     const two = (n: number) => String(n).padStart(2, '0')
     const stamp = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`
       + `-${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`
-    invoke('export_usage', { format, stamp }).catch(err => setError(String(err)))
+    void run('export_usage', { format, stamp })
   }
 
-  const connectClaude = () => {
-    invoke('open_claude_login').catch(err => setError(String(err)))
-  }
-
-  /// Settings left the popover for a window of their own; what is left here is the link.
   const openSettingsWindow = (section = 'general') => {
     // The pane name only; a deep link's anchor is dropped, since it names a row rather than
     // a section anyone is choosing between.
     track('settings_open', { pane: section.split('#')[0] || 'general' })
-    invoke('open_settings_window', { section }).catch(err => setError(String(err)))
+    void run('open_settings_window', { section })
   }
 
   // Combined pulls unfiltered totals from every paired device, so a provider filter or a
@@ -575,7 +511,7 @@ export function App() {
   const chooseScope = (next: Scope) => {
     setScope(next)
     if (next === 'combined') {
-      setProvider(ALL_PROVIDER)
+      setProvider(ALL_TOOLS)
       setClaudeConfigSourceId(null)
     }
   }
@@ -583,188 +519,81 @@ export function App() {
   const chooseClaudeConfig = (id: string | null) => {
     setClaudeConfigSourceId(id)
     if (id !== null) {
-      setProvider(ALL_PROVIDER)
+      setProvider(ALL_TOOLS)
       setScope('local')
     }
   }
 
-  const chooseProvider = (next: Provider) => {
+  const chooseProvider = (next: string) => {
     setProvider(next)
-    if (next !== ALL_PROVIDER && next !== 'claude') setClaudeConfigSourceId(null)
+    if (next !== ALL_TOOLS) setScope('local')
+    if (next !== ALL_TOOLS && next !== 'claude') setClaudeConfigSourceId(null)
   }
 
-  const selectInsight = (mode: InsightMode) => {
-    setInsight(mode)
-    writeSetting('insight', mode)
-  }
+  const hide = () => { invoke('hide_popover').catch(() => {}) }
 
-  const tabs = providerTabs(todayPayload)
-  // The selector is worth showing only when there is a choice, so the CLI emits the block
-  // only past one config. Today's payload is the fallback while the selected key loads.
-  const claudeConfigs = payload?.claudeConfigs?.options ?? todayPayload?.claudeConfigs?.options ?? []
-  // The Plan pill is offered exactly when there is one plan to show. All aggregates several
-  // providers and so has no plan of its own, as on the mac.
-  const planVisible = planTarget(quota, provider) !== null
-  const visibleModes = useMemo(
-    () => INSIGHT_ORDER.filter(m => m !== 'plan' || planVisible),
-    [planVisible],
-  )
-  const activeInsight = visibleModes.includes(insight) ? insight : 'trend'
+  // While a period is read, the tools of the one before stay in place.
+  const periodPayload = payloadCache.get(periodKey)
+  const lastPeriodPayload = useRef(periodPayload)
+  if (periodPayload) lastPeriodPayload.current = periodPayload
 
-  const cliBlocked = cliStatus !== null && (!cliStatus.found || !cliStatus.compatible)
-  // The version gate above is what keeps these fields present; the optional reads are the
-  // backstop that turns a surprising payload into an empty state rather than a blank window.
-  const isFilteredEmpty = payload !== null && provider !== ALL_PROVIDER
-    && (payload.current?.cost ?? 0) <= 0 && (payload.current?.calls ?? 0) === 0
-  const neverAnyData = payload !== null && provider === ALL_PROVIDER
-    && (payload.current?.calls ?? 0) === 0 && (payload.current?.sessions ?? 0) === 0
-    && (payload.history?.daily?.length ?? 0) === 0
+  // The CLI names the Claude folders only when there are several, which is when there is
+  // something to choose.
+  const accounts = (payload ?? todayPayload)?.claudeConfigs?.options ?? []
 
-  const label = daySelectionLabel(days) ?? PERIOD_LABELS[period]
-
-  const footnote = [version ? `CodeBurn v${version}` : 'CodeBurn', lastUpdated ? `updated ${relativePast(lastUpdated)}` : null]
-    .filter(Boolean)
-    .join(' · ')
-
+  const isBlocked = cliStatus !== null && !cliReady
   return (
-    <div className="popover">
-      <Header
+    <div
+      className={`stage ${isFromTop ? 'is-from-top' : ''}`}
+      onPointerDown={event => { if (event.target === event.currentTarget) hide() }}
+    >
+      <Popover
+        payload={payload}
+        periodAll={periodPayload ?? lastPeriodPayload.current}
+        isPeriodKnown={periodPayload !== null}
+        error={error}
+        readAt={payload && new Date(Date.now() - payloadCache.age(current))}
+        isLoading={isAwaiting}
+        firstReading={coldLoading ? amountRead(reading) : null}
+        hasToday={todayPayload !== null}
+        tool={provider}
+        period={period}
+        days={days}
+        choice={{
+          scope: effectiveScope,
+          canCombine: days.length <= 1,
+          accounts,
+          accountId: claudeConfigSourceId,
+          onScope: chooseScope,
+          onAccount: chooseClaudeConfig,
+        }}
         quota={quota}
-        showQuota={!cliBlocked}
-        accent={accent}
-        onAccent={chooseAccent}
-        animate={popoverVisible}
-      />
-
-      {!cliBlocked && (
-        <AgentTabStrip selected={provider} onSelect={chooseProvider} payload={todayPayload} currency={currency} quota={quota} />
-      )}
-
-      <div className="main-content">
-        {cliBlocked && cliStatus ? (
-          <SetupState status={cliStatus} checking={cliChecking} onCheckAgain={checkCli} />
-        ) : (
-          <>
-            <HeroSection
-              payload={payload}
-              currency={currency}
-              periodLabel={label}
-              isToday={days.length === 0 && period === 'today'}
-              metric={settings.metric}
-              dailyBudget={isTokenMetric ? budgets.tokens : budgets.cost}
-              combinedScope={effectiveScope === 'combined'}
-              cursorSync={provider === 'grok' ? payload?.cursorSync : undefined}
-            />
-            <PeriodTabs
-              selected={period}
-              days={days}
-              onSelect={p => { setDays([]); setPeriod(p) }}
-              onSelectDays={setDays}
-            />
-            <ScopeControl
-              scope={effectiveScope}
-              onScope={chooseScope}
-              configs={claudeConfigs}
-              selectedConfigId={claudeConfigSourceId}
-              onConfig={chooseClaudeConfig}
-            />
-
-            {isFilteredEmpty ? (
-              <EmptyProviderState label={providerLabel(tabs, provider)} period={period} />
-            ) : neverAnyData ? (
-              <NoDataState onRefresh={userRefresh} />
-            ) : (
-              <>
-                <div className="insight-area">
-                  <InsightPills selected={activeInsight} onSelect={selectInsight} modes={visibleModes} />
-                  {/* One panel for whichever insight is showing: the pills are its tabs. */}
-                  <div id="insight-panel" role="tabpanel" aria-labelledby={`insight-tab-${activeInsight}`}>
-                  {activeInsight === 'plan' && (
-                    <PlanInsight
-                      payload={payload}
-                      currency={currency}
-                      provider={provider}
-                      quota={quota}
-                      onOpenTerminal={openTerminal}
-                      onConnectClaude={connectClaude}
-                    />
-                  )}
-                  {activeInsight === 'trend' && (
-                    <TrendInsight
-                      days={payload?.history?.daily ?? []}
-                      currency={currency}
-                      dayCount={trendDayCount(period, days, payload?.history?.daily?.length ?? 0)}
-                    />
-                  )}
-                  {activeInsight === 'forecast' && <ForecastInsight days={payload?.history?.daily ?? []} currency={currency} />}
-                  {activeInsight === 'calendar' && <CalendarInsight days={payload?.history?.daily ?? []} currency={currency} />}
-                  {activeInsight === 'pulse' && payload && <PulseInsight payload={payload} currency={currency} />}
-                  {activeInsight === 'stats' && payload && <StatsInsight payload={payload} currency={currency} period={period} />}
-                  {activeInsight === 'optimize' && payload && <OptimizeInsight payload={payload} currency={currency} />}
-                  </div>
-                </div>
-                {payload?.current && (
-                  <>
-                    <ActivitySection payload={payload} currency={currency} />
-                    <ModelsSection
-                      models={payload.current.topModels}
-                      inputTokens={payload.current.inputTokens}
-                      outputTokens={payload.current.outputTokens}
-                      cacheHitPercent={payload.current.cacheHitPercent}
-                      currency={currency}
-                      unpricedModels={payload.current.unpricedModels}
-                    />
-                    <PullRequestsSection payload={payload} currency={currency} />
-                    <ToolingSection payload={payload} currency={currency} />
-                    <FindingsSection payload={payload} currency={currency} onOpenTerminal={openTerminal} />
-                  </>
-                )}
-              </>
-            )}
-            {/* The overlay only takes over on a cold cache, so a failed background
-                refresh leaves the numbers that are already on screen alone. */}
-            {payload === null && error !== null ? (
-              <FetchErrorOverlay
-                message={error}
-                periodLabel={label}
-                onRetry={() => {
-                  setError(null)
-                  refreshAll({ includeOptimize: false, showOverlay: true })
-                }}
-              />
-            ) : overlay ? (
-              <LoadingOverlay periodLabel={label} />
-            ) : null}
-          </>
-        )}
-      </div>
-
-      <FooterBar
+        settings={settings}
         currency={currency}
-        onCurrency={applyCurrency}
-        loading={overlay}
-        onRefresh={userRefresh}
-        onExport={runExport}
-        onOpenReport={() => openTerminal(['report'])}
-        onToggleTheme={cycleTheme}
-        onQuit={() => invoke('quit_app').catch(() => {})}
-        theme={settings.theme}
-        trayBadge={trayBadge}
-        onToggleTrayBadge={() => setTrayBadgePref(!trayBadge)}
-        onOpenSettings={openSettingsWindow}
-        footnote={footnote}
+        budget={isTokenMetric ? budgets.tokens : budgets.cost}
+        version={version}
+        setup={isBlocked ? { status: cliStatus, isChecking: cliChecking } : null}
+        failure={failure}
+        actions={{
+          onTool: chooseProvider,
+          onPeriod: next => { setDays([]); setPeriod(next) },
+          onDays: setDays,
+          onRefresh: userRefresh,
+          onRetry: () => { void refreshAll({ includeOptimize: false, isAwaited: true }) },
+          onExport: runExport,
+          onTerminal: args => { void run('open_terminal_command', { args }) },
+          onConnectClaude: () => run('open_claude_login'),
+          onCheckCli: checkCli,
+          onDismissFailure: () => setFailure(null),
+          onClose: hide,
+          onAccent: chooseAccent,
+          onTheme: chooseTheme,
+          onCurrency: applyCurrency,
+          onTrayBadge: isOn => { void writeSettings({ trayBadge: isOn }) },
+          onSettings: openSettingsWindow,
+          onQuit: () => { void run('quit_app') },
+        }}
       />
-
-      <TelemetryNotice />
-
-      <CLIUpdateBanner />
-
-      <StarBanner />
-
-      {/* With something already on screen the failure is an aside, not a wall. */}
-      {error !== null && payload !== null && (
-        <ErrorToast message={error} onDismiss={() => setError(null)} />
-      )}
     </div>
   )
 }

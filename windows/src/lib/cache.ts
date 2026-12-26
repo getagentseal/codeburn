@@ -3,8 +3,7 @@
 /// background refresh is due. The key is the whole selection, as PayloadCacheKey is on the
 /// mac: two selections that would send different arguments to the CLI are different entries.
 
-import type { Period } from '../components/PeriodTabs'
-import type { Scope } from '../components/ScopeControl'
+import type { Period, Scope } from './period'
 
 export type Selection = {
   period: Period

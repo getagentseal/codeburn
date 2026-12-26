@@ -1,9 +1,5 @@
-import { useState } from 'react'
-import { BurnFlame } from './LoadingOverlay'
-import { WarningIcon } from './Icons'
-
-/// Shown instead of the data views when the CLI is missing or too old. This is what a
-/// brand-new Windows user sees, so it has to explain the one thing they need to do.
+import { t } from '../lib/i18n'
+import { Button, CopyCommand, EmptyState } from './parts'
 
 export type CliStatus = {
   found: boolean
@@ -16,56 +12,28 @@ export type CliStatus = {
 
 const INSTALL_COMMAND = 'npm install -g codeburn'
 
-type Props = {
-  status: CliStatus
-  checking: boolean
-  onCheckAgain: () => void
-}
-
-export function SetupState({ status, checking, onCheckAgain }: Props) {
-  const [copied, setCopied] = useState(false)
-  const outdated = status.found && !status.compatible
-
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(INSTALL_COMMAND)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
-    } catch {
-      setCopied(false)
-    }
-  }
-
+/// Shown instead of the figures when the CLI is missing or too old. This is what somebody new
+/// sees first, so it says the one thing there is to do.
+export function SetupState({ status, isChecking, onCheckAgain }: { status: CliStatus; isChecking: boolean; onCheckAgain: () => void }) {
   return (
-    <section className="setup">
-      <BurnFlame size={44} />
-      <h2 className="setup-title">
-        {outdated ? 'Update the CodeBurn CLI' : 'Install the CodeBurn CLI'}
-      </h2>
-      <p className="setup-copy">
-        {outdated
-          ? `This app needs codeburn ${status.min_version} or newer; version ${status.version} was found.`
-          : 'The tray app reads everything through the codeburn command line tool, which is not installed on this machine yet.'}
+    <EmptyState
+      title={status.found ? t('Update the CodeBurn CLI') : t('Install the CodeBurn CLI')}
+      actions={<Button isMain disabled={isChecking} onClick={onCheckAgain}>{isChecking ? t('Checking…') : t('Check again')}</Button>}
+    >
+      <p>
+        {status.found
+          ? t('This app needs codeburn %1$@ or newer. Version %2$@ was found.', status.min_version, status.version ?? '?')
+          : t('CodeBurn reads everything with its command line tool, which is not installed on this PC yet.')}
       </p>
-      <div className="setup-command">
-        <code>{INSTALL_COMMAND}</code>
-        <button type="button" className="btn" onClick={copy}>{copied ? 'Copied' : 'Copy'}</button>
-      </div>
-      <p className="setup-copy setup-copy-muted">
-        Requires Node.js 22 or newer. After installing, click Check again; no restart needed.
-      </p>
-      <div className="setup-actions">
-        <button type="button" className="btn btn-prominent" onClick={onCheckAgain} disabled={checking}>
-          {checking ? 'Checking…' : 'Check again'}
-        </button>
-      </div>
+      <CopyCommand command={INSTALL_COMMAND} />
+      <p>{t('It needs Node.js 22 or newer. Run it in a terminal, then check again. No restart needed.')}</p>
       {status.error && (
-        <details className="setup-details">
-          <summary><WarningIcon size={9} filled={false} /> Details</summary>
-          <div className="setup-error">{status.error}</div>
-          <div className="setup-error-muted">Looked for: {status.program}</div>
+        <details>
+          <summary>{t('Details')}</summary>
+          <p>{status.error}</p>
+          <p>{t('Looked for: %@', status.program)}</p>
         </details>
       )}
-    </section>
+    </EmptyState>
   )
 }
