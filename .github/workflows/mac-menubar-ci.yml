@@ -20,10 +20,19 @@ permissions:
 
 jobs:
   test:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The app supports macOS 14 and later. macos-15 is the oldest one GitHub still offers.
+        os: [macos-latest, macos-15]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      # The app needs the macOS 26 SDK to build, and macOS 15 starts with an older Xcode.
+      - name: Newer Xcode
+        if: matrix.os == 'macos-15'
+        run: sudo xcode-select -s /Applications/Xcode_26.3.app
       - name: Swift toolchain
         run: swift --version
       - name: Build
@@ -32,3 +41,9 @@ jobs:
         run: swift test --package-path mac
       - name: Package (same script the release uses)
         run: mac/Scripts/package-app.sh ci-smoke
+      - name: Start the packaged app and see that it stays open
+        run: |
+          mac/.build/dist/CodeBurnMenubar.app/Contents/MacOS/CodeBurnMenubar & app=$!
+          sleep 20
+          kill -0 "$app"
+          kill "$app"
