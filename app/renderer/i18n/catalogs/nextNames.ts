@@ -107,7 +107,7 @@ export const nextNames: SectionCatalog = {
     'next.work.brainstorming': '브레인스토밍',
     'next.work.general': '일반',
     'next.work.background': '백그라운드 호출',
-    'next.limit.hourly': '1시간',
+    'next.limit.hourly': '시간별',
     'next.limit.daily': '일간',
     'next.limit.weekly': '주간',
     'next.limit.monthly': '월간',
