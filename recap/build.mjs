@@ -1,0 +1,60 @@
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
+import { build } from 'esbuild'
+import { fillPage } from './fill.mjs'
+
+const at = path => fileURLToPath(new URL(path, import.meta.url))
+const read = path => readFileSync(at(path), 'utf8')
+const base64 = (type, bytes) => `data:${type};base64,${Buffer.from(bytes).toString('base64')}`
+
+// Without a width and a height some browsers draw an SVG tiny or not at all.
+const sizedSvg = {
+  name: 'sized-svg',
+  setup({ onLoad }) {
+    onLoad({ filter: /\.svg$/ }, ({ path }) => {
+      const svg = readFileSync(path, 'utf8').trim()
+      const [, width, height] = svg.match(/viewBox="[\d.]+ [\d.]+ ([\d.]+) ([\d.]+)"/)
+      const hasSize = / width=/.test(svg.slice(0, svg.indexOf('>')))
+      const contents = hasSize ? svg : svg.replace('<svg', `<svg width="${4 * width}" height="${4 * height}"`)
+      return { contents: `export default ${JSON.stringify(base64('image/svg+xml', contents))}`, loader: 'js' }
+    })
+  },
+}
+async function bundle(entry, define = {}) {
+  const { outputFiles } = await build({
+    entryPoints: [at(entry)],
+    bundle: true,
+    minify: true,
+    write: false,
+    format: 'esm',
+    target: 'es2022',
+    legalComments: 'none',
+    loader: { '.png': 'dataurl', '.jpg': 'dataurl' },
+    plugins: [sizedSvg],
+    define,
+  })
+  return outputFiles[0].text
+}
+
+const font = createRequire(import.meta.url).resolve('@fontsource-variable/geist/files/geist-latin-wght-normal.woff2')
+const css = read('src/page/page.css').replace('__FONT__', () => base64('font/woff2', readFileSync(font)))
+const inPage = js => js.replaceAll('</script', '<\\/script')
+function write(name, html) {
+  writeFileSync(at(`dist/${name}`), html)
+  console.log(`dist/${name}`, Math.round(html.length / 1024), 'KB')
+}
+
+const [worker, people] = await Promise.all([bundle('src/sound/worker.ts'), bundle('fixtures/people.ts')])
+const main = await bundle('src/page/main.ts', { __WORKER__: JSON.stringify(worker) })
+const parts = { __CSS__: css, __JS__: inPage(main) }
+const page = read('src/page/page.html').replace(/__(CSS|JS)__/g, name => parts[name])
+const { PEOPLE } = await import(base64('text/javascript', people))
+
+mkdirSync(at('dist'), { recursive: true })
+write('recap.html', page)
+write('sample.html', fillPage(page, PEOPLE.year))
+if (process.argv.includes('--test')) {
+  const stage = inPage(await bundle('test/browser/stage.ts'))
+  write('stage.html', `<!doctype html><meta charset="utf-8"><style>${css}</style><script type="module">${stage}</script>`)
+}

@@ -1,0 +1,214 @@
+import type { Canvas2D, Recap } from '../types.js'
+import { FLAME } from './flame.js'
+import { TAU, clamp, easeInOut, easeOut, short } from './math.js'
+
+const setFont = (c: Canvas2D, size: number, weight = 700, spacing = -0.055) => {
+  c.font = `${weight} ${size}px G`
+  c.letterSpacing = spacing * size + 'px'
+}
+export const textWidth = (c: Canvas2D, text: string, size: number, weight?: number, spacing?: number) => {
+  setFont(c, size, weight, spacing)
+  return c.measureText(text).width
+}
+/** The largest size, up to `size`, at which the text is not wider than `room`. */
+export const fitSize = (c: Canvas2D, text: string, size: number, room: number, weight?: number, spacing?: number) =>
+  Math.min(size, (size * room) / textWidth(c, text, size, weight, spacing))
+
+/** The places are made for "My 2026"; "My 30 days" may be a little wider. */
+export const titleSize = (c: Canvas2D, f: Recap, size: number) => fitSize(c, f.title, size, 1.1 * textWidth(c, 'My 2026', size, 800), 800)
+
+export interface Look {
+  weight?: number
+  spacing?: number
+  ink?: string
+  /** Seconds since the words began to rise. */
+  p?: number
+  /** 0 to 1 while the words go away. */
+  leave?: number
+  opacity?: number
+  align?: 'left' | 'center' | 'right'
+}
+
+/** Words rise from behind an invisible line, one after the other. */
+export function say(c: Canvas2D, text: string, x: number, y: number, size: number, look: Look = {}) {
+  const { weight = 700, spacing = -0.055, ink = '#000', p = 9, leave = 0, opacity = 1, align = 'left' } = look
+  if (p <= 0 || leave >= 1 || opacity <= 0) return
+  setFont(c, size, weight, spacing)
+  c.textAlign = 'left'
+  c.textBaseline = 'alphabetic'
+  const full = c.measureText(text).width
+  if (align === 'center') x -= full / 2
+  if (align === 'right') x -= full
+  const alpha = c.globalAlpha
+  c.globalAlpha = alpha * opacity
+  c.fillStyle = ink
+  if (p >= 1.6 && leave <= 0) c.fillText(text, x, y)
+  else {
+    const gap = c.measureText(' ').width
+    const up = leave > 0 ? -easeInOut(leave) * size * 1.15 : 0
+    c.save()
+    c.beginPath()
+    c.rect(x - size * 0.1, y - size * 0.92, full + size * 0.3, size * 1.18)
+    c.clip()
+    text.split(' ').forEach((word, i) => {
+      const e = easeOut((p - i * 0.07) / 0.6)
+      if (e > 0) c.fillText(word, x, y + (1 - e) * size * 1.1 + up)
+      x += c.measureText(word).width + gap
+    })
+    c.restore()
+  }
+  c.globalAlpha = alpha
+}
+
+/** Adds a box to the current path. Safari paints many small shapes far faster as one path than one by one. */
+export function addBox(c: Canvas2D, x: number, y: number, w: number, h: number, radius: number) {
+  if (w > 0 && h > 0) c.roundRect(x, y, w, h, Math.min(radius, w / 2, h / 2))
+}
+export function box(c: Canvas2D, x: number, y: number, w: number, h: number, radius: number) {
+  c.beginPath()
+  addBox(c, x, y, w, h, radius)
+}
+export function dot(c: Canvas2D, x: number, y: number, radius: number) {
+  c.beginPath()
+  c.arc(x, y, radius, 0, TAU)
+  c.fill()
+}
+
+/** The only line about CodeBurn: the small flame and the command. */
+export function tag(c: Canvas2D, f: Recap, x: number, y: number, ink: string, p: number, { right = false, size = 21 } = {}) {
+  const opacity = easeOut(p / 0.5)
+  if (opacity <= 0) return
+  const text = 'npx codeburn recap'
+  const scale = size / 21
+  if (right) x -= textWidth(c, text, size, 600, -0.01) + 32 * scale
+  c.save()
+  c.globalAlpha *= opacity
+  c.fillStyle = ink
+  c.save()
+  c.translate(x, y - 20 * scale)
+  c.scale(0.0262 * scale, 0.0262 * scale)
+  c.translate(-60, -40)
+  c.fill(f.once('flame', () => new Path2D(FLAME)), 'evenodd')
+  c.restore()
+  setFont(c, size, 600, -0.01)
+  c.textAlign = 'left'
+  c.fillText(text, x + 32 * scale, y)
+  c.restore()
+}
+
+const TINTS = new Map([
+  ['claude', '#e8845f'],
+  ['codex', '#35c49a'],
+  ['grok', '#ffffff'],
+  ['kimicode', '#c8f35a'],
+  ['opencode', '#a99fd0'],
+  ['antigravity', '#4f8cff'],
+  ['devin', '#5fd0ff'],
+  ['copilot', '#c08bff'],
+  ['cline-cli', '#ff8fc0'],
+])
+export const tint = (tool: string) => TINTS.get(tool) ?? '#ffffff'
+/** Logos that bring their own background. */
+const FILLS_ITS_TILE = new Set([
+  'antigravity',
+  'cline',
+  'cline-cli',
+  'codewhale',
+  'crush',
+  'devin',
+  'ibm-bob',
+  'kilo-code',
+  'kimi',
+  'kimicode',
+  'kiro',
+  'openclaw',
+  'opencode',
+  'pi',
+  'warp',
+  'zcode',
+  'zed',
+])
+
+/** A logo on its own small tile, or the first letter of a tool without one. */
+export function logo(c: Canvas2D, f: Recap, tool: string, x: number, y: number, size: number, scale = 1) {
+  if (scale <= 0) return
+  const image = f.logos[tool]
+  c.save()
+  c.translate(x + size / 2, y + size / 2)
+  c.scale(scale, scale)
+  box(c, -size / 2, -size / 2, size, size, size * 0.25)
+  c.fillStyle = '#fff'
+  c.fill()
+  if (image?.naturalWidth) {
+    const k = (FILLS_ITS_TILE.has(tool) ? size : size * 0.64) / Math.max(image.naturalWidth, image.naturalHeight)
+    const w = image.naturalWidth * k
+    const h = image.naturalHeight * k
+    c.clip()
+    c.imageSmoothingQuality = 'high'
+    c.drawImage(image, -w / 2, -h / 2, w, h)
+  } else say(c, tool[0].toUpperCase(), 0, size * 0.21, size * 0.6, { ink: '#1a1b1e', align: 'center' })
+  c.restore()
+}
+
+const BAND_COLORS = ['#ff6b1a', '#ffd02e', '#ff8fc0', '#ffb27a', '#35c49a', '#6f8dff', '#7fd6e8', '#c8f35a', '#e8845f', '#b58cff']
+const OTHERS = 'Others'
+
+/** One band per model, the most used one at the bottom: its edges in each week (0 to 1) and where it is thickest. */
+function modelBands(f: Recap) {
+  const weeks = f.weeks.map(([, models]) => models)
+  const totals = weeks.map(models => Object.values(models).reduce((a, b) => a + b, 0) || 1)
+  const used = new Map<string, number>()
+  for (const models of weeks) for (const [name, steps] of Object.entries(models)) if (steps > 0) used.set(name, (used.get(name) ?? 0) + steps)
+  const names = [...used.keys()].filter(name => name !== OTHERS).sort((a, b) => used.get(b)! - used.get(a)!)
+  if (used.has(OTHERS)) names.push(OTHERS)
+  let upper = weeks.map(() => 0)
+  return names.map((name, rank) => {
+    const lower = upper
+    upper = lower.map((v, i) => v + (weeks[i][name] || 0) / totals[i])
+    let widest = 1
+    let room = 0
+    for (let i = 1; i < weeks.length - 1; i++) {
+      const [a, b, d] = [i - 1, i, i + 1].map(j => upper[j] - lower[j])
+      const free = Math.min(b, (a + b) / 2, (d + b) / 2)
+      if (free > room) [room, widest] = [free, i]
+    }
+    return { name, color: name === OTHERS ? '#cfc6ff' : BAND_COLORS[rank % BAND_COLORS.length], lower, upper, widest, room }
+  })
+}
+function curve(c: Canvas2D, points: [x: number, y: number][], first = false) {
+  points.forEach(([x, y], i) => {
+    if (!i) {
+      if (first) c.moveTo(x, y)
+      else c.lineTo(x, y)
+      return
+    }
+    const [px, py] = points[i - 1]
+    const middle = (px + x) / 2
+    c.bezierCurveTo(middle, py, middle, y, x, y)
+  })
+}
+/** The share of each model, week by week. `nameSize` 0 leaves the names out. */
+export function bands(c: Canvas2D, f: Recap, x: number, y: number, w: number, h: number, p: number, nameSize = 0) {
+  const all = f.once('bands', () => modelBands(f))
+  const X = (i: number) => x + (w * i) / (f.weeks.length - 1)
+  const Y = (v: number) => y + h * (1 - v)
+  c.save()
+  c.beginPath()
+  c.rect(x, y, w * easeInOut(p / 1.5), h)
+  c.clip()
+  for (const { name, color, lower, upper, widest, room } of all) {
+    c.beginPath()
+    curve(c, upper.map((v, i) => [X(i), Y(v) - 0.5] as [number, number]), true)
+    curve(c, lower.map((v, i) => [X(i), Y(v) + 0.5] as [number, number]).reverse())
+    c.closePath()
+    c.fillStyle = color
+    c.fill()
+    if (!nameSize || room <= 0.13) continue
+    const label = short(name, 22)
+    const half = Math.min(w, textWidth(c, label, nameSize, 650, -0.02) + nameSize) / 2
+    const nx = clamp(X(widest), x + half, x + w - half)
+    const ny = Y((upper[widest] + lower[widest]) / 2) + nameSize * 0.35
+    say(c, label, nx, ny, nameSize, { weight: 650, spacing: -0.02, ink: '#2a1230', align: 'center', opacity: easeOut((p - 1.1) / 0.5) })
+  }
+  c.restore()
+}

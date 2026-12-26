@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>My recap</title>
+<style>__CSS__</style>
+<main>
+  <section>
+    <div class="top">
+      <div id="formats" role="group" aria-label="Size"></div>
+      <div id="who" role="group" aria-label="Your title"></div>
+    </div>
+    <div id="stage"><canvas id="cv"></canvas></div>
+    <div id="bar"><span><i></i></span></div>
+    <div class="row">
+      <button id="play">Play</button>
+      <div id="tunes" role="group" aria-label="Music"></div>
+      <button id="img">Save picture</button>
+      <button id="vid">Save video</button>
+    </div>
+    <div id="styles" role="group" aria-label="Style"></div>
+  </section>
+  <aside>
+    <h2>Share your recap</h2>
+    <div id="nets">
+      <button data-net="x">X</button>
+      <button data-net="instagram">Instagram</button>
+      <button data-net="linkedin">LinkedIn</button>
+      <button data-net="reddit">Reddit</button>
+    </div>
+    <div id="names"></div>
+    <textarea id="title" rows="2" aria-label="Title" hidden></textarea>
+    <textarea id="text" aria-label="Text of your post" spellcheck="false"></textarea>
+    <div class="meta">
+      <label><input type="checkbox" id="how" checked />Say how it was made</label>
+      <span id="count"></span>
+    </div>
+    <div id="kind">
+      <button class="on" data-kind="picture">With picture</button>
+      <button data-kind="video">With video</button>
+    </div>
+    <button id="go"></button>
+    <p id="note" role="status"></p>
+    <button id="copy">Copy text</button>
+  </aside>
+</main>
+<script type="application/json" id="data">__DATA__</script>
+<script type="module">__JS__</script>
+</html>
