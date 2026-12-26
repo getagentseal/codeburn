@@ -1354,7 +1354,8 @@ const CASES: Array<[name: string, want: string[], make: (run: Run, dir: string) 
   }],
 ]
 
-it.each(CASES)('counts right: %s', async (_, want, make) => {
+// Git on Windows only knows the real folder, so an address for a link is never used there.
+it.each(CASES.filter(([name]) => process.platform !== 'win32' || !name.includes('through a link')))('counts right: %s', async (_, want, make) => {
   const got: string[] = []
   const only: Run['only'] = async (...filter) => got.push(said(await lines(...filter)))
   await make(Object.assign(async (...projects: Parameters<typeof use>[0]) => {
