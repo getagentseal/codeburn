@@ -22,7 +22,7 @@ const RULES: Array<{ file: string; names: string[] }> = [
   },
   {
     file: 'src/bash-utils.ts',
-    names: ['function isReadShapedBashCommand', 'function maskForSplitting', 'const HEREDOC_START', 'function stripQuotedStrings', 'const COMMAND_PREFIXES', 'const READ_ONLY_BASH', 'const GIT_READ_SUBCOMMANDS'],
+    names: ['function isReadShapedBashCommand', 'function maskForSplitting', 'const HEREDOC_START', 'function stripQuotedStrings', 'const COMMAND_PREFIXES', 'const READ_ONLY_BASH', 'const GIT_READ_SUBCOMMANDS', 'const WRITE_REDIRECT'],
   },
   { file: 'src/fs-utils.ts', names: ['type ReadSessionLinesOptions', 'function readSessionLines', 'function foldParsedLine'] },
   { file: 'src/parser.ts', names: ['function parseJsonlLine', 'function parseLargeJsonl', 'const LARGE_JSONL_LINE_BYTES'] },
@@ -34,6 +34,7 @@ const DIGEST_BY_VERSION: Record<number, string> = {
   3: 'cef8fe1f6fe6686c824cbd2feaee78a4877e3da55399ccb4cd92704ac8eef4a4',
   4: '56ede88f85d216ba318d96d56f2116ff58bbf8f517bee5cca72be821099a7a23',
   5: '4a6db3cf72e900acc2e3124949e2f6a30828814b6f73550652b77075e9b3bfe3',
+  6: 'c36d7055719711898fc076554308966a8c0c3f5e9d224597022e4cf4dcedaea3',
 }
 
 /// A top-level declaration, from its name to the column-0 bracket closing it,

@@ -335,4 +335,25 @@ describe('isReadShapedBashCommand (#941)', () => {
     expect(isReadShapedBashCommand('cat x \\\n  y')).toBe(true)
     expect(isReadShapedBashCommand('ls\n# then\npwd')).toBe(true)
   })
+
+  it('rejects a read command whose output goes to a file', () => {
+    expect(isReadShapedBashCommand("cat > src/a.ts <<'EOF'\nconst a = 1\nEOF")).toBe(false)
+    expect(isReadShapedBashCommand("cat <<'EOF' > src/a.ts\nconst a = 1\nEOF")).toBe(false)
+    expect(isReadShapedBashCommand('cat a.ts >> b.ts')).toBe(false)
+    expect(isReadShapedBashCommand('cat a.ts > "$OUT"')).toBe(false)
+    expect(isReadShapedBashCommand('git diff>fix.patch')).toBe(false)
+    expect(isReadShapedBashCommand('grep -r x src &> hits.txt')).toBe(false)
+    expect(isReadShapedBashCommand('cat a.ts >| b.ts')).toBe(false)
+    expect(isReadShapedBashCommand('ls && cat a.ts > b.ts')).toBe(false)
+  })
+
+  it('still accepts output sent to /dev/null or another stream, and a > that is not a redirect', () => {
+    expect(isReadShapedBashCommand('cat a.ts 2>/dev/null')).toBe(true)
+    expect(isReadShapedBashCommand('ls &> /dev/null')).toBe(true)
+    expect(isReadShapedBashCommand('grep -r x src 2>&1 | head -5')).toBe(true)
+    expect(isReadShapedBashCommand('cat < a.ts')).toBe(true)
+    expect(isReadShapedBashCommand("rg '=> {' src")).toBe(true)
+    expect(isReadShapedBashCommand('jq ".[] | select(.n > 1)" a.json')).toBe(true)
+    expect(isReadShapedBashCommand('cat <<EOF\na > b\nEOF')).toBe(true)
+  })
 })

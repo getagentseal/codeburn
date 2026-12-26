@@ -169,13 +169,19 @@ const GIT_READ_SUBCOMMANDS = new Set([
   'shortlog', 'describe', 'rev-parse', 'ls-files',
 ])
 
+// Output may go to /dev/null or another stream (2>&1); any other target is a write.
+// Test it on a command whose quoted text is already blanked.
+export const WRITE_REDIRECT = /(?<![\d>&])(?:&|\d+)?>>?(?!>)(?![^\S\n]*(?:\/dev\/null|&(?:\d+|-))(?![^\s;&|]))/
+
 /// True when EVERY segment of the raw command line (split on &&, ;, |) is a
 /// read-only inspection command. A single mutating segment makes the whole
-/// call non-read (`cat x && sed -i ...` edits). Unknown commands are
-/// non-read: the conservative default both call sites want.
+/// call non-read (`cat x && sed -i ...` edits), and so does output sent to a
+/// file (`cat > a.ts <<'EOF'`). Unknown commands are non-read: the
+/// conservative default both call sites want.
 export function isReadShapedBashCommand(rawCommand: string): boolean {
   if (!rawCommand || !rawCommand.trim()) return false
   const stripped = maskForSplitting(stripAnsi(rawCommand))
+  if (WRITE_REDIRECT.test(stripped)) return false
   const segments = stripped.split(/(?:&&|;|\|)/)
   let sawCommand = false
   for (const segment of segments) {
