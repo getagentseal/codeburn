@@ -65,6 +65,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     private var statusItem: NSStatusItem!
     private var statusItemPlacementRecoveryTask: Task<Void, Never>?
     private var popover: NSPopover!
+    private var popoverAnchor: PopoverAnchor?
+    /// The press that closed the popover must not open it again when it is released.
+    private var ignoresNextClick = false
     private var capacityDockController: CapacityDockController?
     private var remoteCommandObserver: DefaultsKeyObserver?
     private var languageObserver: DefaultsKeyObserver?
@@ -1712,6 +1715,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
             return
         }
 
+        if ignoresNextClick {
+            ignoresNextClick = false
+            return
+        }
+
         if popover.isShown {
             popover.performClose(sender)
         } else {
@@ -1740,6 +1748,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
                 window.collectionBehavior.insert(.canJoinAllSpaces)
                 window.makeKeyAndOrderFront(nil)
             }
+            popoverAnchor = PopoverAnchor(popover: popover, flame: button)
             refreshPayloadForPopoverOpen()
             refreshLiveQuotaProgressForPopoverOpen()
         }
@@ -1972,7 +1981,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         false
     }
 
+    func popoverWillClose(_ notification: Notification) {
+        ignoresNextClick = popoverAnchor?.isPressed ?? false
+    }
+
     func popoverDidClose(_ notification: Notification) {
+        popoverAnchor?.stop()
+        popoverAnchor = nil
         store.menuPopoverVisible = false
         popover.contentViewController = nil
         // Catch up on any menubar title updates that were skipped while the
