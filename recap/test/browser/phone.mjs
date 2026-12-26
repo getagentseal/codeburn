@@ -41,7 +41,7 @@ export async function phone() {
   check('copies the text', (await page.evaluate(() => navigator.clipboard.readText())) === (await page.inputValue('#text')).trim())
   for (const style of ['city', 'line']) {
     await page.tap(`#styles [data-style=${style}]`)
-    await page.tap('#kind [data-kind=picture]')
+    await page.tap('#kind [data-kind=image]')
     const { inTime, name } = await share()
     check(`shares right after changing to ${style}`, inTime && name.endsWith('.png'))
   }

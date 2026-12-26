@@ -5,7 +5,7 @@ export type { RecapData, RecapFacts, RecapReading, RecapState }
 export type StyleName = 'posters' | 'blocks' | 'sparks' | 'line' | 'city' | 'arcade' | 'sentences'
 export type TuneName = 'house' | 'deep' | 'strings' | 'snaps'
 export type FormatName = 'wide' | 'post' | 'story'
-export type FactName = 'days' | 'tools' | 'helpers' | 'word' | 'merged' | 'round' | 'model'
+export type FactName = 'days' | 'growth' | 'tools' | 'main' | 'helpers' | 'word' | 'merged' | 'first' | 'round' | 'boss' | 'model'
 export type PartName = 'intro' | FactName | 'end'
 
 export interface Title {
@@ -19,6 +19,18 @@ export interface Logo {
   dark: HTMLImageElement
 }
 
+export interface Month {
+  /** Counts on over the years, so two months can be compared. */
+  at: number
+  name: string
+  /** The tool that was used most on most of its days. */
+  tool: string
+  toolName: string
+  /** Days with work, and the steps on a usual one. */
+  days: number
+  steps: number
+}
+
 /** The facts after `prepare()`: safe to draw for anybody. A missing fact is 0, '' or an empty list. */
 export interface Recap extends RecapFacts {
   title: string
@@ -30,6 +42,18 @@ export interface Recap extends RecapFacts {
   all: RecapData['days']
   /** How busy each day was compared with the others: 0 without work, 1 for the busiest. */
   rank: number[]
+  /** The tool used on most days, when it was also the most used one on most days. As far back as nothing is missing. */
+  main: { id: string; name: string } | null
+  /** The months with work, as far back as nothing is missing. */
+  months: Month[]
+  /** The months in which another tool became the most used one, starting with the first. */
+  switches: Month[]
+  /** The first month with another tool than the main one. */
+  other?: Month
+  /** How many times the steps of an early month the latest one has, as a whole number. */
+  growth: { from: string; times: number; months: Month[] } | null
+  /** Of 100 edits, how many needed no repair. 0 when that is unknown or nothing to tell. */
+  right: number
   weeks: RecapData['weeks']
   hours: number[]
   mergeDays: number[]

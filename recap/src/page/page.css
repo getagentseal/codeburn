@@ -34,7 +34,7 @@ header { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px }
 header h1 { margin-right: auto }
 header > button { background: var(--panel); border-radius: 9px; padding: 8px 14px; font-weight: 600; box-shadow: 0 0 0 1px var(--line) }
 header > button:hover { box-shadow: 0 0 0 1px var(--ink) }
-#vid { min-width: 100px }
+#copyimg, #vid { min-width: 102px } /* their words change */
 #formats button { padding-inline: 14px }
 #formats { margin-right: 8px }
 
@@ -56,7 +56,7 @@ header > button:hover { box-shadow: 0 0 0 1px var(--ink) }
 
 /* one panel, one row for each choice */
 aside { background: var(--panel); border-radius: 16px; box-shadow: 0 0 0 1px var(--line) }
-.set { padding: 13px 18px 15px }
+.set { padding: 12px 18px 14px }
 .set + .set { border-top: 1px solid var(--line) }
 .switch { display: flex; background: var(--well); border-radius: 10px; padding: 3px }
 .switch button { flex: 1 1 auto; border-radius: 8px; padding: 6px 4px; color: var(--soft); white-space: nowrap }

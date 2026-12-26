@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { PEOPLE } from '../fixtures/people.js'
-import { titles } from '../src/film/titles.js'
+import { prepare } from '../src/film/prepare.js'
 import { HOW, texts, type NetworkName } from '../src/page/texts.js'
 
 const NETWORKS = Object.keys(HOW) as NetworkName[]
 
 describe.each(Object.keys(PEOPLE))('posts of %s', person => {
-  const { facts, hours } = PEOPLE[person]
-  const all = [...titles(facts, hours), null].flatMap(who => {
+  const facts = prepare(PEOPLE[person])
+  const all = [...facts.titles, null].flatMap(who => {
     const offers = texts({ ...facts, who })
     return NETWORKS.flatMap(network => offers[network].map(offer => ({ network, ...offer })))
   })
@@ -30,8 +30,7 @@ describe.each(Object.keys(PEOPLE))('posts of %s', person => {
 })
 
 it('speaks of 30 days, not of a year, when that is all there is', () => {
-  const { facts, hours } = PEOPLE.beginner
-  const offers = texts({ ...facts, who: titles(facts, hours)[0] })
+  const offers = texts(prepare(PEOPLE.beginner))
   expect(offers.x[0].text).toContain('My last 30 days with AI')
   for (const { title = '', text } of Object.values(offers).flat()) expect(title + text).not.toMatch(/year|2026/)
 })

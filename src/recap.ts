@@ -27,6 +27,11 @@ const CONVERSATION = 5
 const CONTINUED = /^(?:<artifact-content-authored-by-others\/>\s*)?(?:This session is being continued|The summarized conversation)/
 const ONE_WORD = /^\p{L}[\p{L}'’-]*[.!?…]*$/u
 
+/// These tools delete their own logs after about a month, so what CodeBurn had not saved by then is missing.
+const FORGETFUL = ['claude', 'gemini']
+/// This many days of them within a month show that nothing was deleted from then on.
+const ENOUGH = 10
+
 const daysBefore = (now: Date, n: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - n)
 const sum = (values: Iterable<number>) => [...values].reduce((total, n) => total + n, 0)
 const add = <K>(counts: Map<K, number>, key: K, n = 1) => counts.set(key, (counts.get(key) ?? 0) + n)
@@ -170,7 +175,8 @@ function longestWord(conversations: Map<string, Conversation>): RecapData['facts
         ...started.flatMap(({ steps }) => steps.filter(step => step.at < end)),
       ]
       if (followed.length <= (best?.steps ?? 0)) return
-      const half = Array.from({ length: Math.floor((Math.max(...followed.map(step => step.at)) - at) / HALF_HOUR_MS) + 1 }, () => 0)
+      const last = followed.reduce((latest, step) => Math.max(latest, step.at), at)
+      const half = Array.from({ length: Math.floor((last - at) / HALF_HOUR_MS) + 1 }, () => 0)
       for (const step of followed) half[Math.floor((step.at - at) / HALF_HOUR_MS)]!++
       best = { date: toDateString(new Date(at)), steps: followed.length, half }
     })
@@ -239,14 +245,24 @@ function weeksOf(dates: string[], models: Map<string, number>[]): RecapData['wee
   return weeks
 }
 
+/// The first day from which no tool's work is missing. Before it, months cannot be compared. A tool that was only
+/// tried shows nothing about that, so undefined when there are no others.
+function completeFrom(days: DailyEntry[]): string | undefined {
+  const used = FORGETFUL.map(id => days.filter(({ providers }) => (providers[id]?.calls ?? 0) > 0).map(({ date }) => date).sort()).filter(dates => dates.length > 0)
+  if (used.length === 0) return ''
+  const starts = used.map(dates => dates.find((_, i) => i + ENOUGH <= dates.length && spanOf(dates.slice(i, i + ENOUGH)) <= MONTH))
+  return starts.filter(start => start !== undefined).sort().at(-1)
+}
+
 function toolsOf(days: DailyEntry[]): RecapData['facts']['tools'] {
   const used = new Map<string, number>()
   const main: Record<string, string> = {}
+  const from = completeFrom(days)
   for (const day of days) {
     const tools = Object.entries(day.providers).filter(([id, { calls }]) => calls > 0 && !AGGREGATE_ONLY_PROVIDERS.has(id))
     for (const [id] of tools) add(used, id)
     const [most] = tools.sort((a, b) => b[1].calls - a[1].calls)
-    if (most) main[day.date] = most[0]
+    if (most && from !== undefined && day.date >= from) main[day.date] = most[0]
   }
   return { n: used.size, top: ranked(used).map(([id, n]) => [id, providerDisplayName(id), n]), main }
 }

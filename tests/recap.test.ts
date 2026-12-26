@@ -123,8 +123,24 @@ describe('models and tools', () => {
     const { tools } = buildRecap(days, [], 'year', NOW)!.facts
     expect(tools.n).toBe(2)
     expect(tools.top.map(([id, , n]) => [id, n])).toEqual([['claude', 8], ['codex', 1]])
-    expect(tools.main[daysAgo(0)]).toBe('codex')
-    expect(tools.main[daysAgo(8)]).toBe('claude')
+  })
+
+  it('counts the work of thousands of helpers', () => {
+    const times = Array.from({ length: 60 }, (_, i) => at(12, 10, i))
+    const many = Array.from({ length: 3500 }, (_, i) => helper(`h${i}`, 'main', times))
+    expect(facts(project(session('main', [turn('go', [at(12, 9, 59)])]), ...many)).facts).toMatchObject({ helpers: 3500, oneWord: 210_001 })
+  })
+
+  it('compares days only from when no tool has deleted its logs', () => {
+    const mainOf = (days: DailyEntry[]) => Object.entries(buildRecap(days, [], 'year', NOW)!.facts.tools.main)
+    const cursor = lastDays(90).map(({ date }) => day(date, undefined, 'cursor'))
+    expect(mainOf(cursor)).toHaveLength(90)
+    expect(mainOf([...cursor.slice(0, 70), ...lastDays(20)])).toEqual(lastDays(20).map(({ date }) => [date, 'claude']))
+    expect(mainOf([...cursor.slice(0, 87), ...lastDays(3)])).toEqual([])
+    const both = lastDays(90)
+    for (const { providers } of both.slice(-15)) providers.gemini = { calls: 1, cost: 0, savingsUSD: 0 }
+    expect(mainOf(both)).toHaveLength(15)
+    expect(mainOf([...both.slice(0, 75), ...lastDays(15).map((entry, i) => (i ? entry : both[75]!))])).toHaveLength(90)
   })
 })
 

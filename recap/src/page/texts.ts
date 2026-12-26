@@ -1,5 +1,6 @@
-import type { RecapFacts, Title } from '../types.js'
-import { MONTH, number, plural } from '../film/math.js'
+import type { Recap } from '../types.js'
+import { MONTH, MONTHS, number, plural } from '../film/math.js'
+import { verb } from '../film/words.js'
 
 export type NetworkName = 'x' | 'instagram' | 'linkedin' | 'reddit'
 export interface Offer {
@@ -12,7 +13,6 @@ export interface Offer {
 }
 type Maybe<T> = T | false | null | undefined | '' | 0
 
-const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 const known = <T>(list: Maybe<T>[]) => list.filter(Boolean) as T[]
 const days = (n: number) => `${n} ${plural(n, 'day')}`
 const date = (day: string) => `${MONTHS[+day.slice(5, 7) - 1]} ${+day.slice(8)}`
@@ -32,28 +32,29 @@ export const HOW: Record<NetworkName, string> = {
 }
 
 /** Ready-made posts. A text whose fact is missing is not offered. */
-export function texts(f: RecapFacts & { who: Title | null }): Record<NetworkName, Offer[]> {
+export function texts(f: Recap): Record<NetworkName, Offer[]> {
   const longer = f.span > MONTH
   const my = longer ? `My ${f.year}` : 'My last 30 days'
   const time = longer ? 'this year' : 'in the last 30 days'
 
   const streak = f.streak >= 5 && f.streak
-  const helpers = f.helpers >= 3 && f.helpers
+  const helpers = f.helpers >= 3 && number(f.helpers)
   const merged = f.merged >= 5 && number(f.merged)
   const bigDay = merged && f.bestMerge && f.bestMerge.n >= 5 && f.bestMerge
   const commands = f.commands >= 1000 && number(f.commands)
   const round = f.round >= 2 && f.round
   const tools = f.tools.n >= 3 && f.tools.top.length > 0 && f.tools
   const oneWord = f.oneWord >= 50 && number(f.oneWord)
-  const right = f.edits >= 40 && Math.round((100 * f.firstTime) / f.edits)
-  const firstTime = !merged && right && `${right} of 100 edits right the first time`
+  const firstTime = !merged && f.right > 0 && `${f.right} of 100 edits right the first time`
   const mostly = f.model ? `, mostly with ${f.model}` : ''
 
   const mergedFact = merged && `${merged} pull requests merged${bigDay ? `, ${bigDay.n} on the busiest day` : ''}`
   const commandsFact = commands && `${commands} commands run by AI`
   const daysFact = `${days(f.days)} with AI${streak ? `, ${streak} of them in a row` : ''}`
+  const growthFact = f.growth && `${f.growth.times} times as many AI steps a day as in ${f.growth.from}`
   const facts = known([
     daysFact,
+    growthFact,
     tools && `${tools.n} AI tools, ${tools.top[0][1]} on ${days(tools.top[0][2])}`,
     helpers && `Up to ${helpers} AI helpers at the same time`,
     mergedFact,
@@ -62,6 +63,9 @@ export function texts(f: RecapFacts & { who: Title | null }): Record<NetworkName
     !commands && f.peak >= 0 && `Busiest hour: ${clock(f.peak)}`,
     f.model && `Main model: ${f.model}`,
   ])
+
+  // one line for each time another tool took over
+  const changed = f.switches.length > 1 && f.switches.slice(-5).map(({ name, toolName }) => `From ${name}: ${toolName}`)
 
   const title: Maybe<Offer> = f.who && {
     name: 'My title',
@@ -94,7 +98,11 @@ export function texts(f: RecapFacts & { who: Title | null }): Record<NetworkName
         'Which one is your number one?',
       ),
     },
-    f.boss && { name: 'The boss', text: paragraphs(`I talk to ${f.boss.talk}.`, `${f.boss.work} do the work.`, 'Even my AI has middle management.') },
+    changed && {
+      name: 'My main tool',
+      text: paragraphs('The AI tool I used the most:', lines(...changed), 'What did yours look like?'),
+    },
+    f.boss && { name: 'The boss', text: paragraphs(`I talk to ${f.boss.talk}.`, `${f.boss.work} ${verb(f.boss)} the work.`, 'Even my AI has middle management.') },
     commands && { name: 'Funny', text: paragraphs(`My AI typed ${commands} commands ${time}.`, 'I typed "yes, go ahead".') },
     oneWord && { name: 'One word', text: paragraphs('I wrote one word to my AI.', `${oneWord} steps followed.`) },
     round && { name: 'Night shift', text: paragraphs(`On ${round} days ${time}, my AI worked all 24 hours.`, 'I did not.') },
@@ -133,7 +141,7 @@ export function texts(f: RecapFacts & { who: Title | null }): Record<NetworkName
     f.helpers >= 5 && {
       name: 'One person',
       text: paragraphs(
-        `One person. ${f.helpers} AI helpers working at the same time.`,
+        `One person. ${number(f.helpers)} AI helpers working at the same time.`,
         `That was my busiest moment ${longer ? 'of ' + f.year : 'of the last 30 days'}. ` +
           (merged
             ? `Over the ${longer ? 'whole year' : 'last 30 days'} it came to ${merged} merged pull requests ` +

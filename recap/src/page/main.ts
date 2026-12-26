@@ -8,7 +8,7 @@ import { $, choose, messageOf } from './dom.js'
 import { loadLogos } from './logos.js'
 import { music, tunes } from './music.js'
 import { createPlayer } from './player.js'
-import { download, pictureFile } from './save.js'
+import { copyPicture, download, pictureFile } from './save.js'
 import { createSharePanel } from './share.js'
 import { createVideoMaker } from './video.js'
 import { waitForRecap } from './waiting.js'
@@ -47,7 +47,7 @@ async function start() {
 
   const tuneNow = () => tune ?? STYLES[style].tune
   let times = timesOf(style, facts, TUNES[tuneNow()].bpm)
-  const film = (): Film => ({ style, facts, times, format })
+  const film = (): Film => ({ style, facts: { ...facts }, times, format }) // a copy, so a new title does not get into a video that is being saved
   const audio = () => (silent ? null : music(times, tuneNow()))
   const picture = () => pictureFile(film())
 
@@ -170,6 +170,18 @@ async function start() {
     }
     if (event.key === 'ArrowRight') player.step(true)
     if (event.key === 'ArrowLeft') player.step(false)
+  }
+  $('#copyimg').onclick = async () => {
+    const button = $<HTMLButtonElement>('#copyimg')
+    button.disabled = true
+    const isCopied = await copyPicture(picture())
+    panel.note(isCopied ? 'Image copied. Paste it anywhere.' : 'Your browser did not allow copying the image. Press “Save image” instead.')
+    if (isCopied) {
+      button.textContent = 'Copied'
+      await new Promise(done => setTimeout(done, 1600))
+      button.textContent = 'Copy image'
+    }
+    button.disabled = false
   }
   $('#img').onclick = () =>
     picture()

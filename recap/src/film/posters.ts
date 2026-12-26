@@ -1,15 +1,10 @@
 import type { Canvas2D, FactName, Format, PartName, Recap, Timetable } from '../types.js'
+import { hundred, months, rise, team, type Area } from './charts.js'
 import { TAU, clamp, css, easeInOut, easeOut, mix, pop, ramp } from './math.js'
 import { bands, box, dot, fitSize, logo, say, tag } from './paint.js'
-import { startOf } from './timetable.js'
+import { onCard, startOf } from './timetable.js'
 import { brief, heading, sentence } from './words.js'
 
-interface Area {
-  x: number
-  y: number
-  w: number
-  h: number
-}
 /** A picture fills its area `p` seconds after the poster came. */
 type Picture = (c: Canvas2D, f: Recap, area: Area, p: number) => void
 interface Poster {
@@ -168,11 +163,15 @@ const weeks: Picture = (c, f, { x, y, w, h }, p) => bands(c, f, x, y, w, h, p, h
 const POSTERS: Record<FactName | 'intro', Poster> = {
   intro: { ground: '#ff5316', ink: '#fff6ea' },
   days: { ground: '#cdbcff', ink: '#1c1038', picture: calendar },
+  growth: { ground: '#12b5a2', ink: '#04211e', picture: (c, f, area, p) => rise(c, f, area, p, ['#0a7f72', '#04211e'], '#04211e') },
   tools: { ground: '#fff1d6', ink: '#1a1410', picture: pile },
+  main: { ground: '#d5ecff', ink: '#0b2340', picture: (c, f, area, p) => months(c, f, area, p, '#0b2340') },
   helpers: { ground: '#2b50ff', ink: '#ffffff', picture: fan },
   word: { ground: '#ffc91f', ink: '#1a1410', picture: steps },
   merged: { ground: '#075c3c', ink: '#ffffff', picture: merge },
+  first: { ground: '#c8f35a', ink: '#1d2b00', picture: (c, f, area, p) => hundred(c, f, area, p, ['#a5cf3a', '#1d2b00']) },
   round: { ground: '#140f2e', ink: '#ffffff', picture: clock },
+  boss: { ground: '#6a2be2', ink: '#ffffff', picture: (c, f, area, p) => team(c, f, area, p, ['#ffd02e', '#ffffff', '#2a0a66']) },
   model: { ground: '#ffc4dc', ink: '#2a1230', picture: weeks },
 }
 
@@ -221,7 +220,7 @@ function paintSmall(c: Canvas2D, f: Recap, name: FactName, w: number, h: number)
 /** How the wall is hung: a small poster for each fact, in rows that are all full. */
 function hang({ W, H, tall, top }: Format, n: number): Area[] {
   const left = tall ? 54 : 70
-  const gap = 16
+  const gap = n > 6 && !tall ? 12 : 16
   const [y, height] = tall ? [top + 396, 660] : [424, 392]
   const rows = tall && n > 3 ? [Math.floor(n / 2), Math.ceil(n / 2)] : [n]
   const h = (height - gap * (rows.length - 1)) / rows.length
@@ -259,7 +258,7 @@ export function posters(c: Canvas2D, f: Recap, T: Timetable, t: number, format: 
   const left = tall ? 54 : 70
   c.fillStyle = '#f4ecff'
   c.fillRect(0, 0, W, H)
-  const facts = names.filter((name): name is FactName => name !== 'intro')
+  const facts = onCard(T)
   const places = hang(format, facts.length)
   const back = easeInOut(p / 0.9)
   facts.forEach((name, i) => {

@@ -1,7 +1,9 @@
-import type { Canvas2D, FactName, Format, PartName, Recap, Timetable } from '../types.js'
+import type { Canvas2D, Format, PartName, Recap, Timetable } from '../types.js'
 import { TAU, chance, clamp, css, easeInOut, easeOut, mix, number, plural, ramp } from './math.js'
+import type { Area } from './charts.js'
 import { fitSize, say, tag } from './paint.js'
-import { brief, heading } from './words.js'
+import { onCard } from './timetable.js'
+import { brief, heading, verb } from './words.js'
 
 interface Spark {
   x: number
@@ -21,12 +23,6 @@ interface Words {
   from: number
   to: number
   lines: [text: string, delay: number][]
-}
-interface Area {
-  x: number
-  y: number
-  w: number
-  h: number
 }
 
 const COUNT = 3000
@@ -80,21 +76,20 @@ function spell(text: string, area: Area, colors: string[], most = COUNT): Place 
   return i => list[i]
 }
 
-/** Every tool as its logo, all together one swarm. */
-function logos(f: Recap, { x, y, w, h }: Area): Place {
-  const tools = f.tools.top
+/** Tools as their logos, all together one swarm. */
+function logos(f: Recap, tools: string[], { x, y, w, h }: Area): Place {
   const cellIn = (rows: number) => Math.min(w / Math.ceil(tools.length / rows), h / rows)
   const rows = [1, 2, 3].reduce((best, rows) => (cellIn(rows) > cellIn(best) ? rows : best))
   const columns = Math.ceil(tools.length / rows)
   const cell = cellIn(rows)
   const side = cell * 0.7
-  const list = tools.flatMap(([id], i) => {
+  const list = tools.flatMap((id, i) => {
     const image = f.logos[id]?.dark
     const colorAt = pixels(side, side, c => {
       if (image?.naturalWidth) c.drawImage(image, 0, 0, side, side)
       else say(c, id[0].toUpperCase(), side / 2, side * 0.8, side, { ink: '#fff', align: 'center' })
     })
-    const area = { x: x + (i % columns) * cell, y: y + (h - rows * cell) / 2 + Math.floor(i / columns) * cell, w: side, h: side }
+    const area = { x: x + (tools.length > 1 ? (i % columns) * cell : (w - side) / 2), y: y + (h - rows * cell) / 2 + Math.floor(i / columns) * cell, w: side, h: side }
     return fill(area, Math.floor(COUNT / tools.length), (dx, dy) => {
       const color = colorAt(dx, dy)
       return color && css(color)
@@ -133,15 +128,15 @@ function burst(n: number, { x, y, w, h }: Area): Place {
   }
 }
 
-/** Every pull request is a small ball of sparks. */
-function balls(n: number, { x, y, w, h }: Area): Place {
+/** Every one of them is a small ball of sparks. */
+function balls(n: number, { x, y, w, h }: Area, colorOf: (ball: number) => string): Place {
   const shown = Math.min(n, COUNT / 3)
   const columns = Math.ceil(Math.sqrt((shown * w) / h))
   const cell = Math.min(w / columns, h / Math.ceil(shown / columns))
   return i => {
     const ball = i % shown
     const [angle, reach] = [chance(i) * TAU, Math.sqrt(chance(i, 1)) * cell * 0.27]
-    return { x: x + ((ball % columns) + 0.5) * cell + Math.cos(angle) * reach, y: y + (Math.floor(ball / columns) + 0.5) * cell + Math.sin(angle) * reach, r: 2.6, color: SILVER[0] }
+    return { x: x + ((ball % columns) + 0.5) * cell + Math.cos(angle) * reach, y: y + (Math.floor(ball / columns) + 0.5) * cell + Math.sin(angle) * reach, r: 2.6, color: colorOf(ball) }
   }
 }
 
@@ -206,13 +201,27 @@ function plan(f: Recap, T: Timetable, format: Format): Plan {
       words.push({ from: start, to: turn, lines: [['days of building.', 0.1]] })
       return [['days in a row.', turn - start + 0.1]]
     },
+    growth: start => {
+      show(start, spell(`${f.growth!.times}x`, wide, FIRE))
+      return [['as many AI steps a day', 0.1], [`as in ${f.growth!.from}.`, 0.4]]
+    },
     tools: start => {
-      show(start, logos(f, wide))
+      show(start, logos(f, f.tools.top.map(([id]) => id), wide))
       return [[`${f.tools.n} AI tools.`, 0.1], ['One of me.', 0.9]]
+    },
+    main: start => {
+      const { id, name } = f.main!
+      const turn = half(T.main!)
+      const { other } = f
+      show(start, logos(f, [id], wide))
+      if (!other) return [['My main tool:', 0.1], [`${name}.`, 0.3]]
+      show(turn, logos(f, [other.tool], wide))
+      words.push({ from: start, to: turn, lines: [['My main tool:', 0.1], [`${name}.`, 0.3]] })
+      return [[`In ${other.name}:`, turn - start + 0.1], [`${other.toolName}.`, turn - start + 0.3]]
     },
     helpers: start => {
       show(start, comets(f, { ...wide, x: wide.x + wide.w * 0.06, w: wide.w * 0.88 }))
-      return [[`${f.helpers} helpers`, 0.1], ['at once.', 0.4]]
+      return [[`${number(f.helpers)} helpers`, 0.1], ['at once.', 0.4]]
     },
     word: start => {
       const beat = T.sixteenth * 4
@@ -221,13 +230,25 @@ function plan(f: Recap, T: Timetable, format: Format): Plan {
       return [['One word', 0], ['from me.', 0.1], [`${number(f.oneWord)} steps`, beat], ['from my AI.', beat + 0.1]]
     },
     merged: start => {
-      show(start, balls(f.merged, wide))
+      show(start, balls(f.merged, wide, () => SILVER[0]))
       show(half(T.merged!), spell(number(f.merged), wide, ['#d6ffe9', '#2fd391']))
       return [['pull requests', 0.1], ['merged.', T.merged![1] / 2]]
+    },
+    first: start => {
+      show(start, balls(100, wide, ball => (ball < f.right ? '#c8f35a' : '#4a4552')))
+      return [[`${f.right} of 100 edits`, 0.1], ['right the first time.', 0.4]]
     },
     round: start => {
       show(start, clock(f, round))
       return [[`${f.round} days,`, 0.1], ['all 24 hours.', 0.4]]
+    },
+    boss: start => {
+      const { talk, work } = f.boss!
+      const turn = half(T.boss!)
+      show(start, spell(talk, wide, FIRE))
+      show(turn, spell(work, wide, SILVER))
+      words.push({ from: start, to: turn, lines: [['I talk to', 0.1]] })
+      return [[`${verb(f.boss!)} the work.`, turn - start + 0.1]]
     },
     model: start => {
       show(start, spell(f.model, wide, SILVER))
@@ -316,7 +337,7 @@ function card(c: Canvas2D, f: Recap, T: Timetable, p: number, format: Format, { 
   const { over, why } = heading(f)
   say(c, over, left, tall ? top + 44 : 82, tall ? 31 : 32, { weight: 600, spacing: -0.01, ink: '#b9b4c4', p: p - 0.4 })
   say(c, why, left, line, fitSize(c, why, size, W - 2 * left, 600, -0.03), { weight: 600, spacing: -0.03, ink: '#fff', p: p - 0.5 })
-  const shown = T.parts.filter((name): name is FactName => name !== 'intro' && name !== 'end')
+  const shown = onCard(T)
   const columns = tall ? 2 : shown.length
   const step = (W - 2 * left + 30) / columns
   shown.forEach((name, i) => {

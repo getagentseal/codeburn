@@ -15,12 +15,22 @@ export const canSaveVideo = (format: Format) => {
   return canEncodeVideo(VIDEO.codec, { width, height: heightOf(format, width), bitrate: VIDEO.bitrate })
 }
 
-export function pictureFile(film: Film) {
+export async function pictureFile(film: Film) {
   const canvas = document.createElement('canvas')
   draw(canvas, film, film.times.total, film.format.pictureWidth)
   return new Promise<Blob>((resolve, reject) =>
-    canvas.toBlob(blob => (blob ? resolve(blob) : reject(new Error('The picture could not be made.'))), 'image/png'),
+    canvas.toBlob(blob => (blob ? resolve(blob) : reject(new Error('The image could not be made.'))), 'image/png'),
   )
+}
+
+/** Returns false when the browser does not allow it. */
+export async function copyPicture(file: Promise<Blob>) {
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': file })])
+    return true
+  } catch {
+    return false
+  }
 }
 
 /** Lets the page answer clicks between two frames. A timer would wait at least 4 ms. */

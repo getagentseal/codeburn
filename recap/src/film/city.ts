@@ -1,11 +1,11 @@
 import type { Color } from 'three'
-import type { Canvas2D, Format, PartName, Recap, Timetable } from '../types.js'
+import type { Canvas2D, FactName, Format, PartName, Recap, Timetable } from '../types.js'
 import { between, clamp, css, easeInOut, easeOut, mix, number, plural, pop, ramp } from './math.js'
 import { fitSize, logo, say, tag, textWidth } from './paint.js'
 import { heightOf } from './formats.js'
 import { color, createCells, type Fit, type View } from './cells.js'
 import { startOf } from './timetable.js'
-import { sentence } from './words.js'
+import { brief, sentence } from './words.js'
 
 const HEAT = ['#ffe28a', '#ffc02e', '#ff8a1a', '#ff5a1f', '#e0301e']
 const GROUND = '#cdbfff'
@@ -129,17 +129,23 @@ export function city(c: Canvas2D, f: Recap, T: Timetable, t: number, format: For
   if (t > end + 0.9) summary(c, f, t - end - 0.9, format, layout)
 }
 
+/** The other facts in two lines. */
+function sentenceOf(f: Recap, name: FactName) {
+  if (name === 'model') return sentence(f, name)
+  const [value, label] = brief(f, name)
+  return [value, label + '.']
+}
+
 function headline(c: Canvas2D, f: Recap, T: Timetable, t: number, { x, y, step, size, room }: Layout['headline'], free: number) {
   const year: [string, string] = [`${f.days} ${plural(f.days, 'day')}.`, f.streak >= 5 ? `${f.streak} in a row.` : '']
-  const lines: Record<PartName, [first: string, second: string]> = {
+  const lines: Partial<Record<PartName, [first: string, second: string]>> = {
     intro: [f.title, 'with AI.'],
     days: year,
-    tools: [`${f.tools.n} AI tools.`, 'One me.'],
+    tools: [`${f.tools.n} AI tools.`, 'One of me.'],
     word: ['One word.', `${number(f.oneWord)} steps.`],
-    helpers: [`${f.helpers} helpers`, 'at once.'],
+    helpers: [`${number(f.helpers)} helpers`, 'at once.'],
     merged: [`${number(f.merged)} merged.`, f.best >= 5 ? `${f.best} in one day.` : ''],
     round: [`${f.round} days`, 'of 24 hours.'],
-    model: sentence(f, 'model') as [string, string],
     end: year,
   }
   T.parts.forEach((name, i) => {
@@ -147,7 +153,7 @@ function headline(c: Canvas2D, f: Recap, T: Timetable, t: number, { x, y, step, 
     const next = T.parts[i + 1]
     const leave = next ? between(t, startOf(T, next) - 0.28, startOf(T, next) + 0.1) : 0
     if (p < 0 || leave >= 1) return
-    const [first, second] = lines[name]
+    const [first, second] = lines[name] ?? sentenceOf(f, name as FactName)
     say(c, first, x, y, fitSize(c, first, size, free, 800), { weight: 800, ink: INK, p, leave })
     if (second) say(c, second, x, y + step, fitSize(c, second, size, room, 800), { weight: 800, ink: '#f0430f', p: p - (name === 'days' ? 1.06 : 0.16), leave })
   })
@@ -173,8 +179,9 @@ function summary(c: Canvas2D, f: Recap, p: number, { W, top, tall }: Format, lay
   tag(c, f, tagX, tagY, '#3b2a86', p - 0.2, { right, size: tagSize })
   const facts: [value: string, label: string][] = []
   if (f.model) facts.push([f.model, 'main model'])
-  if (f.helpers >= 3) facts.push([String(f.helpers), 'helpers at once'])
+  if (f.helpers >= 3) facts.push([number(f.helpers), 'helpers at once'])
   if (f.merged >= 5) facts.push([number(f.merged), 'pull requests merged'])
+  if (f.growth) facts.push(brief(f, 'growth'))
   if (f.round >= 2) facts.push([String(f.round), 'days around the clock'])
   if (f.commands >= 1000) facts.push([number(f.commands), 'commands'])
   if (tall) {

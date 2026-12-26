@@ -8,6 +8,8 @@ const LAST = Date.parse('2026-12-25')
 const dates = (n: number) => Array.from({ length: n }, (_, i) => new Date(LAST - (n - 1 - i) * DAY).toISOString().slice(0, 10))
 const calendar = (n: number, steps: (i: number) => number, model: (i: number) => string = () => ''): RecapData['days'] =>
   dates(n).map((date, i) => [date, steps(i), model(i)])
+/** The most used tool of each of the last `n` days. */
+const mainOf = (n: number, tool: (i: number) => string) => Object.fromEntries(dates(n).map((date, i) => [date, tool(i)]))
 const hoursOf = (steps: (hour: number) => number) => Array.from({ length: 24 }, (_, hour) => steps(hour))
 
 const EMPTY: Omit<RecapData, 'days' | 'facts'> = { weeks: [], merges: [], hours: hoursOf(() => 0), roundDays: [], helperDay: null }
@@ -137,7 +139,7 @@ export const PEOPLE: Record<string, RecapData> = {
           ['claude', 'Claude Code', 12],
           ['codex', 'Codex', 4],
         ],
-        main: {},
+        main: mainOf(30, i => (i % 3 ? 'claude' : 'codex')),
       },
     },
   },
@@ -175,7 +177,7 @@ export const PEOPLE: Record<string, RecapData> = {
       bestMerge: { n: 3, date: '2026-12-01' },
       weekend: 0.45,
       model: 'Sonnet',
-      tools: { n: 1, top: [['claude', 'Claude Code', 80]], main: {} },
+      tools: { n: 1, top: [['claude', 'Claude Code', 80]], main: mainOf(90, () => 'claude') },
     },
   },
   noModel: {
@@ -200,12 +202,12 @@ export const PEOPLE: Record<string, RecapData> = {
           ['aider', 'Aider', 30],
           ['grok', 'Grok Build', 1],
         ],
-        main: {},
+        main: mainOf(200, i => (i < 40 ? 'aider' : 'claude')),
       },
     },
   },
   extreme: {
-    days: calendar(366, i => 1000 + ((i * 7919) % 90000), i => (i % 3 ? LONG : 'constructor')),
+    days: calendar(366, i => 1000 + ((i * 7919) % 90000) + 500 * i, i => (i % 3 ? LONG : 'constructor')),
     weeks: Array.from({ length: 52 }, (_, i) => ['w' + i, { [LONG]: 50 + i, constructor: 30, '</script>': 9 } as Record<string, number>]),
     merges: dates(366).map((date, i) => [date, (i * 13) % 97]),
     hours: hoursOf(() => 9),
@@ -229,8 +231,24 @@ export const PEOPLE: Record<string, RecapData> = {
       tools: {
         n: 30,
         top: Array.from({ length: 30 }, (_, i) => ['tool' + i, 'A Very Long Tool Name ' + i, 366 - i]),
-        main: { '2026-12-01': 'constructor' },
+        main: mainOf(366, i => (i % 40 ? 'tool' + Math.floor(i / 31) : 'constructor')),
       },
+    },
+  },  // more helpers than the films can draw one by one, and every day as busy as the others
+  crowd: {
+    ...EMPTY,
+    days: calendar(162, () => 500),
+    hours: hoursOf(() => 5),
+    facts: {
+      ...NOTHING,
+      span: 162,
+      days: 162,
+      streak: 162,
+      helpers: 3500,
+      edits: 90,
+      firstTime: 90,
+      boss: { talk: 'Sonnet', work: 'Haiku' },
+      tools: { n: 1, top: [['claude', 'Claude-Code-With-A-Very-Long-Name-In-One-Single-Word-For-Testing', 162]], main: mainOf(162, () => 'claude') },
     },
   },
 }

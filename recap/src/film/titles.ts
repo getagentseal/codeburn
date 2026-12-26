@@ -20,7 +20,7 @@ export function titles(f: RecapFacts, hours: number[]): Title[] {
   const loyal = habit && f.tools.n <= 3 && toolDays >= 0.9 * f.days
 
   const rules: Rule[] = [
-    ['Conductor', f.helpers, 5, 12, `${f.helpers} AI helpers working at the same time.`],
+    ['Conductor', f.helpers, 5, 12, `${number(f.helpers)} AI helpers working at the same time.`],
     ['Closer', f.merged, 15, 100, `${number(f.merged)} pull requests merged.`],
     ['Marathoner', f.streak, 10, clamp(f.span, 21, 3 * MONTH), `${f.streak} days in a row.`],
     ['Collector', f.tools.n, 5, 15, `${f.tools.n} different AI tools.`],

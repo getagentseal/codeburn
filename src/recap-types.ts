@@ -49,7 +49,8 @@ export interface RecapFacts {
   oneWord: number
   /** That prompt: its day and the steps in each half hour after it. */
   word?: { date: string; steps: number; half: number[] }
-  /** Tools by days used: provider id, name, days. `main` is the most used tool of each day. */
+  /** Tools by days used: provider id, name, days. `main` is the most used tool of each day, but only from the day on
+   * from which no tool has deleted its logs. */
   tools: { n: number; top: [id: string, name: string, days: number][]; main: Record<string, string> }
   /** Busiest hour, 0 to 23. -1 when no session is left to count. */
   peak: number

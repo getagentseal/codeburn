@@ -1,9 +1,9 @@
 import type { Recap } from '../types.js'
 import { $, $$, choose, messageOf } from './dom.js'
-import { download, type Progress } from './save.js'
+import { copyPicture, download, type Progress } from './save.js'
 import { HOW, texts, type NetworkName } from './texts.js'
 
-type Kind = 'picture' | 'video'
+type Kind = 'image' | 'video'
 interface Network {
   name: string
   limit?: number
@@ -33,7 +33,7 @@ const NETWORKS: Record<NetworkName, Network> = {
   reddit: { name: 'Reddit', titled: true, link: (title, text) => 'https://www.reddit.com/submit?' + query({ type: 'TEXT', title, text }) },
 }
 const FILES = {
-  picture: { type: 'image/png', ending: '.png', label: 'Picture' },
+  image: { type: 'image/png', ending: '.png', label: 'Image' },
   video: { type: 'video/mp4', ending: '.mp4', label: 'Video' },
 }
 const KEY = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'
@@ -54,15 +54,6 @@ async function copy(words: string) {
     return false
   }
 }
-async function copyPicture(file: Promise<Blob>) {
-  try {
-    await navigator.clipboard.write([new ClipboardItem({ 'image/png': file })])
-    return true
-  } catch {
-    return false
-  }
-}
-
 export function createSharePanel({ getFacts, fileName, getPicture, getVideo, dropVideo, stopFilm, needsTall }: Options) {
   const textField = $<HTMLTextAreaElement>('#text')
   const titleField = $<HTMLTextAreaElement>('#title')
@@ -73,7 +64,7 @@ export function createSharePanel({ getFacts, fileName, getPicture, getVideo, dro
   const chosen: Record<NetworkName, number> = { x: 0, instagram: 0, linkedin: 0, reddit: 0 }
   const edited = new Map<string, [title: string, text: string]>()
   let network: NetworkName = 'x'
-  let kind: Kind = 'picture'
+  let kind: Kind = 'image'
   let file: Promise<Blob> | null = null // what will be posted; the button waits for it
   let posting = false
 
@@ -105,7 +96,7 @@ export function createSharePanel({ getFacts, fileName, getPicture, getVideo, dro
     if (PHONE) note(`Copies the text and opens the share window of your phone. Choose ${name} there.`)
     else if (byHand) note(`Saves the ${kind}, copies the text and opens ${name}. Press + there and choose the file.`)
     else if (kind === 'video') note(`Saves the video and opens ${name}. Then drag it in.`)
-    else note(`Copies the picture and opens ${name}. Then press ${KEY}\u00a0V.`)
+    else note(`Copies the image and opens ${name}. Then press ${KEY}\u00a0V.`)
   }
   function showText() {
     const offer = offerNow()
@@ -144,7 +135,7 @@ export function createSharePanel({ getFacts, fileName, getPicture, getVideo, dro
       if (isCurrent()) label()
     } catch (problem) {
       if (!isCurrent()) return
-      if (isVideo) chooseKind('picture')
+      if (isVideo) chooseKind('image')
       note(messageOf(problem))
     }
   }
@@ -177,14 +168,14 @@ export function createSharePanel({ getFacts, fileName, getPicture, getVideo, dro
     const name = fileName + ending
     if (PHONE && (await shareOnPhone(ready, name, head, body))) return
 
-    const copied = byHand ? await copy(body) : kind === 'picture' && (await copyPicture(ready))
+    const copied = byHand ? await copy(body) : kind === 'image' && (await copyPicture(ready))
     if (byHand || !copied) download(await ready, name)
     const opened = window.open(link(head, body), '_blank', besideThePanel())
     if (opened) opened.opener = null
     if (!opened) note('Your browser blocked the new window. Allow it for this page and press again.')
     else if (byHand && !copied) note(`${thing} saved to your Downloads. ${NOT_COPIED}`)
     else if (byHand) note(`${thing} saved to your Downloads, text copied. Press + there, choose the file and paste the text.`, true)
-    else if (copied) note(`Now press ${KEY} V in the post. Your picture appears.`, true)
+    else if (copied) note(`Now press ${KEY} V in the post. Your image appears.`, true)
     else note(`${thing} saved. Now drag it from your Downloads into the post.`, true)
   }
   async function copyText() {

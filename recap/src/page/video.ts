@@ -26,7 +26,7 @@ export function createVideoMaker({ key, film, audio }: Source) {
     const [wish, music] = [film(), audio()]
     await saving
     signal.throwIfAborted()
-    if (!(await canSaveVideo(wish.format))) throw new Error('This browser cannot save videos. The picture works, or open the page in Chrome.')
+    if (!(await canSaveVideo(wish.format))) throw new Error('This browser cannot save videos. The image works, or open the page in Chrome.')
     const piece = await music
     signal.throwIfAborted()
     return videoFile(wish, piece, signal, onProgress)

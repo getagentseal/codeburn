@@ -1,6 +1,6 @@
 import { checks, open } from './chrome.mjs'
 
-const STYLES = ['sparks', 'line', 'city', 'arcade', 'posters']
+const STYLES = ['blocks', 'sparks', 'line', 'city', 'arcade', 'sentences', 'posters']
 
 /** Uses the page like a person at a computer. */
 export async function desktop() {
@@ -50,7 +50,15 @@ export async function desktop() {
   await page.waitForTimeout(400)
   check('ends paused after four quick presses', (await page.getAttribute('#play', 'aria-label')) === 'Play')
 
-  check('saves the picture', (await saved('#img')) === 'my-2026-with-ai.png')
+  await page.click('#copyimg')
+  await page.waitForSelector('#copyimg:has-text("Copied")')
+  const copied = await page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read()
+    const { width, height } = await createImageBitmap(await item.getType('image/png'))
+    return `${item.types} ${width}x${height}`
+  })
+  check('copies the image', copied === 'image/png 2400x1350', copied)
+  check('saves the image', (await saved('#img')) === 'my-2026-with-ai.png')
   for (const style of STYLES) {
     await page.click(`#styles [data-style=${style}]`)
     check(`saves the video of ${style}`, (await saved('#vid')) === 'my-2026-with-ai.mp4')
@@ -98,7 +106,7 @@ export async function desktop() {
   await ready()
   const [film] = await Promise.all([page.waitForEvent('download'), post()])
   check('posts a video after quick changes', film.suggestedFilename().endsWith('.mp4'))
-  await page.click('#kind [data-kind=picture]')
+  await page.click('#kind [data-kind=image]')
 
   for (const [size, shape] of [['wide', 9 / 16], ['post', 5 / 4], ['story', 16 / 9]]) {
     await page.click(`#formats [data-format=${size}]`)

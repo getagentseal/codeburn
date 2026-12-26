@@ -66,34 +66,51 @@ function beats(f: Recap, { w, h, y }: Area): Drawing {
   }
 }
 
-/** Once around every tool, by turns above and below. */
-function loops(f: Recap, { w, h, y }: Area): Drawing {
-  const tools = f.tools.top
-  const step = (w * 0.9) / Math.max(4, tools.length)
+/** Once around every logo, by turns above and below. */
+function loops(f: Recap, logos: { id: string; name?: string }[], { w, h, y }: Area): Drawing {
+  const step = (w * 0.9) / Math.max(4, logos.length)
   const r = Math.min(step * 0.84, h * 0.215)
-  const at = (i: number): Point => [w / 2 + (i - (tools.length - 1) / 2) * step, y + (i % 2 ? r : -r)]
+  const at = (i: number): Point => [w / 2 + (i - (logos.length - 1) / 2) * step, y + (i % 2 ? r : -r)]
   return {
-    path: tools.flatMap((_, i) => {
+    path: logos.flatMap((_, i) => {
       const [x, middle] = at(i)
       return i % 2 ? arc(x, middle, r, r, -TAU / 4, TAU * 0.75, 48) : arc(x, middle, r, r, TAU / 4, -TAU * 0.75, 48)
     }),
     more: (c, share, back) =>
-      tools.forEach(([id], i) => {
+      logos.forEach(({ id, name }, i) => {
         const [x, middle] = at(i)
-        logo(c, f, id, x - r * 0.56, middle - r * 0.56, r * 1.12, 'light', pop((share - ((back ? tools.length - 1 - i : i) + 0.6) / (tools.length + 0.6)) * 9))
+        const seen = (share - ((back ? logos.length - 1 - i : i) + 0.6) / (logos.length + 0.6)) * 9
+        logo(c, f, id, x - r * 0.56, middle - r * (name ? 0.7 : 0.56), r * 1.12, 'light', pop(seen))
+        if (name) say(c, name.slice(0, 3), x, middle + r * 0.74, r * 0.26, { ink: INK, align: 'center', opacity: clamp(seen) })
       }),
   }
 }
 
-/** One line becomes as many as there are helpers, and then one again. */
-function strands(f: Recap, { w, h, y }: Area): Drawing {
-  const n = Math.min(f.helpers, 60)
+/** From month to month, as high as the steps on a usual day. */
+function climb(f: Recap, { w, h, y }: Area): Drawing {
+  const { months } = f.growth!
+  const most = Math.max(...months.map(({ steps }) => steps))
+  const points = months.map(({ steps }, i): Point => [w * (0.12 + (0.76 * i) / (months.length - 1)), y + h * (0.32 - 0.76 * (steps / most))])
+  const stops: Point[] = [[w * 0.03, y], ...points, [w * 0.97, y]]
+  return {
+    path: stops.slice(1).flatMap((to, i) => curve(stops[i], to)),
+    more: (c, share) =>
+      points.forEach(([x, up], i) => say(c, months[i].name.slice(0, 3), x, up + (i ? -34 : 70), Math.min(40, (w * 0.4) / months.length), { ink: INK, align: 'center', opacity: clamp(share * (points.length + 2) - i - 1) })),
+  }
+}
+
+/** One line becomes many, and then one again: the helpers, or those who do the work. */
+function strands(n: number, { w, h, y }: Area, names: string[] = []): Drawing {
   const lane = (i: number): Point[] => {
     const to = y + ((i + 0.5) / n - 0.5) * h * 0.86
     return [...curve([w * 0.06, y], [w * 0.34, to]), ...curve([w * 0.66, to], [w * 0.94, y])]
   }
   const middle = Math.floor(n / 2)
-  return { path: lane(middle), others: Array.from({ length: n }, (_, i) => i).filter(i => i !== middle).map(lane) }
+  return {
+    path: lane(middle),
+    others: Array.from({ length: n }, (_, i) => i).filter(i => i !== middle).map(lane),
+    more: (c, share) => names.forEach((name, i) => say(c, name, w / 2, y + ((i + 0.5) / n - 0.5) * h * 0.86 - 30, 76, { weight: 750, ink: INK, align: 'center', opacity: clamp((share - 0.5) * 4) })),
+  }
 }
 
 /** Up the stairs: how many steps the AI had made after each half hour. */
@@ -114,6 +131,11 @@ function stairs(f: Recap, { w, h, y }: Area): Drawing {
   })
   return { path: [...path, ...curve([w * 0.9, high], [w * 0.98, y])] }
 }
+
+/** A large tick. */
+const tick = (_: Recap, { w, h, y }: Area): Drawing => ({
+  path: [...curve([w * 0.04, y], [w * 0.34, y]), [w * 0.46, y + h * 0.36], [w * 0.68, y - h * 0.42], ...curve([w * 0.72, y - h * 0.42], [w * 0.97, y])],
+})
 
 /** Every merged pull request is a line that joins mine. */
 function rivers(f: Recap, { w, h, y }: Area): Drawing {
@@ -195,11 +217,15 @@ function swell(f: Recap, { w, h, y }: Area): Drawing {
 const DRAWINGS: Record<FactName | 'intro', (f: Recap, area: Area) => Drawing> = {
   intro: (_, { w, h, y }) => ({ path: [...curve([w * 0.05, y - h * 0.42], [w * 0.36, y + h * 0.2]), ...arc(w * 0.6, y - h * 0.1, h * 0.3, h * 0.3, TAU / 4, TAU / 4 - TAU, 60), ...curve([w * 0.7, y + h * 0.2], [w * 0.97, y])] }),
   days: beats,
-  tools: loops,
-  helpers: strands,
+  growth: climb,
+  tools: (f, area) => loops(f, f.tools.top.map(([id]) => ({ id })), area),
+  main: (f, area) => loops(f, f.switches.map(({ tool, name }) => ({ id: tool, name })), area),
+  helpers: (f, area) => strands(Math.min(f.helpers, 60), area),
   word: stairs,
   merged: rivers,
+  first: tick,
   round: rounds,
+  boss: (f, area) => strands(f.boss!.work.split(' and ').length, area, f.boss!.work.split(' and ')),
   model: swell,
 }
 
@@ -208,15 +234,18 @@ const lengthsOf = (path: Point[]) => {
   return path.map(([x, y], i) => (sum += i ? Math.hypot(x - path[i - 1][0], y - path[i - 1][1]) : 0))
 }
 
-/** A field is as wide as the picture. `y` is where the camera shows it. */
+/** A field is as wide as the picture. `y` is where the camera shows it, `room` is for the whole map on the card. */
 const frameOf = ({ W, H, tall, top }: Format) =>
-  tall ? { left: 54, size: 104, words: 116, from: 280, W, H: 1000, y: top + (H - 2 * top - 1000) / 2 } : { left: 80, size: 108, words: 142, from: 310, W, H, y: 0 }
+  tall
+    ? { left: 54, size: 104, words: 116, from: 280, W, H: 1000, y: top + (H - 2 * top - 1000) / 2, room: { x: 34, y: top + 330, w: W - 68, h: 760 } }
+    : { left: 80, size: 108, words: 142, from: 310, W, H, y: 0, room: { x: 60, y: 404, w: W - 120, h: 470 } }
 
 /** The line goes to and fro over the map, so that all of it fits into one picture at the end. */
 function mapOf(f: Recap, T: Timetable, format: Format): Map {
-  const { W, H, from } = frameOf(format)
+  const { W, H, from, room } = frameOf(format)
   const names = T.parts.filter((name): name is Exclude<PartName, 'end'> => name !== 'end')
-  const columns = format.tall && names.length > 4 ? 3 : Math.ceil(names.length / 2)
+  const wholeIn = (columns: number) => Math.min(room.w / (columns * W), room.h / (Math.ceil(names.length / columns) * H))
+  const columns = names.reduce((best, _, i) => (wholeIn(i + 1) > wholeIn(best) ? i + 1 : best), 1)
   const h = H - from - 30
   const y = from + h / 2
   const fields = names.map((name, i): Field => {
@@ -255,13 +284,12 @@ function paintField(c: Canvas2D, f: Recap, field: Field, p: number, length: numb
   const { drawing, path, lengths, back, name } = field
   c.save()
   c.translate(field.x, field.y)
-  sentence(f, name).forEach((_, i, all) => {
-    // two rows of words at most, so the line keeps its room
-    if (i > 1) return
-    const half = Math.ceil(all.length / 2)
-    const text = (all.length > 2 ? [all.slice(0, half), all.slice(half)] : [[all[0]], [all[1]]])[i].join(' ')
-    say(c, text, left, words + i * size, fitSize(c, text, size, W - 2 * left, 800), { weight: 800, ink: INK, p: p - 0.35 - i * 0.2 })
-  })
+  // two rows of words, so the line keeps its room
+  const all = sentence(f, name)
+  const half = Math.ceil(all.length / 2)
+  const rows = [all.slice(0, half), all.slice(half)].map(part => part.join(' '))
+  const fits = Math.min(...rows.map(text => fitSize(c, text, size, W - 2 * left, 800)))
+  rows.forEach((text, i) => say(c, text, left, words + i * size, fits, { weight: 800, ink: INK, p: p - 0.35 - i * 0.2 }))
   const share = easeInOut(p / Math.max(1.6, length * 0.72))
   c.strokeStyle = LINE
   c.lineCap = c.lineJoin = 'round'
@@ -298,7 +326,7 @@ export function line(c: Canvas2D, f: Recap, T: Timetable, t: number, format: For
   const e = k ? easeInOut((t - startOf(T, fields[k].name) + MOVE / 2) / MOVE) : 1
   const [from, to] = [fields[Math.max(0, k - 1)], fields[k]]
   // the card: the map under the title
-  const room = tall ? { x: 34, y: top + 330, w: W - 68, h: 760 } : { x: 60, y: 404, w: W - 120, h: 470 }
+  const { room } = frame
   const whole = Math.min(room.w / (columns * W), room.h / (rows * frame.H))
   const out = easeInOut((t - end + 0.2) / 1.3)
   const zoom = Math.exp(mix(0, Math.log(whole), out))

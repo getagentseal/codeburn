@@ -1,7 +1,9 @@
 import type { Canvas2D, FactName, Format, Recap, Timetable } from '../types.js'
 import { TAU, between, clamp, easeInOut, easeOut, mix, number, plural, pop } from './math.js'
-import { addBox, bands, box, logo, say, tag, textWidth, titleSize } from './paint.js'
-import { startOf } from './timetable.js'
+import { hundred, rise } from './charts.js'
+import { addBox, bands, box, fitSize, logo, say, tag, textWidth, titleSize } from './paint.js'
+import { factsOf, startOf } from './timetable.js'
+import { verb } from './words.js'
 
 const INK = '#1a1410'
 const PILL = 92 // height of a chart
@@ -43,14 +45,15 @@ const days: Chart = (c, f, w, p) => {
   })
   c.fill()
 }
-const tools: Chart = (c, f, w, p, T) => {
-  const cell = Math.min(150, (w - 44) / f.tools.top.length)
+const tiles = (list: (f: Recap) => [id: string, label: string][]): Chart => (c, f, w, p, T) => {
+  const shown = list(f)
+  const cell = Math.min(150, (w - 44) / shown.length)
   const size = Math.max(8, Math.min(58, cell - 8))
-  f.tools.top.forEach(([id, , used], i) => {
+  shown.forEach(([id, label], i) => {
     const e = (p - i * T.sixteenth) / 0.4
     const x = 24 + i * cell
     logo(c, f, id, x, (PILL - size) / 2, size, 'tile', pop(e))
-    if (cell > 110) say(c, String(used), x + size + 7, PILL / 2 + 9, 25, { weight: 700, spacing: -0.04, ink: '#fff', opacity: clamp(e) })
+    if (cell > 110) say(c, label, x + size + 7, PILL / 2 + 9, 25, { weight: 700, spacing: -0.04, ink: '#fff', opacity: clamp(e) })
   })
 }
 const helpers: Chart = (c, f, w, p) => {
@@ -100,6 +103,12 @@ const round: Chart = (c, f, w, p) => {
   c.fill()
 }
 const model: Chart = (c, f, w, p) => bands(c, f, 0, 0, w, PILL, p)
+const growth: Chart = (c, f, w, p) => rise(c, f, { x: 34, y: 14, w: Math.min(w - 68, 900), h: PILL - 14 }, p, ['#ffb8a8', '#fff'])
+const first: Chart = (c, f, w, p) => hundred(c, f, { x: 30, y: 12, w: w - 60, h: PILL - 24 }, p, ['#ffffff50', '#fff'], 50)
+const boss: Chart = (c, f, w, p) => {
+  const text = `${f.boss!.work} ${verb(f.boss!)} the work`
+  say(c, text, 36, PILL / 2 + 14, fitSize(c, text, 42, w - 72, 650, -0.02), { weight: 650, spacing: -0.02, ink: '#fff', p })
+}
 
 const LINES: Record<FactName, { color: string; chart: Chart; text: (f: Recap) => Text }> = {
   days: {
@@ -107,11 +116,15 @@ const LINES: Record<FactName, { color: string; chart: Chart; text: (f: Recap) =>
     chart: days,
     text: f => (f.streak >= 5 ? ['Built ', `${f.streak} days in a row`, ''] : ['Built on ', `${f.days} ${plural(f.days, 'day')}`, '']),
   },
-  tools: { color: '#0a8ea6', chart: tools, text: f => ['Used ', `${f.tools.n} AI tools`, ''] },
-  helpers: { color: '#2b50ff', chart: helpers, text: f => ['Ran ', `${f.helpers} helpers`, ' at once'] },
+  growth: { color: '#d1432b', chart: growth, text: f => ['Made ', `${f.growth!.times}x the daily steps`, ` of ${f.growth!.from}`] },
+  tools: { color: '#0a8ea6', chart: tiles(f => f.tools.top.map(([id, , days]) => [id, String(days)])), text: f => ['Used ', `${f.tools.n} AI tools`, ''] },
+  main: { color: '#1a6fb5', chart: tiles(f => f.months.map(({ tool, name }) => [tool, name.slice(0, 3)])), text: f => ['Mostly in ', f.main!.name, ''] },
+  helpers: { color: '#2b50ff', chart: helpers, text: f => ['Ran ', `${number(f.helpers)} helpers`, ' at once'] },
   word: { color: '#c98200', chart: word, text: f => ['Got ', `${number(f.oneWord)} steps`, ' from one word'] },
   merged: { color: '#0e8a5c', chart: merged, text: f => ['Merged ', `${number(f.merged)} pull requests`, ''] },
+  first: { color: '#5f8a00', chart: first, text: f => ['Got ', `${f.right}% of edits`, ' right at once'] },
   round: { color: '#7b3ff2', chart: round, text: f => ['Went ', '24 hours', ` on ${f.round} days`] },
+  boss: { color: '#96356f', chart: boss, text: f => ['Talked to ', f.boss!.talk, ''] },
   model: { color: '#f25a0a', chart: model, text: f => ['Mostly with ', f.model, ''] },
 }
 
@@ -142,13 +155,12 @@ const LAYOUT: Record<'wide' | 'tall', (format: Format) => Layout> = {
   }),
 }
 
-/** The places of all lines. They shrink together when there are many. */
-function measure(c: Canvas2D, f: Recap, T: Timetable, layout: Layout, tall: boolean) {
+/** The places of all lines, for a scale of 1 or smaller. */
+function measure(c: Canvas2D, f: Recap, T: Timetable, layout: Layout, tall: boolean, scale: number) {
   const { left, right, field, line } = layout
-  const names = T.parts.filter(name => name !== 'intro' && name !== 'end')
+  const names = factsOf(T)
   const longest = Math.max(...names.map(name => textWidth(c, LINES[name].text(f).join(''), layout.size)))
-  const scale = Math.min(1, field[1] / names.length / line)
-  const room = right - left - (tall ? 0 : (PILL + 26) * scale)
+  const room = right - left - (tall ? 0 : (2.4 * PILL + 26) * scale)
   const size = Math.min(layout.size * scale, (layout.size * room) / longest)
   const height = line * scale
   const top = field[0] + (field[1] - names.length * height) / 2
@@ -157,7 +169,7 @@ function measure(c: Canvas2D, f: Recap, T: Timetable, layout: Layout, tall: bool
     const [before, strong, after] = text.map(s => textWidth(c, s, size))
     const pill = tall ? left : left + before + strong + after + 26 * scale
     const x3 = left + before + strong + textWidth(c, ' ', size)
-    return { name, text, y: top + i * height, x2: left + before, x3, pill, free: (right - pill) / scale }
+    return { name, text, y: top + i * height, x2: left + before, x3, pill }
   })
   return { scale, size, lines }
 }
@@ -169,11 +181,19 @@ export function sentences(c: Canvas2D, f: Recap, T: Timetable, t: number, format
   const end = T.end[0]
   c.fillStyle = '#f7efdf'
   c.fillRect(0, 0, W, H)
-  const { scale, size, lines } = f.once('lines ' + format.key, () => measure(c, f, T, layout, tall))
+  // large while the film plays; on the card they shrink together until all of them fit
+  const [film, card] = f.once('lines ' + format.key, () => [1, Math.min(1, layout.field[1] / factsOf(T).length / layout.line)].map(scale => measure(c, f, T, layout, tall, scale)))
+  const settle = easeInOut((t - end + 0.1) / 1.1)
+  const scale = mix(film.scale, card.scale, settle)
+  const size = mix(film.size, card.size, settle)
+  const lines = film.lines.map((line, i) => {
+    const to = card.lines[i]
+    const [y, x2, x3, pill] = [mix(line.y, to.y, settle), mix(line.x2, to.x2, settle), mix(line.x3, to.x3, settle), mix(line.pill, to.pill, settle)]
+    return { ...line, y, x2, x3, pill, free: (layout.right - pill) / scale }
+  })
 
   let shift = 0
   lines.forEach(({ name, y }, i) => (shift = i ? mix(shift, layout.middle - y, easeInOut((t - startOf(T, name) + 0.35) / 0.8)) : layout.middle - y))
-  const settle = easeInOut((t - end + 0.1) / 1.1)
   shift = mix(shift, 0, settle)
 
   lines.forEach((line, i) => {
