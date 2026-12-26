@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'fs'
-import { devNull, homedir, tmpdir } from 'os'
+import { homedir, tmpdir } from 'os'
 import { join, sep } from 'path'
 
 import { listGit, mainTips, unreachableCommits } from './yield.js'
@@ -60,7 +60,8 @@ export class Objects {
       ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))),
       HOME: this.dir, XDG_CONFIG_HOME: this.dir, LC_ALL: 'C',
       GIT_DIR: this.dir,
-      GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: devNull, GIT_ATTR_NOSYSTEM: '1',
+      // Git takes this name on Windows too, and there it refuses the one of `os.devNull`.
+      GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_ATTR_NOSYSTEM: '1',
       GIT_ALLOW_PROTOCOL: 'none', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0',
     }
   }

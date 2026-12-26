@@ -25,6 +25,8 @@ beforeAll(() => {
 })
 afterAll(() => rmSync(root, { recursive: true, force: true }))
 
+/// Windows has names that no file can have.
+const canName = (name: string) => process.platform !== 'win32' || !/[\x00-\x1f"*:<>?\\|]| $/.test(name)
 const numbered = (name: string, count: number, from = 1) => Array.from({ length: count }, (_, i) => `${name} ${from + i}`)
 let made = 0
 
@@ -294,7 +296,7 @@ describe('lines that are still on main', () => {
   it('reads files with strange names', async () => {
     const repo = new Repo()
     repo.commit('2026-01-10', { 'a.ts': ['a'] })
-    const names = ['with space.ts', 'quo"te.ts', 'back\\slash.ts', 'tab\there.ts', 'new\nline.ts', '-rf.ts', ':(top)x.ts', '*.ts', 'caf\u00e9.ts', 'cafe\u0301-2.ts', '\u65e5\u672c\u8a9e.ts', ' lead.ts', 'trail ', '@@ -1 +1 @@.ts', 'a\u0001b.ts']
+    const names = ['with space.ts', 'quo"te.ts', 'back\\slash.ts', 'tab\there.ts', 'new\nline.ts', '-rf.ts', ':(top)x.ts', '*.ts', 'caf\u00e9.ts', 'cafe\u0301-2.ts', '\u65e5\u672c\u8a9e.ts', ' lead.ts', 'trail ', '@@ -1 +1 @@.ts', 'a\u0001b.ts'].filter(canName)
     const sha = repo.commit('2026-02-10', Object.fromEntries(names.map(name => [name, numbered(name.replace(/\W/g, ''), 3)])))
     repo.commit('2026-03-10', Object.fromEntries(names.map(name => [name, numbered(name.replace(/\W/g, ''), 2)])))
     expect((await read(repo, [sha])).of(sha)).toEqual([names.length * 3, names.length * 2])
@@ -758,7 +760,7 @@ describe('lines that are still on main', () => {
   it.each([['on main'], ['in a pull request that was squashed'], ['in the squashed branch that made the change']])('gives lines back to who wrote them when a change of them was reverted %s', async where => {
     const repo = new Repo()
     const others = repo.commit('2026-01-10', { 'a.ts': numbered('o', 10) })
-    const sha = repo.commit('2026-02-10', { 'a.ts': [...numbered('o', 10), ...numbered('a', 10)], 'raw name\t.ts': ['x'] })
+    const sha = repo.commit('2026-02-10', { 'a.ts': [...numbered('o', 10), ...numbered('a', 10)], [canName('raw name\t.ts') ? 'raw name\t.ts' : 'raw name.ts']: ['x'] })
     if (where !== 'on main') repo.git(['switch', '-q', '-c', 'feat'])
     repo.commit('2026-03-09', { 'b.ts': ['b'] })
     const change = repo.commit('2026-03-10', { 'a.ts': [...numbered('o', 6), ...numbered('new', 4), 'mine', ...numbered('a', 7, 4)] })
