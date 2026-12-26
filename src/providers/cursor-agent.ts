@@ -170,9 +170,16 @@ function transcriptStem(transcriptPath: string): string {
   return name
 }
 
+// T3 Code writes agent-<uuid>/agent-<uuid>.jsonl. Cursor's store and
+// IDE index the same conversation by the bare UUID.
+function transcriptId(name: string): string | null {
+  const id = name.replace(/^agent-/i, '')
+  return UUID_LIKE.test(id) ? id : null
+}
+
 function toConversationId(transcriptPath: string): string {
-  const filename = transcriptStem(transcriptPath)
-  if (filename.length === 36 && UUID_LIKE.test(filename)) return filename
+  const id = transcriptId(transcriptStem(transcriptPath))
+  if (id) return id
   return createHash('sha1').update(transcriptPath).digest('hex').slice(0, 16)
 }
 
@@ -193,8 +200,8 @@ async function appendTranscriptSources(
       continue
     }
 
-    // Composer 2 format: UUID subdirectories with .jsonl files
-    if (transcript.isDirectory() && UUID_LIKE.test(transcript.name)) {
+    // Composer 2 and agent-prefixed transcript directories.
+    if (transcript.isDirectory() && transcriptId(transcript.name)) {
       const subdir = join(scanDir, transcript.name)
       const subEntries = await readdir(subdir, { withFileTypes: true }).catch(() => [])
       const transcriptFilesByStem = new Map<string, { jsonl?: string; txt?: string }>()
@@ -228,13 +235,12 @@ async function appendTranscriptSources(
 
       for (const files of transcriptFilesByStem.values()) {
         const selectedName = files.jsonl ?? files.txt
-        if (selectedName) {
-          sources.push({
-            path: join(subdir, selectedName),
-            project: projectId,
-            provider: 'cursor-agent',
-          })
-        }
+        if (!selectedName) continue
+        const path = join(subdir, selectedName)
+        // An agent export can appear before its first write. Until then
+        // leave the matching store eligible for discovery.
+        if (/^agent-/i.test(transcript.name) && !(await stat(path).catch(() => null))?.size) continue
+        sources.push({ path, project: projectId, provider: 'cursor-agent' })
       }
     }
   }
