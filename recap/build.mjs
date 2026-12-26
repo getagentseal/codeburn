@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { fillPage } from './fill.mjs'
@@ -40,9 +41,10 @@ async function bundle(entry, define = {}) {
 const font = createRequire(import.meta.url).resolve('@fontsource-variable/geist/files/geist-latin-wght-normal.woff2')
 const css = read('src/page/page.css').replace('__FONT__', () => base64('font/woff2', readFileSync(font)))
 const inPage = js => js.replaceAll('</script', '<\\/script')
-function write(name, html) {
-  writeFileSync(at(`dist/${name}`), html)
-  console.log(`dist/${name}`, Math.round(html.length / 1024), 'KB')
+function write(path, html) {
+  mkdirSync(dirname(at(path)), { recursive: true })
+  writeFileSync(at(path), html)
+  console.log(path, Math.round(html.length / 1024), 'KB')
 }
 
 const [worker, people] = await Promise.all([bundle('src/sound/worker.ts'), bundle('fixtures/people.ts')])
@@ -51,10 +53,9 @@ const parts = { __CSS__: css, __JS__: inPage(main) }
 const page = read('src/page/page.html').replace(/__(CSS|JS)__/g, name => parts[name])
 const { PEOPLE } = await import(base64('text/javascript', people))
 
-mkdirSync(at('dist'), { recursive: true })
-write('recap.html', page)
-write('sample.html', fillPage(page, PEOPLE.year))
+write('../dist/recap.html', page) // where the CLI looks for it
+write('dist/sample.html', fillPage(page, PEOPLE.year))
 if (process.argv.includes('--test')) {
   const stage = inPage(await bundle('test/browser/stage.ts'))
-  write('stage.html', `<!doctype html><meta charset="utf-8"><style>${css}</style><script type="module">${stage}</script>`)
+  write('dist/stage.html', `<!doctype html><meta charset="utf-8"><style>${css}</style><script type="module">${stage}</script>`)
 }

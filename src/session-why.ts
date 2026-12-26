@@ -659,7 +659,7 @@ const STILL_RUNNING_MS = 10 * 60_000
 
 // ── the view model ──────────────────────────────────────────────────────
 
-const SYSTEM_PROMPT = /^\s*(<task-notification|<command-|<local-command|<system-reminder|<bash-|Another Claude session sent|\[Request interrupted|Caveat:)/
+export const SYSTEM_PROMPT = /^\s*(<task-notification|<command-|<local-command|<system-reminder|<bash-|Another Claude session sent|\[Request interrupted|Caveat:)/
 const USER_STOP = /doesn't want to proceed|Request interrupted|was rejected/
 
 function promptOf(text: string, system: boolean): WhyTurn['prompt'] {

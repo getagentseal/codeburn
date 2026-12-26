@@ -2122,6 +2122,16 @@ export function getShortModelName(model: string): string {
   return name
 }
 
+let publicNames: Set<string> | undefined
+
+/// False for a display name that only this person's setup can have produced, such as a private deployment.
+export function isPublicModelName(name: string): boolean {
+  publicNames ??= new Set([...Object.values(SHORT_NAMES), ...Object.values(autoModelNames)])
+  return publicNames.has(name)
+    || Object.values(CLAUDE_FAMILY).some(family => name.startsWith(`${family} `) && /^\d+(\.\d+)?$/.test(name.slice(family.length + 1)))
+    || pricingCache.has(name.toLowerCase().replaceAll(' ', '-'))
+}
+
 // --- Billing routes ---------------------------------------------------------
 //
 // The same model can be billed through more than one door: Claude through
@@ -2286,6 +2296,12 @@ export function modelRowKey(model: string, route?: string | null): string {
   if (!suffix) return getShortModelName(model)
   const name = getShortModelName(getModelRoute(model)?.baseModel ?? model)
   return `${name} ${suffix}`
+}
+
+/// A model row key without the door it was billed through: "Haiku 4.5 (Bedrock us)" is "Haiku 4.5".
+export function withoutRoute(rowKey: string): string {
+  const route = ROUTES.find(({ label }) => rowKey.endsWith(')') && rowKey.includes(` (${label}`))
+  return route ? rowKey.slice(0, rowKey.lastIndexOf(` (${route.label}`)) : rowKey
 }
 
 /// Provider-first display name. Local labels win (Cursor estimated suffixes,

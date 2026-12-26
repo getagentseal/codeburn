@@ -57,6 +57,7 @@ import {
   uninstallAntigravityStatusLineHook,
 } from './antigravity-statusline.js'
 import { getProjectLinksConfigHash, knownOriginKeys, originRepoName, projectLinkFolder, setProjectLinks } from './git-origin.js'
+import { RECAP_PERIODS } from './recap-types.js'
 import { clearPlan, readConfig, readPlan, readPlans, saveConfig, savePlan, getConfigFilePath, setIncludeGatewayInTotals, gatewayIncludedInTotals, type CodeburnConfig, type Plan, type PlanId, type PlanProvider } from './config.js'
 import { clampResetDay, copilotCreditsNote, getPlanUsageOrNull, getPlanUsages, type PlanUsage } from './plan-usage.js'
 import { getPresetPlan, isPlanId, isPlanProvider, PLAN_IDS, PLAN_PROVIDERS, planDisplayName } from './plans.js'
@@ -3193,6 +3194,23 @@ program
       process.stderr.write(`codeburn: unknown --format "${opts.format}". Choose table, markdown, json, or csv.\n`)
       process.exit(1)
     }
+  })
+
+program
+  .command('recap')
+  .description('Your year or your last 30 days with AI as a card, a short film and a ready-made post')
+  .option('-p, --period <period>', `What it covers: ${RECAP_PERIODS.join(', ')} (a year needs more than a month of history)`, 'year')
+  .option('--port <number>', 'Port to listen on (falls back to a free port if taken)', parseInteger, 4748)
+  .option('--no-open', 'Do not open the browser automatically')
+  .action(async (opts) => {
+    if (!RECAP_PERIODS.includes(opts.period)) {
+      process.stderr.write(`codeburn recap: unknown period "${opts.period}". Valid values: ${RECAP_PERIODS.join(', ')}.\n`)
+      process.exit(1)
+    }
+    const { runRecap } = await import('./recap-page.js')
+    await syncCursor('all', true)
+    await loadPricing()
+    process.exitCode = await runRecap(opts)
   })
 
 program

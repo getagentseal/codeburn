@@ -16,6 +16,8 @@ Run `codeburn` for the dashboard, or use a subcommand below. Most commands also 
 | `codeburn report -p all` | Every recorded session |
 | `codeburn report --from 2026-04-01 --to 2026-04-10` | An exact date range |
 | `codeburn report --format json` | Full dashboard data as JSON, printed to stdout |
+| `codeburn recap` | Your year with AI as a card, a short film with music and a ready-made post, in the browser. Nothing is uploaded, and no project, session title or prompt is in it |
+| `codeburn recap -p 30days` | The same for the last 30 days (also what you get while your history is shorter than a month) |
 | `codeburn report --refresh 60` | Auto-refresh every 60s (the minimum and default; `--refresh 0` disables) |
 
 **Status & export**

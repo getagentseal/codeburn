@@ -81,6 +81,8 @@ All four read the same files on your disk, so they show the same numbers, allowi
 
 The same numbers are in your browser with `codeburn web`, and in the terminal with `codeburn`.
 
+`npx codeburn recap` turns your year, or your last 30 days, into a card, a short film with music and a ready-made post. You pick the style and the size. Nothing is uploaded, and it never shows a project name, a session title or a prompt.
+
 ## Understand it
 
 Every number in the app is clickable. Click today's total and you land on Sessions, one row per session with its project, its model, its tokens and its cost. Click a row and you get the turns inside it, so you can see which part of the work was expensive.

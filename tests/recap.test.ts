@@ -1,0 +1,211 @@
+import { request, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+
+import { afterEach, describe, expect, it } from 'vitest'
+
+import { toDateString, type DailyEntry } from '../src/daily-cache.js'
+import { setModelAliases, setPriceOverrides } from '../src/models.js'
+import { buildRecap, recapRange } from '../src/recap.js'
+import { createRecapServer } from '../src/recap-page.js'
+import type { ParsedApiCall, ProjectSummary, SessionSummary } from '../src/types.js'
+
+const NOW = new Date(2026, 11, 20, 13)
+const at = (day: number, hour = 9, minute = 0) => new Date(2026, 11, day, hour, minute)
+const daysAgo = (n: number, now = NOW) => toDateString(new Date(now.getFullYear(), now.getMonth(), now.getDate() - n))
+
+const model = (calls: number) => ({ calls }) as DailyEntry['models'][string]
+function day(date: string, models: Record<string, number> = { 'Opus 5.5': 10 }, tool = 'claude'): DailyEntry {
+  const calls = Object.values(models).reduce((sum, n) => sum + n, 0)
+  return {
+    date,
+    calls,
+    editTurns: 4,
+    oneShotTurns: 3,
+    models: Object.fromEntries(Object.entries(models).map(([name, n]) => [name, model(n)])),
+    providers: { [tool]: { calls, cost: 0, savingsUSD: 0 } },
+  } as unknown as DailyEntry
+}
+const lastDays = (n: number, now = NOW) => Array.from({ length: n }, (_, i) => day(daysAgo(n - 1 - i, now)))
+
+const call = (time: Date, over: Partial<ParsedApiCall> = {}) =>
+  ({ provider: 'claude', model: 'claude-opus-5-5', timestamp: time.toISOString(), tools: [], bashCommands: [], costUSD: 0, ...over }) as ParsedApiCall
+const turn = (userMessage: string, times: Date[], over: Partial<ParsedApiCall> = {}) => ({
+  userMessage,
+  timestamp: times[0]!.toISOString(),
+  assistantCalls: times.map(time => call(time, over)),
+})
+const session = (sessionId: string, turns: ReturnType<typeof turn>[], over: Partial<SessionSummary> = {}) =>
+  ({ sessionId, project: 'secret-client', title: 'Secret title', turns, ...over }) as unknown as SessionSummary
+const project = (...sessions: SessionSummary[]): ProjectSummary[] =>
+  [{ project: 'secret-client', projectPath: '/work/secret-client', sessions }] as unknown as ProjectSummary[]
+const helper = (id: string, parent: string, times: Date[]) => session(id, [turn('do it', times)], { isSidechain: true, parentSessionId: parent })
+const facts = (projects: ProjectSummary[]) => buildRecap(lastDays(30), projects, 'year', NOW)!
+
+describe('the days of a recap', () => {
+  it('is the year when there is more than a month of history', () => {
+    const recap = buildRecap(lastDays(80), [], 'year', NOW)!
+    expect(recap.facts).toMatchObject({ year: 2026, span: 80, days: 80 })
+  })
+
+  it('is the last 30 days for a short history, and when asked for', () => {
+    expect(buildRecap(lastDays(12), [], 'year', NOW)!.facts.span).toBe(12)
+    expect(buildRecap(lastDays(80), [], '30days', NOW)!.facts.span).toBe(30)
+    expect(recapRange('30days', NOW).start).toEqual(new Date(2026, 10, 21))
+  })
+
+  it('stays with the old year until the end of January', () => {
+    const now = new Date(2027, 0, 12, 13)
+    expect(recapRange('year', now).start).toEqual(new Date(2026, 0, 1))
+    const recap = buildRecap(lastDays(80, now), [], 'year', now)!
+    expect(recap.facts.year).toBe(2026)
+    expect(recap.days.at(-1)![0]).toBe('2026-12-31')
+    expect(recapRange('year', new Date(2027, 1, 1)).start).toEqual(new Date(2027, 0, 1))
+  })
+
+  it('is nothing without usage', () => {
+    expect(buildRecap([], [], 'year', NOW)).toBeNull()
+    expect(buildRecap([day('2026-03-02'), day('2026-03-09')], [], 'year', NOW)).toBeNull()
+  })
+
+  it('counts the streak up to the last day and names the last day off', () => {
+    const days = lastDays(60).filter(({ date }) => date !== daysAgo(20))
+    const recap = buildRecap(days, [], 'year', NOW)!
+    expect(recap.facts).toMatchObject({ span: 60, days: 59, streak: 20, lastOff: daysAgo(20) })
+    expect(recap.days.find(([date]) => date === daysAgo(20))).toEqual([daysAgo(20), 0, ''])
+  })
+
+  it('does not call an old day off the last one after a break', () => {
+    const days = lastDays(60).filter(({ date }) => date !== daysAgo(20) && date < daysAgo(3))
+    expect(buildRecap(days, [], 'year', NOW)!.facts).toMatchObject({ streak: 16 })
+    expect(buildRecap(days, [], 'year', NOW)!.facts.lastOff).toBeUndefined()
+  })
+})
+
+describe('models and tools', () => {
+  afterEach(() => {
+    setPriceOverrides({})
+    setModelAliases({})
+  })
+
+  it('names only models that everybody knows, also when a private one has a price or an alias', () => {
+    setPriceOverrides({ 'acme-internal-coder': { input: 1, output: 2 } })
+    setModelAliases({ 'my-coder': 'acme-internal-coder' })
+    const days = lastDays(9)
+    days[8] = day(daysAgo(0), { 'acme-internal-coder': 90, 'Haiku 4.5 (Bedrock us)': 5, 'Opus 5.5': 1 })
+    const recap = buildRecap(days, [], 'year', NOW)!
+    expect(recap.weeks).toEqual([
+      [daysAgo(8), { 'Opus 5.5': 20 }],
+      [daysAgo(6), { 'Opus 5.5': 61, Others: 90, 'Haiku 4.5': 5 }],
+    ])
+    expect(recap.facts).toMatchObject({ model: 'Opus 5.5', modelDays: 9 })
+    expect(JSON.stringify(recap)).not.toContain('acme')
+  })
+
+  it('puts the models that are used less together by family', () => {
+    const days = lastDays(7)
+    days[6] = day(daysAgo(0), {
+      'Opus 5.5': 900, 'Sonnet 5.5': 500, 'Fable 5.2': 400, 'Opus 5': 90, 'Opus 5.6': 80, 'GPT-5.5': 70, 'GPT-5.4': 60, 'Haiku 4.5': 50, 'Gemini 2.5 Pro': 5, 'o3': 4,
+    })
+    const recap = buildRecap(days, [], 'year', NOW)!
+    expect(recap.weeks.at(-1)![1]).toEqual({ 'Opus 5.5': 960, 'Sonnet 5.5': 500, 'Fable 5.2': 400, 'Other Opus': 170, GPT: 130, 'Haiku 4.5': 50, Others: 9 })
+  })
+
+  it('draws a long history with few points and skips the time without work', () => {
+    const days = lastDays(300).filter(({ date }) => date > daysAgo(100) || date < daysAgo(200))
+    const { weeks } = buildRecap(days, [], 'year', NOW)!
+    expect(weeks.length).toBeLessThanOrEqual(12)
+    expect(weeks.every(([, models]) => models['Opus 5.5']! > 0)).toBe(true)
+  })
+
+  it('counts the days of each tool, but not a gateway in front of them', () => {
+    const days = [...lastDays(9).slice(0, 8), day(daysAgo(0), { 'GPT-5.5': 3 }, 'codex')]
+    days[0]!.providers['vercel-gateway'] = { calls: 500, cost: 0, savingsUSD: 0 }
+    const { tools } = buildRecap(days, [], 'year', NOW)!.facts
+    expect(tools.n).toBe(2)
+    expect(tools.top.map(([id, , n]) => [id, n])).toEqual([['claude', 8], ['codex', 1]])
+    expect(tools.main[daysAgo(0)]).toBe('codex')
+    expect(tools.main[daysAgo(8)]).toBe('claude')
+  })
+})
+
+describe('what happened in the sessions', () => {
+  it('counts helpers that work at the same moment and ends one after a long pause', () => {
+    const recap = facts(project(
+      session('main', [turn('go', [at(10)])]),
+      helper('a', 'main', [at(10, 9, 1), at(10, 9, 5), at(10, 9, 50)]),
+      helper('b', 'main', [at(10, 9, 2), at(10, 9, 4)]),
+      helper('c', 'main', [at(10, 9, 30), at(10, 9, 31)]),
+    ))
+    expect(recap.facts.helpers).toBe(2)
+    expect(recap.helperDay).toBe('2026-12-10')
+  })
+
+  it('joins a helper that worked in two projects', () => {
+    const parts = [helper('a', 'main', [at(10, 9, 1), at(10, 9, 5)]), helper('a', 'main', [at(10, 9, 2), at(10, 9, 4)])]
+    expect(facts([...project(parts[0]!), ...project(parts[1]!)]).facts.helpers).toBe(1)
+  })
+
+  it('credits a prompt of one word with its own steps and those of the helpers it started', () => {
+    const { word, oneWord } = facts(project(
+      session('main', [
+        turn('Please plan the work', [at(10, 8)]),
+        turn('Continue.', [at(10, 9), at(10, 9, 10)]),
+        turn('<task-notification>done</task-notification>', [at(10, 10, 5)]),
+        turn('This session is being continued from a previous conversation.', [at(10, 10, 20)]),
+        turn('Now something else', [at(10, 11), at(10, 11, 1), at(10, 11, 2)]),
+      ]),
+      helper('before', 'main', [at(10, 8, 30), at(10, 9, 5)]),
+      helper('started', 'main', [at(10, 9, 20), at(10, 11, 40)]),
+    )).facts
+    expect(oneWord).toBe(6)
+    expect(word).toEqual({ date: '2026-12-10', steps: 6, half: [3, 0, 2, 0, 0, 1] })
+  })
+
+  it('finds days around the clock, the busiest hour and shell commands', () => {
+    const everyHour = Array.from({ length: 24 }, (_, hour) => at(12, hour))
+    const recap = facts(project(session('main', [turn('go', everyHour), turn('more', [at(12, 15, 30), at(13, 15)], { tools: ['Bash', 'Read', 'Bash'] })])))
+    expect(recap.roundDays).toEqual(['2026-12-12'])
+    expect(recap.facts).toMatchObject({ round: 1, peak: 15, commands: 4 })
+    expect(recap.hours[15]).toBe(3)
+  })
+
+  it('says who the person talks to only when helpers of another kind do most of the work', () => {
+    const minutes = [1, 2, 3, 4, 5, 6].map(minute => at(10, 9, minute))
+    const talk = session('main', minutes.slice(1).map((time, i) => turn(`prompt ${i}`, [time], { model: 'claude-fable-5-2' })))
+    const scripts = minutes.map((time, i) => session(`script-${i}`, [turn('run', [time], { provider: 'codex', model: 'gpt-5.5' })]))
+    const work = [helper('a', 'main', minutes), helper('b', 'main', minutes)]
+    expect(facts(project(talk, ...scripts, ...work)).facts.boss).toEqual({ talk: 'Fable', work: 'Opus' })
+    expect(facts(project(talk, ...scripts)).facts.boss).toBeUndefined()
+  })
+
+  it('leaves out sessions before the first day of the recap', () => {
+    const recap = buildRecap(lastDays(5), project(session('old', [turn('go', [at(2)])])), 'year', NOW)!
+    expect(recap.hours.every(n => n === 0)).toBe(true)
+  })
+
+  it('never carries a project, a title, a path or a prompt', () => {
+    const recap = facts(project(session('main', [turn('Codename', [at(10), at(10, 9, 5)])])))
+    expect(recap.facts.oneWord).toBe(2)
+    expect(JSON.stringify(recap)).not.toMatch(/secret|codename|\/work|title|main-session/i)
+  })
+})
+
+describe('the page', () => {
+  let server: Server | undefined
+  afterEach(() => server?.close())
+  const get = (path: string, host: string) => new Promise<[number, string]>((resolve, reject) => {
+    const { port } = server!.address() as AddressInfo
+    request({ host: '127.0.0.1', port, path, headers: { host } }, res => {
+      let body = ''
+      res.on('data', chunk => { body += chunk }).on('end', () => resolve([res.statusCode!, body]))
+    }).on('error', reject).end()
+  })
+
+  it('is served to this computer and not to a website that points its name here', async () => {
+    server = createRecapServer('<p>recap</p>')
+    await new Promise<void>(resolve => server!.listen(0, '127.0.0.1', resolve))
+    expect(await get('/', '127.0.0.1')).toEqual([200, '<p>recap</p>'])
+    expect(await get('/', 'evil.example')).toEqual([403, ''])
+    expect(await get('/other', 'localhost')).toEqual([404, ''])
+  })
+})

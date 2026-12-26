@@ -70,6 +70,7 @@ src/data/           Bundled litellm pricing snapshot
 tests/              vitest specs
 mac/                Swift menubar app
 gnome/              GNOME shell extension
+recap/              The page behind `codeburn recap`
 scripts/            Build helpers (litellm bundle)
 ```
 
