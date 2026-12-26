@@ -1,6 +1,7 @@
 import type { Canvas2D, FactName, Format, PartName, Recap, Timetable } from '../types.js'
 import { TAU, clamp, css, easeInOut, easeOut, mix, pop, ramp } from './math.js'
 import { bands, box, dot, fitSize, logo, say, tag } from './paint.js'
+import { startOf } from './timetable.js'
 import { brief, heading, sentence } from './words.js'
 
 interface Area {
@@ -98,7 +99,7 @@ const fan: Picture = (c, f, { x, y, w, h }, p) => {
   c.restore()
   c.fillStyle = '#ffd02e'
   dot(c, from.x, from.y, radius * 1.5 * pop(p / 0.4))
-  for (let i = 0; i < n; i++) dot(c, x + w - radius * 1.4, y + gap * (i + 0.5), radius * pop((p - 1.05 - i * 0.02) / 0.35))
+  for (let i = 0; i < n; i++) dot(c, x + w - radius * 1.4, y + gap * (i + 0.5), radius * pop((p - 1.05 - i * Math.min(0.02, 0.8 / n)) / 0.35))
 }
 
 /** One dot for every step, as far as anybody can see single dots. */
@@ -234,7 +235,6 @@ function hang({ W, H, tall, top }: Format, n: number): Area[] {
 export function posters(c: Canvas2D, f: Recap, T: Timetable, t: number, format: Format) {
   const { W, H, tall, top } = format
   const names = T.parts.filter((name): name is Exclude<PartName, 'end'> => name !== 'end')
-  const startOf = (name: PartName) => T[name]![0]
   const within = ({ x, y, w, h }: Area, radius: number, paint: () => void) => {
     c.save()
     c.translate(x, y)
@@ -244,11 +244,11 @@ export function posters(c: Canvas2D, f: Recap, T: Timetable, t: number, format: 
     c.restore()
   }
   const show = (name: FactName | 'intro', x: number) =>
-    within({ x, y: 0, w: W, h: H }, 0, () => paintPoster(c, f, name, W, H, t - startOf(name), top, top))
-  const end = startOf('end')
+    within({ x, y: 0, w: W, h: H }, 0, () => paintPoster(c, f, name, W, H, t - startOf(T, name), top, top))
+  const end = startOf(T, 'end')
   if (t < end) {
-    const i = Math.max(0, names.findLastIndex(name => t >= startOf(name) - PUSH / 2))
-    const pushed = i ? easeInOut((t - startOf(names[i]) + PUSH / 2) / PUSH) : 1
+    const i = Math.max(0, names.findLastIndex(name => t >= startOf(T, name) - PUSH / 2))
+    const pushed = i ? easeInOut((t - startOf(T, names[i]) + PUSH / 2) / PUSH) : 1
     if (pushed < 1) show(names[i - 1], -W * pushed)
     show(names[i], W * (1 - pushed))
     return
@@ -269,10 +269,11 @@ export function posters(c: Canvas2D, f: Recap, T: Timetable, t: number, format: 
     if (e > 0) within({ ...places[i], y: y + (1 - e) * (H - y) }, 10, () => paintSmall(c, f, name, w, h))
   })
   const last = facts[facts.length - 1]
-  if (back < 1) {
+  const seen = 1 - 3 * back
+  if (seen > 0) {
     const to = places[facts.length - 1]
     const [w, h] = [mix(W, to.w, back), mix(H, to.h, back)]
-    c.globalAlpha = clamp((1 - back) * 3)
+    c.globalAlpha = seen
     within({ x: to.x * back, y: to.y * back, w, h }, 10 * back, () => paintPoster(c, f, last, w, h, 9, top * (1 - back), top * (1 - back)))
     c.globalAlpha = 1
   }

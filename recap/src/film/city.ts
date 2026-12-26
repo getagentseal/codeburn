@@ -122,12 +122,14 @@ export function city(c: Canvas2D, f: Recap, T: Timetable, t: number, format: For
   const view = cameraAt(t, u, back, tip, rows, whole, layout.follow)
   c.drawImage(cells.shot(width, heightOf(format, width), view, GROUND, list), 0, 0, W, H)
 
-  headline(c, f, T, t, layout.headline)
+  // on a wide picture the logos stand beside the first line
+  const free = !tall && T.tools && t >= T.tools[0] ? leftOf(f, layout.tools) - layout.headline.x - 32 : layout.headline.room
+  headline(c, f, T, t, layout.headline, free)
   if (T.tools) toolRow(c, f, T, t, layout.tools)
   if (t > end + 0.9) summary(c, f, t - end - 0.9, format, layout)
 }
 
-function headline(c: Canvas2D, f: Recap, T: Timetable, t: number, { x, y, step, size, room }: Layout['headline']) {
+function headline(c: Canvas2D, f: Recap, T: Timetable, t: number, { x, y, step, size, room }: Layout['headline'], free: number) {
   const year: [string, string] = [`${f.days} ${plural(f.days, 'day')}.`, f.streak >= 5 ? `${f.streak} in a row.` : '']
   const lines: Record<PartName, [first: string, second: string]> = {
     intro: [f.title, 'with AI.'],
@@ -146,15 +148,16 @@ function headline(c: Canvas2D, f: Recap, T: Timetable, t: number, { x, y, step, 
     const leave = next ? between(t, startOf(T, next) - 0.28, startOf(T, next) + 0.1) : 0
     if (p < 0 || leave >= 1) return
     const [first, second] = lines[name]
-    const fits = (text: string) => fitSize(c, text, size, room, 800)
-    say(c, first, x, y, fits(first), { weight: 800, ink: INK, p, leave })
-    if (second) say(c, second, x, y + step, fits(second), { weight: 800, ink: '#f0430f', p: p - (name === 'days' ? 1.06 : 0.16), leave })
+    say(c, first, x, y, fitSize(c, first, size, free, 800), { weight: 800, ink: INK, p, leave })
+    if (second) say(c, second, x, y + step, fitSize(c, second, size, room, 800), { weight: 800, ink: '#f0430f', p: p - (name === 'days' ? 1.06 : 0.16), leave })
   })
 }
 
-function toolRow(c: Canvas2D, f: Recap, T: Timetable, t: number, { right, y, tile, step }: Layout['tools']) {
+const leftOf = (f: Recap, { right, tile, step }: Layout['tools']) => right + step - tile - f.tools.top.length * step
+function toolRow(c: Canvas2D, f: Recap, T: Timetable, t: number, place: Layout['tools']) {
+  const { right, y, tile, step } = place
   const list = f.tools.top
-  const left = right + step - tile - list.length * step
+  const left = leftOf(f, place)
   const p = t - startOf(T, 'tools') - 0.3
   list.forEach(([id, , days], i) => {
     const e = (p - i * T.sixteenth) / 0.4

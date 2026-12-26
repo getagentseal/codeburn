@@ -1,5 +1,5 @@
 import type { Canvas2D, FactName, Format, PartName, Recap, Timetable } from '../types.js'
-import { TAU, clamp, css, easeInOut, easeOut, mix, number, plural, ramp } from './math.js'
+import { TAU, chance, clamp, css, easeInOut, easeOut, mix, number, plural, ramp } from './math.js'
 import { fitSize, say, tag } from './paint.js'
 import { brief, heading } from './words.js'
 
@@ -36,12 +36,6 @@ const FIRE = ['#fff0b8', '#ffc02e', '#ff7a1f', '#ff4418']
 /** Seconds that a spark needs from one place to the next, and by how much the last one starts later. */
 const FLIGHT = 0.6
 const SPREAD = 0.35
-
-/** 0 to 1, always the same for the same spark. */
-const chance = (i: number, salt = 0) => {
-  const x = Math.sin(i * 127.1 + salt * 311.7) * 43758.5453
-  return x - Math.floor(x)
-}
 
 /** Even dots, as far apart as needed to fill a shape with at most `most` of them, from left to right. */
 function fill({ x, y, w, h }: Area, most: number, colorAt: (x: number, y: number) => string | undefined): Spark[] {
@@ -111,7 +105,7 @@ function logos(f: Recap, { x, y, w, h }: Area): Place {
 
 /** One comet for each helper, all on their way at the same time. */
 function comets(f: Recap, { x, y, w, h }: Area): Place {
-  const n = f.helpers
+  const n = Math.min(f.helpers, COUNT / 10) // with more, a tail would be too short to see
   const rings = Math.ceil(n / 14)
   const each = Math.floor(COUNT / n)
   return (i, p) => {
@@ -165,16 +159,17 @@ function clock(f: Recap, { x, y, w, h }: Area): Place {
   return i => list[i]
 }
 
-/** The whole year: a column of sparks for each day, or for a few days together. */
-function skyline(f: Recap, { x, y, w, h }: Area): Spark[] {
+/** The whole year: a column of sparks for each day, or for a few days together. Never more than `most` sparks, the title needs the others. */
+function skyline(f: Recap, { x, y, w, h }: Area, most: number): Spark[] {
   const columns = Math.min(f.all.length, Math.floor(w / 9))
   const gap = Math.min(w / columns, 26)
   const sums = Array.from({ length: columns }, () => 0)
   f.all.forEach(([, steps], i) => (sums[Math.floor((i / f.all.length) * columns)] += steps))
-  const most = Math.max(1, ...sums)
-  const rows = Math.floor(h / gap)
+  const highest = Math.max(1, ...sums)
+  const full = sums.reduce((a, b) => a + b, 0) / highest // that many columns of full height
+  const rows = Math.floor(Math.min(h / gap, (most - columns) / Math.max(1, full)))
   return sums.flatMap((sum, i) =>
-    Array.from({ length: sum ? Math.max(1, Math.round((sum / most) * rows)) : 0 }, (_, row) => ({ x: x + (i + 0.5) * gap, y: y + h - (row + 0.5) * gap, r: gap * 0.3, color: css(ramp([...FIRE].reverse(), row / rows)) })),
+    Array.from({ length: sum ? Math.max(1, Math.round((sum / highest) * rows)) : 0 }, (_, row) => ({ x: x + (i + 0.5) * gap, y: y + h - ((row + 0.5) * h) / rows, r: gap * 0.3, color: css(ramp([...FIRE].reverse(), row / rows)) })),
   )
 }
 
@@ -205,9 +200,11 @@ function plan(f: Recap, T: Timetable, format: Format): Plan {
     },
     days: start => {
       show(start, spell(String(f.days), wide, SILVER))
-      const isStreak = f.streak >= 5
-      if (isStreak) show(half(T.days), spell(String(f.streak), wide, FIRE))
-      return isStreak ? [[`${plural(f.days, 'day')} of building,`, 0.1], [`${f.streak} in a row.`, T.days[1] / 2]] : [[`${plural(f.days, 'day')} of building.`, 0.1]]
+      if (f.streak < 5) return [[`${plural(f.days, 'day')} of building.`, 0.1]]
+      const turn = half(T.days)
+      show(turn, spell(String(f.streak), wide, FIRE))
+      words.push({ from: start, to: turn, lines: [['days of building.', 0.1]] })
+      return [['days in a row.', turn - start + 0.1]]
     },
     tools: start => {
       show(start, logos(f, wide))
@@ -238,7 +235,7 @@ function plan(f: Recap, T: Timetable, format: Format): Plan {
     },
     end: start => {
       const { title, year } = cardOf(format)
-      const days = skyline(f, year)
+      const days = skyline(f, year, COUNT * 0.6)
       const name = spell(heading(f).head.join(' '), title, FIRE, COUNT - days.length)
       show(start, i => (i < days.length ? days[i] : name(i - days.length, 0)))
       return []

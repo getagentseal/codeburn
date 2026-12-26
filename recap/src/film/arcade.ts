@@ -1,5 +1,5 @@
 import type { Canvas2D, FactName, Format, PartName, Recap, Timetable } from '../types.js'
-import { clamp, css, easeInOut, easeOut, mix, number, plural, ramp, short } from './math.js'
+import { chance, clamp, css, easeInOut, easeOut, mix, number, plural, ramp, short } from './math.js'
 import { tag } from './paint.js'
 import { lengthOf, sizeFor, sprite, write } from './pixels.js'
 import { startOf } from './timetable.js'
@@ -40,10 +40,6 @@ function screenOf({ key, W, H, top }: Format): Screen {
   return { c: screens.get(key)!, w, h, top: top / PIXEL, bottom: h - top / PIXEL }
 }
 
-const chance = (i: number) => {
-  const x = Math.sin(i * 127.1) * 43758.5453
-  return x - Math.floor(x)
-}
 const hero = (c: Canvas2D, x: number, y: number, step: number, color = ORANGE, size = 1) =>
   sprite(c, [...HEAD, ...(step < 0 ? STAND : STEPS[Math.floor(step) % 2])], x, y - TALL * size, { o: color, d: '#00000055', k: '#1c1038', w: WHITE, b: '#3a4ad8' }, size)
 
@@ -255,8 +251,8 @@ export function arcade(c: Canvas2D, f: Recap, T: Timetable, t: number, format: F
     const run = Math.max(0, t - T.days[0] + 0.5)
     const moved = run * SPEED - w * HERO
     const under = (x: number) => ground.heightAt(x + moved)
-    const isRound = name === 'round'
-    sky(screen, isRound ? (NOON + easeInOut(p / length) * f.round) % 1 : NOON, moved)
+    const isRound = name === 'round' // two days at most: a sky that flashes can make people ill
+    sky(screen, isRound ? (NOON + easeInOut(p / length) * Math.min(f.round, 2)) % 1 : NOON, moved)
     soil(screen, under)
     const most = w > 200 ? 4 : 3
     const top = screen.top + 12 + 18 * most + 6

@@ -16,7 +16,7 @@ interface Network {
   link: (title: string, text: string) => string
 }
 interface Options {
-  facts: Recap
+  getFacts: () => Recap
   fileName: string
   getPicture: () => Promise<Blob>
   getVideo: (onProgress: Progress) => Promise<Blob>
@@ -63,13 +63,13 @@ async function copyPicture(file: Promise<Blob>) {
   }
 }
 
-export function createSharePanel({ facts, fileName, getPicture, getVideo, dropVideo, stopFilm, needsTall }: Options) {
+export function createSharePanel({ getFacts, fileName, getPicture, getVideo, dropVideo, stopFilm, needsTall }: Options) {
   const textField = $<HTMLTextAreaElement>('#text')
   const titleField = $<HTMLTextAreaElement>('#title')
   const how = $<HTMLInputElement>('#how')
   const go = $<HTMLButtonElement>('#go')
 
-  let offers = texts(facts)
+  let offers = texts(getFacts())
   const chosen: Record<NetworkName, number> = { x: 0, instagram: 0, linkedin: 0, reddit: 0 }
   const edited = new Map<string, [title: string, text: string]>()
   let network: NetworkName = 'x'
@@ -230,7 +230,7 @@ export function createSharePanel({ facts, fileName, getPicture, getVideo, dropVi
     filmChanged: prepareFile,
     titleChanged() {
       const before = offers
-      offers = texts(facts)
+      offers = texts(getFacts())
       for (const key of Object.keys(offers) as NetworkName[]) {
         const { name } = before[key][chosen[key]]
         chosen[key] = Math.max(0, offers[key].findIndex(offer => offer.name === name)) // the text about the title comes and goes

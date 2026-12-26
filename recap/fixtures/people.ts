@@ -1,4 +1,5 @@
 import type { RecapData, RecapFacts } from '../src/types.js'
+import { chance } from '../src/film/math.js'
 
 /** Invented people: a full year, a beginner, and data that is easy to draw wrong. */
 
@@ -8,11 +9,6 @@ const dates = (n: number) => Array.from({ length: n }, (_, i) => new Date(LAST -
 const calendar = (n: number, steps: (i: number) => number, model: (i: number) => string = () => ''): RecapData['days'] =>
   dates(n).map((date, i) => [date, steps(i), model(i)])
 const hoursOf = (steps: (hour: number) => number) => Array.from({ length: 24 }, (_, hour) => steps(hour))
-/** 0 to 1, always the same for the same number. */
-const chance = (i: number) => {
-  const x = Math.sin(i * 127.1) * 43758.5453
-  return x - Math.floor(x)
-}
 
 const EMPTY: Omit<RecapData, 'days' | 'facts'> = { weeks: [], merges: [], hours: hoursOf(() => 0), roundDays: [], helperDay: null }
 const NOTHING: RecapFacts = {
@@ -146,7 +142,7 @@ export const PEOPLE: Record<string, RecapData> = {
     },
   },
   oneDay: { ...EMPTY, days: calendar(1, () => 12), facts: { ...NOTHING, span: 1, days: 1, streak: 1 } },
-  noSteps: { ...EMPTY, days: calendar(3, () => 0), facts: { ...NOTHING, span: 3 } },
+  noSteps: { ...EMPTY, days: calendar(3, () => 0), facts: { ...NOTHING, span: 3, peak: -1 } },
   sixteenDays: {
     ...EMPTY,
     days: calendar(16, i => 10 + i, i => 'claude-3-5-sonnet-2024' + (i % 2 ? '0620' : '1022')),

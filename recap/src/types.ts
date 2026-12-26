@@ -12,9 +12,6 @@ export interface Title {
   name: string
   /** The reason, as a sentence for a post. */
   why: string
-  /** The reason as a line on the card, if its list does not show the fact already. */
-  row?: [value: string, label: string]
-  strength?: number
 }
 
 export interface Logo {
@@ -31,7 +28,7 @@ export interface Recap extends RecapFacts {
   modelLogo?: string
   modelId: string
   all: RecapData['days']
-  /** How busy each day was compared with the others, 0 to 1. */
+  /** How busy each day was compared with the others: 0 without work, 1 for the busiest. */
   rank: number[]
   weeks: RecapData['weeks']
   hours: number[]

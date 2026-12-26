@@ -65,7 +65,7 @@ async function start() {
     onProblem: problem => panel.note(messageOf(problem)),
   })
   const panel = createSharePanel({
-    facts,
+    getFacts: () => (STYLES[style].untitled ? { ...facts, who: null } : facts),
     fileName,
     getPicture: picture,
     getVideo: video.get,
@@ -93,6 +93,7 @@ async function start() {
     style = next
     show()
     player.showCard()
+    panel.titleChanged()
     filmChanged()
   }
   function chooseTitle(next: Title | null) {

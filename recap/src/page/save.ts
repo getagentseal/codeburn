@@ -29,6 +29,7 @@ const breathe = () =>
     const { port1, port2 } = new MessageChannel()
     port1.onmessage = () => {
       port1.close()
+      port2.close()
       resolve()
     }
     port2.postMessage(0)
@@ -66,6 +67,7 @@ export async function videoFile(film: Film, audio: AudioBuffer | null, signal: A
       await breathe()
       signal.throwIfAborted()
     }
+    signal.throwIfAborted()
     pictures.close()
     await output.finalize()
   } catch (problem) {

@@ -1,4 +1,4 @@
-import type { Recap, RecapData } from '../types.js'
+import type { Recap, RecapData, RecapFacts } from '../types.js'
 import { MONTH, short } from './math.js'
 import { titles } from './titles.js'
 
@@ -24,7 +24,8 @@ export function prepare(data: RecapData, logos: Recap['logos'] = {}): Recap {
     .sort((a, b) => a - b)
   const merges = new Map(data.merges.filter(([, n]) => n > 0))
   const firstMerge = days.findIndex(([day]) => merges.has(day))
-  const earned = titles(facts, data.hours)
+  const tools: RecapFacts['tools'] = { ...facts.tools, top: facts.tools.top.slice(0, 9).map(([id, name, n]) => [id, short(name, 18), n]) }
+  const earned = titles({ ...facts, tools }, data.hours)
   const kept = new Map<string, unknown>()
   return {
     ...facts,
@@ -34,10 +35,10 @@ export function prepare(data: RecapData, logos: Recap['logos'] = {}): Recap {
     model: weeks.length ? short(facts.model, 22) : '',
     modelId: facts.model,
     modelLogo: makerOf(facts.model),
-    tools: { ...facts.tools, top: facts.tools.top.slice(0, 9).map(([id, name, n]) => [id, short(name, 18), n]) },
+    tools,
     all: days,
     logos,
-    rank: days.map(([, n]) => (n && steps.length > 1 ? steps.indexOf(n) / (steps.length - 1) : Number(n > 0))),
+    rank: days.map(([, n]) => (n ? (steps.lastIndexOf(n) + 1) / steps.length : 0)),
     weeks: weeks.length === 1 ? [weeks[0], weeks[0]] : weeks, // a band needs two points
     hours: data.hours,
     mergeDays: firstMerge < 0 ? [] : days.slice(firstMerge).map(([day]) => merges.get(day) ?? 0),

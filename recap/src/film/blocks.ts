@@ -452,7 +452,7 @@ export function blocks(c: Canvas2D, f: Recap, T: Timetable, t: number, format: F
       const { slot } = slotOf(name)
       const { from } = layout.blocks[name]
       const away = 1 - easeInOut(t - end + 0.05 - i * 0.07)
-      paint(name, [slot[0] + from[0] * away * 1000, slot[1] + from[1] * away * 700, slot[2], slot[3]], 1, 9)
+      paint(name, [slot[0] + from[0] * away * W, slot[1] + from[1] * away * H, slot[2], slot[3]], 1, 9)
     })
   const [x, y, size, ink] = layout.tag
   if (alone) return tag(c, f, tall ? 66 : 118, H - 50 - (tall ? H - 1125 - layout.top : 0), BLOCKS[last].ink, t - end - 1.3, { size })

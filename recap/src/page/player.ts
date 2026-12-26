@@ -46,6 +46,7 @@ export function createPlayer({ canvas, progress, clock, film, audio, onChange, o
     if (atEnd()) second = 0
     playing = true
     onChange(true)
+    paint() // the music may need a moment
     const music = audio()
     if (music) {
       try {
@@ -63,7 +64,7 @@ export function createPlayer({ canvas, progress, clock, film, audio, onChange, o
     context ??= new AudioContext({ sampleRate: RATE })
     const sound = context
     // asked for before the first await: a browser only starts the sound while it handles the click
-    const awake = Promise.race([sound.resume(), new Promise(resolve => setTimeout(resolve, 2000))])
+    const awake = Promise.race([sound.resume().catch(() => {}), new Promise(resolve => setTimeout(resolve, 2000))])
     const piece = await music
     await awake
     if (mine !== turn) return

@@ -59,7 +59,7 @@ export function texts(f: RecapFacts & { who: Title | null }): Record<NetworkName
     mergedFact,
     commandsFact,
     firstTime,
-    !commands && `Busiest hour: ${clock(f.peak)}`,
+    !commands && f.peak >= 0 && `Busiest hour: ${clock(f.peak)}`,
     f.model && `Main model: ${f.model}`,
   ])
 
@@ -116,7 +116,7 @@ export function texts(f: RecapFacts & { who: Title | null }): Record<NetworkName
         name: 'Last day off',
         text: paragraphs(`My last day without AI was ${date(f.lastOff)}.`, `That is ${f.streak} days in a row. I should probably go outside.`),
       },
-    !round && { name: 'Busiest hour', text: paragraphs(`${clock(f.peak)} is when I build the most with AI.`, 'When is your hour?') },
+    !round && f.peak >= 0 && { name: 'Busiest hour', text: paragraphs(`${clock(f.peak)} is when I build the most with AI.`, 'When is your hour?') },
   ]
 
   const linkedin: Maybe<Offer>[] = [
@@ -184,7 +184,7 @@ export function texts(f: RecapFacts & { who: Title | null }): Record<NetworkName
     },
     tools && {
       name: 'Tools',
-      title: `I used ${tools.n} AI coding tools ${time}. Here is on how many days I used each`,
+      title: `I used ${tools.n} AI coding tools ${time}. These are the ones I used on the most days`,
       text: paragraphs(counted, bullets('-', tools.top.map(([, name, n]) => `${name}: ${days(n)}`)), 'Which ones did you drop, and why?'),
     },
     commands && {

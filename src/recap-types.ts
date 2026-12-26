@@ -51,7 +51,7 @@ export interface RecapFacts {
   word?: { date: string; steps: number; half: number[] }
   /** Tools by days used: provider id, name, days. `main` is the most used tool of each day. */
   tools: { n: number; top: [id: string, name: string, days: number][]; main: Record<string, string> }
-  /** Busiest hour, 0 to 23. */
+  /** Busiest hour, 0 to 23. -1 when no session is left to count. */
   peak: number
   edits: number
   /** Edits that needed no repair. */

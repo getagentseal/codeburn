@@ -45,7 +45,7 @@ const days: Chart = (c, f, w, p) => {
 }
 const tools: Chart = (c, f, w, p, T) => {
   const cell = Math.min(150, (w - 44) / f.tools.top.length)
-  const size = Math.min(58, cell - 8)
+  const size = Math.max(8, Math.min(58, cell - 8))
   f.tools.top.forEach(([id, , used], i) => {
     const e = (p - i * T.sixteenth) / 0.4
     const x = 24 + i * cell
@@ -54,7 +54,7 @@ const tools: Chart = (c, f, w, p, T) => {
   })
 }
 const helpers: Chart = (c, f, w, p) => {
-  const gap = (w - 96) / Math.max(1, Math.ceil(f.helpers / 2) - 1)
+  const gap = Math.max(4, w - 96) / Math.max(1, Math.ceil(f.helpers / 2) - 1)
   c.fillStyle = '#fff'
   c.beginPath()
   for (let i = 0; i < f.helpers; i++) {

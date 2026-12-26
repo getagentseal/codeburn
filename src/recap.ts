@@ -309,7 +309,7 @@ export function buildRecap(days: DailyEntry[], projects: ProjectSummary[], perio
       oneWord: word?.steps ?? 0,
       ...(word ? { word } : {}),
       tools: toolsOf([...entries.values()]),
-      peak: hours.indexOf(Math.max(...hours)),
+      peak: hours.some(Boolean) ? hours.indexOf(Math.max(...hours)) : -1,
       edits: sum([...entries.values()].map(day => day.editTurns)),
       firstTime: sum([...entries.values()].map(day => day.oneShotTurns)),
       model,
