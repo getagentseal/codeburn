@@ -26,7 +26,8 @@ export interface Logo {
 export interface Recap extends RecapFacts {
   title: string
   titles: Title[]
-  who: Title
+  /** The title on the card. Nobody has to have one. */
+  who: Title | null
   modelLogo?: string
   modelId: string
   all: RecapData['days']

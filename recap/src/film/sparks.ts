@@ -1,7 +1,7 @@
 import type { Canvas2D, FactName, Format, PartName, Recap, Timetable } from '../types.js'
 import { TAU, clamp, css, easeInOut, easeOut, mix, number, plural, ramp } from './math.js'
 import { fitSize, say, tag } from './paint.js'
-import { brief } from './words.js'
+import { brief, heading } from './words.js'
 
 interface Spark {
   x: number
@@ -239,7 +239,7 @@ function plan(f: Recap, T: Timetable, format: Format): Plan {
     end: start => {
       const { title, year } = cardOf(format)
       const days = skyline(f, year)
-      const name = spell(`The ${f.who.name}`, title, FIRE, COUNT - days.length)
+      const name = spell(heading(f).head.join(' '), title, FIRE, COUNT - days.length)
       show(start, i => (i < days.length ? days[i] : name(i - days.length, 0)))
       return []
     },
@@ -274,7 +274,7 @@ function sparkAt({ scenes }: Plan, i: number, t: number, { W, H }: Format): Spar
 /** Thousands of sparks fly from one number to the next. What moves leaves a streak. */
 export function sparks(c: Canvas2D, f: Recap, T: Timetable, t: number, format: Format) {
   const { W, H, tall, top } = format
-  const all = f.once(`sparks ${format.key} ${T.total} ${f.who.name}`, () => plan(f, T, format))
+  const all = f.once(`sparks ${format.key} ${T.total} ${f.who?.name}`, () => plan(f, T, format))
   c.fillStyle = GROUND
   c.fillRect(0, 0, W, H)
 
@@ -314,10 +314,11 @@ export function sparks(c: Canvas2D, f: Recap, T: Timetable, t: number, format: F
 }
 
 function card(c: Canvas2D, f: Recap, T: Timetable, p: number, format: Format, { left, tall, top }: { left: number; tall: boolean; top: number }) {
-  const { why, facts, size } = cardOf(format)
+  const { why: line, facts, size } = cardOf(format)
   const { W } = format
-  say(c, `${f.title} with AI`, left, tall ? top + 44 : 82, tall ? 31 : 32, { weight: 600, spacing: -0.01, ink: '#b9b4c4', p: p - 0.4 })
-  say(c, f.who.why, left, why, fitSize(c, f.who.why, size, W - 2 * left, 600, -0.03), { weight: 600, spacing: -0.03, ink: '#fff', p: p - 0.5 })
+  const { over, why } = heading(f)
+  say(c, over, left, tall ? top + 44 : 82, tall ? 31 : 32, { weight: 600, spacing: -0.01, ink: '#b9b4c4', p: p - 0.4 })
+  say(c, why, left, line, fitSize(c, why, size, W - 2 * left, 600, -0.03), { weight: 600, spacing: -0.03, ink: '#fff', p: p - 0.5 })
   const shown = T.parts.filter((name): name is FactName => name !== 'intro' && name !== 'end')
   const columns = tall ? 2 : shown.length
   const step = (W - 2 * left + 30) / columns

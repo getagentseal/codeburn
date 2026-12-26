@@ -45,6 +45,10 @@ it('calls a recap by its year only after more than 30 days', () => {
   expect(prepare(PEOPLE.year).title).toBe('My 2026')
 })
 
+it('shows an only day as a busy one', () => {
+  expect(prepare(PEOPLE.oneDay).rank).toEqual([1])
+})
+
 it('keeps a name in the data from ending the script of the page', () => {
   const page = fillPage('<script type="application/json">__DATA__</script>', PEOPLE.extreme)
   const data = page.slice('<script type="application/json">'.length, -'</script>'.length)

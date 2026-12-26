@@ -3,7 +3,7 @@ import { clamp, css, easeInOut, easeOut, mix, number, plural, ramp, short } from
 import { tag } from './paint.js'
 import { lengthOf, sizeFor, sprite, write } from './pixels.js'
 import { startOf } from './timetable.js'
-import { brief, sentence } from './words.js'
+import { brief, heading, sentence } from './words.js'
 
 /** Units in one pixel of the game. */
 const PIXEL = 5
@@ -222,8 +222,8 @@ const PICTURES: Partial<Record<PartName, (moment: Moment) => void>> = { days: co
 /** The words of a scene in two lines, and from when the second one shows. */
 function linesOf(f: Recap, name: Exclude<PartName, 'end'>, p: number, length: number): string[] {
   if (name === 'days') {
-    const shown = Math.round(f.days * easeOut(p / Math.min(1.6, length / 2)))
-    return [`${shown} ${plural(f.days, 'day')}`, ...(f.streak >= 5 && p > length / 2 ? [`${f.streak} in a row!`] : [])]
+    const shown = Math.ceil(f.days * easeOut(p / Math.min(1.6, length / 2)))
+    return [`${shown} ${plural(shown, 'day')}`, ...(f.streak >= 5 && p > length / 2 ? [`${f.streak} in a row!`] : [])]
   }
   if (name === 'word') return ['One word.', ...(p > length / 4 ? [`${number(f.oneWord)} steps!`] : [])]
   if (name === 'merged') return [`${number(f.merged)} PRs`, ...(p > length / 2 ? ['merged!'] : [])]
@@ -292,16 +292,17 @@ function score(screen: Screen, f: Recap, T: Timetable, p: number) {
   const n = f.all.length
   soil(screen, x => Math.round(h * (0.04 + 0.1 * f.rank[Math.floor((x / w) * n)])))
   let y = top + (isWide ? 10 : 18)
-  write(c, `${f.title} with AI`, 10, y, '#c9b8ff')
+  const { over, head, why } = heading(f)
+  write(c, over, 10, y, '#c9b8ff')
   y += 13
-  const names = isWide ? [`The ${f.who.name}`] : ['The', f.who.name]
+  const names = isWide ? [head.join(' ')] : head
   for (const name of names) {
     const size = sizeFor(name, isWide ? 5 : 4, w - 20)
     write(c, name, 10, y, GOLD, { size, shadow: '#b3301c' })
     y += 9 * size
   }
   y += 1
-  for (const line of wrap(f.who.why, Math.floor((w - 18) / 6))) {
+  for (const line of wrap(why, Math.floor((w - 18) / 6))) {
     write(c, line, 10, y, WHITE)
     y += 10
   }

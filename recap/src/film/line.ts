@@ -2,7 +2,7 @@ import type { Canvas2D, FactName, Format, PartName, Recap, Timetable } from '../
 import { TAU, clamp, easeInOut, mix, pop } from './math.js'
 import { fitSize, logo, say, tag } from './paint.js'
 import { startOf } from './timetable.js'
-import { sentence } from './words.js'
+import { heading, sentence } from './words.js'
 
 type Point = [x: number, y: number]
 interface Area {
@@ -320,10 +320,11 @@ export function line(c: Canvas2D, f: Recap, T: Timetable, t: number, format: For
   const p = t - end - 0.7
   if (p <= 0) return
   const left = tall ? 54 : 70
-  const who = `The ${f.who.name}`
+  const { over, head, why } = heading(f)
+  const who = head.join(' ')
   const size = fitSize(c, who, tall ? 190 : 225, W - 2 * left, 800)
-  say(c, `${f.title} with AI`, left, tall ? top + 44 : 78, tall ? 31 : 30, { weight: 600, spacing: -0.01, ink: INK, p })
+  say(c, over, left, tall ? top + 44 : 78, tall ? 31 : 30, { weight: 600, spacing: -0.01, ink: INK, p })
   say(c, who, left - size * 0.03, tall ? top + 218 : 272, size, { weight: 800, ink: INK, p: p - 0.1 })
-  say(c, f.who.why, left, tall ? top + 290 : 350, fitSize(c, f.who.why, tall ? 38 : 40, W - 2 * left, 600, -0.03), { weight: 600, spacing: -0.03, ink: LINE, p: p - 0.3 })
+  say(c, why, left, tall ? top + 290 : 350, fitSize(c, why, tall ? 38 : 40, W - 2 * left, 600, -0.03), { weight: 600, spacing: -0.03, ink: LINE, p: p - 0.3 })
   tag(c, f, tall ? left : W - left, tall ? top + 1112 : 76, INK, p - 0.8, { right: !tall, size: tall ? 26 : 21 })
 }

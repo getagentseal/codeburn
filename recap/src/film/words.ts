@@ -9,7 +9,7 @@ const LINES: Record<FactName | 'intro', (f: Recap) => string[]> = {
   word: f => ['One word', 'from me.', `${number(f.oneWord)} steps`, 'from my AI.'],
   merged: f => [`${number(f.merged)} pull`, 'requests', 'merged.'],
   round: f => [`${f.round} days,`, 'all 24 hours.'],
-  model: f => ['Mostly with', `${f.model}.`],
+  model: f => ['Mostly with', f.model.endsWith('…') ? f.model : `${f.model}.`],
 }
 const BRIEF: Record<FactName, (f: Recap) => [value: string, label: string]> = {
   days: f => (f.streak >= 5 ? [String(f.streak), 'days in a row'] : [String(f.days), plural(f.days, 'day')]),
@@ -19,6 +19,12 @@ const BRIEF: Record<FactName, (f: Recap) => [value: string, label: string]> = {
   merged: f => [number(f.merged), 'PRs merged'],
   round: f => [String(f.round), 'days, 24 hours'],
   model: f => [f.model, 'most of the time'],
+}
+
+/** The words at the top of the card: the title of the person, or only what the film is about. */
+export function heading(f: Recap): { over: string; head: [string, string]; why: string } {
+  if (!f.who) return { over: '', head: [f.title, 'with AI'], why: sentence(f, 'days').slice(0, 2).join(' ') }
+  return { over: `${f.title} with AI`, head: ['The', f.who.name], why: f.who.why }
 }
 
 /** A fact as the person would say it, line by line. */

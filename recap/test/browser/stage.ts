@@ -10,10 +10,11 @@ const stage = {
   people: Object.keys(PEOPLE),
   styles: Object.keys(STYLES) as StyleName[],
   formats: Object.keys(FORMATS) as FormatName[],
-  async meet(person: string, style?: StyleName) {
+  async meet(person: string, style?: StyleName, untitled = false) {
     await document.fonts.load('700 100px G')
     const data = PEOPLE[person]
     const facts = prepare(data, await loadLogos(data.facts.tools.top.map(([id]) => id)))
+    if (untitled) facts.who = null
     const times = timesOf(style ?? 'posters', facts, 120)
     const film = (style: StyleName, format: FormatName) => ({ style, facts, times, format: FORMATS[format] })
     return {

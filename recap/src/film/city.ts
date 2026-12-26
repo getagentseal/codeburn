@@ -5,6 +5,7 @@ import { fitSize, logo, say, tag, textWidth } from './paint.js'
 import { heightOf } from './formats.js'
 import { color, createCells, type Fit, type View } from './cells.js'
 import { startOf } from './timetable.js'
+import { sentence } from './words.js'
 
 const HEAT = ['#ffe28a', '#ffc02e', '#ff8a1a', '#ff5a1f', '#e0301e']
 const GROUND = '#cdbfff'
@@ -37,10 +38,10 @@ interface Tower {
   appears: number
 }
 
-const LAYOUT: Record<'wide' | 'tall', (format: Format) => Layout> = {
-  wide: ({ W }) => ({
-    view: { el: 33, az: -27, area: [0.06, 0.3, 1.02, 0.83] },
-    follow: { near: [0.4, 0.66], el: [31, 26], az: [-34, -18], ox: 0.1, oy: [0.2, 0.25] },
+const LAYOUT: Record<'wide' | 'tall', (format: Format, busy: number) => Layout> = {
+  wide: ({ W }, busy) => ({
+    view: { el: 33, az: -27, area: [0.06, 0.3 + 0.12 * busy, 1.02, 0.83] },
+    follow: { near: [0.4, 0.66], el: [31, 26], az: [-34, -18], ox: 0.1 + 0.08 * busy, oy: [0.2 + 0.08 * busy, 0.25 + 0.05 * busy] },
     headline: { x: 57, y: 222, step: 136, size: 150, room: W - 114 },
     tools: { right: W - 64, y: 112, tile: 58, step: 68 },
     year: [64, 84, 32],
@@ -56,16 +57,24 @@ const LAYOUT: Record<'wide' | 'tall', (format: Format) => Layout> = {
   }),
 }
 
+/** From 0 to 1: with hard work on most days all towers are high, and would stand in front of the words. */
+function busy(f: Recap) {
+  const steps = f.all.map(day => day[1]).filter(Boolean)
+  const usual = steps.reduce((a, b) => a + b, 0) / Math.max(1, steps.length * Math.max(...steps))
+  return f.days > 7 ? between(usual, 0.35, 0.55) : 0
+}
+
 function build(f: Recap, { W, H }: Format, view: Fit) {
   const n = f.all.length
   const most = Math.max(1, ...f.all.map(day => day[1]))
+  const tallest = 13 - 5 * busy(f)
   const rows = n > 120 ? 14 : 7
   const towers = f.all.map(([, steps], i): Tower => {
     const row = i % rows
     return {
       x: Math.sqrt(3) * (Math.floor(i / rows) + (row % 2) / 2),
       z: 1.5 * row,
-      h: 0.5 + (13 * steps) / most,
+      h: 0.5 + (tallest * steps) / most,
       color: steps ? color(css(ramp(HEAT, 0.05 + (0.95 * steps) / most))) : EMPTY,
       appears: 0.15 + (i / n) * 1.1 + ((i * 7) % 5) * 0.05,
     }
@@ -92,7 +101,7 @@ function cameraAt(t: number, u: number, back: number, tip: number, rows: number,
 export function city(c: Canvas2D, f: Recap, T: Timetable, t: number, format: Format, width: number) {
   cells ??= createCells()
   const { W, H, tall } = format
-  const layout = LAYOUT[tall ? 'tall' : 'wide'](format)
+  const layout = LAYOUT[tall ? 'tall' : 'wide'](format, f.once('busy', () => busy(f)))
   const { rows, towers, whole } = f.once('city ' + format.key, () => build(f, format, layout.view))
   const n = towers.length
   const end = T.end[0]
@@ -128,7 +137,7 @@ function headline(c: Canvas2D, f: Recap, T: Timetable, t: number, { x, y, step, 
     helpers: [`${f.helpers} helpers`, 'at once.'],
     merged: [`${number(f.merged)} merged.`, f.best >= 5 ? `${f.best} in one day.` : ''],
     round: [`${f.round} days`, 'of 24 hours.'],
-    model: ['Mostly with', f.model + '.'],
+    model: sentence(f, 'model') as [string, string],
     end: year,
   }
   T.parts.forEach((name, i) => {

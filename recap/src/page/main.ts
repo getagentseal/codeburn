@@ -51,7 +51,7 @@ async function start() {
   const audio = () => (silent ? null : music(times, tuneNow()))
   const picture = () => pictureFile(film())
 
-  const video = createVideoMaker({ film, audio, key: () => [style, tuneNow(), silent, format.key, facts.who.name].join() })
+  const video = createVideoMaker({ film, audio, key: () => [style, tuneNow(), silent, format.key, facts.who?.name].join() })
   const player = createPlayer({
     canvas: $<HTMLCanvasElement>('#cv'),
     progress: $('#bar i'),
@@ -77,8 +77,8 @@ async function start() {
   function show() {
     times = timesOf(style, facts, TUNES[tuneNow()].bpm)
     $('#stage').style.setProperty('--shape', `${format.W}/${format.H}`)
-    $('#titles').hidden = STYLES[style].untitled || facts.titles.length < 2
-    choose('#who', 'who', facts.who.name)
+    $('#titles').hidden = !!STYLES[style].untitled
+    choose('#who', 'who', facts.who?.name ?? '')
     choose('#formats', 'format', format.key)
     choose('#styles', 'style', style)
     choose('#tunes', 'tune', silent ? 'off' : tuneNow())
@@ -95,7 +95,7 @@ async function start() {
     player.showCard()
     filmChanged()
   }
-  function chooseTitle(next: Title) {
+  function chooseTitle(next: Title | null) {
     player.stop()
     facts.who = next
     show()
@@ -135,10 +135,10 @@ async function start() {
     hint.textContent = ratio
     addButton('#formats', [name, hint], () => chooseFormat(key)).dataset.format = key
   }
-  for (const title of facts.titles) {
-    const button = addButton('#who', [title.name], () => chooseTitle(title))
-    button.dataset.who = title.name
-    button.title = title.why
+  for (const title of [...facts.titles, null]) {
+    const button = addButton('#who', [title?.name ?? 'No title'], () => chooseTitle(title))
+    button.dataset.who = title?.name ?? ''
+    button.title = title?.why ?? ''
   }
   for (const key of Object.keys(STYLES) as StyleName[]) {
     const card = document.createElement('canvas')

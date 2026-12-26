@@ -79,7 +79,7 @@ export function createSharePanel({ facts, fileName, getPicture, getVideo, dropVi
 
   const text = () => textField.value.trim()
   const title = () => titleField.value.trim()
-  const offerNow = () => offers[network][chosen[network]] ?? offers[network][0]
+  const offerNow = () => offers[network][chosen[network]]
   const keyNow = () => [network, offerNow().name, offerNow().who, how.checked].join()
 
   function note(message: string, isNext = false) {
@@ -229,7 +229,12 @@ export function createSharePanel({ facts, fileName, getPicture, getVideo, dropVi
     note,
     filmChanged: prepareFile,
     titleChanged() {
+      const before = offers
       offers = texts(facts)
+      for (const key of Object.keys(offers) as NetworkName[]) {
+        const { name } = before[key][chosen[key]]
+        chosen[key] = Math.max(0, offers[key].findIndex(offer => offer.name === name)) // the text about the title comes and goes
+      }
       showNetwork()
     },
   }

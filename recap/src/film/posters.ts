@@ -1,7 +1,7 @@
 import type { Canvas2D, FactName, Format, PartName, Recap, Timetable } from '../types.js'
 import { TAU, clamp, css, easeInOut, easeOut, mix, pop, ramp } from './math.js'
 import { bands, box, dot, fitSize, logo, say, tag } from './paint.js'
-import { brief, sentence } from './words.js'
+import { brief, heading, sentence } from './words.js'
 
 interface Area {
   x: number
@@ -276,11 +276,11 @@ export function posters(c: Canvas2D, f: Recap, T: Timetable, t: number, format: 
     within({ x: to.x * back, y: to.y * back, w, h }, 10 * back, () => paintPoster(c, f, last, w, h, 9, top * (1 - back), top * (1 - back)))
     c.globalAlpha = 1
   }
-  const who = `The ${f.who.name}`
+  const { over, head, why } = heading(f)
+  const who = head.join(' ')
   const size = fitSize(c, who, tall ? 190 : 210, W - 2 * left, 800)
-  const why = fitSize(c, f.who.why, tall ? 38 : 42, W - 2 * left, 600, -0.03)
-  say(c, `${f.title} with AI`, left, tall ? top + 44 : 82, tall ? 31 : 32, { weight: 600, spacing: -0.01, ink, p: p - 0.7 })
+  say(c, over, left, tall ? top + 44 : 82, tall ? 31 : 32, { weight: 600, spacing: -0.01, ink, p: p - 0.7 })
   say(c, who, left - size * 0.03, tall ? top + 230 : 270, size, { weight: 800, ink, p: p - 0.8 })
-  say(c, f.who.why, left, tall ? top + 310 : 346, why, { weight: 600, spacing: -0.03, ink: '#ff4d12', p: p - 1.05 })
+  say(c, why, left, tall ? top + 310 : 346, fitSize(c, why, tall ? 38 : 42, W - 2 * left, 600, -0.03), { weight: 600, spacing: -0.03, ink: '#ff4d12', p: p - 1.05 })
   tag(c, f, left, tall ? top + 1102 : 866, ink, p - 1.4, { size: tall ? 26 : 21 })
 }

@@ -32,7 +32,7 @@ export const HOW: Record<NetworkName, string> = {
 }
 
 /** Ready-made posts. A text whose fact is missing is not offered. */
-export function texts(f: RecapFacts & { who: Title }): Record<NetworkName, Offer[]> {
+export function texts(f: RecapFacts & { who: Title | null }): Record<NetworkName, Offer[]> {
   const longer = f.span > MONTH
   const my = longer ? `My ${f.year}` : 'My last 30 days'
   const time = longer ? 'this year' : 'in the last 30 days'
@@ -63,7 +63,7 @@ export function texts(f: RecapFacts & { who: Title }): Record<NetworkName, Offer
     f.model && `Main model: ${f.model}`,
   ])
 
-  const title: Offer = {
+  const title: Maybe<Offer> = f.who && {
     name: 'My title',
     who: f.who.name,
     text: paragraphs(`${my} with AI made me The ${f.who.name}.`, f.who.why, 'Which title would you get?'),
@@ -177,10 +177,10 @@ export function texts(f: RecapFacts & { who: Title }): Record<NetworkName, Offer
         known([days(f.days), merged && `${merged} merged pull requests`, helpers && `${helpers} helpers at once`]).join(', '),
       text: paragraphs(counted, bullets('-', facts), 'How does yours compare?'),
     },
-    {
+    title && {
       ...title,
-      title: `${my} with AI made me "The ${f.who.name}". Which title would you get?`,
-      text: paragraphs(f.who.why, 'The picture shows the rest. What would yours be?'),
+      title: `${my} with AI made me "The ${title.who}". Which title would you get?`,
+      text: paragraphs(f.who?.why, 'The picture shows the rest. What would yours be?'),
     },
     tools && {
       name: 'Tools',

@@ -7,7 +7,7 @@ const NETWORKS = Object.keys(HOW) as NetworkName[]
 
 describe.each(Object.keys(PEOPLE))('posts of %s', person => {
   const { facts, hours } = PEOPLE[person]
-  const all = titles(facts, hours).flatMap(who => {
+  const all = [...titles(facts, hours), null].flatMap(who => {
     const offers = texts({ ...facts, who })
     return NETWORKS.flatMap(network => offers[network].map(offer => ({ network, ...offer })))
   })

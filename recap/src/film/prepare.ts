@@ -37,7 +37,7 @@ export function prepare(data: RecapData, logos: Recap['logos'] = {}): Recap {
     tools: { ...facts.tools, top: facts.tools.top.slice(0, 9).map(([id, name, n]) => [id, short(name, 18), n]) },
     all: days,
     logos,
-    rank: days.map(([, n]) => (n ? steps.indexOf(n) / Math.max(1, steps.length - 1) : 0)),
+    rank: days.map(([, n]) => (n && steps.length > 1 ? steps.indexOf(n) / (steps.length - 1) : Number(n > 0))),
     weeks: weeks.length === 1 ? [weeks[0], weeks[0]] : weeks, // a band needs two points
     hours: data.hours,
     mergeDays: firstMerge < 0 ? [] : days.slice(firstMerge).map(([day]) => merges.get(day) ?? 0),
