@@ -111,6 +111,8 @@ const holder = () => JSON.stringify({ pid: process.ppid, token: 'other', at: Dat
 /** Another process of this version refreshing, seen from this one's lock. */
 async function whileAnotherRefreshes(fn: () => Promise<number>, publish: () => Promise<void> = async () => {}): Promise<number> {
   await writeFile(refreshLock(), holder())
+  // On Windows a file written just now can be a few milliseconds newer than the clock.
+  await new Promise(resolve => { setTimeout(resolve, 20) })
   const result = fn()
   await new Promise(resolve => { setTimeout(resolve, 200) })
   await publish()

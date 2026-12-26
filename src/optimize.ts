@@ -3689,12 +3689,15 @@ export function detectBashBloat(projectCwds: Iterable<string> = []): WasteFindin
     explanation: `Your bash output cap is ${(limit / 1000).toFixed(0)}K chars (${configured ? 'configured' : 'default'}). Most output fits in ${(BASH_RECOMMENDED_LIMIT / 1000).toFixed(0)}K. The extra ~${formatTokens(tokensSaved)} tokens per bash call is trailing noise.`,
     impact: 'medium',
     tokensSaved,
-    fix: {
-      type: 'paste',
-      destination: 'shell-config',
-      label: 'Add to ~/.zshrc or ~/.bashrc:',
-      text: `export BASH_MAX_OUTPUT_LENGTH=${BASH_RECOMMENDED_LIMIT}`,
-    },
+    // Claude Code on Windows takes it from the user's variables, not from a shell file.
+    fix: process.platform === 'win32'
+      ? { type: 'command', label: 'Run once, then open a new terminal:', text: `setx BASH_MAX_OUTPUT_LENGTH ${BASH_RECOMMENDED_LIMIT}` }
+      : {
+          type: 'paste',
+          destination: 'shell-config',
+          label: 'Add to ~/.zshrc or ~/.bashrc:',
+          text: `export BASH_MAX_OUTPUT_LENGTH=${BASH_RECOMMENDED_LIMIT}`,
+        },
   }
 }
 
