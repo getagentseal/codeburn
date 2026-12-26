@@ -41,9 +41,6 @@ export function prepare(data: RecapData, logos: Recap['logos'] = {}): Recap {
     weeks: weeks.length === 1 ? [weeks[0], weeks[0]] : weeks, // a band needs two points
     hours: data.hours,
     mergeDays: firstMerge < 0 ? [] : days.slice(firstMerge).map(([day]) => merges.get(day) ?? 0),
-    mergeSet: new Set(merges.keys()),
-    roundSet: new Set(data.roundDays),
-    helperDay: data.helperDay,
     best: facts.bestMerge?.n ?? 0,
     once<T>(key: string, make: () => T) {
       if (!kept.has(key)) kept.set(key, make())

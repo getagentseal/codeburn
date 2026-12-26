@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -47,8 +47,10 @@ function write(path, html) {
   console.log(path, Math.round(html.length / 1024), 'KB')
 }
 
-const [worker, people] = await Promise.all([bundle('src/sound/worker.ts'), bundle('fixtures/people.ts')])
-const main = await bundle('src/page/main.ts', { __WORKER__: JSON.stringify(worker) })
+// The tracks are not in the repository. Without them the films are silent.
+const tracks = readdirSync(at('music')).filter(file => file.endsWith('.mp3'))
+const __TRACKS__ = JSON.stringify(Object.fromEntries(tracks.map(file => [file.replace('.mp3', ''), base64('audio/mpeg', readFileSync(at('music/' + file)))])))
+const [main, people] = await Promise.all([bundle('src/page/main.ts', { __TRACKS__ }), bundle('fixtures/people.ts')])
 const parts = { __CSS__: css, __JS__: inPage(main) }
 const page = read('src/page/page.html').replace(/__(CSS|JS)__/g, name => parts[name])
 const { PEOPLE } = await import(base64('text/javascript', people))

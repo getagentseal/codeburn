@@ -1,19 +1,28 @@
 import type { Film, Painter, Recap, StyleName, TuneName } from '../types.js'
-import { blocks } from './blocks.js'
+import { arcade } from './arcade.js'
 import { city } from './city.js'
 import { heightOf } from './formats.js'
+import { line } from './line.js'
 import { clamp } from './math.js'
 import { posters } from './posters.js'
-import { ring } from './ring.js'
-import { sentences } from './sentences.js'
+import { sparks } from './sparks.js'
 import { timetable } from './timetable.js'
 
-export const STYLES: Record<StyleName, { name: string; paint: Painter; tune: TuneName; /** Bars that a fact stays, at least. */ least?: number }> = {
+interface Style {
+  name: string
+  paint: Painter
+  tune: TuneName
+  /** Bars that a fact stays, at least. */
+  least?: number
+  /** Its card does not show the title of the person. */
+  untitled?: boolean
+}
+export const STYLES: Record<StyleName, Style> = {
   posters: { name: 'Posters', paint: posters, tune: 'house', least: 2 },
-  blocks: { name: 'Blocks', paint: blocks, tune: 'house' },
-  city: { name: 'City', paint: city, tune: 'strings' },
-  ring: { name: 'Year ring', paint: ring, tune: 'deep' },
-  lines: { name: 'Sentences', paint: sentences, tune: 'snaps' },
+  sparks: { name: 'Sparks', paint: sparks, tune: 'deep' },
+  line: { name: 'One line', paint: line, tune: 'snaps' },
+  city: { name: 'City', paint: city, tune: 'strings', untitled: true },
+  arcade: { name: 'Arcade', paint: arcade, tune: 'house' },
 }
 
 export const timesOf = (style: StyleName, facts: Recap, bpm: number) => timetable(facts, bpm, STYLES[style].least)

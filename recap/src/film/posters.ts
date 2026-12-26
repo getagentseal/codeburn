@@ -1,6 +1,7 @@
 import type { Canvas2D, FactName, Format, PartName, Recap, Timetable } from '../types.js'
-import { TAU, clamp, css, easeInOut, easeOut, mix, number, plural, pop, ramp } from './math.js'
+import { TAU, clamp, css, easeInOut, easeOut, mix, pop, ramp } from './math.js'
 import { bands, box, dot, fitSize, logo, say, tag } from './paint.js'
+import { brief, sentence } from './words.js'
 
 interface Area {
   x: number
@@ -13,10 +14,6 @@ type Picture = (c: Canvas2D, f: Recap, area: Area, p: number) => void
 interface Poster {
   ground: string
   ink: string
-  /** The sentence, line by line. */
-  lines: (f: Recap) => string[]
-  /** The same on a small poster. */
-  short: (f: Recap) => [big: string, label: string]
   picture?: Picture
 }
 
@@ -168,26 +165,14 @@ const clock: Picture = (c, f, { x, y, w, h }, p) => {
 const weeks: Picture = (c, f, { x, y, w, h }, p) => bands(c, f, x, y, w, h, p, h * 0.075)
 
 const POSTERS: Record<FactName | 'intro', Poster> = {
-  intro: { ground: '#ff5316', ink: '#fff6ea', lines: f => [f.title, 'with AI.'], short: f => [f.title, 'with AI'] },
-  days: {
-    ground: '#cdbcff',
-    ink: '#1c1038',
-    lines: f => ['I built on', `${f.days} ${plural(f.days, 'day')}.`, ...(f.streak >= 5 ? [`${f.streak} in a row.`] : [])],
-    short: f => (f.streak >= 5 ? [String(f.streak), 'days in a row'] : [String(f.days), plural(f.days, 'day')]),
-    picture: calendar,
-  },
-  tools: { ground: '#fff1d6', ink: '#1a1410', lines: f => [`${f.tools.n} AI tools.`, 'One of me.'], short: f => [String(f.tools.n), 'AI tools'], picture: pile },
-  helpers: { ground: '#2b50ff', ink: '#ffffff', lines: f => ['I ran', `${f.helpers} helpers`, 'at once.'], short: f => [String(f.helpers), 'helpers at once'], picture: fan },
-  word: {
-    ground: '#ffc91f',
-    ink: '#1a1410',
-    lines: f => ['One word', 'from me.', `${number(f.oneWord)} steps`, 'from my AI.'],
-    short: f => [number(f.oneWord), 'steps from 1 word'],
-    picture: steps,
-  },
-  merged: { ground: '#075c3c', ink: '#ffffff', lines: f => [`${number(f.merged)} pull`, 'requests', 'merged.'], short: f => [number(f.merged), 'PRs merged'], picture: merge },
-  round: { ground: '#140f2e', ink: '#ffffff', lines: f => [`${f.round} days,`, 'all 24 hours.'], short: f => [String(f.round), 'days, 24 hours'], picture: clock },
-  model: { ground: '#ffc4dc', ink: '#2a1230', lines: f => ['Mostly with', `${f.model}.`], short: f => [f.model, 'most of the time'], picture: weeks },
+  intro: { ground: '#ff5316', ink: '#fff6ea' },
+  days: { ground: '#cdbcff', ink: '#1c1038', picture: calendar },
+  tools: { ground: '#fff1d6', ink: '#1a1410', picture: pile },
+  helpers: { ground: '#2b50ff', ink: '#ffffff', picture: fan },
+  word: { ground: '#ffc91f', ink: '#1a1410', picture: steps },
+  merged: { ground: '#075c3c', ink: '#ffffff', picture: merge },
+  round: { ground: '#140f2e', ink: '#ffffff', picture: clock },
+  model: { ground: '#ffc4dc', ink: '#2a1230', picture: weeks },
 }
 
 /** Seconds in which one poster pushes the other away. */
@@ -202,13 +187,13 @@ function areaOf(name: string, w: number, h: number, below: number, foot: number)
 
 /** `head` and `foot` stay free of words and pictures: there a story shows the account name and the reply line. */
 function paintPoster(c: Canvas2D, f: Recap, name: FactName | 'intro', w: number, h: number, p: number, head: number, foot: number) {
-  const { ground, ink, lines, picture } = POSTERS[name]
+  const { ground, ink, picture } = POSTERS[name]
   c.fillStyle = ground
   c.fillRect(0, 0, w, h)
   const isWide = w > h
   const isIntro = name === 'intro'
   const left = w * (isWide ? 0.05 : 0.07)
-  const text = lines(f)
+  const text = sentence(f, name)
   const room = isIntro || name === 'model' || !isWide ? w - 2 * left : w * 0.41
   const most = isWide ? h * (isIntro ? 0.42 : 0.17) : w * (isIntro ? 0.4 : 0.135)
   const size = Math.min(...text.map(line => fitSize(c, line, most, room, 800)))
@@ -219,11 +204,11 @@ function paintPoster(c: Canvas2D, f: Recap, name: FactName | 'intro', w: number,
 }
 
 function paintSmall(c: Canvas2D, f: Recap, name: FactName, w: number, h: number) {
-  const { ground, ink, short, picture } = POSTERS[name]
+  const { ground, ink, picture } = POSTERS[name]
   c.fillStyle = ground
   c.fillRect(0, 0, w, h)
   const left = w * 0.08
-  const [big, label] = short(f)
+  const [big, label] = brief(f, name)
   const size = fitSize(c, big, h * 0.24, w - 2 * left, 800)
   const small = fitSize(c, label, h * 0.066, w - 2 * left, 650, -0.02)
   const y = h * 0.05 + size * 0.8

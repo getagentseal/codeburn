@@ -14,7 +14,7 @@ const stage = {
     await document.fonts.load('700 100px G')
     const data = PEOPLE[person]
     const facts = prepare(data, await loadLogos(data.facts.tools.top.map(([id]) => id)))
-    const times = timesOf(style ?? 'ring', facts, 120)
+    const times = timesOf(style ?? 'posters', facts, 120)
     const film = (style: StyleName, format: FormatName) => ({ style, facts, times, format: FORMATS[format] })
     return {
       total: times.total,

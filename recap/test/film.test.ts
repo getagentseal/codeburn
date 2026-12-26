@@ -3,9 +3,8 @@ import { fillPage } from '../fill.mjs'
 import { PEOPLE } from '../fixtures/people.js'
 import { prepare } from '../src/film/prepare.js'
 import { startOf, timetable } from '../src/film/timetable.js'
-import { sound } from '../src/sound/sound.js'
+import { score } from '../src/sound/score.js'
 import { TUNES } from '../src/sound/tunes.js'
-import type { TuneName } from '../src/types.js'
 
 const people = Object.keys(PEOPLE)
 
@@ -26,16 +25,18 @@ it.each(people)('starts every scene of %s on a bar', person => {
   }
 })
 
-it.each(people)('makes clean music for %s', person => {
+it.each(people)('fills the film of %s with music up to the last hit', person => {
   const facts = prepare(PEOPLE[person])
-  for (const tune of ['deep', 'arcade'] satisfies TuneName[]) {
-    const channels = sound(facts, timetable(facts, TUNES[tune].bpm), tune)
-    for (const channel of channels) {
-      let peak = 0
-      for (const sample of channel) peak = Math.max(peak, Number.isFinite(sample) ? Math.abs(sample) : Infinity)
-      expect(peak).toBeGreaterThan(0.1)
-      expect(peak).toBeLessThan(1)
-    }
+  for (const { bpm } of Object.values(TUNES)) {
+    const times = timetable(facts, bpm)
+    const bars = (second: number) => (second * bpm) / 240
+    const cuts = score(times, bpm)
+    const silences = cuts.slice(1).flatMap(({ at }, i) => (at > cuts[i].at + cuts[i].length ? [at] : []))
+    // Silent only before the first fact and at "One word".
+    expect(silences).toEqual([bars(times.days[0]), ...(times.word ? [bars(times.word[0]) + 0.25] : [])].map(bar => expect.closeTo(bar, 6)))
+    expect(cuts.every(({ from, length }) => length > 0 && from >= 0 && from + length <= 14)).toBe(true)
+    expect(cuts.at(-1)).toMatchObject({ at: expect.closeTo(bars(times.end[0]), 6), from: 12 })
+    expect(bars(times.total)).toBeCloseTo(cuts.at(-1)!.at + 2, 6)
   }
 })
 

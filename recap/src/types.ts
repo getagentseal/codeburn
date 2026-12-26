@@ -2,8 +2,8 @@ import type { RecapData, RecapFacts, RecapReading, RecapState } from '../../src/
 
 export type { RecapData, RecapFacts, RecapReading, RecapState }
 
-export type StyleName = 'posters' | 'blocks' | 'city' | 'ring' | 'lines'
-export type TuneName = 'deep' | 'snaps' | 'house' | 'strings' | 'arcade'
+export type StyleName = 'posters' | 'sparks' | 'line' | 'city' | 'arcade'
+export type TuneName = 'house' | 'deep' | 'strings' | 'snaps'
 export type FormatName = 'wide' | 'post' | 'story'
 export type FactName = 'days' | 'tools' | 'helpers' | 'word' | 'merged' | 'round' | 'model'
 export type PartName = 'intro' | FactName | 'end'
@@ -35,17 +35,11 @@ export interface Recap extends RecapFacts {
   weeks: RecapData['weeks']
   hours: number[]
   mergeDays: number[]
-  mergeSet: Set<string>
-  roundSet: Set<string>
-  helperDay: string | null
   best: number
   logos: Record<string, Logo>
   /** Keeps a result that does not change during the film. */
   once<T>(key: string, make: () => T): T
 }
-
-/** The part of the facts that the music needs; it is sent to the worker. */
-export type SoundFacts = Pick<Recap, 'all' | 'helpers' | 'tools' | 'word' | 'mergeDays'>
 
 export type Span = [start: number, length: number]
 /** Start and length of each part in seconds. A part without its fact is missing. */
@@ -56,7 +50,6 @@ export interface Timetable extends Partial<Record<FactName, Span>> {
   parts: PartName[]
   total: number
   sixteenth: number
-  halfHour: number
 }
 
 export interface Format {

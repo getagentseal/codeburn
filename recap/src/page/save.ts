@@ -2,7 +2,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
 import type { Film, Format } from '../types.js'
 import { heightOf } from '../film/formats.js'
 import { draw } from '../film/index.js'
-import { RATE } from '../sound/synth.js'
+import { RATE } from '../sound/tunes.js'
 
 const FPS = 60
 const VIDEO = { codec: 'avc', bitrate: 10e6 } as const

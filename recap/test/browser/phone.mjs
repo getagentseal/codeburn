@@ -39,7 +39,7 @@ export async function phone() {
   const video = await share()
   check('shares the video', video.name.endsWith('.mp4') && !video.text && video.inTime)
   check('copies the text', (await page.evaluate(() => navigator.clipboard.readText())) === (await page.inputValue('#text')).trim())
-  for (const style of ['city', 'blocks']) {
+  for (const style of ['city', 'line']) {
     await page.tap(`#styles [data-style=${style}]`)
     await page.tap('#kind [data-kind=picture]')
     const { inTime, name } = await share()

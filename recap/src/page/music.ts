@@ -1,72 +1,55 @@
-import type { Recap, Timetable, TuneName } from '../types.js'
-import { RATE } from '../sound/synth.js'
-import type { Order, Piece } from '../sound/worker.js'
+import type { Timetable, TuneName } from '../types.js'
+import { score } from '../sound/score.js'
+import { RATE, TUNES } from '../sound/tunes.js'
 
-/** The bundled code of sound/worker.ts, put in by the build. */
-declare const __WORKER__: string
+/** The files of `music/` as addresses, put in by the build. A build without the files has no music. */
+declare const __TRACKS__: Partial<Record<TuneName, string>>
 
-interface Wish {
-  order: Order
-  resolve: (piece: AudioBuffer) => void
-  reject: (problem: Error) => void
-}
-// by tune and length
-const waiting = new Map<string, Wish>() // the newest wish last
+export const tunes = (Object.keys(TUNES) as TuneName[]).filter(tune => __TRACKS__[tune])
+
+/** Long enough to hide a cut, too short to hear. */
+const FADE = 0.004
+/** How loud the muffled part is, so that the drop after it feels loud. */
+const QUIET = 0.45
+const tracks = new Map<TuneName, Promise<AudioBuffer>>()
 const pieces = new Map<string, Promise<AudioBuffer>>()
-let worker: Worker | null = null
-let busy: string | null = null // what the worker plays now
 
-function toAudioBuffer({ left, right }: Piece) {
-  const audio = new AudioBuffer({ length: left.length, numberOfChannels: 2, sampleRate: RATE })
-  audio.copyToChannel(left, 0)
-  audio.copyToChannel(right, 1)
-  return audio
+async function load(tune: TuneName) {
+  const file = await fetch(__TRACKS__[tune]!)
+  return new OfflineAudioContext(2, 1, RATE).decodeAudioData(await file.arrayBuffer())
 }
 
-function start() {
-  const player = new Worker(URL.createObjectURL(new Blob([__WORKER__], { type: 'text/javascript' })))
-  player.onmessage = ({ data }: MessageEvent<Piece>) => {
-    waiting.get(busy!)?.resolve(toAudioBuffer(data))
-    waiting.delete(busy!)
-    busy = null
-    next()
+async function cut(times: Timetable, tune: TuneName) {
+  if (!tracks.has(tune)) tracks.set(tune, load(tune))
+  const track = await tracks.get(tune)!
+  const { bpm } = TUNES[tune]
+  const bar = 240 / bpm
+  const context = new OfflineAudioContext(2, Math.ceil(times.total * RATE), RATE)
+  for (const { at, from, length, muffled } of score(times, bpm)) {
+    const [start, end] = [at * bar, (at + length) * bar]
+    const level = muffled ? QUIET : 1
+    const source = context.createBufferSource()
+    const gain = context.createGain()
+    source.buffer = track
+    if (muffled) source.connect(new BiquadFilterNode(context, { type: 'lowpass', frequency: 380 })).connect(gain)
+    else source.connect(gain)
+    gain.connect(context.destination)
+    gain.gain.setValueAtTime(at ? 0 : level, start)
+    gain.gain.linearRampToValueAtTime(level, start + FADE)
+    gain.gain.setValueAtTime(level, end)
+    gain.gain.linearRampToValueAtTime(0, end + FADE)
+    source.start(start, from * bar, length * bar + FADE)
   }
-  player.onerror = () => {
-    for (const { reject } of waiting.values()) reject(new Error('The music could not be made.'))
-    waiting.clear()
-    pieces.clear()
-    player.terminate()
-    worker = null
-    busy = null
-  }
-  return player
-}
-/** One piece at a time, the newest wish first: whoever tries all tunes quickly waits only for the last one. */
-function next() {
-  const newest = [...waiting].pop()
-  if (busy || !newest) return
-  worker ??= start()
-  busy = newest[0]
-  worker.postMessage(newest[1].order)
+  return context.startRendering()
 }
 
-/** Makes a tune once for each length and keeps it. */
-export function music(facts: Recap, times: Timetable, tune: TuneName) {
-  const key = `${tune} ${times.total}`
-  const asked = waiting.get(key)
-  if (asked) {
-    waiting.delete(key)
-    waiting.set(key, asked) // wished again: now it is the newest
-  }
-  let piece = pieces.get(key)
-  if (!piece) {
-    const { all, helpers, tools, word, mergeDays } = facts
-    piece = new Promise<AudioBuffer>((resolve, reject) => {
-      waiting.set(key, { resolve, reject, order: { tune, times, facts: { all, helpers, tools, word, mergeDays } } })
-      next()
-    })
-    piece.catch(() => {}) // whoever plays or saves the piece reports the problem
+/** Cuts a track once for each length of the film and keeps it. */
+export function music(times: Timetable, tune: TuneName) {
+  const key = `${tune} ${times.parts} ${times.total}`
+  if (!pieces.has(key)) {
+    const piece = cut(times, tune)
+    piece.catch(() => pieces.delete(key)) // whoever plays or saves the piece reports the problem
     pieces.set(key, piece)
   }
-  return piece
+  return pieces.get(key)!
 }

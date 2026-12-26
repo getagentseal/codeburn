@@ -1,7 +1,7 @@
 import type { Film } from '../types.js'
 import { draw } from '../film/index.js'
 import { startOf } from '../film/timetable.js'
-import { RATE } from '../sound/synth.js'
+import { RATE } from '../sound/tunes.js'
 
 interface Options {
   canvas: HTMLCanvasElement

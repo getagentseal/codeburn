@@ -6,7 +6,7 @@ import { makerOf, prepare } from '../film/prepare.js'
 import { TUNES } from '../sound/tunes.js'
 import { $, choose, messageOf } from './dom.js'
 import { loadLogos } from './logos.js'
-import { music } from './music.js'
+import { music, tunes } from './music.js'
 import { createPlayer } from './player.js'
 import { download, pictureFile } from './save.js'
 import { createSharePanel } from './share.js'
@@ -40,15 +40,15 @@ async function start() {
   $('header h1').textContent = document.title = facts.title.replace('My', 'Your') + ' with AI'
   const isPhone = matchMedia('(pointer: coarse) and (max-width: 620px)').matches
 
-  let style = wished<StyleName>('style', STYLES) ?? 'ring'
+  let style = wished<StyleName>('style', STYLES) ?? 'posters'
   let format = FORMATS[wished<FormatName>('size', FORMATS) ?? (isPhone ? 'story' : 'wide')]
   let tune: TuneName | null = null // null: the tune that belongs to the style
-  let silent = false
+  let silent = !tunes.length
 
   const tuneNow = () => tune ?? STYLES[style].tune
   let times = timesOf(style, facts, TUNES[tuneNow()].bpm)
   const film = (): Film => ({ style, facts, times, format })
-  const audio = () => (silent ? null : music(facts, times, tuneNow()))
+  const audio = () => (silent ? null : music(times, tuneNow()))
   const picture = () => pictureFile(film())
 
   const video = createVideoMaker({ film, audio, key: () => [style, tuneNow(), silent, format.key, facts.who.name].join() })
@@ -77,7 +77,7 @@ async function start() {
   function show() {
     times = timesOf(style, facts, TUNES[tuneNow()].bpm)
     $('#stage').style.setProperty('--shape', `${format.W}/${format.H}`)
-    $('#titles').hidden = style !== 'ring' || facts.titles.length < 2
+    $('#titles').hidden = STYLES[style].untitled || facts.titles.length < 2
     choose('#who', 'who', facts.who.name)
     choose('#formats', 'format', format.key)
     choose('#styles', 'style', style)
@@ -99,7 +99,7 @@ async function start() {
     player.stop()
     facts.who = next
     show()
-    paintSmall('ring')
+    for (const key of small.keys()) if (!STYLES[key].untitled) paintSmall(key)
     player.showCard()
     panel.titleChanged()
     filmChanged()
@@ -147,13 +147,13 @@ async function start() {
       paintSmall(key)
     } catch (problem) {
       console.warn(STYLES[key].name, problem) // a computer without 3D graphics still gets the other styles
-      if (style === key) style = 'ring'
+      if (style === key) style = 'posters'
       continue
     }
     addButton('#styles', [card, STYLES[key].name], () => chooseStyle(key)).dataset.style = key
   }
-  for (const key of Object.keys(TUNES) as TuneName[]) addButton('#tunes', [TUNES[key].name], () => chooseTune(key)).dataset.tune = key
-  addButton('#tunes', ['No music'], () => chooseTune('off')).dataset.tune = 'off'
+  for (const key of tunes) addButton('#tunes', [TUNES[key].name], () => chooseTune(key)).dataset.tune = key
+  if (tunes.length) addButton('#tunes', ['No music'], () => chooseTune('off')).dataset.tune = 'off'
 
   $('#play').onclick = $('#cv').onclick = player.toggle
   $('#bar').onclick = event => {
