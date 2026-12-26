@@ -143,6 +143,26 @@ export function planLabel(credential: Pick<ClaudeCredential, 'subscriptionType' 
   return readable ? readable[0].toUpperCase() + readable.slice(1) : 'Subscription'
 }
 
+function extraUsageLine(value: unknown): string | null {
+  if (!value || typeof value !== 'object') return null
+  const row = value as Record<string, unknown>
+  if (row.is_enabled !== true) return null
+  const used = row.used_credits
+  const limit = row.monthly_limit
+  const currency = row.currency
+  if (typeof used !== 'number' || !Number.isFinite(used) || used < 0) return null
+  if (limit !== null && (typeof limit !== 'number' || !Number.isFinite(limit) || limit < 0)) return null
+  if (typeof currency !== 'string' || !/^[A-Za-z]{3}$/.test(currency)) return null
+  try {
+    const format = new Intl.NumberFormat('en-US', { style: 'currency', currency: currency.toUpperCase() })
+    const scale = 10 ** (format.resolvedOptions().maximumFractionDigits ?? 2)
+    const spent = format.format(used / scale)
+    return limit === null ? `Extra usage · ${spent} · no limit` : `Extra usage · ${spent} of ${format.format(limit / scale)}`
+  } catch {
+    return null
+  }
+}
+
 export function decodeClaudeUsage(body: unknown, credential: ClaudeCredential): QuotaProvider {
   const data = body && typeof body === 'object' ? body as Record<string, unknown> : {}
   const five = windowOf('5-hour', data.five_hour)
@@ -165,7 +185,7 @@ export function decodeClaudeUsage(body: unknown, credential: ClaudeCredential): 
   return {
     provider: 'claude', connection: 'connected', primary: weekly,
     details: [five, weekly, opus, sonnet].filter((row): row is QuotaWindow => row !== null).concat(scoped),
-    planLabel: planLabel(credential), footerLines: [],
+    planLabel: planLabel(credential), footerLines: [extraUsageLine(data.extra_usage)].filter((line): line is string => line !== null),
   }
 }
 

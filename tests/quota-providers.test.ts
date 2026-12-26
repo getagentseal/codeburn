@@ -28,6 +28,27 @@ describe('Claude quota', () => {
     expect(quota.primary).toEqual({ label: 'Weekly', percent: 0.5, resetsAt: '2026-07-19T12:00:00.000Z' })
   })
 
+  it('shows enabled extra usage spend and monthly limit in minor units', () => {
+    const quota = decodeClaudeUsage({
+      seven_day: { utilization: 50, resets_at: '2026-07-19T12:00:00Z' },
+      extra_usage: { is_enabled: true, monthly_limit: 5000, used_credits: 1234, utilization: 24.68, currency: 'USD' },
+    }, { accessToken: 'hidden', rateLimitTier: 'max_20x' })
+    expect(quota.footerLines).toEqual(['Extra usage · $12.34 of $50.00'])
+    expect(toCommandProvider(quota).notes).toEqual(['Extra usage · $12.34 of $50.00'])
+  })
+
+  it('shows extra usage with no monthly limit and omits disabled or malformed blocks', () => {
+    const footerLines = (extra_usage: unknown) => decodeClaudeUsage({
+      seven_day: { utilization: 50, resets_at: '2026-07-19T12:00:00Z' },
+      extra_usage,
+    }, { accessToken: 'hidden', rateLimitTier: 'max_20x' }).footerLines
+    expect(footerLines({ is_enabled: true, monthly_limit: null, used_credits: 1234, utilization: null, currency: 'EUR' })).toEqual(['Extra usage · €12.34 · no limit'])
+    expect(footerLines({ is_enabled: false, monthly_limit: 5000, used_credits: 1234, utilization: 24.68, currency: 'USD' })).toEqual([])
+    expect(footerLines({ is_enabled: true, monthly_limit: '5000', used_credits: 1234, currency: 'USD' })).toEqual([])
+    expect(footerLines({ is_enabled: true, monthly_limit: 5000, used_credits: -1, currency: 'USD' })).toEqual([])
+    expect(footerLines({ is_enabled: true, monthly_limit: 5000, used_credits: 1234, currency: 'US' })).toEqual([])
+  })
+
   it('reports disconnected without a credential and never fetches', async () => {
     const result = await fetchClaudeQuota({ fetch: neverFetch as unknown as typeof fetch, readFile: noFile })
     expect(result.quota.connection).toBe('disconnected')

@@ -43,6 +43,26 @@ describe('Claude quota', () => {
     expect(quota.details.map(row => row.percent)).toEqual([0.25, 0.5, 0.75, 0.9, 0.1])
   })
 
+  it('shows enabled extra usage spend and monthly limit in minor units', () => {
+    const quota = decodeClaudeUsage({
+      seven_day: { utilization: 50, resets_at: '2026-07-19T12:00:00.123Z' },
+      extra_usage: { is_enabled: true, monthly_limit: 5000, used_credits: 1234, utilization: 24.68, currency: 'USD' },
+    }, { accessToken: 'hidden', rateLimitTier: 'max_20x' })
+    expect(quota.footerLines).toEqual(['Extra usage · $12.34 of $50.00'])
+  })
+
+  it('shows extra usage with no monthly limit and omits disabled or malformed blocks', () => {
+    const footerLines = (extra_usage: unknown) => decodeClaudeUsage({
+      seven_day: { utilization: 50, resets_at: '2026-07-19T12:00:00.123Z' },
+      extra_usage,
+    }, { accessToken: 'hidden', rateLimitTier: 'max_20x' }).footerLines
+    expect(footerLines({ is_enabled: true, monthly_limit: null, used_credits: 1234, utilization: null, currency: 'EUR' })).toEqual(['Extra usage · €12.34 · no limit'])
+    expect(footerLines({ is_enabled: false, monthly_limit: 5000, used_credits: 1234, utilization: 24.68, currency: 'USD' })).toEqual([])
+    expect(footerLines({ is_enabled: true, monthly_limit: '5000', used_credits: 1234, currency: 'USD' })).toEqual([])
+    expect(footerLines({ is_enabled: true, monthly_limit: 5000, used_credits: -1, currency: 'USD' })).toEqual([])
+    expect(footerLines({ is_enabled: true, monthly_limit: 5000, used_credits: 1234, currency: 'US' })).toEqual([])
+  })
+
   it('returns disconnected without credentials and never fetches', async () => {
     // Off darwin there is no keychain to look in, so no credential file really
     // does mean disconnected. (On darwin it means "not checked yet" — below.)
