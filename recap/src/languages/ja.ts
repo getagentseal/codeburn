@@ -113,7 +113,7 @@ export const ja: Language = {
         return {
           lines: ['1日の', 'AIアクションが', `${before}の${times}倍。`],
           pair: ['1日のAIアクションが', `${before}の${times}倍。`],
-          brief: [`${times}倍`, `${before}比のAIアクション`],
+          brief: [`${times}倍`, `1日の操作（${before}比）`],
           under: ['1日のAIアクション', `${before}比`],
           row: ['1日のAIアクションが', `${before}の${times}倍`, ''],
         }
@@ -134,14 +134,14 @@ export const ja: Language = {
       helpers: ({ helpers: n }) => ({
         lines: ['サブエージェント', `${number(n)}体が`, '同時稼働。'],
         pair: ['サブエージェント', `${number(n)}体が同時稼働。`],
-        brief: [`${number(n)}体`, '並列エージェント'],
+        brief: [`${number(n)}体`, '並列サブエージェント'],
         under: ['サブエージェント', '同時稼働'],
         row: ['サブエージェント', `${number(n)}体`, 'が同時稼働'],
       }),
       word: ({ oneWord: n }) => ({
         lines: ['私が送ったのは', '一言。', 'AIが動いたのは', `${number(n)}回。`],
         pair: ['一言だけ。', `${number(n)}回のアクション。`],
-        brief: [`${number(n)}回`, '一言で動いたAI'],
+        brief: [`${number(n)}回`, '一言で実行した操作'],
         under: ['AIのアクション', 'たった一言で'],
         row: ['一言で', `${number(n)}回のアクション`, ''],
       }),
@@ -185,7 +185,7 @@ export const ja: Language = {
     stepsFollowed: n => `${number(n)}回のアクション`,
     inOneDay: n => `1日で${n}件`,
     daysWithEach: '使った日数',
-    commands: () => '回コマンドを実行',
+    commands: () => 'コマンド実行回数',
     others: 'その他',
   },
   posts: {
@@ -245,7 +245,7 @@ export const ja: Language = {
       tools: (f, list) => [`${time(f.whole)}に使ったAIツールは${f.tools.n}種類。使った日数が多い順です:`, list, '朝一番に開くのはどれですか？'],
       onePerson: (f, list) => [`人間は1人。同時に動くサブエージェントは${number(f.helpers)}体。`, `これが${time(f.whole)}で一番忙しいときの記録です。全体では:`, list, 'みなさんは同時に何体動かしていますか？1体、数体、それともチームを組めるくらい？'],
       oneWord: f => [`AIに一言だけ送ったら、${number(f.oneWord)}回も動いてくれました。`, '実は、作業の段取りはその前のやり取りで決めてありました。', 'みなさんが一言でたくさんの作業を任せたとき、何と入力しましたか？'],
-      night: (f, list) => [`${time(f.whole)}、私のAIが丸一日動き続けた日は${days(f.round)}ありました。`, list, 'みなさんは寝ているあいだもAIを動かしますか？'],
+      night: (f, list) => [`${time(f.whole)}、私のAIがどの時間帯にも動いていた日は${days(f.round)}ありました。`, list, 'みなさんは寝ているあいだもAIを動かしますか？'],
       question: (f, list) => [`${time(f.whole)}、AIと仕事をした日は何日ありましたか？`, `私の記録: ${list}。ほかの記録は画像にまとめました。`, 'みなさんは何日くらいでしたか？'],
     },
     reddit: {

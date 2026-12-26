@@ -113,7 +113,7 @@ export const ko: Language = {
         return {
           lines: ['AI의', '하루 작업 횟수가', `${before}의 ${times}배.`],
           pair: ['하루 AI 작업 횟수,', `${before}의 ${times}배.`],
-          brief: [`${times}배`, `${before} 대비 AI 작업`],
+          brief: [`${times}배`, `${before} 대비 하루 작업량`],
           under: ['하루 AI 작업 횟수', `${before} 대비`],
           row: ['하루 작업 횟수가 ', `${before}의 ${times}배`, ''],
         }
@@ -134,7 +134,7 @@ export const ko: Language = {
       helpers: ({ helpers: n }) => ({
         lines: ['서브 에이전트', `${number(n)}개`, '동시 실행.'],
         pair: [`서브 에이전트 ${number(n)}개`, '동시 실행.'],
-        brief: [`${number(n)}개`, '동시 서브 에이전트'],
+        brief: [`${number(n)}개`, '서브 에이전트 동시 실행'],
         under: ['서브 에이전트', '동시 실행'],
         row: ['', `서브 에이전트 ${number(n)}개`, ' 동시 실행'],
       }),
@@ -185,7 +185,7 @@ export const ko: Language = {
     stepsFollowed: n => `그 뒤로 작업 ${number(n)}번`,
     inOneDay: n => `하루에 ${n}개`,
     daysWithEach: '도구별 사용 일수',
-    commands: () => '번 명령어 실행',
+    commands: () => '명령어 실행 횟수',
     others: '기타',
   },
   posts: {
@@ -245,7 +245,7 @@ export const ko: Language = {
       tools: (f, list) => [`${time(f.whole)} 제가 쓴 AI 도구는 ${f.tools.n}개입니다. 사용 일수가 많은 순서입니다:`, list, '아침에 가장 먼저 여는 건 무엇인가요?'],
       onePerson: (f, list) => [`사람은 한 명. 동시에 돌린 서브 에이전트는 ${number(f.helpers)}개.`, `${time(f.whole)} 가장 바빴을 때의 기록입니다. 전체로 보면:`, list, '여러분은 동시에 몇 개를 돌리시나요? 하나, 몇 개, 아니면 팀 전체?'],
       oneWord: f => [`AI에게 딱 한 단어를 보냈더니 작업을 ${number(f.oneWord)}번이나 해냈습니다.`, '사실 계획은 그 전 대화에서 이미 다 세워 두었습니다.', '여러분이 짧은 말 한마디로 가장 많은 일을 맡겼을 때, 뭐라고 입력하셨나요?'],
-      night: (f, list) => [`${time(f.whole)} 제 AI가 24시간 내내 일한 날은 ${days(f.round)}입니다.`, list, '여러분은 밤새 AI를 돌려 두시겠어요?'],
+      night: (f, list) => [`${time(f.whole)} 제 AI가 매시간 일한 기록이 있는 날은 ${days(f.round)}입니다.`, list, '여러분은 밤새 AI를 돌려 두시겠어요?'],
       question: (f, list) => [`${time(f.whole)} AI와 함께 일한 날은 며칠인가요?`, `제 기록: ${list}. 나머지는 이미지에 담았습니다.`, '여러분은 며칠이었나요?'],
     },
     reddit: {

@@ -255,7 +255,7 @@ export const es: Language = {
       tools: (f, list) => [`${Time(f.whole)} usé ${f.tools.n} herramientas de IA para programar. Estas son las que usé más días`, 'Los datos salen de los logs de mi máquina:', list, '¿Cuáles has dejado de usar, y por qué?'],
       commands: (f, list) => [`Mi IA ejecutó ${number(f.commands)} comandos de terminal ${time(f.whole)}. ¿Y la tuya?`, 'Los datos salen de los logs de mi máquina:', list, '¿Qué es lo que más te ha sorprendido de tus datos?'],
       oneWord: f => [`Le escribí una sola palabra a mi IA y ejecutó ${number(f.oneWord)} acciones. ¿Cuál es el prompt más corto con el que has hecho trabajar tanto a la tuya?`, 'El plan ya estaba en los prompts anteriores. Esa palabra solo fue la señal de salida.', '¿Qué le escribiste?'],
-      night: f => [`${Time(f.whole)}, hubo ${days(f.round)} en los que mi IA no paró en 24 horas. ¿Dejas la tuya trabajando por la noche?`, 'He contado los días en los que estuvo activa las 24 horas. El resto está en la imagen.', '¿Qué le encargas mientras duermes, y cómo revisas el resultado por la mañana?'],
+      night: f => [`${Time(f.whole)} hubo ${days(f.round)} en los que mi IA trabajó a todas horas. ¿Dejas la tuya trabajando por la noche?`, 'He contado los días en los que hubo actividad en cada una de las 24 horas. El resto está en la imagen.', '¿Qué le encargas mientras duermes y cómo revisas el resultado por la mañana?'],
       question: (f, list) => [`¿Cuántos días usaste IA para programar ${time(f.whole)}?`, `Yo: ${list}. El resto está en la imagen.`],
     },
   },

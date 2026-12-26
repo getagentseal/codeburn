@@ -113,7 +113,7 @@ export const zh: Language = {
         return {
           lines: ['AI每天的', '操作次数是', `${before}的${times}倍。`],
           pair: ['AI每天的操作次数', `是${before}的${times}倍。`],
-          brief: [`${times}倍`, `相比${before}的操作次数`],
+          brief: [`${times}倍`, `日均操作（比${before}）`],
           under: ['AI每天的操作次数', `对比${before}`],
           row: ['每天的操作次数是', `${before}的${times}倍`, ''],
         }
@@ -241,7 +241,7 @@ export const zh: Language = {
       hour: f => [`我用AI写代码最多的时段是${f.peak}点。`, '你一般几点最忙？'],
     },
     linkedin: {
-      numbers: (f, list) => [`${mine(f.whole)}，用数字说话：`, list, '你统计过自己用了多少AI吗？'],
+      numbers: (f, list) => [`${mine(f.whole)}，用数字说话：`, list, '你统计过自己的AI使用情况吗？'],
       tools: (f, list) => [`${time(f.whole)}我用了${f.tools.n}款AI工具。使用天数最多的是：`, list, '你早上第一个打开的是哪个？'],
       onePerson: (f, list) => [`我一个人，同时跑了${number(f.helpers)}个子智能体。`, `这是我${time(f.whole)}最忙的时候。整体数据：`, list, '你一般同时跑多少个：一个、几个，还是直接组个团队？'],
       oneWord: f => [`我只给AI发了一个词，它就执行了${number(f.oneWord)}次操作。`, '其实计划在前面几轮对话里就定好了，最后只差我点头。', '你用过什么特别短的提示词，让AI一口气干了很多活？'],
@@ -253,8 +253,8 @@ export const zh: Language = {
       title: f => [`${mine(f.whole)}：我成了“${f.who!.the}”。你会得到哪个称号？`, f.who!.why, '其他数据都在图里。'],
       tools: (f, list) => [`${time(f.whole)}我用了${f.tools.n}款AI编程工具，这些是使用天数最多的`, '统计自我电脑上的日志：', list, '有哪些工具你后来不用了？为什么？'],
       commands: (f, list) => [`${time(f.whole)}，我的AI执行了${number(f.commands)}条终端命令。你的呢？`, '统计自我电脑上的日志：', list, '看自己的数据时，最让你意外的是什么？'],
-      oneWord: f => [`我只给AI发了一个词，它就执行了${number(f.oneWord)}次操作。你用过的短提示词，哪个最能让AI干活？`, '计划在前面几轮对话里就定好了，那个词只是按下启动键。', '你当时发的是什么？'],
-      night: f => [`${time(f.whole)}有${days(f.round)}，我的AI从早忙到晚没停过。你会让AI跑通宵吗？`, '我只统计了24个小时里每小时都有操作记录的日子。其他数据都在图里。', '你睡前会给AI安排什么任务，早上又怎么验收？'],
+      oneWord: f => [`我只给AI发了一个词，它就执行了${number(f.oneWord)}次操作。你用过的短提示词，哪个最能让AI干活？`, '计划在前面几轮对话里就定好了，发那个词只是按下启动键。', '你当时发的是什么？'],
+      night: f => [`${time(f.whole)}有${days(f.round)}，我的AI昼夜都在干活。你会让AI跑通宵吗？`, '我只统计了24个小时里每小时都有操作记录的日子。其他数据都在图里。', '你睡前会给AI安排什么任务，早上又怎么验收？'],
       question: (f, list) => [`${time(f.whole)}你有多少天用AI写代码？`, `我的记录：${list}。其他数据都在图里。`],
     },
   },
