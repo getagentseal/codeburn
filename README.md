@@ -50,10 +50,10 @@ Your bill gives you a month total. It does not break that down by project, by mo
 Claude Code, Codex, Grok Build and the rest each write a session file every time you use them, and those files hold every token and every model call. CodeBurn reads those files and produces the breakdown.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/readme/all-surfaces.png" alt="CodeBurn on macOS: the desktop app Overview, the menu bar popover, the Capacity Dock rail on the screen edge, and the Claude glance card, all open at once" />
+  <img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/readme/all-surfaces.gif" alt="CodeBurn on macOS with example data: the desktop app shows Overview, Breakdown and Sessions, npx codeburn runs in the terminal, then the menu bar window and the Capacity Dock with the Claude glance card open" />
 </p>
 
-<p align="center"><sub>Desktop app, macOS menu bar, Capacity Dock and the Claude glance card, one engine behind all of them.</sub></p>
+<p align="center"><sub>Desktop app, terminal, macOS menu bar, Capacity Dock and the Claude glance card, one engine behind all of them.</sub></p>
 
 ## Sixty seconds
 
@@ -104,7 +104,7 @@ Optimize reads your sessions and your config, then lists what costs tokens witho
 Each finding comes with a grade, the fix, and what that fix should save you over the period it scanned.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/readme/optimize.png" alt="CodeBurn Optimize: a setup health grade with findings, estimated savings, and the fix for each one" />
+  <img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/readme/optimize.png" alt="CodeBurn Optimize: seven ways to use less, each with an estimated saving, the fix to copy and the sessions it was found in" />
 </p>
 
 CodeBurn can make the config changes for you, and take them back:
