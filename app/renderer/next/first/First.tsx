@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
-import flame from '../../assets/onboarding-flame.png'
+import { FlameGlow } from '../../components/FlameGlow'
 import { EMPTY, reduceProgress, type Progress } from '../../components/Splash'
 import { localeTag, t } from '../../i18n'
 import { codeburn } from '../../lib/ipc'
@@ -89,6 +89,12 @@ function byTool({ order, status, claudeDone, claudeTotal }: Progress): FirstRead
   }
 }
 
+/** The smallest at which its dots are drawn on a screen of any density, with some room. */
+const FLAME = 156
+
+const isDark = (): boolean =>
+  (document.documentElement.getAttribute('data-theme') ?? (window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')) === 'dark'
+
 function Reading({ progress, slow, onRetry }: { progress: Progress; slow: boolean; onRetry: () => void }) {
   const first = firstReading(useRead(), progress), share = first?.share ?? null
   const box = useRef<HTMLDivElement>(null)
@@ -97,7 +103,7 @@ function Reading({ progress, slow, onRetry }: { progress: Progress; slow: boolea
     <div ref={box} className="cb cb-first-cover reading" tabIndex={-1}>
       <p className="sr-only" role="status">{t(slow ? 'next.first.read.slow' : 'next.first.read.any')}</p>
       <div className="cb-first">
-        <img src={flame} alt="" draggable={false} />
+        <FlameGlow size={FLAME} ground={isDark() ? 'dark' : 'light'} className="cb-first-flame" />
         <h2 aria-hidden="true">{first?.title ?? t('next.first.read.any')}</h2>
         {first && (
           <>
