@@ -1,4 +1,5 @@
-@font-face { font-family: G; src: url(__FONT__); font-weight: 100 900 }
+@font-face { font-family: G; src: url(__LATIN__); font-weight: 100 900 }
+@font-face { font-family: G; src: url(__CYRILLIC__); font-weight: 100 900; unicode-range: U+0400-04FF, U+2116 }
 :root { --ink: #1a1410; --hover: #3a2e25; --soft: #6f6456; --paper: #f4eee3; --panel: #fffdf8; --well: #efe8da; --line: #e6dece; --flame: #ff8c42; --bad: #c22a12 }
 * { box-sizing: border-box; margin: 0 }
 [hidden] { display: none !important }
@@ -6,7 +7,7 @@ body { font: 500 14px/1.45 G, system-ui; color: var(--ink); background: var(--pa
 h1 { font-size: 22px; font-weight: 700; letter-spacing: -.025em; line-height: 1.2 }
 h2 { font-size: 13px; font-weight: 600; color: var(--soft); margin-bottom: 8px }
 button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0 }
-:is(button, textarea, input):focus-visible { outline: 2px solid var(--ink); outline-offset: 2px }
+:is(button, select, textarea, input):focus-visible { outline: 2px solid var(--ink); outline-offset: 2px }
 .track { width: 100%; height: 6px; border-radius: 6px; background: var(--line); overflow: hidden }
 .track i { display: block; width: 0; height: 100%; border-radius: 6px; background: var(--flame) }
 .ends { display: flex; justify-content: space-between; gap: 16px; font-size: 13px; color: var(--soft) }
@@ -32,8 +33,9 @@ svg { width: 24px; height: 24px; fill: var(--flame); display: block; flex: none 
 main { display: grid; grid-template-columns: minmax(0, 1fr) 384px; gap: 18px 28px; width: min(1440px, 100%); align-items: start }
 header { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px }
 header h1 { margin-right: auto }
-header > button { background: var(--panel); border-radius: 9px; padding: 8px 14px; font-weight: 600; box-shadow: 0 0 0 1px var(--line) }
-header > button:hover { box-shadow: 0 0 0 1px var(--ink) }
+header > :is(button, select) { background: var(--panel); border-radius: 9px; padding: 8px 14px; font-weight: 600; box-shadow: 0 0 0 1px var(--line) }
+#language { font: inherit; font-weight: 600; color: inherit; border: 0; padding-right: 10px; margin-right: 8px; cursor: pointer }
+header > :is(button, select):hover { box-shadow: 0 0 0 1px var(--ink) }
 #copyimg, #vid { min-width: 102px } /* their words change */
 #formats button { padding-inline: 14px }
 #formats { margin-right: 8px }
@@ -79,6 +81,7 @@ aside { background: var(--panel); border-radius: 16px; box-shadow: 0 0 0 1px var
 #names [data-step]::before { content: ""; width: 7px; height: 7px; border: solid; border-width: 1.8px 1.8px 0 0; rotate: 45deg; translate: -2px }
 #names [data-step="-1"]::before { rotate: 225deg; translate: 2px }
 #names button:hover { color: var(--ink) }
+:lang(ko) { word-break: keep-all }
 textarea { display: block; width: 100%; font: inherit; color: inherit; background: none; border: 0; padding: 4px 0 10px; resize: none; max-height: 240px }
 #title { font-weight: 600; border-bottom: 1px solid var(--line); margin-bottom: 6px }
 .field label { display: flex; gap: 8px; align-items: center; cursor: pointer }
@@ -99,9 +102,10 @@ textarea { display: block; width: 100%; font: inherit; color: inherit; backgroun
 @media (max-width: 620px) {
   body { padding: 14px 16px calc(28px + env(safe-area-inset-bottom)) }
   header { flex-wrap: wrap }
-  header h1 { width: calc(100% - 40px) }
+  header h1 { flex: 1 1 50%; text-wrap: balance }
+  #language { min-height: 44px; margin-right: 0 }
   #formats { order: 1; width: 100% }
-  header > button { flex: 1 }
+  header > button { flex: 1; align-self: stretch; padding-inline: 6px }
   #stage { aspect-ratio: auto }
   #cv { display: block; position: static; height: auto; width: min(100%, 74vh * (var(--shape))); border-radius: 12px }
   :is(header, .switch, .chips, #names) button, #go, #play { min-height: 44px }

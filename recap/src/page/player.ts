@@ -1,4 +1,5 @@
 import type { Film } from '../types.js'
+import { Problem } from './dom.js'
 import { draw } from '../film/index.js'
 import { startOf } from '../film/timetable.js'
 import { RATE } from '../sound/tunes.js'
@@ -68,7 +69,7 @@ export function createPlayer({ canvas, progress, clock, film, audio, onChange, o
     const piece = await music
     await awake
     if (mine !== turn) return
-    if (sound.state !== 'running') throw new Error('The sound of this device did not start, so the film plays without music.')
+    if (sound.state !== 'running') throw new Problem('noSound')
     const when = sound.currentTime + 0.05
     node = sound.createBufferSource()
     node.buffer = piece

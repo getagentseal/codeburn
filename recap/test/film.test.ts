@@ -3,13 +3,15 @@ import { fillPage } from '../fill.mjs'
 import { PEOPLE } from '../fixtures/people.js'
 import { prepare } from '../src/film/prepare.js'
 import { onCard, startOf, timetable } from '../src/film/timetable.js'
+import { en } from '../src/languages/en.js'
 import { score } from '../src/sound/score.js'
 import { TUNES } from '../src/sound/tunes.js'
 
 const people = Object.keys(PEOPLE)
+const meet = (person: string) => prepare(PEOPLE[person], en)
 
 it('leaves out every scene whose fact is missing', () => {
-  const partsOf = (person: string) => timetable(prepare(PEOPLE[person]), 120).parts
+  const partsOf = (person: string) => timetable(meet(person), 120).parts
   expect(partsOf('year')).toEqual(['intro', 'days', 'growth', 'tools', 'main', 'helpers', 'word', 'merged', 'first', 'round', 'boss', 'model', 'end'])
   expect(partsOf('beginner')).toEqual(['intro', 'days', 'tools', 'main', 'first', 'model', 'end'])
   expect(partsOf('oneDay')).toEqual(['intro', 'days', 'end'])
@@ -17,7 +19,7 @@ it('leaves out every scene whose fact is missing', () => {
 
 it.each(people)('starts every scene of %s on a bar', person => {
   for (const { bpm } of Object.values(TUNES)) {
-    const times = timetable(prepare(PEOPLE[person]), bpm)
+    const times = timetable(meet(person), bpm)
     for (const part of times.parts) {
       const bars = (startOf(times, part) * bpm) / 240
       expect(bars).toBeCloseTo(Math.round(bars), 6)
@@ -26,7 +28,7 @@ it.each(people)('starts every scene of %s on a bar', person => {
 })
 
 it.each(people)('fills the film of %s with music up to the last hit', person => {
-  const facts = prepare(PEOPLE[person])
+  const facts = meet(person)
   for (const { bpm } of Object.values(TUNES)) {
     const times = timetable(facts, bpm)
     const bars = (second: number) => (second * bpm) / 240
@@ -41,42 +43,42 @@ it.each(people)('fills the film of %s with music up to the last hit', person => 
 })
 
 it('calls a recap by its year only after more than 30 days', () => {
-  expect(prepare(PEOPLE.beginner).title).toBe('My 30 days')
-  expect(prepare(PEOPLE.year).title).toBe('My 2026')
+  expect(meet('beginner').title).toBe('My 30 days')
+  expect(meet('year').title).toBe('My 2026')
 })
 
 it('puts the strongest facts on the card, and always the last one of the film', () => {
-  const cardOf = (person: string) => onCard(timetable(prepare(PEOPLE[person]), 120))
+  const cardOf = (person: string) => onCard(timetable(meet(person), 120))
   expect(cardOf('year')).toEqual(['days', 'growth', 'tools', 'main', 'helpers', 'word', 'merged', 'model'])
   expect(cardOf('oneDay')).toEqual(['days'])
 })
 
 it('names the months in which the main tool changed', () => {
-  const { switches, other, growth } = prepare(PEOPLE.year)
-  expect(switches.map(({ name, toolName }) => [name, toolName])).toEqual([['April', 'Cursor'], ['July', 'Claude Code']])
+  const { switches, other, growth } = meet('year')
+  expect(switches.map(({ month, toolName }) => [month, toolName])).toEqual([[4, 'Cursor'], [7, 'Claude Code']])
   expect(other?.toolName).toBe('Cursor')
-  expect(growth).toMatchObject({ from: 'May', times: 4 })
+  expect(growth).toMatchObject({ from: { month: 5 }, times: 4 })
 })
 
 it('says nothing about edits when nobody counted repairs', () => {
-  expect(timetable(prepare(PEOPLE.crowd), 120).parts).not.toContain('first')
+  expect(timetable(meet('crowd'), 120).parts).not.toContain('first')
 })
 
 it('compares with a month that is over long ago neither the tools nor the steps', () => {
   const { days, facts, ...rest } = PEOPLE.year
   const peak = days.map(([day, steps, model]): typeof days[number] => [day, day < '2026-09-01' ? steps : 0, model])
   peak[peak.length - 1][1] = 1
-  expect(prepare({ ...rest, facts, days: peak }).growth).toBeNull()
+  expect(prepare({ ...rest, facts, days: peak }, en).growth).toBeNull()
   const cursor = { ...facts.tools, top: facts.tools.top.filter(([id]) => id !== 'claude') }
-  expect(prepare({ ...PEOPLE.year, facts: { ...facts, tools: cursor } }).main).toBeNull()
+  expect(prepare({ ...PEOPLE.year, facts: { ...facts, tools: cursor } }, en).main).toBeNull()
 })
 
 it('does not speak of growth in a single month', () => {
-  expect(prepare(PEOPLE.beginner).growth).toBeNull()
+  expect(meet('beginner').growth).toBeNull()
 })
 
 it('shows an only day as a busy one', () => {
-  expect(prepare(PEOPLE.oneDay).rank).toEqual([1])
+  expect(meet('oneDay').rank).toEqual([1])
 })
 
 it('keeps a name in the data from ending the script of the page', () => {

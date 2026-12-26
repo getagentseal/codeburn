@@ -1,5 +1,6 @@
+import type { Language } from '../languages/language.js'
 import type { Month, Recap, RecapData, RecapFacts } from '../types.js'
-import { MONTH, MONTHS, short } from './math.js'
+import { MONTH, short } from './math.js'
 import { titles } from './titles.js'
 
 const MAKERS: [model: RegExp, tool: string][] = [
@@ -30,7 +31,7 @@ function monthsOf(days: RecapData['days'], main: Record<string, string>, nameOf:
     const tool = mostOf(active.map(([day]) => main[day]))
     const steps = active.reduce((sum, [, n]) => sum + n, 0) / active.length
     const [year, number] = month.split('-').map(Number)
-    return { at: 12 * year + number, name: MONTHS[number - 1], tool, toolName: nameOf(tool), days: active.length, steps }
+    return { at: 12 * year + number, month: number, tool, toolName: nameOf(tool), days: active.length, steps }
   })
 }
 
@@ -40,11 +41,11 @@ function growthOf(all: Month[]): Recap['growth'] {
   const latest = months[months.length - 1]
   if (months.length < 2 || all[all.length - 1].at - latest.at > 1) return null
   const times = Math.floor(latest.steps / months[0].steps)
-  return times >= 2 ? { from: months[0].name, times, months } : null
+  return times >= 2 ? { from: months[0], times, months } : null
 }
 
 /** Makes the data of one person safe to draw: what they do not have is 0, '' or an empty list. */
-export function prepare(data: RecapData, logos: Recap['logos'] = {}): Recap {
+export function prepare(data: RecapData, language: Language, logos: Recap['logos'] = {}): Recap {
   const { days, facts } = data
   // without a prototype, because a model may be called "constructor"
   const weeks = data.weeks.map(([week, models]): Recap['weeks'][number] => [week, Object.assign(Object.create(null), models)])
@@ -57,7 +58,8 @@ export function prepare(data: RecapData, logos: Recap['logos'] = {}): Recap {
   const names = new Map(facts.tools.top.map(([id, name]) => [id, short(name, NAME)]))
   const nameOf = (tool: string) => names.get(tool) ?? tool
   const tools: RecapFacts['tools'] = { ...facts.tools, top: facts.tools.top.slice(0, 9).map(([id, , n]) => [id, nameOf(id), n]) }
-  const earned = titles({ ...facts, tools }, data.hours)
+  const earned = titles({ ...facts, tools }, data.hours, language)
+  const whole = facts.span > MONTH ? facts.year : null
   const main = mostOf(Object.values(facts.tools.main))
   const months = monthsOf(days, facts.tools.main, nameOf)
   const switches = months.filter(({ tool }, i) => tool !== months[i - 1]?.tool)
@@ -67,7 +69,11 @@ export function prepare(data: RecapData, logos: Recap['logos'] = {}): Recap {
   const kept = new Map<string, unknown>()
   return {
     ...facts,
-    title: facts.span > MONTH ? `My ${facts.year}` : 'My 30 days',
+    language,
+    title: language.film.title(whole),
+    whole,
+    streak: facts.streak >= 5 ? facts.streak : 0,
+    boss: facts.boss && { talk: facts.boss.talk, work: facts.boss.work.split(' and ') },
     titles: earned,
     who: earned[0],
     model: weeks.length ? short(facts.model, 22) : '',

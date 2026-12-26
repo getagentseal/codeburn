@@ -3,7 +3,7 @@ import { hundred, months, rise, team, type Area } from './charts.js'
 import { TAU, clamp, css, easeInOut, easeOut, mix, pop, ramp } from './math.js'
 import { bands, box, dot, fitSize, logo, say, tag } from './paint.js'
 import { onCard, startOf } from './timetable.js'
-import { brief, heading, sentence } from './words.js'
+import { brief, heading, joined, sentence } from './words.js'
 
 /** A picture fills its area `p` seconds after the poster came. */
 type Picture = (c: Canvas2D, f: Recap, area: Area, p: number) => void
@@ -277,7 +277,7 @@ export function posters(c: Canvas2D, f: Recap, T: Timetable, t: number, format: 
     c.globalAlpha = 1
   }
   const { over, head, why } = heading(f)
-  const who = head.join(' ')
+  const who = joined(f, head)
   const size = fitSize(c, who, tall ? 190 : 210, W - 2 * left, 800)
   say(c, over, left, tall ? top + 44 : 82, tall ? 31 : 32, { weight: 600, spacing: -0.01, ink, p: p - 0.7 })
   say(c, who, left - size * 0.03, tall ? top + 230 : 270, size, { weight: 800, ink, p: p - 0.8 })

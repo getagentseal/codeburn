@@ -1,7 +1,8 @@
 import type { Recap } from '../types.js'
+import { joined } from '../film/words.js'
 import { $, $$, choose, messageOf } from './dom.js'
 import { copyPicture, download, type Progress } from './save.js'
-import { HOW, texts, type NetworkName } from './texts.js'
+import { howMade, lengthOnX, texts, type NetworkName } from './texts.js'
 
 type Kind = 'image' | 'video'
 interface Network {
@@ -33,12 +34,11 @@ const NETWORKS: Record<NetworkName, Network> = {
   reddit: { name: 'Reddit', titled: true, link: (title, text) => 'https://www.reddit.com/submit?' + query({ type: 'TEXT', title, text }) },
 }
 const FILES = {
-  image: { type: 'image/png', ending: '.png', label: 'Image' },
-  video: { type: 'video/mp4', ending: '.mp4', label: 'Video' },
+  image: { type: 'image/png', ending: '.png' },
+  video: { type: 'video/mp4', ending: '.mp4' },
 }
-const KEY = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'
+const keys = (letter: string) => (/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl') + '\u00a0' + letter
 const PHONE = matchMedia('(pointer: coarse)').matches && !!navigator.canShare
-const NOT_COPIED = 'Your browser did not allow copying the text. Press “Copy text” before you paste.'
 
 /** A small window at the left, so the next step on this page stays in sight. */
 function besideThePanel() {
@@ -46,9 +46,9 @@ function besideThePanel() {
   const height = Math.min(760, window.outerHeight - 120)
   return `popup,width=${width},height=${height},left=${window.screenX + 40},top=${window.screenY + 100}`
 }
-async function copy(words: string) {
+async function copy(text: string) {
   try {
-    await navigator.clipboard.writeText(words)
+    await navigator.clipboard.writeText(text)
     return true
   } catch {
     return false
@@ -60,7 +60,8 @@ export function createSharePanel({ getFacts, fileName, getPicture, getVideo, dro
   const how = $<HTMLInputElement>('#how')
   const go = $<HTMLButtonElement>('#go')
 
-  let offers = texts(getFacts())
+  let facts = getFacts()
+  let offers = texts(facts)
   const chosen: Record<NetworkName, number> = { x: 0, instagram: 0, linkedin: 0, reddit: 0 }
   const edited = new Map<string, [title: string, text: string]>()
   let network: NetworkName = 'x'
@@ -71,7 +72,8 @@ export function createSharePanel({ getFacts, fileName, getPicture, getVideo, dro
   const text = () => textField.value.trim()
   const title = () => titleField.value.trim()
   const offerNow = () => offers[network][chosen[network]]
-  const keyNow = () => [network, offerNow().name, offerNow().who, how.checked].join()
+  const keyNow = () => [facts.language.locale, network, offerNow().name, facts.who?.key, how.checked].join()
+  const words = () => facts.language.page
 
   function note(message: string, isNext = false) {
     $('#note').textContent = message
@@ -83,31 +85,31 @@ export function createSharePanel({ getFacts, fileName, getPicture, getVideo, dro
       field.style.height = field.scrollHeight + 'px'
     }
     const { limit } = NETWORKS[network]
-    const left = (limit ?? 0) - [...text()].length
-    $('#count').textContent = limit ? `${left} characters left` : ''
+    const left = (limit ?? 0) - (network === 'x' ? lengthOnX(text()) : [...text()].length)
+    $('#count').textContent = limit ? words().left(left) : ''
     $('#count').classList.toggle('bad', !!limit && left < 0)
   }
   function label(busy = '') {
-    go.textContent = busy || (PHONE ? 'Share' : `Post on ${NETWORKS[network].name}`)
+    go.textContent = busy || (PHONE ? words().share : words().postOn(NETWORKS[network].name))
     go.disabled = !!busy
   }
   function explain() {
     const { name, byHand } = NETWORKS[network]
-    if (PHONE) note(`Copies the text and opens the share window of your phone. Choose ${name} there.`)
-    else if (byHand) note(`Saves the ${kind}, copies the text and opens ${name}. Press + there and choose the file.`)
-    else if (kind === 'video') note(`Saves the video and opens ${name}. Then drag it in.`)
-    else note(`Copies the image and opens ${name}. Then press ${KEY}\u00a0V.`)
+    if (PHONE) note(words().onPhone(name))
+    else if (byHand) note(words().byHand[kind])
+    else if (kind === 'video') note(words().dragVideo(name))
+    else note(words().pasteImage(name, keys('V')))
   }
   function showText() {
     const offer = offerNow()
-    const [head, body] = edited.get(keyNow()) ?? [offer.title ?? '', offer.text + (how.checked ? '\n\n' + HOW[network] : '')]
+    const [head, body] = edited.get(keyNow()) ?? [offer.title ?? '', offer.text + (how.checked ? '\n\n' + howMade(facts, network) : '')]
     titleField.hidden = !NETWORKS[network].titled
     titleField.value = head
     textField.value = body
     measure()
   }
   function showNetwork() {
-    $('#names span').textContent = `${offerNow().name} · ${offers[network].indexOf(offerNow()) + 1} of ${offers[network].length}`
+    $('#names span').textContent = words().place(facts.language.posts.names[offerNow().name], offers[network].indexOf(offerNow()) + 1, offers[network].length)
     choose('#nets', 'net', network)
     showText()
     if (!go.disabled) label()
@@ -121,8 +123,8 @@ export function createSharePanel({ getFacts, fileName, getPicture, getVideo, dro
     const isCurrent = () => mine === file
     file = null
     if (isVideo) {
-      label('Making the video')
-      mine = getVideo(share => isCurrent() && label(`Making the video, ${Math.round(share * 100)}%`))
+      label(words().making)
+      mine = getVideo(share => isCurrent() && label(`${words().making}, ${facts.language.percent(Math.round(share * 100))}`))
     } else {
       dropVideo()
       label()
@@ -136,7 +138,7 @@ export function createSharePanel({ getFacts, fileName, getPicture, getVideo, dro
     } catch (problem) {
       if (!isCurrent()) return
       if (isVideo) chooseKind('image')
-      note(messageOf(problem))
+      note(messageOf(problem, facts.language))
     }
   }
   function chooseKind(next: Kind) {
@@ -155,7 +157,7 @@ export function createSharePanel({ getFacts, fileName, getPicture, getVideo, dro
     await navigator.share(parts).catch(problem => {
       if (problem.name !== 'AbortError') throw problem
     })
-    if (!(await copying)) note(NOT_COPIED)
+    if (!(await copying)) note(words().textNotCopied)
     return true
   }
   async function post() {
@@ -164,25 +166,26 @@ export function createSharePanel({ getFacts, fileName, getPicture, getVideo, dro
     const ready = file
     const { link, byHand } = NETWORKS[network]
     const [head, body] = [title(), text()]
-    const { ending, label: thing } = FILES[kind]
-    const name = fileName + ending
+    const name = fileName + FILES[kind].ending
+    const made = kind
     if (PHONE && (await shareOnPhone(ready, name, head, body))) return
 
     const copied = byHand ? await copy(body) : kind === 'image' && (await copyPicture(ready))
     if (byHand || !copied) download(await ready, name)
+    const saved = words().saved[made]
     const opened = window.open(link(head, body), '_blank', besideThePanel())
     if (opened) opened.opener = null
-    if (!opened) note('Your browser blocked the new window. Allow it for this page and press again.')
-    else if (byHand && !copied) note(`${thing} saved to your Downloads. ${NOT_COPIED}`)
-    else if (byHand) note(`${thing} saved to your Downloads, text copied. Press + there, choose the file and paste the text.`, true)
-    else if (copied) note(`Now press ${KEY} V in the post. Your image appears.`, true)
-    else note(`${thing} saved. Now drag it from your Downloads into the post.`, true)
+    if (!opened) note(words().windowBlocked)
+    else if (byHand && !copied) note(joined(facts, [saved, words().textNotCopied]))
+    else if (byHand) note(joined(facts, [saved, words().nowByHand]), true)
+    else if (copied) note(words().nowPaste(keys('V')), true)
+    else note(joined(facts, [saved, words().nowDrag]), true)
   }
   async function copyText() {
-    const words = [NETWORKS[network].titled && title(), text()].filter(Boolean).join('\n\n')
-    if (await copy(words)) return note('Text copied.')
+    const all = [NETWORKS[network].titled && title(), text()].filter(Boolean).join('\n\n')
+    if (await copy(all)) return note(words().textCopied)
     textField.select()
-    note(`Your browser did not allow copying. The text is selected, press ${KEY} C.`)
+    note(words().textSelected(keys('C')))
   }
 
   for (const button of $$('#nets button')) {
@@ -210,7 +213,7 @@ export function createSharePanel({ getFacts, fileName, getPicture, getVideo, dro
   go.onclick = async () => {
     if (posting) return
     posting = true
-    await post().catch(problem => note(messageOf(problem)))
+    await post().catch(problem => note(messageOf(problem, facts.language)))
     posting = false
   }
   $('#copy').onclick = copyText
@@ -219,9 +222,10 @@ export function createSharePanel({ getFacts, fileName, getPicture, getVideo, dro
   return {
     note,
     filmChanged: prepareFile,
-    titleChanged() {
+    wordsChanged() {
       const before = offers
-      offers = texts(getFacts())
+      facts = getFacts()
+      offers = texts(facts)
       for (const key of Object.keys(offers) as NetworkName[]) {
         const { name } = before[key][chosen[key]]
         chosen[key] = Math.max(0, offers[key].findIndex(offer => offer.name === name)) // the text about the title comes and goes

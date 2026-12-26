@@ -2,7 +2,7 @@ import type { Canvas2D, FactName, Format, PartName, Recap, Timetable } from '../
 import { TAU, clamp, easeInOut, mix, pop } from './math.js'
 import { fitSize, logo, say, tag } from './paint.js'
 import { startOf } from './timetable.js'
-import { heading, sentence } from './words.js'
+import { heading, joined, sentence } from './words.js'
 
 type Point = [x: number, y: number]
 interface Area {
@@ -81,7 +81,7 @@ function loops(f: Recap, logos: { id: string; name?: string }[], { w, h, y }: Ar
         const [x, middle] = at(i)
         const seen = (share - ((back ? logos.length - 1 - i : i) + 0.6) / (logos.length + 0.6)) * 9
         logo(c, f, id, x - r * 0.56, middle - r * (name ? 0.7 : 0.56), r * 1.12, 'light', pop(seen))
-        if (name) say(c, name.slice(0, 3), x, middle + r * 0.74, r * 0.26, { ink: INK, align: 'center', opacity: clamp(seen) })
+        if (name) say(c, name, x, middle + r * 0.74, r * 0.26, { ink: INK, align: 'center', opacity: clamp(seen) })
       }),
   }
 }
@@ -95,7 +95,7 @@ function climb(f: Recap, { w, h, y }: Area): Drawing {
   return {
     path: stops.slice(1).flatMap((to, i) => curve(stops[i], to)),
     more: (c, share) =>
-      points.forEach(([x, up], i) => say(c, months[i].name.slice(0, 3), x, up + (i ? -34 : 70), Math.min(40, (w * 0.4) / months.length), { ink: INK, align: 'center', opacity: clamp(share * (points.length + 2) - i - 1) })),
+      points.forEach(([x, up], i) => say(c, f.language.shortMonth(months[i].month), x, up + (i ? -34 : 70), Math.min(40, (w * 0.4) / months.length), { ink: INK, align: 'center', opacity: clamp(share * (points.length + 2) - i - 1) })),
   }
 }
 
@@ -219,13 +219,13 @@ const DRAWINGS: Record<FactName | 'intro', (f: Recap, area: Area) => Drawing> = 
   days: beats,
   growth: climb,
   tools: (f, area) => loops(f, f.tools.top.map(([id]) => ({ id })), area),
-  main: (f, area) => loops(f, f.switches.map(({ tool, name }) => ({ id: tool, name })), area),
+  main: (f, area) => loops(f, f.switches.map(({ tool, month }) => ({ id: tool, name: f.language.shortMonth(month) })), area),
   helpers: (f, area) => strands(Math.min(f.helpers, 60), area),
   word: stairs,
   merged: rivers,
   first: tick,
   round: rounds,
-  boss: (f, area) => strands(f.boss!.work.split(' and ').length, area, f.boss!.work.split(' and ')),
+  boss: (f, area) => strands(f.boss!.work.length, area, f.boss!.work),
   model: swell,
 }
 
@@ -287,7 +287,7 @@ function paintField(c: Canvas2D, f: Recap, field: Field, p: number, length: numb
   // two rows of words, so the line keeps its room
   const all = sentence(f, name)
   const half = Math.ceil(all.length / 2)
-  const rows = [all.slice(0, half), all.slice(half)].map(part => part.join(' '))
+  const rows = [all.slice(0, half), all.slice(half)].map(part => joined(f, part))
   const fits = Math.min(...rows.map(text => fitSize(c, text, size, W - 2 * left, 800)))
   rows.forEach((text, i) => say(c, text, left, words + i * size, fits, { weight: 800, ink: INK, p: p - 0.35 - i * 0.2 }))
   const share = easeInOut(p / Math.max(1.6, length * 0.72))
@@ -349,7 +349,7 @@ export function line(c: Canvas2D, f: Recap, T: Timetable, t: number, format: For
   if (p <= 0) return
   const left = tall ? 54 : 70
   const { over, head, why } = heading(f)
-  const who = head.join(' ')
+  const who = joined(f, head)
   const size = fitSize(c, who, tall ? 190 : 225, W - 2 * left, 800)
   say(c, over, left, tall ? top + 44 : 78, tall ? 31 : 30, { weight: 600, spacing: -0.01, ink: INK, p })
   say(c, who, left - size * 0.03, tall ? top + 218 : 272, size, { weight: 800, ink: INK, p: p - 0.1 })

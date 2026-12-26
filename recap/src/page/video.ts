@@ -1,4 +1,5 @@
 import type { Film } from '../types.js'
+import { Problem } from './dom.js'
 import { canSaveVideo, videoFile, type Progress } from './save.js'
 
 interface Job {
@@ -26,7 +27,7 @@ export function createVideoMaker({ key, film, audio }: Source) {
     const [wish, music] = [film(), audio()]
     await saving
     signal.throwIfAborted()
-    if (!(await canSaveVideo(wish.format))) throw new Error('This browser cannot save videos. The image works, or open the page in Chrome.')
+    if (!(await canSaveVideo(wish.format))) throw new Problem('noVideo')
     const piece = await music
     signal.throwIfAborted()
     return videoFile(wish, piece, signal, onProgress)

@@ -1,9 +1,9 @@
 import type { Canvas2D, FactName, Format, Recap, Timetable } from '../types.js'
 import { hundred, months, rise, team } from './charts.js'
-import { TAU, clamp, css, easeInOut, easeOut, between, mix, number, plural, pop, ramp } from './math.js'
+import { TAU, clamp, css, easeInOut, easeOut, between, mix, pop, ramp } from './math.js'
 import { bands, dot, fitSize, logo, say, tag, textWidth, titleSize } from './paint.js'
 import { factsOf, onCard, startOf } from './timetable.js'
-import { verb } from './words.js'
+import { brief, under } from './words.js'
 
 /** Every place is written twice: while the block fills the picture, and in its slot on the card. */
 type Places = [full: number[], slot: number[]]
@@ -62,7 +62,7 @@ const LAYOUT: Record<'wide' | 'tall', (format: Format) => Layout> = {
       },
       tools: {
         from: [0, -1],
-        value: [[104, 470, 470, 560], [38, 176, 160, 270]],
+        value: [[104, 470, 470, 560], [38, 176, 160, 220]],
         lines: [[118, 620, 92], [42, 236, 34]],
         chart: [[700, 850, 850, 560, 70, 34], [268, 282, 318, 140, 30, 18]],
       },
@@ -229,10 +229,12 @@ const LAYOUT: Record<'wide' | 'tall', (format: Format) => Layout> = {
   },
 }
 
-function words(b: Block, value: string, line1: string, line2: string) {
-  const { c, p, at, ink, place } = b
+/** The value of a fact, large, and what it means in two small lines. */
+function words(b: Block, name: FactName, value = brief(b.f, name)[0]) {
+  const { c, f, p, at, ink, place } = b
+  const [line1, line2] = under(f, name)
   const [x, y, size, room] = at(place.value)
-  const [lx, ly, planned, width = Infinity] = at(place.lines)
+  const [lx, ly, planned, width] = at(place.lines)
   const lsize = Math.min(...[line1, line2].map(line => fitSize(c, line, planned, width, 600, -0.025)))
   const line = { weight: 600, spacing: -0.025, ink }
   say(c, value, x, y, fitSize(c, value, size, room, 800), { weight: 800, ink, p: p - 0.1 })
@@ -248,37 +250,38 @@ function model({ c, f, p, h, at, place }: Block) {
   const [cx, cy, cw] = at(place.chart)
   bands(c, f, cx, cy, cw, h - cy, p - 0.25, at(place.names)[0])
   if (f.modelLogo) logo(c, f, f.modelLogo, lx, ly, lsize, 'dark', pop(p / 0.4))
-  say(c, 'My main model', f.modelLogo ? hx : lx, hy, hsize, { weight: 500, spacing: -0.01, ink: '#b9aef0', p })
+  const { mainModel, onDays } = f.language.film
+  const left = f.modelLogo ? hx : lx
+  say(c, mainModel, left, hy, fitSize(c, mainModel, hsize, nx + room - left, 500, -0.01), { weight: 500, spacing: -0.01, ink: '#b9aef0', p })
   say(c, f.model, nx, ny, fitSize(c, f.model, nsize, room, 800, -0.06), { weight: 800, spacing: -0.06, ink: '#fff', p: p - 0.1 })
-  const onDays = f.modelDays ? `on ${f.modelDays} ${plural(f.modelDays, 'day')}` : ''
-  say(c, onDays, dx, dy, dsize, { weight: 600, spacing: -0.025, ink: '#ff8a42', p: p - 0.4 })
+  if (f.modelDays) say(c, onDays(f.modelDays), dx, dy, dsize, { weight: 600, spacing: -0.025, ink: '#ff8a42', p: p - 0.4 })
 }
 
 function main(b: Block) {
   const { c, f, p, at, place, ink } = b
   const [x, y, w, h] = at(place.chart)
-  words(b, f.main!.name, 'my main tool', f.other ? `In ${f.other.name}: ${f.other.toolName}` : '')
+  words(b, 'main')
   months(c, f, { x, y, w, h }, p - 0.4, ink)
 }
 
 function growth(b: Block) {
   const { c, f, p, at, place, ink } = b
   const [x, y, w, h] = at(place.chart)
-  words(b, `${f.growth!.times}x`, 'as many AI steps', `a day as in ${f.growth!.from}`)
+  words(b, 'growth')
   rise(c, f, { x, y, w, h }, p - 0.4, ['#0a7f72', ink], ink)
 }
 
 function first(b: Block) {
   const { c, f, p, at, place, ink } = b
   const [x, y, w, h] = at(place.chart)
-  words(b, `${f.right}%`, 'of edits right', 'the first time')
+  words(b, 'first')
   hundred(c, f, { x, y, w, h }, p - 0.4, ['#a5cf3a', ink])
 }
 
 function boss(b: Block) {
   const { c, f, p, at, place } = b
   const [x, y, w, h] = at(place.chart)
-  words(b, f.boss!.talk, 'is the boss.', `${f.boss!.work} ${verb(f.boss!)} the work.`)
+  words(b, 'boss')
   team(c, f, { x, y, w, h }, p - 0.4, ['#ffd02e', '#ffffff', '#2a0a66'])
 }
 
@@ -287,7 +290,7 @@ function tools(b: Block) {
   const [X, bottom, width, height, size, label] = at(place.chart)
   const list = f.tools.top
   const step = width / list.length
-  words(b, String(f.tools.n), 'AI tools', 'by days used')
+  words(b, 'tools')
   list.forEach(([id, , days], i) => {
     const q = p - 0.3 - i * T.sixteenth
     if (q <= 0) return
@@ -306,7 +309,7 @@ function helpers(b: Block) {
   const [X, Y, width, height] = at(place.chart)
   const columns = Math.ceil(Math.sqrt(f.helpers * place.shape))
   const cell = Math.min(width / columns, height / Math.ceil(f.helpers / columns))
-  words(b, number(f.helpers), 'AI helpers', 'at once')
+  words(b, 'helpers')
   c.fillStyle = '#ffd02e'
   for (let i = 0; i < f.helpers; i++) {
     const e = pop((p - 0.3 - i * Math.min(0.045, 1.2 / f.helpers)) / 0.4)
@@ -318,7 +321,7 @@ function round(b: Block) {
   const { c, f, p, at, place } = b
   const [X, Y, radius] = at(place.chart)
   const most = Math.max(1, ...f.hours)
-  words(b, String(f.round), 'days around', 'the clock')
+  words(b, 'round')
   c.strokeStyle = '#15131a'
   c.lineCap = 'round'
   c.lineWidth = radius * 0.07
@@ -346,9 +349,10 @@ function word({ c, f, p, w, h, T, at, place }: Block) {
     const bar = ((height * v) / most) * easeOut((p - 0.75 - i * T.halfHour) / 0.45)
     if (bar > 0) c.fillRect(i * step, h - bar, step * 0.82, bar + 1)
   })
-  say(c, '1 word', x, y, fitSize(c, '1 word', size, room, 800), { weight: 800, ink: '#fff', p: p - 0.1 })
+  const { oneWord, stepsFollowed } = f.language.film
+  say(c, oneWord, x, y, fitSize(c, oneWord, size, room, 800), { weight: 800, ink: '#fff', p: p - 0.1 })
   const [lx, ly, lsize] = at(place.lines)
-  const followed = `${number(f.oneWord)} steps followed`
+  const followed = stepsFollowed(f.oneWord)
   say(c, followed, lx, ly, fitSize(c, followed, lsize, w - lx - 12, 600, -0.03), { weight: 600, spacing: -0.03, ink: '#fff', p: p - 0.5 })
 }
 
@@ -367,7 +371,7 @@ function merged(b: Block) {
   })
   if (most >= 5) {
     const [size] = at(place.label)
-    const text = `${most} in one day`
+    const text = f.language.film.inOneDay(most)
     const wide = textWidth(c, text, size, 600, -0.025)
     const best = days.indexOf(most)
     const [left, right] = [X + best * step, X + (best + 0.8) * step]
@@ -381,7 +385,7 @@ function merged(b: Block) {
     const y = h - height + size * (fits && free ? 0.85 : -0.35)
     say(c, text, x, y, size, { weight: 600, spacing: -0.025, ink: '#ffd02e', p: p - 1.5 })
   }
-  words(b, number(f.merged), 'pull requests', 'merged')
+  words(b, 'merged')
 }
 
 function days(b: Block) {
@@ -404,7 +408,7 @@ function days(b: Block) {
     c.fillStyle = inks[i]
     dot(c, X + ((i % columns) + 0.5) * cell, Y + (Math.floor(i / columns) + 0.5) * cell, cell * 0.4 * e * (f.all[i][1] ? 1 : 0.45))
   }
-  words(b, String(f.days), plural(f.days, 'day') + ' with AI', f.streak >= 5 ? `${f.streak} in a row` : '')
+  words(b, 'days', f.language.number(f.days))
 }
 
 const NOWHERE: Omit<BlockLayout, 'from' | 'chart'> = {
@@ -439,8 +443,9 @@ function intro(c: Canvas2D, f: Recap, t: number, { title: [x, y, size], step, ba
     c.fillStyle = color
     c.fillRect(left + i * wide, H - height, wide + 0.6, height)
   })
-  say(c, f.title, x, y, titleSize(c, f, size), { weight: 800, ink: '#fff', p })
-  say(c, 'with AI', x, y + step, size, { weight: 800, ink: '#ffd02e', p: p - 0.25 })
+  const { withAI } = f.language.film
+  say(c, f.title, x, y, titleSize(c, f.title, size), { weight: 800, ink: '#fff', p })
+  say(c, withAI, x, y + step, titleSize(c, withAI, size), { weight: 800, ink: '#ffd02e', p: p - 0.25 })
 }
 
 interface Slot {
@@ -507,10 +512,16 @@ export function blocks(c: Canvas2D, f: Recap, T: Timetable, t: number, format: F
 
   // small: 0 = the block fills the picture, 1 = it sits in its slot
   const paint = (name: FactName, [x, y, w, h]: Rect, small: number, p: number) => {
-    const { scale, free } = slotOf(name)
+    const { slot, scale, free } = slotOf(name)
     const place = { ...NOWHERE, ...layout.blocks[name] }
     const [full, [x0, ...rest]] = place.chart
     if (!place.isWhole) place.chart = [full, [x0 + free / scale, ...rest]]
+    // the small lines end at the chart, or at the edge when the chart is below them
+    const [fullLines, slotLines] = place.lines
+    if (fullLines.length === 3) {
+      const roomAt = ([x]: number[], [chart]: number[], width: number) => (chart > x + 80 ? chart : width) - x - 12
+      place.lines = [[...fullLines, tall ? W - 2 * fullLines[0] : roomAt(fullLines, full, W)], [...slotLines, roomAt(slotLines, place.chart[1], slot[2] / scale)]]
+    }
     const at = ([full, slot]: Places) => full.map((v, i) => mix(v, slot[i] * scale, small))
     c.save()
     c.beginPath()

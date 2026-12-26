@@ -19,11 +19,11 @@ export function months(c: Canvas2D, f: Recap, { x, y, w, h }: Area, p: number, i
   const side = cell * (named ? 0.64 : 0.8)
   const left = x + (w - columns * cell) / 2
   const above = y + (h - Math.ceil(n / columns) * cell * 1.12) / 2
-  f.months.forEach(({ name, tool }, i) => {
+  f.months.forEach(({ month, tool }, i) => {
     const q = p - i * 0.09
     const [cx, top] = [left + ((i % columns) + 0.5) * cell, above + Math.floor(i / columns) * cell * 1.12]
     logo(c, f, tool, cx - side / 2, top + cell * 0.08, side, 'light', pop(q / 0.4))
-    if (named) say(c, name.slice(0, 3), cx, top + cell * 0.98, cell * 0.17, { weight: 650, spacing: -0.02, ink, align: 'center', opacity: easeOut((q - 0.15) / 0.4) })
+    if (named) say(c, f.language.shortMonth(month), cx, top + cell * 0.98, cell * 0.17, { weight: 650, spacing: -0.02, ink, align: 'center', opacity: easeOut((q - 0.15) / 0.4) })
   })
 }
 
@@ -34,12 +34,12 @@ export function rise(c: Canvas2D, f: Recap, { x, y, w, h }: Area, p: number, [so
   const step = w / months.length
   const size = names ? Math.min(step * 0.3, h * 0.07) : 0
   const room = h - size * 1.6
-  months.forEach(({ name, steps }, i) => {
+  months.forEach(({ month, steps }, i) => {
     const up = room * (steps / highest) * easeOut((p - i * 0.09) / 0.6)
     c.fillStyle = i && i < months.length - 1 ? soft : strong
     box(c, x + (i + 0.09) * step, y + room - up, step * 0.82, up, step * 0.1)
     c.fill()
-    if (names) say(c, name.slice(0, 3), x + (i + 0.5) * step, y + h - size * 0.2, size, { weight: 650, spacing: -0.02, ink: names, align: 'center', opacity: easeOut((p - i * 0.09) / 0.4) })
+    if (names) say(c, f.language.shortMonth(month), x + (i + 0.5) * step, y + h - size * 0.2, size, { weight: 650, spacing: -0.02, ink: names, align: 'center', opacity: easeOut((p - i * 0.09) / 0.4) })
   })
 }
 
@@ -59,8 +59,7 @@ export function hundred(c: Canvas2D, f: Recap, { x, y, w, h }: Area, p: number, 
 
 /** The boss above, and a line down to each one who does the work. */
 export function team(c: Canvas2D, f: Recap, { x, y, w, h }: Area, p: number, [line, paper, ink]: [line: string, paper: string, ink: string]) {
-  const { talk, work } = f.boss!
-  const names = work.split(' and ')
+  const { talk, work: names } = f.boss!
   const gap = w * 0.06
   const wide = Math.min((w - gap * (names.length - 1)) / names.length, w * 0.62)
   const high = Math.min(h * 0.3, wide * 0.5)

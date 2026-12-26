@@ -24,15 +24,11 @@ export const ramp = (hexes: string[], share: number) => {
   return blend(rgb(hexes[i]), rgb(hexes[i + 1]), at - i)
 }
 
-const grouped = new Intl.NumberFormat('en-US')
-export const number = (n: number) => grouped.format(n)
 export const short = (text: string, most: number) => ([...text].length > most ? [...text].slice(0, most - 1).join('').trimEnd() + '…' : text)
 /** 0 to 1, always the same for the same numbers. */
 export const chance = (i: number, salt = 0) => {
   const x = Math.sin(i * 127.1 + salt * 311.7) * 43758.5453
   return x - Math.floor(x)
 }
-export const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 /** Up to this many calendar days a recap is called "My 30 days", after that "My 2026". */
 export const MONTH = 30
-export const plural = (n: number, word: string) => (n === 1 ? word : word + 's')

@@ -1,5 +1,6 @@
 import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output, canEncodeAudio, canEncodeVideo } from 'mediabunny'
 import type { Film, Format } from '../types.js'
+import { Problem } from './dom.js'
 import { heightOf } from '../film/formats.js'
 import { draw } from '../film/index.js'
 import { RATE } from '../sound/tunes.js'
@@ -19,7 +20,7 @@ export async function pictureFile(film: Film) {
   const canvas = document.createElement('canvas')
   draw(canvas, film, film.times.total, film.format.pictureWidth)
   return new Promise<Blob>((resolve, reject) =>
-    canvas.toBlob(blob => (blob ? resolve(blob) : reject(new Error('The image could not be made.'))), 'image/png'),
+    canvas.toBlob(blob => (blob ? resolve(blob) : reject(new Problem('noImage'))), 'image/png'),
   )
 }
 
@@ -48,7 +49,7 @@ const breathe = () =>
 async function audioTrack() {
   if (await canEncodeAudio('aac', AUDIO)) return new AudioBufferSource({ codec: 'aac', bitrate: AUDIO.bitrate })
   if (await canEncodeAudio('opus', AUDIO)) return new AudioBufferSource({ codec: 'opus', bitrate: AUDIO.bitrate })
-  throw new Error('This browser cannot save the music. Choose “No music” or open the page in Chrome.')
+  throw new Problem('noMusic')
 }
 
 /** Draws the video frame by frame, it is not a recording of the screen. Without audio it is silent. */
@@ -84,7 +85,7 @@ export async function videoFile(film: Film, audio: AudioBuffer | null, signal: A
     if (output.state !== 'canceled' && output.state !== 'finalized') await output.cancel().catch(() => {})
     throw problem
   }
-  if (!target.buffer) throw new Error('The video could not be made.')
+  if (!target.buffer) throw new Problem('failed')
   return new Blob([target.buffer], { type: 'video/mp4' })
 }
 

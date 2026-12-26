@@ -38,8 +38,9 @@ async function bundle(entry, define = {}) {
   return outputFiles[0].text
 }
 
-const font = createRequire(import.meta.url).resolve('@fontsource-variable/geist/files/geist-latin-wght-normal.woff2')
-const css = read('src/page/page.css').replace('__FONT__', () => base64('font/woff2', readFileSync(font)))
+const { resolve } = createRequire(import.meta.url)
+const font = letters => base64('font/woff2', readFileSync(resolve(`@fontsource-variable/geist/files/geist-${letters}-wght-normal.woff2`)))
+const css = read('src/page/page.css').replace('__LATIN__', () => font('latin')).replace('__CYRILLIC__', () => font('cyrillic'))
 const inPage = js => js.replaceAll('</script', '<\\/script')
 function write(path, html) {
   mkdirSync(dirname(at(path)), { recursive: true })

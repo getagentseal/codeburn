@@ -1,9 +1,9 @@
-import type { Canvas2D, Format, PartName, Recap, Timetable } from '../types.js'
-import { TAU, chance, clamp, css, easeInOut, easeOut, mix, number, plural, ramp } from './math.js'
+import type { Canvas2D, FactName, Format, PartName, Recap, Timetable } from '../types.js'
+import { TAU, chance, clamp, css, easeInOut, easeOut, mix, ramp } from './math.js'
 import type { Area } from './charts.js'
 import { fitSize, say, tag } from './paint.js'
 import { onCard } from './timetable.js'
-import { brief, heading, verb } from './words.js'
+import { brief, heading, joined, pair, sentence, under } from './words.js'
 
 interface Spark {
   x: number
@@ -188,76 +188,85 @@ function plan(f: Recap, T: Timetable, format: Format): Plan {
   const words: Words[] = []
   const show = (at: number, place: Place, bursts = false) => scenes.push({ at: bursts ? at : at - 0.45, place, bursts })
   const half = ([start, length]: [number, number]) => start + length / 2
+  const { stop } = f.language
+  const valueOf = (name: FactName) => brief(f, name)[0]
+  const labelOf = (name: FactName) => brief(f, name)[1] + stop
+  const inPair = (name: FactName, later: number): Words['lines'] => pair(f, name).map((line, i) => [line, i ? later : 0.1])
+  const underIt = (name: FactName, later: number, value = ''): Words['lines'] => {
+    const [first, second] = under(f, name)
+    return [[joined(f, [value, first]), 0.1], [second + stop, later]]
+  }
   const make: Record<PartName, (start: number) => Words['lines']> = {
     intro: start => {
       show(start + 0.4, spell(f.title, wide, SILVER))
-      return [['with AI.', 0.7]]
+      return [[pair(f, 'intro')[1], 0.7]]
     },
     days: start => {
-      show(start, spell(String(f.days), wide, SILVER))
-      if (f.streak < 5) return [[`${plural(f.days, 'day')} of building.`, 0.1]]
+      const first: Words['lines'] = [[under(f, 'days')[0] + stop, 0.1]]
+      show(start, spell(f.language.number(f.days), wide, SILVER))
+      if (!f.streak) return first
       const turn = half(T.days)
-      show(turn, spell(String(f.streak), wide, FIRE))
-      words.push({ from: start, to: turn, lines: [['days of building.', 0.1]] })
-      return [['days in a row.', turn - start + 0.1]]
+      show(turn, spell(valueOf('days'), wide, FIRE))
+      words.push({ from: start, to: turn, lines: first })
+      return [[labelOf('days'), turn - start + 0.1]]
     },
     growth: start => {
-      show(start, spell(`${f.growth!.times}x`, wide, FIRE))
-      return [['as many AI steps a day', 0.1], [`as in ${f.growth!.from}.`, 0.4]]
+      show(start, spell(valueOf('growth'), wide, FIRE))
+      return underIt('growth', 0.4)
     },
     tools: start => {
       show(start, logos(f, f.tools.top.map(([id]) => id), wide))
-      return [[`${f.tools.n} AI tools.`, 0.1], ['One of me.', 0.9]]
+      return inPair('tools', 0.9)
     },
     main: start => {
-      const { id, name } = f.main!
       const turn = half(T.main!)
-      const { other } = f
-      show(start, logos(f, [id], wide))
-      if (!other) return [['My main tool:', 0.1], [`${name}.`, 0.3]]
-      show(turn, logos(f, [other.tool], wide))
-      words.push({ from: start, to: turn, lines: [['My main tool:', 0.1], [`${name}.`, 0.3]] })
-      return [[`In ${other.name}:`, turn - start + 0.1], [`${other.toolName}.`, turn - start + 0.3]]
+      const [mine, name, since, other] = sentence(f, 'main')
+      const first: Words['lines'] = [[mine, 0.1], [name, 0.3]]
+      show(start, logos(f, [f.main!.id], wide))
+      if (!f.other) return first
+      show(turn, logos(f, [f.other.tool], wide))
+      words.push({ from: start, to: turn, lines: first })
+      return [[since, turn - start + 0.1], [other, turn - start + 0.3]]
     },
     helpers: start => {
       show(start, comets(f, { ...wide, x: wide.x + wide.w * 0.06, w: wide.w * 0.88 }))
-      return [[`${number(f.helpers)} helpers`, 0.1], ['at once.', 0.4]]
+      return inPair('helpers', 0.4)
     },
     word: start => {
       const beat = T.sixteenth * 4
       show(start - 0.2, () => ({ x: round.x + round.w / 2, y: round.y + round.h / 2, r: 5, color: '#ffffff' }))
       show(start + beat, burst(f.oneWord, round), true)
-      return [['One word', 0], ['from me.', 0.1], [`${number(f.oneWord)} steps`, beat], ['from my AI.', beat + 0.1]]
+      return sentence(f, 'word').map((line, i) => [line, [0, 0.1, beat, beat + 0.1][i]])
     },
     merged: start => {
       show(start, balls(f.merged, wide, () => SILVER[0]))
-      show(half(T.merged!), spell(number(f.merged), wide, ['#d6ffe9', '#2fd391']))
-      return [['pull requests', 0.1], ['merged.', T.merged![1] / 2]]
+      show(half(T.merged!), spell(valueOf('merged'), wide, ['#d6ffe9', '#2fd391']))
+      return underIt('merged', T.merged![1] / 2)
     },
     first: start => {
       show(start, balls(100, wide, ball => (ball < f.right ? '#c8f35a' : '#4a4552')))
-      return [[`${f.right} of 100 edits`, 0.1], ['right the first time.', 0.4]]
+      return underIt('first', 0.4, valueOf('first'))
     },
     round: start => {
       show(start, clock(f, round))
-      return [[`${f.round} days,`, 0.1], ['all 24 hours.', 0.4]]
+      return inPair('round', 0.4)
     },
     boss: start => {
-      const { talk, work } = f.boss!
+      const [mine, , , does] = sentence(f, 'boss')
       const turn = half(T.boss!)
-      show(start, spell(talk, wide, FIRE))
-      show(turn, spell(work, wide, SILVER))
-      words.push({ from: start, to: turn, lines: [['I talk to', 0.1]] })
-      return [[`${verb(f.boss!)} the work.`, turn - start + 0.1]]
+      show(start, spell(f.boss!.talk, wide, FIRE))
+      show(turn, spell(f.language.and(f.boss!.work), wide, SILVER))
+      words.push({ from: start, to: turn, lines: [[mine, 0.1]] })
+      return [[does, turn - start + 0.1]]
     },
     model: start => {
       show(start, spell(f.model, wide, SILVER))
-      return [['most of the time.', 0.2]]
+      return [[labelOf('model'), 0.2]]
     },
     end: start => {
       const { title, year } = cardOf(format)
       const days = skyline(f, year, COUNT * 0.6)
-      const name = spell(heading(f).head.join(' '), title, FIRE, COUNT - days.length)
+      const name = spell(joined(f, heading(f).head), title, FIRE, COUNT - days.length)
       show(start, i => (i < days.length ? days[i] : name(i - days.length, 0)))
       return []
     },

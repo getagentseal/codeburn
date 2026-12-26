@@ -1,11 +1,11 @@
 import type { Color } from 'three'
-import type { Canvas2D, FactName, Format, PartName, Recap, Timetable } from '../types.js'
-import { between, clamp, css, easeInOut, easeOut, mix, number, plural, pop, ramp } from './math.js'
+import type { Canvas2D, Format, Recap, Timetable } from '../types.js'
+import { between, clamp, css, easeInOut, easeOut, mix, pop, ramp } from './math.js'
 import { fitSize, logo, say, tag, textWidth } from './paint.js'
 import { heightOf } from './formats.js'
 import { color, createCells, type Fit, type View } from './cells.js'
 import { startOf } from './timetable.js'
-import { brief, sentence } from './words.js'
+import { brief, joined, pair, under } from './words.js'
 
 const HEAT = ['#ffe28a', '#ffc02e', '#ff8a1a', '#ff5a1f', '#e0301e']
 const GROUND = '#cdbfff'
@@ -129,31 +129,13 @@ export function city(c: Canvas2D, f: Recap, T: Timetable, t: number, format: For
   if (t > end + 0.9) summary(c, f, t - end - 0.9, format, layout)
 }
 
-/** The other facts in two lines. */
-function sentenceOf(f: Recap, name: FactName) {
-  if (name === 'model') return sentence(f, name)
-  const [value, label] = brief(f, name)
-  return [value, label + '.']
-}
-
 function headline(c: Canvas2D, f: Recap, T: Timetable, t: number, { x, y, step, size, room }: Layout['headline'], free: number) {
-  const year: [string, string] = [`${f.days} ${plural(f.days, 'day')}.`, f.streak >= 5 ? `${f.streak} in a row.` : '']
-  const lines: Partial<Record<PartName, [first: string, second: string]>> = {
-    intro: [f.title, 'with AI.'],
-    days: year,
-    tools: [`${f.tools.n} AI tools.`, 'One of me.'],
-    word: ['One word.', `${number(f.oneWord)} steps.`],
-    helpers: [`${number(f.helpers)} helpers`, 'at once.'],
-    merged: [`${number(f.merged)} merged.`, f.best >= 5 ? `${f.best} in one day.` : ''],
-    round: [`${f.round} days`, 'of 24 hours.'],
-    end: year,
-  }
   T.parts.forEach((name, i) => {
     const p = t - startOf(T, name) - (i ? 0.12 : -0.05)
     const next = T.parts[i + 1]
     const leave = next ? between(t, startOf(T, next) - 0.28, startOf(T, next) + 0.1) : 0
     if (p < 0 || leave >= 1) return
-    const [first, second] = lines[name] ?? sentenceOf(f, name as FactName)
+    const [first, second] = pair(f, name === 'end' ? 'days' : name)
     say(c, first, x, y, fitSize(c, first, size, free, 800), { weight: 800, ink: INK, p, leave })
     if (second) say(c, second, x, y + step, fitSize(c, second, size, room, 800), { weight: 800, ink: '#f0430f', p: p - (name === 'days' ? 1.06 : 0.16), leave })
   })
@@ -170,26 +152,27 @@ function toolRow(c: Canvas2D, f: Recap, T: Timetable, t: number, place: Layout['
     logo(c, f, id, left + i * step, y, tile, 'light', pop(e))
     say(c, String(days), left + i * step + tile / 2, y + tile + 32, 25, { spacing: -0.03, ink: INK, align: 'center', opacity: clamp(e) })
   })
-  say(c, 'days with each', right, y + tile + 64, 22, { weight: 500, spacing: -0.01, ink: SOFT, align: 'right', p: p - list.length * T.sixteenth })
+  say(c, f.language.film.daysWithEach, right, y + tile + 64, 22, { weight: 500, spacing: -0.01, ink: SOFT, align: 'right', p: p - list.length * T.sixteenth })
 }
 
 function summary(c: Canvas2D, f: Recap, p: number, { W, top, tall }: Format, layout: Layout) {
-  say(c, `${f.title} with AI`, ...layout.year, { weight: 500, spacing: -0.01, ink: '#3b2a86', p })
+  const { titleWithAI, commands } = f.language.film
+  say(c, titleWithAI(f.title), ...layout.year, { weight: 500, spacing: -0.01, ink: '#3b2a86', p })
   const [tagX, tagY, tagSize, right] = layout.tag
   tag(c, f, tagX, tagY, '#3b2a86', p - 0.2, { right, size: tagSize })
   const facts: [value: string, label: string][] = []
-  if (f.model) facts.push([f.model, 'main model'])
-  if (f.helpers >= 3) facts.push([number(f.helpers), 'helpers at once'])
-  if (f.merged >= 5) facts.push([number(f.merged), 'pull requests merged'])
+  if (f.model) facts.push(brief(f, 'model'))
+  if (f.helpers >= 3) facts.push(brief(f, 'helpers'))
+  if (f.merged >= 5) facts.push(brief(f, 'merged'))
   if (f.growth) facts.push(brief(f, 'growth'))
-  if (f.round >= 2) facts.push([String(f.round), 'days around the clock'])
-  if (f.commands >= 1000) facts.push([number(f.commands), 'commands'])
+  if (f.round >= 2) facts.push([brief(f, 'round')[0], joined(f, under(f, 'round'))])
+  if (f.commands >= 1000) facts.push([f.language.number(f.commands), commands(f.commands)])
   if (tall) {
     facts.slice(0, 4).forEach(([value, label], i) => {
       const x = i % 2 ? 480 : 58
       const y = top + 912 + Math.floor(i / 2) * 104
       say(c, value, x, y, fitSize(c, value, 62, 370, 800, -0.05), { weight: 800, spacing: -0.05, ink: INK, p: p - i * 0.08 })
-      say(c, label, x + 2, y + 36, 27, { weight: 600, spacing: -0.02, ink: SOFT, p: p - 0.1 - i * 0.08 })
+      say(c, label, x + 2, y + 36, fitSize(c, label, 27, 370, 600, -0.02), { weight: 600, spacing: -0.02, ink: SOFT, p: p - 0.1 - i * 0.08 })
     })
     return
   }

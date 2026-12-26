@@ -2,47 +2,48 @@
 <html lang="en">
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>Your recap</title>
+<title>CodeBurn</title>
 <link rel="icon" href="data:," />
 <style>__CSS__</style>
 <div id="wait" hidden>
   <svg viewBox="70 70 860 860"><use href="#flame" /></svg>
-  <h1>Making your recap</h1>
-  <p>CodeBurn reads your AI sessions on this computer. The first time takes longer, because everything has to be read once.</p>
+  <h1></h1>
+  <p></p>
   <div class="track"><i></i></div>
-  <div class="ends" role="status"><span id="what">Looking for your AI tools</span><span id="far"></span></div>
+  <div class="ends" role="status"><span id="what"></span><span id="far"></span></div>
   <ul id="found"></ul>
 </div>
 <main hidden>
   <header>
     <svg viewBox="70 70 860 860"><path id="flame" fill-rule="evenodd" /></svg>
     <h1></h1>
-    <div id="formats" class="switch" role="group" aria-label="Size"></div>
-    <button id="copyimg">Copy image</button>
-    <button id="img">Save image</button>
-    <button id="vid">Save video</button>
+    <select id="language" data-label="language"></select>
+    <div id="formats" class="switch" role="group" data-label="size"></div>
+    <button id="copyimg" data-say="copyImage"></button>
+    <button id="img" data-say="saveImage"></button>
+    <button id="vid" data-say="saveVideo"></button>
   </header>
   <section>
     <div id="stage"><canvas id="cv"></canvas></div>
     <div class="player">
-      <button id="play" aria-label="Play"></button>
+      <button id="play" data-label="play"></button>
       <div id="bar"><div class="track"><i></i></div></div>
       <span id="clock"></span>
     </div>
-    <div id="styles" role="group" aria-label="Style"></div>
+    <div id="styles" role="group" data-label="style"></div>
   </section>
   <aside>
     <div class="set" id="titles">
-      <h2>Your title</h2>
-      <div id="who" class="chips" role="group" aria-label="Your title"></div>
+      <h2 data-say="yourTitle"></h2>
+      <div id="who" class="chips" role="group" data-label="yourTitle"></div>
     </div>
     <div class="set" id="music">
-      <h2>Music</h2>
-      <div id="tunes" class="chips" role="group" aria-label="Music"></div>
+      <h2 data-say="music"></h2>
+      <div id="tunes" class="chips" role="group" data-label="music"></div>
     </div>
     <div class="set">
-      <h2>Share</h2>
-      <div id="nets" class="switch" role="group" aria-label="Share on">
+      <h2 data-say="share"></h2>
+      <div id="nets" class="switch" role="group" data-label="shareOn">
         <button data-net="x">X</button>
         <button data-net="instagram">Instagram</button>
         <button data-net="linkedin">LinkedIn</button>
@@ -50,21 +51,21 @@
       </div>
       <div class="field">
         <div id="names">
-          <button data-step="-1" aria-label="Text before"></button>
+          <button data-step="-1" data-label="textBefore"></button>
           <span aria-live="polite"></span>
-          <button data-step="1" aria-label="Next text"></button>
-          <button id="copy">Copy text</button>
+          <button data-step="1" data-label="nextText"></button>
+          <button id="copy" data-say="copyText"></button>
         </div>
-        <textarea id="title" rows="2" aria-label="Title" hidden></textarea>
-        <textarea id="text" aria-label="Text of your post" spellcheck="false"></textarea>
+        <textarea id="title" rows="2" data-label="titleOfPost" hidden></textarea>
+        <textarea id="text" data-label="textOfPost" spellcheck="false"></textarea>
         <div class="ends">
-          <label><input type="checkbox" id="how" checked />Say how it was made</label>
+          <label><input type="checkbox" id="how" checked /><span data-say="sayHow"></span></label>
           <span id="count"></span>
         </div>
       </div>
-      <div id="kind" class="switch" role="group" aria-label="With">
-        <button class="on" data-kind="image">With image</button>
-        <button data-kind="video">With video</button>
+      <div id="kind" class="switch" role="group" data-label="attach">
+        <button class="on" data-kind="image" data-say="withImage"></button>
+        <button data-kind="video" data-say="withVideo"></button>
       </div>
       <button id="go"></button>
       <p id="note" role="status"></p>

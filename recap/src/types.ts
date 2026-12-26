@@ -1,4 +1,5 @@
 import type { RecapData, RecapFacts, RecapReading, RecapState } from '../../src/recap-types.js'
+import type { Language, TitleName } from './languages/language.js'
 
 export type { RecapData, RecapFacts, RecapReading, RecapState }
 
@@ -9,7 +10,10 @@ export type FactName = 'days' | 'growth' | 'tools' | 'main' | 'helpers' | 'word'
 export type PartName = 'intro' | FactName | 'end'
 
 export interface Title {
+  key: TitleName
   name: string
+  /** The name with its article, if the language has one. */
+  the: string
   /** The reason, as a sentence for a post. */
   why: string
 }
@@ -22,7 +26,8 @@ export interface Logo {
 export interface Month {
   /** Counts on over the years, so two months can be compared. */
   at: number
-  name: string
+  /** 1 to 12. */
+  month: number
   /** The tool that was used most on most of its days. */
   tool: string
   toolName: string
@@ -32,8 +37,15 @@ export interface Month {
 }
 
 /** The facts after `prepare()`: safe to draw for anybody. A missing fact is 0, '' or an empty list. */
-export interface Recap extends RecapFacts {
+export interface Recap extends Omit<RecapFacts, 'boss'> {
+  language: Language
+  /** "My 2026" or "My 30 days" */
   title: string
+  /** The year, if the recap is about more than its last 30 days. */
+  whole: number | null
+  /** Days in a row up to the last day, if they are enough to tell. */
+  streak: number
+  boss?: { talk: string; work: string[] }
   titles: Title[]
   /** The title on the card. Nobody has to have one. */
   who: Title | null
@@ -51,7 +63,7 @@ export interface Recap extends RecapFacts {
   /** The first month with another tool than the main one. */
   other?: Month
   /** How many times the steps of an early month the latest one has, as a whole number. */
-  growth: { from: string; times: number; months: Month[] } | null
+  growth: { from: Month; times: number; months: Month[] } | null
   /** Of 100 edits, how many needed no repair. 0 when that is unknown or nothing to tell. */
   right: number
   weeks: RecapData['weeks']
@@ -78,7 +90,6 @@ export interface Timetable extends Partial<Record<FactName, Span>> {
 
 export interface Format {
   key: FormatName
-  name: string
   ratio: string
   /** Size in units. The styles paint in units, never in pixels. */
   W: number

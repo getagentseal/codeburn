@@ -2,20 +2,30 @@ import type { Canvas2D, Recap } from '../types.js'
 import { FLAME } from './flame.js'
 import { TAU, easeInOut, easeOut, mix, short } from './math.js'
 
-const setFont = (c: Canvas2D, size: number, weight = 700, spacing = -0.055) => {
-  c.font = `${weight} ${size}px G`
-  c.letterSpacing = spacing * size + 'px'
+let families = 'G'
+/** The fonts for the letters that our own one does not have. */
+export const useFonts = (more = '') => {
+  families = more ? `G, ${more}` : 'G'
+}
+export const fontOf = (size: number, weight = 700) => `${weight} ${size}px ${families}`
+/** Chinese, Japanese and Korean letters fill their whole squares: they are a little smaller here, and not as close together. */
+const WIDE = /[\u1100-\u11ff\u2e80-\u9fff\uac00-\ud7af\uff00-\uffef]/
+export const isWide = (text: string) => WIDE.test(text)
+const setFont = (c: Canvas2D, text: string, size: number, weight?: number, spacing = -0.055) => {
+  const wide = isWide(text)
+  c.font = fontOf(wide ? 0.9 * size : size, weight)
+  c.letterSpacing = spacing * size * (wide ? 0.3 : 1) + 'px'
 }
 export const textWidth = (c: Canvas2D, text: string, size: number, weight?: number, spacing?: number) => {
-  setFont(c, size, weight, spacing)
+  setFont(c, text, size, weight, spacing)
   return c.measureText(text).width
 }
 /** The largest size, up to `size`, at which the text is not wider than `room`. */
 export const fitSize = (c: Canvas2D, text: string, size: number, room: number, weight?: number, spacing?: number) =>
   Math.min(size, (size * room) / textWidth(c, text, size, weight, spacing))
 
-/** The places are made for "My 2026"; "My 30 days" may be a little wider. */
-export const titleSize = (c: Canvas2D, f: Recap, size: number) => fitSize(c, f.title, size, 1.1 * textWidth(c, 'My 2026', size, 800), 800)
+/** The places of the first two lines are made for "My 2026"; another one may be a little wider. */
+export const titleSize = (c: Canvas2D, line: string, size: number) => fitSize(c, line, size, 1.1 * textWidth(c, 'My 2026', size, 800), 800)
 
 export interface Look {
   weight?: number
@@ -33,7 +43,7 @@ export interface Look {
 export function say(c: Canvas2D, text: string, x: number, y: number, size: number, look: Look = {}) {
   const { weight = 700, spacing = -0.055, ink = '#000', p = 9, leave = 0, opacity = 1, align = 'left' } = look
   if (p <= 0 || leave >= 1 || opacity <= 0) return
-  setFont(c, size, weight, spacing)
+  setFont(c, text, size, weight, spacing)
   c.textAlign = 'left'
   c.textBaseline = 'alphabetic'
   const full = c.measureText(text).width
@@ -45,10 +55,10 @@ export function say(c: Canvas2D, text: string, x: number, y: number, size: numbe
   if (p >= 1.6 && leave <= 0) c.fillText(text, x, y)
   else {
     const gap = c.measureText(' ').width
-    const up = leave > 0 ? -easeInOut(leave) * size * 1.15 : 0
+    const up = leave > 0 ? -easeInOut(leave) * size * 1.25 : 0
     c.save()
     c.beginPath()
-    c.rect(x - size * 0.1, y - size * 0.92, full + size * 0.3, size * 1.18)
+    c.rect(x - size * 0.1, y - size, full + size * 0.3, size * 1.26)
     c.clip()
     text.split(' ').forEach((word, i) => {
       const e = easeOut((p - i * 0.07) / 0.6)
@@ -91,7 +101,7 @@ export function tag(c: Canvas2D, f: Recap, x: number, y: number, ink: string, p:
   c.translate(-60, -40)
   c.fill(f.once('flame', () => new Path2D(FLAME)), 'evenodd')
   c.restore()
-  setFont(c, size, 600, -0.01)
+  setFont(c, text, size, 600, -0.01)
   c.textAlign = 'left'
   c.fillText(text, x + 32 * scale, y)
   c.restore()
@@ -192,7 +202,7 @@ export function bands(c: Canvas2D, f: Recap, x: number, y: number, w: number, h:
     c.fill()
   }
   for (const { name, lower, upper } of nameSize ? all : []) {
-    const label = short(name, 22)
+    const label = name === OTHERS ? f.language.film.others : short(name, 22)
     const spot = roomiest(lower, upper, (textWidth(c, label, nameSize, 650, -0.02) + nameSize) / w)
     if (spot.room * h < nameSize * 1.4) continue
     say(c, label, x + w * spot.x, Y(spot.v) + nameSize * 0.35, nameSize, { weight: 650, spacing: -0.02, ink: '#2a1230', align: 'center', opacity: easeOut((p - 1.1) / 0.5) })
