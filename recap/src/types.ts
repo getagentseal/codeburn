@@ -2,7 +2,7 @@ import type { RecapData, RecapFacts, RecapReading, RecapState } from '../../src/
 
 export type { RecapData, RecapFacts, RecapReading, RecapState }
 
-export type StyleName = 'blocks' | 'city' | 'ring' | 'lines'
+export type StyleName = 'posters' | 'blocks' | 'city' | 'ring' | 'lines'
 export type TuneName = 'deep' | 'snaps' | 'house' | 'strings' | 'arcade'
 export type FormatName = 'wide' | 'post' | 'story'
 export type FactName = 'days' | 'tools' | 'helpers' | 'word' | 'merged' | 'round' | 'model'

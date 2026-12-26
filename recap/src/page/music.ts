@@ -10,10 +10,11 @@ interface Wish {
   resolve: (piece: AudioBuffer) => void
   reject: (problem: Error) => void
 }
-const waiting = new Map<TuneName, Wish>() // the newest wish last
-const pieces = new Map<TuneName, Promise<AudioBuffer>>()
+// by tune and length
+const waiting = new Map<string, Wish>() // the newest wish last
+const pieces = new Map<string, Promise<AudioBuffer>>()
 let worker: Worker | null = null
-let busy = false
+let busy: string | null = null // what the worker plays now
 
 function toAudioBuffer({ left, right }: Piece) {
   const audio = new AudioBuffer({ length: left.length, numberOfChannels: 2, sampleRate: RATE })
@@ -25,9 +26,9 @@ function toAudioBuffer({ left, right }: Piece) {
 function start() {
   const player = new Worker(URL.createObjectURL(new Blob([__WORKER__], { type: 'text/javascript' })))
   player.onmessage = ({ data }: MessageEvent<Piece>) => {
-    waiting.get(data.tune)?.resolve(toAudioBuffer(data))
-    waiting.delete(data.tune)
-    busy = false
+    waiting.get(busy!)?.resolve(toAudioBuffer(data))
+    waiting.delete(busy!)
+    busy = null
     next()
   }
   player.onerror = () => {
@@ -36,35 +37,36 @@ function start() {
     pieces.clear()
     player.terminate()
     worker = null
-    busy = false
+    busy = null
   }
   return player
 }
 /** One piece at a time, the newest wish first: whoever tries all tunes quickly waits only for the last one. */
 function next() {
-  const wish = [...waiting.values()].pop()
-  if (busy || !wish) return
+  const newest = [...waiting].pop()
+  if (busy || !newest) return
   worker ??= start()
-  busy = true
-  worker.postMessage(wish.order)
+  busy = newest[0]
+  worker.postMessage(newest[1].order)
 }
 
-/** Makes a tune once and keeps it. Its length depends only on the facts and its own tempo. */
+/** Makes a tune once for each length and keeps it. */
 export function music(facts: Recap, times: Timetable, tune: TuneName) {
-  const asked = waiting.get(tune)
+  const key = `${tune} ${times.total}`
+  const asked = waiting.get(key)
   if (asked) {
-    waiting.delete(tune)
-    waiting.set(tune, asked) // wished again: now it is the newest
+    waiting.delete(key)
+    waiting.set(key, asked) // wished again: now it is the newest
   }
-  let piece = pieces.get(tune)
+  let piece = pieces.get(key)
   if (!piece) {
     const { all, helpers, tools, word, mergeDays } = facts
     piece = new Promise<AudioBuffer>((resolve, reject) => {
-      waiting.set(tune, { resolve, reject, order: { tune, times, facts: { all, helpers, tools, word, mergeDays } } })
+      waiting.set(key, { resolve, reject, order: { tune, times, facts: { all, helpers, tools, word, mergeDays } } })
       next()
     })
     piece.catch(() => {}) // whoever plays or saves the piece reports the problem
-    pieces.set(tune, piece)
+    pieces.set(key, piece)
   }
   return piece
 }

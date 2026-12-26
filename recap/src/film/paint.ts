@@ -69,6 +69,7 @@ export function box(c: Canvas2D, x: number, y: number, w: number, h: number, rad
   addBox(c, x, y, w, h, radius)
 }
 export function dot(c: Canvas2D, x: number, y: number, radius: number) {
+  if (radius <= 0) return
   c.beginPath()
   c.arc(x, y, radius, 0, TAU)
   c.fill()

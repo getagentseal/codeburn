@@ -1,9 +1,8 @@
 import type { Film, FormatName, RecapData, StyleName, Title, TuneName } from '../types.js'
 import { FLAME } from '../film/flame.js'
 import { FORMATS } from '../film/formats.js'
-import { STYLES, draw } from '../film/index.js'
+import { STYLES, draw, timesOf } from '../film/index.js'
 import { makerOf, prepare } from '../film/prepare.js'
-import { timetable } from '../film/timetable.js'
 import { TUNES } from '../sound/tunes.js'
 import { $, choose, messageOf } from './dom.js'
 import { loadLogos } from './logos.js'
@@ -47,7 +46,7 @@ async function start() {
   let silent = false
 
   const tuneNow = () => tune ?? STYLES[style].tune
-  let times = timetable(facts, TUNES[tuneNow()].bpm)
+  let times = timesOf(style, facts, TUNES[tuneNow()].bpm)
   const film = (): Film => ({ style, facts, times, format })
   const audio = () => (silent ? null : music(facts, times, tuneNow()))
   const picture = () => pictureFile(film())
@@ -76,7 +75,7 @@ async function start() {
   })
 
   function show() {
-    times = timetable(facts, TUNES[tuneNow()].bpm)
+    times = timesOf(style, facts, TUNES[tuneNow()].bpm)
     $('#stage').style.setProperty('--shape', `${format.W}/${format.H}`)
     $('#titles').hidden = style !== 'ring' || facts.titles.length < 2
     choose('#who', 'who', facts.who.name)

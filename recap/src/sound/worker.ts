@@ -7,13 +7,12 @@ export interface Order {
   tune: TuneName
 }
 export interface Piece {
-  tune: TuneName
   left: Float32Array<ArrayBuffer>
   right: Float32Array<ArrayBuffer>
 }
 
 self.onmessage = ({ data: { facts, times, tune } }: MessageEvent<Order>) => {
   const [left, right] = sound(facts, times, tune)
-  const piece: Piece = { tune, left, right }
+  const piece: Piece = { left, right }
   self.postMessage(piece, { transfer: [left.buffer, right.buffer] })
 }
