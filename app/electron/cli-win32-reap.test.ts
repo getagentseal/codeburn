@@ -36,6 +36,8 @@ let dir: string
 // expose it to vi.spyOn's key constraint.
 let signalled: Array<[number, string | number | undefined]>
 let originalKill: typeof process.kill
+// Signal 0 only asks whether the process is there.
+let alive: boolean
 
 function pidFileWith(pid: number, cmd: string): string {
   const p = join(dir, `pid-${pid}-${Math.random()}.json`)
@@ -48,9 +50,12 @@ beforeEach(() => {
   platformMock.mockReturnValue('win32')
   execFileSyncMock.mockReset()
   signalled = []
+  alive = true
   originalKill = process.kill
   process.kill = ((pid: number, signal?: string | number) => {
-    signalled.push([pid, signal])
+    if (signal === 0) {
+      if (!alive) throw new Error('ESRCH')
+    } else signalled.push([pid, signal])
     return true
   }) as typeof process.kill
 })
@@ -71,6 +76,15 @@ describe('reapOrphanServe on Windows', () => {
     expect(args.join(' ')).toContain('Win32_Process')
     expect(args.join(' ')).toContain('ProcessId=4242')
     expect(signalled).toEqual([[4242, 'SIGTERM']])
+  })
+
+  it('does not start PowerShell for a process that is gone, as after every normal quit', () => {
+    alive = false
+
+    reapOrphanServe(pidFileWith(4242, RECORDED))
+
+    expect(execFileSyncMock).not.toHaveBeenCalled()
+    expect(signalled).toEqual([])
   })
 
   it('never signals a recycled pid running something else', () => {

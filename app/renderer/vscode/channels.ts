@@ -3,10 +3,10 @@
  *  checks and the desktop's tray and menu bar companions are absent on purpose:
  *  the webview answers those itself, without a round trip. */
 export const FORWARDED_METHODS = [
-  'getQuota', 'getOverview', 'getTimeline', 'getPlans', 'getActReport', 'getModels',
-  'getSessions', 'getSessionsContributions', 'getSessionWhy', 'getCompareModels', 'getCompare',
+  'getHistory', 'getQuota', 'getOverview', 'getTimeline', 'getPlans', 'getActReport', 'getModels',
+  'getSessions', 'getSessionsContributions', 'getSessionParts', 'getSessionWhy', 'getCompareModels', 'getCompare',
   'getPeriodCompare', 'getPeriodCompareSessions', 'getCompareCohortModels', 'getCompareCohort',
-  'getYield', 'stopYield', 'getSpendFlow', 'getBranchSpend', 'getOptimizeReport', 'getOptimizeSnapshot',
+  'getYield', 'stopYield', 'getSpendFlow', 'getBranchSpend', 'getBreakdown', 'getOptimizeReport', 'getOptimizeSnapshot',
   'getDevices', 'getDevicesScan', 'getShareStatus', 'getIdentity', 'getAliases', 'getProxyPaths',
   'getAudit', 'getPriceOverrides', 'getProjectFilter', 'setProjectFilter', 'getUnfilteredProjects',
   'setPriceOverride', 'removePriceOverride', 'setCurrency', 'resetCurrency', 'addAlias', 'removeAlias',

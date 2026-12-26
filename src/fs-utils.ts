@@ -1,4 +1,4 @@
-import { open, readFile, stat } from 'fs/promises'
+import { open, readFile, rename, stat } from 'fs/promises'
 import { readFileSync, statSync, createReadStream, openSync, readSync, closeSync } from 'fs'
 import { pipeline, type Readable } from 'stream'
 import zlib from 'zlib'
@@ -335,4 +335,17 @@ export async function mapWithConcurrency<T, R>(
   }
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run))
   return out
+}
+
+/** Puts a finished temporary file in the place of `target`. Windows refuses that for a moment while another program reads the old one. */
+export async function replaceFile(temp: string, target: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await rename(temp, target)
+    } catch (err) {
+      const { code } = err as NodeJS.ErrnoException
+      if ((code !== 'EPERM' && code !== 'EBUSY') || attempt === 3) throw err
+      await new Promise(resolve => { setTimeout(resolve, 10 * attempt) })
+    }
+  }
 }

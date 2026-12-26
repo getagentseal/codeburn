@@ -34,3 +34,12 @@ describe('catalog completeness', () => {
     }
   })
 })
+
+describe('the new design', () => {
+  const pages = enKeys.filter(key => key.startsWith('next.'))
+  it.each(['None', 'Account', 'Folder', 'Other', 'Commands', 'See its sessions', '~{tokens} tokens', '{count} follow-up round', '{count} follow-up rounds', 'Used up', 'Where the cost went'])('says "%s" with one word in a language', text => {
+    const keys = pages.filter(key => en[key] === text)
+    expect(keys.length).toBeGreaterThan(1)
+    for (const catalog of Object.values(OTHERS)) expect([...new Set(keys.map(key => catalog[key]))]).toHaveLength(1)
+  })
+})
