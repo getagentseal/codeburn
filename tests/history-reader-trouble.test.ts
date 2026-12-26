@@ -78,7 +78,8 @@ describe('a history that cannot be read', () => {
       expect(reader.isComplete).toBe(true)
       later()
       parse.mockRejectedValueOnce(new Error('the disk is full'))
-      await reader.catchUp()
+      reader.lookAgain()
+      await vi.waitFor(() => expect(reader.isReading).toBe(false))
       expect(reader.isComplete).toBe(false)
 
       later()
@@ -90,6 +91,35 @@ describe('a history that cannot be read', () => {
       done([])
       await Promise.all(both)
       expect(reader.isComplete).toBe(true)
+      reader.close()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('lets nobody wait for news while what is held is recent, and never for two readings', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 5, 10, 12) })
+    try {
+      const reader = new HistoryReader(() => {}, () => false, true)
+      await reader.start()
+      const readings = parse.mock.calls.length
+      let done = (_: ProjectSummary[]): void => {}
+      parse.mockReturnValueOnce(new Promise(resolve => { done = resolve }))
+      vi.setSystemTime(Date.now() + 4 * 60_000)
+      reader.lookAgain()
+      await reader.catchUp()
+      expect(reader.isReading).toBe(true)
+
+      vi.setSystemTime(Date.now() + 2 * 60_000)
+      let isWaiting = true
+      const caughtUp = reader.catchUp().then(() => { isWaiting = false })
+      await new Promise(resolve => setImmediate(resolve))
+      expect(isWaiting).toBe(true)
+      done([])
+      await caughtUp
+      expect(parse).toHaveBeenCalledTimes(readings + 1)
+
+      vi.setSystemTime(new Date(2026, 5, 11, 0, 1))
+      await reader.catchUp()
+      expect(parse).toHaveBeenCalledTimes(readings + 2)
       reader.close()
     } finally { vi.useRealTimers() }
   })

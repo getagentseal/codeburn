@@ -35,7 +35,9 @@ const dist = join(root, 'dist')
 const rootModules = join(root, 'node_modules')
 const stage = join(appDir, 'build', 'cli')
 
-for (const f of ['cli.js', 'main.js', 'parse-worker.js', 'serve-door.js']) {
+// The bundle looks for the parse worker beside itself, and `serve` starts with the door.
+const files = ['cli.js', 'main.js', 'parse-worker.js', 'serve-door.js']
+for (const f of files) {
   if (!existsSync(join(dist, f))) {
     throw new Error(`stage-cli: ${join(dist, f)} is missing — build the root CLI first`)
   }
@@ -45,14 +47,7 @@ rmSync(stage, { recursive: true, force: true })
 mkdirSync(join(stage, 'dist'), { recursive: true })
 
 copyFileSync(join(root, 'package.json'), join(stage, 'package.json'))
-copyFileSync(join(dist, 'cli.js'), join(stage, 'dist', 'cli.js'))
-copyFileSync(join(dist, 'main.js'), join(stage, 'dist', 'main.js'))
-// The cold-parse worker pool resolves this as a sibling of the bundle it runs
-// from, so it has to be staged alongside main.js or a packaged app silently
-// loses every parse thread.
-copyFileSync(join(dist, 'parse-worker.js'), join(stage, 'dist', 'parse-worker.js'))
-// What `serve` loads first: it finds the reader that all open apps share.
-copyFileSync(join(dist, 'serve-door.js'), join(stage, 'dist', 'serve-door.js'))
+for (const f of files) copyFileSync(join(dist, f), join(stage, 'dist', f))
 
 // Desktop-app launch shim (the app spawns this, not cli.js). Packaged
 // Electron makes Commander treat argv[1] as a user argument, so ordinary CLI

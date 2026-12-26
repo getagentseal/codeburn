@@ -776,7 +776,7 @@ export type ServeHost = {
   joined: () => void
   /// Whether every question can be answered from the history that is held.
   isWhole: () => boolean
-  /// Ends when everything new is read. Others are answered meanwhile.
+  /// Ends when what is held is recent. Others are answered meanwhile.
   catchUp: () => Promise<void>
 }
 
@@ -1085,7 +1085,6 @@ export async function runServe(buildProgram: () => Command, transport: ServeTran
         }
       }
       observedConfigFingerprint = configFingerprint
-      reader?.lookAgain()
       // A permission or transient read failure must shorten reuse, never make
       // an old result look current.
       if (configFingerprint === null) outputMemo.clear()
@@ -1181,6 +1180,8 @@ export async function runServe(buildProgram: () => Command, transport: ServeTran
       await shedIfPressured()
     }).finally(() => {
       if (waiting) awaiting.delete(waiting)
+      // Behind the answer, so that it does not wait for the looking.
+      reader?.lookAgain()
     })
   }
 
@@ -1192,8 +1193,7 @@ export async function runServe(buildProgram: () => Command, transport: ServeTran
     catchUp: async () => reader?.catchUp(),
   })
 
-  // The app owns this process: stdin closing (or failing) means the app is
-  // gone. Always release FSEvents handles and the module-global validator;
+  // Ends when no app needs this process any longer. Always release FSEvents handles and the module-global validator;
   // otherwise an existing Claude root keeps a naturally closed child alive.
   try {
     await transport.closed

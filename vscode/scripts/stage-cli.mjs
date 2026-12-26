@@ -18,14 +18,15 @@ const dist = join(root, 'dist')
 const rootModules = join(root, 'node_modules')
 const stage = join(here, '..', 'cli')
 
-for (const file of ['cli.js', 'main.js', 'parse-worker.js', 'serve-door.js']) {
+const files = ['cli.js', 'main.js', 'parse-worker.js', 'serve-door.js']
+for (const file of files) {
   if (!existsSync(join(dist, file))) throw new Error(`stage-cli: ${join(dist, file)} is missing; run npm run build:cli at the repo root first`)
 }
 
 rmSync(stage, { recursive: true, force: true })
 mkdirSync(join(stage, 'dist'), { recursive: true })
 copyFileSync(join(root, 'package.json'), join(stage, 'package.json'))
-for (const file of ['cli.js', 'main.js', 'parse-worker.js', 'serve-door.js']) copyFileSync(join(dist, file), join(stage, 'dist', file))
+for (const file of files) copyFileSync(join(dist, file), join(stage, 'dist', file))
 
 // Same shim the desktop app generates: under Electron-as-Node, Commander reads
 // argv[1] as a user argument, so ordinary commands drop the script path; the

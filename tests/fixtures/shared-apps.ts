@@ -18,7 +18,7 @@ export const TODAY = ['status', '--format', 'menubar-json', '--period', 'today',
 export const LIFETIME = ['sessions', '--format', 'json', '--period', 'lifetime']
 export const HOLDING = { CODEBURN_SERVE_HOLD: '1' }
 
-export type Frame = { id?: number; ok?: boolean; output?: string; error?: string; ready?: boolean; pid?: number; history?: { from: number | null; isFirstTime: boolean } }
+export type Frame = { id?: number; ok?: boolean; output?: string; error?: string; generation?: { n: number }; ready?: boolean; pid?: number; history?: { from: number | null; isFirstTime: boolean } }
 
 /// Made new for every test.
 export const made = { home: '', session: '', env: {} as NodeJS.ProcessEnv }
@@ -30,19 +30,13 @@ export const readersByHand: number[] = []
 export const codeburn = (args: string[], extra: NodeJS.ProcessEnv = {}, cwd?: string): ChildProcess =>
   spawn(process.execPath, ['--import', TSX, CLI, ...args], { stdio: ['pipe', 'pipe', 'ignore'], env: { ...made.env, ...extra }, cwd, detached: !IS_WINDOWS })
 
-/// An app that started its `codeburn serve --stdio`.
-export class App {
+/// What a reader says, line by line.
+export class Frames {
   readonly frames: Frame[] = []
-  readonly child: ChildProcess
-  readonly ended: Promise<number | null>
   private readonly news = new EventEmitter<{ frame: [] }>()
 
-  constructor(extra: NodeJS.ProcessEnv = {}, cwd?: string) {
-    this.child = codeburn(['serve', '--stdio'], extra, cwd)
-    this.ended = new Promise(resolve => this.child.on('exit', resolve))
-    this.child.stdin!.on('error', () => {})
-    createInterface({ input: this.child.stdout! }).on('line', line => { this.frames.push(JSON.parse(line) as Frame); this.news.emit('frame') })
-    apps.push(this)
+  constructor(input: NodeJS.ReadableStream) {
+    createInterface({ input }).on('error', () => {}).on('line', line => { this.frames.push(JSON.parse(line) as Frame); this.news.emit('frame') })
   }
 
   async until(isIt: (frame: Frame) => boolean): Promise<Frame> {
@@ -56,13 +50,29 @@ export class App {
   async reader(): Promise<number> { return (await this.until(({ ready }) => ready === true)).pid! }
   /// Read back to 1970, in whatever time zone.
   whole(): Promise<Frame> { return this.until(({ history }) => typeof history?.from === 'number' && history.from < 2 * 86_400_000) }
+  async answer(to: number): Promise<Frame> {
+    const frame = await this.until(({ id, ok }) => id === to && ok !== undefined)
+    if (!frame.ok) throw new Error(frame.error)
+    return frame
+  }
+}
+
+/// An app that started its `codeburn serve --stdio`.
+export class App extends Frames {
+  readonly ended: Promise<number | null>
+
+  constructor(extra: NodeJS.ProcessEnv = {}, cwd?: string, readonly child = codeburn(['serve', '--stdio'], extra, cwd)) {
+    super(child.stdout!)
+    this.ended = new Promise(resolve => child.on('exit', resolve))
+    child.stdin!.on('error', () => {})
+    apps.push(this)
+  }
+
   send(id: number, args: string[]): void { this.child.stdin!.write(`${JSON.stringify({ id, args })}\n`) }
 
   async ask(id: number, args: string[]): Promise<string> {
     this.send(id, args)
-    const { output, error } = await this.until(frame => frame.id === id && frame.ok !== undefined)
-    if (output === undefined) throw new Error(error)
-    return output
+    return (await this.answer(id)).output!
   }
 
   close(): Promise<number | null> { this.child.stdin!.end(); return this.ended }
@@ -103,6 +113,7 @@ export function withMadeUpHistory(): void {
       readers.add(pid)
     }
     for (const pid of readers) await gone(pid)
-    await rm(made.home, { recursive: true, force: true })
+    // Windows lets go of a folder a moment after the last program in it has ended.
+    await rm(made.home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
   })
 }
