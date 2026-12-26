@@ -46,8 +46,34 @@ struct SessionReadingTests {
         #expect(!store.isReadingForFirstTime)
     }
 
+    @Test("other devices only tell their total over all tools")
+    func toolIsLocal() {
+        let store = AppStore()
+        store.suppressRefreshesForTesting()
+        store.switchTo(scope: .combined)
+        store.switchTo(provider: .claude)
+        #expect(store.selectedProvider == .claude)
+        #expect(store.activeScope == .local)
+        store.switchTo(scope: .combined)
+        #expect(store.selectedProvider == .all)
+        #expect(store.activeScope == .combined)
+    }
+
+    @Test("the days of a period are the ones its total counts")
+    func sameDays() {
+        for (period, days, named) in [(Period.sevenDays, 8, TrendWindow.shortest), (.thirtyDays, 31, 30)] {
+            let window = TrendWindow(days: [], period: period, chosenDays: [])
+            #expect(window.bars.filter(\.isChosen).count == days)
+            #expect(window.countToToday == named)
+        }
+    }
+}
+
+/// In that suite because `shutdown()` kills the children of every connection in
+/// the process, so it must not run beside its tests.
+extension ServeConnectionTests {
     @Test("the resident command line tool tells how far it is, until it answers")
-    nonisolated func toldByServe() async throws {
+    func toldByServe() async throws {
         let reading = SessionReading()
         let connection = ServeConnection(
             pidFile: FileManager.default.temporaryDirectory.appendingPathComponent("reading-\(UUID().uuidString).pid"),
@@ -72,27 +98,5 @@ struct SessionReadingTests {
         #expect(isAlive)
         await connection.shutdown()
         _ = try? await first
-    }
-
-    @Test("other devices only tell their total over all tools")
-    func toolIsLocal() {
-        let store = AppStore()
-        store.suppressRefreshesForTesting()
-        store.switchTo(scope: .combined)
-        store.switchTo(provider: .claude)
-        #expect(store.selectedProvider == .claude)
-        #expect(store.activeScope == .local)
-        store.switchTo(scope: .combined)
-        #expect(store.selectedProvider == .all)
-        #expect(store.activeScope == .combined)
-    }
-
-    @Test("the days of a period are the ones its total counts")
-    func sameDays() {
-        for (period, days, named) in [(Period.sevenDays, 8, TrendWindow.shortest), (.thirtyDays, 31, 30)] {
-            let window = TrendWindow(days: [], period: period, chosenDays: [])
-            #expect(window.bars.filter(\.isChosen).count == days)
-            #expect(window.countToToday == named)
-        }
     }
 }
