@@ -88,6 +88,8 @@ export class HistoryReader implements HeldHistory {
   private readonly slices = new Map<string, ProjectSummary[]>()
   private readonly own = new AsyncLocalStorage<true>()
   private failure: Error | null = null
+  /// The last reading failed, and none has ended well since.
+  private isBehind = false
   private readonly news = new EventEmitter<{ ended: [] }>()
 
   constructor(
@@ -114,6 +116,9 @@ export class HistoryReader implements HeldHistory {
   }
 
   dailyCache(): Promise<DailyCache> { return this.whenRead().then(held => held.dailyCache) }
+
+  /// Every session is in it, as far as anybody can tell.
+  get isComplete(): boolean { return this.covers() && !this.isBehind }
 
   covers(since?: Date): boolean {
     if (!this.held) return false
@@ -156,17 +161,27 @@ export class HistoryReader implements HeldHistory {
     while (this.held?.part === 'lifetime' && this.isReading) await waitForReader(once(this.news, 'ended'))
   }
 
+  /// For whoever is not told of what is new: ends when it is in.
+  async catchUp(): Promise<void> {
+    const ended = async (): Promise<void> => { while (this.isReading && !this.isClosed) await once(this.news, 'ended') }
+    await ended()
+    if (!this.isReading && this.held?.part === 'lifetime' && Date.now() - this.startedAt > LEAST_REST_MS && !this.isCurrent()) {
+      void this.read('lifetime', 'again').catch(error => this.failed(error))
+    }
+    await ended()
+  }
+
   /// Called with every question: looks for what is new when it is time.
   lookAgain(isDue = false): void {
     if (this.isClosed) return
     if (this.part || this.held?.part !== 'lifetime') { this.isAskedAgain ||= isDue; return }
-    const now = Date.now(), rested = now - this.endedAt
-    if (!isDue) {
-      if (rested < Math.max(LEAST_REST_MS, (this.endedAt - this.startedAt) * REST)) return
-      const isSameDay = new Date(this.startedAt).toDateString() === new Date(now).toDateString()
-      if (this.held.isWhole && isSameDay && rested < LONGEST_REST_MS && this.isUnchanged(this.startedAt)) return
-    }
+    if (!isDue && (Date.now() - this.endedAt < Math.max(LEAST_REST_MS, (this.endedAt - this.startedAt) * REST) || this.isCurrent())) return
     void this.read('lifetime', 'again', isDue).catch(error => this.failed(error))
+  }
+
+  private isCurrent(): boolean {
+    const now = Date.now(), isSameDay = new Date(this.startedAt).toDateString() === new Date(now).toDateString()
+    return this.held?.isWhole === true && isSameDay && now - this.endedAt < LONGEST_REST_MS && this.isUnchanged(this.startedAt)
   }
 
   /// Gives back what can be cut again from the whole.
@@ -216,6 +231,7 @@ export class HistoryReader implements HeldHistory {
         this.version++
         this.slices.clear()
       }))
+      this.isBehind = false
       // It keeps the same sessions a second time.
       clearSessionCache()
     } finally {
@@ -228,6 +244,7 @@ export class HistoryReader implements HeldHistory {
 
   private failed(error: unknown): void {
     this.failure = error instanceof Error ? error : new Error(String(error))
+    this.isBehind = true
     this.ended()
     if (this.isClosed) return
     this.retry = setTimeout(() => void (this.held?.part === 'lifetime' ? this.lookAgain(true) : this.start()), RETRY_MS)

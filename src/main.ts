@@ -3651,7 +3651,8 @@ registerPluginCommands(program)
 program
   .command('serve')
   .description('Run a resident query server over stdio (used by the desktop app to avoid per-fetch CLI startup cost)')
-  .option('--stdio', 'Serve JSON requests over stdin/stdout (the only mode)')
+  .option('--stdio', 'Serve JSON requests over stdin/stdout')
+  .option('--shared [name]', 'Hold the history for every open app (started by --stdio when it is needed)')
   .action(() => {
     // Never reached: the serve entry is dispatched before commander parses,
     // because serving needs the buildProgram factory itself. Registered so
@@ -3662,13 +3663,14 @@ return program
 }
 
 if (process.argv[2] === 'serve') {
-  const { runStdioServe } = await import('./serve.js')
+  const [, , , how, name] = process.argv
+  const { runStdioServe } = await import('./serve.js'), { runSharedServe } = await import('./shared-serve.js')
   // Bind the REAL exit before serving. runCaptured() replaces process.exit with
   // a throw for the duration of a request, and a request still in flight when
   // the drain bound expires never restores it - so the exit below would throw
   // instead of exiting, which is exactly the orphan this line prevents.
   const hardExit = process.exit.bind(process)
-  await runStdioServe(buildProgram)
+  await (how === '--shared' ? runSharedServe(buildProgram, name) : runStdioServe(buildProgram))
   // stdin closed, so the owning app is gone. Exit outright: any handle that
   // outlives the transport (a watcher, a pending timer) would otherwise leave
   // this child running as an orphan for as long as the machine is up. A reading

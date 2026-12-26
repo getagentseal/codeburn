@@ -70,6 +70,30 @@ describe('a history that cannot be read', () => {
     expect(parse).not.toHaveBeenCalled()
   })
 
+  it('is not complete from a failed reading until one ends well, and lets everybody wait for that', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const later = (): void => { vi.setSystemTime(Date.now() + 6000) }, reader = new HistoryReader(() => {}, () => false, true)
+      await reader.start()
+      expect(reader.isComplete).toBe(true)
+      later()
+      parse.mockRejectedValueOnce(new Error('the disk is full'))
+      await reader.catchUp()
+      expect(reader.isComplete).toBe(false)
+
+      later()
+      let done = (_: ProjectSummary[]): void => {}, waiting = 2
+      parse.mockReturnValueOnce(new Promise(resolve => { done = resolve }))
+      const both = [reader.catchUp(), reader.catchUp()].map(caughtUp => caughtUp.then(() => { waiting-- }))
+      await vi.waitFor(() => expect(reader.isReading).toBe(true))
+      expect([waiting, reader.isComplete]).toEqual([2, false])
+      done([])
+      await Promise.all(both)
+      expect(reader.isComplete).toBe(true)
+      reader.close()
+    } finally { vi.useRealTimers() }
+  })
+
   it('says that something is missing when a tool could not be read, and looks again', async () => {
     isComplete.mockReturnValue(false)
     const reader = open()

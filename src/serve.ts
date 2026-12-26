@@ -17,6 +17,7 @@ import { SERVE_HYDRATION_ENV } from './usage-aggregator.js'
 import { suppressProjectFilterWarnings } from './project-filter-warnings.js'
 import { isPathBlocked } from './sqlite.js'
 import { codexSessionIndexFingerprint } from './codex-session-index.js'
+import { SharedAnswers } from './shared-reader.js'
 
 // ---------------------------------------------------------------------------
 // codeburn serve --stdio: a resident query server for the desktop app.
@@ -408,8 +409,8 @@ function readServeOption(args: string[], name: string): string | undefined {
 export const SERVE_HOLD_ENV = 'CODEBURN_SERVE_HOLD'
 
 /// Opt-in by whichever client spawned this child. A partial answer is only
-/// honest on a surface that renders the indicator, and each client holds its
-/// OWN serve child: the desktop app sets this (app/electron/cli.ts) and shows
+/// honest on a surface that renders the indicator, and each client starts its
+/// own serve child: the desktop app sets this (app/electron/cli.ts) and shows
 /// `indexing history · N/M files`; the Swift menubar, GNOME and Windows clients
 /// do not, so their children keep the full cold parse until those UIs can label
 /// a partial payload. Unset means "answer only with complete data".
@@ -468,7 +469,7 @@ export function coldFirstPaintRangeStart(
 /// The request id of a protocol line, without committing to handling it. The
 /// client's watchdog is a NO-OUTPUT timer, so a request waiting behind the
 /// background fill has to be heartbeated by id before its turn comes.
-function peekRequestId(line: string): string | number | null {
+export function requestIdOf(line: string): string | number | null {
   try {
     const id = (JSON.parse(line) as { id?: unknown } | null)?.id
     return typeof id === 'string' || typeof id === 'number' ? id : null
@@ -766,7 +767,57 @@ async function startHistoryReader({ told, replaced, isUnchanged }: {
   return reader
 }
 
-export async function runStdioServe(buildProgram: () => Command): Promise<void> {
+/// Whoever asks. Over stdio there is only one.
+export type ServeApp = { write: (frame: unknown) => void; isGone: () => boolean }
+
+export type ServeHost = {
+  take: (line: string, app: ServeApp) => void
+  /// Another app is there. What it changed before it came may be in no file that is watched.
+  joined: () => void
+  /// Whether every question can be answered from the history that is held.
+  isWhole: () => boolean
+  /// Ends when everything new is read. Others are answered meanwhile.
+  catchUp: () => Promise<void>
+}
+
+/// How questions come in and answers go out.
+export type ServeTransport = {
+  open: (host: ServeHost) => void
+  /// For everybody who wants to know how far the history is read.
+  tell: (frame: { history: HistoryState }) => void
+  /// When nobody needs this process any longer.
+  closed: Promise<void>
+}
+
+/// The app that started this process, on the other end of its pipes.
+function stdioTransport(): ServeTransport {
+  if (process.stdin.isTTY) {
+    process.stderr.write('codeburn serve speaks JSON over stdio and exists for the desktop app to hold warm.\nNothing interactive happens here; press Ctrl+C to exit.\n')
+  }
+  // Keep the protocol transport anchored to the real stdout. runCaptured()
+  // temporarily replaces process.stdout.write to collect command output; a
+  // dynamic lookup here would swallow progress frames into the final payload.
+  const protocolWrite = process.stdout.write.bind(process.stdout)
+  const app: ServeApp = { write: frame => { protocolWrite(JSON.stringify(frame) + '\n') }, isGone: () => false }
+  let close = (): void => {}
+  return {
+    tell: app.write,
+    open: ({ take }) => {
+      app.write({ ready: true, pid: process.pid })
+      const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
+      rl.on('line', line => take(line, app))
+      rl.once('close', () => close())
+      process.stdin.once('end', () => { close(); rl.close() })
+      process.stdin.once('error', () => { close(); rl.close() })
+      process.stdout.once('error', () => { close(); rl.close() })
+    },
+    closed: new Promise<void>(resolve => { close = resolve }),
+  }
+}
+
+export const runStdioServe = (buildProgram: () => Command): Promise<void> => runServe(buildProgram, stdioTransport())
+
+export async function runServe(buildProgram: () => Command, transport: ServeTransport): Promise<void> {
   // Every stderr write becomes a progress frame below, so the project-filter
   // warning has to stay quiet for the life of this process.
   suppressProjectFilterWarnings()
@@ -833,14 +884,6 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
   // stamp its output was derived under.
   let generationCounter = 0
   let observedConfigFingerprint: string | null | undefined
-  if (process.stdin.isTTY) {
-    process.stderr.write('codeburn serve speaks JSON over stdio and exists for the desktop app to hold warm.\nNothing interactive happens here; press Ctrl+C to exit.\n')
-  }
-  // Keep the protocol transport anchored to the real stdout. runCaptured()
-  // temporarily replaces process.stdout.write to collect command output; a
-  // dynamic lookup here would swallow progress frames into the final payload.
-  const protocolWrite = process.stdout.write.bind(process.stdout)
-  const write = (value: unknown): void => { protocolWrite(JSON.stringify(value) + '\n') }
   // What this resident child costs, riding along on the answers it already
   // sends. The desktop app cannot measure it: serve is a plain CLI child, so it
   // is absent from Electron's app.getAppMetrics(). The parent turns these into
@@ -855,12 +898,11 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
   }
 
   const reader = process.env[SERVE_HOLD_ENV] === '1' ? await startHistoryReader({
-    told: history => write({ history }),
+    told: history => transport.tell({ history }),
     replaced: () => outputMemo.clear(),
     isUnchanged: since => rootReuseValidation?.(since) === 'clean',
   }) : null
-  // Behind the first word on the history, so that whoever waits for this knows whether there is one.
-  write({ ready: true, pid: process.pid })
+  const shared = reader ? null : new SharedAnswers()
 
   // Memory guard: a resident process accumulates parse memos that a one-shot
   // CLI never lives long enough to hold (up to 10 entries of full
@@ -910,9 +952,9 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
 
   // Progressive cold start (#1110). Ids of requests received but not yet
   // answered, so work that holds the queue can heartbeat them.
-  const awaiting = new Set<string | number>()
+  const awaiting = new Set<{ id: string | number; write: ServeApp['write'] }>()
   const beat = (progress: string): void => {
-    for (const id of awaiting) write({ id, progress })
+    for (const { id, write } of awaiting) write({ id, progress })
   }
   // Cold detection runs at most once per paintable request until it answers
   // "warm"; from then on this child is warm for good and every request takes
@@ -939,6 +981,16 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
   }
 
   const settleMenubar = createMenubarSettler(scheduleSettlingCollection)
+
+  /// What was read here while no other app was there to answer.
+  let isReleased = true
+  const releaseOwn = async (): Promise<void> => {
+    if (isReleased) return
+    isReleased = true
+    outputMemo.clear()
+    await releaseResidentMemos()
+    scheduleSettlingCollection()
+  }
 
   // The other half of the first paint: the same request, unfloored. It is an
   // ordinary parse, so what it writes to the session and daily caches is
@@ -995,13 +1047,13 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
     fillTimer.unref?.()
   }
 
-  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
-  rl.on('line', (line) => {
+  const take = (line: string, { write, isGone }: ServeApp): void => {
     const trimmed = line.trim()
     if (!trimmed) return
-    const waitingId = peekRequestId(trimmed)
-    if (waitingId !== null) awaiting.add(waitingId)
+    const id = requestIdOf(trimmed), waiting = id === null ? null : { id, write }
+    if (waiting) awaiting.add(waiting)
     queue = queue.then(async () => {
+      if (isGone()) return
       let request: unknown
       try {
         request = JSON.parse(trimmed)
@@ -1018,6 +1070,12 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
         write({ id: request.id, ok: false, refused: true, error: 'command not served' })
         return
       }
+      // Another app holds the whole history, so nothing is read or kept a second time.
+      if (await shared?.ask(request, write)) {
+        await releaseOwn()
+        return
+      }
+      isReleased = false
       const configFingerprint = await getConfigFingerprint()
       if (observedConfigFingerprint !== undefined && configFingerprint !== observedConfigFingerprint) {
         outputMemo.clear()
@@ -1122,23 +1180,24 @@ export async function runStdioServe(buildProgram: () => Command): Promise<void> 
       }
       await shedIfPressured()
     }).finally(() => {
-      if (waitingId !== null) awaiting.delete(waitingId)
+      if (waiting) awaiting.delete(waiting)
     })
+  }
+
+  // Behind the first word on the history, so that whoever waits for `ready` knows whether there is one.
+  transport.open({
+    take,
+    joined: () => outputMemo.clear(),
+    isWhole: () => reader?.isComplete === true,
+    catchUp: async () => reader?.catchUp(),
   })
 
   // The app owns this process: stdin closing (or failing) means the app is
   // gone. Always release FSEvents handles and the module-global validator;
   // otherwise an existing Claude root keeps a naturally closed child alive.
-  const transportClosed = new Promise<void>((resolve) => {
-    rl.once('close', resolve)
-    process.stdin.once('end', resolve)
-    process.stdin.once('error', resolve)
-    process.stdout.once('error', () => resolve())
-  })
   try {
-    await transportClosed
+    await transport.closed
   } finally {
-    rl.close()
     reader?.close()
     // Drain the in-flight request BEFORE returning. The caller exits the process
     // once this resolves, and runCaptured() has process.exit monkeypatched into
