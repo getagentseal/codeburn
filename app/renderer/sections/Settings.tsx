@@ -7,7 +7,8 @@ import { cursorSyncLine } from '../components/CursorSyncLine'
 import { Dropdown } from '../components/Dropdown'
 import { Panel } from '../components/Panel'
 import { ProviderLogo } from '../components/ProviderLogo'
-import { BarNav } from '../components/TopBar'
+import { PageBar } from '../components/PageBar'
+import { useDesign } from '../next/design'
 import type { Section } from '../components/Sidebar'
 import { clearPolledMemo, usePolled } from '../hooks/usePolled'
 import { updateDownloadUrl, useUpdateStatus } from '../hooks/useUpdateStatus'
@@ -52,7 +53,7 @@ function languageOptions(): { value: LocaleChoice; label: string }[] {
 
 type PlanPreset = { id: Exclude<PlanId, 'custom' | 'none'>; label: string; provider: Exclude<PlanProvider, 'all' | 'codex'> }
 
-const PLAN_PRESETS: PlanPreset[] = [
+export const PLAN_PRESETS: PlanPreset[] = [
   { id: 'claude-pro', label: 'Claude Pro', provider: 'claude' },
   { id: 'claude-max', label: 'Claude Max 20x', provider: 'claude' },
   { id: 'claude-max-5x', label: 'Claude Max 5x', provider: 'claude' },
@@ -66,9 +67,9 @@ const PLAN_PRESETS: PlanPreset[] = [
 
 // Claude and Codex subscriptions are detected from the CLI login (see the
 // detected-subscriptions list), so only non-OAuth providers get a manual preset.
-const MANUAL_PLAN_PRESETS = PLAN_PRESETS.filter(preset => preset.provider !== 'claude')
+export const MANUAL_PLAN_PRESETS = PLAN_PRESETS.filter(preset => preset.provider !== 'claude')
 
-const CURRENCIES = [
+export const CURRENCIES = [
   'USD', 'EUR', 'GBP', 'JPY', 'CNY', 'CAD', 'AUD', 'CHF', 'HKD', 'SGD', 'INR', 'NZD', 'SEK', 'NOK', 'DKK',
   'KRW', 'BRL', 'MXN', 'ZAR', 'AED', 'SAR', 'TRY', 'PLN', 'THB', 'IDR', 'MYR', 'PHP', 'RUB', 'ILS', 'CZK',
 ]
@@ -150,6 +151,7 @@ function ConfirmButton({ label, prompt, onConfirm }: { label: string; prompt: st
 }
 
 export function Settings({ period, refreshToken = 0, userRefreshToken = 0, onNavigate, initialPane, claudeConfigs, claudeConfigSource = null, onConfigMutated, scope = 'local', onScopeChange, projectFiltered = false }: { period: Period; refreshToken?: number; userRefreshToken?: number; onNavigate?: (section: Section) => void; initialPane?: SettingsPane; claudeConfigs?: ClaudeConfigSelector; claudeConfigSource?: string | null; onConfigMutated?: () => void; scope?: Scope; onScopeChange?: (scope: string) => void; projectFiltered?: boolean }) {
+  const design = useDesign()
   const [pane, setPane] = useState<Pane>(initialPane ?? 'general')
   // The tray app's own two panes, Windows only, each shown only while its switch in the
   // sidebar corner is on: there is nothing to configure about a tray app that is not running,
@@ -169,7 +171,7 @@ export function Settings({ period, refreshToken = 0, userRefreshToken = 0, onNav
 
   return (
     <>
-      <div className="bar"><BarNav /><h1 className="t">{t('settings.title')}</h1></div>
+      <PageBar title={t('settings.title')} />
       <ToastHost />
       <div className={motionClass('body set-body', 'section-fade')}>
         <nav className="set-rail" aria-label={t('settings.rail.ariaLabel')}>
@@ -200,7 +202,7 @@ export function Settings({ period, refreshToken = 0, userRefreshToken = 0, onNav
           )}
         </main>
       </div>
-      <Hint items={[{ k: shortcutLabel('1-9'), label: t('settings.hint.navigate') }, { k: shortcutLabel(','), label: t('settings.hint.settings') }, { k: shortcutLabel('R'), label: t('settings.hint.refresh') }]} right={t('settings.hint.pairing')} />
+      {design === 'today' && <Hint items={[{ k: shortcutLabel('1-9'), label: t('settings.hint.navigate') }, { k: shortcutLabel(','), label: t('settings.hint.settings') }, { k: shortcutLabel('R'), label: t('settings.hint.refresh') }]} right={t('settings.hint.pairing')} />}
     </>
   )
 }
@@ -522,7 +524,7 @@ function PricingPane({ refreshToken, onConfigMutated }: { refreshToken: number; 
   </section>
 }
 
-function planSummaries(status: StatusJson): JsonPlanSummary[] {
+export function planSummaries(status: StatusJson): JsonPlanSummary[] {
   if (status.plans) return Object.values(status.plans).filter((plan): plan is JsonPlanSummary => Boolean(plan))
   return status.plan ? [status.plan] : []
 }

@@ -3,6 +3,8 @@ import { accessSync, constants, existsSync, readdirSync, readFileSync, statSync,
 import { homedir, platform } from 'node:os'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
 
+import { beginOf, isRead, type HistoryState } from './history'
+
 // Runs entirely in the Electron main process. This module must NOT import
 // `electron` so it stays unit-testable in a plain node environment.
 
@@ -786,7 +788,7 @@ type QueuedServeRequest = {
   args: string[]
   timeoutMs: number
   onStderr?: (chunk: string) => void
-  /** One per background caller; the read is dropped only when all of them are stale. */
+  /** One per caller. With all of them stale nobody looks at the answer: a background read is dropped, an interactive one goes last. */
   stales: Array<() => boolean>
   dropped?: true
   resolve: (v: unknown) => void
@@ -807,6 +809,10 @@ class ServeClient {
   private warmed = false
   private destroyed = false
   private sending = false
+  /** How far back the child has read. Null for an older CLI, which reads whatever a question needs. */
+  history: HistoryState | null = null
+  /** The child has said something. What it says first is how far it has read, if it can. */
+  private isHeard = false
   private interactive: QueuedServeRequest[] = []
   private background: QueuedServeRequest[] = []
   private idleTimer: NodeJS.Timeout | undefined
@@ -893,7 +899,7 @@ class ServeClient {
       }
       const line = rawLine.trim()
       if (!line) continue
-      let msg: { id?: number; ready?: boolean; progress?: string; ok?: boolean; refused?: boolean; output?: string; error?: string; usage?: { cpuSec?: number; rssMb?: number } }
+      let msg: { id?: number; ready?: boolean; history?: HistoryState; progress?: string; ok?: boolean; refused?: boolean; output?: string; error?: string; usage?: { cpuSec?: number; rssMb?: number } }
       try { msg = JSON.parse(line) } catch { continue }
       if (msg.usage) {
         // Kept as a running max: a replaced child's counters restart at zero.
@@ -902,7 +908,17 @@ class ServeClient {
           rssMb: Math.max(serveUsagePeak?.rssMb ?? 0, Number(msg.usage.rssMb) || 0),
         }
       }
-      if (msg.ready) continue
+      this.isHeard = true
+      if (msg.history) {
+        this.history = msg.history
+        // A child that reads is alive, whatever it was asked, and is not idle.
+        for (const waiter of this.pending.values()) waiter.arm()
+        this.armIdle()
+      }
+      if (msg.ready || msg.history) {
+        this.pump()
+        continue
+      }
       if (typeof msg.id !== 'number') continue
       const waiter = this.pending.get(msg.id)
       if (!waiter) continue
@@ -953,10 +969,7 @@ class ServeClient {
     const error = new ServeAnswerTooLarge()
     // Detach synchronously before SIGKILL. A new request may start the next
     // generation immediately; the old child's eventual exit must not reject it.
-    this.child = null
-    this.parts = []
-    this.bufferBytes = 0
-    this.warmed = false
+    this.forget()
     // Deliberate termination, not a crash: it must not spend the unexpected-death
     // budget, or three oversized payloads would disable serve for the app run.
     activeChildren.delete(child as never)
@@ -973,10 +986,7 @@ class ServeClient {
     // same cleanup synchronously. Only the currently-owned child may transition
     // this client or reject its pending requests.
     if (this.child !== child) return
-    this.child = null
-    this.parts = []
-    this.bufferBytes = 0
-    this.warmed = false
+    this.forget()
     if (countsTowardBudget) this.deaths += 1
     activeChildren.delete(child as never)
     for (const [, waiter] of this.pending) {
@@ -987,6 +997,30 @@ class ServeClient {
     // No child left to retire: this only cancels a timer armed for the one that
     // just went away, so a later generation cannot inherit its countdown.
     this.armIdle()
+    // Unless another child is started at once, nobody reads the older days that
+    // a question may be waiting for.
+    queueMicrotask(() => this.pump())
+  }
+
+  /** Nothing the child said holds for the next one. */
+  private forget(): void {
+    this.child = null
+    this.parts = []
+    this.bufferBytes = 0
+    this.warmed = false
+    this.history = null
+    this.isHeard = false
+  }
+
+  /** Takes the oldest question that can be answered by now, the ones for what is
+   *  on screen first. One about days that are still being read waits for them,
+   *  and holds up nobody behind it. */
+  private take(lane: QueuedServeRequest[]): QueuedServeRequest | undefined {
+    const canAsk = (args: readonly string[]) => this.history ? isRead(args, this.history) : this.isHeard || beginOf(args) === null
+    const askable = lane.filter(({ args }) => !this.child || canAsk(args))
+    const next = askable.find(({ stales }) => !stales.every(stale => stale())) ?? askable[0]
+    if (next) lane.splice(lane.indexOf(next), 1)
+    return next
   }
 
   restartAfterMutation(): void {
@@ -1006,7 +1040,7 @@ class ServeClient {
   // The stdio server is deliberately serial. Mirror that contract client-side
   // so queued calls do not start their timers while a cold request is still
   // hydrating the cache in front of them. Two lanes: whenever the child frees,
-  // the oldest interactive request goes before any background one.
+  // an interactive request goes before any background one.
   request(args: string[], timeoutMs: number, onStderr: ((chunk: string) => void) | undefined, lane: Lane): { result: Promise<unknown>; join: (lane: Lane) => boolean } {
     let entry!: QueuedServeRequest
     const result = new Promise<unknown>((resolve, reject) => {
@@ -1017,15 +1051,14 @@ class ServeClient {
     return { result, join: next => this.join(entry, next) }
   }
 
-  /** A same-argv caller joined a request. An interactive one takes a waiting
-   *  background read into its own lane; a background one adds its own
-   *  selection to the ones keeping it alive. */
+  /** A same-argv caller joined a request, and adds its own selection to the ones
+   *  keeping it alive. An interactive one takes a waiting background read into
+   *  its own lane. */
   private join(entry: QueuedServeRequest, lane: Lane): boolean {
     if (entry.dropped) return false
+    entry.stales.push(lane.stale ?? neverStale)
     const at = this.background.indexOf(entry)
-    if (at < 0) return true
-    if (lane.priority === 'background') entry.stales.push(lane.stale ?? neverStale)
-    else {
+    if (at >= 0 && lane.priority === 'interactive') {
       this.background.splice(at, 1)
       this.interactive.push(entry)
     }
@@ -1040,7 +1073,7 @@ class ServeClient {
       return false
     })
     if (this.sending) return
-    const next = this.interactive.shift() ?? this.background.shift()
+    const next = this.take(this.interactive) ?? this.take(this.background)
     if (!next) return
     this.sending = true
     this.requestNow(next.args, next.timeoutMs, next.onStderr)
@@ -1111,6 +1144,9 @@ export function serveUsage(): { cpuSec: number; rssMb: number } | null {
   return serveUsagePeak
 }
 
+/** How far back the resident child has read by now. */
+export const historyState = (): HistoryState | null => serveClient?.history ?? null
+
 /** Start the resident serve child without issuing a query. The first real panel
  *  request is accepted immediately (even before the ready frame) and performs
  *  the one cold-cache hydration while streaming progress back to the splash.
@@ -1123,13 +1159,14 @@ export function startServe(pidFile?: string): void {
   if (serveClient?.disabled()) return
   if (!serveClient) {
     const spec = spawnSpecFor(target, ['serve', '--stdio'])
-    // CODEBURN_SERVE_PROGRESSIVE opts this child into answering a cold menubar
-    // payload from the files the requested period can show, labelled
-    // `hydration.complete: false`, with the rest indexed behind it (#1110).
-    // Only clients that render the indexing indicator may ask for that; this
-    // renderer does. One-shot spawns (including the fallback below) never get
-    // it — a one-shot cannot converge.
-    spec.env = { ...spec.env, CODEBURN_PROGRESS: '1', CODEBURN_SERVE_PROGRESSIVE: '1' }
+    // CODEBURN_SERVE_HOLD: the child reads the whole history once, the newest
+    // days first, keeps it, and says how far it is. An older CLI knows only
+    // CODEBURN_SERVE_PROGRESSIVE: it answers a cold menubar payload from the
+    // files the requested period can show, labelled `hydration.complete: false`,
+    // with the rest indexed behind it (#1110). Only clients that show what is
+    // still missing may ask for either; this renderer does. One-shot spawns
+    // (including the fallback below) never get them: a one-shot cannot converge.
+    spec.env = { ...spec.env, CODEBURN_PROGRESS: '1', CODEBURN_SERVE_HOLD: '1', CODEBURN_SERVE_PROGRESSIVE: '1' }
     serveClient = new ServeClient(spec, pidFile)
   }
   serveClient.start()
@@ -1204,14 +1241,15 @@ export function reapOrphanServe(pidFile: string): void {
   try { process.kill(pid, 'SIGTERM') } catch { /* already gone */ }
 }
 
-// `yield` asks git about every session and can run for minutes, so it never
-// waits in or holds the serve queue or a run slot: it runs as its own process,
-// one at a time, and a newer request or stopYield() ends the one before.
-let yieldRun: AbortController | null = null
+// `yield` and `lines` ask git about every session and can run for minutes, so
+// they never wait in or hold the serve queue or a run slot: each runs as its own
+// process, one at a time, and a newer request or stopYield() ends the one before.
+type GitCheck = 'yield' | 'lines'
+const gitRuns: Partial<Record<GitCheck, AbortController>> = {}
 
-export function stopYield(): void {
-  yieldRun?.abort()
-  yieldRun = null
+export function stopYield(check: GitCheck = 'yield'): void {
+  gitRuns[check]?.abort()
+  delete gitRuns[check]
 }
 
 function restartServeAfterMutation(): void {
@@ -1255,22 +1293,23 @@ export function spawnCli(
   const key = JSON.stringify([generation, spec.bin, ...spec.args])
   const existing = readInflight.get(key)
   const priority = opts.priority ?? 'interactive'
-  const lane: Lane = priority === 'background' ? { priority, stale: opts.stale } : { priority }
+  const lane: Lane = { priority, stale: opts.stale }
   // A same-cadence re-poll during a slow cold warmup coalesces onto the one
   // in-flight child (which already carries onStderr); no second cold parse.
   // Coalesced calls settle here, BEFORE queueing, so they never hold a slot.
   if (existing && existing.join?.(lane) !== false) return existing.flight
 
-  if (args[0] === 'yield') {
-    stopYield()
+  if (args[0] === 'yield' || args[0] === 'lines') {
+    const check = args[0]
+    stopYield(check)
     const run = new AbortController()
-    yieldRun = run
+    gitRuns[check] = run
     // The CLI stops beating 240s into a yield (src/yield.ts BEAT_BUDGET_MS) and a
     // cold lifetime run measured 577s. The user asked for this one and can stop
     // it, so it gets the cold window; MAX_RUNTIME_MS still bounds it.
-    const flight: Promise<unknown> = runCli(spec, 'yield', DESKTOP_COLD_TIMEOUT_MS, opts.onStderr, run.signal)
+    const flight: Promise<unknown> = runCli(spec, check, DESKTOP_COLD_TIMEOUT_MS, opts.onStderr, run.signal)
       .finally(() => {
-        if (yieldRun === run) yieldRun = null
+        if (gitRuns[check] === run) delete gitRuns[check]
         if (readInflight.get(key)?.flight === flight) readInflight.delete(key)
       })
     readInflight.set(key, { flight })

@@ -2,10 +2,12 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, powerMonitor, s
 import path from 'node:path'
 
 import { createBridgeHandlers as createHandlers, NO_UPDATE_STATUS, type Deps, type Handler } from './bridge-handlers'
-import { killAll, reapOrphanServe, resolveCodeburnPath, serveUsage, shutdownAll, spawnCli, spawnCliAction, startServe, stopYield } from './cli'
+import { historyState, killAll, reapOrphanServe, resolveCodeburnPath, serveUsage, shutdownAll, spawnCli, spawnCliAction, startServe, stopYield } from './cli'
 import { MenubarCompanion, readDockEnabled, STARTUP_APPS_SETTINGS_URL } from './menubar'
 import { MacMenubar, type InstallPhase } from './mac-menubar'
-import { getQuota } from './quota'
+import { getQuota, quotaService } from './quota'
+import { LimitHistory } from './quota/limit-history'
+import { LimitWatch } from './quota/limit-watch'
 import { Telemetry } from './telemetry'
 import { autoUpdateSupported, createAutoUpdateChecker, releaseFeedOverride, type AutoUpdateChecker } from './auto-update'
 import { createCompanionUpdater, type CompanionUpdater, type CompanionUpdateStatus } from './companion-update'
@@ -20,6 +22,8 @@ let autoUpdate: AutoUpdateChecker | null = null
 // The bundled tray app and its Capacity Dock (Windows only). Null under tests.
 let companion: MenubarCompanion | null = null
 let macMenubar: MacMenubar | null = null
+const limitWatch = new LimitWatch(disabled => getQuota({ disabled, background: true }))
+let limitHistory: LimitHistory | null = null
 // Brings the menubar app and the global CLI up to the desktop's version. Null under tests.
 let companionUpdate: CompanionUpdater | null = null
 
@@ -149,7 +153,7 @@ function broadcastCompanionUpdate(status: CompanionUpdateStatus): void {
 
 
 
-export function createBridgeHandlers(deps: Deps = { spawnCli, spawnCliAction, stopYield, resolveCodeburnPath, getQuota, emitProgress: broadcastProgress, telemetry: telemetryInstance, getUpdateStatus: () => updateChecker ? updateChecker.getStatus() : Promise.resolve(NO_UPDATE_STATUS), downloadUpdate: () => autoUpdate ? autoUpdate.download() : Promise.resolve(NO_UPDATE_STATUS), installUpdate: () => autoUpdate?.install(), companionUpdateStatus: () => companionUpdate?.status() ?? null, updateCompanions: () => companionUpdate?.run(), companion: companion, macMenubar: macMenubar, stateDir: app.getPath('userData'), appVersion: app.getVersion(), isOnBatteryPower: () => powerMonitor.isOnBatteryPower() }): Record<string, Handler> {
+export function createBridgeHandlers(deps: Deps = { spawnCli, spawnCliAction, stopYield, resolveCodeburnPath, historyState, getQuota: options => { limitWatch.follow(options?.disabled); return getQuota(options) }, watchLimits: disabled => limitWatch.follow(disabled), getLimitHistory: async () => limitHistory?.read() ?? null, emitProgress: broadcastProgress, telemetry: telemetryInstance, getUpdateStatus: () => updateChecker ? updateChecker.getStatus() : Promise.resolve(NO_UPDATE_STATUS), downloadUpdate: () => autoUpdate ? autoUpdate.download() : Promise.resolve(NO_UPDATE_STATUS), installUpdate: () => autoUpdate?.install(), companionUpdateStatus: () => companionUpdate?.status() ?? null, updateCompanions: () => companionUpdate?.run(), companion: companion, macMenubar: macMenubar, stateDir: app.getPath('userData'), appVersion: app.getVersion(), isOnBatteryPower: () => powerMonitor.isOnBatteryPower() }): Record<string, Handler> {
   return createHandlers(deps)
 }
 
@@ -301,6 +305,12 @@ function createWindow(): BrowserWindow {
   return win
 }
 
+/** Hands every answer of a service to the history, except for tools turned off. */
+export function keepLimitHistory(folder: string): void {
+  const history = limitHistory = new LimitHistory(path.join(folder, 'limit-history.json'))
+  quotaService.onFresh = fresh => { void history.record(fresh.filter(one => !limitWatch.isOff(one.quota.provider))) }
+}
+
 function bootstrap(): void {
   process.on('unhandledRejection', reason => {
     console.error('Unhandled promise rejection in main process:', reason)
@@ -403,6 +413,7 @@ function bootstrap(): void {
         for (const win of BrowserWindow.getAllWindows()) win.webContents.send(MAC_MENUBAR_PROGRESS_CHANNEL, phase)
       },
     })
+    keepLimitHistory(app.getPath('userData'))
     registerHandlers()
     // Power source, pushed to the renderer so the live cadence halves on
     // battery and restores on AC.
@@ -483,6 +494,7 @@ function bootstrap(): void {
 
   app.on('window-all-closed', () => {
     stopYield()
+    stopYield('lines')
     if (process.platform !== 'darwin') app.quit()
   })
 }

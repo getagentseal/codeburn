@@ -17,8 +17,9 @@ import { readdir, readFile, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
+import { accountMarker, tokenEmail, tokenSubject } from './account'
 import { quotaRequestSignal, sanitizeError } from './security'
-import type { QuotaProvider, QuotaWindow } from './types'
+import { FIVE_HOURS, WEEK, type QuotaProvider, type QuotaWindow } from './types'
 
 const USAGE_ENDPOINT = 'https://api.z.ai/api/monitor/usage/quota/limit'
 const STORAGE_KEY = 'oauth:zai:access_token'
@@ -236,6 +237,7 @@ export function decodeZcodeUsage(body: unknown): ZcodeDecoded {
       label,
       percent: Math.min(1, Math.max(0, usedPercent / 100)),
       resetsAt: resetsAt(limit.nextResetTime),
+      windowSeconds: label === 'Weekly' ? WEEK : FIVE_HOURS,
     }
     if (label === 'Weekly') weekly = window
     else fiveHour = window
@@ -252,7 +254,7 @@ export function decodeZcodeUsage(body: unknown): ZcodeDecoded {
   }
 }
 
-export type ZcodeResult = { quota: QuotaProvider; retryAfterSeconds?: number }
+export type ZcodeResult = { quota: QuotaProvider; retryAfterSeconds?: number; account?: string; accountName?: string }
 
 export async function fetchZcodeQuota(options: Partial<ZcodeDeps> & { signal?: AbortSignal } = {}): Promise<ZcodeResult> {
   const deps = { ...defaultDeps(), ...options }
@@ -285,7 +287,7 @@ export async function fetchZcodeQuota(options: Partial<ZcodeDeps> & { signal?: A
     // Never log the body - it carries account data.
     const decoded = decodeZcodeUsage(await response.json())
     if (decoded === 'rejected') return { quota: empty('terminalFailure', EXPIRED_FOOTER) }
-    return { quota: decoded ?? empty('transientFailure', PARSE_FOOTER) }
+    return { quota: decoded ?? empty('transientFailure', PARSE_FOOTER), account: accountMarker(tokenSubject(token)), accountName: tokenEmail(token) }
   } catch (error) {
     console.warn(`ZCode quota unavailable: ${sanitizeError(error)}`)
     return { quota: empty('transientFailure') }
