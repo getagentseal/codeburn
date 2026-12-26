@@ -1,6 +1,6 @@
 # CodeBurn recap
 
-One page that turns a person's usage into a card, a film with music, and a post for X, Instagram, LinkedIn or Reddit.
+One page that turns a person's usage into a card, a film, and a post for X, Instagram, LinkedIn or Reddit.
 Everything happens in the browser on their own computer. Nothing is uploaded.
 
 `codeburn recap` opens it: `src/recap.ts` calculates the data, `src/recap-page.ts` puts it into the page and serves that on this computer only.

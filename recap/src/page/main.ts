@@ -154,7 +154,8 @@ async function start() {
     addButton('#styles', [card, STYLES[key].name], () => chooseStyle(key)).dataset.style = key
   }
   for (const key of tunes) addButton('#tunes', [TUNES[key].name], () => chooseTune(key)).dataset.tune = key
-  if (tunes.length) addButton('#tunes', ['No music'], () => chooseTune('off')).dataset.tune = 'off'
+  addButton('#tunes', ['No music'], () => chooseTune('off')).dataset.tune = 'off'
+  $('#music').hidden = !tunes.length
 
   $('#play').onclick = $('#cv').onclick = player.toggle
   $('#bar').onclick = event => {

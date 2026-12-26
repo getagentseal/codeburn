@@ -30,7 +30,7 @@ export async function desktop() {
     new PerformanceObserver(note).observe({ type: 'longtask' })
   })
   // A build without the tracks has no music to choose.
-  const tunes = await page.$$eval('#tunes [data-tune]', buttons => buttons.map(button => button.dataset.tune))
+  const tunes = await page.$$eval('#music:not([hidden]) [data-tune]', buttons => buttons.map(button => button.dataset.tune))
   for (const tune of tunes) {
     await page.click(`#tunes [data-tune=${tune}]`)
     await page.waitForFunction(() => parseFloat(document.querySelector('#bar i').style.width) > 0.5, null, { timeout: 10000 }).catch(() => {})
