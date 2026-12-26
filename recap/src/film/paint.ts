@@ -1,6 +1,6 @@
 import type { Canvas2D, Recap } from '../types.js'
 import { FLAME } from './flame.js'
-import { TAU, clamp, easeInOut, easeOut, short } from './math.js'
+import { TAU, easeInOut, easeOut, mix, short } from './math.js'
 
 const setFont = (c: Canvas2D, size: number, weight = 700, spacing = -0.055) => {
   c.font = `${weight} ${size}px G`
@@ -153,7 +153,7 @@ export function logo(c: Canvas2D, f: Recap, tool: string, x: number, y: number, 
 const BAND_COLORS = ['#ff6b1a', '#ffd02e', '#ff8fc0', '#ffb27a', '#35c49a', '#6f8dff', '#7fd6e8', '#c8f35a', '#e8845f', '#b58cff']
 const OTHERS = 'Others'
 
-/** One band per model, the most used one at the bottom: its edges in each week (0 to 1) and where it is thickest. */
+/** One band per model, the most used one at the bottom, with its edges in each week (0 to 1). */
 function modelBands(f: Recap) {
   const weeks = f.weeks.map(([, models]) => models)
   const totals = weeks.map(models => Object.values(models).reduce((a, b) => a + b, 0) || 1)
@@ -165,15 +165,35 @@ function modelBands(f: Recap) {
   return names.map((name, rank) => {
     const lower = upper
     upper = lower.map((v, i) => v + (weeks[i][name] || 0) / totals[i])
-    let widest = 1
-    let room = 0
-    for (let i = 1; i < weeks.length - 1; i++) {
-      const [a, b, d] = [i - 1, i, i + 1].map(j => upper[j] - lower[j])
-      const free = Math.min(b, (a + b) / 2, (d + b) / 2)
-      if (free > room) [room, widest] = [free, i]
-    }
-    return { name, color: name === OTHERS ? '#cfc6ff' : BAND_COLORS[rank % BAND_COLORS.length], lower, upper, widest, room }
+    return { name, color: name === OTHERS ? '#cfc6ff' : BAND_COLORS[rank % BAND_COLORS.length], lower, upper }
   })
+}
+
+const STEPS = 8
+/** Points on the line that `curve` draws through these values, `x` and `v` from 0 to 1. */
+function along(values: number[]) {
+  const last = values.length - 1
+  return Array.from({ length: last * STEPS + 1 }, (_, k) => {
+    const i = Math.min(last - 1, Math.floor(k / STEPS))
+    const t = k / STEPS - i
+    return { x: (i + 1.5 * t * (1 - t) + t ** 3) / last, v: mix(values[i], values[i + 1], t * t * (3 - 2 * t)) }
+  })
+}
+/** Where a name of this width has the most room inside a band, and how much. */
+function roomiest(lower: number[], upper: number[], width: number) {
+  const [floor, ceiling] = [along(lower), along(upper)]
+  let best = { x: 0, v: 0, room: 0 }
+  for (const { x } of floor) {
+    if (x < width / 2 || x > 1 - width / 2) continue
+    let [low, high] = [0, 1]
+    floor.forEach((point, k) => {
+      if (Math.abs(point.x - x) > width / 2) return
+      low = Math.max(low, point.v)
+      high = Math.min(high, ceiling[k].v)
+    })
+    if (high - low > best.room) best = { x, v: (low + high) / 2, room: high - low }
+  }
+  return best
 }
 function curve(c: Canvas2D, points: [x: number, y: number][], first = false) {
   points.forEach(([x, y], i) => {
@@ -187,7 +207,7 @@ function curve(c: Canvas2D, points: [x: number, y: number][], first = false) {
     c.bezierCurveTo(middle, py, middle, y, x, y)
   })
 }
-/** The share of each model, week by week. `nameSize` 0 leaves the names out. */
+/** The share of each model, week by week. `nameSize` 0 leaves the names out, and so does a band without room for its name. */
 export function bands(c: Canvas2D, f: Recap, x: number, y: number, w: number, h: number, p: number, nameSize = 0) {
   const all = f.once('bands', () => modelBands(f))
   const X = (i: number) => x + (w * i) / (f.weeks.length - 1)
@@ -196,19 +216,19 @@ export function bands(c: Canvas2D, f: Recap, x: number, y: number, w: number, h:
   c.beginPath()
   c.rect(x, y, w * easeInOut(p / 1.5), h)
   c.clip()
-  for (const { name, color, lower, upper, widest, room } of all) {
+  for (const { color, lower, upper } of all) {
     c.beginPath()
     curve(c, upper.map((v, i) => [X(i), Y(v) - 0.5] as [number, number]), true)
     curve(c, lower.map((v, i) => [X(i), Y(v) + 0.5] as [number, number]).reverse())
     c.closePath()
     c.fillStyle = color
     c.fill()
-    if (!nameSize || room <= 0.13) continue
+  }
+  for (const { name, lower, upper } of nameSize ? all : []) {
     const label = short(name, 22)
-    const half = Math.min(w, textWidth(c, label, nameSize, 650, -0.02) + nameSize) / 2
-    const nx = clamp(X(widest), x + half, x + w - half)
-    const ny = Y((upper[widest] + lower[widest]) / 2) + nameSize * 0.35
-    say(c, label, nx, ny, nameSize, { weight: 650, spacing: -0.02, ink: '#2a1230', align: 'center', opacity: easeOut((p - 1.1) / 0.5) })
+    const spot = roomiest(lower, upper, (textWidth(c, label, nameSize, 650, -0.02) + nameSize) / w)
+    if (spot.room * h < nameSize * 1.4) continue
+    say(c, label, x + w * spot.x, Y(spot.v) + nameSize * 0.35, nameSize, { weight: 650, spacing: -0.02, ink: '#2a1230', align: 'center', opacity: easeOut((p - 1.1) / 0.5) })
   }
   c.restore()
 }
