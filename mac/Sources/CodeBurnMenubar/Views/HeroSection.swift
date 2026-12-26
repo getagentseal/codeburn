@@ -265,7 +265,7 @@ struct HeroTotals: Equatable {
         self.init(
             cost: current.cost,
             calls: current.calls,
-            sessions: current.sessions,
+            sessions: current.shownSessions,
             inputTokens: current.inputTokens,
             outputTokens: current.outputTokens,
             totalTokens: current.inputTokens + current.outputTokens,

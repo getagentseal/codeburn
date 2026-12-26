@@ -62,6 +62,18 @@ struct SessionCountLabelTests {
         #expect(SessionCountLabel.text(sessions: row.sessions, basis: row.sessionCountBasis) == "At least 3 sessions")
     }
 
+    @Test("helpers are part of the session that started them, in the total and in each project")
+    func helpersAreNotSessions() throws {
+        let json = """
+        {"label":"Today","cost":4,"calls":4,"sessions":7,"listedSessions":3,"sessionCountBasis":"identity","oneShotRate":null,"inputTokens":0,"outputTokens":0,"topProjects":[{"name":"vault","cost":3,"sessions":5,"listedSessions":2,"sessionCountBasis":"identity"},{"name":"older","cost":1,"sessions":2}]}
+        """.data(using: .utf8)!
+        let current = try JSONDecoder().decode(CurrentBlock.self, from: json)
+        #expect(current.shownSessions == 3)
+        #expect(current.topProjects.map(\.shownSessions) == [2, 2])
+        let kept = try JSONDecoder().decode(CurrentBlock.self, from: JSONEncoder().encode(current))
+        #expect(kept.shownSessions == 3)
+    }
+
     @Test("headline basis is optional on older current blocks")
     func currentBlockLegacy() throws {
         let json = """

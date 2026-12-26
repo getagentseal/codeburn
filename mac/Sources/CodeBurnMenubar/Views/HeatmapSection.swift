@@ -856,8 +856,8 @@ struct PulseSection: View {
     }
 
     private func costPerSession(_ current: CurrentBlock) -> String {
-        guard SessionCountLabel.isExact(current.sessionCountBasis), current.sessions > 0 else { return L("not known") }
-        return (current.cost / Double(current.sessions)).asShortCurrency()
+        guard SessionCountLabel.isExact(current.sessionCountBasis), current.shownSessions > 0 else { return L("not known") }
+        return (current.cost / Double(current.shownSessions)).asShortCurrency()
     }
 
     private func price(_ cost: Double) -> String {
@@ -942,13 +942,13 @@ struct StatsSection: View {
     }
 
     private func sessionCount(_ current: CurrentBlock) -> String {
-        if SessionCountLabel.isExact(current.sessionCountBasis) { return current.sessions.asThousandsSeparated() }
-        return SessionCountLabel.text(sessions: current.sessions, basis: current.sessionCountBasis)
+        if SessionCountLabel.isExact(current.sessionCountBasis) { return current.shownSessions.asThousandsSeparated() }
+        return SessionCountLabel.text(sessions: current.shownSessions, basis: current.sessionCountBasis)
     }
 
     @ViewBuilder
     private func projectRow(_ project: ProjectEntry) -> some View {
-        let sessions = SessionCountLabel.compact(sessions: project.sessions, basis: project.sessionCountBasis)
+        let sessions = SessionCountLabel.compact(sessions: project.shownSessions, basis: project.sessionCountBasis)
         if project.sessionDetails.isEmpty {
             FigureRow(name: projectDisplayName(project.name), value: project.cost.asShortCurrency(), note: sessions)
         } else {
