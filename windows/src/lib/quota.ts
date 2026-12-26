@@ -469,7 +469,7 @@ export function quotaSummaries(quota: QuotaState): QuotaSummary[] {
     .filter((s): s is QuotaSummary => s !== null)
 }
 
-/// The worst severity across every connected provider, which is what tints the tray flame.
+/// The worst severity across every connected provider, which is the dot on the tray flame.
 export function worstSeverity(quota: QuotaState): Severity {
   const worst = quotaSummaries(quota)
     .filter(s => s.connection !== 'disconnected' && s.connection !== 'terminalFailure')

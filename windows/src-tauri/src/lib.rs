@@ -651,17 +651,17 @@ fn apply_tray_badge(app: &AppHandle, text: Option<&str>, muted: bool) -> Result<
 }
 
 #[cfg(not(target_os = "linux"))]
-fn apply_tray_tint(app: &AppHandle, tint: Option<[u8; 3]>) -> Result<(), String> {
+fn apply_tray_dot(app: &AppHandle, dot: Option<[u8; 3]>) -> Result<(), String> {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return Ok(());
     };
-    let icon = tray_status::tray_icon(tint).map_err(|e| e.to_string())?;
+    let icon = tray_status::tray_icon(dot).map_err(|e| e.to_string())?;
     tray.set_icon(Some(icon)).map_err(|e| e.to_string())
 }
 
 #[cfg(target_os = "linux")]
-fn apply_tray_tint(app: &AppHandle, tint: Option<[u8; 3]>) -> Result<(), String> {
-    let _ = (app, tint);
+fn apply_tray_dot(app: &AppHandle, dot: Option<[u8; 3]>) -> Result<(), String> {
+    let _ = (app, dot);
     Ok(())
 }
 
@@ -1193,7 +1193,7 @@ mod commands {
         }
     }
 
-    /// Tints the tray logo from the worst connected provider's quota severity, falling back
+    /// Marks the tray logo with the worst connected provider's quota severity, falling back
     /// to the daily-budget warning. `today_cost` is the figure the hero shows, in dollars, so
     /// the limit is converted out of the display currency the CLI's `budget.daily` holds.
     #[tauri::command]
@@ -1206,7 +1206,7 @@ mod commands {
     ) -> Result<(), String> {
         let severity = crate::tray_status::Severity::parse(&severity)
             .ok_or_else(|| format!("unknown quota severity `{severity}`"))?;
-        // Either alert can be armed, and the mac tints the flame when the armed one is
+        // Either alert can be armed, and the dot is there when the armed one is
         // passed, so both are checked rather than only the one the metric happens to show.
         let over = |value: Option<f64>, limit: Option<f64>| match (value, limit) {
             (Some(value), Some(limit)) => value >= limit,
@@ -1222,7 +1222,7 @@ mod commands {
         };
         let over_budget =
             over(today_cost, budget_usd) || over(today_tokens, crate::tray_status::daily_token_budget());
-        super::apply_tray_tint(&app, crate::tray_status::tint_for(severity, over_budget))
+        super::apply_tray_dot(&app, crate::tray_status::dot_for(severity, over_budget))
     }
 
     /// The usage row at the top of the tray menu: disabled, and there only to say what today

@@ -681,7 +681,7 @@ function AlertsSection({ settings, currency }: { settings: AppSettings; currency
   const armed = stored !== null && stored > 0
   const help = custom && !armed
     ? 'Enter an amount above, or the alert stays off.'
-    : `The tray flame turns yellow when today's ${isTokens ? 'tokens pass' : 'cost passes'} the daily budget.`
+    : `The tray flame gets a yellow dot when today's ${isTokens ? 'tokens pass' : 'cost passes'} the daily budget.`
 
   return (
     <Group title="Alerts">

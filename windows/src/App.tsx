@@ -459,7 +459,7 @@ export function App() {
     ? todayPayload.current.inputTokens + todayPayload.current.outputTokens
     : null
   // `budgets` is in the list although Rust reads the limits from the config itself: without
-  // it, arming an alert would not tint the flame until the next refresh moved a figure.
+  // it, arming an alert would not mark the flame until the next refresh moved a figure.
   useEffect(() => {
     invoke('set_tray_severity', { severity: worstSeverity(quota), todayCost, todayTokens }).catch(() => {})
   }, [quota, todayCost, todayTokens, budgets])

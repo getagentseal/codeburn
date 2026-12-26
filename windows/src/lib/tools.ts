@@ -15,7 +15,7 @@ export const isActive = (tool: Detail): boolean => tool.hasUsage ?? (tool.cost >
 export type Tool = { id: string; name: string; cost: number; estimatedCost?: number }
 
 /// All first, then the tools with usage in this period, the dearest first. A tool near a limit
-/// is always there: it is what colors the flame in the tray. With a tool chosen All stays, as the
+/// is always there: it is the dot on the flame in the tray. With a tool chosen All stays, as the
 /// way back from a period without that tool.
 export function toolsOf(payload: MenubarPayload | null, selected: string, quota: QuotaState): Tool[] {
   if (!payload) return []
