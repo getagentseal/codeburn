@@ -169,6 +169,39 @@ struct PopoverSectionsTests {
         #expect(store.aggregateQuotaStatus.severity == .normal)
     }
 
+    @Test("a nearly used up limit is named above the sections, unless they show it")
+    func tightLimitIsNamed() {
+        let store = AppStore()
+        store.suppressRefreshesForTesting()
+        func usage(fiveHours: Double, week: Double, model: Double = 0, resetsAt: Date = Date() + 86_400) -> SubscriptionUsage {
+            SubscriptionUsage(
+                tier: .pro, rawTier: nil, fiveHourPercent: fiveHours, fiveHourResetsAt: Date() + 3_600,
+                sevenDayPercent: week, sevenDayResetsAt: resetsAt, sevenDayOpusPercent: nil, sevenDayOpusResetsAt: nil,
+                sevenDaySonnetPercent: nil, sevenDaySonnetResetsAt: nil,
+                scopedWeekly: [.init(label: "Fable", percent: model, resetsAt: resetsAt)], fetchedAt: Date() - 60
+            )
+        }
+        store.subscriptionLoadState = .loaded
+        store.subscription = usage(fiveHours: 30, week: 40)
+        #expect(store.tightLimits(besides: [.trend]).isEmpty)
+
+        store.subscription = usage(fiveHours: 82, week: 91)
+        #expect(store.tightLimits(besides: [.trend]).map(\.name) == ["Claude"])
+        #expect(store.tightLimits(besides: [.trend]).first?.percent == 91)
+        #expect(store.tightLimits(besides: [.limits]).isEmpty)
+        store.switchTo(provider: .claude)
+        #expect(store.tightLimits(besides: [.limits]).isEmpty)
+        store.switchTo(provider: .codex)
+        #expect(store.tightLimits(besides: [.limits]).count == 1)
+
+        store.subscription = usage(fiveHours: 10, week: 20, model: 96)
+        #expect(store.tightLimits(besides: []).first?.windowLabel?.contains("Fable") == true)
+        store.subscription = usage(fiveHours: 10, week: 97, resetsAt: Date() - 30)
+        #expect(store.tightLimits(besides: []).isEmpty)
+        store.subscriptionLoadState = .notBootstrapped
+        #expect(store.tightLimits(besides: []).isEmpty)
+    }
+
     @Test("large amounts drop what does not fit instead of being cut")
     func shortAmounts() {
         #expect(0.42.asShortCurrency() == 0.42.asCompactCurrency())

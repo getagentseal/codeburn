@@ -85,6 +85,23 @@ extension AppStore {
         }
     }
 
+    /// The limits that are nearly used up, one for each tool and the fullest
+    /// first, without those the open sections show anyway.
+    func tightLimits(besides open: [PopoverSection]) -> [QuotaWarning] {
+        let tools = LimitsSection.tools.filter {
+            !open.contains(.limits) || (selectedProvider != .all && selectedProvider != $0)
+        }
+        return tools.compactMap { settledQuotaSummary(for: $0) }.filter(\.isTight).compactMap { quota in
+            quota.worstWindow.map {
+                QuotaWarning(
+                    name: quota.providerFilter.displayLabel, percent: $0.percent * 100,
+                    windowLabel: $0.periodName, resetsAt: $0.resetsAt
+                )
+            }
+        }
+        .sorted { $0.percent > $1.percent }
+    }
+
     /// What to know about a reading before trusting it. Nil when it is fresh.
     func limitsNote(_ quota: QuotaSummary) -> String? {
         guard quota.showsWindows else { return nil }

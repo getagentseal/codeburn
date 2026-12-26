@@ -46,6 +46,17 @@ struct SessionReadingTests {
         #expect(!store.isReadingForFirstTime)
     }
 
+    @Test("command line tools up to 0.9.29 count files only: no amount, but not stuck either")
+    func olderTool() {
+        var meter = ReadingMeter()
+        meter.hear(#"CODEBURN_PROGRESS {"kind":"providers","cold":true,"providers":["claude","codex"]}"# + "\n")
+        meter.hear(#"CODEBURN_PROGRESS {"kind":"tick","provider":"claude","done":50,"total":158}"# + "\n")
+        #expect(meter.amount == nil)
+        let reading = SessionReading()
+        reading.hear(meter.amount)
+        #expect(reading.isAlive())
+    }
+
     @Test("other devices only tell their total over all tools")
     func toolIsLocal() {
         let store = AppStore()

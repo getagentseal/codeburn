@@ -47,7 +47,7 @@ struct MenuBarContent: View {
             } else {
                 CappedColumn(limit: maxHeight) {
                     Header(arrange: arrange)
-                    Notices()
+                    Notices(open: open, choose: choose)
                     if showAgentTabs {
                         AgentTabStrip()
                     }
@@ -605,16 +605,20 @@ private struct UpdateBadge: View {
 private struct Notices: View {
     @Environment(AppStore.self) private var store
     @Environment(UpdateChecker.self) private var updateChecker
+    let open: [PopoverSection]
+    let choose: (PopoverSection) -> Void
 
     var body: some View {
+        let tightLimits = store.tightLimits(besides: open)
         let sync = store.selectedProvider == .grok ? store.payload.cursorSync?.line() : nil
         let isOverBudget = !store.isDayMode && store.selectedPeriod == .today && store.shouldShowDailyBudgetWarning
         let lacksDevices = store.activeScope == .combined && store.payload.combined == nil && store.lastError != nil
         let updateError = updateChecker.updateFailureStage == .check ? nil : updateChecker.updateError
         let oldFigures = store.lastError == nil || !store.hasCachedData || lacksDevices ? nil : store.figuresReadAt
 
-        if isOverBudget || oldFigures != nil || store.selectedPayloadMayBeIncomplete || sync != nil || lacksDevices || updateError != nil {
+        if !tightLimits.isEmpty || isOverBudget || oldFigures != nil || store.selectedPayloadMayBeIncomplete || sync != nil || lacksDevices || updateError != nil {
             VStack(spacing: 5) {
+                if !tightLimits.isEmpty { limitsLine(QuotaWarningPresentation.message(for: tightLimits)) }
                 if isOverBudget {
                     NoticeLine(text: L("Daily budget of %@ exceeded", store.dailyBudgetLabel), isWarning: true)
                 }
@@ -636,6 +640,23 @@ private struct Notices: View {
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 8)
+        }
+    }
+
+    /// Opens the limits, unless their icon is hidden.
+    @ViewBuilder
+    private func limitsLine(_ text: String) -> some View {
+        if PopoverLayoutStore.shared.layout.shown.contains(.limits), !open.contains(.limits) {
+            Button { choose(.limits) } label: {
+                NoticeLine(text: text, isWarning: true) {
+                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(L("Limits"))
+        } else {
+            NoticeLine(text: text, isWarning: true)
         }
     }
 }
