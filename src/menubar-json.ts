@@ -427,6 +427,8 @@ export type MenubarPayload = {
       cost: number
       savingsUSD: number
       sessions: number
+      /// `sessions` as the sessions list shows them, a helper as part of the one that started it.
+      listedSessions?: number
       /// Always present: menubar 0.9.14-0.9.24 decode it as required (#1541).
       /// Exact only when `sessionCountBasis` is `identity`; a client must not
       /// show it for any other basis.
@@ -762,6 +764,7 @@ function buildTopProjects(projects: PeriodData['projects']): MenubarPayload['cur
       cost: p.cost,
       savingsUSD: p.savingsUSD,
       sessions: p.sessions,
+      ...(p.listedSessions === undefined ? {} : { listedSessions: p.listedSessions }),
       avgCostPerSession: p.sessions > 0 ? p.cost / p.sessions : 0,
       ...(p.sessionCountBasis ? { sessionCountBasis: p.sessionCountBasis } : {}),
       ...(p.checkouts ? { checkouts: p.checkouts, checkoutCount: p.checkoutCount } : {}),

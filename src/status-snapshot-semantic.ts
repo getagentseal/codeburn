@@ -60,7 +60,8 @@ import { DAILY_CACHE_VERSION } from './daily-cache.js'
 // v27: a helper counts for the session whose folder holds its file, also once the session it was copied from is deleted,
 // and pullRequests rows have the text of a here-document when any program could run it.
 // v28: in the names of sessions only a known topic stays readable after "token" or "secret".
-export const STATUS_SNAPSHOT_RENDER_VERSION = 28
+// v29: topProjects rows have listedSessions too.
+export const STATUS_SNAPSHOT_RENDER_VERSION = 29
 
 /// The semantic key recorded on every status snapshot. A snapshot whose stored
 /// key differs (an older render revision, or a different daily-cache version)

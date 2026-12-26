@@ -282,6 +282,8 @@ describe('status --overview --breakdown', () => {
     for (const id of ['h3', 'h4', 'h5']) await live(id, [{ at: at(ago(1), '10:01') }], { helper: { of: 'b', type: 'Explore' } })
     const { payload, block } = await ask({ range: rangeOfDays(ago(1), ago(1)), label: '' })
     expect(payload.current).toMatchObject({ sessions: 5, listedSessions: 2 })
+    // The projects of the menu bar add up to that.
+    expect(payload.current.topProjects.map(({ sessions, listedSessions }) => ({ sessions, listedSessions }))).toEqual([{ sessions: 4, listedSessions: 1 }, { sessions: 1, listedSessions: 1 }])
     expect(block).toMatchObject({ total: { sessions: 5, listedSessions: 2, everySession: true }, before: { sessions: 3, listedSessions: 1, everySession: true }, sessions: { count: 2, helpers: 3 } })
     const long = (await ask({ range: rangeOfDays(ago(200), ago(0)), label: '' })).block
     expect(long.total).toMatchObject({ sessions: 9, listedSessions: 4 })

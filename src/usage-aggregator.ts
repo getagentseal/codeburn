@@ -18,7 +18,7 @@ import { aggregateAudit } from './audit-report.js'
 import { aggregateModels } from './models-report.js'
 import { aggregateModelTaskTurns, sessionDurationMinutes } from './telemetry-snapshot.js'
 import { scanUserCorrections, medianTimeToFirstEditMs, aggregateFileChurn, computePricingCoverage } from './workflow-insights.js'
-import { buildPrAttribution, aggregateByBranch, cleanSessionProjectLabel, foldedSessionRows } from './sessions-report.js'
+import { buildPrAttribution, aggregateByBranch, cleanSessionProjectLabel, foldedSessionRows, rowFinder } from './sessions-report.js'
 import { scanAndDetect } from './optimize.js'
 import { callBillableOutputTokens, costBasisShares, sessionBillableOutput, sessionBillableOutputTokens, inferSessionProvider, sessionTool } from './session-output.js'
 import { readersOf, toolOf } from './tools.js'
@@ -2161,7 +2161,8 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   // have totals but no project split, so this list can sum to less than the
   // headline — an honest gap.
   const placedInPeriod: Placed = new Map()
-  currentData.projects = buildPayloadProjects(scanProjects, cacheDaysForPeriod, home, sessionCountCacheDays, placedInPeriod)
+  const sessionRows = foldedSessionRows(mergeProjectSplits(scanProjects))
+  currentData.projects = buildPayloadProjects(scanProjects, cacheDaysForPeriod, home, sessionCountCacheDays, placedInPeriod, rowFinder(sessionRows))
 
   const effMap = aggregateModelEfficiency(scanProjects)
   currentData.modelEfficiency = [...effMap.entries()].map(([name, eff]) => ({
@@ -2172,7 +2173,6 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
 
   const retryTax = { ...buildRetryTax(effMap.values()), byWork: reworkByWork(scanProjects) }
 
-  const sessionRows = foldedSessionRows(mergeProjectSplits(scanProjects))
   currentData.listedSessions = sessionRows.length
   currentData.topSessions = sessionRows.map(row => ({
     project: friendlyProject(row.summary),
