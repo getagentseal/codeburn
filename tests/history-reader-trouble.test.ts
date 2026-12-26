@@ -78,7 +78,8 @@ describe('a history that cannot be read', () => {
       expect(reader.isComplete).toBe(true)
       later()
       parse.mockRejectedValueOnce(new Error('the disk is full'))
-      await reader.catchUp()
+      reader.lookAgain()
+      await vi.waitFor(() => expect(reader.isReading).toBe(false))
       expect(reader.isComplete).toBe(false)
 
       later()
@@ -94,26 +95,31 @@ describe('a history that cannot be read', () => {
     } finally { vi.useRealTimers() }
   })
 
-  it('is recent while it looks for what is new, for a few minutes and until the day ends', async () => {
+  it('lets nobody wait for news while what is held is recent, and never for two readings', async () => {
     vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 5, 10, 12) })
     try {
       const reader = new HistoryReader(() => {}, () => false, true)
-      expect(reader.isRecent).toBe(false)
       await reader.start()
-      vi.setSystemTime(Date.now() + 4 * 60_000)
+      const readings = parse.mock.calls.length
       let done = (_: ProjectSummary[]): void => {}
       parse.mockReturnValueOnce(new Promise(resolve => { done = resolve }))
-      const caughtUp = reader.catchUp()
-      await vi.waitFor(() => expect(reader.isReading).toBe(true))
-      expect(reader.isRecent).toBe(true)
+      vi.setSystemTime(Date.now() + 4 * 60_000)
+      reader.lookAgain()
+      await reader.catchUp()
+      expect(reader.isReading).toBe(true)
+
       vi.setSystemTime(Date.now() + 2 * 60_000)
-      expect(reader.isRecent).toBe(false)
-      vi.setSystemTime(new Date(2026, 5, 10, 23, 59))
+      let isWaiting = true
+      const caughtUp = reader.catchUp().then(() => { isWaiting = false })
+      await new Promise(resolve => setImmediate(resolve))
+      expect(isWaiting).toBe(true)
       done([])
       await caughtUp
-      expect(reader.isRecent).toBe(true)
+      expect(parse).toHaveBeenCalledTimes(readings + 1)
+
       vi.setSystemTime(new Date(2026, 5, 11, 0, 1))
-      expect(reader.isRecent).toBe(false)
+      await reader.catchUp()
+      expect(parse).toHaveBeenCalledTimes(readings + 2)
       reader.close()
     } finally { vi.useRealTimers() }
   })

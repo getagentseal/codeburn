@@ -776,8 +776,7 @@ export type ServeHost = {
   joined: () => void
   /// Whether every question can be answered from the history that is held.
   isWhole: () => boolean
-  isRecent: () => boolean
-  /// Ends when everything new is read. Others are answered meanwhile.
+  /// Ends when what is held is recent. Others are answered meanwhile.
   catchUp: () => Promise<void>
 }
 
@@ -1191,7 +1190,6 @@ export async function runServe(buildProgram: () => Command, transport: ServeTran
     take,
     joined: () => outputMemo.clear(),
     isWhole: () => reader?.isComplete === true,
-    isRecent: () => reader?.isRecent === true,
     catchUp: async () => reader?.catchUp(),
   })
 

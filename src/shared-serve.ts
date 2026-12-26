@@ -123,7 +123,7 @@ class SharedTransport implements ServeTransport {
       if (![...this.apps].some(({ asked }) => asked.size)) this.silentBeats = 0
       app.asked.add(id)
     }
-    if (app.isHolding || host.isRecent()) host.take(line, app)
+    if (app.isHolding) host.take(line, app)
     // It is not told of news, so its question waits for them when what is held is old.
     else void host.catchUp().then(() => host.take(line, app))
   }
