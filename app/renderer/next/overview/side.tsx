@@ -48,6 +48,7 @@ export function usePlanLooks(usedTools: ReadonlySet<string>, refreshToken: numbe
 
 export function plansTitle(plans: PlanLook[]): string {
   const { all, gone, early, unknown } = planCounts(plans)
+  if (unknown === all && plans.some(plan => plan.looks[0]?.early)) return t('next.over.plans.tooEarly')
   if (all === 1) return t(gone ? 'next.over.plans.oneGone' : early ? 'next.over.plans.oneEarly' : unknown ? 'next.over.plans.oneUnknown' : 'next.over.plans.oneLasts')
   if (unknown === all) return t('next.over.plans.allUnknown')
   const more = unknown ? t('next.over.plans.unknown', { count: unknown }) : ''

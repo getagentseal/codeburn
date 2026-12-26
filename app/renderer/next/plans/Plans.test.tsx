@@ -203,7 +203,7 @@ describe('the time ahead', () => {
   it('makes no forecast from a single reading', async () => {
     bridge.getLimitHistory = vi.fn().mockResolvedValue([])
     await show()
-    expect(titles()[0]).toBe('Your plans\' limits are unknown')
+    expect(titles()[0]).toBe('Too early to tell how long your limits last')
     expect(lane(/Opus/).getAttribute('aria-label')).toBe('Claude Max 5x, Weekly · Opus, 80% used, Resets Sat 00:00, Too early to tell its pace')
     expect(document.querySelector('.cb-plans-course .ahead')).toBeNull()
   })
