@@ -68,8 +68,9 @@ function hexagon() {
     shape.quadraticCurveTo(...here, ...towards(here, corner(i + 1)))
   }
   shape.closePath()
-  const bevel = { bevelEnabled: true, bevelThickness: 0.11, bevelSize: 0.11, bevelSegments: 5 }
-  return new THREE.ExtrudeGeometry(shape, { depth: 0.34, curveSegments: 6, ...bevel }).rotateX(-Math.PI / 2).translate(0, 0.11, 0)
+  // Few corners: without a graphics chip they take most of the time, and more of them look the same at this size.
+  const bevel = { bevelEnabled: true, bevelThickness: 0.11, bevelSize: 0.11, bevelSegments: 2 }
+  return new THREE.ExtrudeGeometry(shape, { depth: 0.34, curveSegments: 2, ...bevel }).rotateX(-Math.PI / 2).translate(0, 0.11, 0)
 }
 
 /** Up to 420 hexagon towers in one draw call. */

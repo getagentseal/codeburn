@@ -142,16 +142,26 @@ async function start() {
     button.title = title?.why ?? ''
   }
   for (const key of Object.keys(STYLES) as StyleName[]) {
-    const card = document.createElement('canvas')
+    const card = Object.assign(document.createElement('canvas'), { width: 480, height: 270 })
     small.set(key, card)
-    try {
-      paintSmall(key)
-    } catch (problem) {
-      console.warn(STYLES[key].name, problem) // a computer without 3D graphics still gets the other styles
-      if (style === key) style = 'posters'
-      continue
+    const button = addButton('#styles', [card, STYLES[key].name], () => chooseStyle(key))
+    button.dataset.style = key
+    button.disabled = true
+  }
+  /** One at a time, so the page is there at once. The city comes last: in 3D it takes seconds without a graphics chip. */
+  async function paintStyles() {
+    for (const key of [...small.keys()].sort((a, b) => Number(a === 'city') - Number(b === 'city'))) {
+      await new Promise(done => requestAnimationFrame(() => setTimeout(done)))
+      const button = $<HTMLButtonElement>(`#styles [data-style=${key}]`)
+      try {
+        paintSmall(key)
+        button.disabled = false
+      } catch (problem) {
+        console.warn(STYLES[key].name, problem) // a computer without 3D graphics still gets the other styles
+        button.remove()
+        small.delete(key)
+      }
     }
-    addButton('#styles', [card, STYLES[key].name], () => chooseStyle(key)).dataset.style = key
   }
   for (const key of tunes) addButton('#tunes', [TUNES[key].name], () => chooseTune(key)).dataset.tune = key
   addButton('#tunes', ['No music'], () => chooseTune('off')).dataset.tune = 'off'
@@ -203,7 +213,12 @@ async function start() {
     save.textContent = 'Save video'
     save.disabled = false
   }
-  chooseStyle(style)
+  try {
+    chooseStyle(style)
+  } catch {
+    chooseStyle('posters')
+  }
+  paintStyles()
 }
 
 start()
