@@ -43,6 +43,7 @@ import { trackEvent } from './lib/track'
 import { isIdeHost, isMacPlatform, isModifierChord, shortcutLabel } from './lib/platform'
 import { localDateKey, PERIOD_LABELS, periodWindowStart } from './lib/period'
 import { generationAt } from './lib/generation'
+import { applyTheme } from './lib/theme'
 import { detectedProviders as detectedProviderList, providerLabel, readDisabledProviders, toolOf, type DetectedProvider } from './lib/providers'
 import { useRefreshedLabel, type Refreshed } from './lib/refreshed'
 import { readDesign, useAccentColors, useDesign } from './next/design'
@@ -636,11 +637,9 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   useEffect(() => {
     let saved: string | null = null
     try { saved = globalThis.localStorage?.getItem('codeburn.theme') ?? null } catch { /* storage can be unavailable */ }
-    if (saved === 'light' || saved === 'dark') document.documentElement.setAttribute('data-theme', saved)
     // An explicit "system" choice still follows the OS; only a fresh install with no choice at
     // all defaults to light rather than to the OS setting.
-    else if (saved === 'system') document.documentElement.removeAttribute('data-theme')
-    else document.documentElement.setAttribute('data-theme', 'light')
+    applyTheme(saved === 'dark' || saved === 'system' ? saved : 'light')
   }, [])
 
   useEffect(() => {

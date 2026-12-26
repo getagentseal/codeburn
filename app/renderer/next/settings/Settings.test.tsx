@@ -13,7 +13,7 @@ import { SettingsPage } from './Settings'
 import { readableTerms, readSync } from './sync'
 
 const NAMES = [
-  'getIdentity', 'getDevices', 'getDevicesScan', 'getShareStatus', 'removeDevice', 'getQuota', 'getPlans', 'setPlan', 'resetPlan', 'getOverview', 'getAliases', 'addAlias', 'removeAlias',
+  'setTheme', 'getIdentity', 'getDevices', 'getDevicesScan', 'getShareStatus', 'removeDevice', 'getQuota', 'getPlans', 'setPlan', 'resetPlan', 'getOverview', 'getAliases', 'addAlias', 'removeAlias',
   'getPriceOverrides', 'setPriceOverride', 'removePriceOverride', 'getProjectFilter', 'setProjectFilter', 'getUnfilteredProjects', 'setCurrency', 'resetCurrency', 'chooseDirectory', 'exportData',
   'companionStatus', 'trayPrefs', 'setTrayAppPref', 'setTrayDockPref', 'setLaunchAtLogin', 'telemetryTrack', 'telemetryStatus', 'setTelemetryEnabled', 'openExternal', 'openIdeSettings',
   'getCursorSync', 'setCursorSync', 'syncAutoStatus', 'syncAutoEnable', 'syncAutoDisable', 'getUpdateStatus', 'onUpdateStatus', 'downloadUpdate', 'installUpdate',
@@ -326,6 +326,7 @@ describe('Appearance', () => {
     expect(themes.getByRole('button', { name: 'Light' })).toHaveAttribute('aria-pressed', 'true')
     await user.click(themes.getByRole('button', { name: 'Dark' }))
     expect(document.documentElement).toHaveAttribute('data-theme', 'dark')
+    expect(mocks.setTheme).toHaveBeenLastCalledWith('dark')
     expect(stored.get('codeburn.theme')).toBe('dark')
     await user.click(themes.getByRole('button', { name: 'Same as the system' }))
     expect(document.documentElement).not.toHaveAttribute('data-theme')
@@ -930,8 +931,10 @@ describe('Menu bar', () => {
   it('keeps the last connected plan on the dock, and lets a lost one go', async () => {
     mocks.trayPrefs = vi.fn(async () => ({ ...TRAY, dock: { ...TRAY.dock, providers: ['claude', 'copilot'] } }))
     mocks.getQuota = vi.fn(async () => [quota('claude', 'connected'), quota('codex', 'disconnected')])
+    stored.set('codeburn.quotaDisabled', '["codex"]')
     await open('Menu bar')
     const claude = await screen.findByRole('switch', { name: 'Claude on the Capacity Dock' })
+    expect(mocks.getQuota).toHaveBeenCalledWith(false, ['codex'])
     await waitFor(() => expect(claude).toBeDisabled())
     expect(row('The dock needs at least one connected plan')).toHaveTextContent('Claude')
     expect(screen.queryByRole('switch', { name: 'Codex on the Capacity Dock' })).toBeNull()

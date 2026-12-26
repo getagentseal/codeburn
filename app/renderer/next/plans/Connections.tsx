@@ -64,14 +64,15 @@ export function Connections({ plans, rest, off, worth, currency, reading, now, b
 }) {
   const [adding, setAdding] = useState(false)
   const ide = isIdeHost()
+  const remove = (row?: Worth) => row?.added && <Remove name={row.name} busy={busy} onRemove={() => onRemove(row.added!.provider)} />
   const line = (key: string, row: QuotaProvider, plan?: PlanLook) => {
     const cost = worth.find(one => one.key === key)
-    return <Line key={key} id={row.provider} name={plan?.name ?? PROVIDER_NAMES[row.provider]} state={stateOf(row, plan, now)} reading={reading} onRead={onRead} price={cost && currency && <PriceField row={cost} currency={currency} onPrice={onPrice} />} onSwitch={ide ? undefined : on => onSwitch(row.provider, on)} />
+    return <Line key={key} id={row.provider} name={plan?.name ?? PROVIDER_NAMES[row.provider]} state={stateOf(row, plan, now)} reading={reading} onRead={onRead} price={cost && currency && <PriceField row={cost} currency={currency} onPrice={onPrice} />} more={remove(cost)} onSwitch={ide ? undefined : on => onSwitch(row.provider, on)} />
   }
   const wrong = plans.filter(plan => !stateOf(plan.row, plan, now).fine).length, all = plans.length
   const unread = rest.filter(row => row.connection !== 'disconnected'), out = rest.filter(row => row.connection === 'disconnected')
   const others = <ul className="cb-split">{out.map(row => line(`rest|${row.provider}`, row))}{off.map(tool => <Line key={`off|${tool}`} id={tool} name={PROVIDER_NAMES[tool]} off state={{ text: t('next.plans.state.off') }} onSwitch={ide ? undefined : on => onSwitch(tool, on)} />)}</ul>
-  const added = worth.filter(row => row.added)
+  const silent = worth.filter(row => row.silent)
   return (
     <Card
       title={!all ? t('next.plans.conn.none') : wrong ? all === 1 ? t('next.plans.conn.one.look') : t(wrong === 1 ? 'next.plans.conn.look.one' : 'next.plans.conn.look.other', { count: wrong, all }) : all === 1 ? t('next.plans.conn.one') : all === 2 ? t('next.plans.conn.both') : t('next.plans.conn.all', { count: all })}
@@ -79,11 +80,11 @@ export function Connections({ plans, rest, off, worth, currency, reading, now, b
     >
       {adding && <AddPlan onClose={() => setAdding(false)} onAdd={onAdd} />}
       <Failure failed={failed} />
-      {(all > 0 || unread.length > 0 || added.length > 0) && (
+      {(all > 0 || unread.length > 0 || silent.length > 0) && (
         <ul className="cb-split">
           {keyed(plans).map(({ key, plan }) => line(key, plan.row, plan))}
           {unread.map(row => line(`rest|${row.provider}`, row))}
-          {added.map(row => <Line key={row.key} id={row.id} name={row.name} state={{ text: t('next.plans.state.added') }} price={currency && <PriceField row={row} currency={currency} onPrice={onPrice} />} more={<Remove name={row.name} busy={busy} onRemove={() => onRemove(row.added!.provider)} />} />)}
+          {silent.map(row => <Line key={row.key} id={row.id} name={row.name} state={{ text: t('next.plans.state.added') }} price={currency && <PriceField row={row} currency={currency} onPrice={onPrice} />} more={remove(row)} />)}
         </ul>
       )}
       {plans.some(plan => plan.id === 'claude' && plan.row.connection === 'connected') && isMacPlatform() && !ide && <p className="cb-hint cb-foot">{t('next.plans.conn.memory')}</p>}

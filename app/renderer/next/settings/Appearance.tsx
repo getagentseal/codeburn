@@ -1,12 +1,11 @@
 import { useState, type CSSProperties } from 'react'
 
 import { t } from '../../i18n'
+import { applyTheme, type Theme } from '../../lib/theme'
 import { trackEvent } from '../../lib/track'
 import { AccentPicker } from '../AccentPicker'
 import { Card } from '../overview/Card'
 import { Failure, keep, kept } from './parts'
-
-type Theme = 'light' | 'dark' | 'system'
 
 const THEMES: Theme[] = ['light', 'dark', 'system']
 const BARS = [38, 62, 47, 80, 55, 94, 70]
@@ -21,8 +20,7 @@ export function AppearancePart() {
 
   const choose = (next: Theme) => {
     setTheme(next)
-    if (next === 'system') document.documentElement.removeAttribute('data-theme')
-    else document.documentElement.setAttribute('data-theme', next)
+    applyTheme(next)
     setUnkept(!keep('codeburn.theme', next))
     trackEvent('settings_change', { setting: 'theme', value: next })
   }

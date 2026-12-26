@@ -1684,6 +1684,8 @@ export interface CodeburnBridge {
   getLanguage?(): Promise<string | null>
   /** Persist the config `language` (null clears it) and propagate to the menu bar. */
   setLanguage?(language: string | null): Promise<void>
+  /** Gives the title bar and the menus of the window the colours of the page. */
+  setTheme?(theme: 'light' | 'dark' | 'system'): Promise<void>
   /** The config `cursorSync` switch (absent = on). */
   getCursorSync?(): Promise<boolean>
   setCursorSync?(enabled: boolean): Promise<void>

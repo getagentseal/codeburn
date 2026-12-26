@@ -9,6 +9,7 @@ import { acquireCacheRefreshLock, releaseOwnedRefreshLocksForExit } from './cach
 import { continues, rescueEntries, rescueFiles, type ConversationView, type EvictedEntry } from './history-rescue.js'
 import { parseBillingMode, type BillingMode } from './models.js'
 import { readersOf } from './tools.js'
+import { replaceFile } from './fs-utils.js'
 import { letQuestionsIn } from './held-history.js'
 import { isGrokbotMirrorPath } from './providers/grokbot.js'
 import { grokHelperUpdates } from './providers/grok-session-dir.js'
@@ -2620,16 +2621,7 @@ async function writeFileAtomic(finalPath: string, payload: string | AsyncIterabl
     await handle.close()
   }
   try {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        await rename(tempPath, finalPath)
-        return
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException).code
-        if ((code !== 'EPERM' && code !== 'EBUSY') || attempt === 2) throw err
-        await new Promise(resolve => { setTimeout(resolve, 10 * (attempt + 1)) })
-      }
-    }
+    await replaceFile(tempPath, finalPath)
   } catch (err) {
     await retryCacheFileMutation(() => unlink(tempPath))
     throw err

@@ -4,7 +4,7 @@ import { ProviderLogo } from '../../components/ProviderLogo'
 import { usePolled } from '../../hooks/usePolled'
 import { t } from '../../i18n'
 import { codeburn, normalizeCliError } from '../../lib/ipc'
-import { PROVIDER_NAMES, QUOTA_PROVIDERS } from '../../lib/providers'
+import { PROVIDER_NAMES, QUOTA_PROVIDERS, readDisabledProviders } from '../../lib/providers'
 import type { CliError, QuotaProvider, TrayPrefs } from '../../lib/types'
 import { ACCENTS, DOCK_GAUGE_SHAPES, DOCK_THEMES, MENUBAR_PERIODS, METRICS, QUOTA_CADENCES, SCALE_MAX, SCALE_MIN, SCALE_STEP, STARTUP_APPS_SETTINGS_URL, TERMINALS, USAGE_CADENCES } from '../../sections/SettingsTray'
 import { Outside } from '../Outside'
@@ -105,7 +105,7 @@ function TrayIcon({ prefs: { app, launchAtLogin, launchAtLoginManaged }, busy, s
 }
 
 function Dock({ prefs: { dock }, busy, save, refreshToken }: Tray & { refreshToken: number }) {
-  const quota = usePolled<QuotaProvider[]>(() => codeburn.getQuota(), [refreshToken])
+  const quota = usePolled<QuotaProvider[]>(() => codeburn.getQuota(false, readDisabledProviders()), [refreshToken])
   const connected = (quota.data ?? []).filter(({ connection }) => connection === 'connected').map(({ provider }) => provider as string)
   // Also what is on the dock but no longer connected, so it can be taken off.
   const offered = QUOTA_PROVIDERS.filter(id => dock.providers.includes(id) || connected.includes(id))

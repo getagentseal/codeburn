@@ -513,6 +513,15 @@ describe('the connections', () => {
     expect(bridge.openIdeSettings).toHaveBeenCalled()
   })
 
+  it('offer to remove a plan set by hand, also where the limits are read', async () => {
+    bridge.getPlans!.mockResolvedValue(status({ plans: { claude: summary('claude-max', 'claude', 200, 14.58) } }))
+    await show()
+    expect(screen.queryByText(/No limits are read for it/)).toBeNull()
+    await click(screen.getByText('Remove'))
+    await click(screen.getByText('Remove?'))
+    expect(bridge.resetPlan).toHaveBeenCalledWith('claude')
+  })
+
   it('add a plan nobody can read, and list the ones that were added', async () => {
     bridge.getPlans!.mockResolvedValue(status({ plans: { cursor: summary('cursor-pro', 'cursor', 20, 14.58) } }))
     const { onConfigMutated } = await show()

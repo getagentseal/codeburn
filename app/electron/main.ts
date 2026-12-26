@@ -162,6 +162,10 @@ function registerHandlers(): void {
   for (const [channel, handler] of Object.entries(handlers)) {
     ipcMain.handle(channel, (_event, ...args) => handler(...args))
   }
+  ipcMain.handle('codeburn:setTheme', (_event, theme: unknown) => {
+    if (theme === 'light' || theme === 'dark' || theme === 'system') nativeTheme.themeSource = theme
+    return { ok: true, value: undefined }
+  })
   ipcMain.handle('codeburn:chooseDirectory', async () => {
     const res = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] })
     return { ok: true, value: res.canceled ? null : (res.filePaths[0] ?? null) }

@@ -25,6 +25,7 @@ const bridge = {
   appLocale: process.env.__CODEBURN_APP_LOCALE__ ?? '',
   getLanguage: () => invoke('codeburn:getLanguage'),
   setLanguage: (language: string | null) => invoke('codeburn:setLanguage', language),
+  setTheme: (theme: string) => invoke('codeburn:setTheme', theme),
   getCursorSync: () => invoke('codeburn:getCursorSync'),
   setCursorSync: (enabled: boolean) => invoke('codeburn:setCursorSync', enabled),
   getHistory: () => invoke('codeburn:getHistory'),

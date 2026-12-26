@@ -189,7 +189,7 @@ export function usedUpBefore(list: Earlier[]): { gone: number; all: number } {
 // --- what they cost and what they did ---
 
 export type Work = { cost: number; estimated: boolean; /** The first day that is counted. */ since: string }
-export type Worth = { key: string; id: string; name: string; label: string | null; price: Price | null; work: Work | null; /** No limits are read for it. */ added?: JsonPlanSummary; /** `shared` work is that of every plan of the tool. */ missing?: 'price' | 'work' | 'shared' | 'joined'; /** Plans of other tools that are the same subscription: its price and work are here, and they are `joined`. */ also?: string[] }
+export type Worth = { key: string; id: string; name: string; label: string | null; price: Price | null; work: Work | null; /** The person set it by hand. */ added?: JsonPlanSummary; /** No limits are read for it. */ silent?: true; /** `shared` work is that of every plan of the tool. */ missing?: 'price' | 'work' | 'shared' | 'joined'; /** Plans of other tools that are the same subscription: its price and work are here, and they are `joined`. */ also?: string[] }
 
 /** Where a tool's work is recorded, when that is not under its own name. */
 export const RECORDED: Record<string, string[]> = { kimi: ['kimi', 'kimicode'] }
@@ -211,15 +211,15 @@ export function worthOf(plans: PlanLook[], status: StatusJson | null, typed: Typ
     if (preset) return preset.spent > 0 ? { cost: preset.spent, estimated: guess, since: localDateKey(new Date(preset.periodStart)) } : null
     return parts.some(part => part.calls > 0) ? { cost, estimated: guess, since: month } : null
   }
-  const row = (key: string, id: string, name: string, label: string | null, preset: JsonPlanSummary | undefined, shared: boolean, added?: JsonPlanSummary): Worth => {
+  const row = (key: string, id: string, name: string, label: string | null, preset: JsonPlanSummary | undefined, shared: boolean, silent?: true): Worth => {
     const price = priceOf(id, label, preset, typed, status?.currency), work = workOf(id, preset)
     const missing = shared ? 'shared' : !work ? 'work' : !price ? 'price' : undefined
-    return { key, id, name, label, price, work, ...(added ? { added } : {}), ...(missing ? { missing } : {}) }
+    return { key, id, name, label, price, work, ...(preset ? { added: preset } : {}), ...(silent ? { silent } : {}), ...(missing ? { missing } : {}) }
   }
   const ids = plans.map(plan => plan.id as string)
   return joined([
     ...keyed(plans).map(({ key, plan }) => row(key, plan.id, plan.name, plan.row.planLabel, presets.get(plan.id), ids.filter(id => id === plan.id).length > 1)),
-    ...[...presets.values()].filter(preset => !ids.includes(preset.provider)).map(preset => row(`added|${preset.provider}`, preset.provider, PLAN_NAMES[preset.id], preset.id, preset, false, preset)),
+    ...[...presets.values()].filter(preset => !ids.includes(preset.provider)).map(preset => row(`added|${preset.provider}`, preset.provider, PLAN_NAMES[preset.id], preset.id, preset, false, true)),
   ])
 }
 

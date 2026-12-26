@@ -25,6 +25,7 @@ import { detectedProviders, PROVIDER_NAMES, QUOTA_PROVIDERS, readDisabledProvide
 import { REFRESH_OPTIONS, useRefreshCadence } from '../lib/refreshCadence'
 import { reportMemoKey } from '../lib/reportMemoKey'
 import { showToast } from '../lib/toast'
+import { applyTheme, type Theme } from '../lib/theme'
 import { trackEvent } from '../lib/track'
 import { ToastHost } from '../components/ToastHost'
 import { rateLimitedNote } from './Plans'
@@ -35,7 +36,6 @@ import { Icon } from '../components/icons'
 
 export type SettingsPane = 'general' | 'providers' | 'projects' | 'aliases' | 'pricing' | 'plans' | 'devices' | 'export' | 'privacy' | 'sharing' | 'menubar'
 type Pane = SettingsPane
-type Theme = 'system' | 'light' | 'dark'
 
 // Each label in its own language, System in the app's language. Stage 1 renders
 // English everywhere else; only these picker labels localize.
@@ -232,10 +232,7 @@ function GeneralPane({ period, refreshToken, claudeConfigs, claudeConfigSource, 
     ? t('settings.update.upToDate')
     : ''
 
-  useEffect(() => {
-    if (theme === 'system') document.documentElement.removeAttribute('data-theme')
-    else document.documentElement.setAttribute('data-theme', theme)
-  }, [theme])
+  useEffect(() => applyTheme(theme), [theme])
 
   // Store on change; a positive finite amount persists, anything else clears the
   // cap (so the banner turns off) and, when non-empty, flags a validation error.
