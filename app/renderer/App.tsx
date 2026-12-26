@@ -286,7 +286,9 @@ export function App() {
   return (
     <RefreshCadenceContext.Provider value={cadence}>
       <LocaleProvider>
-        <AppMain transientProject={transientProject} onTransientProject={setTransientProject} />
+        <ErrorBoundary>
+          <AppMain transientProject={transientProject} onTransientProject={setTransientProject} />
+        </ErrorBoundary>
       </LocaleProvider>
     </RefreshCadenceContext.Provider>
   )
