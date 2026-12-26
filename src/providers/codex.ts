@@ -1710,21 +1710,14 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           prevCumulativeTotal = reportsCumulative ? cumulativeTotal : null
 
           const last = info.last_token_usage
+          const total = info.total_token_usage
           let inputTokens = 0
           let cachedInputTokens = 0
           let cacheWriteTokens = 0
           let outputTokens = 0
           let reasoningTokens = 0
 
-          if (last) {
-            inputTokens = last.input_tokens ?? 0
-            cachedInputTokens = last.cached_input_tokens ?? 0
-            cacheWriteTokens = last.cache_write_input_tokens ?? 0
-            outputTokens = last.output_tokens ?? 0
-            reasoningTokens = last.reasoning_output_tokens ?? 0
-          } else if (cumulativeTotal > 0) {
-            const total = info.total_token_usage
-            if (!total) continue
+          if (total && cumulativeTotal > 0) {
             // A total at most a tenth of the previous one (or, without a
             // previous total, every reported field at most a tenth) is a restart
             // (resume, compaction): every counter, reported or not, starts
@@ -1740,6 +1733,16 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
               ? cumulativeTotal * 10 <= prevTotal
               : present.length > 0 && present.every(([now, prev]) => now * 10 <= prev)
             if (restart) { restartEpoch++; prevInput = 0; prevCached = 0; prevCacheWrite = 0; prevOutput = 0; prevReasoning = 0 }
+          }
+
+          if (last) {
+            inputTokens = last.input_tokens ?? 0
+            cachedInputTokens = last.cached_input_tokens ?? 0
+            cacheWriteTokens = last.cache_write_input_tokens ?? 0
+            outputTokens = last.output_tokens ?? 0
+            reasoningTokens = last.reasoning_output_tokens ?? 0
+          } else if (cumulativeTotal > 0) {
+            if (!total) continue
             const since = (now: number | undefined, prev: number) => now === undefined ? 0 : Math.max(0, now - prev)
             inputTokens = since(total.input_tokens, prevInput)
             cachedInputTokens = since(total.cached_input_tokens, prevCached)
@@ -1755,7 +1758,6 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           // double-counting the entire cumulative window. The prev value
           // must mirror what cumulative reports regardless of whether this
           // event used `last` or fell back to deltas.
-          const total = info.total_token_usage
           if (total) {
             prevInput = total.input_tokens ?? prevInput
             prevCached = total.cached_input_tokens ?? prevCached
