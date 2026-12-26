@@ -33,7 +33,7 @@ type Held = {
 
 /// Older days are read while the person already works with the newest ones, so they get one thread.
 const THREADS_BEHIND = 1
-const LEAST_REST_MS = 5_000, REST = 10
+const LEAST_REST_MS = 5_000, REST = 10, MOST_REST_MS = 2 * 60_000
 /// Files are looked at again after this long even if nothing told of a change.
 const LONGEST_REST_MS = 5 * 60_000
 const RETRY_MS = 30_000
@@ -88,6 +88,8 @@ export class HistoryReader implements HeldHistory {
   private readonly slices = new Map<string, ProjectSummary[]>()
   private readonly own = new AsyncLocalStorage<true>()
   private failure: Error | null = null
+  /// The last reading failed, and none has ended well since.
+  private isBehind = false
   private readonly news = new EventEmitter<{ ended: [] }>()
 
   constructor(
@@ -114,6 +116,14 @@ export class HistoryReader implements HeldHistory {
   }
 
   dailyCache(): Promise<DailyCache> { return this.whenRead().then(held => held.dailyCache) }
+
+  /// Every session is in it, as far as anybody can tell.
+  get isComplete(): boolean { return this.covers() && !this.isBehind }
+
+  /// It is complete, from today and at most a few minutes old.
+  private get isRecent(): boolean {
+    return this.isComplete && this.held?.range.end.getTime() === rangeOf('lifetime').end.getTime() && Date.now() - this.endedAt < LONGEST_REST_MS
+  }
 
   covers(since?: Date): boolean {
     if (!this.held) return false
@@ -156,16 +166,22 @@ export class HistoryReader implements HeldHistory {
     while (this.held?.part === 'lifetime' && this.isReading) await waitForReader(once(this.news, 'ended'))
   }
 
-  /// Called with every question: looks for what is new when it is time.
+  /// For whoever is not told of what is new: ends at once when what is held is good enough, else when it is read again.
+  async catchUp(): Promise<void> {
+    const recent = async (): Promise<boolean> => {
+      while (!this.isRecent && this.isReading && !this.isClosed) await once(this.news, 'ended')
+      return this.isRecent
+    }
+    if (await recent()) return
+    this.lookAgain()
+    await recent()
+  }
+
+  /// Called after every question: looks for what is new when it is time.
   lookAgain(isDue = false): void {
     if (this.isClosed) return
     if (this.part || this.held?.part !== 'lifetime') { this.isAskedAgain ||= isDue; return }
-    const now = Date.now(), rested = now - this.endedAt
-    if (!isDue) {
-      if (rested < Math.max(LEAST_REST_MS, (this.endedAt - this.startedAt) * REST)) return
-      const isSameDay = new Date(this.startedAt).toDateString() === new Date(now).toDateString()
-      if (this.held.isWhole && isSameDay && rested < LONGEST_REST_MS && this.isUnchanged(this.startedAt)) return
-    }
+    if (!isDue && (Date.now() - this.endedAt < Math.min(MOST_REST_MS, Math.max(LEAST_REST_MS, (this.endedAt - this.startedAt) * REST)) || (this.isRecent && this.isUnchanged(this.startedAt)))) return
     void this.read('lifetime', 'again', isDue).catch(error => this.failed(error))
   }
 
@@ -216,6 +232,7 @@ export class HistoryReader implements HeldHistory {
         this.version++
         this.slices.clear()
       }))
+      this.isBehind = false
       // It keeps the same sessions a second time.
       clearSessionCache()
     } finally {
@@ -228,6 +245,7 @@ export class HistoryReader implements HeldHistory {
 
   private failed(error: unknown): void {
     this.failure = error instanceof Error ? error : new Error(String(error))
+    this.isBehind = true
     this.ended()
     if (this.isClosed) return
     this.retry = setTimeout(() => void (this.held?.part === 'lifetime' ? this.lookAgain(true) : this.start()), RETRY_MS)
