@@ -243,6 +243,30 @@ describe('codex recorded effort', () => {
     }
   }, 30_000)
 
+  it('reads payload-level model and turn_id past the compact head and past nested keys on oversized turn_context', async () => {
+    const cases: Array<[string, Record<string, unknown>, string, string | undefined]> = [
+      ['late', { bulk: 'x'.repeat(100_000), turn_id: 'turn-late', model: 'gpt-5.4', effort: 'high' }, 'gpt-5.4', 'high'],
+      ['nested', { nested: { model: 'wrong-nested-model', turn_id: 'wrong-nested-turn' }, bulk: 'x'.repeat(40_000), turn_id: 'turn-late', model: 'gpt-5.4', effort: 'high' }, 'gpt-5.4', 'high'],
+      ['both', { nested: { model: 'wrong-nested-model', turn_id: 'wrong-nested-turn' }, bulk: 'x'.repeat(100_000), turn_id: 'turn-late', model: 'gpt-5.4', effort: 'high' }, 'gpt-5.4', 'high'],
+      ['nested-only', { nested: { model: 'wrong-nested-model', turn_id: 'wrong-nested-turn' }, bulk: 'x'.repeat(40_000) }, 'gpt-5.3-codex', undefined],
+    ]
+    for (const [name, payload, expectedModel, expectedEffort] of cases) {
+      const filePath = await writeSession(`rollout-turn-context-fields-${name}.jsonl`, [
+        sessionMeta(),
+        JSON.stringify({
+          type: 'turn_context',
+          timestamp: '2026-04-14T10:00:01Z',
+          payload,
+        }),
+        tokenUsageRecord({ turnId: 'turn-late' }),
+      ])
+      const calls = await parseFile(filePath)
+      expect(calls, name).toHaveLength(1)
+      expect(calls[0]!.model, name).toBe(expectedModel)
+      expect(calls[0]!.effort, name).toBe(expectedEffort)
+    }
+  }, 30_000)
+
   it('keeps effort identical across an append resume', async () => {
     const cacheDir = join(tmpDir, 'cache')
     await mkdir(cacheDir, { recursive: true })
