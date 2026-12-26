@@ -204,13 +204,13 @@ function toolList(c: Canvas2D, f: Recap, T: Timetable, t: number, below: number)
     if (below) {
       const step = Math.min(100, 790 / f.tools.top.length)
       const x = 58 + i * step
-      logo(c, f, id, x, below + 28, step * 0.8, e)
+      logo(c, f, id, x, below + 28, step * 0.8, 'dark', e)
       say(c, String(days), x + step * 0.4, below + 30 + step * 1.15, 26, { spacing: -0.03, ink: tint(id), align: 'center', opacity: clamp(e) })
       return
     }
     const x = [62, 304, 508][i % 3]
     const y = 512 + Math.floor(i / 3) * 108
-    logo(c, f, id, x, y, 72, e)
+    logo(c, f, id, x, y, 72, 'dark', e)
     say(c, String(days), x + 88, y + 37, 42, { weight: 800, spacing: -0.04, ink: tint(id), opacity: clamp(e) })
     say(c, name, x + 88, y + 66, fitSize(c, name, 21, i % 3 ? 110 : 144, 550, -0.015), { ...look, opacity: clamp(e) })
   })
@@ -252,6 +252,6 @@ function sentences(c: Canvas2D, f: Recap, T: Timetable, t: number, streakAt: num
     say(c, label, x, y, size * list.label, { ...pale, spacing: -0.025, p: p - 0.12 })
     if (name !== 'tools' || tall) return
     const after = x + labelWidth(size) + 18
-    f.tools.top.forEach(([id], j) => logo(c, f, id, after + j * size * 0.88, y - size * 0.62, size * 0.72, pop((p - 0.2 - j * 0.04) / 0.4)))
+    f.tools.top.forEach(([id], j) => logo(c, f, id, after + j * size * 0.88, y - size * 0.62, size * 0.72, 'dark', pop((p - 0.2 - j * 0.04) / 0.4)))
   })
 }

@@ -1,6 +1,6 @@
-import type { RecapData, RecapFacts } from '../../src/recap-types.js'
+import type { RecapData, RecapFacts, RecapReading, RecapState } from '../../src/recap-types.js'
 
-export type { RecapData, RecapFacts }
+export type { RecapData, RecapFacts, RecapReading, RecapState }
 
 export type StyleName = 'blocks' | 'city' | 'ring' | 'lines'
 export type TuneName = 'deep' | 'snaps' | 'house' | 'strings' | 'arcade'
@@ -15,6 +15,11 @@ export interface Title {
   /** The reason as a line on the card, if its list does not show the fact already. */
   row?: [value: string, label: string]
   strength?: number
+}
+
+export interface Logo {
+  light: HTMLImageElement
+  dark: HTMLImageElement
 }
 
 /** The facts after `prepare()`: safe to draw for anybody. A missing fact is 0, '' or an empty list. */
@@ -34,7 +39,7 @@ export interface Recap extends RecapFacts {
   roundSet: Set<string>
   helperDay: string | null
   best: number
-  logos: Record<string, HTMLImageElement>
+  logos: Record<string, Logo>
   /** Keeps a result that does not change during the film. */
   once<T>(key: string, make: () => T): T
 }

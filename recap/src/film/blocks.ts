@@ -192,7 +192,7 @@ function model({ c, f, p, at, place }: Block) {
   const [lx, ly, lsize] = at(place.logo)
   const [cx, cy, cw, ch] = at(place.chart)
   bands(c, f, cx, cy, cw, ch, p - 0.25, at(place.names)[0])
-  if (f.modelLogo) logo(c, f, f.modelLogo, lx, ly, lsize, pop(p / 0.4))
+  if (f.modelLogo) logo(c, f, f.modelLogo, lx, ly, lsize, 'dark', pop(p / 0.4))
   say(c, 'My main model', f.modelLogo ? hx : lx, hy, hsize, { weight: 500, spacing: -0.01, ink: '#b9aef0', p })
   say(c, f.model, nx, ny, fitSize(c, f.model, nsize, room, 800, -0.06), { weight: 800, spacing: -0.06, ink: '#fff', p: p - 0.1 })
   const onDays = f.modelDays ? `on ${f.modelDays} ${plural(f.modelDays, 'day')}` : ''
@@ -212,7 +212,7 @@ function tools(b: Block) {
     const top = bottom - ((height * days) / list[0][2]) * easeOut(q / 0.7)
     c.fillStyle = '#5b3df5'
     c.fillRect(x, top, size, bottom - top)
-    logo(c, f, id, x, top - size - 10, size, pop(q / 0.4))
+    logo(c, f, id, x, top - size - 10, size, 'light', pop(q / 0.4))
     const look = { weight: 650, spacing: -0.02, ink: '#1b1147', opacity: easeOut((q - 0.3) / 0.4) }
     say(c, String(days), x + size / 2, top - size - 22, label, { ...look, align: 'center' })
   })

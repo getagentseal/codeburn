@@ -88,6 +88,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+The marks in `app/renderer/assets/providers/` come from each tool's own website or public repository, without the
+tile behind them. The GitHub Copilot and Vercel marks come from Simple Icons under CC0 1.0. The Claude, Codex, Command
+Code, DeepSeek, Gemini, Grok, Kimi, Kiro (for light backgrounds) and Mistral marks come from Lobe Icons under the MIT
+License above, Copyright (c) 2023 LobeHub.
+
 Provider names and logos remain the property of their respective owners. They
 are displayed only to identify supported services; inclusion does not imply
 endorsement, sponsorship, or affiliation.

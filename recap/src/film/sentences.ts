@@ -50,7 +50,7 @@ const tools: Chart = (c, f, w, p, T) => {
   f.tools.top.forEach(([id, , used], i) => {
     const e = (p - i * T.sixteenth) / 0.4
     const x = 24 + i * cell
-    logo(c, f, id, x, (PILL - size) / 2, size, pop(e))
+    logo(c, f, id, x, (PILL - size) / 2, size, 'tile', pop(e))
     if (cell > 110) say(c, String(used), x + size + 7, PILL / 2 + 9, 25, { weight: 700, spacing: -0.04, ink: '#fff', opacity: clamp(e) })
   })
 }

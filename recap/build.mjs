@@ -15,7 +15,7 @@ const sizedSvg = {
   setup({ onLoad }) {
     onLoad({ filter: /\.svg$/ }, ({ path }) => {
       const svg = readFileSync(path, 'utf8').trim()
-      const [, width, height] = svg.match(/viewBox="[\d.]+ [\d.]+ ([\d.]+) ([\d.]+)"/)
+      const [, width, height] = svg.match(/viewBox="[-\d.]+ [-\d.]+ ([\d.]+) ([\d.]+)"/)
       const hasSize = / width=/.test(svg.slice(0, svg.indexOf('>')))
       const contents = hasSize ? svg : svg.replace('<svg', `<svg width="${4 * width}" height="${4 * height}"`)
       return { contents: `export default ${JSON.stringify(base64('image/svg+xml', contents))}`, loader: 'js' }

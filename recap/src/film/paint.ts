@@ -108,45 +108,23 @@ const TINTS = new Map([
   ['cline-cli', '#ff8fc0'],
 ])
 export const tint = (tool: string) => TINTS.get(tool) ?? '#ffffff'
-/** Logos that bring their own background. */
-const FILLS_ITS_TILE = new Set([
-  'antigravity',
-  'cline',
-  'cline-cli',
-  'codewhale',
-  'crush',
-  'devin',
-  'ibm-bob',
-  'kilo-code',
-  'kimi',
-  'kimicode',
-  'kiro',
-  'openclaw',
-  'opencode',
-  'pi',
-  'warp',
-  'zcode',
-  'zed',
-])
-
-/** A logo on its own small tile, or the first letter of a tool without one. */
-export function logo(c: Canvas2D, f: Recap, tool: string, x: number, y: number, size: number, scale = 1) {
+/** A logo for what is behind it: free on a light or a dark ground, on a white tile where colours would clash. A tool without one gets its first letter. */
+export function logo(c: Canvas2D, f: Recap, tool: string, x: number, y: number, size: number, ground: 'light' | 'dark' | 'tile', scale = 1) {
   if (scale <= 0) return
-  const image = f.logos[tool]
+  const image = f.logos[tool]?.[ground === 'dark' ? 'dark' : 'light']
   c.save()
   c.translate(x + size / 2, y + size / 2)
   c.scale(scale, scale)
-  box(c, -size / 2, -size / 2, size, size, size * 0.25)
-  c.fillStyle = '#fff'
-  c.fill()
+  if (ground === 'tile') {
+    box(c, -size / 2, -size / 2, size, size, size * 0.25)
+    c.fillStyle = '#fff'
+    c.fill()
+  }
   if (image?.naturalWidth) {
-    const k = (FILLS_ITS_TILE.has(tool) ? size : size * 0.64) / Math.max(image.naturalWidth, image.naturalHeight)
-    const w = image.naturalWidth * k
-    const h = image.naturalHeight * k
-    c.clip()
+    const side = ground === 'tile' ? size * 0.74 : size
     c.imageSmoothingQuality = 'high'
-    c.drawImage(image, -w / 2, -h / 2, w, h)
-  } else say(c, tool[0].toUpperCase(), 0, size * 0.21, size * 0.6, { ink: '#1a1b1e', align: 'center' })
+    c.drawImage(image, -side / 2, -side / 2, side, side) // every logo file is square
+  } else say(c, tool[0].toUpperCase(), 0, size * 0.21, size * 0.6, { ink: ground === 'dark' ? '#fff' : '#1a1b1e', align: 'center' })
   c.restore()
 }
 

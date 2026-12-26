@@ -149,7 +149,7 @@ function toolRow(c: Canvas2D, f: Recap, T: Timetable, t: number, { right, y, til
   const p = t - startOf(T, 'tools') - 0.3
   list.forEach(([id, , days], i) => {
     const e = (p - i * T.sixteenth) / 0.4
-    logo(c, f, id, left + i * step, y, tile, pop(e))
+    logo(c, f, id, left + i * step, y, tile, 'light', pop(e))
     say(c, String(days), left + i * step + tile / 2, y + tile + 32, 25, { spacing: -0.03, ink: INK, align: 'center', opacity: clamp(e) })
   })
   say(c, 'days with each', right, y + tile + 64, 22, { weight: 500, spacing: -0.01, ink: SOFT, align: 'right', p: p - list.length * T.sixteenth })
