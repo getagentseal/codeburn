@@ -9,7 +9,7 @@ private let yyyymmdd: DateFormatter = {
     let f = DateFormatter()
     f.dateFormat = "yyyy-MM-dd"
     f.locale = Locale(identifier: "en_US_POSIX")
-    f.timeZone = .current
+    f.timeZone = .autoupdatingCurrent
     return f
 }()
 
@@ -24,20 +24,20 @@ private let prettyDayFormat: DateFormatter = {
 private let mmmDayFormat: DateFormatter = {
     let f = DateFormatter()
     f.setLocalizedDateFormatFromTemplate("MMM d")
-    f.timeZone = .current
+    f.timeZone = .autoupdatingCurrent
     return f
 }()
 
 private let monthFormat: DateFormatter = {
     let f = DateFormatter()
     f.setLocalizedDateFormatFromTemplate("MMM")
-    f.timeZone = .current
+    f.timeZone = .autoupdatingCurrent
     return f
 }()
 
 private let gregorianCalendar: Calendar = {
     var c = Calendar(identifier: .gregorian)
-    c.timeZone = .current
+    c.timeZone = .autoupdatingCurrent
     return c
 }()
 
@@ -104,6 +104,8 @@ struct TrendWindow {
     /// recorded days do not reach back that far.
     let before: (cost: Double, tokens: Double)?
     let lastDay: String
+    /// The bars since the first recorded day, which an average is over.
+    let recordedCount: Int
 
     static let shortest = 19
     static let longestInDays = 45
@@ -138,8 +140,13 @@ struct TrendWindow {
             )
         }
 
+        let firstRecorded = days.map(\.date).min().flatMap(daysAgo)
+        func recorded(of count: Int, daysEach: Int, from newest: Int = 0) -> Int {
+            min(count, max(1, ((firstRecorded ?? newest) - newest) / daysEach + 1))
+        }
+
         if chosenDays.isEmpty, period == .all || period == .lifetime {
-            let reach = period == .all ? 26 * 7 : (days.map(\.date).min().flatMap(daysAgo) ?? 0) + 1
+            let reach = period == .all ? 26 * 7 : (firstRecorded ?? 0) + 1
             let weeks = min(max((reach + 6) / 7, 2), 52)
             bars = (0..<weeks).reversed().map { week in
                 bar((0..<7).reversed().map { key(week * 7 + $0) }, isChosen: true)
@@ -148,6 +155,7 @@ struct TrendWindow {
             countToToday = weeks
             before = nil
             lastDay = key(0)
+            recordedCount = recorded(of: weeks, daysEach: 7)
             return
         }
 
@@ -170,6 +178,7 @@ struct TrendWindow {
             countToToday = nil
             before = nil
             lastDay = key(last)
+            recordedCount = recorded(of: bars.count, daysEach: unit == .week ? 7 : 1, from: last)
             return
         }
 
@@ -180,8 +189,9 @@ struct TrendWindow {
         } else {
             switch period {
             case .today: 1
-            case .sevenDays: 7
-            case .thirtyDays: 30
+            // As the command line tool counts them: today and the days before it.
+            case .sevenDays: 8
+            case .thirtyDays: 31
             case .month: calendar.component(.day, from: today)
             case .all, .lifetime: Self.longestInDays
             }
@@ -190,8 +200,9 @@ struct TrendWindow {
         bars = (0..<count).reversed().map { age in
             bar([key(age)], isChosen: ages.isEmpty ? age < chosenCount : chosenDays.contains(key(age)))
         }
-        countToToday = count
-        guard let firstDay = days.map(\.date).min().flatMap(daysAgo), firstDay >= 2 * count - 1 else {
+        recordedCount = recorded(of: count, daysEach: 1)
+        countToToday = ages.isEmpty && count == chosenCount && period == .thirtyDays ? 30 : count
+        guard let firstDay = firstRecorded, firstDay >= 2 * count - 1 else {
             before = nil
             return
         }
@@ -220,7 +231,7 @@ struct TrendSection: View {
         let value: (TrendBar) -> Double = useTokens ? { $0.tokens } : { $0.cost }
         let format: (Double) -> String = useTokens ? { $0.asCompactTokens() } : { $0.asShortCurrency() }
         let total = window.bars.reduce(0) { $0 + value($1) }
-        let average = total / Double(max(1, window.bars.count))
+        let average = total / Double(window.recordedCount)
         let peak = window.bars.filter { value($0) > 0 }.max { value($0) < value($1) }
         let yesterday = yesterdayBar(days)
         let before = window.before.map { useTokens ? $0.tokens : $0.cost } ?? 0
@@ -231,7 +242,7 @@ struct TrendSection: View {
                     label: title(window),
                     value: useTokens ? L("%@ tokens", total.asCompactTokens()) : total.asCurrency(),
                     note: before > 0
-                        ? L("%1$@ vs the %2$lld days before", signedPercent((total / before - 1) * 100), window.bars.count)
+                        ? L("%1$@ vs the %2$lld days before", signedPercent((total / before - 1) * 100), window.countToToday ?? window.bars.count)
                         : nil
                 )
                 Spacer(minLength: 0)
@@ -243,7 +254,7 @@ struct TrendSection: View {
                     ) { showTokens = $0 }
                 }
             }
-            TrendChart(window: window, value: value, format: format, average: average)
+            TrendChart(window: window, value: value, modelValue: { useTokens ? Double($0.tokens) : $0.cost }, format: format, average: average)
             FigureTriple(figures: [
                 Figure(label: L("Average"), value: format(average), note: window.unit == .day ? L("per day") : L("per week")),
                 Figure(label: L("Peak"), value: format(peak.map(value) ?? 0), note: peak.map { shortDate($0.date) } ?? ""),
@@ -277,6 +288,7 @@ struct TrendSection: View {
 private struct TrendChart: View {
     let window: TrendWindow
     let value: (TrendBar) -> Double
+    let modelValue: (TrendBar.Model) -> Double
     let format: (Double) -> String
     let average: Double
 
@@ -324,7 +336,9 @@ private struct TrendChart: View {
                 DayCard(
                     title: window.unit == .day ? prettyDate(bars[pointed].date) : L("Week of %@", shortDate(bars[pointed].date)),
                     value: value(bars[pointed]) > 0 ? format(value(bars[pointed])) : L("no usage"),
-                    models: bars[pointed].models
+                    models: bars[pointed].models.map { ($0.name, modelValue($0)) },
+                    total: value(bars[pointed]),
+                    format: format
                 )
             }
         }
@@ -348,9 +362,12 @@ private struct DayCard: View {
     let title: String
     let value: String
     var note: String?
-    var models: [TrendBar.Model] = []
+    var models: [(name: String, value: Double)] = []
+    var total = 0.0
+    var format: (Double) -> String = { $0.asShortCurrency() }
 
-    private static let modelLimit = 4
+    /// The command line tool sends no more than five for each day.
+    private static let modelLimit = 5
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -364,18 +381,15 @@ private struct DayCard: View {
             if let note {
                 Text(note).foregroundStyle(PopoverColor.sub)
             }
-            ForEach(models.prefix(Self.modelLimit), id: \.name) { model in
+            ForEach(rows, id: \.name) { row in
                 HStack(spacing: 14) {
-                    Text(model.name).truncationMode(.middle)
+                    Text(row.name).truncationMode(.middle)
                     Spacer(minLength: 0)
-                    Text(model.cost > 0 ? model.cost.asShortCurrency() : model.tokens.asShortTokens())
+                    Text(format(row.value))
                         .monospacedDigit()
                         .layoutPriority(1)
                 }
                 .foregroundStyle(PopoverColor.sub)
-            }
-            if models.count > Self.modelLimit {
-                Text(models.count == Self.modelLimit + 1 ? L("1 more") : L("%lld more", models.count - Self.modelLimit)).foregroundStyle(PopoverColor.sub)
             }
         }
         .font(.system(size: 11))
@@ -385,6 +399,13 @@ private struct DayCard: View {
         .frame(width: 176, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 7).fill(PopoverColor.tile).shadow(color: .black.opacity(0.22), radius: 7, y: 3))
         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(PopoverColor.edge, lineWidth: 1))
+    }
+
+    /// The largest ones, and what is left of the total.
+    private var rows: [(name: String, value: Double)] {
+        let largest = models.sorted { $0.value > $1.value }.prefix(Self.modelLimit)
+        let rest = total - largest.reduce(0) { $0 + $1.value }
+        return largest + (!largest.isEmpty && rest > max(0.005, total * 0.001) ? [(L("Others"), rest)] : [])
     }
 }
 
@@ -650,7 +671,7 @@ struct ForecastSection: View {
                 Figure(
                     label: L("Last month"),
                     value: stats.previousMonthTotal.map { $0.asShortCurrency() } ?? L("not known"),
-                    note: stats.previousMonthTotal.flatMap { $0 > 0 ? signedPercent((stats.projection / $0 - 1) * 100) : nil } ?? ""
+                    note: stats.previousMonthTotal.flatMap { $0 > 0 && stats.isPreviousMonthWhole ? signedPercent((stats.projection / $0 - 1) * 100) : nil } ?? ""
                 ),
             ])
         }
@@ -735,6 +756,8 @@ private struct ForecastStats {
     let projection: Double
     let weekTotal: Double
     let previousMonthTotal: Double?
+    /// False when the first recorded day is later than that month's first.
+    let isPreviousMonthWhole: Bool
     /// Running total after each day of the month so far.
     let running: [Double]
     let daysInMonth: Int
@@ -750,7 +773,7 @@ private func computeForecast(days: [DailyHistoryEntry]) -> ForecastStats {
         let firstOfMonth = calendar.date(from: DateComponents(year: comps.year, month: comps.month, day: 1)),
         let rangeOfMonth = calendar.range(of: .day, in: .month, for: firstOfMonth)
     else {
-        return ForecastStats(mtd: 0, dailyAverage: 0, projection: 0, weekTotal: 0, previousMonthTotal: nil, running: [], daysInMonth: 30, lastDay: nil)
+        return ForecastStats(mtd: 0, dailyAverage: 0, projection: 0, weekTotal: 0, previousMonthTotal: nil, isPreviousMonthWhole: false, running: [], daysInMonth: 30, lastDay: nil)
     }
 
     let firstStr = formatter.string(from: firstOfMonth)
@@ -762,7 +785,7 @@ private func computeForecast(days: [DailyHistoryEntry]) -> ForecastStats {
     let avgPerElapsedDay = dayOfMonth > 0 ? mtd / Double(dayOfMonth) : 0
     let projection = avgPerElapsedDay * Double(totalDays)
 
-    let weekStart = calendar.date(byAdding: .day, value: -6, to: calendar.startOfDay(for: now))
+    let weekStart = calendar.date(byAdding: .day, value: -7, to: calendar.startOfDay(for: now))
     let weekStartStr = weekStart.map { formatter.string(from: $0) } ?? ""
     let weekEntries = days.filter { $0.date >= weekStartStr }
     let weekTotal = weekEntries.reduce(0.0) { $0 + $1.cost }
@@ -776,6 +799,7 @@ private func computeForecast(days: [DailyHistoryEntry]) -> ForecastStats {
     }
 
     var previousMonthTotal: Double? = nil
+    var isPreviousMonthWhole = false
     if
         let prevMonthDate = calendar.date(byAdding: .month, value: -1, to: firstOfMonth),
         let prevRange = calendar.range(of: .day, in: .month, for: prevMonthDate),
@@ -787,6 +811,7 @@ private func computeForecast(days: [DailyHistoryEntry]) -> ForecastStats {
         let prevEntries = days.filter { $0.date >= prevFirstStr && $0.date <= prevLastStr }
         if !prevEntries.isEmpty {
             previousMonthTotal = prevEntries.reduce(0.0) { $0 + $1.cost }
+            isPreviousMonthWhole = days.contains { $0.date <= prevFirstStr }
         }
     }
 
@@ -796,6 +821,7 @@ private func computeForecast(days: [DailyHistoryEntry]) -> ForecastStats {
         projection: projection,
         weekTotal: weekTotal,
         previousMonthTotal: previousMonthTotal,
+        isPreviousMonthWhole: isPreviousMonthWhole,
         running: running,
         daysInMonth: totalDays,
         lastDay: calendar.date(byAdding: .day, value: totalDays - 1, to: firstOfMonth)

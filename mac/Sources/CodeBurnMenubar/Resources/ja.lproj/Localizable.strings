@@ -62,12 +62,12 @@
 "Session identities are unavailable across devices." = "セッションIDはデバイス間で共有されません。";
 "Session count unavailable" = "セッション数を取得できません";
 "At least 1 session" = "1 セッション以上";
-"At least %lld sessions" = "%lld セッション以上";
+"At least %@ sessions" = "%@ セッション以上";
 "1 session" = "1 セッション";
-"%lld sessions" = "%lld セッション";
+"%@ sessions" = "%@ セッション";
 "Unavailable" = "利用不可";
-"≥%lld sess" = "≥%lld セッション";
-"%lld sess" = "%lld セッション";
+"≥%@ sess" = "≥%@ セッション";
+"%@ sess" = "%@ セッション";
 
 /* MARK: Quota windows and reset countdowns */
 "Connect" = "接続";
@@ -756,7 +756,6 @@
 "%1$@ to %2$@" = "%1$@から%2$@";
 "Week of %@" = "%@の週";
 "no usage" = "使用なし";
-"%lld more" = "ほか%lld件";
 "Active days" = "稼働日数";
 "of %lld" = "%lld日中";
 "by %@" = "%@まで";
@@ -783,6 +782,8 @@
 "Projects" = "プロジェクト";
 "Most expensive session" = "最も高額なセッション";
 "%1$@ in · %2$@ out · %3$@ cache" = "入力 %1$@ · 出力 %2$@ · キャッシュ %3$@";
+"Others" = "その他";
+"%1$@ in · %2$@ out" = "入力 %1$@ · 出力 %2$@";
 "%1$@ in · %2$@ out · %3$@%% read from cache" = "入力 %1$@ · 出力 %2$@ · キャッシュ読み取り %3$@%%";
 "%@ saved by running locally" = "ローカル実行で%@節約";
 "Skills and agents" = "スキルとエージェント";
@@ -792,7 +793,6 @@
 
 /* MARK: Popover: savings */
 "Possible savings" = "節約の可能性";
-"1 more" = "ほか1件";
 "the sections below count this Mac only" = "下の各項目はこのMacのみの集計です";
 "%@ of spend" = "支出の%@";
 "Retries: %1$lld · edits retried: %2$lld" = "リトライ: %1$lld · リトライした編集: %2$lld";

@@ -42,8 +42,8 @@ struct SavingsSection: View {
                 )
                 .padding(.bottom, 4)
             }
-            ForEach(Array(optimize.topFindings.prefix(3).enumerated()), id: \.offset) { _, finding in
-                FigureRow(name: finding.title, value: finding.savingsUSD > 0 ? finding.savingsUSD.asShortCurrency() : "")
+            ForEach(Array(optimize.topFindings.sorted { $0.savingsUSD > $1.savingsUSD }.prefix(3).enumerated()), id: \.offset) { _, finding in
+                FigureRow(name: finding.title, value: finding.savingsUSD >= 0.005 ? finding.savingsUSD.asShortCurrency() : "")
             }
             if seen > 0 {
                 if hasFindings {
@@ -131,28 +131,28 @@ private struct SignalLine: View {
     var risks: [String] = []
 
     if cacheHit >= 80 {
-        wins.append(L("%lld%% of what was sent came from cache", Int(cacheHit)))
+        wins.append(L("%lld%% of what was sent came from cache", Int(cacheHit.rounded())))
     } else if cacheHit > 0, cacheHit < 50 {
-        risks.append(L("Only %lld%% of what was sent came from cache", Int(cacheHit)))
+        risks.append(L("Only %lld%% of what was sent came from cache", Int(cacheHit.rounded())))
     }
     if let oneShot = payload.current.oneShotRate {
         if oneShot >= 0.75 {
-            wins.append(L("%lld%% of edits were right the first time", Int(oneShot * 100)))
+            wins.append(L("%lld%% of edits were right the first time", Int((oneShot * 100).rounded())))
         } else if oneShot < 0.5 {
-            risks.append(L("Only %lld%% of edits were right the first time", Int(oneShot * 100)))
+            risks.append(L("Only %lld%% of edits were right the first time", Int((oneShot * 100).rounded())))
         }
     }
     if let delta = stats.weekDeltaPercent {
         if delta < -10 {
-            wins.append(L("Spend down %lld%% vs the 7 days before", Int(abs(delta))))
+            wins.append(L("Spend down %lld%% vs the 7 days before", Int(abs(delta).rounded())))
         } else if delta > 25 {
-            risks.append(L("Spend up %lld%% vs the 7 days before", Int(delta)))
+            risks.append(L("Spend up %lld%% vs the 7 days before", Int(delta.rounded())))
         }
     }
     if let projected = stats.projectedMonth, let previous = stats.previousMonthTotal, projected > previous * 1.3 {
         risks.append(L(
             "On pace for %1$@ this month (+%2$lld%% vs last)",
-            projected.asShortCurrency(), Int((projected - previous) / previous * 100)
+            projected.asShortCurrency(), Int(((projected - previous) / previous * 100).rounded())
         ))
     }
     return (wins, risks)
@@ -170,6 +170,7 @@ private func computeHistoryStats(history: [DailyHistoryEntry]) -> HistoryStats {
     let formatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"
+        f.locale = Locale(identifier: "en_US_POSIX")
         f.timeZone = .current
         return f
     }()
@@ -219,7 +220,8 @@ private func computeHistoryStats(history: [DailyHistoryEntry]) -> HistoryStats {
             let prevLastStr = formatter.string(from: prevLast)
             let prevTotal = history.filter { $0.date >= prevFirstStr && $0.date <= prevLastStr }
                 .reduce(0.0) { $0 + $1.cost }
-            if prevTotal > 0 { previousMonthTotal = prevTotal }
+            // A month that was only partly recorded is nothing to compare with.
+            if prevTotal > 0, history.contains(where: { $0.date <= prevFirstStr }) { previousMonthTotal = prevTotal }
         }
     }
 

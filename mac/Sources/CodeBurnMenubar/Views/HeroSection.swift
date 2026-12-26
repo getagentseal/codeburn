@@ -320,7 +320,7 @@ private struct DeviceRows: View {
                 SourceRow(
                     icon: .device,
                     name: device.local ? L("%@ · local", device.name) : device.name,
-                    note: device.error == nil ? device.totalTokens.asShortTokens() : nil,
+                    note: device.error == nil ? (device.inputTokens + device.outputTokens).asShortTokens() : nil,
                     value: device.error == nil ? device.cost.asShortCurrency() : nil
                 )
             }

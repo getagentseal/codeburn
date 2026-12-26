@@ -360,7 +360,8 @@ final class AppStore {
     static let dayFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd"
-        formatter.timeZone = .current
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .autoupdatingCurrent
         return formatter
     }()
 
@@ -805,6 +806,8 @@ final class AppStore {
 
     func switchTo(claudeConfigSourceId: String?) {
         guard selectedClaudeConfigSourceId != claudeConfigSourceId else { return }
+        // Other devices only tell their total over all tools.
+        if provider != .all { selectedScope = .local }
         selectedClaudeConfigSourceId = claudeConfigSourceId
         if claudeConfigSourceId != nil {
             selectedProvider = .all
@@ -3249,6 +3252,7 @@ final class AppStore {
     }
 
     /// Run CapacityEstimator over each window's accumulated snapshots. Only snapshots with a
+        f.locale = Locale(identifier: "en_US_POSIX")
     /// non-nil effectiveTokens contribute. Result lives in capacityEstimates dict for UI gating.
     private func refreshCapacityEstimates() async {
         var next: [String: CapacityEstimate] = [:]

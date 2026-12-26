@@ -12,12 +12,12 @@ struct ModelsSection: View {
                 ModelRow(model: model, color: CostSplit.color(index))
             }
             VStack(alignment: .leading, spacing: 2) {
-                QuietNote(text: L(
+                QuietNote(text: current.cacheHitPercent > 0 ? L(
                     "%1$@ in · %2$@ out · %3$@%% read from cache",
                     current.inputTokens.asShortTokens(),
                     current.outputTokens.asShortTokens(),
                     String(format: "%.0f", current.cacheHitPercent)
-                ))
+                ) : L("%1$@ in · %2$@ out", current.inputTokens.asShortTokens(), current.outputTokens.asShortTokens()))
                 if current.topModels.contains(where: \.isEstimated) {
                     EstimatedLine()
                 }

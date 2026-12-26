@@ -69,12 +69,12 @@
 "Session identities are unavailable across devices." = "Session identities are unavailable across devices.";
 "Session count unavailable" = "Session count unavailable";
 "At least 1 session" = "At least 1 session";
-"At least %lld sessions" = "At least %lld sessions";
+"At least %@ sessions" = "At least %@ sessions";
 "1 session" = "1 session";
-"%lld sessions" = "%lld sessions";
+"%@ sessions" = "%@ sessions";
 "Unavailable" = "Unavailable";
-"≥%lld sess" = "≥%lld sess";
-"%lld sess" = "%lld sess";
+"≥%@ sess" = "≥%@ sess";
+"%@ sess" = "%@ sess";
 
 /* MARK: Quota windows and reset countdowns */
 "Connect" = "Connect";
@@ -763,7 +763,6 @@
 "%1$@ to %2$@" = "%1$@ to %2$@";
 "Week of %@" = "Week of %@";
 "no usage" = "no usage";
-"%lld more" = "%lld more";
 "Active days" = "Active days";
 "of %lld" = "of %lld";
 "by %@" = "by %@";
@@ -790,6 +789,8 @@
 "Projects" = "Projects";
 "Most expensive session" = "Most expensive session";
 "%1$@ in · %2$@ out · %3$@ cache" = "%1$@ in · %2$@ out · %3$@ cache";
+"Others" = "Others";
+"%1$@ in · %2$@ out" = "%1$@ in · %2$@ out";
 "%1$@ in · %2$@ out · %3$@%% read from cache" = "%1$@ in · %2$@ out · %3$@%% read from cache";
 "%@ saved by running locally" = "%@ saved by running locally";
 "Skills and agents" = "Skills and agents";
@@ -799,7 +800,6 @@
 
 /* MARK: Popover: savings */
 "Possible savings" = "Possible savings";
-"1 more" = "1 more";
 "the sections below count this Mac only" = "the sections below count this Mac only";
 "%@ of spend" = "%@ of spend";
 "Retries: %1$lld · edits retried: %2$lld" = "Retries: %1$lld · edits retried: %2$lld";

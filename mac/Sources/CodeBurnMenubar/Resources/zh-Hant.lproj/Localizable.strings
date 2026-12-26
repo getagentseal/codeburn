@@ -62,12 +62,12 @@
 "Session identities are unavailable across devices." = "跨裝置無法識別會話身份。";
 "Session count unavailable" = "會話數不可用";
 "At least 1 session" = "至少 1 個會話";
-"At least %lld sessions" = "至少 %lld 個會話";
+"At least %@ sessions" = "至少 %@ 個會話";
 "1 session" = "1 個會話";
-"%lld sessions" = "%lld 個會話";
+"%@ sessions" = "%@ 個會話";
 "Unavailable" = "不可用";
-"≥%lld sess" = "≥%lld 會話";
-"%lld sess" = "%lld 會話";
+"≥%@ sess" = "≥%@ 會話";
+"%@ sess" = "%@ 會話";
 
 /* MARK: Quota windows and reset countdowns */
 "Connect" = "連線";
@@ -752,7 +752,6 @@
 "%1$@ to %2$@" = "%1$@至 %2$@";
 "Week of %@" = "%@ 當週";
 "no usage" = "無用量";
-"%lld more" = "另有 %lld 個";
 "Active days" = "活躍天數";
 "of %lld" = "共 %lld 天";
 "by %@" = "截至 %@";
@@ -779,6 +778,8 @@
 "Projects" = "專案";
 "Most expensive session" = "花費最高的會話";
 "%1$@ in · %2$@ out · %3$@ cache" = "輸入 %1$@ · 輸出 %2$@ · 快取 %3$@";
+"Others" = "其他";
+"%1$@ in · %2$@ out" = "輸入 %1$@ · 輸出 %2$@";
 "%1$@ in · %2$@ out · %3$@%% read from cache" = "輸入 %1$@ · 輸出 %2$@ · %3$@%% 來自快取";
 "%@ saved by running locally" = "本地執行節省了 %@";
 "Skills and agents" = "技能與子代理";
@@ -788,7 +789,6 @@
 
 /* MARK: Popover: savings */
 "Possible savings" = "可節省";
-"1 more" = "另有 1 個";
 "the sections below count this Mac only" = "下方各部分僅統計這台 Mac";
 "%@ of spend" = "占支出的 %@";
 "Retries: %1$lld · edits retried: %2$lld" = "重試：%1$lld · 重試過的編輯：%2$lld";

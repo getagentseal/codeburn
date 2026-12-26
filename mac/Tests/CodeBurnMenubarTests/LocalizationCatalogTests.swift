@@ -252,12 +252,12 @@ struct LocalizationCatalogTests {
 
     @Test("session-count copy resolves in both locales")
     func sessionCountResolves() throws {
-        let english = try Self.localized("%lld sessions", "en", 3)
-        let chinese = try Self.localized("%lld sessions", "zh-Hans", 3)
+        let english = try Self.localized("%@ sessions", "en", "3")
+        let chinese = try Self.localized("%@ sessions", "zh-Hans", "3")
         #expect(english == "3 sessions")
         #expect(chinese == "3 个会话")
 
-        let lowerBound = try Self.localized("At least %lld sessions", "zh-Hans", 12)
+        let lowerBound = try Self.localized("At least %@ sessions", "zh-Hans", "12")
         #expect(lowerBound == "至少 12 个会话")
 
         // The test process runs under en, so the presentation struct itself must

@@ -14,6 +14,7 @@ struct SessionCountLabelTests {
         #expect(!SessionCountLabel.text(sessions: 3, basis: "partial").localizedCaseInsensitiveContains("occupancy"))
         #expect(!SessionCountLabel.text(sessions: 3, basis: "partial").localizedCaseInsensitiveContains("cache"))
         #expect(SessionCountLabel.text(sessions: 0, basis: "identity") == "0 sessions")
+        #expect(SessionCountLabel.text(sessions: 12_345, basis: "partial") == "At least \(12_345.asThousandsSeparated()) sessions")
     }
 
     @Test("compact row phrasing marks a bound without spelling it out")
@@ -33,6 +34,7 @@ struct SessionCountLabelTests {
         #expect(SessionCountLabel.helpText(combined: true, basis: nil) == SessionCountLabel.combinedHelp)
         #expect(SessionCountLabel.helpText(combined: false, basis: "identity") == "")
         #expect(SessionCountLabel.text(sessions: 0, basis: "identity") == "0 sessions")
+        #expect(SessionCountLabel.text(sessions: 12_345, basis: "partial") == "At least \(12_345.asThousandsSeparated()) sessions")
         #expect(SessionCountLabel.text(sessions: 3, basis: "partial") == "At least 3 sessions")
     }
 

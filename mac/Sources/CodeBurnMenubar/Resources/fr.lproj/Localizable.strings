@@ -62,12 +62,12 @@
 "Session identities are unavailable across devices." = "Les identités de session ne sont pas disponibles entre appareils.";
 "Session count unavailable" = "Nombre de sessions indisponible";
 "At least 1 session" = "Au moins 1 session";
-"At least %lld sessions" = "Au moins %lld sessions";
+"At least %@ sessions" = "Au moins %@ sessions";
 "1 session" = "1 session";
-"%lld sessions" = "%lld sessions";
+"%@ sessions" = "%@ sessions";
 "Unavailable" = "Indisponible";
-"≥%lld sess" = "≥%lld sess.";
-"%lld sess" = "%lld sess.";
+"≥%@ sess" = "≥%@ sess.";
+"%@ sess" = "%@ sess.";
 
 /* MARK: Quota windows and reset countdowns */
 "Connect" = "Connecter";
@@ -756,7 +756,6 @@
 "%1$@ to %2$@" = "%1$@ au %2$@";
 "Week of %@" = "Semaine du %@";
 "no usage" = "aucune utilisation";
-"%lld more" = "%lld autres";
 "Active days" = "Jours actifs";
 "of %lld" = "sur %lld";
 "by %@" = "d'ici le %@";
@@ -783,6 +782,8 @@
 "Projects" = "Projets";
 "Most expensive session" = "Session la plus chère";
 "%1$@ in · %2$@ out · %3$@ cache" = "%1$@ entrée · %2$@ sortie · %3$@ cache";
+"Others" = "Autres";
+"%1$@ in · %2$@ out" = "%1$@ entrée · %2$@ sortie";
 "%1$@ in · %2$@ out · %3$@%% read from cache" = "%1$@ entrée · %2$@ sortie · %3$@%% lu depuis le cache";
 "%@ saved by running locally" = "%@ économisés en local";
 "Skills and agents" = "Compétences et agents";
@@ -792,7 +793,6 @@
 
 /* MARK: Popover: savings */
 "Possible savings" = "Économies possibles";
-"1 more" = "1 autre";
 "the sections below count this Mac only" = "les sections ci-dessous ne comptent que ce Mac";
 "%@ of spend" = "%@ de la dépense";
 "Retries: %1$lld · edits retried: %2$lld" = "Réessais : %1$lld · modifications réessayées : %2$lld";

@@ -42,11 +42,26 @@ struct PopoverSectionsTests {
         let days = (0..<100).map { day($0, cost: 1) }
         let week = TrendWindow(days: days, period: .sevenDays, chosenDays: [], now: Self.now)
         #expect(week.bars.count == 19)
-        #expect(week.bars.filter(\.isChosen).count == 7)
+        #expect(week.bars.filter(\.isChosen).count == 8)
         let month = TrendWindow(days: days, period: .thirtyDays, chosenDays: [], now: Self.now)
-        #expect(month.bars.count == 30)
-        #expect(month.bars.filter(\.isChosen).count == 30)
-        #expect(month.before?.cost == 30)
+        #expect(month.bars.count == 31)
+        #expect(month.bars.filter(\.isChosen).count == 31)
+        #expect(month.before?.cost == 31)
+    }
+
+    @Test("an average is over the time since the first recorded day")
+    func recordedTime() {
+        let days = (0..<21).map { day($0, cost: 1) }
+        func recorded(_ days: [DailyHistoryEntry], _ period: Period) -> Int {
+            TrendWindow(days: days, period: period, chosenDays: [], now: Self.now).recordedCount
+        }
+        #expect(recorded(days, .all) == 3)
+        #expect(recorded(days, .lifetime) == 3)
+        #expect(recorded(days, .thirtyDays) == 21)
+        #expect(recorded(days, .today) == 19)
+        #expect(recorded([], .all) == 1)
+        // A pause after the first day counts.
+        #expect(recorded([day(0, cost: 1), day(20, cost: 1)], .thirtyDays) == 21)
     }
 
     @Test("six months are drawn in weeks that hold every day once")
