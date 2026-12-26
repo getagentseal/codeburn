@@ -43,7 +43,7 @@ export type SharedAddress = { name: string; path: string; folder: string; secret
 /// someone who may read this person's files can make it.
 export type Challenge = { challenge: string }
 export type Greeting = { proof: string; hello: string; isHolding: boolean }
-export type GreetingReply = { proof: string; isLater?: true }
+export type GreetingReply = { proof: string }
 
 /// The last line of an app that wants nothing more, but still the answers it asked for. The reader's last line is the same.
 export const GOODBYE = '{"bye":true}'
@@ -102,9 +102,9 @@ export function isProven(address: SharedAddress, side: Side, said: string, proof
   return given.length === expected.length && timingSafeEqual(given, expected)
 }
 
-/// `nobody` is there, it hung `up`, it is a `stranger` that says nothing or cannot prove who it is, or it says `later`
-/// because it has not read everything yet. Only the place of `nobody` may be taken, and nobody ends anybody else.
-export type NotJoined = 'nobody' | 'up' | 'stranger' | 'later'
+/// `nobody` is there, it hung up and may be there `later`, or it is a `stranger` that says nothing or cannot prove who it
+/// is. Only the place of `nobody` may be taken, and nobody ends anybody else.
+export type NotJoined = 'nobody' | 'later' | 'stranger'
 
 /// Joins the reader at this address. What the socket gives from then on are the frames of `codeburn serve`.
 export function joinSharedReader(address: SharedAddress, isHolding: boolean): Promise<Socket | NotJoined> {
@@ -112,7 +112,7 @@ export function joinSharedReader(address: SharedAddress, isHolding: boolean): Pr
     const socket = connect(address.path), hello = randomBytes(16).toString('hex')
     let head = Buffer.alloc(0), isConnected = false, isGreeted = false, timer = setTimeout(() => { timer = setTimeout(() => leave('stranger'), AFTER_WAKING_MS) }, GREETING_MS)
     const leave = (why: NotJoined): void => { clearTimeout(timer); socket.destroy(); resolve(why) }
-    const isGone = (): void => leave(isConnected ? 'up' : 'nobody')
+    const onClose = (): void => leave(isConnected ? 'later' : 'nobody')
     const hear = (chunk: Buffer): void => {
       head = Buffer.concat([head, chunk])
       for (let end = head.indexOf('\n'); end >= 0; end = head.indexOf('\n')) {
@@ -125,9 +125,8 @@ export function joinSharedReader(address: SharedAddress, isHolding: boolean): Pr
           continue
         }
         if (!isGreeted || !isProven(address, 'reader', hello, said?.proof)) { leave('stranger'); return }
-        if (said?.isLater) { leave('later'); return }
         clearTimeout(timer)
-        socket.off('data', hear).off('close', isGone)
+        socket.off('data', hear).off('close', onClose)
         socket.pause()
         if (head.length) socket.unshift(head)
         resolve(socket)
@@ -136,7 +135,7 @@ export function joinSharedReader(address: SharedAddress, isHolding: boolean): Pr
     }
     // Someone may be there although the call did not get through, for example when too many call at once.
     socket.on('error', ({ code }: NodeJS.ErrnoException) => { if (!isConnected && code !== 'ENOENT' && code !== 'ECONNREFUSED') leave('stranger') })
-    socket.on('connect', () => { isConnected = true }).on('close', isGone).on('data', hear)
+    socket.on('connect', () => { isConnected = true }).on('close', onClose).on('data', hear)
   })
 }
 
@@ -165,10 +164,10 @@ export class SharedAnswers {
           if (frame.ok !== undefined) end(true)
         }
       }
-      const isGone = (): void => end(false)
-      const isSilent = (): void => { this.leaveAlone(); socket.destroy() }
-      const end = (isAnswered: boolean): void => { socket.off('data', hear).off('close', isGone).setTimeout(0, isSilent); resolve(isAnswered) }
-      socket.on('data', hear).on('close', isGone).setTimeout(SILENT_MS, isSilent).resume()
+      const onClose = (): void => end(false)
+      const onSilence = (): void => { this.leaveAlone(); socket.destroy() }
+      const end = (isAnswered: boolean): void => { socket.off('data', hear).off('close', onClose).setTimeout(0, onSilence); resolve(isAnswered) }
+      socket.on('data', hear).on('close', onClose).setTimeout(SILENT_MS, onSilence).resume()
       socket.write(`${JSON.stringify(question)}\n`)
     })
   }

@@ -1192,8 +1192,7 @@ export async function runServe(buildProgram: () => Command, transport: ServeTran
     catchUp: async () => reader?.catchUp(),
   })
 
-  // The app owns this process: stdin closing (or failing) means the app is
-  // gone. Always release FSEvents handles and the module-global validator;
+  // Ends when no app needs this process any longer. Always release FSEvents handles and the module-global validator;
   // otherwise an existing Claude root keeps a naturally closed child alive.
   try {
     await transport.closed

@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'child_process'
 import { randomBytes } from 'crypto'
-import { EventEmitter, once } from 'events'
+import { once } from 'events'
 import { readFile, writeFile } from 'fs/promises'
 import { connect, createServer, type Socket } from 'net'
 import { join } from 'path'
@@ -10,29 +10,20 @@ import { setTimeout as sleep } from 'timers/promises'
 import { describe, expect, it } from 'vitest'
 
 import { joinSharedReader, sharedAddress, type SharedAddress } from '../src/shared-reader.js'
-import { App, callsIn, codeburn, type Frame, HOLDING, isAlive, IS_WINDOWS, LIFETIME, made, readersByHand, TODAY, TSX, withMadeUpHistory } from './fixtures/shared-apps.js'
+import { App, callsIn, codeburn, Frames, HOLDING, isAlive, IS_WINDOWS, LIFETIME, made, readersByHand, TODAY, TSX, withMadeUpHistory } from './fixtures/shared-apps.js'
 
 /// A reader of its own name, that no app looks for, so that a test can talk to it directly.
-async function startReader(how: '--shared' | '--start' = '--shared'): Promise<{ address: SharedAddress; app: Socket; heard: Heard; isChild: boolean }> {
+async function startReader(how: '--shared' | '--start' = '--shared'): Promise<{ address: SharedAddress; app: Socket; heard: Frames; isChild: boolean }> {
   const name = randomBytes(6).toString('hex'), folder = join(made.home, 'cache', 'reader')
   const path = IS_WINDOWS ? `\\\\.\\pipe\\codeburn-${name}` : join(folder, `${name}.sock`), child = codeburn(['serve', how, name])
   for (;;) {
     const secret = await readFile(join(folder, 'secret'), 'utf8').catch(() => ''), address = { name, path, folder, secret }
     const app = await joinSharedReader(address, true)
     if (typeof app === 'string') { await sleep(50); continue }
-    const heard = listenTo(app), { pid } = await heard.until(({ ready }) => ready === true)
-    readersByHand.push(pid!)
+    const heard = new Frames(app), pid = await heard.reader()
+    readersByHand.push(pid)
     return { address, app, heard, isChild: pid === child.pid }
   }
-}
-
-type Heard = { until: (isIt: (frame: Frame) => boolean) => Promise<Frame> }
-
-/// What it says, line by line.
-function listenTo(socket: Socket): Heard {
-  const frames: Frame[] = [], news = new EventEmitter()
-  createInterface({ input: socket }).on('error', () => {}).on('line', line => { frames.push(JSON.parse(line) as Frame); news.emit('frame') })
-  return { until: async isIt => { for (;;) { const found = frames.find(isIt); if (found) return found; await once(news, 'frame') } } }
 }
 
 const question = (id: number): string => `${JSON.stringify({ id, args: TODAY })}\n`
@@ -103,7 +94,7 @@ describe('the shared reader in trouble', () => {
     }
     await sleep(300)
     app.write(question(1))
-    expect(callsIn((await heard.until(({ id, ok }) => id === 1 && ok === true)).output!)).toBe(2)
+    expect(callsIn((await heard.answer(1)).output!)).toBe(2)
   }, 60_000)
 
   it('gives nothing to one that cannot read the files of this person, whatever it sends', async () => {
@@ -116,7 +107,7 @@ describe('the shared reader in trouble', () => {
       expect(said.map(line => Object.keys(JSON.parse(line) as object))).toEqual([['challenge'], ['proof']])
     }
     app.write(question(1))
-    expect((await heard.until(({ id, ok }) => id === 1 && ok !== undefined)).ok).toBe(true)
+    expect((await heard.answer(1)).ok).toBe(true)
   }, 60_000)
 
   it('loses its place to nobody who has another secret, and not to one it hung up on', async () => {
@@ -127,10 +118,10 @@ describe('the shared reader in trouble', () => {
     await writeFile(secret, right)
     expect(await new App(HOLDING).reader()).toBe(reader)
 
-    const path = IS_WINDOWS ? `\\\\.\\pipe\\codeburn-${randomBytes(6).toString('hex')}` : join(made.home, 'up.sock')
+    const path = IS_WINDOWS ? `\\\\.\\pipe\\codeburn-${randomBytes(6).toString('hex')}` : join(made.home, 'later.sock')
     const server = createServer(socket => socket.destroy()).listen(path)
     await once(server, 'listening')
-    expect(await joinSharedReader({ name: 'up', path, folder: made.home, secret: right }, true)).toBe('up')
+    expect(await joinSharedReader({ name: 'later', path, folder: made.home, secret: right }, true)).toBe('later')
     server.close()
   }, 60_000)
 
@@ -149,7 +140,7 @@ describe('the shared reader in trouble', () => {
       const { app, heard, isChild } = await startReader(how)
       expect(isChild).toBe(how === '--shared')
       app.write(question(1))
-      expect(callsIn((await heard.until(({ id, ok }) => id === 1 && ok === true)).output!)).toBe(2)
+      expect(callsIn((await heard.answer(1)).output!)).toBe(2)
     }
   }, 60_000)
 
@@ -165,10 +156,10 @@ describe('the shared reader in trouble', () => {
     store.prepare('INSERT INTO sessions (id, cwd) VALUES (?, ?)').run('two', '/work/two')
     addCall()
     const { address, app, heard } = await startReader()
-    await heard.until(({ history }) => typeof history?.from === 'number' && history.from < 2 * 86_400_000)
-    const menubar = await joinSharedReader(address, false) as Socket, answers = listenTo(menubar)
+    await heard.whole()
+    const menubar = await joinSharedReader(address, false) as Socket, answers = new Frames(menubar)
     menubar.write(question(1))
-    expect(callsIn((await answers.until(({ id, ok }) => id === 1 && ok === true)).output!)).toBe(3)
+    expect(callsIn((await answers.answer(1)).output!)).toBe(3)
     // Longer than nobody looks again.
     await sleep(5500)
     addCall()

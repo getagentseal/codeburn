@@ -38,11 +38,13 @@ describe('one reader for every open app', () => {
   it('answers an app that keeps nothing, which reads for itself again when the reader is gone', async () => {
     const desktop = new App(HOLDING), menubar = new App()
     await desktop.whole()
-    const reader = await desktop.reader(), stamp = (frame: Frame): unknown => (frame as { generation?: unknown }).generation
+    const reader = await desktop.reader()
     const held = await desktop.ask(1, TODAY)
     expect(await menubar.ask(1, TODAY)).toBe(held)
     // The same answer, not only an equal one.
-    expect(stamp(menubar.frames.at(-1)!)).toEqual(stamp(desktop.frames.at(-1)!))
+    const { generation } = await desktop.answer(1)
+    expect(generation).toBeDefined()
+    expect((await menubar.answer(1)).generation).toEqual(generation)
     process.kill(reader, 'SIGKILL')
     expect(await desktop.ended).toBe(1)
     await appendFile(made.session, reply(3))
@@ -106,7 +108,7 @@ describe('one reader for every open app', () => {
 describe('what the shared reader depends on', () => {
   // Read in a session, a price or a total, and the reader needs a name of its own. Anything else belongs here.
   const CHANGES_NO_ANSWER = new Set([
-    'CODEBURN_CACHE_DIR', 'CODEBURN_DASH_DIR', 'CODEBURN_FORCE_MACOS_MAJOR', 'CODEBURN_PARSE_BURST_MS', 'CODEBURN_PARSE_WORKERS',
+    'CODEBURN_DASH_DIR', 'CODEBURN_FORCE_MACOS_MAJOR', 'CODEBURN_PARSE_BURST_MS', 'CODEBURN_PARSE_WORKERS',
     'CODEBURN_PEER_TIMEOUT_MS', 'CODEBURN_PLUGIN_DEV', 'CODEBURN_PROGRESS', 'CODEBURN_RELEASE_BASE', 'CODEBURN_SERVE_DRAIN_MS', 'CODEBURN_SERVE_FILL_DELAY_MS',
     'CODEBURN_SERVE_GREETING_MS', 'CODEBURN_SERVE_HOLD', 'CODEBURN_SERVE_MAX_RSS_MB', 'CODEBURN_SYNC_TOKEN_STORE', 'CODEBURN_VERBOSE',
     'COLORFGBG', 'COLUMNS', 'GEMINI_OAUTH_CLIENT_ID', 'GEMINI_OAUTH_CLIENT_SECRET', 'HTTPS_PROXY', 'HTTP_PROXY', 'INK_SCREEN_READER', 'LANG', 'LC_ALL', 'LC_CTYPE',
@@ -120,7 +122,7 @@ describe('what the shared reader depends on', () => {
     }
     expect(read.size).toBeGreaterThan(50)
     expect([...read].filter(name => !SETTINGS.includes(name) && !CHANGES_NO_ANSWER.has(name))).toEqual([])
-    expect(SETTINGS.filter(name => CHANGES_NO_ANSWER.has(name) && name !== 'CODEBURN_CACHE_DIR')).toEqual([])
+    expect(SETTINGS.filter(name => CHANGES_NO_ANSWER.has(name))).toEqual([])
   })
 
   it('is packed with every app', () => {

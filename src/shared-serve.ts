@@ -4,7 +4,7 @@
 import { randomBytes } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { createServer, type Server, type Socket } from 'node:net'
-import { createInterface } from 'node:readline'
+import { createInterface, type Interface } from 'node:readline'
 import { Worker } from 'node:worker_threads'
 
 import type { Command } from 'commander'
@@ -22,23 +22,29 @@ const FIRST_APP_MS = 15_000
 const GREETING_MS = 10_000
 /// Apps take ten seconds and more of silence for a sign that something hangs.
 const BEAT_MS = 10_000
-/// No answer and no progress for this long: it hangs, and the next start will do better.
-const LONGEST_ANSWER_MS = 15 * 60_000
+/// A quarter of an hour without an answer or a word on the history: it hangs, and the next start will do better. Beats
+/// and not time, because a computer sleeps too.
+const MOST_SILENT_BEATS = 90
 /// An app that stopped reading its answers must not fill the memory of all the others.
 const MOST_UNREAD_BYTES = 256 * 1024 * 1024
 const STILL_THERE = `${PROGRESS_LINE_PREFIX}${JSON.stringify({ kind: 'keepalive' })}\n`
 
-type App = ServeApp & { take: (line: string) => void; mayHear: () => boolean; isHolding: boolean; isLeaving: boolean; asked: Set<string | number>; socket: Socket }
+type App = ServeApp & { socket: Socket; isHolding: boolean; isLeaving: boolean; asked: Set<string | number> }
+
+function send(socket: Socket, frame: unknown): void {
+  if (!socket.destroyed) socket.write(`${JSON.stringify(frame)}\n`)
+  if (socket.writableLength > MOST_UNREAD_BYTES) socket.destroy()
+}
 
 class SharedTransport implements ServeTransport {
   private readonly apps = new Set<App>()
   private openWith!: (host: ServeHost) => void
-  /// Whoever calls earlier waits: hanging up would look as if nobody was here.
+  /// Whoever calls earlier waits.
   private readonly host = new Promise<ServeHost>(resolve => { this.openWith = resolve })
   private history: { history: HistoryState } | undefined
   private isOver = false
   private ending: NodeJS.Timeout | undefined
-  private movedAt = Date.now()
+  private silentBeats = 0
   private close = (): void => {}
   readonly closed = new Promise<void>(resolve => { this.close = resolve })
   // While a question is answered `process.exit` only ends the question.
@@ -55,60 +61,47 @@ class SharedTransport implements ServeTransport {
   }
 
   tell(frame: { history: HistoryState }): void {
-    this.movedAt = Date.now()
+    this.silentBeats = 0
     this.history = frame
     for (const app of this.apps) if (app.isHolding) app.write(frame)
   }
 
   private greet(socket: Socket): void {
-    const challenge = randomBytes(16).toString('hex')
+    const challenge = randomBytes(16).toString('hex'), tooLate = setTimeout(() => socket.destroy(), GREETING_MS)
+    socket.on('error', () => {}).on('close', () => clearTimeout(tooLate))
+    // What goes wrong with the socket comes up here too, and would end this process.
+    const lines = createInterface({ input: socket, crlfDelay: Infinity }).on('error', () => socket.destroy())
+    lines.once('line', line => {
+      clearTimeout(tooLate)
+      this.welcome(socket, lines, line, challenge).catch(() => socket.destroy())
+    })
+    send(socket, { challenge } satisfies Challenge)
+  }
+
+  private async welcome(socket: Socket, lines: Interface, line: string, challenge: string): Promise<void> {
+    const { hello, proof, isHolding } = JSON.parse(line) as Greeting, host = await this.host
+    // An app that keeps nothing can read for itself, so it gets nothing that is not complete.
+    const isWelcome = (): boolean => isHolding || host.isWhole()
+    if (this.isOver || socket.destroyed || !isWelcome()) { socket.destroy(); return }
+    send(socket, { proof: proofOf(this.address, 'reader', hello) } satisfies GreetingReply)
+    // Whoever has another secret finds that out from the proof above.
+    if (!isProven(this.address, 'app', challenge, proof)) { socket.destroySoon(); return }
     const app: App = {
-      socket, take: () => {}, mayHear: () => true, isHolding: false, isLeaving: false, asked: new Set(), isGone: () => socket.destroyed,
+      socket, isHolding, isLeaving: false, asked: new Set(), isGone: () => socket.destroyed,
       write: frame => {
         const { id, ok } = frame as { id?: string | number; ok?: boolean }
-        if (ok !== undefined && !app.mayHear()) socket.destroy()
-        if (!socket.destroyed) socket.write(`${JSON.stringify(frame)}\n`)
-        if (socket.writableLength > MOST_UNREAD_BYTES) socket.destroy()
+        if (ok !== undefined && !isWelcome()) socket.destroy()
+        send(socket, frame)
         if (ok === undefined || id === undefined) return
-        this.movedAt = Date.now()
+        this.silentBeats = 0
         app.asked.delete(id)
         this.dismiss(app)
       },
     }
-    let isGreeted = false
-    const tooLate = setTimeout(() => socket.destroy(), GREETING_MS)
-    socket.on('error', () => {})
-    socket.on('close', () => { clearTimeout(tooLate); if (this.apps.delete(app)) this.endWithoutApps() })
-    // What goes wrong with the socket comes up here too, and would end this process.
-    createInterface({ input: socket, crlfDelay: Infinity }).on('error', () => socket.destroy()).on('line', line => {
-      if (this.apps.has(app)) { this.hear(app, line); return }
-      if (isGreeted) return
-      isGreeted = true
-      clearTimeout(tooLate)
-      this.welcome(app, line, challenge).catch(() => socket.destroy())
-    })
-    app.write({ challenge } satisfies Challenge)
-  }
-
-  private async welcome(app: App, line: string, challenge: string): Promise<void> {
-    const host = await this.host
-    let greeting: Partial<Greeting> | null = null
-    try { greeting = JSON.parse(line) as Greeting } catch { /* not one of ours */ }
-    if (this.isOver || app.isGone() || typeof greeting?.hello !== 'string') { app.socket.destroy(); return }
-    app.isHolding = greeting.isHolding === true
-    const isLater = !app.isHolding && !host.isWhole()
-    app.write({ proof: proofOf(this.address, 'reader', greeting.hello), ...(isLater && { isLater: true }) } satisfies GreetingReply)
-    // Whoever has another secret finds that out from the proof above.
-    if (isLater || !isProven(this.address, 'app', challenge, greeting.proof)) { app.socket.destroySoon(); return }
-    app.take = line => host.take(line, app)
-    if (!app.isHolding) {
-      // It is not told of news, so its question waits for them. It can also read for itself, so it gets nothing that is
-      // not complete.
-      app.take = line => void host.catchUp().then(() => host.take(line, app))
-      app.mayHear = host.isWhole
-    }
     this.apps.add(app)
-    if (!app.isHolding) return
+    socket.on('close', () => { this.apps.delete(app); this.endWithoutApps() })
+    lines.on('line', line => this.hear(app, line, host))
+    if (!isHolding) return
     clearTimeout(this.ending)
     host.joined()
     // What it is told first says that the history is held here, so `ready` comes after it.
@@ -116,7 +109,7 @@ class SharedTransport implements ServeTransport {
     app.write({ ready: true, pid: process.pid })
   }
 
-  private hear(app: App, line: string): void {
+  private hear(app: App, line: string, host: ServeHost): void {
     if (app.isLeaving) return
     if (line === GOODBYE) {
       app.isLeaving = true
@@ -126,10 +119,13 @@ class SharedTransport implements ServeTransport {
     }
     const id = requestIdOf(line)
     if (id !== null) {
-      if (![...this.apps].some(({ asked }) => asked.size)) this.movedAt = Date.now()
+      // What somebody who left had waited for does not count.
+      if (![...this.apps].some(({ asked }) => asked.size)) this.silentBeats = 0
       app.asked.add(id)
     }
-    app.take(line)
+    if (app.isHolding) host.take(line, app)
+    // It is not told of news, so its question waits for them.
+    else void host.catchUp().then(() => host.take(line, app))
   }
 
   /// Once it has every answer it asked for.
@@ -149,7 +145,8 @@ class SharedTransport implements ServeTransport {
 
   private beat(): void {
     const waiting = [...this.apps].filter(({ asked }) => asked.size)
-    if (waiting.length && Date.now() - this.movedAt > LONGEST_ANSWER_MS) this.exit(1)
+    this.silentBeats = waiting.length ? this.silentBeats + 1 : 0
+    if (this.silentBeats > MOST_SILENT_BEATS) this.exit(1)
     for (const app of waiting) for (const id of app.asked) app.write({ id, progress: STILL_THERE })
   }
 }
@@ -159,17 +156,18 @@ const listen = (server: Server, path: string): Promise<boolean> => new Promise(r
 })
 
 /// False when another process has the address already.
-async function takeAddress(server: Server, { path, folder }: SharedAddress, isAnswered: () => Promise<boolean>): Promise<boolean> {
+async function takeAddress(server: Server, address: SharedAddress): Promise<boolean> {
+  const { path, folder } = address
   // A process that was killed leaves its socket behind. One at a time, so that nobody removes a new one.
   return process.platform === 'win32' ? await listen(server, path) : await withLock(folder, async () => {
-    if (await isAnswered()) return false
+    if (await joinSharedReader(address, false) !== 'nobody') return false
     await rm(path, { force: true })
     return listen(server, path)
   }).catch(() => false)
 }
 
 /// No app watches over this process, so a second thread looks whether the first one still moves. It counts looks and not
-/// time, because a computer sleeps too.
+/// time, like the beats.
 export function endWhenStuck(lookEveryMs = 30_000, mostLooks = 10): void {
   const moves = new Int32Array(new SharedArrayBuffer(4))
   setInterval(() => Atomics.add(moves, 0, 1), lookEveryMs / 2).unref()
@@ -190,7 +188,7 @@ export async function runSharedServe(buildProgram: () => Command, name?: string)
   const address = await sharedAddress(name)
   if (!address) throw new Error('no place for a shared reader')
   const server = createServer(), transport = new SharedTransport(address, server)
-  if (!await takeAddress(server, address, async () => await joinSharedReader(address, false) !== 'nobody')) return
+  if (!await takeAddress(server, address)) return
   endWhenStuck()
   await runServe(buildProgram, transport)
 }
