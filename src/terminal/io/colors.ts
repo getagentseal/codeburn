@@ -1,6 +1,7 @@
 /// What this terminal can show, and what was chosen before: the color set, and dollars or tokens.
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { release } from 'node:os'
 import { join } from 'node:path'
 import chalk from 'chalk'
 import { getConfigDir } from '../../config.js'
@@ -15,9 +16,12 @@ export function colorDepth(env: Env = process.env, level: number = chalk.level):
   return (['none', '16', '256', 'full'] as const)[level] ?? 'none'
 }
 
+/// The first Windows 11 that opens every command line in Windows Terminal. It does not set WT_SESSION in those it opens itself.
+const TERMINAL_BY_DEFAULT = 22621
+
 /// Windows Terminal and the common editors draw everything; the old console and other languages than UTF-8 do not.
-export function characters(env: Env = process.env, platform: string = process.platform): Characters {
-  if (platform === 'win32') return env['WT_SESSION'] || env['TERM_PROGRAM'] || env['ConEmuANSI'] ? FULL_CHARACTERS : PLAIN_CHARACTERS
+export function characters(env: Env = process.env, platform: string = process.platform, version: string = release()): Characters {
+  if (platform === 'win32') return env['WT_SESSION'] || env['TERM_PROGRAM'] || env['ConEmuANSI'] || Number(version.split('.')[2]) >= TERMINAL_BY_DEFAULT ? FULL_CHARACTERS : PLAIN_CHARACTERS
   const language = env['LC_ALL'] || env['LC_CTYPE'] || env['LANG'] || ''
   return env['TERM'] === 'linux' || (language !== '' && !/utf-?8/i.test(language)) ? PLAIN_CHARACTERS : FULL_CHARACTERS
 }

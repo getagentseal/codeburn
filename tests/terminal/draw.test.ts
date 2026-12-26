@@ -220,7 +220,8 @@ describe('colors', () => {
 
   it('follow what the terminal says about itself', () => {
     expect([colorDepth({ NO_COLOR: '1' }, 3), colorDepth({}, 3), colorDepth({}, 1), colorDepth({}, 0)]).toEqual(['none', 'full', '16', 'none'])
-    expect([characters({ LANG: 'C' }, 'linux').plain, characters({ LANG: 'de_DE.UTF-8' }, 'linux').plain, characters({}, 'darwin').plain, characters({}, 'win32').plain, characters({ WT_SESSION: '1' }, 'win32').plain]).toEqual([true, false, false, true, false])
+    expect([characters({ LANG: 'C' }, 'linux').plain, characters({ LANG: 'de_DE.UTF-8' }, 'linux').plain, characters({}, 'darwin').plain]).toEqual([true, false, false])
+    expect([characters({}, 'win32', '10.0.19045').plain, characters({ WT_SESSION: '1' }, 'win32', '10.0.19045').plain, characters({}, 'win32', '10.0.26100').plain]).toEqual([true, false, false])
     expect([lookFromEnv({ COLORFGBG: '0;15' }), lookFromEnv({ COLORFGBG: '15;default;0' }), lookFromEnv({})]).toEqual(['light', 'dark', null])
   })
 })
