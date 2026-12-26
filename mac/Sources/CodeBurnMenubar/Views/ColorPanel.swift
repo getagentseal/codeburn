@@ -77,7 +77,7 @@ struct ColorPanel: View {
                 Color.clear
                     .contentShape(Rectangle())
                     .gesture(DragGesture(minimumDistance: 0).onChanged { value in
-                        pick(hue, value.location.x / geo.size.width, 1 - value.location.y / geo.size.height)
+                        pick(hue, value.location.x / geo.size.width, 1 - Double(value.location.y / geo.size.height))
                     })
             }
             .frame(height: 104)
@@ -96,7 +96,7 @@ struct ColorPanel: View {
                 Color.clear
                     .contentShape(Rectangle())
                     .gesture(DragGesture(minimumDistance: 0).onChanged { value in
-                        pick(value.location.x / geo.size.width * 360, saturation, brightness)
+                        pick(Double(value.location.x / geo.size.width) * 360, saturation, brightness)
                     })
             }
             .frame(height: 12)
