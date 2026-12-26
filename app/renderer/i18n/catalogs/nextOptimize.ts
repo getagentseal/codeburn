@@ -449,7 +449,7 @@ export const nextOptimize: SectionCatalog = {
     'next.optimize.figures.corrected.none': '見つかっていません',
     'next.optimize.figures.corrected.how': '「that\'s wrong」や「you forgot」のような、英語で書かれた明らかな訂正だけを数えます。',
     'next.optimize.figures.first': '最初の編集まで',
-    'next.optimize.figures.first.note': 'プロンプトによる分（典型的なセッション）',
+    'next.optimize.figures.first.note': '典型的なセッションで、プロンプトから',
     'next.optimize.figures.saved': '修正による節約',
     'next.optimize.figures.saved.note': '推定、最長で直近30日間',
     'next.optimize.finds.none': '今のところ変えるべき点はありません',
