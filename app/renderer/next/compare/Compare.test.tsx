@@ -428,7 +428,7 @@ describe('two periods', () => {
     cleanup(); clearPolledMemo()
     mocks.getPeriodCompare.mockRejectedValue(new Error('gone'))
     await periods(null)
-    expect(titles()).toEqual([])
+    expect(titles()).toEqual(["Your usage couldn't be read"])
     expect(screen.getByRole('button', { name: /^Period to look at/ })).toBeTruthy()
   })
   it('keeps the older numbers when a refresh fails', async () => {

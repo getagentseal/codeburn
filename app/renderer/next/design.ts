@@ -2,7 +2,8 @@ import { useEffect, useSyncExternalStore } from 'react'
 
 import { derive, PRESETS, readHex } from './color'
 
-/** 'next' draws the new frame and pages. No control sets it yet. */
+/** 'next' is what everybody sees. 'today', the design before it, stays one release as a way back:
+ *  localStorage.setItem('codeburn.design', 'today'). No control sets it. */
 export type Design = 'today' | 'next'
 
 const DESIGN_KEY = 'codeburn.design'
@@ -14,11 +15,8 @@ function read(key: string): string | null {
   try { return globalThis.localStorage?.getItem(key) ?? null } catch { return null }
 }
 
-function write(key: string, value: string | null): void {
-  try {
-    if (value === null) globalThis.localStorage?.removeItem(key)
-    else globalThis.localStorage?.setItem(key, value)
-  } catch { /* storage can be unavailable */ }
+function write(key: string, value: string): void {
+  try { globalThis.localStorage?.setItem(key, value) } catch { /* storage can be unavailable */ }
   for (const listener of [...listeners]) listener()
 }
 
@@ -35,14 +33,10 @@ function subscribe(listener: () => void): () => void {
   }
 }
 
-export const readDesign = (): Design => read(DESIGN_KEY) === 'next' ? 'next' : 'today'
+export const readDesign = (): Design => read(DESIGN_KEY) === 'today' ? 'today' : 'next'
 
 export function useDesign(): Design {
   return useSyncExternalStore(subscribe, readDesign)
-}
-
-export function setDesign(design: Design): void {
-  write(DESIGN_KEY, design === 'next' ? 'next' : null)
 }
 
 /** The name of a preset or a color of one's own as "#rrggbb". */

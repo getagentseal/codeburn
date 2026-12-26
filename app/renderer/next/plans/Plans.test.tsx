@@ -578,11 +578,9 @@ describe('when something is missing', () => {
   it('says it once when nothing at all could be read', async () => {
     bridge.getPlans!.mockRejectedValue({ kind: 'nonzero', message: 'broken' })
     bridge.getQuota!.mockRejectedValue({ kind: 'nonzero', message: 'broken' })
-    localStorage.setItem('codeburn.design', 'next')
     await show()
     expect(titles()).toEqual(["Your usage couldn't be read"])
     expect(document.body.textContent).toContain('broken')
-    localStorage.removeItem('codeburn.design')
   })
 
   it('shows older amounts with a word about it when the next try fails', async () => {

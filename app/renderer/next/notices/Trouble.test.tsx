@@ -26,7 +26,6 @@ const write = vi.fn().mockResolvedValue(undefined)
 
 beforeEach(() => {
   stored.clear()
-  stored.set('codeburn.design', 'next')
   host.mac = true
   setCurrentLocale('en')
   for (const key of Object.keys(bridge)) delete bridge[key]
@@ -78,7 +77,7 @@ describe('a page without an answer', () => {
   })
 
   it('looks as before in the design of before', () => {
-    stored.delete('codeburn.design')
+    stored.set('codeburn.design', 'today')
     const { container } = render(<CliErrorPanel error={{ kind: 'nonzero', message: 'boom' } as CliError} />)
     expect(container.querySelector('.cb')).toBeNull()
     expect(container.querySelector('.panel')).not.toBeNull()
@@ -251,7 +250,7 @@ describe('the projects of an editor', () => {
     const { container, unmount } = render(<IdeScopePicker scope={{ workspace: false, label: null }} />)
     expect(container).toBeEmptyDOMElement()
     unmount()
-    stored.delete('codeburn.design')
+    stored.set('codeburn.design', 'today')
     const before = render(<IdeScopePicker scope={scope} />)
     expect(screen.queryByRole('radio')).toBeNull()
     expect(before.container.querySelector('#ide-scope, button')).not.toBeNull()

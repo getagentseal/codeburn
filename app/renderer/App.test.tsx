@@ -248,10 +248,17 @@ function sessionRows(count: number): SessionRow[] {
   }))
 }
 
+/** Both designs start on the Overview here: the page these checks look at. */
+function startIn(design: string) {
+  localStorage.setItem('codeburn.design', design)
+  if (design === 'next') localStorage.setItem('codeburn.navState.v1', JSON.stringify({ section: 'overview', period: '30days', provider: 'all', filters: EMPTY_FILTERS, sessionId: null, sort: 'cost', visibleCount: 30 }))
+}
+
 describe('App shortcuts', () => {
   beforeEach(() => {
     installDefaultMocks()
     localStorage.clear()
+    localStorage.setItem('codeburn.design', 'today')
     // Pin the boot period so the provider/config tests below are independent of
     // the app-wide default ('today'); tests that exercise the default set it.
     localStorage.setItem('codeburn.defaultPeriod', '30days')
@@ -1024,11 +1031,10 @@ describe('the new design', () => {
     installDefaultMocks()
     localStorage.clear()
     localStorage.setItem('codeburn.defaultPeriod', '30days')
-    localStorage.setItem('codeburn.design', 'next')
     localStorage.setItem('codeburn.navState.v1', JSON.stringify({ section: 'overview', period: '30days', provider: 'all', filters: EMPTY_FILTERS, sessionId: null, sort: 'cost', visibleCount: INITIAL_VISIBLE }))
     setPlatform('darwin')
   })
-  afterEach(() => { clearPlatform(); localStorage.removeItem('codeburn.design') })
+  afterEach(clearPlatform)
 
   const turn = (design: 'today' | 'next') => act(() => {
     localStorage.setItem('codeburn.design', design)
@@ -1056,7 +1062,7 @@ describe('the new design', () => {
   })
 
   it('turns on and off in the running app without loading the open page again', async () => {
-    localStorage.removeItem('codeburn.design')
+    localStorage.setItem('codeburn.design', 'today')
     const { container } = render(<App />)
     fireEvent.keyDown(document, { key: '4', metaKey: true })
     await waitFor(() => expect(mocks.getSpendFlow).toHaveBeenCalled())
@@ -1571,7 +1577,7 @@ describe('the new design', () => {
       expect(screen.queryByRole('dialog')).toBeNull()
       expect(complete.mock.calls).toEqual([[true]])
       unmount()
-      localStorage.removeItem('codeburn.design')
+      localStorage.setItem('codeburn.design', 'today')
       render(<App />)
       await waitFor(() => expect(complete.mock.calls).toEqual([[true], [true]]))
       expect(screen.queryByRole('dialog')).toBeNull()
@@ -1627,7 +1633,6 @@ describe('Today', () => {
     vi.useFakeTimers({ toFake: ['Date'], now: NOW })
     mocks.getOverview.mockResolvedValue(dayPayload())
     localStorage.clear()
-    localStorage.setItem('codeburn.design', 'next')
     setPlatform('darwin')
   })
   afterEach(() => { vi.useRealTimers(); clearPlatform(); localStorage.clear() })
@@ -1647,7 +1652,7 @@ describe('Today', () => {
     const first = render(<App />)
     await heading('Settings')
     first.unmount()
-    localStorage.removeItem('codeburn.design')
+    localStorage.setItem('codeburn.design', 'today')
     at('today')
     const { container } = render(<App />)
     await waitFor(() => expect(container.querySelector('.sb [aria-current=page], .sb .on, .sb .active')?.textContent).toContain('Overview'))
@@ -1742,10 +1747,14 @@ describe('Today', () => {
   })
 })
 
-describe('win32 shortcut chords', () => {
+describe.each(['today', 'next'])('win32 shortcut chords, design %s', design => {
+  const overview = () => design === 'next' ? screen.findByRole('heading', { level: 1, name: 'Overview' }) : screen.findByText('Most expensive sessions')
+  const onSessions = () => (design === 'next' ? screen.queryByRole('heading', { level: 1, name: 'Sessions' }) : screen.queryByText('No sessions in this range yet.')) !== null
+
   beforeEach(() => {
     installDefaultMocks()
     localStorage.clear()
+    startIn(design)
     localStorage.setItem('codeburn.defaultPeriod', '30days')
     document.documentElement.removeAttribute('data-theme')
     setPlatform('win32')
@@ -1758,10 +1767,10 @@ describe('win32 shortcut chords', () => {
 
   it('navigates with Ctrl+2 and refreshes with Ctrl+R', async () => {
     render(<App />)
-    expect(await screen.findByText('Most expensive sessions')).toBeInTheDocument()
+    await overview()
 
     fireEvent.keyDown(document, { key: '2', ctrlKey: true })
-    expect(await screen.findByText('No sessions in this range yet.')).toBeInTheDocument()
+    await waitFor(() => expect(onSessions()).toBe(true))
 
     const overviewCalls = mocks.getOverview.mock.calls.length
     fireEvent.keyDown(document, { key: 'r', ctrlKey: true })
@@ -1770,22 +1779,22 @@ describe('win32 shortcut chords', () => {
 
   it('ignores Meta+2 on win32', async () => {
     render(<App />)
-    expect(await screen.findByText('Most expensive sessions')).toBeInTheDocument()
+    await overview()
 
     fireEvent.keyDown(document, { key: '2', metaKey: true })
-    expect(screen.queryByText('No sessions in this range yet.')).not.toBeInTheDocument()
+    expect(onSessions()).toBe(false)
   })
 
   it('ignores Ctrl+Alt+2 (the AltGr shape) on win32', async () => {
     render(<App />)
-    expect(await screen.findByText('Most expensive sessions')).toBeInTheDocument()
+    await overview()
 
     fireEvent.keyDown(document, { key: '2', ctrlKey: true, altKey: true })
-    expect(screen.queryByText('No sessions in this range yet.')).not.toBeInTheDocument()
+    expect(onSessions()).toBe(false)
   })
 })
 
-describe('overview idle warming', () => {
+describe.each(['today', 'next'])('overview idle warming, design %s', design => {
   const PROVIDERS = [
     'claude', 'codex', 'gemini', 'grok', 'copilot', 'droid',
     'hermes', 'zcode', 'cursor', 'kiro', 'codewhale', 'openrouter',
@@ -1799,23 +1808,10 @@ describe('overview idle warming', () => {
   }
 
   beforeEach(() => {
-    for (const mock of Object.values(mocks)) mock.mockReset()
+    installDefaultMocks()
     mocks.getOverview.mockResolvedValue(manyProviderPayload())
-    mocks.setTransientProject.mockResolvedValue(undefined)
-    mocks.setSelection.mockResolvedValue(undefined)
-    mocks.getActReport.mockResolvedValue({ totals: { realizedCostUSD: 0, measuredActions: 0 } })
-    mocks.getYield.mockResolvedValue({
-      period: { label: 'Last 30 days', start: '', end: '' },
-      summary: {
-        productive: { costUSD: 0, sessions: 0, costPercent: 0, sessionPercent: 0 },
-        reverted: { costUSD: 0, sessions: 0, costPercent: 0, sessionPercent: 0 },
-        abandoned: { costUSD: 0, sessions: 0, costPercent: 0, sessionPercent: 0 },
-        total: { costUSD: 0, sessions: 0 },
-        productiveToRevertedCostRatio: null,
-      },
-      details: [],
-    })
     localStorage.clear()
+    startIn(design)
     // Pin the cadence to 30s so the fake-timer soak math below is independent of
     // the app-wide default (bumped to 60s for energy).
     localStorage.setItem('codeburn.refreshInterval', '30s')
@@ -2007,9 +2003,10 @@ describe('overview idle warming', () => {
 
       // Leaving 30D and coming back re-arms the sweep: the key was never marked,
       // so it is warmed again rather than left cold for the session.
-      fireEvent.click(screen.getByRole('tab', { name: '7D' }))
+      const time = (old: string, now: string) => design === 'next' ? screen.getByRole('button', { name: now }) : screen.getByRole('tab', { name: old })
+      fireEvent.click(time('7D', '7 days'))
       await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
-      fireEvent.click(screen.getByRole('tab', { name: '30D' }))
+      fireEvent.click(time('30D', '30 days'))
       await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
       expect(claudeWarms).toBeGreaterThan(1)
       expect(hasPolledMemo(overviewMemoKey('claude', '30days', null, null))).toBe(true)
@@ -2027,10 +2024,12 @@ describe('overview idle warming', () => {
       render(<App />)
       // Let the mount overview resolve so `ready` flips and the prefetch arms.
       await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
-      fireEvent.click(screen.getByRole('button', { name: 'Providers' }))
-      expect(screen.getByRole('option', { name: 'Codewhale' })).toBeInTheDocument()
-      expect(screen.getByRole('option', { name: 'Openrouter' })).toBeInTheDocument()
-      fireEvent.keyDown(document, { key: 'Escape' })
+      if (design === 'today') {
+        fireEvent.click(screen.getByRole('button', { name: 'Providers' }))
+        expect(screen.getByRole('option', { name: 'Codewhale' })).toBeInTheDocument()
+        expect(screen.getByRole('option', { name: 'Openrouter' })).toBeInTheDocument()
+        fireEvent.keyDown(document, { key: 'Escape' })
+      }
       // The all-destination queue intentionally leaves a five-second cooling
       // window between heavy report reads. Let that queue finish before the first
       // cadence tick, then soak three ten-minute polling cycles.
@@ -2054,10 +2053,11 @@ describe('overview idle warming', () => {
   })
 })
 
-describe('freshness: hidden-window polling', () => {
+describe.each(['today', 'next'])('freshness: hidden-window polling, design %s', design => {
   beforeEach(() => {
     installDefaultMocks()
     localStorage.clear()
+    startIn(design)
     localStorage.setItem('codeburn.refreshInterval', '30s') // pin cadence for the soak math
     __resetPolledMemo()
   })
@@ -2123,6 +2123,7 @@ describe('currency correctness', () => {
     // Reset the module-level display currency so a prior test never bleeds in.
     setActiveCurrency(USD)
     localStorage.clear()
+    startIn('today')
     // Pin the boot period so the memo keys below match the app's boot fetch,
     // independent of the app-wide default ('today').
     localStorage.setItem('codeburn.defaultPeriod', '30days')
@@ -2234,10 +2235,11 @@ describe('currency correctness', () => {
   })
 })
 
-describe('usage_snapshot dispatch', () => {
+describe.each(['today', 'next'])('usage_snapshot dispatch, design %s', design => {
   beforeEach(() => {
     installDefaultMocks()
     localStorage.clear()
+    startIn(design)
     localStorage.setItem('codeburn.defaultPeriod', '30days')
   })
 
@@ -2419,6 +2421,7 @@ describe('sessions pagination', () => {
   beforeEach(() => {
     installDefaultMocks()
     localStorage.clear()
+    startIn('today')
     localStorage.setItem('codeburn.defaultPeriod', '30days')
     setPlatform('darwin')
   })
@@ -2453,6 +2456,7 @@ describe('refresh indicators', () => {
   beforeEach(() => {
     installDefaultMocks()
     localStorage.clear()
+    startIn('today')
     localStorage.setItem('codeburn.defaultPeriod', '30days')
     setPlatform('darwin')
     __resetPolledMemo()
@@ -2516,6 +2520,7 @@ describe('pull request list requests', () => {
     mocks.getOverview.mockReset()
     mocks.getOverview.mockResolvedValue(withRows())
     localStorage.clear()
+    startIn('today')
     localStorage.setItem('codeburn.refreshInterval', '30s')
     localStorage.setItem('codeburn.defaultPeriod', '30days')
     __resetPolledMemo()

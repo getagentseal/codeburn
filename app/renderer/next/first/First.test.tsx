@@ -304,9 +304,10 @@ describe('the first start', () => {
 
 describe('the two designs', () => {
   const both = (hasData: boolean) => <SplashThenNudge hasData={hasData} hasError={false} first={{ tools: [], slow: false, onRetry: () => {} }} />
-  const turn = (design: string | null) => act(() => { if (design) stored.set('codeburn.design', design); else stored.delete('codeburn.design'); window.dispatchEvent(new Event('focus')) })
+  const turn = (design: string) => act(() => { stored.set('codeburn.design', design); window.dispatchEvent(new Event('focus')) })
 
   it('each have their own start picture, and neither comes back when the design changes', async () => {
+    stored.set('codeburn.design', 'today')
     const view = render(both(false))
     await settle()
     expect(document.querySelector('.splash')).not.toBeNull()
@@ -317,7 +318,7 @@ describe('the two designs', () => {
     expect(cover()).not.toBeNull()
     view.rerender(both(true))
     expect(cover()).toBeNull()
-    turn(null)
+    turn('today')
     expect(document.querySelector('.splash')).toBeNull()
     view.rerender(both(false))
     turn('next')

@@ -3,7 +3,7 @@ import { act, fireEvent, render, renderHook, screen } from '@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { AccentPicker } from './AccentPicker'
-import { readAccent, setAccent, setDesign, useAccentColors, useDesign } from './design'
+import { readAccent, setAccent, useAccentColors, useDesign } from './design'
 
 const stored = new Map<string, string>()
 vi.stubGlobal('localStorage', {
@@ -16,21 +16,19 @@ const picked = (name: string) => document.documentElement.style.getPropertyValue
 beforeEach(() => { stored.clear() })
 
 describe('the switch', () => {
-  it('is off until somebody turns it on, and turns without a restart', () => {
+  it('is the new design for everybody, also for somebody who tried it before', () => {
     const { result } = renderHook(() => useDesign())
-    expect(result.current).toBe('today')
-    act(() => setDesign('next'))
     expect(result.current).toBe('next')
-    act(() => setDesign('today'))
-    expect(result.current).toBe('today')
-    expect(stored.has('codeburn.design')).toBe(false)
-  })
-
-  it('notices a value written past the app when the window gets the focus', () => {
-    const { result } = renderHook(() => useDesign())
     stored.set('codeburn.design', 'next')
     act(() => { window.dispatchEvent(new Event('focus')) })
     expect(result.current).toBe('next')
+  })
+
+  it('goes back to the design of before without a restart', () => {
+    const { result } = renderHook(() => useDesign())
+    stored.set('codeburn.design', 'today')
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    expect(result.current).toBe('today')
   })
 })
 
