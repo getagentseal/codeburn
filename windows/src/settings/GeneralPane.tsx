@@ -4,12 +4,13 @@ import { openUrl } from '@tauri-apps/plugin-opener'
 
 import type { CurrencyState } from '../lib/currency'
 import { CURRENCY_CODES, CURRENCY_NAMES, USD } from '../lib/currency'
-import { ACCENT_PRESETS, accentById, applyAccent } from '../lib/accent'
+import { ACCENT_PRESETS, OWN_ACCENT, applyAccent } from '../lib/accent'
 import {
   DISPLAY_METRICS, MENUBAR_PERIODS, QUOTA_WARNING_PERCENTS, TERMINALS, USAGE_CADENCES, subscribeSettings, writeSettings,
   type AppSettings, type DisplayMetric, type MenubarPeriod, type MenubarScope, type ThemeChoice,
 } from '../lib/appSettings'
 import { applyTheme } from '../lib/settings'
+import { toHex } from '../lib/tones'
 import { TRAY_BADGE_SUPPORTED, homePath } from '../lib/platform'
 import { summaryFor, type QuotaState } from '../lib/quota'
 import {
@@ -67,11 +68,17 @@ export function GeneralPane({ quota, anchor }: Props) {
     }
   }
 
+  // The own colour is picked in the popover; here it is one more choice.
+  const accents = [
+    ...ACCENT_PRESETS.map(({ id, label, color }) => ({ id, label, color: toHex(color) })),
+    { id: OWN_ACCENT, label: 'Your own', color: settings.accentOwn },
+  ]
   const chooseAccent = (id: string) => {
     // Applied here as well as persisted: this window is tinted by the same tokens, so the
     // swatch has to take effect before the event comes back.
-    applyAccent(accentById(id))
-    void writeSettings({ accent: id })
+    const choice = { accent: id, accentOwn: settings.accentOwn }
+    applyAccent(choice)
+    void writeSettings(choice)
   }
 
   const chooseTheme = (theme: ThemeChoice) => {
@@ -148,17 +155,17 @@ export function GeneralPane({ quota, anchor }: Props) {
           hint="Tints the popover, this window and the Capacity Dock."
           control={
             <div className="stg-swatches" role="radiogroup" aria-label="Accent">
-              {ACCENT_PRESETS.map(preset => (
+              {accents.map(({ id, label, color }) => (
                 <button
-                  key={preset.id}
+                  key={id}
                   type="button"
                   role="radio"
-                  aria-checked={settings.accent === preset.id}
-                  aria-label={preset.label}
-                  title={preset.label}
-                  className={`stg-swatch ${settings.accent === preset.id ? 'stg-swatch-on' : ''}`}
-                  style={{ background: preset.base }}
-                  onClick={() => chooseAccent(preset.id)}
+                  aria-checked={settings.accent === id}
+                  aria-label={label}
+                  title={label}
+                  className={`stg-swatch ${settings.accent === id ? 'stg-swatch-on' : ''}`}
+                  style={{ background: color }}
+                  onClick={() => chooseAccent(id)}
                 />
               ))}
             </div>
@@ -674,7 +681,7 @@ function AlertsSection({ settings, currency }: { settings: AppSettings; currency
   const armed = stored !== null && stored > 0
   const help = custom && !armed
     ? 'Enter an amount above, or the alert stays off.'
-    : `The tray flame turns yellow when today's ${isTokens ? 'tokens pass' : 'cost passes'} the daily budget.`
+    : `The tray flame gets a yellow dot when today's ${isTokens ? 'tokens pass' : 'cost passes'} the daily budget.`
 
   return (
     <Group title="Alerts">

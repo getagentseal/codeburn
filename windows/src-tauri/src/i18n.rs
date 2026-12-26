@@ -380,12 +380,21 @@ mod tests {
             let translated = zh
                 .get(key)
                 .unwrap_or_else(|| panic!("zh-Hans is missing {key}"));
-            assert_eq!(
-                placeholder_tokens(english),
-                placeholder_tokens(translated),
-                "{key}"
-            );
+            assert_eq!(arguments(english), arguments(translated), "{key}");
         }
+    }
+
+    /// Numbered placeholders may stand in any order, the others follow the arguments.
+    fn arguments(sentence: &str) -> Vec<&str> {
+        let mut tokens = placeholder_tokens(sentence);
+        tokens.sort_by_key(|&token| {
+            if token.contains('$') || token == "%%" {
+                token
+            } else {
+                ""
+            }
+        });
+        tokens
     }
 
     #[test]
