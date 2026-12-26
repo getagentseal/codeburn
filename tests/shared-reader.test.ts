@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'fs'
 import { appendFile, mkdir } from 'fs/promises'
 import { join } from 'path'
 import { setTimeout as sleep } from 'timers/promises'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { GOODBYE, SETTINGS } from '../src/shared-reader.js'
 import { App, callsIn, gone, HOLDING, IS_WINDOWS, LIFETIME, made, reply, ROOT, TODAY, withMadeUpHistory } from './fixtures/shared-apps.js'
@@ -84,15 +84,13 @@ describe('one reader for every open app', () => {
     }
   }, 60_000)
 
-  it('tells an app that keeps nothing what is new at once, although it is told of no change', async () => {
+  it('answers an app that keeps nothing from what is held, and has what is new for its next question', async () => {
     const desktop = new App(HOLDING), menubar = new App()
     await desktop.whole()
     expect(callsIn(await menubar.ask(1, TODAY))).toBe(2)
-    // Longer than nobody looks again.
-    await sleep(5500)
     await appendFile(made.session, reply(3))
-    await sleep(1500)
-    expect(callsIn(await menubar.ask(2, TODAY))).toBe(3)
+    let id = 1
+    await vi.waitFor(async () => expect(callsIn(await menubar.ask(++id, TODAY))).toBe(3), { timeout: 40_000, interval: 1000 })
   }, 60_000)
 
   it('finds a folder that a setting names from where the app was started', async () => {

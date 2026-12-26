@@ -165,8 +165,11 @@ describe('the shared reader in trouble', () => {
     addCall()
     store.exec('BEGIN EXCLUSIVE')
     await sleep(1500)
-    menubar.write(question(2))
+    // Until the locked database is noticed, it gets what was complete a moment ago.
+    let id = 1
+    const asking = setInterval(() => menubar.write(question(++id)), 500)
     await once(menubar, 'close')
+    clearInterval(asking)
     store.exec('ROLLBACK')
     store.close()
   }, 60_000)

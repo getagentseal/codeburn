@@ -33,7 +33,7 @@ type Held = {
 
 /// Older days are read while the person already works with the newest ones, so they get one thread.
 const THREADS_BEHIND = 1
-const LEAST_REST_MS = 5_000, REST = 10
+const LEAST_REST_MS = 5_000, REST = 10, MOST_REST_MS = 2 * 60_000
 /// Files are looked at again after this long even if nothing told of a change.
 const LONGEST_REST_MS = 5 * 60_000
 const RETRY_MS = 30_000
@@ -120,6 +120,11 @@ export class HistoryReader implements HeldHistory {
   /// Every session is in it, as far as anybody can tell.
   get isComplete(): boolean { return this.covers() && !this.isBehind }
 
+  /// Good enough for whoever is not told of what is new: it is complete, from today and at most a few minutes old.
+  get isRecent(): boolean {
+    return this.isComplete && this.held?.range.end.getTime() === rangeOf('lifetime').end.getTime() && Date.now() - this.endedAt < LONGEST_REST_MS
+  }
+
   covers(since?: Date): boolean {
     if (!this.held) return false
     return since ? since >= this.held.range.start : this.held.isWhole
@@ -171,11 +176,11 @@ export class HistoryReader implements HeldHistory {
     await ended()
   }
 
-  /// Called with every question: looks for what is new when it is time.
+  /// Called after every question: looks for what is new when it is time.
   lookAgain(isDue = false): void {
     if (this.isClosed) return
     if (this.part || this.held?.part !== 'lifetime') { this.isAskedAgain ||= isDue; return }
-    if (!isDue && (Date.now() - this.endedAt < Math.max(LEAST_REST_MS, (this.endedAt - this.startedAt) * REST) || this.isCurrent())) return
+    if (!isDue && (Date.now() - this.endedAt < Math.min(MOST_REST_MS, Math.max(LEAST_REST_MS, (this.endedAt - this.startedAt) * REST)) || this.isCurrent())) return
     void this.read('lifetime', 'again', isDue).catch(error => this.failed(error))
   }
 

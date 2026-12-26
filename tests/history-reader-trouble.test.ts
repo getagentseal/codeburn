@@ -94,6 +94,30 @@ describe('a history that cannot be read', () => {
     } finally { vi.useRealTimers() }
   })
 
+  it('is recent while it looks for what is new, for a few minutes and until the day ends', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 5, 10, 12) })
+    try {
+      const reader = new HistoryReader(() => {}, () => false, true)
+      expect(reader.isRecent).toBe(false)
+      await reader.start()
+      vi.setSystemTime(Date.now() + 4 * 60_000)
+      let done = (_: ProjectSummary[]): void => {}
+      parse.mockReturnValueOnce(new Promise(resolve => { done = resolve }))
+      const caughtUp = reader.catchUp()
+      await vi.waitFor(() => expect(reader.isReading).toBe(true))
+      expect(reader.isRecent).toBe(true)
+      vi.setSystemTime(Date.now() + 2 * 60_000)
+      expect(reader.isRecent).toBe(false)
+      vi.setSystemTime(new Date(2026, 5, 10, 23, 59))
+      done([])
+      await caughtUp
+      expect(reader.isRecent).toBe(true)
+      vi.setSystemTime(new Date(2026, 5, 11, 0, 1))
+      expect(reader.isRecent).toBe(false)
+      reader.close()
+    } finally { vi.useRealTimers() }
+  })
+
   it('says that something is missing when a tool could not be read, and looks again', async () => {
     isComplete.mockReturnValue(false)
     const reader = open()
