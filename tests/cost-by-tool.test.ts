@@ -14,10 +14,11 @@ let home: string
 beforeEach(() => { home = mkdtempSync(join(tmpdir(), 'cost-by-tool-')) })
 afterEach(() => { rmSync(home, { recursive: true, force: true }) })
 
+// In the time zone of this test, or its yesterday is today for the command in the afternoon west of UTC.
 const run = (...args: string[]) => {
   const { status, stdout, stderr } = spawnSync(process.execPath, ['--import', 'tsx', 'src/cli.ts', ...args], {
     encoding: 'utf8',
-    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: join(home, '.claude'), CODEBURN_CACHE_DIR: join(home, 'cache'), TMPDIR: home, TEMP: home, TMP: home },
+    env: { PATH: process.env.PATH, TZ: process.env.TZ, SystemRoot: process.env.SystemRoot, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: join(home, '.claude'), CODEBURN_CACHE_DIR: join(home, 'cache'), TMPDIR: home, TEMP: home, TMP: home },
   })
   expect({ status, stderr: status ? stderr : '' }).toEqual({ status: 0, stderr: '' })
   return stdout
