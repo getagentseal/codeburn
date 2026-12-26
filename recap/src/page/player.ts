@@ -6,13 +6,16 @@ import { RATE } from '../sound/synth.js'
 interface Options {
   canvas: HTMLCanvasElement
   progress: HTMLElement
+  clock: HTMLElement
   film: () => Film
   audio: () => Promise<AudioBuffer> | null
   onChange: (playing: boolean) => void
   onProblem: (problem: unknown) => void
 }
 
-export function createPlayer({ canvas, progress, film, audio, onChange, onProblem }: Options) {
+const time = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`
+
+export function createPlayer({ canvas, progress, clock, film, audio, onChange, onProblem }: Options) {
   let second = 0
   let playing = false
   let startedAt = 0
@@ -26,6 +29,7 @@ export function createPlayer({ canvas, progress, film, audio, onChange, onProble
     const width = Math.round(canvas.clientWidth * devicePixelRatio)
     draw(canvas, now, second, Math.max(1, Math.min(now.format.videoWidth, width)))
     progress.style.width = (100 * second) / now.times.total + '%'
+    clock.textContent = `${time(second)} / ${time(now.times.total)}`
   }
   const atEnd = () => second > film().times.total - 0.1
 

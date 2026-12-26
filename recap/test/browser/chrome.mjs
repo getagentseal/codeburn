@@ -7,12 +7,12 @@ const dist = fileURLToPath(new URL('../../dist/', import.meta.url))
 export async function open(file, { before, ...options } = {}) {
   const browser = await chromium.launch({ channel: 'chrome', args: ['--mute-audio'] })
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true, ...options })
-  await context.route(/^https?:/, route => route.fulfill({ body: 'offline' }))
+  await context.route(/^https?:\/\/(?!127\.0\.0\.1)/, route => route.fulfill({ body: 'offline' }))
   if (before) await context.addInitScript(before)
   const page = await context.newPage()
   const problems = []
   page.on('pageerror', error => problems.push(error.message))
-  await page.goto('file://' + dist + file)
+  await page.goto(file.startsWith('http') ? file : 'file://' + dist + file)
   return { browser, context, page, problems }
 }
 

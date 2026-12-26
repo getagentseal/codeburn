@@ -3274,7 +3274,6 @@ program
     }
     const { runRecap } = await import('./recap-page.js')
     await syncCursor('all', true)
-    await loadPricing()
     process.exitCode = await runRecap(opts)
   })
 

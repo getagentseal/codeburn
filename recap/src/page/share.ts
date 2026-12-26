@@ -102,10 +102,10 @@ export function createSharePanel({ facts, fileName, getPicture, getVideo, dropVi
   }
   function explain() {
     const { name, byHand } = NETWORKS[network]
-    if (PHONE) note(`One tap copies the text and opens the share window of your phone. Choose ${name} there.`)
-    else if (byHand) note(`One click saves the ${kind}, copies the text and opens ${name}. There you press + and choose the file.`)
-    else if (kind === 'video') note(`One click saves the video and opens ${name}. Then drag the video in.`)
-    else note(`One click copies the picture and opens ${name}. Then press ${KEY} V.`)
+    if (PHONE) note(`Copies the text and opens the share window of your phone. Choose ${name} there.`)
+    else if (byHand) note(`Saves the ${kind}, copies the text and opens ${name}. Press + there and choose the file.`)
+    else if (kind === 'video') note(`Saves the video and opens ${name}. Then drag it in.`)
+    else note(`Copies the picture and opens ${name}. Then press ${KEY}\u00a0V.`)
   }
   function showText() {
     const offer = offerNow()
@@ -116,17 +116,7 @@ export function createSharePanel({ facts, fileName, getPicture, getVideo, dropVi
     measure()
   }
   function showNetwork() {
-    const buttons = offers[network].map(({ name }, i) => {
-      const button = document.createElement('button')
-      button.textContent = name
-      button.classList.toggle('on', i === chosen[network])
-      button.onclick = () => {
-        chosen[network] = i
-        showNetwork()
-      }
-      return button
-    })
-    $('#names').replaceChildren(...buttons)
+    $('#names span').textContent = `${offerNow().name} · ${offers[network].indexOf(offerNow()) + 1} of ${offers[network].length}`
     choose('#nets', 'net', network)
     showText()
     if (!go.disabled) label()
@@ -208,6 +198,13 @@ export function createSharePanel({ facts, fileName, getPicture, getVideo, dropVi
     button.onclick = () => {
       network = button.dataset.net as NetworkName
       if (NETWORKS[network].tall) needsTall()
+      showNetwork()
+    }
+  }
+  for (const button of $$('#names [data-step]')) {
+    button.onclick = () => {
+      const { length } = offers[network]
+      chosen[network] = (offers[network].indexOf(offerNow()) + Number(button.dataset.step) + length) % length
       showNetwork()
     }
   }

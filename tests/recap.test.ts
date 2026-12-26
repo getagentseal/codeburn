@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { toDateString, type DailyEntry } from '../src/daily-cache.js'
 import { setModelAliases, setPriceOverrides } from '../src/models.js'
 import { buildRecap, recapRange } from '../src/recap.js'
-import { createRecapServer } from '../src/recap-page.js'
+import { createRecapServer, RecapProgress } from '../src/recap-page.js'
 import type { ParsedApiCall, ProjectSummary, SessionSummary } from '../src/types.js'
 
 const NOW = new Date(2026, 11, 20, 13)
@@ -202,10 +202,25 @@ describe('the page', () => {
   })
 
   it('is served to this computer and not to a website that points its name here', async () => {
-    server = createRecapServer('<p>recap</p>')
+    const progress = new RecapProgress()
+    server = createRecapServer('<p>recap</p>', () => ({ reading: progress.reading }))
     await new Promise<void>(resolve => server!.listen(0, '127.0.0.1', resolve))
     expect(await get('/', '127.0.0.1')).toEqual([200, '<p>recap</p>'])
+    expect(await get('/state', '127.0.0.1')).toEqual([200, '{"reading":{"done":0,"total":0,"tools":[]}}'])
     expect(await get('/', 'evil.example')).toEqual([403, ''])
+    expect(await get('/state', 'evil.example')).toEqual([403, ''])
     expect(await get('/other', 'localhost')).toEqual([404, ''])
+  })
+
+  it('shows each tool once and keeps it read when the history is looked through again', () => {
+    const progress = new RecapProgress()
+    const look = (bytes: Record<string, number>) => progress.hear({ kind: 'providers', providers: ['claude', 'cursor', 'grok'], bytes })
+    look({ claude: 900, grok: 100 })
+    progress.hear({ kind: 'tick', provider: 'claude', done: 1, total: 2, bytes: { done: 450, total: 900 } })
+    progress.hear({ kind: 'provider', provider: 'grok', state: 'done' })
+    const tools = [{ id: 'claude', name: 'Claude', isRead: false }, { id: 'grok', name: 'Grok Build', isRead: true }]
+    expect(progress.reading).toEqual({ done: 550, total: 1000, tools })
+    look({})
+    expect(progress.reading).toEqual({ done: 0, total: 0, tools })
   })
 })

@@ -33,13 +33,13 @@ export async function desktop() {
   for (const tune of TUNES) {
     await page.click(`#tunes [data-tune=${tune}]`)
     await page.waitForFunction(() => parseFloat(document.querySelector('#bar i').style.width) > 0.5, null, { timeout: 10000 }).catch(() => {})
-    check(`plays ${tune}`, (await textOf('#play')) === 'Pause' && (await played()) > 0.5)
+    check(`plays ${tune}`, (await page.getAttribute('#play', 'aria-label')) === 'Pause' && (await played()) > 0.5)
   }
   const longest = Math.round(await page.evaluate(() => window.longest))
   check('answers while the music is made', longest < 250, `longest wait ${longest} ms`)
   await page.click('#tunes [data-tune=off]')
   await page.waitForTimeout(300)
-  check('plays on without music', (await textOf('#play')) === 'Pause')
+  check('plays on without music', (await page.getAttribute('#play', 'aria-label')) === 'Pause')
   await page.click('#play')
   const paused = await played()
   await page.waitForTimeout(300)
@@ -47,7 +47,7 @@ export async function desktop() {
   await page.click('#tunes [data-tune=house]')
   for (let i = 0; i < 3; i++) await page.click('#play')
   await page.waitForTimeout(400)
-  check('ends paused after three quick presses', (await textOf('#play')) === 'Play')
+  check('ends paused after three quick presses', (await page.getAttribute('#play', 'aria-label')) === 'Play')
 
   check('saves the picture', (await saved('#img')) === 'my-2026-with-ai.png')
   for (const style of STYLES) {
@@ -66,7 +66,7 @@ export async function desktop() {
 
   await page.click('#styles [data-style=ring]')
   await page.click('#nets [data-net=x]')
-  await page.click('#names button:nth-child(2)')
+  await page.click('#names [data-step="1"]')
   const titles = await page.$$eval('#who button', buttons => buttons.map(button => button.dataset.who))
   const card = () => page.evaluate(() => ['#cv', '#styles [data-style=ring] canvas'].map(canvas => document.querySelector(canvas).toDataURL()).join())
   const first = await card()
@@ -78,10 +78,10 @@ export async function desktop() {
   await page.click('#styles [data-style=city]')
   check('offers titles only with the ring', !(await page.isVisible('#who')))
 
-  await page.click('#names button:nth-child(1)')
+  await page.click('#names [data-step="-1"]')
   await page.fill('#text', 'my own words')
-  await page.click('#names button:nth-child(2)')
-  await page.click('#names button:nth-child(1)')
+  await page.click('#names [data-step="1"]')
+  await page.click('#names [data-step="-1"]')
   check('keeps own words', (await page.inputValue('#text')) === 'my own words')
   await page.fill('#text', 'a'.repeat(281))
   check('counts the characters', (await textOf('#count')) === '-1 characters left')

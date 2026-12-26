@@ -1,4 +1,5 @@
 import type { Film, FormatName, RecapData, StyleName, Title, TuneName } from '../types.js'
+import { FLAME } from '../film/flame.js'
 import { FORMATS } from '../film/formats.js'
 import { STYLES, draw } from '../film/index.js'
 import { makerOf, prepare } from '../film/prepare.js'
@@ -11,6 +12,7 @@ import { createPlayer } from './player.js'
 import { download, pictureFile } from './save.js'
 import { createSharePanel } from './share.js'
 import { createVideoMaker } from './video.js'
+import { waitForRecap } from './waiting.js'
 
 const FONTS = ['500 30px G', '700 100px G', '800 100px G']
 
@@ -27,12 +29,16 @@ function wished<T extends string>(name: string, choices: Record<T, unknown>) {
 }
 
 async function start() {
-  const data: RecapData = JSON.parse($('#data').textContent!)
+  $('#flame').setAttribute('d', FLAME)
+  const data: RecapData | null = JSON.parse($('#data').textContent!) ?? (await waitForRecap())
+  if (!data) return
   const { tools, model } = data.facts
   const shown = [...tools.top.map(([id]) => id), makerOf(model) ?? '']
   const [logos] = await Promise.all([loadLogos(shown), ...FONTS.map(font => document.fonts.load(font))])
   const facts = prepare(data, logos)
   const fileName = facts.title.toLowerCase().replaceAll(' ', '-') + '-with-ai'
+  $('main').hidden = false
+  $('header h1').textContent = document.title = facts.title.replace('My', 'Your') + ' with AI'
   const isPhone = matchMedia('(pointer: coarse) and (max-width: 620px)').matches
 
   let style = wished<StyleName>('style', STYLES) ?? 'ring'
@@ -50,9 +56,13 @@ async function start() {
   const player = createPlayer({
     canvas: $<HTMLCanvasElement>('#cv'),
     progress: $('#bar i'),
+    clock: $('#clock'),
     film,
     audio,
-    onChange: playing => ($('#play').textContent = playing ? 'Pause' : 'Play'),
+    onChange: playing => {
+      $('#play').classList.toggle('on', playing)
+      $('#play').ariaLabel = playing ? 'Pause' : 'Play'
+    },
     onProblem: problem => panel.note(messageOf(problem)),
   })
   const panel = createSharePanel({
@@ -68,7 +78,7 @@ async function start() {
   function show() {
     times = timetable(facts, TUNES[tuneNow()].bpm)
     $('#stage').style.setProperty('--shape', `${format.W}/${format.H}`)
-    $('#who').classList.toggle('off', style !== 'ring')
+    $('#titles').hidden = style !== 'ring' || facts.titles.length < 2
     choose('#who', 'who', facts.who.name)
     choose('#formats', 'format', format.key)
     choose('#styles', 'style', style)
@@ -126,12 +136,10 @@ async function start() {
     hint.textContent = ratio
     addButton('#formats', [name, hint], () => chooseFormat(key)).dataset.format = key
   }
-  if (facts.titles.length > 1) {
-    for (const title of facts.titles) {
-      const button = addButton('#who', [title.name], () => chooseTitle(title))
-      button.dataset.who = title.name
-      button.title = title.why
-    }
+  for (const title of facts.titles) {
+    const button = addButton('#who', [title.name], () => chooseTitle(title))
+    button.dataset.who = title.name
+    button.title = title.why
   }
   for (const key of Object.keys(STYLES) as StyleName[]) {
     const card = document.createElement('canvas')
