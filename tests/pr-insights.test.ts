@@ -149,6 +149,18 @@ afterEach(async () => {
 const sessionCost = (id: string) => projects.flatMap(p => p.sessions).find(s => s.sessionId === id)!.totalCostUSD
 
 describe('a run whose prompt names one PR outranks the carried pr-link', () => {
+  it('keeps the carried PR when two repositories have the same PR number', async () => {
+    const description = `Compare ${PR(42)} with https://github.com/other/repo/pull/42`
+    const child = projects.flatMap(p => p.sessions).find(s => s.sessionId === 'agent-aMulti')!
+    await writeFile(child.agentMetaPath!, JSON.stringify({ description }))
+
+    const { rows } = buildPrAttribution(projects)
+    const carried = rows.find(r => r.url === PR(24))!
+    expect(carried.runList).toContainEqual(expect.objectContaining({
+      description, link: 'carried', costUSD: child.totalCostUSD,
+    }))
+  })
+
   it('moves the #1729 and #1712 review runs off the stale #24 and keeps totals', () => {
     const { rows, totals } = buildPrAttribution(projects)
     const row = (n: number) => rows.find(r => r.url === PR(n))
@@ -243,6 +255,9 @@ describe('pr-signals command reading', () => {
     expect(namedPr('Apply review fixes to PRs 1689-1692')).toBe('multi')
     expect(namedPr('Review core library worker #22')).toBeNull()
     expect(namedPr('Scope-check PR 1478 and PR 1476')).toBe('multi')
+    expect(namedPr(`Compare https://github.com/other/repo/pull/42 with ${PR(42)}`)).toBe('multi')
+    expect(namedPr(`PR #42 https://github.com/GetAgentSeal/CodeBurn/pull/42 ${PR(42)}`))
+      .toEqual({ number: 42, repo: 'getagentseal/codeburn' })
   })
 })
 
