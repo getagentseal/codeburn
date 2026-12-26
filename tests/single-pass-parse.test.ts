@@ -76,6 +76,17 @@ afterEach(async () => {
 })
 
 describe('withSinglePassParse', () => {
+  it('shares a transient backfill inside the scope without retaining it afterwards', async () => {
+    const full = range(DAY_START, DAY_END)
+    await withSinglePassParse(full, async () => {
+      await parseAllSessions(full, 'all', { memoizeResult: false })
+      await parseAllSessions(range(DAY_START, MIDDAY), 'all')
+      expect(discoveries).toBe(1)
+    })
+    await parseAllSessions(full, 'all')
+    expect(discoveries).toBe(2)
+  })
+
   it('serves a narrower end from the declared parse, matching an unscoped parse of that range', async () => {
     const unscoped = shape(await parseAllSessions(range(DAY_START, MIDDAY)))
     clearSessionCache()

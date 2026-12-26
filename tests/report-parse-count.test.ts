@@ -3,16 +3,16 @@ import { mkdtemp, mkdir, writeFile, rm } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
 
-import { clearSessionCache, sessionMemoPublicationCount } from '../src/parser.js'
+import { clearSessionCache, parseAllSessions, sessionMemoPublicationCount } from '../src/parser.js'
+import { BACKFILL_DAYS, loadDailyCache } from '../src/daily-cache.js'
 import { buildDurablePeriod } from '../src/usage-aggregator.js'
 import { getPlanUsages } from '../src/plan-usage.js'
 import { savePlan } from '../src/config.js'
 import { getDateRange } from '../src/cli-date.js'
 import { setHome } from './setup/home.js'
 
-// `sessionMemoPublicationCount` ticks once per parse that actually ran the
-// pipeline; a memo, burst or single-pass hit never publishes. Counting it is
-// what makes this a parse-count assertion rather than a timing one.
+// Count publications by ordinary report parses. A memo, burst or single-pass
+// hit never publishes, and daily cache backfills are deliberately transient.
 const realParses = async (fn: () => Promise<unknown>): Promise<number> => {
   const before = sessionMemoPublicationCount()
   await fn()
@@ -60,12 +60,49 @@ afterEach(async () => {
   await rm(tmpDir, { recursive: true, force: true })
 })
 
-// A cold run additionally hydrates the durable daily cache off a lifetime
-// parse. Every count below is the steady state a user actually runs in.
+// A cold run additionally hydrates the durable daily cache from a backfill.
 const warmCaches = async (): Promise<void> => {
   const { range, label } = getDateRange('today')
   await buildDurablePeriod({ range, label }, { provider: 'all' })
 }
+
+describe('daily history backfill', () => {
+  function historyRange() {
+    const today = getDateRange('today').range.start
+    const start = new Date(today)
+    start.setDate(start.getDate() - BACKFILL_DAYS)
+    return { start, end: new Date(today.getTime() - 1) }
+  }
+
+  it('persists daily totals without retaining the full backfill as a report', async () => {
+    const range = historyRange()
+    const yesterday = new Date(range.end)
+    yesterday.setHours(12, 0, 0, 0)
+    const ts = yesterday.toISOString()
+    await writeFile(join(tmpDir, 'projects', 'parse-count-proj', 'sess-1.jsonl'), [
+      userLine(ts), asstLine('msg-history', ts),
+    ].join('\n') + '\n')
+
+    await warmCaches()
+    const cache = await loadDailyCache()
+    expect(cache.complete).toBe(true)
+    expect(cache.days).toMatchObject([{ calls: 1 }])
+
+    // A real report for exactly the backfilled range should have to publish
+    // its own result once. The next report should hit that ordinary memo.
+    const report = () => parseAllSessions(range, 'all')
+    expect(await realParses(report)).toBe(1)
+    expect(await realParses(report)).toBe(0)
+  })
+
+  it('preserves a matching report that was cached before the backfill', async () => {
+    const range = historyRange()
+    const report = () => parseAllSessions(range, 'all')
+    await report()
+    await warmCaches()
+    expect(await realParses(report)).toBe(0)
+  })
+})
 
 describe('parses per command', () => {
   it('report --period today --format json runs one parse for the period and one for the plan window', async () => {

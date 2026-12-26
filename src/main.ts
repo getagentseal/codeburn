@@ -2962,7 +2962,7 @@ program
         const cache = await ensureCacheHydrated(
           // Cache writer: seals whole days, gateway slice included (see
           // parseAllSessions' includeAggregateOnly).
-          range => parseAllSessions(range, 'all', { includeAggregateOnly: true }),
+          range => parseAllSessions(range, 'all', { includeAggregateOnly: true, memoizeResult: false }),
           aggregateProjectsIntoDays,
           getDailyCacheConfigHash(),
           isSessionHydrationComplete,

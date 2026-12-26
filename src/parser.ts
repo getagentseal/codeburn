@@ -7182,7 +7182,7 @@ export async function withSinglePassParse<T>(range: DateRange, fn: () => Promise
   }
 }
 
-function singlePassParse(dateRange: DateRange | undefined, providerFilter: string | undefined): Promise<ProjectSummary[]> | null {
+function singlePassParse(dateRange: DateRange | undefined, providerFilter: string | undefined, memoizeResult: boolean): Promise<ProjectSummary[]> | null {
   const scope = singlePassScope
   if (!scope || !dateRange) return null
   if (dateRange.start.getTime() !== scope.range.start.getTime()) return null
@@ -7194,7 +7194,7 @@ function singlePassParse(dateRange: DateRange | undefined, providerFilter: strin
   let parsed = scope.parses.get(key)
   if (!parsed) {
     const codexCacheDir = getCodeburnCacheDir()
-    parsed = withCodexCacheDirectory(codexCacheDir, () => parseAllSessionsInCacheScope(scope.range, providerFilter))
+    parsed = withCodexCacheDirectory(codexCacheDir, () => parseAllSessionsInCacheScope(scope.range, providerFilter, memoizeResult))
     scope.parses.set(key, parsed)
   }
   // The declared range itself is served verbatim, exactly as an unscoped run
@@ -7372,9 +7372,14 @@ export function aggregateOnlyCostUSD(projects: ProjectSummary[]): number {
 export function parseAllSessions(
   dateRange?: DateRange,
   providerFilter?: string,
-  opts?: { includeAggregateOnly?: boolean },
+  opts?: {
+    includeAggregateOnly?: boolean
+    /** Allow memo hits but skip publishing a new in-memory result for a one-off parse. */
+    memoizeResult?: boolean
+  },
 ): Promise<ProjectSummary[]> {
-  const parsed = parseAllSessionsUnfiltered(dateRange, providerFilter).then(applyCodexSessionNames).then(projects => applyClaudeIdentities(projects))
+  const parsed = parseAllSessionsUnfiltered(dateRange, providerFilter, opts?.memoizeResult ?? true)
+    .then(applyCodexSessionNames).then(projects => applyClaudeIdentities(projects))
   if (opts?.includeAggregateOnly === true) return parsed
   return parsed.then(projects => excludeAggregateOnlyProjects(projects, providerFilter))
 }
@@ -7400,14 +7405,14 @@ export async function readSessionsInMemory(providerName: string): Promise<Projec
   return parseProviderSources(providerName, sources, new Set(), await loadCache(undefined, true, providerName), undefined, undefined, false, true)
 }
 
-function parseAllSessionsUnfiltered(dateRange?: DateRange, providerFilter?: string): Promise<ProjectSummary[]> {
-  const scoped = singlePassParse(dateRange, providerFilter)
+function parseAllSessionsUnfiltered(dateRange: DateRange | undefined, providerFilter: string | undefined, memoizeResult: boolean): Promise<ProjectSummary[]> {
+  const scoped = singlePassParse(dateRange, providerFilter, memoizeResult)
   if (scoped) return scoped
   // Capture synchronously, before the first await. AsyncLocalStorage keeps all
   // Codex cache reads, dirty writes, and the final flush on this call-time
   // directory even if an embedding host changes the process env mid-parse.
   const codexCacheDir = getCodeburnCacheDir()
-  return withCodexCacheDirectory(codexCacheDir, () => parseAllSessionsInCacheScope(dateRange, providerFilter))
+  return withCodexCacheDirectory(codexCacheDir, () => parseAllSessionsInCacheScope(dateRange, providerFilter, memoizeResult))
 }
 
 function canServeCompleteSnapshot(cache: SessionCache, providerFilter?: string, sinceMs?: number): boolean {
@@ -7424,14 +7429,14 @@ export async function isCompleteSessionSnapshotAvailable(dateRange: DateRange, p
   return canServeCompleteSnapshot(diskCache, providerFilter, dateRange.start.getTime())
 }
 
-async function parseAllSessionsInCacheScope(dateRange?: DateRange, providerFilter?: string): Promise<ProjectSummary[]> {
+async function parseAllSessionsInCacheScope(dateRange: DateRange | undefined, providerFilter: string | undefined, memoizeResult: boolean): Promise<ProjectSummary[]> {
   // Anchor freshness before any config, cache, or session input is read. A
   // watched-root event that lands while this parse is in flight must remain
   // newer than the resulting memo instead of being blessed retroactively.
   const parseStartedAt = Date.now()
   const claudeDiscoveryRoots = await getClaudeConfigDirs()
-  const key = cacheKey(dateRange, providerFilter, claudeDiscoveryRoots)
-  const cached = sessionCache.get(key)
+  const lookupKey = cacheKey(dateRange, providerFilter, claudeDiscoveryRoots)
+  const cached = sessionCache.get(lookupKey)
   if (cached) {
     const age = Date.now() - cached.createdAt
     const coveredRange = cached.startMs !== undefined && cached.endMs !== undefined
@@ -7460,6 +7465,10 @@ async function parseAllSessionsInCacheScope(dateRange?: DateRange, providerFilte
     const reused = burstReuse(dateRange, burstSig)
     if (reused) return reused
   }
+
+  // A daily backfill consumes the tree once. Keep the normal disk refresh and
+  // hydration verdict on every path, but give it no key to publish under.
+  const key = memoizeResult ? lookupKey : null
 
   // Load only the month shards a query over `dateRange` can possibly report
   // on. Sessions whose every turn falls outside the range are dropped from the
@@ -7575,7 +7584,7 @@ type RunParseOptions = {
 /** Thin wrapper so every runParse call site heartbeats for its whole duration,
  *  including the paths that throw. See {@link startProgressKeepalive}. */
 async function runParse(
-  key: string,
+  key: string | null,
   diskCache: SessionCache,
   dateRange: DateRange | undefined,
   providerFilter: string | undefined,
@@ -7590,7 +7599,7 @@ async function runParse(
 }
 
 async function runParseInner(
-  key: string,
+  key: string | null,
   diskCache: SessionCache,
   dateRange: DateRange | undefined,
   providerFilter: string | undefined,
@@ -7887,7 +7896,7 @@ async function runParseInner(
   // A snapshot is an explicitly stale, source-unvalidated view. Publishing it
   // into either exact-key or burst reuse can suppress the reconciliation that
   // the mounted dashboard starts immediately afterward for the full TTL.
-  if (!snapshotOnly) {
+  if (!snapshotOnly && key !== null) {
     if (dateRange) setCachePutMeta({ startMs: dateRange.start.getTime(), endMs: dateRange.end.getTime(), sig: options.burstSig })
     cachePut(key, result, options.parseStartedAt)
   }

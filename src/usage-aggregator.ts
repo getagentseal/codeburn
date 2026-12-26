@@ -232,7 +232,7 @@ async function hydrateCache(): Promise<DailyCache> {
       // The cache writer seals whole days, gateway slice included: a past
       // day's aggregate row can never be fetched again, so the opt-in has to
       // work retroactively off what was stored.
-      (range) => parseAllSessions(range, 'all', { includeAggregateOnly: true }),
+      (range) => parseAllSessions(range, 'all', { includeAggregateOnly: true, memoizeResult: false }),
       aggregateProjectsIntoDays,
       getDailyCacheConfigHash(),
       // Never finalize the daily history off a partial (interrupted) session
