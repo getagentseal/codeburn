@@ -517,10 +517,14 @@ fn save_snapshots(all: &[Snapshot]) {
 
 fn record_snapshot(window_key: &str, percent: f64, resets_at: &str, now: SystemTime) {
     let mut all = load_snapshots();
-    match all
-        .iter_mut()
-        .find(|s| s.window_key == window_key && s.resets_at == resets_at)
-    {
+    let reset = parse_rfc3339(resets_at);
+    match all.iter_mut().find(|s| {
+        s.window_key == window_key
+            && match (parse_rfc3339(&s.resets_at), reset) {
+                (Some(stored), Some(reset)) => same_cycle(stored, reset),
+                _ => s.resets_at == resets_at,
+            }
+    }) {
         Some(existing) => {
             if percent > existing.percent {
                 existing.percent = percent;
@@ -547,14 +551,26 @@ fn previous_window_final(window_key: &str, current_resets_at: &str) -> Option<f6
         .iter()
         .filter(|s| s.window_key == window_key)
         .filter_map(|s| parse_rfc3339(&s.resets_at).map(|t| (t, s.percent)))
-        .filter(|(t, _)| *t < current)
+        .filter(|(t, _)| *t < current && !same_cycle(*t, current))
         .collect();
     let latest = priors.iter().map(|(t, _)| *t).max()?;
     priors
         .iter()
-        .filter(|(t, _)| *t == latest)
+        .filter(|(t, _)| same_cycle(*t, latest))
         .map(|(_, p)| *p)
         .fold(None, |acc: Option<f64>, p| Some(acc.map_or(p, |a| a.max(p))))
+}
+
+/// Claude's `resets_at` carries microseconds that change from one response to the next
+/// (`…T06:59:59.599658+00:00`, then `…T06:59:59.457220+00:00`), sometimes across a whole
+/// second, so two readings of one cycle rarely match as text or to the second. Resets this
+/// close together are one cycle.
+fn same_cycle(a: SystemTime, b: SystemTime) -> bool {
+    let gap = match a.duration_since(b) {
+        Ok(gap) => gap,
+        Err(err) => err.duration(),
+    };
+    gap.as_secs_f64() <= crate::quota_pace::SAME_CYCLE_TOLERANCE_SECS
 }
 
 // ---- time helpers (RFC 3339 without pulling in chrono) --------------------------------
@@ -627,7 +643,11 @@ fn civil_from_unix(secs: i64) -> (i64, i64, i64, i64, i64, i64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{freshest, parse_wsl_distros, read_credentials, tier_display, StoredCredentials};
+    use super::{
+        freshest, load_snapshots, parse_wsl_distros, previous_window_final, read_credentials,
+        record_snapshot, tier_display, StoredCredentials,
+    };
+    use std::time::SystemTime;
 
     fn creds(token: &str, expires_at: Option<f64>) -> StoredCredentials {
         StoredCredentials {
@@ -672,6 +692,48 @@ mod tests {
         assert!(read_credentials(&bad).is_err());
         assert!(read_credentials(&dir.join("missing.json")).unwrap().is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn snapshots_treat_a_jittering_reset_as_one_cycle() {
+        // Nothing else in this crate reads the variable, so setting it here races no test.
+        let previous = std::env::var_os("CODEBURN_CACHE_DIR");
+        let dir = std::env::temp_dir().join(format!("codeburn-plan-snapshots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::env::set_var("CODEBURN_CACHE_DIR", &dir);
+        let now = SystemTime::now();
+
+        // Last week's cycle, read twice: the API repeats the reset with new microseconds.
+        record_snapshot("seven_day", 40.0, "2026-07-03T06:59:59.599658+00:00", now);
+        record_snapshot("seven_day", 88.0, "2026-07-03T06:59:59.457220+00:00", now);
+        // This week's cycle, read three times, its microseconds crossing a whole second.
+        record_snapshot("seven_day", 2.0, "2026-07-10T06:59:59.912345+00:00", now);
+        record_snapshot("seven_day", 3.0, "2026-07-10T07:00:00.104512+00:00", now);
+        let current = "2026-07-10T07:00:00.231877+00:00";
+        record_snapshot("seven_day", 4.0, current, now);
+        // Two five-hour cycles back to back stay apart.
+        record_snapshot("five_hour", 70.0, "2026-07-10T02:00:00.5+00:00", now);
+        let five_hour_current = "2026-07-10T07:00:00.5+00:00";
+        record_snapshot("five_hour", 1.0, five_hour_current, now);
+
+        let weekly: Vec<f64> = load_snapshots()
+            .iter()
+            .filter(|s| s.window_key == "seven_day")
+            .map(|s| s.percent)
+            .collect();
+        let weekly_prior = previous_window_final("seven_day", current);
+        let five_hour_prior = previous_window_final("five_hour", five_hour_current);
+        match previous {
+            Some(value) => std::env::set_var("CODEBURN_CACHE_DIR", value),
+            None => std::env::remove_var("CODEBURN_CACHE_DIR"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // One entry per cycle, holding the highest reading of that cycle.
+        assert_eq!(weekly, vec![88.0, 4.0]);
+        // The prior cycle is last week, not an earlier reading of this week.
+        assert_eq!(weekly_prior, Some(88.0));
+        assert_eq!(five_hour_prior, Some(70.0));
     }
 
     #[test]
