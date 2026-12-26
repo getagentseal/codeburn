@@ -32,13 +32,11 @@
 "Romanian Leu" = "Leu roumain";
 "Russian Ruble" = "Rouble russe";
 "All" = "Tout";
-"Plan" = "Forfait";
 "Trend" = "Tendance";
 "Forecast" = "Prévision";
 "Calendar" = "Calendrier";
 "Pulse" = "Pouls";
 "Stats" = "Stats";
-"Optimize" = "Optimiser";
 "Today" = "Aujourd'hui";
 "7D" = "7j";
 "30D" = "30j";
@@ -50,18 +48,12 @@
 "6 Months" = "6 mois";
 "Lifetime" = "Total";
 
-/* MARK: Scope toggle */
-"Local" = "Local";
-"Combined" = "Combiné";
-
 /* MARK: Accent presets */
 "Ember" = "Braise";
 "Blue" = "Bleu";
 "Purple" = "Violet";
 "Pink" = "Rose";
 "Red" = "Rouge";
-"Orange" = "Orange";
-"Yellow" = "Jaune";
 "Green" = "Vert";
 "Graphite" = "Graphite";
 
@@ -70,12 +62,12 @@
 "Session identities are unavailable across devices." = "Les identités de session ne sont pas disponibles entre appareils.";
 "Session count unavailable" = "Nombre de sessions indisponible";
 "At least 1 session" = "Au moins 1 session";
-"At least %lld sessions" = "Au moins %lld sessions";
+"At least %@ sessions" = "Au moins %@ sessions";
 "1 session" = "1 session";
-"%lld sessions" = "%lld sessions";
+"%@ sessions" = "%@ sessions";
 "Unavailable" = "Indisponible";
-"≥%lld sess" = "≥%lld sess.";
-"%lld sess" = "%lld sess.";
+"≥%@ sess" = "≥%@ sess.";
+"%@ sess" = "%@ sess.";
 
 /* MARK: Quota windows and reset countdowns */
 "Connect" = "Connecter";
@@ -216,22 +208,17 @@
 
 /* MARK: Popover chrome, header, footer and banners */
 "This total may be incomplete." = "Ce total peut être incomplet.";
-"Claude config" = "Configuration Claude";
 "No %1$@ data for %2$@" = "Aucune donnée %1$@ pour %2$@";
 "Couldn't load %@" = "Impossible de charger %@";
 "Retry" = "Réessayer";
-"Loading %@…" = "Chargement de %@…";
 "Your AI Bill, Itemized" = "Votre facture IA, détaillée";
 "%1$@ over limit (%2$lld%%)" = "%1$@ au-delà de la limite (%2$lld%%)";
 "resets in %@" = "réinitialisation dans %@";
-"Change accent color" = "Changer la couleur d'accent";
 "Copy update command to clipboard" = "Copier la commande de mise à jour";
 "Enjoying CodeBurn?" = "Vous appréciez CodeBurn ?";
 "If it has been helping you, a star on GitHub would mean a lot. It keeps the project free and open." = "S'il vous est utile, une étoile sur GitHub nous ferait très plaisir. Elle aide le projet à rester gratuit et ouvert.";
 "Not now" = "Plus tard";
 "Star on GitHub" = "Ajouter une étoile sur GitHub";
-"CSV (folder)" = "CSV (dossier)";
-"JSON" = "JSON";
 "Export" = "Exporter";
 "Full Report" = "Rapport complet";
 
@@ -239,8 +226,6 @@
 "%@ call" = "%@ appel";
 "%@ calls" = "%@ appels";
 "Daily budget of %@ exceeded" = "Budget quotidien de %@ dépassé";
-"Combined unavailable · showing local" = "Combiné indisponible · affichage local";
-"Combined · %@" = "Combiné · %@";
 "Saved %@ with local models" = "%@ économisés avec des modèles locaux";
 "%1$lld of %2$lld devices" = "%1$lld appareil(s) sur %2$lld";
 "%@ · local" = "%@ · local";
@@ -254,14 +239,17 @@
 "%lld days" = "%lld jours";
 
 /* MARK: Provider tab strip and quota popover */
-"Show previous providers" = "Fournisseurs précédents";
-"Show next providers" = "Fournisseurs suivants";
 "Loading…" = "Chargement…";
+"Reading…" = "Lecture…";
+"Reading your sessions" = "Lecture de vos sessions";
+"Reading older days" = "Lecture des jours plus anciens";
+"%1$@ of %2$@" = "%1$@ sur %2$@";
+"Today works meanwhile." = "La vue Aujourd'hui fonctionne déjà.";
+"This happens only once. Next time CodeBurn opens in seconds." = "Cela n'arrive qu'une fois. La prochaine fois, CodeBurn s'ouvrira en quelques secondes.";
 "Sign in with `codex` (ChatGPT mode) to track quota." = "Connectez-vous via `codex` (mode ChatGPT) pour suivre le quota.";
 "Sign in to Claude Code to track quota." = "Connectez-vous à Claude Code pour suivre le quota.";
 "Sign in to track quota." = "Connectez-vous pour suivre le quota.";
 "%@ usage" = "Usage %@";
-"stale" = "obsolète";
 "retrying" = "nouvel essai";
 
 /* MARK: Activity section */
@@ -272,13 +260,10 @@
 
 /* MARK: Models section */
 "Models" = "Modèles";
-"Saved" = "Économisé";
 "Calls" = "Appels";
 "Tokens" = "Tokens";
 "%@ in" = "%@ entrée";
 "%@ out" = "%@ sortie";
-"%1$@ in · %2$@ out · %3$@ cache read" = "%1$@ entrée · %2$@ sortie · %3$@ lecture cache";
-"%@%% cache hit" = "%@%% de cache";
 "1 model unpriced, counted at $0 · %@ tokens" = "1 modèle non tarifé, compté à 0 $ · %@ tokens";
 "%1$lld models unpriced, counted at $0 · %2$@ tokens" = "%1$lld modèles non tarifés, comptés à 0 $ · %2$@ tokens";
 "~ estimated cost (priced from estimated tokens)" = "~ coût estimé (calculé à partir de jetons estimés)";
@@ -289,86 +274,25 @@
 /* MARK: Tooling section */
 "Tooling" = "Outillage";
 "Tools" = "Outils";
-"Skills & Agents" = "Compétences et agents";
-"MCP Servers" = "Serveurs MCP";
 
 /* MARK: Tips section */
-"Tips for you" = "Conseils pour vous";
-"%lld signals" = "%lld signaux";
-"Open Full Optimize" = "Ouvrir l'optimisation complète";
-"Cache hit at %lld%% — most prompts reuse cache" = "Cache touché à %lld%% — la plupart des prompts réutilisent le cache";
-"%lld%% one-shot — edits landing first try" = "%lld%% en un coup — les modifs passent du premier coup";
-"Spend down %lld%% vs last 7 days" = "Dépense en baisse de %lld%% sur 7 jours";
-"%lld-day usage streak" = "%lld jours d'usage consécutifs";
-"Spend up %lld%% vs prior 7 days" = "Dépense en hausse de %lld%% sur 7 jours";
-"Cache hit only %lld%% — paying for cold prompts" = "Cache touché à seulement %lld%% — vous payez des prompts froids";
-"%lld%% one-shot — lots of iteration" = "%lld%% en un coup — beaucoup d'itérations";
 "On pace for %1$@ this month (+%2$lld%% vs last)" = "En rythme pour %1$@ ce mois-ci (+%2$lld%% vs le précédent)";
-"What's working" = "Ce qui fonctionne";
-"What to improve" = "À améliorer";
-"Risks" = "Risques";
 
 /* MARK: Insight tabs (trend, calendar, forecast, pulse, stats, optimize, plan) */
 "Last %lld days" = "%lld derniers jours";
-"%1$@%% vs prior %2$lldd" = "%1$@%% vs %2$lldj précédents";
-"Avg/day" = "Moy./jour";
 "Peak" = "Pic";
 "Yesterday" = "Hier";
-"Total" = "Total";
 "%@ tokens" = "%@ tokens";
-"%1$@ on %2$@" = "%1$@ le %2$@";
-"Daily activity" = "Activité quotidienne";
-"%lld active days" = "%lld jours actifs";
-"Peak day" = "Jour de pointe";
-"Avg active" = "Moy. active";
-"Streak" = "Série";
 "%lldd" = "%lldj";
-"Mon" = "Lun";
-"Wed" = "Mer";
-"Fri" = "Ven";
-"Sun" = "Dim";
-"Daily detail" = "Détail quotidien";
-"Hover a day" = "Survolez un jour";
-"Future day" = "Jour futur";
-"No tracked usage" = "Aucun usage suivi";
 "%@: future day" = "%@ : jour futur";
 "%@: no tracked usage" = "%@ : aucun usage suivi";
 "%1$@: %2$@, %3$lld calls, %4$@ tokens" = "%1$@ : %2$@, %3$lld appels, %4$@ tokens";
-"Month-to-date" = "Depuis le début du mois";
 "On pace for" = "En rythme pour";
-"Avg/day (this wk)" = "Moy./jour (cette sem.)";
-"Last 7d" = "7 derniers jours";
-"no prior month" = "pas de mois précédent";
-"%1$@%% vs last month (%2$@)" = "%1$@%% vs mois dernier (%2$@)";
-"Cache hit" = "Cache touché";
-"Cost / session" = "Coût / session";
-"Cost/edit" = "Coût/modif";
-"%@/edit" = "%@/edit";
-"Save ~%1$@ / ~%2$@ tokens · 1 finding" = "Économie ~%1$@ / ~%2$@ tokens · 1 constat";
-"Save ~%1$@ / ~%2$@ tokens · %3$lld findings" = "Économie ~%1$@ / ~%2$@ tokens · %3$lld constats";
 "Favorite model" = "Modèle favori";
-"Active days (month)" = "Jours actifs (mois)";
 "Most active day" = "Jour le plus actif";
-"Peak day spend" = "Dépense du jour de pointe";
 "Sessions" = "Sessions";
-"Current streak" = "Série actuelle";
-"Longest streak" = "Plus longue série";
-"Tracked spend (last %lld days)" = "Dépense suivie (%lld derniers jours)";
-"Costliest session" = "Session la plus coûteuse";
-"Retry tax" = "Coût des réessais";
-"%1$lld retries across %2$lld retried edits" = "%1$lld réessais sur %2$lld modifs avec réessai";
-"%@ ret/edit" = "%@ réess./modif";
-"Hides session details" = "Masque les détails de session";
-"Shows session details" = "Affiche les détails de session";
 "Expanded" = "Développé";
 "Collapsed" = "Réduit";
-"  %lld call" = "  %lld appel";
-"  %lld calls" = "  %lld appels";
-"Potential savings" = "Économies potentielles";
-"%lld%% of spend" = "%lld%% de la dépense";
-"could be optimized" = "pourrait être optimisé";
-"Routing waste" = "Gaspillage de routage";
-"vs %1$@ @ %2$@/edit" = "vs %1$@ à %2$@/modif";
 "Connect Claude subscription" = "Connecter l'abonnement Claude";
 "CodeBurn will read your Claude Code credentials once. macOS will ask permission. After that, the live quota bar shows next to the Claude tab and updates automatically." = "CodeBurn lira vos identifiants Claude Code une seule fois. macOS demandera une autorisation. Ensuite, la barre de quota en direct s'affiche à côté de l'onglet Claude et se met à jour automatiquement.";
 "Reading Claude credentials..." = "Lecture des identifiants Claude…";
@@ -378,11 +302,6 @@
 "Reconnect Claude" = "Reconnecter Claude";
 "Your Claude session has expired. Open Claude Code in your terminal and type `/login`, then click Reconnect." = "Votre session Claude a expiré. Ouvrez Claude Code dans votre terminal et tapez `/login`, puis cliquez sur Reconnecter.";
 "Resets %@" = "Réinitialisation %@";
-"5-hour window" = "Fenêtre de 5 h";
-"7-day total" = "Total sur 7 j";
-"7-day Opus" = "Opus sur 7 j";
-"7-day Sonnet" = "Sonnet sur 7 j";
-"7-day %@" = "%@ sur 7 j";
 "Try Again" = "Réessayer";
 "Couldn't load plan data" = "Impossible de charger les données du forfait";
 "Connect ChatGPT subscription" = "Connecter l'abonnement ChatGPT";
@@ -393,9 +312,6 @@
 "ChatGPT temporarily unreachable. Retrying." = "ChatGPT temporairement injoignable. Nouvel essai.";
 "Reconnect Codex" = "Reconnecter Codex";
 "Your ChatGPT session has expired. Run `codex login` in your terminal, then click Reconnect." = "Votre session ChatGPT a expiré. Exécutez `codex login` dans votre terminal, puis cliquez sur Reconnecter.";
-"%@ window" = "Fenêtre %@";
-"Credits" = "Crédits";
-"Unlimited" = "Illimité";
 "Limit resets" = "Réinitialisation de la limite";
 "No Kimi Code credentials found" = "Aucun identifiant Kimi Code trouvé";
 "Sign in with the Kimi CLI first. Then click Try Again." = "Connectez-vous d'abord via la CLI Kimi. Puis cliquez sur Réessayer.";
@@ -454,10 +370,6 @@
    provider's own label or the generic horizon, both left verbatim. */
 "Show %@ usage" = "Afficher l'usage %@";
 "none running" = "aucune en cours";
-"Kimi Code" = "Kimi Code";
-"Gemini" = "Gemini";
-"Copilot" = "Copilot";
-"Antigravity" = "Antigravity";
 "1 running" = "1 en cours";
 "%lld running" = "%lld en cours";
 "%@ left" = "%@ restant";
@@ -496,6 +408,9 @@
 "Period" = "Période";
 "Scope" = "Portée";
 "Accent" = "Accent";
+"Window" = "Fenêtre";
+"Solid" = "Opaque";
+"Menu bar window" = "Fenêtre de la barre des menus";
 "Usage Refresh" = "Actualisation de l'usage";
 "Update every" = "Actualiser toutes les";
 "How often the menubar figure re-reads your local session data. Auto refreshes every 30 seconds while you're plugged in and backs off on battery; Manual only refreshes when you open the popover or click Refresh Now." = "Fréquence de relecture des données de session locales par le chiffre du menu bar. Auto actualise toutes les 30 s sur secteur et ralentit sur batterie ; Manuel n'actualise qu'à l'ouverture du popover ou via Actualiser maintenant.";
@@ -766,3 +681,147 @@
 "Choose the Claude config folder of the account, for example `~/.claude-work`." = "Choisissez le dossier de configuration Claude du compte, par exemple `~/.claude-work`.";
 "The usage reports read an added folder too." = "Les rapports d'usage lisent aussi un dossier ajouté.";
 "Update the CodeBurn CLI to add and name accounts." = "Mettez à jour la CLI CodeBurn pour ajouter et nommer des comptes.";
+
+/* MARK: Popover: header, total, notices and footer */
+"This Mac" = "Ce Mac";
+"All devices" = "Tous les appareils";
+"All accounts" = "Tous les comptes";
+"Which usage to count" = "Utilisation à compter";
+"Not available" = "Indisponible";
+"Choose days" = "Choisir des jours";
+"Copy" = "Copier";
+"Refresh" = "Actualiser";
+"Tables (CSV)" = "Tableaux (CSV)";
+"One file (JSON)" = "Un fichier (JSON)";
+"Show previous tools" = "Outils précédents";
+"Show next tools" = "Outils suivants";
+"No tool found on this Mac yet" = "Aucun outil trouvé sur ce Mac";
+"CodeBurn reads what your AI tools save on this Mac. Use one of them once and it appears here." = "CodeBurn lit ce que vos outils d'IA enregistrent sur ce Mac. Utilisez-en un une fois et il apparaît ici.";
+"Look again" = "Chercher à nouveau";
+"Nothing to show for %@" = "Rien à afficher pour %@";
+"Nothing used yet today" = "Rien utilisé aujourd'hui";
+"No data for %@" = "Aucune donnée pour %@";
+"Details appear with the first call." = "Les détails apparaissent au premier appel.";
+"Show the last 7 days" = "Afficher les 7 derniers jours";
+
+/* MARK: Popover: section icons and arranging */
+"Sections" = "Sections";
+"Limits" = "Limites";
+"Savings" = "Économies";
+"Pulls" = "PR";
+"Arrange sections" = "Organiser les sections";
+"Drag a line, or choose it and press the arrow keys. Sections with a pin are always open, in this order." = "Faites glisser une ligne, ou choisissez-la et utilisez les flèches. Les sections épinglées sont toujours ouvertes, dans cet ordre.";
+"Icons" = "Icônes";
+"Hidden" = "Masquées";
+"Every section is hidden." = "Toutes les sections sont masquées.";
+"nothing to show now" = "rien à afficher";
+"Keep open" = "Garder ouverte";
+"Stop keeping it open" = "Ne plus garder ouverte";
+"Keep %@ open" = "Garder %@ ouverte";
+"%@ stays open" = "%@ : reste ouverte";
+"%@ no longer stays open" = "%@ : ne reste plus ouverte";
+"Hide %@" = "Masquer %@";
+"Show %@" = "Afficher %@";
+"%@ hidden" = "%@ : masquée";
+"%@ is back" = "%@ : de retour";
+"%1$@, place %2$lld of %3$lld" = "%1$@, place %2$lld sur %3$lld";
+"%1$@, %2$@, place %3$lld of %4$lld" = "%1$@, %2$@, place %3$lld sur %4$lld";
+"Arrow keys move it, Delete hides it." = "Les flèches la déplacent, Suppr la masque.";
+"Original order" = "Ordre d'origine";
+
+/* MARK: Popover: color panel */
+"Color" = "Couleur";
+"Your own" = "Personnelle";
+"Strength and brightness" = "Intensité et luminosité";
+"Hue" = "Teinte";
+"Color code" = "Code couleur";
+"In light" = "En clair";
+"In dark" = "En sombre";
+"Adjusted, so it stays easy to read. The samples show the result." = "Ajustée pour rester lisible. Les exemples montrent le résultat.";
+
+/* MARK: Popover: limits */
+"Weekly" = "Semaine";
+"Daily" = "Jour";
+"%@ does not report any limits." = "%@ n'indique aucune limite.";
+"No limits reported." = "Aucune limite indiquée.";
+"The mark on a bar is an even pace. Times are until the reset." = "Le repère indique un rythme régulier. Les durées vont jusqu'à la remise à zéro.";
+"The mark on a bar is an even pace. Times are when it resets." = "Le repère indique un rythme régulier. Les heures sont celles de la remise à zéro.";
+"Used or left" = "Utilisé ou restant";
+"Time left or time of day" = "Temps restant ou heure";
+"Full in %@ at this pace" = "Plein dans %@ à ce rythme";
+"Credits remaining · %@" = "Crédits restants · %@";
+"Credits · Unlimited" = "Crédits · Illimité";
+
+/* MARK: Popover: trend, calendar and forecast */
+"Average" = "Moyenne";
+"per day" = "par jour";
+"per week" = "par semaine";
+"per active day" = "par jour actif";
+"%1$@ vs the %2$lld days before" = "%1$@ par rapport aux %2$lld jours précédents";
+"Last %lld weeks" = "%lld dernières semaines";
+"%1$@ to %2$@" = "%1$@ au %2$@";
+"Week of %@" = "Semaine du %@";
+"no usage" = "aucune utilisation";
+"Active days" = "Jours actifs";
+"of %lld" = "sur %lld";
+"by %@" = "d'ici le %@";
+"So far" = "Jusqu'ici";
+"Month to date" = "Depuis le début du mois";
+"Last 7 days" = "7 derniers jours";
+"Last month" = "Mois dernier";
+"so far" = "jusqu'ici";
+"on pace" = "prévision";
+"last month" = "mois dernier";
+
+/* MARK: Popover: pulse, stats, activity, models and tooling */
+"Read from cache" = "Lu depuis le cache";
+"Right first time" = "Bon du premier coup";
+"Cost per session" = "Coût par session";
+"Cost per edit, best" = "Coût par modif, le meilleur";
+"Cost per edit, worst" = "Coût par modif, le pire";
+"not known" = "inconnu";
+"nothing yet" = "rien encore";
+"Active days this month" = "Jours actifs ce mois-ci";
+"%1$lld of %2$lld" = "%1$lld sur %2$lld";
+"Cost on that day" = "Coût de ce jour";
+"Tracked spend" = "Dépenses suivies";
+"Projects" = "Projets";
+"Most expensive session" = "Session la plus chère";
+"%1$@ in · %2$@ out · %3$@ cache" = "%1$@ entrée · %2$@ sortie · %3$@ cache";
+"Pull requests are counted for all tools together." = "Les pull requests sont comptées pour tous les outils ensemble.";
+"See-through" = "Translucide";
+"Others" = "Autres";
+"%1$@ in · %2$@ out" = "%1$@ entrée · %2$@ sortie";
+"%1$@ in · %2$@ out · %3$@%% read from cache" = "%1$@ entrée · %2$@ sortie · %3$@%% lu depuis le cache";
+"%@ saved by running locally" = "%@ économisés en local";
+"Skills and agents" = "Compétences et agents";
+"MCP servers" = "Serveurs MCP";
+"1 use" = "1 utilisation";
+"%@ uses" = "%@ utilisations";
+
+/* MARK: Popover: savings */
+"Possible savings" = "Économies possibles";
+"the sections below count this Mac only" = "les sections ci-dessous ne comptent que ce Mac";
+"%@ of spend" = "%@ de la dépense";
+"Retries: %1$lld · edits retried: %2$lld" = "Réessais : %1$lld · modifications réessayées : %2$lld";
+"No limits connected yet." = "Aucune limite connectée.";
+"Reset since it was last read." = "Remise à zéro depuis la dernière lecture.";
+"Couldn't refresh. These figures are from %@." = "Actualisation impossible. Chiffres du %@.";
+"Other devices can't be reached. Showing this Mac." = "Autres appareils injoignables. Affichage de ce Mac.";
+"about %@ tokens" = "environ %@ tokens";
+"Also seen, not counted above" = "Vu aussi, non compté ci-dessus";
+"Seen in this period" = "Vu sur cette période";
+"Paid twice for retries" = "Payé deux fois en réessais";
+"%@ retries per edit" = "%@ réessais par modif";
+"A cheaper model would do" = "Un modèle moins cher suffirait";
+"compared with %1$@ at %2$@ per edit" = "par rapport à %1$@ à %2$@ par modif";
+"%@ per edit" = "%@ par modif";
+"Worth a look" = "À regarder";
+"Going well" = "Ce qui va bien";
+"All findings" = "Toutes les pistes";
+"%lld%% of what was sent came from cache" = "%lld%% des envois viennent du cache";
+"Only %lld%% of what was sent came from cache" = "Seulement %lld%% des envois viennent du cache";
+"%lld%% of edits were right the first time" = "%lld%% des modifs bonnes du premier coup";
+"Only %lld%% of edits were right the first time" = "Seulement %lld%% des modifs bonnes du premier coup";
+"Spend down %lld%% vs the 7 days before" = "Dépense en baisse de %lld%% par rapport aux 7 jours précédents";
+"Spend up %lld%% vs the 7 days before" = "Dépense en hausse de %lld%% par rapport aux 7 jours précédents";

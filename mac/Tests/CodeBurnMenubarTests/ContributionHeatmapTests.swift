@@ -92,8 +92,7 @@ struct ContributionHeatmapTests {
         #expect(contributionLevel(value: 100, maxValue: 100) == 4)
     }
 
-    @MainActor
-    @Test("computes total, active days, average, and current streak")
+    @Test("computes total, active days, average, and peak")
     func computesStats() {
         let weeks = buildContributionWeeks(
             from: [
@@ -111,7 +110,7 @@ struct ContributionHeatmapTests {
         #expect(stats.total == 12)
         #expect(stats.activeDays == 2)
         #expect(stats.avgActive == 6)
-        #expect(stats.currentStreak == 1)
-        #expect(stats.peakLabel.contains("Jun 3"))
+        #expect(stats.peak?.date == "2026-06-03")
+        #expect(stats.peak?.cost == 9)
     }
 }

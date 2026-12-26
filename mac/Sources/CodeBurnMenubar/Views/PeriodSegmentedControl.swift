@@ -5,56 +5,24 @@ struct PeriodSegmentedControl: View {
     @State private var showingCalendar = false
 
     var body: some View {
-        HStack(spacing: 1) {
-            ForEach(Period.allCases) { period in
-                let isActive = !store.isDayMode && store.selectedPeriod == period
-                Button {
-                    store.switchTo(period: period)
-                } label: {
-                    Text(period.displayLabel)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(isActive ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 4)
-                        .contentShape(Rectangle())
+        HStack(spacing: 6) {
+            PopoverSegments(
+                choices: Period.allCases.map { ($0, $0.displayLabel) },
+                selected: store.isDayMode ? nil : store.selectedPeriod
+            ) { store.switchTo(period: $0) }
+            Button { showingCalendar.toggle() } label: { PopoverIconView(icon: .calendar) }
+                .buttonStyle(SquareButtonStyle(tint: store.isDayMode ? Theme.brandAccent : nil, isOn: store.isDayMode || showingCalendar))
+                .help(L("Choose days"))
+                .accessibilityLabel(L("Choose days"))
+                .accessibilityAddTraits(store.isDayMode ? .isSelected : [])
+                .popover(isPresented: $showingCalendar, arrowEdge: .bottom) {
+                    CalendarPopover(isPresented: $showingCalendar)
+                        .environment(store)
                 }
-                .buttonStyle(.plain)
-                .background(
-                    RoundedRectangle(cornerRadius: 5)
-                        .fill(isActive ? Color(NSColor.windowBackgroundColor).opacity(0.85) : .clear)
-                        .shadow(color: .black.opacity(isActive ? 0.06 : 0), radius: 1, y: 0.5)
-                )
-            }
-
-            Button {
-                showingCalendar.toggle()
-            } label: {
-                Image(systemName: "calendar")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(store.isDayMode ? Theme.brandAccent : .secondary)
-                    .frame(width: 28)
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .background(
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(store.isDayMode ? Color(NSColor.windowBackgroundColor).opacity(0.85) : .clear)
-                    .shadow(color: .black.opacity(store.isDayMode ? 0.06 : 0), radius: 1, y: 0.5)
-            )
-            .popover(isPresented: $showingCalendar, arrowEdge: .bottom) {
-                CalendarPopover(isPresented: $showingCalendar)
-                    .environment(store)
-            }
         }
-        .padding(2)
-        .background(
-            RoundedRectangle(cornerRadius: 7)
-                .fill(Color.secondary.opacity(0.08))
-        )
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 10)
+        .padding(.leading, 16)
+        .padding(.trailing, 12)
+        .padding(.bottom, 12)
     }
 }
 
@@ -168,7 +136,7 @@ private struct CalendarPopover: View {
                         .padding(.vertical, 5)
                         .background(
                             RoundedRectangle(cornerRadius: 5)
-                                .fill(pending.isEmpty ? Color.secondary.opacity(0.3) : Theme.brandAccent)
+                                .fill(pending.isEmpty ? Color.secondary.opacity(0.3) : Theme.brandAccentFill)
                         )
                 }
                 .buttonStyle(.plain)
@@ -178,6 +146,7 @@ private struct CalendarPopover: View {
             .padding(.bottom, 10)
         }
         .frame(width: cellSize * 7 + 24)
+        .popoverGround()
         .onAppear {
             pending = store.selectedDays
             if let first = store.selectedDays.sorted().first,
@@ -200,7 +169,7 @@ private struct CalendarPopover: View {
 
     private var canGoForward: Bool {
         let nextMonth = calendar.date(byAdding: .month, value: 1, to: displayMonth) ?? displayMonth
-        return calendar.startOfDay(for: nextMonth) <= calendar.startOfDay(for: Date())
+        return calendar.compare(nextMonth, to: Date(), toGranularity: .month) != .orderedDescending
     }
 
     private var selectionSummary: String {
@@ -301,12 +270,12 @@ private struct DayCellView: View {
         if isFuture { return Color.secondary.opacity(0.25) }
         if isSelected { return .white }
         if !cell.isCurrentMonth { return Color.secondary.opacity(0.4) }
-        if isToday { return Theme.brandAccent }
+        if isToday { return Theme.brandAccentText }
         return .primary
     }
 
     private var backgroundColor: Color {
-        if isSelected { return Theme.brandAccent }
+        if isSelected { return Theme.brandAccentFill }
         return .clear
     }
 }

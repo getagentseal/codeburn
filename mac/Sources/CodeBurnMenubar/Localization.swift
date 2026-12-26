@@ -18,7 +18,7 @@ import Observation
 ///
 /// # Keys are the English copy
 ///
-/// The key *is* the English string (`"Refresh Now"`, `"%lld sessions"`), so
+/// The key *is* the English string (`"Refresh Now"`, `"%@ sessions"`), so
 /// English stays the development language: a key with no translation renders
 /// as correct English rather than a visible identifier, and `en.lproj` is an
 /// identity table kept only so the bundle advertises `en` as a localization

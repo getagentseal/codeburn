@@ -18,7 +18,7 @@ import Foundation
 /// - A child with nothing to do for `idleSeconds` retires and gives its memory
 ///   back; the next request respawns it lazily through `ensureStarted()`.
 actor ServeConnection {
-    static let shared = ServeConnection()
+    static let shared = ServeConnection(reading: .shared)
 
     typealias ProcessFactory = ([String], QualityOfService) -> Process
     typealias TimeoutSleep = @Sendable (UInt64) async throws -> Void
@@ -54,6 +54,8 @@ actor ServeConnection {
     private var requestSilence: [Int: UInt64] = [:]
     private var timeoutOwners: [Int: Process] = [:]
     private var responseBytes: [Int: Int] = [:]
+    private var meter = ReadingMeter()
+    private var toldAt = -Double.infinity
     private var deaths = 0
     private var buffer = Data()
     private var receivedTerminalResponse = false
@@ -66,6 +68,7 @@ actor ServeConnection {
     private let timeoutSleep: TimeoutSleep
     private let terminationGraceSleep: TimeoutSleep
     private let idleSleep: TimeoutSleep
+    private let reading: SessionReading?
     private let idleSeconds: Double
     private let responseLimitBytes: Int
     private let pidFile: URL
@@ -136,7 +139,8 @@ actor ServeConnection {
         idleSeconds: Double = ServeConnection.configuredIdleSeconds(),
         idleSleep: @escaping TimeoutSleep = { nanoseconds in
             try await Task<Never, Never>.sleep(nanoseconds: nanoseconds)
-        }
+        },
+        reading: SessionReading? = nil
     ) {
         self.pidFile = pidFile
         self.makeProcess = makeProcess
@@ -144,6 +148,7 @@ actor ServeConnection {
         self.terminationGraceSleep = terminationGraceSleep
         self.idleSeconds = idleSeconds
         self.idleSleep = idleSleep
+        self.reading = reading
         precondition(responseLimitBytes > 0)
         self.responseLimitBytes = responseLimitBytes
     }
@@ -411,6 +416,16 @@ actor ServeConnection {
         armSilenceTimer(id: id, nanoseconds: nanoseconds)
     }
 
+    /// A large history writes hundreds of lines a second, more than anyone sees.
+    private func tellReading(_ progress: String) {
+        meter.hear(progress)
+        let now = OutputActivity.now()
+        guard let reading, now - toldAt >= 0.2 else { return }
+        toldAt = now
+        let amount = meter.amount
+        Task { @MainActor in reading.hear(amount) }
+    }
+
     private func requestTimedOut(id: Int) {
         guard let child = timeoutOwners.removeValue(forKey: id) else { return }
         requestTimeouts.removeValue(forKey: id)
@@ -647,17 +662,19 @@ actor ServeConnection {
             }
             guard let id = object["id"] as? Int,
                   responseBytes[id] != nil else { return }
-            // Desktop asks serve to stream cold-scan stderr as progress frames.
-            // Menubar has no progress UI, but must leave the request pending
-            // until the terminal response arrives if such a frame is emitted.
+            // The request stays pending until its terminal response arrives.
             if let progress = object["progress"] as? String {
                 // Proof of life for a request still being worked on: restart its
                 // silence window. A terminal frame does not need this - it
                 // cancels the timers outright a few lines down.
                 touchRequest(id: id)
                 guard accountResponseBytes(Data(progress.utf8).count, id: id, child: child) else { return }
+                tellReading(progress)
                 return
             }
+            meter = ReadingMeter()
+            toldAt = -Double.infinity
+            if let reading { Task { @MainActor in reading.end() } }
             let succeeded = object["ok"] as? Bool == true
             let payload = succeeded
                 ? (object["output"] as? String)
