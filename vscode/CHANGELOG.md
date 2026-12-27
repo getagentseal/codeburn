@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.5
+
+- Bundles CodeBurn CLI 0.10.0.
+- The dashboard has the pages of the new desktop app: Today, Overview, Breakdown, Sessions, Pull requests, Optimize, Compare, Results and Plans. Each says in a sentence what the numbers mean.
+- A session opens step by step with the reasons for its cost, also for Codex and Grok Build.
+- Cursor, Cursor Agent and Grok Build are one tool, Grok Build.
+- The first start after this update reads your session history once more, and past days can change.
+
 ## 1.0.4
 
 - Bundles CodeBurn CLI 0.9.29.

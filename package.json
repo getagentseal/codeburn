@@ -1,6 +1,6 @@
 {
   "name": "codeburn",
-  "version": "0.9.29",
+  "version": "0.10.0",
   "description": "See where your AI spend goes - by task, tool, model, and project",
   "mcpName": "io.github.getagentseal/codeburn",
   "type": "module",
