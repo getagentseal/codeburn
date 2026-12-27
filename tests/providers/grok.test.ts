@@ -513,6 +513,7 @@ describe('grok provider - unified log', () => {
     await mkdir(join(tmpDir, 'logs'), { recursive: true })
     await writeFile(join(tmpDir, 'logs', 'unified.jsonl'), [
       logLine('AuthManager::new', undefined, '2026-07-28T09:59:59.000Z', { result: 'ok' }),
+      'null',
       ...lines,
     ].join('\n') + '\n')
   }

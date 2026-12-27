@@ -4,9 +4,11 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { getDateRange } from '../src/cli-date.js'
+import { currentTzKey, DAILY_CACHE_VERSION, loadDailyCache, saveDailyCache, toDateString, type DailyEntry } from '../src/daily-cache.js'
 import { HistoryReader } from '../src/history-reader.js'
 import { isSessionHydrationComplete, parseAllSessions } from '../src/parser.js'
 import type { ProjectSummary } from '../src/types.js'
+import { getDailyCacheConfigHash } from '../src/usage-aggregator.js'
 
 vi.mock('../src/parser.js', async original => ({ ...await original<typeof import('../src/parser.js')>(), parseAllSessions: vi.fn(), isSessionHydrationComplete: vi.fn() }))
 
@@ -124,6 +126,26 @@ describe('a history that cannot be read', () => {
     } finally { vi.useRealTimers() }
   })
 
+  it('holds something new when only the time a model took became known', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 5, 10, 12) })
+    try {
+      const reading = (activeDurationMs: number) => [{ projectPath: '/w/app', sessions: [{ sessionId: 'one', turns: [], modelBreakdown: { gpt: { calls: 1, activeDurationMs } } }] }] as unknown as ProjectSummary[]
+      parse.mockResolvedValue(reading(0))
+      const reader = new HistoryReader(() => {}, () => false, true)
+      await reader.start()
+      const lookAfter = async (projects: ProjectSummary[]): Promise<number> => {
+        parse.mockResolvedValue(projects)
+        vi.setSystemTime(Date.now() + 10 * 60_000)
+        await reader.catchUp()
+        return reader.state.version
+      }
+      const { version } = reader.state
+      expect(await lookAfter(reading(0))).toBe(version)
+      expect(await lookAfter(reading(900))).toBe(version + 1)
+      reader.close()
+    } finally { vi.useRealTimers() }
+  })
+
   it('says that something is missing when a tool could not be read, and looks again', async () => {
     isComplete.mockReturnValue(false)
     const reader = open()
@@ -138,5 +160,54 @@ describe('a history that cannot be read', () => {
     expect(parse.mock.calls.length).toBe(looked + 1)
     vi.useRealTimers()
     reader.close()
+  })
+
+  describe('and the days that are saved', () => {
+    const daysAgo = (days: number): Date => { const at = new Date(); at.setHours(12, 0, 0, 0); at.setDate(at.getDate() - days); return at }
+    const saved = (days: number, calls: number): DailyEntry => ({
+      date: toDateString(daysAgo(days)), cost: calls, savingsUSD: 0, calls, sessions: 1, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
+      editTurns: 0, oneShotTurns: 0, models: {}, categories: {}, providers: { codex: { calls, cost: calls, savingsUSD: 0 } },
+    })
+    const found = (days: number, calls: number): ProjectSummary => {
+      const timestamp = daysAgo(days).toISOString(), usage = { inputTokens: 1, outputTokens: 1, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, webSearchRequests: 0 }
+      const assistantCalls = Array.from({ length: calls }, (_, i) => ({ provider: 'codex', model: 'gpt', usage, costUSD: 1, tools: [], mcpTools: [], skills: [], hasAgentSpawn: false, hasPlanMode: false, speed: 'standard', timestamp, bashCommands: [], deduplicationKey: `${days} ${i}` }))
+      const turns = [{ userMessage: '', timestamp, sessionId: `${days}`, category: 'coding', retries: 0, hasEdits: false, assistantCalls }]
+      return { project: 'app', projectPath: '/w/app', totalCostUSD: calls, totalApiCalls: calls, sessions: [{ sessionId: `${days}`, project: 'app', firstTimestamp: timestamp, lastTimestamp: timestamp, totalCostUSD: calls, apiCalls: calls, turns, mcpInventory: [] }] } as unknown as ProjectSummary
+    }
+    const save = (days: DailyEntry[], other = {}) => saveDailyCache({
+      version: DAILY_CACHE_VERSION, savingsConfigHash: getDailyCacheConfigHash(), tzKey: currentTzKey(), lastComputedDate: days.at(-1)!.date, days, complete: true, watermarkTrusted: true, ...other,
+    })
+    const callsOf = (days: DailyEntry[]) => Object.fromEntries(days.map(day => [day.date, day.calls]))
+
+    it('never lets one shrink because a log of it is gone, whichever part is read first', async () => {
+      await save([saved(3, 12)])
+      parse.mockResolvedValue([found(3, 6), found(1, 2)])
+      const reader = open()
+      await reader.start()
+      const days = { [toDateString(daysAgo(3))]: 12, [toDateString(daysAgo(1))]: 2 }
+      expect(callsOf((await reader.dailyCache()).days)).toEqual(days)
+      expect(callsOf((await loadDailyCache()).days)).toEqual(days)
+      reader.close()
+    })
+
+    it('are in what it answers from the first part on, but not written before everything is read', async () => {
+      await save([saved(3, 12)])
+      parse.mockResolvedValueOnce([found(1, 2)]).mockRejectedValue(new Error('the disk is full'))
+      const reader = open()
+      await reader.start()
+      expect(callsOf((await reader.dailyCache()).days)).toEqual({ [toDateString(daysAgo(3))]: 12, [toDateString(daysAgo(1))]: 2 })
+      expect(await loadDailyCache()).toMatchObject({ complete: true, lastComputedDate: toDateString(daysAgo(3)) })
+      reader.close()
+    })
+
+    it('are not called finished while a tool could not be read', async () => {
+      await save([saved(3, 12)])
+      isComplete.mockReturnValue(false)
+      parse.mockResolvedValue([found(3, 6)])
+      const reader = open()
+      await reader.start()
+      expect(await loadDailyCache()).toMatchObject({ complete: false, lastComputedDate: toDateString(daysAgo(3)), days: [{ calls: 12 }] })
+      reader.close()
+    })
   })
 })

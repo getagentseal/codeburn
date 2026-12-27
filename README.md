@@ -87,7 +87,7 @@ The same numbers are in your browser with `codeburn web`, and in the terminal wi
 
 Every number in the app is clickable. Click today's total and you land on Sessions, one row per session with its project, its model, its tokens and its cost. Click a row and you get the turns inside it, so you can see which part of the work was expensive.
 
-On the Spend page the same money is cut four ways, by project, by git branch, by model and by task. The branch view adds up every session you ran while you were on that branch, so you get the cost of a feature.
+On the Breakdown page the same money is split by project, work folder, git branch, model, kind of work or account. The branch split adds up every session you ran while you were on that branch, so you get the cost of a feature.
 
 Compare periods puts two date ranges side by side and shows the difference. Use it after you change something, a model or a workflow or a prompt, to find out whether the change actually cost less.
 
@@ -348,14 +348,14 @@ Run `codeburn optimize`. It reads the last 30 days of sessions and your `~/.clau
 <details>
 <summary><strong>Which sessions burn the most, and why?</strong></summary>
 
-The desktop Overview lists the five most expensive sessions, and Sessions in the terminal sorts all of them by cost. Click one in the app and you land on Sessions with the drawer open on it: project, models, tokens, and the per-model, per-category, per-branch and per-day split of that one session. `codeburn sessions` is the same list in the terminal. `codeburn optimize` flags sessions that cost more than twice their own project's average. The drawer usually shows the cause, such as one model doing most of the work or one category taking most of the turns. See [Drill-through](docs/drill-through.md).
+The Sessions page in the desktop app and in the terminal sorts all of them by cost. Open one and it shows its prompts with their steps, models, time and cost, and the reasons it cost what it did. `codeburn sessions` is the same list in the terminal. `codeburn optimize` flags sessions that cost more than twice their own project's average. The session page usually shows the cause, such as one model doing most of the work or one category taking most of the turns. See [Drill-through](docs/drill-through.md).
 
 </details>
 
 <details>
 <summary><strong>My agent spent an hour on a five-minute task. Where did the money go?</strong></summary>
 
-Open that session in the Sessions drawer for the per-turn cost, then run `codeburn context` and pick it from the list. `codeburn context` prints what filled the context window: `assistant` split into text, reasoning and tool calls with a row per tool, `user` split into text, images and compaction summaries, and `tool` with the `tool-result` total, which is usually the biggest line. It also counts how many compactions happened, which is the usual sign of an hour spent re-reading. The block sizes are estimated from character counts. The exact context figure comes from the last call's reported usage, and the output labels it as such.
+Open that session on the Sessions page for the cost of each prompt, then run `codeburn context` and pick it from the list. `codeburn context` prints what filled the context window: `assistant` split into text, reasoning and tool calls with a row per tool, `user` split into text, images and compaction summaries, and `tool` with the `tool-result` total, which is usually the biggest line. It also counts how many compactions happened, which is the usual sign of an hour spent re-reading. The block sizes are estimated from character counts. The exact context figure comes from the last call's reported usage, and the output labels it as such.
 
 </details>
 
@@ -369,21 +369,21 @@ Run `codeburn compare`, or press `c` in the dashboard, to put two models side by
 <details>
 <summary><strong>Which project costs the most, and which branch inside it?</strong></summary>
 
-Open the Spend page and pick a project in the By branch panel. Each branch row shows its cost, calls, tokens, distinct sessions and activity window, attributed turn by turn, so a session that switched branches lands on both rows with its own slice instead of counting twice. From the terminal the same report is `codeburn spend --format branch-json`. Branch is recorded per turn by Claude Code and by almost nothing else, so the coverage note under the rows splits the project three ways: spend on named branches, spend before a branch was recorded, and spend from tools that carry no branch at all. See [Spend by branch](docs/by-branch.md).
+Open the Breakdown page and split it by branch. Each branch has its cost, attributed turn by turn, so a session that switched branches lands on both rows with its own slice instead of counting twice. From the terminal the same report is `codeburn spend --format branch-json`. Not every tool records the branch. The report splits a project three ways: spend on named branches, spend before a branch was recorded, and spend from tools that carry no branch at all. See [Spend by branch](docs/by-branch.md).
 
 </details>
 
 <details>
 <summary><strong>Do my subagents cost more than they save?</strong></summary>
 
-`codeburn sessions --by-work-unit` gives one row per orchestration root with its delegated children folded underneath, so the parent and its fan-out read as one number. `codeburn models --by-agent` splits each model's spend by the Claude subagent that drove it, with main sessions and other tools bucketed under `main`. The dashboard has a Claude Agent Types panel with calls and cost per agent type, and Delegation is one of the task categories. CodeBurn tells you what the fan-out cost. Whether the same work would have been cheaper in one long session is not something it can measure.
+`codeburn sessions --by-work-unit` gives one row per orchestration root with its delegated children folded underneath, so the parent and its fan-out read as one number. `codeburn models --by-agent` splits each model's spend by the Claude subagent that drove it, with main sessions and other tools bucketed under `main`. The app's Breakdown page splits the cost by helper, with the runs and cost of each kind, and Delegation is one of the task categories. CodeBurn tells you what the fan-out cost. Whether the same work would have been cheaper in one long session is not something it can measure.
 
 </details>
 
 <details>
 <summary><strong>What did that pull request cost me?</strong></summary>
 
-The app has a Pull requests page, and `codeburn sessions --by-pr` is the same report in the terminal. It groups spend by the PR links your sessions recorded, and expanding a row takes you to the sessions behind it. Turns that touched more than one PR contribute their share to each, so the rows are not an exclusive split, and spend tied to no PR is labeled rather than hidden. The links come from what the session wrote down, so CodeBurn never calls GitHub and never checks whether the PR merged. For that part, `codeburn yield` correlates sessions with commits and sorts the spend into productive, reverted, not merged yet and no commit, and the Overview's Cost per outcome panel shows cost per commit and cost per productive session. The desktop app works yield out only when you press the button on that panel. See [Yield](docs/yield.md).
+The app has a Pull requests page, and `codeburn sessions --by-pr` is the same report in the terminal. It groups spend by the PR links your sessions recorded, and expanding a row takes you to the sessions behind it. Turns that touched more than one PR contribute their share to each, so the rows are not an exclusive split, and spend tied to no PR is labeled rather than hidden. The links come from what the session wrote down, so CodeBurn never calls GitHub and never checks whether the PR merged. For that part, `codeburn yield` correlates sessions with commits and sorts the spend into productive, reverted, not merged yet and no commit, and the app's Results page shows what a merged pull request cost and how many of the lines your sessions wrote are still in your code. See [Yield](docs/yield.md).
 
 </details>
 
@@ -399,7 +399,7 @@ The dollar figure is what your tokens would have cost at API rates. It is not an
 <details>
 <summary><strong>I keep hitting my 5-hour or weekly limit. Can I see it coming?</strong></summary>
 
-`codeburn quota` asks each provider how much of your plan is left, signing the request with the credential that tool already stores on your machine. For Claude that is a 5-hour row and a weekly row, each with a percentage used and a reset time, shown as `42% used · resets in 3h 20m` on the Plans page's Live quota panel. The Capacity Dock carries the same reading, and the macOS menu bar can carry a second line with quota remaining and its countdown. The macOS menu bar and the Windows tray also forecast when a window runs out, from the recent pace. Elsewhere you get how full the window is and when it clears.
+`codeburn quota` asks each provider how much of your plan is left, signing the request with the credential that tool already stores on your machine. For Claude that is a 5-hour row and a weekly row, each with a percentage used and a reset time, shown as `42% used · resets in 3h 20m` on the Plans page. The Capacity Dock carries the same reading, and the macOS menu bar can carry a second line with quota remaining and its countdown. The macOS menu bar and the Windows tray also forecast when a window runs out, from the recent pace. Elsewhere you get how full the window is and when it clears.
 
 </details>
 
@@ -443,7 +443,7 @@ Run `codeburn context` and pick a session. It works for Claude Code, Codex and G
 <details>
 <summary><strong>How often does my agent actually get it right first try?</strong></summary>
 
-The one-shot rate. It is the One-shot figure on the app's Overview, a column in the dashboard's activity table, and a per-model row in `codeburn compare`. A retry is counted when the same file is edited again after a shell command ran in between, which is the shape of an edit that did not work. Editing a different file after a shell step is not a retry. Coding at 90% means nine edit turns in ten needed no second pass. File-level tracking works for Claude, Codex and Goose. Other tools fall back to tool names, so their figure is rougher. See [How it works](docs/how-it-works.md).
+The one-shot rate. It is "Edits without rework" on the app's Compare page, a column in the dashboard's activity table, and a per-model row in `codeburn compare`. A retry is counted when the same file is edited again after a shell command ran in between, which is the shape of an edit that did not work. Editing a different file after a shell step is not a retry. Coding at 90% means nine edit turns in ten needed no second pass. File-level tracking works for Claude, Codex and Goose. Other tools fall back to tool names, so their figure is rougher. See [How it works](docs/how-it-works.md).
 
 </details>
 

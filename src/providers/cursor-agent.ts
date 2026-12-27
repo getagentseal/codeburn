@@ -909,7 +909,7 @@ export function createCursorAgentProvider(baseDirOverride?: string, ideDbPathOve
     const ids = name === TRANSCRIPTS_DIR ? [] : await readdir(join(projectsDir, name, TRANSCRIPTS_DIR)).catch(() => [])
     let folder: string | null = null
     for (const id of ids) {
-      const store = stores.get(id)
+      const store = stores.get(transcriptId(id) ?? id)
       if (store && (folder = readStoreFolder(store))) break
     }
     folder ??= temporaryFolderOf(name)

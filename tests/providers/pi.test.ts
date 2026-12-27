@@ -708,6 +708,11 @@ describe('pi provider - usage entries', () => {
     expect(usage.deduplicationKey).not.toBe(calls.find(c => c !== usage)!.deduplicationKey)
   })
 
+  it('leaves out a usage entry whose model is not a name', async () => {
+    const damaged = JSON.stringify({ ...JSON.parse(usageEntry({ id: 'use-0', kind: 'cache_warm', cost: 0 })), model: { id: 'claude-sonnet-4-5' } })
+    expect(await parseLines([sessionMeta(), damaged, assistantMessage({})])).toHaveLength(1)
+  })
+
   it('counts a usage entry that only wrote cache', async () => {
     const calls = await parseLines([sessionMeta(), usageEntry({ id: 'use-2', kind: 'cache_warm', cacheRead: 0, cacheWrite: 12000 })])
 

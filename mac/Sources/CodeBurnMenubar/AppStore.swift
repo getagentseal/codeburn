@@ -79,7 +79,13 @@ final class AppStore {
     var menuPopoverVisible = false
     var activeScope: MenubarScope { effectiveSelectedScope }
 
+    /// Other devices only tell their total over all tools.
     private var effectiveSelectedScope: MenubarScope {
+        selectedProvider == .all ? badgeScope : .local
+    }
+
+    /// The menu bar figure is over all tools, whichever one the window shows.
+    private var badgeScope: MenubarScope {
         selectedDays.count > 1 ? .local : selectedScope
     }
 
@@ -491,7 +497,7 @@ final class AppStore {
     /// (cold start, or the peer is unreachable) — the badge then falls back to
     /// the local figure, exactly like the popover.
     var menubarBadgeCombined: CombinedUsageTotals? {
-        guard effectiveSelectedScope == .combined else { return nil }
+        guard badgeScope == .combined else { return nil }
         return cache[menubarCombinedKey]?.payload.combined?.combined
     }
 
@@ -513,7 +519,7 @@ final class AppStore {
     @discardableResult
     func refreshMenubarBadge(period: Period, force: Bool = false, qualityOfService: QualityOfService = .userInitiated) async -> Bool {
         async let local = refreshQuietly(period: period, force: force, qualityOfService: qualityOfService)
-        guard effectiveSelectedScope == .combined else { return await local }
+        guard badgeScope == .combined else { return await local }
         async let combined = refreshQuietly(
             key: PayloadCacheKey(scope: .combined, period: period, provider: .all, day: nil, claudeConfigSourceId: selectedClaudeConfigSourceId),
             includeOptimize: false,
@@ -809,8 +815,6 @@ final class AppStore {
         if provider != .all && provider != .claude {
             selectedClaudeConfigSourceId = nil
         }
-        // Other devices only tell their total over all tools.
-        if provider != .all { selectedScope = .local }
         startInteractiveSelectionRefresh()
     }
 

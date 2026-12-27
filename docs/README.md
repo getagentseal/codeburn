@@ -5,7 +5,7 @@ One line per file in this directory, recursively.
 ## docs/
 
 - [architecture.md](architecture.md) — A map of the codebase.
-- [by-branch.md](by-branch.md) — The Spend view in CodeBurn Desktop has a By branch panel: pick a project and see where its AI spend went, per git branch, with the recorded worktrees and the individual sessions behind each branch.
+- [by-branch.md](by-branch.md) — The Breakdown page in CodeBurn Desktop splits the cost by branch, and `codeburn spend` gives the same in full, with the recorded worktrees and the sessions behind each branch.
 - [cli.md](cli.md) — Every CodeBurn command and keyboard shortcut, plus the report-focused flags for filtering, JSON output, and diagnosing detection.
 - [compare-cohorts.md](compare-cohorts.md) — The classic Compare view answers "how do these two models differ across my whole history?" by aggregating everything each model ever did.
 - [compare-periods.md](compare-periods.md) — Compare two date ranges side by side and see exactly what drove the change in usage and cost.

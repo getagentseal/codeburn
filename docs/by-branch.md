@@ -1,10 +1,10 @@
 # Spend by branch and worktree
 
-The Spend view in CodeBurn Desktop has a **By branch** panel: pick a project and
-see where its AI spend went — per git branch, with the recorded worktrees and
-the individual sessions behind each branch.
+The Breakdown page in CodeBurn Desktop splits the cost by **Branch** and by
+**Work folder**. Click a branch to see its projects, models and kinds of work, or
+to open the sessions behind it. `codeburn spend` gives the same in full.
 
-## What each branch row shows
+## What the report knows of each branch
 
 - **Cost** attributed turn by turn. A session that switched branches mid-way
   (for example `feat/auth` → `fix/parser`) contributes each turn's cost to the
@@ -14,15 +14,14 @@ the individual sessions behind each branch.
   reasoning, cache read, cache write) summed from the same turns.
 - **Distinct sessions** and the **activity window** (first–last attributed call
   in the selected range).
-- Expanding a row shows the **recorded worktrees** (from the session's
-  provider-recorded working directory — the worktree path itself, not today's
-  checkout) and each session's contribution. Click a session to inspect its
-  real detail: id, provider, working directory, models, tokens, activity.
+- The **recorded worktrees** (from the session's provider-recorded working
+  directory — the worktree path itself, not today's checkout) and each
+  session's contribution.
 
 ## Coverage (the fine print, kept visible)
 
-Branch metadata is captured per turn and, today, only Claude transcripts carry
-it. The coverage note under the rows therefore splits the project's spend:
+Not every tool records the branch of a turn. The report therefore splits the
+project's spend:
 
 - **On branches** — spend attributed to named branches.
 - **Unknown, before first branch** — spend inside a branch-bearing session that
@@ -30,17 +29,16 @@ it. The coverage note under the rows therefore splits the project's spend:
   range still carries forward into the range; only spend that genuinely
   predates every recorded branch lands here. It is *Unknown*, never relabeled
   as `main`.
-- **No branch data** — spend from sessions that never recorded a branch
-  (non-Claude sources). Listed with the providers and session count.
+- **No branch data** — spend from sessions that never recorded a branch.
+  Listed with the providers and session count.
 
 A session on several branch rows counts **once** in the distinct-session total
 (rows overlap; they are not summed). Costs do reconcile: known + unknown +
 no-branch-data equals the project's total in-range spend.
 
-The lens always respects the period, provider, and calendar range selected at
-the top of the window; the project picker narrows the display (choose *All
-projects* to see every project's branches, labeled `project / branch`, so two
-projects that both have a `main` never merge).
+The page respects the days and filters selected at the top of the window. A
+branch is shown with its project, so two projects that both have a `main` never
+merge.
 
 ## CLI
 

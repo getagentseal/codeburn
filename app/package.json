@@ -1,7 +1,7 @@
 {
   "name": "codeburn-desktop",
   "private": true,
-  "version": "0.9.29",
+  "version": "0.10.0",
   "description": "CodeBurn Desktop — Electron app fed by the codeburn CLI",
   "main": "dist/electron/main.js",
   "scripts": {
@@ -11,7 +11,7 @@
     "dev": "npm run build:electron && concurrently -k -n vite,electron -c cyan,magenta \"vite\" \"wait-on tcp:127.0.0.1:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron .\"",
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "stage-cli": "npm --prefix .. run build:cli && node scripts/stage-cli.mjs",
+    "stage-cli": "npm --prefix .. run build:cli && npm --prefix .. run build:recap && node scripts/stage-cli.mjs",
     "stage-menubar": "node scripts/stage-menubar.mjs --target nsis",
     "stage-menubar:store": "node scripts/stage-menubar.mjs --target appx",
     "package": "npm run stage-cli && npm run build && electron-builder --mac",
@@ -204,6 +204,7 @@
         "unity7",
         "browser-support",
         "network",
+        "network-bind",
         "gsettings",
         "opengl",
         {
