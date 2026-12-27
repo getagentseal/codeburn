@@ -1717,8 +1717,9 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       const stepCalls = new Map<string, { name: string; step?: ToolStep; started?: number; scriptSteps?: ToolStep[]; stdin?: string }>()
       // Commands still running, by the id their stdin writes name.
       const execSessions = new Map<string, ToolStep>()
-      // Patches whose lines a classic patch event already counted.
-      const patchEndIds = new Set<string>()
+      // Patches whose lines are counted: a classic patch event and a file
+      // change item can record the same one, in either order.
+      const countedPatchIds = new Set<string>()
       // Steps of code-mode scripts waiting for the item that completes them,
       // oldest first, one queue per item kind (commands, MCP calls) so an
       // item never scans steps of the other kind.
@@ -1884,7 +1885,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             queue.head++
           }
         }
-        if (kind === 'Edit' && !(id && patchEndIds.has(id))) {
+        if (kind === 'Edit' && !(id && countedPatchIds.has(id))) {
+          if (id) countedPatchIds.add(id)
           const changes = item['changes']
           const lines = item['lines'] as CodexFileChangeLines | undefined
             ?? (changes && typeof changes === 'object' && !Array.isArray(changes) ? codexFileChangeLines(changes) : undefined)
@@ -2618,7 +2620,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           openToolStarts.clear()
           stepCalls.clear()
           execSessions.clear()
-          patchEndIds.clear()
+          countedPatchIds.clear()
           scriptQueues = { Bash: { entries: [], head: 0 }, mcp: { entries: [], head: 0 } }
           openScriptEdits = []
           openDirectEdits = new Set()
@@ -2859,13 +2861,15 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         if (entry.type === 'event_msg' && entry.payload?.type === 'patch_apply_end') {
           const patchStep = pushTool('Edit')
           const p = entry.payload as Record<string, unknown>
-          if (typeof p['call_id'] === 'string') patchEndIds.add(p['call_id'])
+          const patchId = typeof p['call_id'] === 'string' ? p['call_id'] : undefined
+          const counted = patchId !== undefined && countedPatchIds.has(patchId)
+          if (patchId !== undefined) countedPatchIds.add(patchId)
           const changes = p['changes']
           const changesObj = typeof changes === 'object' && changes ? changes as Record<string, unknown> : {}
           const filePaths = Object.keys(changesObj)
           // A declined patch never ran. A failed one may have written files
           // before it stopped, so its lines still count.
-          const applied = p['status'] !== 'declined'
+          const applied = !counted && p['status'] !== 'declined'
           if (filePaths.length > 0) {
             for (const fp of filePaths) {
               pendingToolSequence.push([{ tool: 'Edit', file: fp }])
@@ -2881,7 +2885,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           }
           // Only an explicit failure counts; a missing `success` is treated as ok.
           if (p['success'] === false) {
-            pendingEditFailed++
+            if (!counted) pendingEditFailed++
             patchStep.cause = 'failure'
           }
           continue
