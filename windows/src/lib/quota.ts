@@ -122,13 +122,13 @@ export function resetLine(gauge: Gauge, now = Date.now()): { text: string; runsO
   return { text: resetsIn(gauge.window.resetsAt, now), runsOut: false }
 }
 
-/// "48m", "3h" or "2d": one unit fits the smallest rail. Minutes match the hover card; hours and
-/// days round up, so the wait is never shown shorter than it is.
+/// Match the hover card for waits of a day or more. Keep shorter waits compact.
 function waitLabel(ms: number): string {
+  if (ms >= MS_PER_DAY) return resetDuration(ms)
   const minutes = Math.max(1, Math.floor(ms / 60_000))
   if (minutes < 60) return `${minutes}m`
   const hours = Math.ceil(minutes / 60)
-  return hours < 24 ? `${hours}h` : `${Math.ceil(hours / 24)}d`
+  return hours < 24 ? `${hours}h` : '1d'
 }
 
 export function pct(value: number): number {
@@ -137,10 +137,13 @@ export function pct(value: number): number {
 
 export function resetsIn(iso: string | undefined, now = Date.now()): string {
   if (!iso) return ''
-  const seconds = (new Date(iso).getTime() - now) / 1000
-  if (Number.isNaN(seconds)) return ''
-  if (seconds < 60) return 'now'
-  const minutes = Math.floor(seconds / 60)
+  return resetDuration(Date.parse(iso) - now)
+}
+
+function resetDuration(ms: number): string {
+  if (Number.isNaN(ms)) return ''
+  if (ms < 60_000) return 'now'
+  const minutes = Math.floor(ms / 60_000)
   const hours = Math.floor(minutes / 60)
   const days = Math.floor(hours / 24)
   if (days > 0) return `${days}d ${hours % 24}h`
