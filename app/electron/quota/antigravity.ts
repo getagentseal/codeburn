@@ -25,6 +25,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
+import { accountMarker } from './account'
 import { CliError, isExecutableFile, searchDirs, spawnCli } from '../cli'
 import { fraction, sanitizeError } from './security'
 import type { QuotaProvider, QuotaWindow } from './types'
@@ -53,7 +54,8 @@ export type AntigravityDeps = {
   platform: string
 }
 
-const execFileAsync: ExecFileFn = promisify(execFile)
+const run = promisify(execFile)
+const execFileAsync: ExecFileFn = (file, args) => run(file, args, { windowsHide: true })
 
 function postLocal(port: number, tls: boolean, pathName: string, body: string, csrf?: string): Promise<{ status: number; text: string } | null> {
   return new Promise(resolve => {
@@ -279,6 +281,11 @@ export function decodeAntigravityStatus(body: unknown): QuotaWindow[] {
   return windows
 }
 
+function accountFromStatus(body: unknown): { account?: string; accountName?: string } {
+  const email = (body as Record<string, any> | null)?.userStatus?.email
+  return { account: accountMarker(email), accountName: typeof email === 'string' ? email : undefined }
+}
+
 function planFromStatus(body: unknown): string | null {
   const data = body && typeof body === 'object' ? body as Record<string, any> : {}
   // userTier is the Google subscription; planStatus.planInfo.planName says "Pro" even on the free tier.
@@ -287,7 +294,7 @@ function planFromStatus(body: unknown): string | null {
   return plan ? plan.trim() : null
 }
 
-async function probePort(deps: AntigravityDeps, port: number, csrf?: string): Promise<{ windows: QuotaWindow[]; planLabel: string | null } | null> {
+async function probePort(deps: AntigravityDeps, port: number, csrf?: string): Promise<{ windows: QuotaWindow[]; planLabel: string | null; account?: string; accountName?: string; partial: boolean } | null> {
   const body = JSON.stringify({})
   for (const tls of [true, false]) {
     const summary = await deps.request(port, tls, SUMMARY_PATH, body, csrf)
@@ -296,7 +303,10 @@ async function probePort(deps: AntigravityDeps, port: number, csrf?: string): Pr
     const status = await deps.request(port, tls, STATUS_PATH, body, csrf)
     const parsed = status?.status === 200 ? parseJson(status.text) : null
     const windows = summaryWindows.length > 0 ? summaryWindows : decodeAntigravityStatus(parsed)
-    if (windows.length > 0) return { windows, planLabel: planFromStatus(parsed) }
+    // Without the status there is no account; without the summary the windows go by other names. A server
+    // that has no summary at all says so (404, or 501 for an unknown method) and always answers this way.
+    const partial = parsed === null || !summary || (summary.status >= 500 && summary.status !== 501)
+    if (windows.length > 0) return { windows, planLabel: planFromStatus(parsed), ...accountFromStatus(parsed), partial }
     // Plain HTTP sent to a TLS port logs a handshake error in agy's own terminal.
     if (summary || status) return null
   }
@@ -342,16 +352,20 @@ async function readThroughCli(deps: AntigravityDeps): Promise<QuotaProvider> {
   return row?.available === false ? { ...empty('terminalFailure'), footerLines: [NO_LIMITS] } : empty('transientFailure')
 }
 
-export async function fetchAntigravityQuota(deps: Partial<AntigravityDeps> = {}): Promise<QuotaProvider> {
+type AntigravityAnswer = { quota: QuotaProvider; account?: string; accountName?: string; partial?: boolean }
+
+export async function fetchAntigravityQuota(deps: Partial<AntigravityDeps> = {}): Promise<AntigravityAnswer> {
   const resolved = { ...defaults, ...deps }
   const local = await readLocalServer(resolved)
-  return local.connection === 'connected' || !resolved.hasAgy() ? local : readThroughCli(resolved)
+  if (local.quota.connection === 'connected' || !resolved.hasAgy()) return local
+  // It names no account and can be minutes old, so it is shown but not kept.
+  return { quota: await readThroughCli(resolved), partial: true }
 }
 
-async function readLocalServer(resolved: AntigravityDeps): Promise<QuotaProvider> {
+async function readLocalServer(resolved: AntigravityDeps): Promise<AntigravityAnswer> {
   try {
     const candidates = await discoverCandidates(resolved)
-    if (candidates.length === 0) return empty('disconnected')
+    if (candidates.length === 0) return { quota: empty('disconnected') }
     for (const candidate of candidates) {
       const ports = await listeningPorts(resolved, candidate.pid)
       if (candidate.extPort !== undefined && !ports.includes(candidate.extPort)) ports.push(candidate.extPort)
@@ -360,18 +374,23 @@ async function readLocalServer(resolved: AntigravityDeps): Promise<QuotaProvider
         if (found) {
           const windows = [...found.windows].sort((a, b) => b.percent - a.percent)
           return {
-            provider: 'antigravity', connection: 'connected',
-            primary: windows[0] ?? null,
-            details: windows,
-            planLabel: found.planLabel,
-            footerLines: [],
+            quota: {
+              provider: 'antigravity', connection: 'connected',
+              primary: windows[0] ?? null,
+              details: windows,
+              planLabel: found.planLabel,
+              footerLines: [],
+            },
+            account: found.account,
+            accountName: found.accountName,
+            partial: found.partial,
           }
         }
       }
     }
-    return empty('disconnected')
+    return { quota: empty('disconnected') }
   } catch (error) {
     console.warn(`Antigravity quota unavailable: ${sanitizeError(error)}`)
-    return empty('transientFailure')
+    return { quota: empty('transientFailure') }
   }
 }

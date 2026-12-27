@@ -102,7 +102,7 @@ describe('ZCode usage decode', () => {
     expect(quota.planLabel).toBe('Pro')
     expect(quota.details.map(row => row.label)).toEqual(['5-hour', 'Weekly'])
     expect(quota.details.map(row => row.percent)).toEqual([0.15, 0.03])
-    expect(quota.primary).toEqual({ label: 'Weekly', percent: 0.03, resetsAt: '2026-09-20T10:13:47.973Z' })
+    expect(quota.primary).toEqual({ label: 'Weekly', percent: 0.03, resetsAt: '2026-09-20T10:13:47.973Z', windowSeconds: 604_800 })
     expect(quota.footerLines).toEqual(['Source: Z.ai Coding Plan'])
   })
 
@@ -111,7 +111,7 @@ describe('ZCode usage decode', () => {
       data: { limits: [{ type: 'TOKENS_LIMIT', unit: '3', number: '5', usage: '2000', currentValue: '500', nextResetTime: '1800000000' }] },
     })
     if (quota === null || quota === 'rejected') throw new Error('expected a decoded provider')
-    expect(quota.details).toEqual([{ label: '5-hour', percent: 0.25, resetsAt: '2027-01-15T08:00:00.000Z' }])
+    expect(quota.details).toEqual([{ label: '5-hour', percent: 0.25, resetsAt: '2027-01-15T08:00:00.000Z', windowSeconds: 18_000 }])
   })
 
   it('reads an authentication code in the body as a rejection', () => {

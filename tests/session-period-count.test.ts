@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { DailyEntry } from '../src/daily-cache.js'
 import type { ProjectSummary, SessionSummary } from '../src/types.js'
+import { mergeProjectSplits } from '../src/parser.js'
+import { foldedSessionRows, rowFinder } from '../src/sessions-report.js'
 import {
   buildPayloadProjects,
   uniqueCanonicalSessionCount,
@@ -44,6 +46,7 @@ function session(opts: {
         reasoningTokens: 0,
         costUSD: opts.cost,
         cacheCostUSD: 0,
+        deduplicationKey: opts.id,
       }],
     }],
   } as SessionSummary
@@ -124,6 +127,18 @@ describe('buildPayloadProjects session counts', () => {
     expect(rows[0]!.sessions).toBe(1)
     expect(rows[0]!.sessionCountBasis).toBe('partial')
     expect(rows[0]!.sessionDetails).toHaveLength(1)
+  })
+
+  it('also says how many rows of the session list are behind a project, where helpers are part of the session that started them', () => {
+    const helper = (id: string) => ({ ...session({ id, project: 'vault', cost: 1 }), lineage: { role: 'child' as const, evidence: 'provider-recorded' as const, parentSessionId: 'main' } } as SessionSummary)
+    const live = [liveRow(path, [session({ id: 'main', project: 'vault', cost: 1 }), helper('h1'), helper('h2'), session({ id: 'other', project: 'vault', cost: 1 })])]
+    const rowOf = rowFinder(foldedSessionRows(mergeProjectSplits(live)))
+    expect(buildPayloadProjects(live, null, '/Users/synthetic', null, undefined, rowOf)[0]).toMatchObject({ sessions: 4, listedSessions: 2 })
+    expect(buildPayloadProjects(live, null, '/Users/synthetic')[0]).not.toHaveProperty('listedSessions')
+    // Only saved days know this project: how many it had, but not how the list would show them.
+    const gone = buildPayloadProjects([], [cacheDay('2026-09-02', 1, 0.006, path)], '/Users/synthetic', undefined, undefined, rowOf)[0]
+    expect(gone).toMatchObject({ sessions: 1 })
+    expect(gone).not.toHaveProperty('listedSessions')
   })
 
   it('same-provider distinct session ids stay two', () => {

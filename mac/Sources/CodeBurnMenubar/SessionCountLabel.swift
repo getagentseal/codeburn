@@ -13,17 +13,17 @@ enum SessionCountLabel {
     static func text(sessions: Int, basis: String?) -> String {
         if !isExact(basis) {
             if sessions <= 0 { return combinedText }
-            return sessions == 1 ? L("At least 1 session") : L("At least %lld sessions", sessions)
+            return sessions == 1 ? L("At least 1 session") : L("At least %@ sessions", sessions.asThousandsSeparated())
         }
-        return sessions == 1 ? L("1 session") : L("%lld sessions", sessions)
+        return sessions == 1 ? L("1 session") : L("%@ sessions", sessions.asThousandsSeparated())
     }
 
     static func compact(sessions: Int, basis: String?) -> String {
         if !isExact(basis) {
             if sessions <= 0 { return L("Unavailable") }
-            return L("≥%lld sess", sessions)
+            return L("≥%@ sess", sessions.asThousandsSeparated())
         }
-        return L("%lld sess", sessions)
+        return L("%@ sess", sessions.asThousandsSeparated())
     }
 
     static func averageText(_ value: Double?, basis: String?, format: (Double) -> String) -> String {

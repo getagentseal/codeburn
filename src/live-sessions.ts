@@ -17,6 +17,10 @@ export const LIVE_WINDOW_SECONDS = 600
 /// of MB and this runs on every payload build; the fields we want (last model,
 /// last usage, current branch) all sit at the end.
 export const TAIL_BYTES = 256 * 1024
+/// Holds the first timestamp of a transcript, also behind a long first prompt.
+const HEAD_BYTES = 64 * 1024
+/// How far another computer's clock may be ahead.
+const AHEAD_MS = 60_000
 
 export type LiveSession = {
   id: string
@@ -43,8 +47,12 @@ export type LiveSession = {
   idleSeconds: number
 }
 
+/// The tools whose files show that a session is live. Nothing is known about the others.
+export const LIVE_TOOLS = ['claude', 'kimicode']
+
 export type LiveSessionsBlock = {
   windowSeconds: number
+  tools: string[]
   sessions: LiveSession[]
 }
 
@@ -53,6 +61,8 @@ export type LiveSessionInput = {
   provider: string
   claudeConfigSourceId?: string
   project: string
+  /// What a project filter goes by: the folder, and the name the tool keeps it under.
+  folder?: { project: string; projectPath?: string }
   branch: string | null
   model: string | null
   contextTokens: number | null
@@ -73,7 +83,8 @@ export function buildLiveSessions(
   const isLive = (ms: number) => ms > 0 && nowMs - ms <= windowMs
   // A session working through a sub-agent leaves its own transcript untouched
   // for as long as that agent runs, so its sub-agents count as its activity.
-  const activityOf = (input: LiveSessionInput) => Math.max(input.lastActivityMs, ...input.subagentActivityMs)
+  // A date still to come is that of a copied file, or of a wrong clock.
+  const activityOf = (input: LiveSessionInput) => Math.max(0, ...[input.lastActivityMs, ...input.subagentActivityMs].filter(ms => ms <= nowMs + AHEAD_MS))
   const sessions = inputs
     .filter(input => isLive(activityOf(input)))
     .map(input => ({
@@ -90,7 +101,7 @@ export function buildLiveSessions(
       idleSeconds: Math.max(0, Math.round((nowMs - activityOf(input)) / 1000)),
     }))
     .sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt))
-  return { windowSeconds, sessions }
+  return { windowSeconds, tools: LIVE_TOOLS, sessions }
 }
 
 async function readTail(filePath: string, maxBytes: number): Promise<string> {
@@ -104,6 +115,20 @@ async function readTail(filePath: string, maxBytes: number): Promise<string> {
     const text = buffer.toString('utf8')
     // A mid-file start almost certainly lands inside a line; drop that fragment.
     return start > 0 ? text.slice(text.indexOf('\n') + 1) : text
+  } finally {
+    await handle.close()
+  }
+}
+
+/// When the first line with a time was written: a copied or restored file is younger than its session.
+async function firstWritten(filePath: string): Promise<number> {
+  const handle = await open(filePath, 'r').catch(() => null)
+  if (!handle) return NaN
+  try {
+    const { buffer, bytesRead } = await handle.read(Buffer.alloc(HEAD_BYTES), 0, HEAD_BYTES, 0)
+    return Date.parse(/"timestamp":"([^"]{20,32})"/.exec(buffer.toString('utf8', 0, bytesRead))?.[1] ?? '')
+  } catch {
+    return NaN
   } finally {
     await handle.close()
   }
@@ -252,16 +277,17 @@ export async function collectLiveSessionInputs(
   type PendingSidechain = { sessionId: string; mtimeMs: number; path: string; sourceId: string }
   const pendingSidechains: PendingSidechain[] = []
 
-  const toInput = (scan: ScannedFile, times: FileTimes, fallbackProject: string): LiveSessionInput => ({
+  const toInput = async (scan: ScannedFile, times: FileTimes, fallbackProject: string): Promise<LiveSessionInput> => ({
     id: scan.sessionId,
     provider: 'claude',
     claudeConfigSourceId: times.sourceId,
     project: scan.cwd ? basename(scan.cwd) : fallbackProject,
+    folder: { project: basename(dirname(times.path)), projectPath: scan.cwd },
     branch: scan.branch,
     model: scan.model,
     contextTokens: scan.contextTokens,
     contextWindow: scan.contextWindow,
-    startedMs: times.birthtimeMs,
+    startedMs: Math.min(times.birthtimeMs, await firstWritten(times.path) || Infinity),
     lastActivityMs: times.mtimeMs,
     subagentActivityMs: [],
   })
@@ -289,7 +315,7 @@ export async function collectLiveSessionInputs(
       pendingSidechains.push({ sessionId: scan.sessionId, mtimeMs: file.mtimeMs, path: file.path, sourceId: file.sourceId })
       continue
     }
-    inputs.set(scan.sessionId, toInput(scan, file, basename(file.path).replace(/\.jsonl$/, '')))
+    inputs.set(scan.sessionId, await toInput(scan, file, basename(file.path).replace(/\.jsonl$/, '')))
   }
 
   // Claude writes the PARENT session id into every sidechain line, so the scan's
@@ -393,10 +419,12 @@ export async function collectKimicodeInputs(
       ? 0
       : (await stat(join(sessionDir, 'state.json')).catch(() => null))?.birthtimeMs ?? 0
     const tail = await kimicodeTail(join(sessionDir, 'agents', 'main', 'wire.jsonl'))
+    const cwd = state.cwd || state.workDir, project = projectFromWorkDir(cwd || '', basename(dirname(sessionDir)))
     inputs.push({
       id: basename(sessionDir).replace(/^session_/, ''),
       provider: 'kimicode',
-      project: projectFromWorkDir(state.cwd || state.workDir || '', basename(dirname(sessionDir))),
+      project,
+      folder: { project, projectPath: cwd },
       branch: null,
       model: tail.model,
       contextTokens: tail.contextTokens,
@@ -410,9 +438,10 @@ export async function collectKimicodeInputs(
 }
 
 export async function collectLiveSessions(
+  shown: (folder: { project: string; projectPath?: string }) => boolean = () => true,
   nowMs: number = Date.now(),
   windowSeconds: number = LIVE_WINDOW_SECONDS,
 ): Promise<LiveSessionsBlock> {
-  const inputs = await collectLiveSessionInputs(nowMs, windowSeconds)
+  const inputs = (await collectLiveSessionInputs(nowMs, windowSeconds)).filter(({ project, folder }) => shown(folder ?? { project }))
   return buildLiveSessions(inputs, nowMs, windowSeconds)
 }

@@ -186,6 +186,13 @@ describe('Codex quota', () => {
 })
 
 describe('Copilot quota', () => {
+  it('says when the allowance starts again, where the answer has the date', () => {
+    const quota_snapshots = { premium_interactions: { percent_remaining: 12 } }
+    expect(decodeCopilotUsage({ quota_snapshots, quota_reset_date: '2027-01-01' }).primary?.resetsAt).toBe('2027-01-01T00:00:00.000Z')
+    expect(decodeCopilotUsage({ quota_snapshots, quota_reset_date: '2027-01-01', quota_reset_date_utc: '2027-01-01T00:00:00.000Z' }).primary?.resetsAt).toBe('2027-01-01T00:00:00.000Z')
+    for (const quota_reset_date of [undefined, null, '', 'soon']) expect(decodeCopilotUsage({ quota_snapshots, quota_reset_date }).primary?.resetsAt).toBeNull()
+  })
+
   it('turns remaining-percent snapshots into used windows', () => {
     const quota = decodeCopilotUsage({
       copilot_plan: 'individual',

@@ -149,6 +149,7 @@ function emptyFlow(): SpendFlow {
 
 describe('Spend', () => {
   beforeEach(() => {
+    localStorage.setItem('codeburn.design', 'today')
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date(2026, 6, 10, 12, 0, 0))
     getOverview.mockReset()

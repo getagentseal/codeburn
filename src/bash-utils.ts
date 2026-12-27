@@ -169,6 +169,9 @@ const GIT_READ_SUBCOMMANDS = new Set([
   'shortlog', 'describe', 'rev-parse', 'ls-files',
 ])
 
+/// Words of the shell's own grammar. They stand where a command could, but run nothing.
+export const SHELL_GRAMMAR = new Set(['for', 'while', 'until', 'select', 'in', 'do', 'done', 'if', 'then', 'elif', 'else', 'fi', 'case', 'esac', 'function', 'break', 'continue', '{', '}', '(', ')', '[', ']', '[[', ']]', '!', ':'])
+
 // Output may go to /dev/null or another stream (2>&1); any other target is a write.
 // Test it on a command whose quoted text is already blanked.
 export const WRITE_REDIRECT = /(?<![\d>&])(?:&|\d+)?>>?(?!>)(?![^\S\n]*(?:\/dev\/null|&(?:\d+|-))(?![^\s;&|]))/
