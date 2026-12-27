@@ -25,6 +25,9 @@ struct MenubarPayload: Codable, Sendable {
     /// Cursor's usage sync from cursor.com. Absent on an older CLI and whenever
     /// Cursor is not on this machine.
     let cursorSync: CursorSyncStatus?
+    /// Absent on an older CLI, while the history is still being read, and when
+    /// there is too little to look back on.
+    let recap: RecapRange?
 
     init(generated: String,
          current: CurrentBlock,
@@ -35,7 +38,9 @@ struct MenubarPayload: Codable, Sendable {
          stale: Bool? = nil,
          liveSessions: LiveSessionsBlock? = nil,
          telemetrySnapshot: JSONValue? = nil,
-         cursorSync: CursorSyncStatus? = nil) {
+         cursorSync: CursorSyncStatus? = nil,
+         recap: RecapRange? = nil) {
+        self.recap = recap
         self.cursorSync = cursorSync
         self.liveSessions = liveSessions
         self.telemetrySnapshot = telemetrySnapshot
@@ -50,7 +55,7 @@ struct MenubarPayload: Codable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case generated, stale, current, optimize, history, combined, claudeConfigs, liveSessions
-        case telemetrySnapshot, cursorSync
+        case telemetrySnapshot, cursorSync, recap
     }
 
     init(from decoder: Decoder) throws {
@@ -66,7 +71,13 @@ struct MenubarPayload: Codable, Sendable {
         telemetrySnapshot = try c.decodeIfPresent(JSONValue.self, forKey: .telemetrySnapshot)
         // A status line must never cost the whole payload.
         cursorSync = try? c.decodeIfPresent(CursorSyncStatus.self, forKey: .cursorSync)
+        recap = try? c.decodeIfPresent(RecapRange.self, forKey: .recap)
     }
+}
+
+/// What `codeburn recap` looks back on: a year, or the last 30 days.
+struct RecapRange: Codable, Sendable, Equatable {
+    let year: Int?
 }
 
 struct CursorSyncStatus: Codable, Sendable, Equatable {

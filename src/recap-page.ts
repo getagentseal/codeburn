@@ -28,7 +28,7 @@ export function createRecapServer(page: string, state: () => RecapState): Server
     const send = (type: string, body: string) =>
       res.writeHead(200, { 'content-type': `${type}; charset=utf-8`, 'cache-control': 'no-store', 'x-frame-options': 'DENY' }).end(body)
     if (!isAllowedHost(req.headers.host, nobody)) res.writeHead(403).end()
-    else if (req.method === 'GET' && req.url === '/') send('text/html', page)
+    else if (req.method === 'GET' && req.url?.split('?')[0] === '/') send('text/html', page)
     else if (req.method === 'GET' && req.url === '/state') send('application/json', JSON.stringify(state()))
     else res.writeHead(404).end()
   })

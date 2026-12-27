@@ -352,6 +352,8 @@ export type MenubarPayload = {
   /** Consecutive active days across every provider, independent of the selected
    *  period and provider filter. Omitted by CLIs that predate the field. */
   streak?: number
+  /** The recap there is to show: of this year, or of the last 30 days (`null`). */
+  recap?: { year: number | null }
   /** Cost and calls for the headline windows this payload's live scan covered,
    *  all from the one aggregation that produced it. A window that is absent was
    *  not scanned, so the client falls back to that period's own payload.
@@ -1802,6 +1804,8 @@ export interface CodeburnBridge {
   setTelemetryEnabled(enabled: boolean): Promise<TelemetryStatus | null>
   completeOnboarding(enabled: boolean): Promise<TelemetryStatus | null>
   telemetryTrack(name: string, props?: Record<string, unknown>): Promise<boolean>
+  /** Starts `codeburn recap` and gives the address of its page. */
+  startRecap?(): Promise<string>
   openExternal(url: string): Promise<void>
   /** The bundled tray app and Capacity Dock (Windows). Optional so a preload that
    *  predates them degrades to "not supported" rather than throwing. */

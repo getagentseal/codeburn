@@ -24,12 +24,14 @@ function write(key: string, value: string): void {
   try { globalThis.localStorage?.setItem(key, value) } catch {}
 }
 
+export const launchCount = () => Number(read(LAUNCH_COUNT_KEY)) || 0
+
 export function countLaunch(): void {
-  write(LAUNCH_COUNT_KEY, String((Number(read(LAUNCH_COUNT_KEY)) || 0) + 1))
+  write(LAUNCH_COUNT_KEY, String(launchCount() + 1))
 }
 
 export function starNudgeDue(): boolean {
-  return !isIdeHost() && read(DONE_KEY) !== '1' && (Number(read(LAUNCH_COUNT_KEY)) || 0) >= 3
+  return !isIdeHost() && read(DONE_KEY) !== '1' && launchCount() >= 3
 }
 
 export function finishStarNudge(): void {

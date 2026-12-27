@@ -99,6 +99,7 @@ const bridge = {
   setTelemetryEnabled: (enabled: boolean) => invoke('codeburn:telemetrySetEnabled', enabled),
   completeOnboarding: (enabled: boolean) => invoke('codeburn:telemetryOnboarded', enabled),
   telemetryTrack: (name: string, props?: Record<string, unknown>) => invoke('codeburn:telemetryTrack', name, props),
+  startRecap: () => invoke('codeburn:startRecap'),
   openExternal: (url: string) => ipcRenderer.invoke('open-external', url),
   // Cold-start scan progress (main → renderer). Returns an unsubscribe fn.
   onProgress: (cb: (event: unknown) => void) => {

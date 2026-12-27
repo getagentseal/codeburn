@@ -25,6 +25,7 @@ import { readersOf, toolOf } from './tools.js'
 import { getDateRange, shiftDay } from './cli-date.js'
 import { heldHistory } from './held-history.js'
 import { activityStreak } from './streak.js'
+import { recapOffer, recapRange } from './recap.js'
 import { getDaysInRange, ensureCacheHydrated, loadDailyCache, withProviderRederived, daysInRange, currentTzKey, cachedProjectIdentities, projectDayIdentity, emptyCache, mergeDayEntries, addSliceInto, BACKFILL_DAYS, toDateString, type DailyCache, type DailyEntry, type ProjectDayStats, type ProviderDaySlice } from './daily-cache.js'
 import { buildGranularHistory, extendGranularHistory } from './granular-history.js'
 import { applyClaudeIdentities, identitySplit } from './claude-identity.js'
@@ -2418,10 +2419,11 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   if (durablePeriodTotals) payload.periodTotals = durablePeriodTotals
   if (overview) payload.overview = overview
   if (isAllProviders) {
-    payload.streak = activityStreak(
-      [...getDaysInRange(cache, historyStartStr, yesterdayStr), ...(await getTodayAllDays()).filter(d => d.date === todayStr)],
-      now,
-    )
+    const daysFrom = async (start: string) => [...getDaysInRange(cache, start, yesterdayStr), ...(await getTodayAllDays()).filter(d => d.date === todayStr)]
+    payload.streak = activityStreak(await daysFrom(historyStartStr), now)
+    // The days the recap itself reads: in January they go back further than the history above.
+    const recap = hydration?.complete === false ? undefined : recapOffer(excludeGatewayFromDays(await daysFrom(toDateString(recapRange('year', now).start)), pf), now)
+    if (recap) payload.recap = recap
   }
   // Plugin socket: add-only sections from loaded plugins (empty socket by
   // default, so the payload is byte-identical without plugins installed).

@@ -11,7 +11,7 @@ vi.mock('node:child_process', async importOriginal => {
   return { ...actual, spawn: vi.fn(actual.spawn) }
 })
 
-import { historyState, spawnCli, spawnCliAction, spawnEnvFor, spawnSpecFor, startServe, stopYield, killAll, serveUsage, shutdownAll, CliError, Superseded, cmdShimArgs, escapeForCmd, nodeManagerDirs, notFoundStage, reapOrphanServe, resolveCodeburnPath, resolveTarget } from './cli'
+import { historyState, spawnCli, spawnCliAction, spawnEnvFor, spawnSpecFor, startRecap, startServe, stopYield, killAll, serveUsage, shutdownAll, CliError, Superseded, cmdShimArgs, escapeForCmd, nodeManagerDirs, notFoundStage, reapOrphanServe, resolveCodeburnPath, resolveTarget } from './cli'
 import { createBridgeHandlers } from './bridge-handlers'
 
 let dir: string
@@ -2459,6 +2459,40 @@ describe('spawnCliAction', () => {
   it('returns stderr and ok:false on a non-zero exit', async () => {
     fakeBin('action-fail.js', 'process.stderr.write("invalid alias"); process.exit(3)')
     await expect(spawnCliAction(['model-alias', 'a', 'b'])).resolves.toEqual({ ok: false, stdout: '', stderr: 'invalid alias', code: 3 })
+  })
+})
+
+describe('startRecap', () => {
+  it('gives the address at once, says when the recap is built, and ends with the app', async () => {
+    fakeBin('recap.js', `
+      process.stdout.write('\\n  Your recap opens in the browser: http://127.0.0.1:43')
+      setTimeout(() => process.stdout.write('21\\n'), 50)
+      setTimeout(() => process.stdout.write('  Ready.\\n'), 150)
+      setInterval(() => {}, 1000)`)
+    const onBuilt = vi.fn()
+    await expect(startRecap(onBuilt)).resolves.toBe('http://127.0.0.1:4321')
+    expect(onBuilt).not.toHaveBeenCalled()
+    await waitFor(() => onBuilt.mock.calls.length === 1)
+    const call = vi.mocked(spawn).mock.calls.at(-1)!
+    expect([call[0], ...call[1]].join(' ')).toContain('recap --no-open')
+    const child = vi.mocked(spawn).mock.results.at(-1)!.value as ChildProcess
+    const ended = new Promise(resolve => child.once('close', resolve))
+    killAll()
+    await ended
+  })
+
+  it('ends the page before when it is started again', async () => {
+    fakeBin('recap.js', "process.stdout.write('http://127.0.0.1:4321\\n'); setInterval(() => {}, 1000)")
+    await startRecap(() => {})
+    const first = vi.mocked(spawn).mock.results.at(-1)!.value as ChildProcess
+    const ended = new Promise(resolve => first.once('close', resolve))
+    await startRecap(() => {})
+    await ended
+  })
+
+  it('passes on why it did not open', async () => {
+    fakeBin('recap-fails.js', 'process.stderr.write("unknown command recap"); process.exit(1)')
+    await expect(startRecap(() => {})).rejects.toMatchObject({ kind: 'nonzero', message: 'unknown command recap' })
   })
 })
 

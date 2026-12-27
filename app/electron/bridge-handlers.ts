@@ -432,6 +432,8 @@ export type Deps = {
   /** End the running `yield` (or `lines`) process, if any. */
   stopYield?: (check?: 'yield' | 'lines') => void
   resolveCodeburnPath: () => string | null
+  /** Start `codeburn recap` and give the address of its page. */
+  startRecap?: (onBuilt: () => void) => Promise<string>
   /** How far back the resident child has read; absent where none runs. */
   historyState?: () => HistoryState | null
   getQuota: typeof getQuota
@@ -753,6 +755,10 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
     'codeburn:getQuota': async (force?: boolean, disabled?: string[]) => {
       try { return { ok: true, value: await deps.getQuota({ force: Boolean(force), disabled }) } }
       catch (error) { return { ok: false, error: { kind: 'nonzero', message: sanitizeError(error) } } }
+    },
+    'codeburn:startRecap': async () => {
+      try { return { ok: true, value: await deps.startRecap!(() => telemetry?.track('recap', { step: 'built' })) } }
+      catch (error) { return { ok: false, error: toEnvelopeError(error) } }
     },
     'codeburn:watchLimits': async (disabled: unknown) => {
       deps.watchLimits?.(disabled)

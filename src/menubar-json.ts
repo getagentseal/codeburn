@@ -296,6 +296,10 @@ export type MenubarPayload = {
   /// selected period and provider filter, so every surface shows the same
   /// number. Omitted by producers that predate the field.
   streak?: number
+  /// Add-only. The recap `codeburn recap` has to show: of this year, or of the
+  /// last 30 days (`null`). Omitted like `streak`, while the history is still
+  /// being read, and when there is too little to look back on.
+  recap?: { year: number | null }
   /// Optional. Present and `true` only when this payload was assembled from a
   /// read-only stale serve (see `isSessionHydrationComplete` in `parser.ts`).
   /// Omitted — never `false` — on a fresh/complete payload, so absence always

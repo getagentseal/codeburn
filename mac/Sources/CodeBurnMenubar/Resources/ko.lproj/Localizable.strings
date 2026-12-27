@@ -221,6 +221,14 @@
 "Star on GitHub" = "GitHub에서 스타 누르기";
 "Export" = "내보내기";
 "Full Report" = "전체 리포트";
+"Your %@ is ready" = "%@년 리캡이 준비되었습니다";
+"Your recap is ready" = "리캡이 준비되었습니다";
+"A short film of your year" = "나의 한 해를 담은 짧은 영상";
+"A short film of your last 30 days" = "최근 30일을 담은 짧은 영상";
+"Replay recap" = "리캡 재생";
+"Opening…" = "여는 중…";
+"It didn't open. Try again." = "열리지 않았습니다. 다시 시도하세요.";
+"Close" = "닫기";
 
 /* MARK: Hero section */
 "%@ call" = "%@회 호출";

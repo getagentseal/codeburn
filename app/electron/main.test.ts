@@ -45,6 +45,7 @@ const CHANNELS = [
   'codeburn:getHistory',
   'codeburn:getQuota',
   'codeburn:watchLimits',
+  'codeburn:startRecap',
   'codeburn:getLimitHistory',
   'codeburn:getPlans',
   'codeburn:getActReport',
@@ -372,6 +373,13 @@ describe('createBridgeHandlers (IPC wiring)', () => {
     const res = await handlers['codeburn:cliStatus']!()
     expect(res).toEqual({ ok: true, value: { found: true, path: '/opt/homebrew/bin/codeburn' } })
   })
+})
+
+it('starts a recap, and counts the ones that were built', async () => {
+  const track = vi.fn(), startRecap = vi.fn(async (onBuilt: () => void) => { onBuilt(); return 'http://127.0.0.1:4321' })
+  const handlers = createBridgeHandlers({ spawnCli: vi.fn(), spawnCliAction: vi.fn(), resolveCodeburnPath: () => null, getQuota: vi.fn(async () => []), telemetry: { track }, startRecap } as unknown as Parameters<typeof createBridgeHandlers>[0])
+  await expect(handlers['codeburn:startRecap']!()).resolves.toEqual({ ok: true, value: 'http://127.0.0.1:4321' })
+  expect(track).toHaveBeenCalledWith('recap', { step: 'built' })
 })
 
 describe('createBridgeHandlers (IPC input validation)', () => {

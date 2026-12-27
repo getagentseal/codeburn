@@ -851,8 +851,8 @@ enum ServeOrphanReaper {
     }
 }
 
-/// Every serve child this app run has started and not yet seen exit, readable
-/// WITHOUT an actor hop.
+/// Every serve child (and recap) this app run has started and not yet seen exit,
+/// readable WITHOUT an actor hop.
 ///
 /// `applicationWillTerminate` runs `Task { await shutdown() }`, and the app can
 /// exit before that task is ever scheduled — so the actor's own reaping is not

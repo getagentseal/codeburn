@@ -13,6 +13,7 @@ struct MenuBarContent: View {
     @State private var marked: Part?
     @State private var settled = Settled()
     @State private var heights: [Part: CGFloat] = [:]
+    @AppStorage(RecapOffer.key) private var recapOffer = RecapOffer.new
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private enum Part: Hashable {
@@ -63,8 +64,10 @@ struct MenuBarContent: View {
                     }
                     .layoutValue(key: CappedColumn.Scrolls.self, value: true)
                     VStack(spacing: 0) {
+                        let recap = recapOffer == .done ? nil : store.recap
+                        if let recap { RecapStrip(year: recap.year) }
                         FooterBar()
-                        StarBanner()
+                        if recap == nil { StarBanner() }
                     }
                 }
             }
