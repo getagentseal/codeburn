@@ -48,7 +48,6 @@ function write(path, html) {
   console.log(path, Math.round(html.length / 1024), 'KB')
 }
 
-// The tracks are not in the repository. Without them the films are silent.
 const tracks = readdirSync(at('music')).filter(file => file.endsWith('.mp3'))
 const __TRACKS__ = JSON.stringify(Object.fromEntries(tracks.map(file => [file.replace('.mp3', ''), base64('audio/mpeg', readFileSync(at('music/' + file)))])))
 const [main, people] = await Promise.all([bundle('src/page/main.ts', { __TRACKS__ }), bundle('fixtures/people.ts')])

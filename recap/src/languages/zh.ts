@@ -44,7 +44,6 @@ export const zh: Language = {
     yourTitle: '你的称号',
     noTitle: '不要称号',
     music: '音乐',
-    tunes: { house: '明亮浩室', deep: '低沉电音', strings: '快速弦乐', snaps: '响指与铜管' },
     noMusic: '不要音乐',
     share: '分享',
     shareOn: '分享到',

@@ -46,7 +46,6 @@ export const es: Language = {
     yourTitle: 'Tu título',
     noTitle: 'Sin título',
     music: 'Música',
-    tunes: { house: 'House alegre', deep: 'Electrónica profunda', strings: 'Cuerdas rápidas', snaps: 'Chasquidos y metales' },
     noMusic: 'Sin música',
     share: 'Compartir',
     shareOn: 'Compartir en',

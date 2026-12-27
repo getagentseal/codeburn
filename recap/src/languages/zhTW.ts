@@ -42,7 +42,6 @@ export const zhTW: Language = {
     yourTitle: '你的稱號',
     noTitle: '不要稱號',
     music: '音樂',
-    tunes: { house: '明亮浩室', deep: '低沉電音', strings: '快速弦樂', snaps: '彈指與銅管' },
     noMusic: '不要音樂',
     share: '分享',
     shareOn: '分享到',

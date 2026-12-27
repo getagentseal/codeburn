@@ -60,6 +60,7 @@ import {
   uninstallAntigravityStatusLineHook,
 } from './antigravity-statusline.js'
 import { getProjectLinksConfigHash, knownOriginKeys, originRepoName, projectLinkFolder } from './git-origin.js'
+import { useMostMemory } from './most-memory.js'
 import { RECAP_PERIODS } from './recap-types.js'
 import { clearPlan, readConfig, readPlan, readPlans, saveConfig, savePlan, getConfigFilePath, gatewayIncludedInTotals, type CodeburnConfig, type Plan, type PlanId, type PlanProvider } from './config.js'
 import { clampResetDay, copilotCreditsNote, getPlanUsageOrNull, getPlanUsages, type PlanUsage } from './plan-usage.js'
@@ -619,6 +620,8 @@ const program = new Command()
   .option('--exact-project', 'A --project/--exclude path matches that folder only, not every checkout of its repository')
 
 program.hook('preAction', async (thisCommand, actionCommand) => {
+  // It reads a year in this very process.
+  if (actionCommand.name() === 'recap') useMostMemory()
   const provider = actionCommand.opts<{ provider?: string }>().provider
   // A plan is one subscription and has its own limits, and Cursor's and Grok's are still two.
   if (provider !== undefined && !['plan', 'quota'].includes(actionCommand.name())) actionCommand.setOptionValue('provider', toolOf(provider))

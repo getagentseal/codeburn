@@ -40,7 +40,6 @@ export const page = {
   yourTitle: 'Your title',
   noTitle: 'No title',
   music: 'Music',
-  tunes: { house: 'Bright house', deep: 'Deep electronic', strings: 'Fast strings', snaps: 'Snaps and brass' },
   noMusic: 'No music',
   share: 'Share',
   shareOn: 'Share on',

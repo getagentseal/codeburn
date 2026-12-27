@@ -46,7 +46,6 @@ export const fr: Language = {
     yourTitle: 'Votre titre',
     noTitle: 'Sans titre',
     music: 'Musique',
-    tunes: { house: 'House solaire', deep: 'Électro deep', strings: 'Cordes rythmées', snaps: 'Claquements et cuivres' },
     noMusic: 'Sans musique',
     share: 'Partager',
     shareOn: 'Partager sur',
