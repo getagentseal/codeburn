@@ -11,5 +11,6 @@ describe('provider parse versions', () => {
     expect(PROVIDER_PARSE_VERSIONS['opencode']).toContain('code-mode-mcp-v1')
     expect(PROVIDER_PARSE_VERSIONS['kilo-code']).toContain('code-mode-mcp-v1')
     expect(PROVIDER_PARSE_VERSIONS['claude']).toContain('result-flags-edit-paths-v1')
+    expect(PROVIDER_PARSE_VERSIONS['devin']).toContain('shell-commands-v1')
   })
 })

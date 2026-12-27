@@ -33,18 +33,20 @@ const STEP = 120
 
 export type SessionSort = 'cost' | 'recent' | 'turns' | 'tokens' | 'cache'
 
-/** Composite identity of a session row: provider + project + sessionId. An id
- *  alone is not globally unique (another provider, or an imported transcript,
- *  can reuse it), so drawer selection and history restore key on the triple. */
-export function sessionRowKey(row: Pick<SessionRow, 'provider' | 'project' | 'sessionId'>): string {
-  return `${row.provider}\u0000${row.project}\u0000${row.sessionId}`
+/** Composite identity of a session row: provider + project + sessionId, and the
+ *  account where two have the same three. An id alone is not globally unique
+ *  (another provider, or an imported transcript, can reuse it), so drawer
+ *  selection and history restore key on all of them. */
+export function sessionRowKey(row: Pick<SessionRow, 'provider' | 'project' | 'sessionId' | 'account'>): string {
+  return [row.provider, row.project, row.sessionId, ...(row.account ? [row.account] : [])].join('\u0000')
 }
 
 /** The row a saved key opens: the row itself, or the parent a subagent session
- *  is folded into. */
-function rowForKey<T extends SessionRow>(rows: T[], key: string): T | undefined {
-  return rows.find(row => sessionRowKey(row) === key)
-    ?? rows.find(row => row.subagents?.some(child => sessionRowKey(child) === key))
+ *  is folded into. A key and a row can disagree on whether the account is needed. */
+export function rowForKey<T extends SessionRow>(rows: T[], key: string): T | undefined {
+  const find = (same: (own: string) => boolean): T | undefined => rows.find(row => same(sessionRowKey(row)))
+    ?? rows.find(row => row.subagents?.some(child => same(sessionRowKey(child))))
+  return find(own => own === key) ?? find(own => own.startsWith(`${key}\u0000`) || key.startsWith(`${own}\u0000`))
 }
 
 /** The CLI's own display name for a provider id ("kimicode" -> "Kimi Code"),

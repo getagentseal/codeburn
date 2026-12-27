@@ -85,7 +85,48 @@ import { isWslUncPath } from './wsl.js'
 // metadata; v25 entries hold no effort, so they must reparse to gain it.
 // v27: a turn_context larger than the compact head reads its payload-level
 // effort; v26 entries can hold none, or the value of a nested object's key.
-export const CODEX_CACHE_VERSION = 27
+// v28: turns follow task ids, prompts leave out Codex's own wrapper text,
+// code-mode scripts and namespaced MCP calls count as what they run, Agent is
+// spawns only, and edits name their files. v27 entries hold counter turns and
+// raw tool names.
+// v29: a web search that runs a query is priced at the per-query rate the
+// pricing source publishes for the call's model, and an effort chosen mid-turn
+// labels the calls after it. A paginated helper's own lines start at its
+// copy boundary once a line reaches it, with the spawn message as the first
+// prompt. v28 entries hold unpriced searches, the turn's first effort and
+// helper turns split by timestamps alone.
+// v30: a reviewer's responses written into its parent's rollout are priced,
+// keyed by response id like the reviewer's own records; a failed, interrupted
+// or copied web search is not priced; a compaction or a fork copy no longer
+// moves the mid-turn effort; newer helpers mark copied lines by ordinal from
+// the first line. v29 entries hold none of the reviewer calls and the old keys.
+// v31: a copied session_meta keeps the rollout's own identity; a response
+// already counted elsewhere takes its searches with it; oversized user and
+// spawn messages keep every text block; an MCP call is counted once across its
+// request, end event and item, per task; patch files come from patch blocks.
+// v32: a child rollout's opening burst is copied history only when it opens
+// like a copy (the parent's start line, or a record the parent holds); a
+// helper or fork that copied nothing has its first calls counted.
+// v33: the same for a child whose parent rollout is missing or recorded no
+// usage before the child started (the missing case is undone in v36).
+// v34: a parent that exists but cannot be read is unknown, not missing; v33
+// entries may hold a copied burst counted against such a parent.
+// v35: a parent rollout that moved (archived, compressed) or arrived after a
+// scan is looked up again; a long-running process could have stored a burst
+// decided against the stale lookup.
+// v36: a missing parent keeps the old rule again (the burst is dropped): a
+// parent deleted after the child copied it, or a chain whose middle is gone,
+// would otherwise have its history counted twice.
+// v37: dedup keys follow every start line again, as 0.9.29 built them; v36
+// entries hold keys a full read no longer gives.
+// v38: calls keep their tool steps (exit codes, failures, lengths, lines
+// changed), shell commands and folders, branch, client, helper run and role,
+// task and first-token times, compactions and limit hits, and a helper with no
+// copy boundary takes its spawn message as its prompt. Older entries hold none.
+// v39: a fork or helper rollout says on its calls how many parent lines it
+// copied in (copiedItems), a count only, and a reviewer's responses say so
+// (reviewer), for the session view.
+export const CODEX_CACHE_VERSION = 39
 export const CODEX_LEGACY_CACHE_FILE = 'codex-results.json'
 export function codexCacheFileName(version = CODEX_CACHE_VERSION): string {
   return `codex-results.v${version}.json`

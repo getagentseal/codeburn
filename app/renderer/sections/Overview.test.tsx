@@ -186,6 +186,7 @@ function consecutiveDays(now: Date, count: number, cost: (index: number) => numb
 
 describe('Overview', () => {
   beforeEach(() => {
+    localStorage.setItem('codeburn.design', 'today')
     setActiveCurrency({ code: 'USD', symbol: '$', rate: 1 })
     getOverview.mockReset()
     getActReport.mockReset()

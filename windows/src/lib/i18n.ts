@@ -1,7 +1,7 @@
 /// The tray's resolved catalog, cached from Rust.
 ///
-/// Rust owns the catalogs and the `%@` / `%lld` / `%1$@` substitution. This module only
-/// remembers the map for the language already chosen and reloads it when settings change.
+/// Rust owns the catalogs. This module remembers the map for the language already chosen,
+/// reloads it when settings change and fills in the placeholders the way `i18n.rs` does.
 /// A missing key is the English sentence, which is also the catalog key.
 
 import { invoke } from '@tauri-apps/api/core'
@@ -50,15 +50,19 @@ export function subscribeI18n(listener: () => void): () => void {
   }
 }
 
-/// The translated sentence, or `key` itself when this language has no entry.
-export function t(key: string): string {
-  return catalog[key] ?? key
+/// The translated sentence, or `key` itself when this language has no entry, with `%@`, `%lld`,
+/// `%1$@` and `%%` filled from `args`.
+export function t(key: string, ...args: Array<string | number>): string {
+  const sentence = catalog[key] ?? key
+  if (args.length === 0) return sentence
+  let next = 0
+  return sentence.replace(/%(?:%|(?:(\d+)\$)?(?:@|lld))/g, (token, place?: string) =>
+    token === '%%' ? '%' : String(args[place ? Number(place) - 1 : next++] ?? ''))
 }
 
-/// Fills a glossary format string in Rust. Arguments stay in the order the placeholders name.
-export function formatMessage(key: string, args: Array<string | number>): Promise<string> {
-  return invoke<string>('i18n_format', { key, args })
-}
+/// The tag dates are written in. It is an entry of each catalog, so it follows the language of
+/// the sentences around it.
+export const localeTag = (): string => t('en-US')
 
 /// Bumps when the catalog is replaced, so a sentence read through `t` renders again.
 export function useI18nRevision(): number {

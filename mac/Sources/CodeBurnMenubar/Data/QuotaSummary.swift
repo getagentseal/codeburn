@@ -15,6 +15,13 @@ struct QuotaSummary: Equatable {
         return age.isFinite && age >= 0 && age <= freshnessThreshold
     }
 
+    /// Whether a window was reset after it was read. How full it is now is not
+    /// known then.
+    static func hasReset(_ resetsAt: Date?, since readAt: Date?, now: Date = Date()) -> Bool {
+        guard let resetsAt, resetsAt <= now else { return false }
+        return (readAt ?? .distantPast) < resetsAt
+    }
+
     enum Connection: Equatable {
         case connected
         case disconnected      // no credentials present
@@ -25,7 +32,7 @@ struct QuotaSummary: Equatable {
     }
 
     let providerFilter: ProviderFilter
-    let connection: Connection
+    var connection: Connection
     let primary: Window?              // weekly utilization, the headline bar
     let details: [Window]             // 5h, weekly, opus, sonnet — full hover card
     /// Display label for the user's plan (e.g. "Max 20x", "Pro Lite"). Shown

@@ -69,8 +69,8 @@ const MANUAL_ENTRIES = {
   // tests/models.test.ts codex-equals-base assertion can hold. These are full-row mirrors, not
   // hand-picked rates: drop both entries entirely once LiteLLM ships the
   // codex SKUs, rather than editing them in place.
-  'gpt-5.6-codex':          [5e-6, 3e-5, 6.25e-6, 5e-7, 2, { threshold: 272000, input: 1e-5, output: 4.5e-5, cacheWrite: 1.25e-5, cacheRead: 1e-6 }, [2.5e-6, 1.5e-5, 3.125e-6, 2.5e-7, null, { threshold: 272000, input: 5e-6, output: 2.25e-5, cacheWrite: 6.25e-6, cacheRead: 5e-7 }]],
-  'gpt-5.6-codex-max':      [5e-6, 3e-5, 6.25e-6, 5e-7, 2, { threshold: 272000, input: 1e-5, output: 4.5e-5, cacheWrite: 1.25e-5, cacheRead: 1e-6 }, [2.5e-6, 1.5e-5, 3.125e-6, 2.5e-7, null, { threshold: 272000, input: 5e-6, output: 2.25e-5, cacheWrite: 6.25e-6, cacheRead: 5e-7 }]],
+  'gpt-5.6-codex':          [5e-6, 3e-5, 6.25e-6, 5e-7, 2, { threshold: 272000, input: 1e-5, output: 4.5e-5, cacheWrite: 1.25e-5, cacheRead: 1e-6 }, [2.5e-6, 1.5e-5, 3.125e-6, 2.5e-7, null, { threshold: 272000, input: 5e-6, output: 2.25e-5, cacheWrite: 6.25e-6, cacheRead: 5e-7 }], null, 0.01],
+  'gpt-5.6-codex-max':      [5e-6, 3e-5, 6.25e-6, 5e-7, 2, { threshold: 272000, input: 1e-5, output: 4.5e-5, cacheWrite: 1.25e-5, cacheRead: 1e-6 }, [2.5e-6, 1.5e-5, 3.125e-6, 2.5e-7, null, { threshold: 272000, input: 5e-6, output: 2.25e-5, cacheWrite: 6.25e-6, cacheRead: 5e-7 }], null, 0.01],
   // LiteLLM dropped `claude-opus-4` upstream (a refresh moves dropped ids to
   // the fallback tier), but the Cursor-style alias `claude-4-opus` resolves
   // against PRIMARY rows - without this pin the bare id falls to the
@@ -257,8 +257,21 @@ function toVal(entry) {
   const val = [inp, out, entry.cache_creation_input_token_cost ?? null, entry.cache_read_input_token_cost ?? null, explicitFast ?? priorityFast, tier]
   const flex = flexOf(entry, val[2], val[3], tier)
   const ultrafast = priorityMultiplierOf(entry, '_ultrafast')
+  const webSearch = webSearchPriceOf(entry)
+  if (webSearch !== null) return [...val, flex, ultrafast, webSearch]
   if (ultrafast !== null) return [...val, flex, ultrafast]
   return flex ? [...val, flex] : val
+}
+
+// Slot 8: the published web search price per query, at the medium search
+// context size a request runs at when it names none. Appended only where the
+// row publishes one, so every other row stays byte-identical. Mirrored in
+// src/models.ts webSearchPriceOf.
+function webSearchPriceOf(entry) {
+  const sizes = entry.search_context_cost_per_query
+  if (!sizes || typeof sizes !== 'object') return null
+  const medium = sizes.search_context_size_medium
+  return typeof medium === 'number' && Number.isFinite(medium) && medium >= 0 ? medium : null
 }
 
 // Pass 1: direct entries (no prefix) get priority

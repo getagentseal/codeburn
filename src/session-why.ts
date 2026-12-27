@@ -15,8 +15,10 @@ import {
   parseJsonlLine,
   type ToolResultMeta,
 } from './parser.js'
+import { SYSTEM_PROMPT } from './opening-prompt.js'
 import { callCommands, createHead, ghPrCommands, isCommit, namedPrNumber, pushes, readPrNumbers, readsCode, rounds } from './pr-signals.js'
 import { cleanSessionProjectLabel, sessionCacheHitPercent } from './sessions-report.js'
+import { redact, SECRET_PATTERNS } from './secret-mask.js'
 import { estimateTokensFromChars } from './token-estimate.js'
 import type { CallFailure, CostBasis, JournalEntry, ParsedApiCall } from './types.js'
 
@@ -51,6 +53,8 @@ export type WhyAgent = WhyHelper & {
   delegatedAt: string | null; firstCallAt: string | null; lastCallAt: string | null; handedBackAt: string | null; handedBackIn: number | null
   taskTokensEst: number; reportTokensEst: number; handBackCost: number; cacheSaving: number
   requests: number; toolCalls: number; parts: WhyParts; tokens: WhyTokens; steps: WhyStep[]; truncatedSteps?: number
+  /// Parent lines the helper copied in before its own work: a count, never drawn as steps.
+  copiedItems?: number
 }
 export type WhyDetail = {
   command?: string
@@ -126,6 +130,10 @@ export type SessionWhy = {
   sessionId: string
   /// A helper session: the id of the session that started it.
   parentId?: string
+  /// A fork: parent lines it copied in before its own work, counted, not drawn.
+  copiedItems?: number
+  /// A fork the user made: the session it came from. It stays a session of its own.
+  forkedFrom?: string
   title: string
   project: string
   startedAt: string
@@ -154,27 +162,7 @@ export type SessionWhy = {
 
 // ── redaction and caps ──────────────────────────────────────────────────
 
-const SECRET_PATTERNS: Array<[RegExp, string]> = [
-  [/\bsk-[A-Za-z0-9_-]{12,}/g, 'sk-••••'],
-  [/\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/g, '$1_••••'],
-  [/\bgithub_pat_[A-Za-z0-9_]{20,}/g, 'github_pat_••••'],
-  [/\bglpat-[A-Za-z0-9_-]{16,}/g, 'glpat-••••'],
-  [/\b([sr]k_(?:live|test)_)[A-Za-z0-9]{10,}/g, '$1••••'],
-  [/\b(aws_secret_access_key|aws_session_token)(["']?\s*[:=]\s*["']?)[^\s"',;]+/gi, '$1$2••••'],
-  [/(\b[a-z][a-z0-9+.-]*:\/\/[^\s:@/]+:)[^\s@/]+@/gi, '$1••••@'],
-  [/\bxox[abposr]-[A-Za-z0-9-]{10,}/g, 'xox•-••••'],
-  [/\b(AKIA|ASIA)[0-9A-Z]{16}\b/g, '$1••••'],
-  [/\bAIza[0-9A-Za-z_-]{30,}/g, 'AIza••••'],
-  [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, 'eyJ••••'],
-  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g, '[private key omitted]'],
-  [/(authorization|bearer|x-api-key|api[_-]?key|access[_-]?token|token|secret|password|passwd)(["']?\s*[:=]\s*["']?|\s+)(?!•)[^\s"',;]{8,}/gi, '$1$2••••'],
-  [/^([A-Z][A-Z0-9_]*(KEY|TOKEN|SECRET|PASSWORD|PASS|PWD|DSN|CREDENTIALS?)[A-Z0-9_]*\s*=\s*).+$/gm, '$1••••'],
-  [/\b[A-Za-z0-9+/]{120,}={0,2}/g, '[base64 omitted]'],
-]
-
-export function redact(text: string): string {
-  return SECRET_PATTERNS.reduce((acc, [re, rep]) => acc.replace(re, rep), text)
-}
+export { redact }
 
 const MASK_WINDOW = 2000
 
@@ -397,6 +385,15 @@ function fullEntry(line: Buffer): JournalEntry | null {
   try { return JSON.parse(line.toString('utf-8')) as JournalEntry } catch { return null }
 }
 
+// Claude Code can keep a copy of every request beside the session itself. They
+// are most of a long transcript, and nothing here reads them.
+const isRequestCopy = (head: string): boolean => head.startsWith('{"type":"api-request-')
+// The scanner finds nothing to price in tool output.
+const onlyResults = (e: JournalEntry): boolean => {
+  const content = (e.message as { content?: unknown } | undefined)?.content
+  return e.type === 'user' && Array.isArray(content) && content.every(b => b?.type === 'tool_result')
+}
+
 const ms = (ts: unknown) => (typeof ts === 'string' ? Date.parse(ts) : NaN)
 
 function blockText(content: unknown): string {
@@ -426,15 +423,16 @@ async function readTranscript(filePath: string): Promise<Read> {
   const toolMeta = new Map<string, ToolResultMeta>()
   const sessionMeta = emptySessionMeta()
   const r: Read = { calls: [], background: [], turns: [], msgs: new Map(), results: new Map(), inputs: [], durations: [], compactions: [], pastes: new Map(), systemTs: new Set(), title: '', cwd: '', spawnLinks: {}, spawnIds: [], handBacks: new Map() }
-  for await (const line of readSessionLines(filePath, undefined, { largeLineAsBuffer: true })) {
-    const parsed = parseJsonlLine(line)
+  for await (const line of readSessionLines(filePath, isRequestCopy, { largeLineAsBuffer: true })) {
+    // The parser's large-line scanner keeps only the fields it prices; the
+    // content view needs the whole entry (tool output) when it fits.
+    const whole = Buffer.isBuffer(line) && line.length <= MAX_CONTENT_LINE_BYTES ? fullEntry(line) : null
+    const parsed = whole && onlyResults(whole) ? { ...whole, message: undefined, toolUseResult: undefined } : parseJsonlLine(line)
     if (!parsed) continue
     collectToolResultMeta(parsed, toolMeta)
     collectSessionMeta(parsed, sessionMeta)
     compacted.push(compactEntry(parsed))
-    // The parser's large-line scanner keeps only the fields it prices; the
-    // content view needs the whole entry (tool output) when it fits.
-    const e = Buffer.isBuffer(line) && line.length <= MAX_CONTENT_LINE_BYTES ? fullEntry(line) ?? parsed : parsed
+    const e = whole ?? parsed
     const ts = ms(e.timestamp)
     if (typeof e.cwd === 'string' && e.cwd) r.cwd = e.cwd
     if (e.type === 'queue-operation') {
@@ -659,7 +657,6 @@ const STILL_RUNNING_MS = 10 * 60_000
 
 // ── the view model ──────────────────────────────────────────────────────
 
-const SYSTEM_PROMPT = /^\s*(<task-notification|<command-|<local-command|<system-reminder|<bash-|Another Claude session sent|\[Request interrupted|Caveat:)/
 const USER_STOP = /doesn't want to proceed|Request interrupted|was rejected/
 
 function promptOf(text: string, system: boolean): WhyTurn['prompt'] {
@@ -1213,6 +1210,8 @@ export function renderSessionWhyText(why: SessionWhy): string {
   out.push(`${usd(why.cost)} this session${why.helperCount ? `  +${usd(why.helperCost)} in ${plural(why.helperCount, 'helper')}` : ''}  ·  ${plural(why.turns.length, 'prompt')} · ${plural(why.calls, 'call')} · ${formatWhyDuration(Date.parse(why.endedAt) - Date.parse(why.startedAt))}`)
   if (why.goal) out.push(`Goal (${why.goal.status}, ${formatWhyDuration(why.goal.activeMs)} active${why.goal.continuations ? `, continued ${why.goal.continuations === 1 ? 'once' : `${why.goal.continuations} times`}` : ''}): ${why.goal.objective.replace(/\s+/g, ' ').slice(0, 200)}`)
   out.push(verdictText(why))
+  if (why.forkedFrom) out.push(`Forked from ${why.forkedFrom.slice(0, 8)}`)
+  if (why.copiedItems) out.push(`Copied ${plural(why.copiedItems, 'item')} of parent history (not counted)`)
   if (why.context) {
     const { used, window, parts } = why.context
     out.push('')

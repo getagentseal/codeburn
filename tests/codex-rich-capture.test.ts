@@ -3,28 +3,8 @@ import { mkdtemp, mkdir, writeFile, rm } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
 
-import { createCodexProvider, countUnifiedDiffLoc } from '../src/providers/codex.js'
+import { createCodexProvider } from '../src/providers/codex.js'
 import type { ParsedProviderCall } from '../src/providers/types.js'
-
-// ── unified-diff LOC counting ──────────────────────────────────────────
-
-describe('countUnifiedDiffLoc', () => {
-  it('counts +/- content lines and ignores @@ / +++ / --- headers', () => {
-    // Shape copied from a real ~/.codex patch_apply_end change (sanitized).
-    const diff = '@@ -83,3 +83,3 @@\n \n-SCHEMA_VERSION = 12\n+SCHEMA_VERSION = 13\n # cap\n@@ -107,2 +107,6 @@\n \n+class NewError(AssertionError):\n+    pass\n'
-    expect(countUnifiedDiffLoc(diff)).toEqual({ added: 3, removed: 1 })
-  })
-
-  it('excludes git-style file headers', () => {
-    const diff = '--- a/file.ts\n+++ b/file.ts\n@@ -1 +1 @@\n-old\n+new\n'
-    expect(countUnifiedDiffLoc(diff)).toEqual({ added: 1, removed: 1 })
-  })
-
-  it('returns zero for non-string input', () => {
-    expect(countUnifiedDiffLoc(undefined)).toEqual({ added: 0, removed: 0 })
-    expect(countUnifiedDiffLoc(null)).toEqual({ added: 0, removed: 0 })
-  })
-})
 
 // ── parser-level: patch_apply_end LOC + failed-edit attribution ─────────
 

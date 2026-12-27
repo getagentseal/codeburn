@@ -1,47 +1,57 @@
-/// The accent presets from mac/Sources/CodeBurnMenubar/Theme/ThemeState.swift: Apple's
-/// dark-mode system accent colours plus the CodeBurn ember. Each preset carries the four
-/// shades the popover paints with, which map one to one onto the CSS tokens in styles.css.
+/// The accent colour: seven presets and one of the reader's own. Port of
+/// mac/.../Theme/ThemeState.swift.
 
 import { readSetting, writeSetting } from './settings'
+import { parseHex, toHex, tonesOf, type RGB } from './tones'
 
-export type AccentPreset = {
-  id: string
-  label: string
-  base: string
-  light: string
-  deep: string
-  glow: string
-}
+export type AccentPreset = { id: string; label: string; color: RGB }
 
+/// The labels are catalog keys.
 export const ACCENT_PRESETS: AccentPreset[] = [
-  { id: 'ember', label: 'Ember', base: '#C9521D', light: '#E8774A', deep: '#8B3E13', glow: '#F0A070' },
-  { id: 'blue', label: 'Blue', base: '#0A84FF', light: '#409CFF', deep: '#0652B3', glow: '#80C0FF' },
-  { id: 'purple', label: 'Purple', base: '#BF5AF2', light: '#DA8FF7', deep: '#7C38A8', glow: '#E0B8FA' },
-  { id: 'pink', label: 'Pink', base: '#FF375F', light: '#FF6E8C', deep: '#B32642', glow: '#FF99B0' },
-  { id: 'red', label: 'Red', base: '#FF453A', light: '#FF6E63', deep: '#B33028', glow: '#FF9990' },
-  { id: 'orange', label: 'Orange', base: '#FF9F0A', light: '#FFBD4A', deep: '#B36F06', glow: '#FFD080' },
-  { id: 'yellow', label: 'Yellow', base: '#FFD60A', light: '#FFE04A', deep: '#B39606', glow: '#FFEA80' },
-  { id: 'green', label: 'Green', base: '#30D158', light: '#5AE078', deep: '#20923D', glow: '#80F098' },
-  { id: 'graphite', label: 'Graphite', base: '#98989D', light: '#AEAEB2', deep: '#5E5E62', glow: '#C8C8CC' },
+  { id: 'ember', label: 'Ember', color: [0xb4, 0x50, 0x1f] },
+  { id: 'blue', label: 'Blue', color: [0x2b, 0x62, 0xc4] },
+  { id: 'purple', label: 'Purple', color: [0x7a, 0x4b, 0xa6] },
+  { id: 'pink', label: 'Pink', color: [0xb3, 0x3a, 0x70] },
+  { id: 'red', label: 'Red', color: [0xb9, 0x3a, 0x34] },
+  { id: 'green', label: 'Green', color: [0x2b, 0x78, 0x48] },
+  { id: 'graphite', label: 'Graphite', color: [0x1a, 0x1b, 0x1e] },
 ]
 
-export const DEFAULT_ACCENT = ACCENT_PRESETS[0]
+export const OWN_ACCENT = 'own'
+const DEFAULT_OWN_COLOR = '#3A7D8C'
 
-export function accentById(id: string | null): AccentPreset {
-  return ACCENT_PRESETS.find(p => p.id === id) ?? DEFAULT_ACCENT
+/// Orange and Yellow were presets up to 0.9.31. Whoever chose one keeps that colour as their own.
+const RETIRED: Record<string, string> = { orange: '#FF9F0A', yellow: '#FFD60A' }
+
+/// What the settings hold: a preset's id or `own`, and the own colour, which is kept while a
+/// preset is chosen so going back to it finds it again.
+export type Accent = { accent: string; accentOwn: string }
+
+export function parseAccent(accent: unknown, own: unknown): Accent {
+  const id = typeof accent === 'string' ? accent : ''
+  const retired = RETIRED[id]
+  const accentOwn = typeof own === 'string' && parseHex(own) ? own : retired ?? DEFAULT_OWN_COLOR
+  if (retired || id === OWN_ACCENT) return { accent: OWN_ACCENT, accentOwn }
+  return { accent: ACCENT_PRESETS.some(preset => preset.id === id) ? id : ACCENT_PRESETS[0].id, accentOwn }
 }
 
-export function savedAccent(): AccentPreset {
-  return accentById(readSetting('accent'))
+export function accentColor({ accent, accentOwn }: Accent): RGB {
+  return (accent === OWN_ACCENT ? parseHex(accentOwn) : null)
+    ?? ACCENT_PRESETS.find(preset => preset.id === accent)?.color
+    ?? ACCENT_PRESETS[0].color
 }
 
-/// Writes the preset over the tokens the stylesheet declares on :root. An inline style on
-/// the same element outranks both theme blocks, so one write covers light and dark.
-export function applyAccent(preset: AccentPreset): void {
+export const savedAccent = (): Accent => parseAccent(readSetting('accent'), readSetting('accentOwn'))
+
+/// Hands both themes' shades to the stylesheet, which picks one, and keeps the choice for the next
+/// start's first paint.
+export function applyAccent(choice: Accent): void {
+  const tones = tonesOf(accentColor(choice))
   const style = document.documentElement.style
-  style.setProperty('--brand-accent', preset.base)
-  style.setProperty('--brand-accent-dark', preset.light)
-  style.setProperty('--ember-deep', preset.deep)
-  style.setProperty('--ember-glow', preset.glow)
-  writeSetting('accent', preset.id)
+  for (const name of ['mark', 'fill', 'text', 'second', 'third'] as const) {
+    style.setProperty(`--accent-${name}-light`, toHex(tones[name].light))
+    style.setProperty(`--accent-${name}-dark`, toHex(tones[name].dark))
+  }
+  writeSetting('accent', choice.accent)
+  writeSetting('accentOwn', choice.accentOwn)
 }

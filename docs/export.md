@@ -14,7 +14,7 @@ codeburn export -f json --from 2026-04-01 --to 2026-04-30 -o april.json
 |---|---|
 | `-f, --format <format>` | `csv` (default) or `json` |
 | `-o, --output <path>` | Where to write. See Output names below |
-| `--from <date>`, `--to <date>` | A custom range, as local dates (`YYYY-MM-DD`). Both days are included in full. The export then holds one period instead of three. Without `--from`, the range starts 6 months back. Without `--to`, it ends today |
+| `--from <date>`, `--to <date>` | A custom range, as local dates (`YYYY-MM-DD`). Both days are included in full. The export then holds one period instead of three. Without `--from`, the range starts 6 months before its last day. Without `--to`, it ends today |
 | `--provider <provider>` | Only one tool, for example `claude` or `codex`. Default `all` |
 | `--route <route>` | Only one billing route: `direct`, `bedrock`, `openrouter` or `vertex` (`direct` includes unknown) |
 | `--billing <mode>` | `metered` or `subscription` |

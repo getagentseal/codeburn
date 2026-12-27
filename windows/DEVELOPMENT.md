@@ -18,7 +18,12 @@ Windows-only must be cfg-gated the same way, or the ubuntu leg of CI fails on de
 
 ```
 windows/
-├── src/              React + TypeScript popover UI (runs inside the Tauri webview)
+├── src/              React + TypeScript UI (runs inside the Tauri webview)
+│   ├── components/   the popover, one file per part
+│   ├── settings/     the panes of the settings window
+│   ├── lib/          figures, limits, settings and texts, without markup
+│   ├── popover.css   the popover's look; styles.css is shared with the settings window
+│   └── dock.css      the Capacity Dock's look
 ├── src-tauri/
 │   ├── src/
 │   │   ├── main.rs   binary entry
@@ -28,6 +33,7 @@ windows/
 │   │   ├── plan.rs   Claude OAuth quota (port of mac/.../ClaudeSubscriptionService.swift)
 │   │   ├── telemetry.rs consent, event queue and batch POST (twin of app/electron/telemetry.ts)
 │   │   └── fx.rs     Frankfurter fetch + 24h disk cache + [0.0001, 1e6] clamp
+│   ├── locales/      every text in English and Simplified Chinese
 │   ├── capabilities/ Tauri v2 permission manifests
 │   └── icons/        tray + bundle icons
 └── tokens.json       shared design tokens (also consumed by mac/ at build time)
@@ -106,6 +112,20 @@ accepts `--no-optimize`, which the app's quiet background refreshes always pass.
 field the popover reads (`current.providers`, `current.cacheHitPercent`, `history.daily[].topModels`)
 also exists at that version.
 
+## The popover
+
+It follows `mac/Sources/CodeBurnMenubar/Views/MenuBarContent.swift`: sizes, colors, wording and
+rules come from there, and `tests/windows-popover.test.ts` holds the rules both share.
+
+The OS window has one height, the tallest the card can get, and is transparent. The page draws
+the card at the end where the taskbar is (`.stage` in `popover.css`), so the card follows its
+content while its edge at the taskbar stays where it is. `popover_frame` in `src-tauri/src/lib.rs`
+places the window and tells the page which end that is.
+
+A text is an English sentence and also its own key. The Chinese ones are those of
+`mac/Sources/CodeBurnMenubar/Resources/zh-Hans.lproj/Localizable.strings` wherever the Mac says
+the same. Both files in `src-tauri/locales/` must list the same keys, which a Rust test checks.
+
 ## Refresh policy
 
 Mirrors `mac/Sources/CodeBurnMenubar/RefreshCadence.swift`: each CLI fetch is a full Node
@@ -120,7 +140,7 @@ the bubble's surface independently of the rail's; `match` is the rail's own them
 
 ## Plan / quota
 
-The Plan pill (visible on the Claude tab, or when Claude is the only detected provider) reads
+The Claude limits (the bar on its tab and the Limits section) read
 Claude Code's OAuth credentials from `~/.claude/.credentials.json`, calls
 `https://api.anthropic.com/api/oauth/usage`, and stores one snapshot per window under
 `~/.cache/codeburn/subscription-snapshots.json` (`CODEBURN_CACHE_DIR` override) so a freshly
@@ -165,7 +185,7 @@ npm run tauri build -- --no-sign
   ever reclaim a lock whose owner is gone (after 30 s).
 - **Snapshot writes**: `subscription-snapshots.json` refuses a symlinked target and is written
   0600 on unix, mirroring `mac/Sources/CodeBurnMenubar/Security/SafeFile.swift`.
-- **Credentials**: the Plan view reads `~/.claude/.credentials.json` with a 64 KB cap and refuses
+- **Credentials**: the Claude limits read `~/.claude/.credentials.json` with a 64 KB cap and refuses
   symlinks; the access token is only ever sent to the Anthropic usage endpoint over TLS, and the
   refresh token is never read or sent at all.
 - **FX fetches**: Frankfurter response is parsed as JSON and the rate is clamped to

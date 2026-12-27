@@ -1,8 +1,15 @@
 export type QuotaWindow = {
   label: string
+  /** The label without its figures, set only where the label carries some. */
+  name?: string
   percent: number
   resetsAt: string | null
+  /** How long the limit counts before it starts again, where the service says. */
+  windowSeconds?: number
 }
+
+export const FIVE_HOURS = 5 * 3600
+export const WEEK = 7 * 86_400
 
 export type QuotaProvider = {
   provider: 'claude' | 'codex' | 'gemini' | 'copilot' | 'antigravity' | 'kimi' | 'zcode' | 'grokbot'
@@ -25,6 +32,10 @@ export type QuotaProvider = {
    *  UI shows the Connect affordance only when this is set. On `disconnected`:
    *  the tool itself said it is signed out, so an earlier reading is not kept. */
   connectable?: boolean
+  /** When the service gave these numbers, which outlive a reading that fails. */
+  readAt?: number
+  /** A part of the answer did not arrive, so it is not in the limit history. */
+  partial?: true
 }
 
 export type ProviderName = QuotaProvider['provider']

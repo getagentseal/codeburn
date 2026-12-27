@@ -22,11 +22,24 @@ afterEach(async () => {
 
 type Metrics = { input_tokens: number; output_tokens: number; cache_read_tokens: number | null; cache_creation_tokens: number | null }
 
-function assistant(requestId: string, model: string, createdAt: string, metrics: Metrics, tools: string[] = []) {
+function assistant(
+  requestId: string,
+  model: string,
+  createdAt: string,
+  metrics: Metrics,
+  tools: string[] = [],
+  commands: Record<string, string> = {},
+) {
   return {
     role: 'assistant',
     content: '',
-    tool_calls: tools.map((name, index) => ({ id: `c${index}`, name, arguments: {}, index, kind: 'function' })),
+    tool_calls: tools.map((name, index) => ({
+      id: `c${index}`,
+      name,
+      arguments: commands[name] ? { command: commands[name] } : {},
+      index,
+      kind: 'function',
+    })),
     metadata: { request_id: requestId, generation_model: model, created_at: createdAt, metrics, is_user_input: null },
   }
 }
@@ -64,9 +77,9 @@ function createDb(): string {
 
   add('alpha', 1, null, { role: 'system', content: 'You are Devin.' })
   add('alpha', 2, 1, user('fix the ledger tests', true))
-  add('alpha', 3, 2, assistant('r1', 'kimi-k3-high', '2027-01-15T08:00:01Z', r1, ['exec']))
+  add('alpha', 3, 2, assistant('r1', 'kimi-k3-high', '2027-01-15T08:00:01Z', r1, ['exec'], { exec: 'git status && ls' }))
   // A sibling retry of the same request: identical metrics, must count once.
-  add('alpha', 4, 2, assistant('r1', 'kimi-k3-high', '2027-01-15T08:00:01Z', r1, ['exec']))
+  add('alpha', 4, 2, assistant('r1', 'kimi-k3-high', '2027-01-15T08:00:01Z', r1, ['exec'], { exec: 'git status && ls' }))
   add('alpha', 5, 3, { role: 'tool', content: 'ok' })
   add('alpha', 6, 5, user('continue', null))
   add('alpha', 7, 6, assistant('r2', 'gpt-6-sol-high', '2027-01-15T08:00:02Z', { input_tokens: 30, output_tokens: 5, cache_read_tokens: null, cache_creation_tokens: 50 }))
@@ -112,6 +125,7 @@ skipUnlessSqlite('devin provider sessions.db usage', () => {
       cacheCreationInputTokens: 0,
       costUSD: calculateCost('kimi-k3-high', 100, 20, 0, 400, 0),
       tools: ['exec'],
+      bashCommands: ['git', 'ls'],
       timestamp: '2027-01-15T08:00:01Z',
       userMessage: 'fix the ledger tests',
       sessionId: 'alpha',

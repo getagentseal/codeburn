@@ -11,7 +11,7 @@ import { isSqliteAvailable, isSqliteBusyError } from '../sqlite.js'
 import type { CallFailure, ToolStep } from '../types.js'
 import { hostCallDetails, hostMetaTitle, hostMetaWorkspace, readHostMeta, readHostSession, requestedEffort, type HostReply, type HostSession, type HostTurn } from './agent-host-session.js'
 import { grokModelId, grokSessionDir, grokSummary, grokToolName, readGrokSessionDir, type GrokSessionDir } from './grok-session-dir.js'
-import type { ProbeRoot, Provider, SessionSource, SessionParser, ParsedProviderCall } from './types.js'
+import { NO_FOLDER, type ProbeRoot, type Provider, type SessionSource, type SessionParser, type ParsedProviderCall } from './types.js'
 
 // Grok Build (xAI's coding CLI) stores one session per directory at
 // <grok-home>/sessions/<url-encoded-cwd>/<uuid>/, where grok-home is $GROK_HOME
@@ -521,7 +521,7 @@ async function discoverUsageSessions(agentHostDir: string): Promise<SessionSourc
     if (!path) return null
     const meta = readHostMeta(dirname(path))
     const workspace = hostMetaWorkspace(meta)
-    return { createdAt: Number(meta?.createdAtMs) || 0, source: { path, project: workspace ? basename(workspace) : 'grok', provider: 'grok' } }
+    return { createdAt: Number(meta?.createdAtMs) || 0, source: { path, project: workspace ? basename(workspace) : NO_FOLDER, provider: 'grok' } }
   })
   // Oldest first, so a turn a fork repeats counts in the session that made it.
   return sources.filter(found => found !== null).sort((a, b) => a.createdAt - b.createdAt).map(found => found.source)
@@ -1357,7 +1357,7 @@ export function createGrokProvider(sessionsDir?: string): Provider {
     async discoverSessions(): Promise<SessionSource[]> {
       const sources = await discoverSessions(dir)
       if (await stat(unifiedLogPath).catch(() => null)) {
-        sources.push({ path: unifiedLogPath, project: 'grok', provider: 'grok' })
+        sources.push({ path: unifiedLogPath, project: NO_FOLDER, provider: 'grok' })
       }
       sources.push(...await discoverUsageSessions(agentHostDir))
       return sources

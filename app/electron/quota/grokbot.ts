@@ -19,11 +19,13 @@ import { existsSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
+import { accountMarker, tokenSubject } from './account'
 import { quotaRequestSignal, readKeychainPassword, sanitizeError, type KeychainOutcome } from './security'
-import type { QuotaProvider, QuotaWindow } from './types'
+import { WEEK, type QuotaProvider, type QuotaWindow } from './types'
 
 const USAGE_ENDPOINT = 'https://api2.cursor.sh/aiserver.v1.DashboardService/GetSandUsageStatus'
 const ACCESS_TOKEN_KEY = 'cursorAuth/accessToken'
+const EMAIL_KEY = 'cursorAuth/cachedEmail'
 const SAFE_STORAGE_PREFIX = 'cursor-safe-storage:'
 const SAFE_STORAGE_SERVICE = 'Cursor Safe Storage'
 const SAFE_STORAGE_ACCOUNTS = ['Cursor Key', 'Cursor']
@@ -65,10 +67,12 @@ export function grokbotInstalled(
   return [...bundles, path.join(home, '.grokbot')].some(existsSync)
 }
 
-/** Read-only lookup of one row in Cursor's state database. `node:sqlite` is
- *  imported lazily so a machine without Cursor never loads it. */
-export async function cursorAccessTokenFromDatabase(databasePath: string): Promise<string | null> {
-  if (!existsSync(databasePath)) return null
+export type CursorSession = { token: string | null; email: string | null }
+
+/** Read-only lookup of the login and its email in Cursor's state database, in one statement so that
+ *  both are from the same moment. `node:sqlite` is imported lazily so a machine without Cursor never loads it. */
+export async function cursorSessionFromDatabase(databasePath: string): Promise<CursorSession> {
+  if (!existsSync(databasePath)) return { token: null, email: null }
   const { DatabaseSync } = await import('node:sqlite')
   const db = new DatabaseSync(databasePath, { readOnly: true })
   try {
@@ -79,12 +83,15 @@ export async function cursorAccessTokenFromDatabase(databasePath: string): Promi
     // Best effort. Some Node sqlite builds may not expose exec on DatabaseSync.
   }
   try {
-    const rows = db.prepare('SELECT value FROM ItemTable WHERE key = ? LIMIT 1').all(ACCESS_TOKEN_KEY)
-    const value = rows[0]?.['value']
-    const text = typeof value === 'string'
-      ? value
-      : value instanceof Uint8Array ? new TextDecoder('utf-8', { fatal: false }).decode(value) : ''
-    return text.trim().length > 0 ? text.trim() : null
+    const rows = db.prepare("SELECT key, value FROM ItemTable WHERE key IN (?, ?) AND typeof(value) IN ('text', 'blob')").all(ACCESS_TOKEN_KEY, EMAIL_KEY)
+    const text = (key: string): string | null => {
+      const value = rows.find(row => row['key'] === key)?.['value']
+      const decoded = typeof value === 'string'
+        ? value
+        : value instanceof Uint8Array ? new TextDecoder('utf-8', { fatal: false }).decode(value) : ''
+      return decoded.trim() || null
+    }
+    return { token: text(ACCESS_TOKEN_KEY), email: text(EMAIL_KEY) }
   } finally {
     db.close()
   }
@@ -93,7 +100,7 @@ export async function cursorAccessTokenFromDatabase(databasePath: string): Promi
 export type GrokbotDeps = {
   fetch: typeof fetch
   databasePath: string
-  loadAccessToken: (databasePath: string) => Promise<string | null>
+  loadSession: (databasePath: string) => Promise<CursorSession>
   readKeychain: (service: string, accounts: (string | null)[]) => Promise<KeychainOutcome>
   platform: string
 }
@@ -102,7 +109,7 @@ function defaults(): GrokbotDeps {
   return {
     fetch: globalThis.fetch,
     databasePath: cursorDatabasePath(),
-    loadAccessToken: cursorAccessTokenFromDatabase,
+    loadSession: cursorSessionFromDatabase,
     readKeychain: readKeychainPassword,
     platform: process.platform,
   }
@@ -139,6 +146,7 @@ export function decodeGrokbotUsage(body: unknown): QuotaProvider | 'noAllowance'
     label: 'Weekly usage',
     percent: Math.min(1, raw / 100),
     resetsAt: resetsAt(data['nextResetTimestampUtc']),
+    windowSeconds: WEEK,
   }
   return {
     provider: 'grokbot',
@@ -190,11 +198,12 @@ async function openCursorSession(stored: string, deps: GrokbotDeps, allowKeychai
 
 export async function fetchGrokbotQuota(
   options: Partial<GrokbotDeps> & { signal?: AbortSignal; allowKeychain?: boolean } = {},
-): Promise<{ quota: QuotaProvider; retryAfterSeconds?: number }> {
+): Promise<{ quota: QuotaProvider; retryAfterSeconds?: number; account?: string; accountName?: string }> {
   const deps = { ...defaults(), ...options }
   let token: string | null
+  let email: string | null
   try {
-    token = (await deps.loadAccessToken(deps.databasePath))?.trim() || null
+    ({ token, email } = await deps.loadSession(deps.databasePath))
   } catch (error) {
     // Cursor holding a write lock, or a database this build cannot open, is a
     // local condition that clears itself; never a signed-out user.
@@ -244,7 +253,7 @@ export async function fetchGrokbotQuota(
     if (decoded === 'pooled') return { quota: empty('terminalFailure', POOLED_FOOTER) }
     if (decoded === 'noAllowance') return { quota: empty('terminalFailure', NO_ALLOWANCE_FOOTER) }
     if (decoded === null) return { quota: empty('transientFailure', PARSE_FOOTER) }
-    return { quota: decoded }
+    return { quota: decoded, account: accountMarker(tokenSubject(token)), accountName: email?.includes('@') ? email : undefined }
   } catch (error) {
     console.warn(`Grok Bot quota unavailable: ${sanitizeError(error)}`)
     return { quota: empty('transientFailure') }

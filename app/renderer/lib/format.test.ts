@@ -1,9 +1,36 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { formatCompact, formatConverted, formatCount, formatDayLong, formatDayShort, formatDuration, formatUsd, setActiveCurrency } from './format'
+import { formatCompact, formatConverted, formatCount, formatDayLong, formatDayShort, formatDuration, formatMoney, formatUsd, leastMoney, moneyTicks, setActiveCurrency, shortMoney } from './format'
 
 describe('currency-aware formatting', () => {
   afterEach(() => setActiveCurrency({ code: 'USD', symbol: '$', rate: 1 }))
+
+  it('labels no two lines of a scale the same, however small the amounts', () => {
+    for (const top of [0, 0.003, 0.02, 0.06, 0.12, 0.13, 0.4, 7, 1234]) {
+      const ticks = moneyTicks(top), labels = ticks.map(tick => tick.text)
+      expect(new Set(labels).size).toBe(labels.length)
+      expect(ticks.at(-1)!.at).toBeGreaterThanOrEqual(top)
+    }
+  })
+
+  it('shows no decimals where the currency has none, and says what is less than its smallest coin', () => {
+    setActiveCurrency({ code: 'JPY', symbol: '¥', rate: 150 })
+    expect([5.88, 0.004, 236.68].map(amount => formatMoney(amount))).toEqual(['¥882', '¥1', '¥35,502'])
+    expect(leastMoney()).toBe('¥1')
+    for (const top of [0.003, 0.02, 0.04, 0.06, 0.12, 7, 1234]) {
+      const ticks = moneyTicks(top), labels = ticks.map(tick => tick.text)
+      expect([new Set(labels).size, labels.filter(label => label.includes('.') && !/[KM]$/.test(label))]).toEqual([labels.length, []])
+      expect(ticks.at(-1)!.at).toBeGreaterThanOrEqual(top)
+    }
+    setActiveCurrency({ code: 'EUR', symbol: '€', rate: 0.9 })
+    expect([formatMoney(5.88), leastMoney()]).toEqual(['€5.29', '€0.01'])
+  })
+
+  it('shortens a long amount where there is little room', () => {
+    expect([0.36, 1234.5, 12_345].map(shortMoney)).toEqual(['$0.36', '$1,235', '$12.3K'])
+    setActiveCurrency({ code: 'IDR', symbol: 'IDR', rate: 16_250 })
+    expect([0.36, 486].map(shortMoney)).toEqual(['IDR5,850', 'IDR7.9M'])
+  })
 
   it('formats raw USD with the default USD currency', () => {
     expect(formatUsd(12.34)).toBe('$12.34')

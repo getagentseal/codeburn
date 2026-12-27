@@ -542,9 +542,42 @@ import type { DateRange, ProjectSummary } from './types.js'
 // of its session, so a day's tokens and cost can rise. claude gets no
 // PENDING_REDERIVE_PROVIDER_VERSIONS entry: Claude Code deletes old transcripts,
 // so a day re-derived regardless could fall to the few still on disk.
-// v114: include agent-prefixed Cursor transcripts missed on sealed days.
+// v114: a Claude message a fork copied counts for the session it was written in,
+// so a day's cost can move from one project to another. Its calls and cost stay,
+// so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+// v116: a Cursor or Grok Build session is under the folder it ran in, and under
+// "No folder" when none was recorded, no longer under the last word of a dashed
+// name or the reader's own name. Calls and cost stay, so no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed. v115 was only used by test
+// builds of the usage database.
+// v117: Codex turns follow Codex's task ids (a prompt typed while a task runs
+// starts the next turn), stored prompts leave out the text Codex adds itself,
+// code-mode scripts count the shell commands, edits, MCP calls and plan updates
+// they run, Agent counts spawns only, and input written to a running command is
+// no call of its own. Turn counts, categories, edit turns and one-shot counts
+// move; calls and cost are unchanged, so no PENDING_REDERIVE_PROVIDER_VERSIONS
+// entry is needed.
+// v118: a Codex web search that runs a query is priced at the per-query rate
+// LiteLLM publishes for the call's model, and an effort chosen mid-turn labels
+// the calls after it, and a paginated helper's first turn takes its spawn
+// message as the prompt. Only cost rises; call counts are unchanged, so no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed, and a settled day whose
+// rollouts are gone keeps the cost it holds. The same version also covers a
+// reviewer's responses priced from the parent rollout (cost rises) and failed
+// or copied searches left unpriced (none on measured data); neither moves a
+// call count, so a day whose rollouts are gone still keeps what it holds.
+// Searches of a response already counted from another rollout are left
+// unpriced too (cost only falls where it was counted twice). The first calls
+// of a helper or fork that copied no history now count (cost only rises).
+// v119: Codex code-mode shell steps keep the command lines their items record,
+// so a read-shaped command no longer counts as a check between edits and
+// retries and one-shot counts move, and a helper filed under its parent's
+// session takes its spawn message as its first prompt, so categories move.
+// Calls and cost are unchanged, so no PENDING_REDERIVE_PROVIDER_VERSIONS entry
+// is needed.
+// v120: include agent-prefixed Cursor transcripts missed on sealed days.
 // Existing store and IDE copies still count once.
-export const DAILY_CACHE_VERSION = 114
+export const DAILY_CACHE_VERSION = 120
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at

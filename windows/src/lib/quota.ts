@@ -1,8 +1,8 @@
 /// The one live-quota source the page has. Everything that shows a provider's remaining
-/// capacity -- the tab strip capsules and their hover popover, the warning row above the
-/// strip, the Plan insight, the settings window -- reads this store, so one CLI spawn per
-/// cadence feeds them all instead of each surface polling on its own. The cadence is the
-/// settings window's Quota Refresh setting, two minutes by default.
+/// capacity -- the tool tabs and their hover card, the warning under the header, the Limits
+/// section, the settings window -- reads this store, so one CLI spawn per cadence feeds them all
+/// instead of each surface polling on its own. The cadence is the settings window's Quota
+/// Refresh setting, two minutes by default.
 ///
 /// Port of the macOS quota path (Data/QuotaSummary.swift for the presentation types,
 /// SubscriptionRefreshBackoff in CodeBurnApp.swift for the retry schedule). The CLI's
@@ -262,7 +262,7 @@ const INITIAL_BACKOFF_MS = 30_000
 const MAX_JITTER_MS = 5_000
 const MAX_BACKOFF_DOUBLINGS = 10
 /// Data older than this is described as stale, matching the mac's "as of" caption.
-const STALE_MS = 10 * 60_000
+export const STALE_MS = 10 * 60_000
 /// interactiveQuotaRefreshFloorSeconds. The popover opening asks for a fresh answer whatever
 /// the cadence says, but never more often than this: otherwise a 30 s usage loop would drag
 /// the quota poll along behind it and the cadence setting would mean nothing.
@@ -341,7 +341,7 @@ export function refreshQuotaIfDue(interactive: boolean): Promise<void> {
   return age >= cadenceMs ? run() : Promise.resolve()
 }
 
-/// Single-flight: the strip, the warning row and the Plan insight all mount at once, and a
+/// Single-flight: a timer, a click and the popover opening can ask at the same moment, and a
 /// CLI spawn each would be three Node processes for one answer.
 async function run(): Promise<void> {
   if (inFlight) return inFlight
@@ -469,17 +469,7 @@ export function quotaSummaries(quota: QuotaState): QuotaSummary[] {
     .filter((s): s is QuotaSummary => s !== null)
 }
 
-/// Every connected provider at or over the warning threshold, worst window first. The mac
-/// composes the same list for the header row and the menubar flame tint.
-export function quotaWarnings(quota: QuotaState, thresholdPct = 70): Array<{ name: string; percent: number }> {
-  return quotaSummaries(quota)
-    .filter(s => s.connection !== 'disconnected' && s.connection !== 'terminalFailure')
-    .map(s => ({ name: s.name, percent: s.worst?.usedPct ?? 0 }))
-    .filter(row => row.percent >= thresholdPct)
-    .sort((a, b) => b.percent - a.percent)
-}
-
-/// The worst severity across every connected provider, which is what tints the tray flame.
+/// The worst severity across every connected provider, which is the dot on the tray flame.
 export function worstSeverity(quota: QuotaState): Severity {
   const worst = quotaSummaries(quota)
     .filter(s => s.connection !== 'disconnected' && s.connection !== 'terminalFailure')

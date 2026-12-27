@@ -14,6 +14,7 @@ One line per file in this directory, recursively.
 - [export.md](export.md) — `codeburn export` writes usage to CSV files or one JSON file: options, output names, which period each section covers, every field, and the format versions.
 - [guard.md](guard.md) — Opt-in Claude Code hooks that watch session cost while you work: soft cap, hard cap, checkpoint nudge, session openers.
 - [how-it-works.md](how-it-works.md) — Pricing, task categories, breakdowns, one-shot rate, per-tool data locations and parsing, and how to read the dashboard.
+- [lines.md](lines.md): `codeburn lines` counts how many of the lines your sessions committed are still on main, by month.
 - [mcp.md](mcp.md) — `codeburn mcp` runs a local MCP server over stdio so an AI agent can ask about your usage and savings mid-conversation.
 - [menubar.md](menubar.md) — The macOS menu bar app, Windows tray app (with WSL discovery), and Linux GNOME Shell extension.
 - [optimize.md](optimize.md) — `codeburn optimize` scans your Claude Code sessions and your `~/.claude/` setup, reports what is costing tokens without earning them, and grades the setup A to F.
