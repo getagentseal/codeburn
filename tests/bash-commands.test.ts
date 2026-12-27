@@ -134,6 +134,48 @@ describe('extractBashCommands', () => {
     expect(extractBashCommands('echo a \\\\\nrm x')).toEqual(['echo', 'rm'])
     expect(extractBashCommands("# don't skip\ngit status\nnpm test # it's")).toEqual(['git', 'npm'])
   })
+
+  it('never takes a word of a quoted value for a command', () => {
+    expect(extractBashCommands('TOKEN="my secret word" npm test')).toEqual(['npm'])
+    expect(extractBashCommands("A='one two' B=\"three four\" node x.js")).toEqual(['node'])
+    expect(extractBashCommands('TOKEN="a \\"b c\\" d" npm test')).toEqual(['npm'])
+    expect(extractBashCommands('TOKEN=my\\ secret npm test')).toEqual(['npm'])
+    expect(extractBashCommands('TOKEN="my secret\nword" npm test\nls')).toEqual(['npm', 'ls'])
+    expect(extractBashCommands('TOKEN="my secret')).toEqual([])
+    expect(extractBashCommands('"my secret text" | tee out.txt')).toEqual(['tee'])
+    expect(extractBashCommands('TOKEN="a; secret')).toEqual([])
+    expect(extractBashCommands("echo it\\'s 'x; secret'")).toEqual(['echo'])
+    expect(extractBashCommands('grep my\\|secret notes.txt')).toEqual(['grep'])
+  })
+
+  it('skips PowerShell and ANSI-C quoted values, and text cut off inside a quote', () => {
+    expect(extractBashCommands('$env:HOOK="https://host/hooks/secret"; npm test')).toEqual(['npm'])
+    expect(extractBashCommands("rg $'can\\'t|secret' src && ls")).toEqual(['rg', 'ls'])
+    expect(extractBashCommands('git commit -m "Fix \\"foo\\"; keep the API')).toEqual(['git'])
+  })
+
+  it('does not split at a separator between escaped quotes', () => {
+    expect(extractBashCommands('curl -d "{\\"note\\":\\"hello; my secret\\"}" https://x.y && ls')).toEqual(['curl', 'ls'])
+    expect(extractBashCommands('echo "C:\\\\dir\\\\"; ls')).toEqual(['echo', 'ls'])
+  })
+
+  it('names a program whose quoted path has a space', () => {
+    expect(extractBashCommands('"/Users/jane doe/bin/tool" run')).toEqual(['tool'])
+    expect(extractBashCommands('/opt/my\\ app/run now')).toEqual(['run'])
+    expect(extractBashCommands('ls && "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version')).toEqual(['ls', 'Google Chrome'])
+  })
+
+  it('names a program by its file name for a Windows path read on another system', () => {
+    expect(extractBashCommands('C:\\Users\\Sam\\client\\deploy.exe --dry-run')).toEqual(['deploy.exe'])
+    expect(extractBashCommands('"C:\\Program Files\\nodejs\\node.exe" run.js')).toEqual(['node.exe'])
+  })
+
+  it('closes a Windows path that ends in a backslash', () => {
+    expect(extractBashCommands('cd "C:\\my dir\\"; npm test')).toEqual(['npm'])
+    expect(extractBashCommands('cd C:\\dir\\; npm test')).toEqual(['npm'])
+    expect(extractBashCommands('ls "C:\\src\\"; Remove-Item "C:\\src\\old.txt"')).toEqual(['ls', 'Remove-Item'])
+    expect(extractBashCommands('ls "$env:TEMP\\src\\"; Remove-Item ".\\old\\"')).toEqual(['ls', 'Remove-Item'])
+  })
 })
 
 describe('BASH_TOOLS', () => {
@@ -355,5 +397,11 @@ describe('isReadShapedBashCommand (#941)', () => {
     expect(isReadShapedBashCommand("rg '=> {' src")).toBe(true)
     expect(isReadShapedBashCommand('jq ".[] | select(.n > 1)" a.json')).toBe(true)
     expect(isReadShapedBashCommand('cat <<EOF\na > b\nEOF')).toBe(true)
+  })
+
+  it('reads a quoted text with escaped quotes as one text', () => {
+    expect(isReadShapedBashCommand('grep "x\\">y" file')).toBe(true)
+    expect(isReadShapedBashCommand('cat > "out.txt" /dev/null')).toBe(false)
+    expect(isReadShapedBashCommand('ls "C:\\src\\"; Remove-Item "C:\\src\\old.txt"')).toBe(false)
   })
 })

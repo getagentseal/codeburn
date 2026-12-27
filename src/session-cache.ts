@@ -412,9 +412,9 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // hold costUSD: undefined and get re-priced from tokens on every read.
   // cache-inclusive-input-v1: cached calls hold inputTokens with cache reads
   // and writes still inside it, so they must re-parse.
-  'cline-cli': 'reported-cost-v1-est-reprice-v1-cache-inclusive-input-v1-multiline-bash-v1',
-  codewhale: 'aggregate-session-v1-est-cost-multiline-bash-v1',
-  'command-code': 'cache-inclusive-input-v1-multiline-bash-v1',
+  'cline-cli': 'reported-cost-v1-est-reprice-v1-cache-inclusive-input-v1-multiline-bash-v1-shell-words-v1',
+  codewhale: 'aggregate-session-v1-est-cost-multiline-bash-v1-shell-words-v1',
+  'command-code': 'cache-inclusive-input-v1-multiline-bash-v1-shell-words-v1',
   // Bump when the Codex parser changes attribution so unchanged, already-cached
   // session files re-parse (session-cache.json serves them without invoking the
   // provider parser otherwise). Covers native mcp_tool_call_end (#513) and
@@ -589,13 +589,13 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // usage-ledger-v1: schema-15+ databases yield one call per usage_ledger
   // row (per-call dates, cache tokens) instead of one lump
   // from the session accumulators, so cached lumps must re-parse.
-  goose: 'sqlite-utc-timestamp-v1-multiline-bash-v1-usage-ledger-v1',
+  goose: 'sqlite-utc-timestamp-v1-multiline-bash-v1-usage-ledger-v1-shell-words-v1',
   // v0-v4 generations, embedded attempt streams, retry accounting, and the
   // version-specific inherited-prefix rules all change cached DSH calls.
-  dsh: 'session-formats-v0-v4-attempts-v6-multiline-bash-v1',
+  dsh: 'session-formats-v0-v4-attempts-v6-multiline-bash-v1-shell-words-v1',
   // model-minor-version-v1: undated ids keep their minor version
   // (claude-opus-4-6 no longer stored and priced as claude-opus-4).
-  droid: 'model-minor-version-v1',
+  droid: 'model-minor-version-v1-shell-words-v1',
   // cost-provenance-v3: preserve Hermes included/estimated/actual status and
   // rebuild the provider section alongside the v3 lifetime ledger. The parse
   // bump is required with the ledger bump: seeding a new ledger from a section
@@ -616,7 +616,7 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // sqlite-store-v1: id-less dedup keys now carry an occurrence index
   // (`h:<hash>:<n>`) instead of the bare payload hash; cached turns hold the
   // old keys, so without this bump they would suppress the re-parsed calls.
-  openclaw: 'reported-cost-v1-sqlite-store-v1-multiline-bash-v1',
+  openclaw: 'reported-cost-v1-sqlite-store-v1-multiline-bash-v1-shell-words-v1',
   // sessions-db-v1: usage now comes from sessions.db message_nodes, one
   // source per session keyed by request_id; transcripts are read only when the
   // database is unusable. The legacy metadata.metrics path no longer carves
@@ -700,7 +700,7 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // cached-prompt-v1: promptTokenCount includes the cached tokens, which
   // were billed again as fresh input.
   // output-thoughts-v1: thoughts already inside candidates are not added again.
-  qwen: 'cached-prompt-v1-output-thoughts-v1-multiline-bash-v1',
+  qwen: 'cached-prompt-v1-output-thoughts-v1-multiline-bash-v1-shell-words-v1',
   opencode: 'session-model-v1-archived-subtree-v1-billing-routes-v2-v2-legacy-union-v1-unknown-usage-v1-vertex-fallback-cost-v1-multiline-bash-v1-session-part-v1-part-totals-v1-seen-usage-v1-rollup-not-a-call-v1-code-mode-mcp-v1',
   // snapshot-db-v1: sessions.db estimates are replaced on re-parse, so an
   // estimate superseded by metrics no longer stays cached beside them.
@@ -723,7 +723,7 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   kimicode: 'wire-usage-v1-est-cost-session-lineage-capture-v1-cwd-project-v1-tool-sequence-v1-usage-record-model-v1-multiline-bash-v1',
   // subagent-session-id-v1: subagent wire logs take `<session>/<subagent>` as
   // their session id, so cached subagents merged across sessions re-parse.
-  kimi: 'subagent-session-id-v1-multiline-bash-v1',
+  kimi: 'subagent-session-id-v1-multiline-bash-v1-shell-words-v1',
   // archived-subtree-v1: KiloCode shares the SQLite parser and the same schema.
   // billing-routes-v2: its warm cache must move with both shared route fields.
   // part-totals-v1, seen-usage-v1, rollup-not-a-call-v1, code-mode-mcp-v1: same
@@ -740,7 +740,7 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // exchange-share-v1: cached exchanges keep their share of a conversation's
   // cost and only new spend goes to new exchanges (parser.ts
   // keepCachedWarpShares); unchanged databases re-parse once onto that rule.
-  warp: 'worktree-project-grouping-v1-est-cost-billing-cost-v1-billed-cost-v1-exchange-share-v1-multiline-bash-v1',
+  warp: 'worktree-project-grouping-v1-est-cost-billing-cost-v1-billed-cost-v1-exchange-share-v1-multiline-bash-v1-shell-words-v1',
   // cache-read-v1-est-cost: gen_metadata and RPC usage now carry cache-read
   // tokens, fields 9/10 read as thinking/response (they were swapped), and
   // placeholder-only models are priced and flagged costIsEstimated.
@@ -770,7 +770,7 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // Claude Code shell calls keep theirs (results cache v16 in lockstep).
   // steps-v1: folders from step paths, failed prompts as calls of no tokens,
   // cancelled runs, command result sizes (results cache v17 in lockstep).
-  antigravity: 'worktree-project-grouping-v7-cache-read-v1-est-cost-model-fallback-v1-user-msg-v1-cli-workspace-v1-rpc-output-total-v1-multiline-bash-v1-tool-calls-v1-usage-v1-turns-v1-step-details-v1-commands-v1-steps-v1',
+  antigravity: 'worktree-project-grouping-v7-cache-read-v1-est-cost-model-fallback-v1-user-msg-v1-cli-workspace-v1-rpc-output-total-v1-multiline-bash-v1-tool-calls-v1-usage-v1-turns-v1-step-details-v1-commands-v1-steps-v1-shell-words-v1',
   // pr-attribution-v1: the parser now reads the `message`/`part` tables for
   // per-turn user prompt text and the GitHub PR URLs it references. Cached
   // ZCode sessions hold empty userMessage turns and no session prLinks, so
@@ -778,12 +778,12 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // userMessage / per-turn prRefs / session prLinks. Cost totals are
   // unchanged.
   zcode: 'pr-attribution-v1',
-  codebuff: 'multiline-bash-v1',
-  forge: 'multiline-bash-v1',
-  gemini: 'multiline-bash-v1',
-  'mistral-vibe': 'multiline-bash-v1',
-  mux: 'multiline-bash-v1',
-  openclaude: 'multiline-bash-v1',
+  codebuff: 'multiline-bash-v1-shell-words-v1',
+  forge: 'multiline-bash-v1-shell-words-v1',
+  gemini: 'multiline-bash-v1-shell-words-v1',
+  'mistral-vibe': 'multiline-bash-v1-shell-words-v1',
+  mux: 'multiline-bash-v1-shell-words-v1',
+  openclaude: 'multiline-bash-v1-shell-words-v1',
 }
 
 function getLegacyCachePath(): string {
