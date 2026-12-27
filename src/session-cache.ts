@@ -349,6 +349,8 @@ export { PROVIDER_ENV_VARS }
 // Names of providers whose cache entries are never evicted when source files
 // disappear — they are preserved so month-to-date totals never drop.
 export const DURABLE_PROVIDER_NAMES: ReadonlySet<string> = new Set(['copilot'])
+/// An entry whose source is gone stays until its newest call is this old.
+export const DURABLE_SOURCE_DAYS = 90
 
 // Read in full by a ranged load, like the durable providers: their parse reads
 // cached entries no report shows. hermes seeds its ledger cursors from every

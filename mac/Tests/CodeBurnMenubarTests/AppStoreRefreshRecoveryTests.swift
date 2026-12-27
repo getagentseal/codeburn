@@ -565,6 +565,13 @@ struct AppStoreRefreshRecoveryTests {
         // not the local $30 — this is the fix for the badge trailing the popover.
         store.selectedScope = .combined
         #expect(store.menubarBadgeCombined?.cost == 75)
+
+        // A tool in the window is counted on this Mac, the badge stays on all devices.
+        store.switchTo(provider: .claude)
+        #expect(store.activeScope == .local)
+        #expect(store.menubarBadgeCombined?.cost == 75)
+        store.switchTo(provider: .all)
+        #expect(store.activeScope == .combined)
     }
 
     @Test("badge reports a device shortfall when a paired peer is unreachable")

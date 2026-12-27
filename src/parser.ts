@@ -46,6 +46,7 @@ import {
   cleanupOrphanedTempFiles,
   computeEnvFingerprint,
   DURABLE_PROVIDER_NAMES,
+  DURABLE_SOURCE_DAYS,
   evictCacheStub,
   fingerprintFile,
   fingerprintFromSourceVersion,
@@ -4178,13 +4179,15 @@ function getOrCreateProviderSection(cache: SessionCache, provider: string): Prov
   // re-read did NOT produce keep the old parser's fields, and those are
   // precisely the ones the source can no longer re-derive — where stale
   // accounting is the only alternative to nothing at all.
-  // A source marked durable on its own (CachedFile.durable) is carried the same way.
+  // A source marked durable on its own (CachedFile.durable) is carried the same way,
+  // and so is one in a WSL distribution: that may only be stopped, and is read again once it runs.
   if (existing) {
     const providerDurable = DURABLE_PROVIDER_NAMES.has(provider)
     if (providerDurable && existing.durable) section.durable = true
     for (const [path, file] of Object.entries(existing.files)) {
-      if (!providerDurable && !isDurableCachedSource(provider, path, file.durable === true)) continue
-      if (!existsSync(path)) {
+      const isWsl = isWslUncPath(path)
+      if (!isWsl && !providerDurable && !isDurableCachedSource(provider, path, file.durable === true)) continue
+      if (!isWsl && !existsSync(path)) {
         section.files[path] = file
         continue
       }
@@ -4196,7 +4199,7 @@ function getOrCreateProviderSection(cache: SessionCache, provider: string): Prov
   // (kept only when PR-bearing) is the last record of it: a parse bump keeps it.
   if (existing && provider === 'claude') {
     for (const [path, file] of Object.entries(existing.files)) {
-      if (!existsSync(path)) section.files[path] = file
+      if (!section.files[path] && !existsSync(path)) section.files[path] = file
     }
   }
   // What the new section leaves behind of a gone source is the last copy.
@@ -5187,7 +5190,7 @@ export async function parseProviderSources(
   // orphan-only rule it is currently redundant rather than load-bearing.
   if (!readOnly && provider.durableSources) {
     const retainPaths = new Set(sources.filter(s => s.retainWhilePresent).map(s => s.path))
-    const cutoffMs = Date.now() - 90 * 24 * 60 * 60 * 1000
+    const cutoffMs = Date.now() - DURABLE_SOURCE_DAYS * 24 * 60 * 60 * 1000
     for (const [cachedPath, cachedFile] of Object.entries(section.files)) {
       if (retainPaths.has(cachedPath)) continue
       const newestTs = cachedFile.turns

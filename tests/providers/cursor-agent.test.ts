@@ -597,7 +597,7 @@ skipUnlessSqlite('cursor-agent store.db sessions', () => {
     expect(sources.map(s => s.path)).toEqual([transcriptPath])
   })
 
-  it('names a transcript after the folder it ran in, never after the last word of a dashed name', async () => {
+  it.each([STORE_AGENT_ID, `agent-${STORE_AGENT_ID}`])('names transcript %s after the folder it ran in, never after the last word of a dashed name', async (stem) => {
     const baseDir = await makeBaseDir(), projects = join(baseDir, 'projects'), otherId = 'dddddddd-1111-4222-8333-444444444444'
     await makeStore(baseDir, { roots: [[SYSTEM_MSG, PROMPT_MSG, STEP_TWO]] })
     const line = [{ role: 'user', text: '<user_query>hi</user_query>' }, { role: 'assistant', text: 'Hello.' }]
@@ -607,8 +607,8 @@ skipUnlessSqlite('cursor-agent store.db sessions', () => {
       await mkdir(dir, { recursive: true })
       await writeFile(join(dir, `${below.length ? FIXED_UUID : id}.jsonl`), line)
     }
-    await write('Users-dev-Projects-store-app', STORE_AGENT_ID)
-    await write('Users-dev-Projects-store-app', STORE_AGENT_ID, 'subagents')
+    await write('Users-dev-Projects-store-app', stem)
+    await write('Users-dev-Projects-store-app', stem, 'subagents')
     // Its own store is gone; the session beside it knows the folder.
     await write('Users-dev-Projects-store-app', otherId)
     await write('private-tmp-scratch-grok', otherId)
