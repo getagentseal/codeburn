@@ -6891,7 +6891,9 @@ function assignCorrelatedPrs(
   session.prAttributionSource = source
   // Seed the first turn so the existing carry-forward state machine attributes
   // every later turn precisely. This is not the legacy whole-session split.
-  if (session.turns[0] && !session.turns[0].prRefs?.length) session.turns[0].prRefs = refs
+  // On a copy: a wider read shares its turns with every period cut out of it.
+  const [first, ...later] = session.turns
+  if (first && !first.prRefs?.length) session.turns = [{ ...first, prRefs: refs }, ...later]
 }
 
 /**
@@ -7044,6 +7046,21 @@ export function correlateCrossProviderPrSessions(projects: ProjectSummary[]): vo
     if (sessionEnd < anchor.startMs - CWD_WINDOW_PAD_MS || sessionStart > anchor.endMs + CWD_WINDOW_PAD_MS) continue
     assignCorrelatedPrs(session, anchor.refs, 'working-directory')
   }
+}
+
+/// The days of `dateRange` cut out of a wider read, the same as if only they had been read: which pull request a session
+/// without one of its own worked on is decided by the sessions of these days alone.
+export function cutOutRange(projects: ProjectSummary[], dateRange: DateRange): ProjectSummary[] {
+  const cut = filterProjectsByDateRange(projects, dateRange)
+  for (const session of cut.flatMap(project => project.sessions)) {
+    if (session.prAttributionSource !== 'working-directory' && session.prAttributionSource !== 'launcher-prompt') continue
+    delete session.prLinks
+    delete session.prAttributionSource
+    delete session.prRefsAtRangeStart
+    session.turns = session.turns.map(({ prRefs: _prRefs, ...turn }) => turn)
+  }
+  correlateCrossProviderPrSessions(cut)
+  return cut
 }
 
 export function filterProjectsByIdentity(projects: ProjectSummary[], hashes: string[]): ProjectSummary[] {

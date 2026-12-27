@@ -10,7 +10,7 @@ import type { DailyCache } from './daily-cache.js'
 import { type HeldHistory, type HistoryState, letQuestionsIn, waitForReader } from './held-history.js'
 import { withParseWorkers } from './parse-workers.js'
 import {
-  clearSessionCache, filterProjectsByCall, filterProjectsByDateRange, isCompleteSessionSnapshotAvailable, isSessionHydrationComplete, onScanProgress, parseAllSessions, type ScanProgressEvent, takeSessionNotes, withColdFirstPaintFloor,
+  clearSessionCache, cutOutRange, filterProjectsByCall, isCompleteSessionSnapshotAvailable, isSessionHydrationComplete, onScanProgress, parseAllSessions, type ScanProgressEvent, takeSessionNotes, withColdFirstPaintFloor,
 } from './parser.js'
 import { sessionNotes } from './session-notes.js'
 import { readersOf } from './tools.js'
@@ -262,7 +262,7 @@ export class HistoryReader implements HeldHistory {
       // Only Claude's sessions stay without a call of their own, to find the parent of a subagent.
       if (!readers.includes('claude')) slice = slice.filter(project => project.sessions.length > 0).map(project => ({ ...project, subagentAnchors: undefined }))
     }
-    if (range && (range.start > whole.start || range.end < whole.end)) slice = filterProjectsByDateRange(slice, range)
+    if (range && (range.start > whole.start || range.end < whole.end)) slice = cutOutRange(slice, range)
     this.slices.set(key, slice)
     return slice
   }

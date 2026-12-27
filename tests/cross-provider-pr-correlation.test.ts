@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { correlateCrossProviderPrSessions, extractPrUrlsFromText } from '../src/parser.js'
+import { correlateCrossProviderPrSessions, cutOutRange, extractPrUrlsFromText } from '../src/parser.js'
 import type { ClassifiedTurn, ParsedApiCall, ProjectSummary, SessionSummary } from '../src/types.js'
 
 const A = 'https://github.com/getagentseal/codeburn/pull/790'
@@ -129,5 +129,39 @@ describe('working-directory correlation is time-bounded (eywa#160 regression)', 
     const between = session({ id: 'mid', provider: 'codex', timestamp: '2026-07-12T12:00:00Z', message: 'work in between the two linked sessions', cwd: '/repo/eywa' })
     correlateCrossProviderPrSessions([project([early, late, between])])
     expect(between.prLinks).toEqual([A])
+  })
+})
+
+describe('a period cut out of a wider read', () => {
+  const cwd = '/repo/eywa', july = { start: new Date('2026-07-01T00:00:00Z'), end: new Date('2026-07-31T23:59:59Z') }
+  const inMay = () => session({ id: 'may', provider: 'claude', timestamp: '2026-05-04T10:00:00Z', message: 'open', refs: [B], cwd })
+  const inJuly = () => [
+    session({ id: 'opened', provider: 'claude', timestamp: '2026-07-11T10:00:00Z', message: 'open', refs: [A], cwd }),
+    session({ id: 'beside', provider: 'codex', timestamp: '2026-07-11T11:00:00Z', message: 'short', cwd }),
+  ]
+  const links = (projects: ProjectSummary[]) => projects.flatMap(p => p.sessions).map(s => [s.sessionId, s.prLinks, s.prAttributionSource, s.prRefsAtRangeStart, s.turns.map(t => t.prRefs)])
+
+  it('decides by its own sessions, like a read of that period alone', () => {
+    const whole = [project([inMay(), ...inJuly()])], alone = [project(inJuly())]
+    correlateCrossProviderPrSessions(whole)
+    correlateCrossProviderPrSessions(alone)
+    const before = links(whole), july1 = links(cutOutRange(whole, july))
+    expect(july1).toEqual(links(alone))
+    expect(july1[1]).toEqual(['beside', [A], 'working-directory', undefined, [[A]]])
+    // What is held stays as it was read.
+    expect(links(whole)).toEqual(before)
+    expect(before[2]).toEqual(['beside', undefined, undefined, undefined, [undefined]])
+  })
+
+  it('takes back a pull request that only a session before it proved', () => {
+    const night = { start: new Date('2026-07-12T00:00:00Z'), end: july.end }
+    const whole = [project([
+      session({ id: 'opened', provider: 'claude', timestamp: '2026-07-11T22:00:00Z', message: 'open', refs: [A], cwd }),
+      session({ id: 'after', provider: 'codex', timestamp: '2026-07-12T01:00:00Z', message: 'short', cwd }),
+    ])]
+    correlateCrossProviderPrSessions(whole)
+    expect(links(whole)[1]![1]).toEqual([A])
+    expect(links(cutOutRange(whole, night))).toEqual([['after', undefined, undefined, undefined, [undefined]]])
+    expect(links(whole)[1]![1]).toEqual([A])
   })
 })
