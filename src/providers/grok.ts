@@ -1033,6 +1033,7 @@ async function readLoggedRequests(path: string): Promise<Map<string, LoggedReque
     } catch {
       continue
     }
+    if (!isRecord(record)) continue
     const sid = record.sid
     const ctx = record.ctx
     if (!isRecord(ctx)) continue

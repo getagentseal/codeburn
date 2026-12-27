@@ -682,3 +682,27 @@ describe('tz re-derive over a slice whose breakdown keys the fresh parse no long
     expect(baseline.providers['claude']!.projects!['crew']!.cost).toBe(12)
   })
 })
+
+describe('a zone change met by a parse that could not read everything', () => {
+  it('leaves the days as they are until a complete one moves them, and then counts nothing twice', async () => {
+    const straddle = straddlingTimestamp(OLD_TZ), oldDate = dateKeyInTz(straddle, OLD_TZ)
+    const projects = [makeProject([makeCall(straddle, 3)])]
+    const seeded = [day(GONE_DAY, { codex: slice(5, 2) }), day(oldDate, { codex: slice(3, 1) })].sort((a, b) => a.date.localeCompare(b.date))
+    await seed(seeded)
+    const hydrate = (isComplete: boolean): Promise<DailyCache> => ensureCacheHydrated(async () => projects, aggregateProjectsIntoDays, 'cfg-A', () => isComplete, aggregateInTz)
+
+    const partial = await hydrate(false)
+    expect(partial).toMatchObject({ tzKey: OLD_TZ })
+    expect(partial.days.map(d => [d.date, d.calls])).toEqual(seeded.map(d => [d.date, d.calls]))
+
+    // The second look, for the calls that are of today now, can fail by itself.
+    let looks = 0
+    const secondFails = await ensureCacheHydrated(async () => projects, aggregateProjectsIntoDays, 'cfg-A', () => ++looks === 1, aggregateInTz)
+    expect(looks).toBe(2)
+    expect(secondFails.days).toEqual(partial.days)
+
+    const whole = await hydrate(true)
+    expect(whole).toMatchObject({ tzKey: currentTzKey(), complete: true })
+    expect(Object.fromEntries(whole.days.map(d => [d.date, d.calls]))).toEqual({ [GONE_DAY]: 2, [dateKey(straddle)]: 1 })
+  })
+})

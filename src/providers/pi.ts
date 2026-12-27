@@ -116,7 +116,7 @@ function modelUsageCall(entry: PiEntry, source: SessionSource, sessionId: string
   const cacheWrite = usage.cacheWrite ?? 0
   // A Pi usage entry can be a pure cache write (warming a cold cache).
   if (input === 0 && output === 0 && cacheRead === 0 && (!isUsageEntry || cacheWrite === 0)) return null
-  const bare = entry.model ?? ''
+  const bare = typeof entry.model === 'string' ? entry.model : ''
   // OMP writes routed ids such as `~typesafe/jev-latest` beside provider
   // `openrouter`. The provider prefix keeps them distinct and priceable.
   const model = isUsageEntry || !entry.provider || bare.startsWith(`${entry.provider}/`) ? bare : `${entry.provider}/${bare}`

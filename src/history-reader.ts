@@ -50,7 +50,7 @@ export function rangeOf(part: HistoryPart): DateRange {
 function signatureOf(projects: ProjectSummary[]): string {
   // `project` is only a label for `projectPath`, and saved sessions can have another one.
   const sessions = projects.flatMap(({ projectPath, sessions, subagentAnchors = [] }) => [...sessions, ...subagentAnchors].map(({ project, turns, prLinks, prTitles, ...session }) =>
-    `${projectPath} ${turns.length} ${JSON.stringify([prLinks, prTitles])} ${Object.values(session).filter(value => typeof value !== 'object').join(' ')}`))
+    `${projectPath} ${turns.length} ${JSON.stringify([prLinks, prTitles, session.modelBreakdown])} ${Object.values(session).filter(value => typeof value !== 'object').join(' ')}`))
   return createHash('sha1').update(sessions.sort().join('\n')).digest('hex')
 }
 

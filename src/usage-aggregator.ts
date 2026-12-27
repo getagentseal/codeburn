@@ -233,25 +233,29 @@ export function getDailyCacheConfigHash(): string {
   return `localModelSavings=${savingsHash}\u0002priceOverrides=${overridesHash}\u0002flatRateModels=${flatRateHash}\u0002modelAliases=${getModelAliasesConfigHash()}`
 }
 
+function hydrateCacheFrom(parse: (range: DateRange) => Promise<ProjectSummary[]>): Promise<DailyCache> {
+  return ensureCacheHydrated(
+    parse,
+    aggregateProjectsIntoDays,
+    getDailyCacheConfigHash(),
+    // Never finalize the daily history off a partial (interrupted) session
+    // hydration — that is what froze empty older days into the chart.
+    isSessionHydrationComplete,
+    // On a tz-change re-derive the same parse is re-aggregated under the old
+    // tzKey so carried slices can be reduced by the turns that re-bucketed
+    // across local midnight (issue #770).
+    (projects, tz) => aggregateProjectsIntoDays(projects, (iso) => dateKeyInTz(iso, tz)),
+  )
+}
+
 async function hydrateCache(): Promise<DailyCache> {
   const held = heldHistory()
   if (held) return held.dailyCache()
   try {
-    return await ensureCacheHydrated(
-      // The cache writer seals whole days, gateway slice included: a past
-      // day's aggregate row can never be fetched again, so the opt-in has to
-      // work retroactively off what was stored.
-      (range) => parseAllSessions(range, 'all', { includeAggregateOnly: true }),
-      aggregateProjectsIntoDays,
-      getDailyCacheConfigHash(),
-      // Never finalize the daily history off a partial (interrupted) session
-      // hydration — that is what froze empty older days into the chart.
-      isSessionHydrationComplete,
-      // On a tz-change re-derive the same parse is re-aggregated under the old
-      // tzKey so carried slices can be reduced by the turns that re-bucketed
-      // across local midnight (issue #770).
-      (projects, tz) => aggregateProjectsIntoDays(projects, (iso) => dateKeyInTz(iso, tz)),
-    )
+    // The cache writer seals whole days, gateway slice included: a past
+    // day's aggregate row can never be fetched again, so the opt-in has to
+    // work retroactively off what was stored.
+    return await hydrateCacheFrom((range) => parseAllSessions(range, 'all', { includeAggregateOnly: true }))
   } catch (err) {
     // Previously swallowed silently, which turned any backfill failure into an
     // empty trend/history with no signal (issue #441). Per-file parse errors no
@@ -263,6 +267,12 @@ async function hydrateCache(): Promise<DailyCache> {
     )
     return emptyCache()
   }
+}
+
+/// The days a full read counts: a year back, up to yesterday.
+function savedDaysRange(now: Date): DateRange {
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  return { start: new Date(now.getFullYear(), now.getMonth(), now.getDate() - BACKFILL_DAYS), end: new Date(midnight.getTime() - 1) }
 }
 
 /// A provider-scoped read loads the cache as-is, except when a full report
@@ -279,10 +289,7 @@ export async function loadDailyCacheForProvider(provider: string): Promise<Daily
   const tzChanged = oldTz !== undefined && oldTz !== currentTzKey()
   if (pending.length === 0 && !tzChanged) return cache
   const now = new Date()
-  const range: DateRange = {
-    start: new Date(now.getFullYear(), now.getMonth(), now.getDate() - BACKFILL_DAYS),
-    end: new Date(new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() - 1),
-  }
+  const range = savedDaysRange(now)
   const providers = pending.length > 0 && provider === 'cursor-agent' ? [provider, 'cursor'] : [provider]
   const parse = async (r: DateRange) => (await Promise.all(providers.map(p => parseAllSessions(r, p, { includeAggregateOnly: true })))).flat()
   const freshDays = daysInRange(aggregateProjectsIntoDays(await parse(range)), range)
@@ -300,15 +307,16 @@ export async function loadDailyCacheForProvider(provider: string): Promise<Daily
  * Finish the existing durable day cache from an already-normalized lifetime
  * session index. The parser callback is only a range projection of `projects`:
  * no source discovery, transcript read, or session-cache parse is repeated.
+ *
+ * With `isLifetime` false `projects` are only the newest part. They fill the
+ * days that are not saved yet, in memory. Saving them would mark the file as
+ * unfinished, and the lifetime pass would then let sealed days shrink.
  */
-export async function hydrateDailyCacheFromNormalizedProjects(projects: ProjectSummary[], complete = true): Promise<DailyCache> {
-  return ensureCacheHydrated(
-    (range) => Promise.resolve(filterProjectsByDateRange(projects, range)),
-    aggregateProjectsIntoDays,
-    getDailyCacheConfigHash(),
-    () => complete,
-    (rangeProjects, tz) => aggregateProjectsIntoDays(rangeProjects, (iso) => dateKeyInTz(iso, tz)),
-  )
+export async function hydrateDailyCacheFromNormalizedProjects(projects: ProjectSummary[], isLifetime = true): Promise<DailyCache> {
+  if (isLifetime) return hydrateCacheFrom((range) => Promise.resolve(filterProjectsByDateRange(projects, range)))
+  const cache = await loadDailyCache(), range = savedDaysRange(new Date())
+  const days = daysInRange(aggregateProjectsIntoDays(filterProjectsByDateRange(projects, range)), range)
+  return { ...cache, days: mergeDayEntries(daysInRange(cache.days, { start: new Date(0), end: range.end }), days, false) }
 }
 
 /// The `hydration` block is emitted ONLY inside the resident serve child, which

@@ -133,6 +133,21 @@ describe('parseProviderSources: a stopped WSL distro is not a deletion (#1059)',
     expect(files).not.toContain(GONE_PATH)
   })
 
+  it('keeps it through an update that reads Codex in a new way, to be read again once WSL runs', async () => {
+    const before = await loadCache()
+    before.providers['codex']!.envFingerprint = 'an older version'
+    await saveCache(before)
+    clearSessionCache()
+
+    const projects = await parseAllSessions(dayRange('2099-05-01'), 'codex')
+    expect(projects.find(p => p.project === 'wsl-proj')?.totalCostUSD).toBeCloseTo(4.25, 5)
+
+    clearSessionCache()
+    const { files } = (await loadCache()).providers['codex']!
+    expect(files[WSL_PATH]?.fingerprint.sizeBytes).toBe(-1)
+    expect(files[GONE_PATH]).toBeUndefined()
+  })
+
   it('evicts a WSL orphan when its home is still active', async () => {
     const cacheDir = process.env['CODEBURN_CACHE_DIR']!
     await withCodexCacheDirectory(cacheDir, async () => {

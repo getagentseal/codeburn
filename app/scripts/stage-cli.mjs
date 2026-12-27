@@ -13,11 +13,12 @@
 //   build/cli/dist/main.js          (the bundle)
 //   build/cli/dist/parse-worker.js  (the parse worker thread's own entry)
 //   build/cli/dist/serve-door.js    (what `serve` loads first)
+//   build/cli/dist/recap.html       (the page of `recap`)
 //   build/cli/node_modules/         (production dependency closure)
 //
 // The production closure is copied out of the already-installed root
-// node_modules (offline, no reinstall). Run the root CLI build first so dist/ is
-// fresh — the app `stage-cli` script does exactly that.
+// node_modules (offline, no reinstall). Run the root CLI and recap builds first so
+// dist/ is fresh — the app `stage-cli` script does exactly that.
 
 import { execFileSync, spawn } from 'node:child_process'
 import { cpSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -35,8 +36,8 @@ const dist = join(root, 'dist')
 const rootModules = join(root, 'node_modules')
 const stage = join(appDir, 'build', 'cli')
 
-// The bundle looks for the parse worker beside itself, and `serve` starts with the door.
-const files = ['cli.js', 'main.js', 'parse-worker.js', 'serve-door.js']
+// The bundle looks for the parse worker and the recap page beside itself, and `serve` starts with the door.
+const files = ['cli.js', 'main.js', 'parse-worker.js', 'serve-door.js', 'recap.html']
 for (const f of files) {
   if (!existsSync(join(dist, f))) {
     throw new Error(`stage-cli: ${join(dist, f)} is missing — build the root CLI first`)
