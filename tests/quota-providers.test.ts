@@ -34,7 +34,7 @@ describe('Claude quota', () => {
       extra_usage: { is_enabled: true, monthly_limit: 5000, used_credits: 1234, utilization: 24.68, currency: 'USD' },
     }, { accessToken: 'hidden', rateLimitTier: 'max_20x' })
     expect(quota.footerLines).toEqual(['Extra usage · $12.34 of $50.00'])
-    expect(toCommandProvider(quota).notes).toEqual(['Extra usage · $12.34 of $50.00'])
+    expect(toCommandProvider('claude', 'Claude', quota).notes).toEqual(['Extra usage · $12.34 of $50.00'])
   })
 
   it('shows extra usage with no monthly limit and omits disabled or malformed blocks', () => {
