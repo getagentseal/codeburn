@@ -988,7 +988,8 @@ class ServeClient {
       waiter.clear()
       if (msg.ok && typeof msg.output === 'string') {
         if (waiter.warmsServe) this.warmed = true
-        this.deaths = 0
+        // An answer from the newest days does not show that the child survives the whole history.
+        if (!this.history || isRead(['--period', 'lifetime'], this.history)) this.deaths = 0
         try { waiter.resolve(JSON.parse(msg.output)) }
         catch { waiter.reject(new CliError('bad-json', 'codeburn produced output that was not valid JSON')) }
       } else {

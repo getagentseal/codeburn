@@ -1410,6 +1410,35 @@ describe('resident serve single-flight', { timeout: 30_000 }, () => {
     expect(readMaybe(oneShotsFile)).toBe('oooo')
   })
 
+  it('stops restarting a resident that answers from the newest days and dies on the older ones', async () => {
+    const startsFile = join(dir, 'serve-starts')
+    fakeBin(
+      'dies-on-the-whole-history.js',
+      `const fs = require('node:fs'); const readline = require('node:readline');
+       if (process.argv[2] === 'serve') {
+         fs.appendFileSync(${JSON.stringify(startsFile)}, 's');
+         const say = frame => process.stdout.write(JSON.stringify(frame) + '\\n');
+         say({ history: { from: new Date().setHours(0, 0, 0, 0), version: 1, reading: null, isFirstTime: false } });
+         readline.createInterface({ input: process.stdin }).once('line', line => {
+           say({ id: JSON.parse(line).id, ok: true, output: JSON.stringify({ via: 'serve' }) });
+           setTimeout(() => process.exit(1), 20);
+         });
+       } else {
+         process.stdout.write(JSON.stringify({ via: 'spawn' }));
+       }`,
+    )
+    startServe()
+
+    const answers: unknown[] = []
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      answers.push(await spawnCli(['status', '--attempt', String(attempt)], { timeoutMs: 5_000 }))
+      await new Promise(resolve => setTimeout(resolve, 200))
+    }
+    expect(readMaybe(startsFile)).toBe('sss')
+    expect(answers.slice(0, 3)).toEqual([{ via: 'serve' }, { via: 'serve' }, { via: 'serve' }])
+    expect(answers.slice(3)).toEqual([{ via: 'spawn' }, { via: 'spawn' }])
+  })
+
   it('keeps restarting a resident that answers between watchdog kills', async () => {
     const startsFile = join(dir, 'serve-starts')
     fakeBin(

@@ -4,6 +4,7 @@
 
 import { spawn } from 'node:child_process'
 import type { Socket } from 'node:net'
+import { totalmem } from 'node:os'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 import { GOODBYE, joinSharedReader, readerPlace, sharedAddress, type SharedAddress, SILENT_MS } from './shared-reader.js'
@@ -11,6 +12,8 @@ import { GOODBYE, joinSharedReader, readerPlace, sharedAddress, type SharedAddre
 /// A slow computer needs seconds to load CodeBurn.
 const START_MS = 15_000
 const LOOK_AGAIN_MS = 20
+/// Node alone stops at 4 GB, on a small computer at 2, and the whole history of a very busy person needs more.
+const MOST_MEMORY = `--max-old-space-size=${Math.floor(totalmem() / 2 / 1024 ** 2)}`
 
 /// `--start` starts the reader and ends. Windows ends an app together with everything that was started from it, but it
 /// follows the way down only through programs that still run.
@@ -21,7 +24,7 @@ type Start = { state: 'running' | 'ended' | 'failed' }
 /// The same program with the same settings. It outlives this one, so it belongs to no window and to no folder.
 function startReader(name: string, how = process.platform === 'win32' ? START : SHARED): Start {
   const { CODEBURN_SERVE_PROGRESSIVE: _, ...env } = process.env
-  const reader = spawn(process.execPath, [...process.execArgv, process.argv[1]!, 'serve', how, name], {
+  const reader = spawn(process.execPath, [MOST_MEMORY, ...process.execArgv, process.argv[1]!, 'serve', how, name], {
     stdio: 'ignore', detached: true, windowsHide: true, cwd: readerPlace(),
     // Texts are the same whoever started it.
     env: { ...env, LC_ALL: 'en_US.UTF-8' },
