@@ -636,7 +636,7 @@ function resetLabel(iso: string | undefined): string {
 /** Message lines short enough that one long message does not widen the whole column. */
 const wrap = (text: string, room = 60): string[] => wrapText(text, room)
 
-type QuotaBlock = { id?: string; name: string; plan?: string; windows: QuotaCommandWindow[]; error?: string; state?: QuotaState; message?: string; notes?: string[]; lastReading?: LastReading }
+type QuotaBlock = { id?: string; name: string; plan?: string; available?: boolean; windows: QuotaCommandWindow[]; error?: string; state?: QuotaState; message?: string; notes?: string[]; lastReading?: LastReading }
 
 /** One row per account: the first live one, else the first. */
 function firstPerAccount<T extends { account?: ClaudeAccountRef; available?: boolean }>(rows: T[]): T[] {
@@ -689,10 +689,12 @@ function quotaRows(report: QuotaReport, now: Date, room?: number): { rows: strin
       // Simply no login found prints what origin/main printed, and the footer names it. Antigravity's is agy's own answer.
       const quiet = provider.state === 'noLogin' && provider.id !== 'antigravity'
       if (quiet) noLogin.push(provider.name)
-      const lines = quiet ? ['Not connected'] : wrap(provider.message ?? provider.error ?? 'Not connected', room)
+      // An uncapped Codex workspace can report credits without a usage window.
+      const lines = (provider.notes ?? []).flatMap(note => noteLines(note, room))
+      const message = quiet ? undefined : provider.message ?? provider.error
+      if (message) lines.unshift(...wrap(message, room))
+      else if (!provider.available || lines.length === 0) lines.unshift('Not connected')
       lines.forEach((line, index) => rows.push([index === 0 ? title : '', line, '', '']))
-      // A provider with no readable window can still hold a fact worth saying.
-      for (const note of provider.notes ?? []) noteLines(note, room).forEach(line => rows.push(['', line, '', '']))
       continue
     }
     provider.windows.forEach((window, index) => {
