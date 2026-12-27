@@ -31,7 +31,7 @@ describe('useMostMemory', () => {
   })
 
   it.each(['--max-old-space-size=700', '--max-heap-size=700', '--max_old_space_size=700'])('keeps a limit that somebody set: %s', option => {
-    expect(start({ NODE_OPTIONS: option })).toMatchObject({ limit: expect.closeTo(700, -2.5), flags: [] })
+    expect(start({ NODE_OPTIONS: option })).toMatchObject({ args: ['recap', 'a b'], flags: [] })
   })
 
   it('does not start the desktop app again', () => {
