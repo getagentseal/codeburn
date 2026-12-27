@@ -41,14 +41,39 @@ enum ClaudeCredentialStore {
 
     // MARK: - Injectable seams (tests + staged Keychain migration)
 
+    private struct Seams {
+        var applicationSupportDirectoryOverride: URL?
+        var homeDirectoryOverride: URL?
+        var userDefaultsOverride: UserDefaults?
+        var keychainCache: any KeychainCredentialCaching = LiveKeychainCredentialCache()
+        var lastCacheDeleteResult: CacheDeleteResult?
+        var unlinkLegacyOverride: ((URL) throws -> Void)?
+        var tightenLegacyOverride: ((URL) throws -> Void)?
+    }
+
+    /// Guarded by `lock`: suites replace these while others read them.
+    private nonisolated(unsafe) static var seams = Seams()
+
     /// Override Application Support root. Nil uses the real user domain.
-    nonisolated(unsafe) static var applicationSupportDirectoryOverride: URL?
+    static var applicationSupportDirectoryOverride: URL? {
+        get { lock.withLock { seams.applicationSupportDirectoryOverride } }
+        set { lock.withLock { seams.applicationSupportDirectoryOverride = newValue } }
+    }
     /// Override home for Claude CLI credential discovery. Nil uses the real home.
-    nonisolated(unsafe) static var homeDirectoryOverride: URL?
+    static var homeDirectoryOverride: URL? {
+        get { lock.withLock { seams.homeDirectoryOverride } }
+        set { lock.withLock { seams.homeDirectoryOverride = newValue } }
+    }
     /// Override defaults used for bootstrap flags.
-    nonisolated(unsafe) static var userDefaultsOverride: UserDefaults?
+    static var userDefaultsOverride: UserDefaults? {
+        get { lock.withLock { seams.userDefaultsOverride } }
+        set { lock.withLock { seams.userDefaultsOverride = newValue } }
+    }
     /// Keychain backend. Production uses Live; tests inject InMemory.
-    nonisolated(unsafe) static var keychainCache: any KeychainCredentialCaching = LiveKeychainCredentialCache()
+    static var keychainCache: any KeychainCredentialCaching {
+        get { lock.withLock { seams.keychainCache } }
+        set { lock.withLock { seams.keychainCache = newValue } }
+    }
 
     static func resetTestSeams() {
         applicationSupportDirectoryOverride = nil
@@ -167,11 +192,20 @@ enum ClaudeCredentialStore {
     }
 
     /// Last disconnect/cleanup result. Nil until the first delete attempt.
-    nonisolated(unsafe) static var lastCacheDeleteResult: CacheDeleteResult?
+    static var lastCacheDeleteResult: CacheDeleteResult? {
+        get { lock.withLock { seams.lastCacheDeleteResult } }
+        set { lock.withLock { seams.lastCacheDeleteResult = newValue } }
+    }
 
     /// Test seam: force legacy unlink to throw so we can assert the 0600 repair.
-    nonisolated(unsafe) static var unlinkLegacyOverride: ((URL) throws -> Void)?
-    nonisolated(unsafe) static var tightenLegacyOverride: ((URL) throws -> Void)?
+    static var unlinkLegacyOverride: ((URL) throws -> Void)? {
+        get { lock.withLock { seams.unlinkLegacyOverride } }
+        set { lock.withLock { seams.unlinkLegacyOverride = newValue } }
+    }
+    static var tightenLegacyOverride: ((URL) throws -> Void)? {
+        get { lock.withLock { seams.tightenLegacyOverride } }
+        set { lock.withLock { seams.tightenLegacyOverride = newValue } }
+    }
 
 
     // MARK: - Public API
