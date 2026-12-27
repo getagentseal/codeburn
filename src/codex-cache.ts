@@ -119,7 +119,11 @@ import { isWslUncPath } from './wsl.js'
 // would otherwise have its history counted twice.
 // v37: dedup keys follow every start line again, as 0.9.29 built them; v36
 // entries hold keys a full read no longer gives.
-export const CODEX_CACHE_VERSION = 37
+// v38: calls keep their tool steps (exit codes, failures, lengths, lines
+// changed), shell commands and folders, branch, client, helper run and role,
+// task and first-token times, compactions and limit hits, and a helper with no
+// copy boundary takes its spawn message as its prompt. Older entries hold none.
+export const CODEX_CACHE_VERSION = 38
 export const CODEX_LEGACY_CACHE_FILE = 'codex-results.json'
 export function codexCacheFileName(version = CODEX_CACHE_VERSION): string {
   return `codex-results.v${version}.json`

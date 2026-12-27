@@ -97,6 +97,7 @@ import type {
   DateRange,
   JournalEntry,
   ParsedApiCall,
+  LimitHit,
   ParsedTurn,
   ProjectSummary,
   SessionLineage,
@@ -3222,6 +3223,7 @@ async function scanProjectDirs(
       // Provider-recorded parent/child lineage (CB-1, slice 1). Mirrors whatever
       // the install path stored on the cached file; absent when no evidence.
       if (cachedFile.lineage) session.lineage = inFolderOf ? { ...cachedFile.lineage, parentSessionId: inFolderOf } : cachedFile.lineage
+      if (cachedFile.forkedFrom) session.forkedFrom = cachedFile.forkedFrom
       return session
     }
     const addToProject = (project: CallProject, session: SessionSummary, anchor: boolean): void => {
@@ -3417,6 +3419,10 @@ function providerCallToCachedCall(call: ParsedProviderCall): CachedCall {
     ...(call.helperRun ? { helperRun: call.helperRun } : {}),
     ...(call.usageRecord ? { usageRecord: call.usageRecord } : {}),
     ...(call.olderRun ? { olderRun: true } : {}),
+    ...(call.taskMs !== undefined ? { taskMs: call.taskMs } : {}),
+    ...(call.firstTokenMs !== undefined ? { firstTokenMs: call.firstTokenMs } : {}),
+    ...(call.limitHits?.length ? { limitHits: call.limitHits } : {}),
+    ...(call.client ? { client: call.client } : {}),
     ...(call.supplementaryAccounting ? { supplementaryAccounting: true } : {}),
     activeDurationMs: call.activeDurationMs,
     activeGeneratedTokens: call.activeGeneratedTokens,
@@ -3554,12 +3560,14 @@ function providerCallsToCachedTurns(calls: ParsedProviderCall[]): CachedTurn[] {
   return turns
 }
 
-// Copilot stamps a served call records, for the session view only: the
+// Stamps a served call records, for the session view only. Copilot: the
 // compactions (a store compaction row its own time, a CLI journal call its
-// session's events) and when the prompt it takes was sent. They stay off the
-// call, so no output of calls carries them.
-const callStamps = new WeakMap<ParsedApiCall, { compactions?: string[]; promptAt?: string }>()
-export const viewStampsOf = (call: ParsedApiCall): { compactions?: string[]; promptAt?: string } => callStamps.get(call) ?? {}
+// session's events) and when the prompt it takes was sent. Codex: its
+// compactions, task length, first-token time, limit hits and client. They stay
+// off the call, so no output of calls carries them.
+export type ViewStamps = { compactions?: string[]; promptAt?: string; taskMs?: number; firstTokenMs?: number; limitHits?: LimitHit[]; client?: string }
+const callStamps = new WeakMap<ParsedApiCall, ViewStamps>()
+export const viewStampsOf = (call: ParsedApiCall): ViewStamps => callStamps.get(call) ?? {}
 
 export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
   const u = call.usage
@@ -3651,7 +3659,16 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
   }
   if (costUSD < listCostUSD && !apiCall.isLocalSavings) apiCall.listCostUSD = listCostUSD
   const compactions = call.initiator === 'compaction' ? [call.timestamp] : call.compactions
-  if (compactions || call.promptAt) callStamps.set(apiCall, { compactions, promptAt: call.promptAt })
+  if (compactions || call.promptAt || call.taskMs !== undefined || call.firstTokenMs !== undefined || call.limitHits || call.client) {
+    callStamps.set(apiCall, {
+      ...(compactions ? { compactions } : {}),
+      ...(call.promptAt ? { promptAt: call.promptAt } : {}),
+      ...(call.taskMs !== undefined ? { taskMs: call.taskMs } : {}),
+      ...(call.firstTokenMs !== undefined ? { firstTokenMs: call.firstTokenMs } : {}),
+      ...(call.limitHits ? { limitHits: call.limitHits } : {}),
+      ...(call.client ? { client: call.client } : {}),
+    })
+  }
   return apiCall
 }
 
@@ -4871,12 +4888,15 @@ export async function parseProviderSources(
         const turns = providerCallsToCachedTurns(canonicalCalls)
         const prLinks = [...new Set(canonicalCalls.flatMap(call => call.prLinks ?? []))]
         // Provider-recorded parent/child lineage (CB-1, slice 1). Kimi Code,
-        // Antigravity and the Grok Build agent host record evidence on disk;
+        // Antigravity, the Grok Build agent host and Codex record evidence on disk;
         // every other provider returns `undefined` here, so the install path
         // stays a no-op for them.
-        const sourceLineage = await resolveProviderLineage(providerName, source)
+        // Codex also records the session a user fork came from: a link, not lineage.
+        const codexLinks = providerName === 'codex' ? await (await import('./providers/codex.js')).codexSessionLinks(source.path) : undefined
+        const sourceLineage = codexLinks ? codexLinks.lineage : await resolveProviderLineage(providerName, source)
+        const forkedFrom = codexLinks?.forkedFrom
         const copyOrigin = await provider.copyOrigin?.(source.path)
-        const sessionTitle = sessionTitleOf(provider, source.path)
+        const sessionTitle = sessionTitleOf(provider, source.path) ?? canonicalCalls.find(call => call.sessionTitle)?.sessionTitle
         const sourceAgentMetadata = {
           ...(source.agentName ? { agentName: source.agentName } : {}),
           ...(source.agentStartedAt ? { agentStartedAt: source.agentStartedAt } : {}),
@@ -4978,9 +4998,10 @@ export async function parseProviderSources(
             // later grows into a parent; re-parsing it then promotes its
             // role to `root` here, never silently drops the field.
             if (sourceLineage) existingEntry.lineage = sourceLineage
+            if (forkedFrom) existingEntry.forkedFrom = forkedFrom
             if (sessionTitle) existingEntry.title = sessionTitle
           } else {
-            section.files[source.path] = { fingerprint: fp, mcpInventory: [], turns, ...sourceAgentMetadata, ...(prLinks.length ? { prLinks } : {}), ...(sourceLineage ? { lineage: sourceLineage } : {}), ...(sessionTitle ? { title: sessionTitle } : {}), ...(source.durable ? { durable: true } : {}) }
+            section.files[source.path] = { fingerprint: fp, mcpInventory: [], turns, ...sourceAgentMetadata, ...(prLinks.length ? { prLinks } : {}), ...(sourceLineage ? { lineage: sourceLineage } : {}), ...(forkedFrom ? { forkedFrom } : {}), ...(sessionTitle ? { title: sessionTitle } : {}), ...(source.durable ? { durable: true } : {}) }
           }
         } else {
           // Non-durable: overwrite (clearedPaths already deleted stale entry above)
@@ -4992,9 +5013,10 @@ export async function parseProviderSources(
             existingCacheEntry.turns = [...existingCacheEntry.turns, ...turns]
             if (prLinks.length) existingCacheEntry.prLinks = [...new Set([...(existingCacheEntry.prLinks ?? []), ...prLinks])]
             if (sourceLineage) existingCacheEntry.lineage = sourceLineage
+            if (forkedFrom) existingCacheEntry.forkedFrom = forkedFrom
             if (sessionTitle) existingCacheEntry.title = sessionTitle
           } else {
-            section.files[source.path] = { fingerprint: fp, mcpInventory: [], turns, ...sourceAgentMetadata, ...(prLinks.length ? { prLinks } : {}), ...(sourceLineage ? { lineage: sourceLineage } : {}), ...(sessionTitle ? { title: sessionTitle } : {}), ...(copyOrigin !== undefined ? { copyOrigin } : {}) }
+            section.files[source.path] = { fingerprint: fp, mcpInventory: [], turns, ...sourceAgentMetadata, ...(prLinks.length ? { prLinks } : {}), ...(sourceLineage ? { lineage: sourceLineage } : {}), ...(forkedFrom ? { forkedFrom } : {}), ...(sessionTitle ? { title: sessionTitle } : {}), ...(copyOrigin !== undefined ? { copyOrigin } : {}) }
           }
         }
         if (incomplete) {
@@ -5615,7 +5637,7 @@ export async function parseProviderSources(
 
   // Query-time: derive SessionSummary from all cached turns.
   // Uses seenKeys (shared across providers) for cross-provider dedup.
-  const sessionMap = new Map<string, { project: string; projectPath?: string; workingDirectory?: string; turns: ClassifiedTurn[]; prLinks?: Set<string>; title?: string; lineage?: SessionLineage; agentName?: string; agentStartedAt?: string; source?: SessionSourceMetadata; retainedSince?: string }>()
+  const sessionMap = new Map<string, { project: string; projectPath?: string; workingDirectory?: string; turns: ClassifiedTurn[]; prLinks?: Set<string>; title?: string; lineage?: SessionLineage; forkedFrom?: string; agentName?: string; agentStartedAt?: string; source?: SessionSourceMetadata; retainedSince?: string }>()
 
   const openingPrompts = new Map<string, string>()
 
@@ -5696,6 +5718,7 @@ export async function parseProviderSources(
         // every contributing file's evidence. A second cache entry that
         // re-states the same evidence is dropped silently.
         if (!existing.lineage && cachedFile.lineage) existing.lineage = cachedFile.lineage
+        if (!existing.forkedFrom && cachedFile.forkedFrom) existing.forkedFrom = cachedFile.forkedFrom
         if (!existing.agentName && cachedFile.agentName) existing.agentName = cachedFile.agentName
         if (!existing.agentStartedAt && cachedFile.agentStartedAt) existing.agentStartedAt = cachedFile.agentStartedAt
         if (!existing.source && sourceMetadata) existing.source = sourceMetadata
@@ -5708,6 +5731,7 @@ export async function parseProviderSources(
           ...(cachedFile.prLinks?.length ? { prLinks: new Set(cachedFile.prLinks) } : {}),
           ...(cachedFile.title ? { title: cachedFile.title } : {}),
           ...(cachedFile.lineage ? { lineage: cachedFile.lineage } : {}),
+          ...(cachedFile.forkedFrom ? { forkedFrom: cachedFile.forkedFrom } : {}),
           ...(cachedFile.agentName ? { agentName: cachedFile.agentName } : {}),
           ...(cachedFile.agentStartedAt ? { agentStartedAt: cachedFile.agentStartedAt } : {}),
           ...(sourceMetadata ? { source: sourceMetadata } : {}),
@@ -5934,7 +5958,7 @@ export async function parseProviderSources(
   // (first projectPath wins) before mergeProjectsByCrossProviderKey could see
   // distinct abs identities.
   const projectMap = new Map<string, { project: string; projectPath?: string; sessions: SessionSummary[] }>()
-  for (const [key, { project, projectPath, workingDirectory, turns, prLinks, title, lineage, agentName, agentStartedAt, source, retainedSince }] of sessionMap) {
+  for (const [key, { project, projectPath, workingDirectory, turns, prLinks, title, lineage, forkedFrom, agentName, agentStartedAt, source, retainedSince }] of sessionMap) {
     const sessionId = key.split(':')[1] ?? key
     const assembledTurns = providerName === 'copilot'
       ? foldCopilotSupplementaryTurns(sessionId, turns, copilotRecon?.supplementaryStoreKeys)
@@ -5953,6 +5977,7 @@ export async function parseProviderSources(
       if (openingPrompt) session.openingPrompt = openingPrompt
     }
     if (lineage) session.lineage = lineage
+    if (forkedFrom) session.forkedFrom = forkedFrom
     if (agentName) session.agentName = agentName
     if (agentStartedAt) session.agentStartedAt = agentStartedAt
     if (retainedSince) session.retained = { since: retainedSince }
@@ -6451,6 +6476,7 @@ function carryLinkageFields(rebuilt: SessionSummary, original: SessionSummary): 
   if (original.agentStartedAt) rebuilt.agentStartedAt = original.agentStartedAt
   if (original.lineage) rebuilt.lineage = original.lineage
   if (original.startedBy) rebuilt.startedBy = original.startedBy
+  if (original.forkedFrom) rebuilt.forkedFrom = original.forkedFrom
   if (original.retained) rebuilt.retained = original.retained
   if (original.projectSplit) rebuilt.projectSplit = original.projectSplit
   if (original.identity) rebuilt.identity = original.identity

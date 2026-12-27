@@ -13,7 +13,7 @@ import { replaceFile } from './fs-utils.js'
 import { letQuestionsIn } from './held-history.js'
 import { isGrokbotMirrorPath } from './providers/grokbot.js'
 import { grokHelperUpdates } from './providers/grok-session-dir.js'
-import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, SPEEDS, type Speed, TOOL_STEP_CAUSES, CALL_FAILURES, type CallFailure, type ToolCall, type ToolStep } from './types.js'
+import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, SPEEDS, type Speed, TOOL_STEP_CAUSES, CALL_FAILURES, type CallFailure, type ToolCall, type ToolStep, type LimitHit } from './types.js'
 import { PROVIDER_ENV_VARS } from './provider-env.js'
 import { isWslUncPath } from './wsl.js'
 
@@ -99,6 +99,11 @@ export type CachedCall = {
   helperRun?: string
   usageRecord?: string
   olderRun?: true
+  // Codex. See ParsedProviderCall.taskMs, firstTokenMs, limitHits and client.
+  taskMs?: number
+  firstTokenMs?: number
+  limitHits?: LimitHit[]
+  client?: string
   // Copilot store rows, at serve time only: the served call the row pairs with.
   twinOf?: string
   // Hermes observation-time deltas persist this so a warm read does not
@@ -217,6 +222,8 @@ export type CachedFile = {
   // Absent when no provider-recorded evidence exists - the brief forbids
   // inferring lineage from directory layout or time adjacency.
   lineage?: import('./types.js').SessionLineage
+  // Codex: the session a user fork was made from (SessionSummary.forkedFrom).
+  forkedFrom?: string
   // The provider's own record of what this source was copied from (see
   // Provider.copyOrigin); for Claude Code, the transcripts it left messages
   // to that it holds a copy of. Opaque here.
@@ -494,7 +501,14 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // codex-money-v9: so does a parent holding no usage record at all.
   // codex-money-v10: dedup keys are again those 0.9.29 gave (copied start
   // lines and reviewer responses had moved them).
-  codex: 'mcp-attribution-v5-est-cost-active-timing-mcp-wait-rich-capture-v1-cross-provider-pr-v1-session-meta-model-v1-session-meta-fields-v1-codex-pricing-v1-codex-tps-v1-codex-mcp-skills-v1-activity-price-v1-fork-replay-burst-v1-codex-token-usage-record-v1-codex-priority-tier-v1-codex-auto-review-date-v1-codex-flex-reserve-v1-codex-fork-mask-v1-native-tool-events-v1-mcp-cli-command-v1-thread-id-key-v1-rate-limit-ping-v1-cumulative-restart-v1-recorded-effort-v2-codex-counts-v1-codex-money-v10',
+  // codex-fields-v1: tool steps, commands, branch, client, helper runs, task
+  // times, compactions, limit hits, helper lineage and helper spawn prompts.
+  // codex-fields-v2: user forks link to their source instead of folding.
+  // codex-fields-v3: helpers and guardians from builds before 0.156 keep the
+  // task Codex wrote inside their copy burst.
+  // codex-fields-v4: titles masked before the cut, lines only for applied
+  // changes, exit codes only from shell and patch tools, declined is denied.
+  codex: 'mcp-attribution-v5-est-cost-active-timing-mcp-wait-rich-capture-v1-cross-provider-pr-v1-session-meta-model-v1-session-meta-fields-v1-codex-pricing-v1-codex-tps-v1-codex-mcp-skills-v1-activity-price-v1-fork-replay-burst-v1-codex-token-usage-record-v1-codex-priority-tier-v1-codex-auto-review-date-v1-codex-flex-reserve-v1-codex-fork-mask-v1-native-tool-events-v1-mcp-cli-command-v1-thread-id-key-v1-rate-limit-ping-v1-cumulative-restart-v1-recorded-effort-v2-codex-counts-v1-codex-money-v10-codex-fields-v4',
   // reported-cost-v1: cached Crush calls stored costUSD: undefined and must
   // re-parse to keep the recorded session cost.
   crush: 'reported-cost-v1',
@@ -1417,6 +1431,13 @@ function isToolStep(v: unknown): boolean {
   const o = v as Record<string, unknown>
   return isOptionalNum(o['at']) && isOptionalNum(o['ms']) && isOptionalNum(o['chars']) && isOptionalNum(o['exitCode'])
     && (o['cause'] === undefined || (TOOL_STEP_CAUSES as readonly unknown[]).includes(o['cause']))
+    && isOptionalNum(o['added']) && isOptionalNum(o['removed']) && isOptionalNum(o['newFiles'])
+}
+
+function isLimitHit(v: unknown): boolean {
+  if (!v || typeof v !== 'object') return false
+  const o = v as Record<string, unknown>
+  return typeof o['at'] === 'string' && isOptionalNum(o['window']) && isOptionalString(o['reached'])
 }
 
 function isToolCallArray(v: unknown): boolean {
@@ -1467,6 +1488,10 @@ function validateCall(c: unknown): c is CachedCall {
     && isOptionalString(o['helperRun'])
     && isOptionalString(o['usageRecord'])
     && (o['olderRun'] === undefined || o['olderRun'] === true)
+    && isOptionalNum(o['taskMs'])
+    && isOptionalNum(o['firstTokenMs'])
+    && (o['limitHits'] === undefined || (Array.isArray(o['limitHits']) && (o['limitHits'] as unknown[]).every(isLimitHit)))
+    && isOptionalString(o['client'])
     && isOptionalString(o['twinOf'])
     && isStringArray(o['tools'])
     && isStringArray(o['bashCommands'])
@@ -1522,6 +1547,7 @@ function validateCachedFile(f: unknown): f is CachedFile {
     && isStringArray(o['mcpInventory'])
     && isOptionalString(o['title'])
     && isOptionalBool(o['hasCustomTitle'])
+    && isOptionalString(o['forkedFrom'])
     && (o['prLinks'] === undefined || isStringArray(o['prLinks']))
     && isOptionalBool(o['isSidechain'])
     && isOptionalString(o['agentType'])
