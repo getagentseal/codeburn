@@ -14,6 +14,7 @@ import type {
 } from "./types.js";
 import { readSessionFile } from "../fs-utils.js";
 import { isPositiveNumber, safeNumber } from "../parser.js";
+import { extractBashCommands } from "../bash-utils.js";
 
 type AgentTrajectory<StepType extends Step = Step, AgentExtra = unknown> = {
   schema_version: string;
@@ -581,7 +582,19 @@ function toParsedCall(call: {
       0,
     ),
     tools: getToolNames(step),
-    bashCommands: [],
+    bashCommands: (step.tool_calls ?? []).flatMap((toolCall) => {
+      if (
+        toolCall.function_name !== "exec" ||
+        typeof toolCall.arguments !== "object" ||
+        toolCall.arguments === null
+      ) {
+        return [];
+      }
+      const args = toolCall.arguments as { command?: unknown };
+      return typeof args.command === "string"
+        ? extractBashCommands(args.command)
+        : [];
+    }),
     timestamp: call.timestamp,
     speed: "standard",
     deduplicationKey: call.deduplicationKey,
@@ -597,12 +610,12 @@ type MessageNodeRow = {
   parent_node_id: number | null;
   role: string | null;
   metadata: string | null;
-  tool_names: string | null;
+  tool_calls: string | null;
   content: unknown;
 };
 
 // Keyset batches keep one batch of rows in memory, not a whole session, and
-// the SQL pulls only the fields used so tool output never reaches JS.
+// the SQL pulls only used fields and exec command text, not tool output.
 const MESSAGE_BATCH_ROWS = 2000;
 
 // Every sibling retry of a request is stored as its own node carrying the same
@@ -656,8 +669,13 @@ class DevinDbSessionParser implements SessionParser {
                          'is_user_input', chat_message -> '$.metadata.is_user_input',
                          'request_id', chat_message -> '$.metadata.request_id',
                          'metrics', chat_message -> '$.metadata.metrics') END AS metadata,
-                  (SELECT json_group_array(json_extract(value, '$.name'))
-                     FROM json_each(chat_message, '$.tool_calls')) AS tool_names,
+                  (SELECT json_group_array(json_object(
+                            'name', json_extract(value, '$.name'),
+                            'arguments', CASE
+                              WHEN json_extract(value, '$.name') = 'exec'
+                              THEN json_object('command', json_extract(value, '$.arguments.command'))
+                            END))
+                     FROM json_each(chat_message, '$.tool_calls')) AS tool_calls,
                   CASE WHEN json_extract(chat_message, '$.role') = 'user'
                         AND json_type(chat_message, '$.content') = 'text'
                        THEN json_extract(chat_message, '$.content') END AS content
@@ -688,9 +706,13 @@ class DevinDbSessionParser implements SessionParser {
             source: "agent",
             message: "",
             metadata,
-            tool_calls: (parseJson<Array<string | null>>(node.tool_names) ?? [])
-              .filter((name): name is string => !!name)
-              .map((name) => ({ tool_call_id: "", function_name: name, arguments: null })),
+            tool_calls: (parseJson<Array<{ name: string | null; arguments: unknown }>>(node.tool_calls) ?? [])
+              .filter((toolCall): toolCall is { name: string; arguments: unknown } => !!toolCall.name)
+              .map((toolCall) => ({
+                tool_call_id: "",
+                function_name: toolCall.name,
+                arguments: toolCall.arguments,
+              })),
           };
           const usage = getUsage(step);
           if (!usage) continue;
