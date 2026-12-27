@@ -6891,7 +6891,7 @@ function assignCorrelatedPrs(
   session.prAttributionSource = source
   // Seed the first turn so the existing carry-forward state machine attributes
   // every later turn precisely. This is not the legacy whole-session split.
-  // On a copy: a wider read shares its turns with every period cut out of it.
+  // On a copy: a wider read shares its turns with every part cut out of it.
   const [first, ...later] = session.turns
   if (first && !first.prRefs?.length) session.turns = [{ ...first, prRefs: refs }, ...later]
 }
@@ -7048,19 +7048,31 @@ export function correlateCrossProviderPrSessions(projects: ProjectSummary[]): vo
   }
 }
 
-/// The days of `dateRange` cut out of a wider read, the same as if only they had been read: which pull request a session
-/// without one of its own worked on is decided by the sessions of these days alone.
-export function cutOutRange(projects: ProjectSummary[], dateRange: DateRange): ProjectSummary[] {
-  const cut = filterProjectsByDateRange(projects, dateRange)
-  for (const session of cut.flatMap(project => project.sessions)) {
-    if (session.prAttributionSource !== 'working-directory' && session.prAttributionSource !== 'launcher-prompt') continue
-    delete session.prLinks
-    delete session.prAttributionSource
-    delete session.prRefsAtRangeStart
-    session.turns = session.turns.map(({ prRefs: _prRefs, ...turn }) => turn)
+/// Takes back what `correlateCrossProviderPrSessions` concluded of a session. On a copy.
+function withoutCorrelatedPrs(session: SessionSummary): SessionSummary {
+  if (session.prAttributionSource !== 'working-directory' && session.prAttributionSource !== 'launcher-prompt') return { ...session }
+  const { prLinks: _links, prAttributionSource: _source, ...own } = session
+  return { ...own, turns: own.turns.map(({ prRefs: _refs, ...turn }) => turn) }
+}
+
+/// A part of a wider read, the same as if only that part had been read: its sessions alone decide which pull request
+/// the ones without their own worked on.
+export function cutOut(projects: ProjectSummary[], dateRange?: DateRange): ProjectSummary[] {
+  const own = projects.map(project => ({ ...project, sessions: project.sessions.map(withoutCorrelatedPrs) }))
+  const part = dateRange ? filterProjectsByDateRange(own, dateRange) : own
+  const whole = rejoinTurns(part)
+  for (const session of part.flatMap(project => project.sessions)) {
+    // A pull request that was only mentioned belongs to the days that mention it.
+    if (session.prAttributionSource !== 'explicit-reference') continue
+    const mentioned = new Set(whole(session).turns.flatMap(turn => turn.prRefs ?? []))
+    if (mentioned.size) session.prLinks = [...mentioned].sort()
+    else {
+      delete session.prLinks
+      delete session.prAttributionSource
+    }
   }
-  correlateCrossProviderPrSessions(cut)
-  return cut
+  correlateCrossProviderPrSessions(part)
+  return part
 }
 
 export function filterProjectsByIdentity(projects: ProjectSummary[], hashes: string[]): ProjectSummary[] {

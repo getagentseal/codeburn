@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { getCodeburnCacheDir } from '../cache-dir.js'
@@ -131,5 +131,10 @@ export async function saveLastReadings(readings: LastReadings): Promise<void> {
   await mkdir(getCodeburnCacheDir(), { recursive: true, mode: 0o700 })
   const tmp = `${file}.${randomBytes(8).toString('hex')}.tmp`
   await writeFile(tmp, JSON.stringify({ version: VERSION, readings }, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 })
-  await replaceFile(tmp, file)
+  try {
+    await replaceFile(tmp, file)
+  } catch (err) {
+    await unlink(tmp).catch(() => undefined)
+    throw err
+  }
 }
