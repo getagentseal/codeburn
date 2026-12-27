@@ -179,7 +179,7 @@ describe.skipIf(process.platform === 'win32')('a run leaves no stop or exit list
     const file = program()
     const before = listeners()
     for (let i = 0; i < 3; i++) {
-      expect(await cli.runAgyUsage(file, { PATH: '/usr/bin:/bin' }, limits)).toMatchObject(expected)
+      expect(await cli.runAgyUsage(file, { PATH: '/usr/bin:/bin' }, { ...limits, stopAfterMs: expected.timedOut ? 300 : 10_000 })).toMatchObject(expected)
       expect(listeners()).toEqual(before)
     }
   })
