@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { filterProjectsByBillingRoute } from '../src/billing-filter.js'
+import { aggregateProjectsIntoDays } from '../src/day-aggregator.js'
 import type { ClassifiedTurn, ParsedApiCall, ProjectSummary, SessionSummary, TokenUsage } from '../src/types.js'
 
 // `--route` and `--billing` slice at the CALL, so a session that mixed doors
@@ -259,5 +260,36 @@ describe('filterProjectsByBillingRoute - metadata and linkage survive the rebuil
     expect(filtered[0]!.sessions.map(s => s.sessionId)).toEqual(['child'])
     expect((filtered[0]!.subagentAnchors ?? []).map(s => s.sessionId).sort()).toEqual(['existing-anchor', 'spawn-parent'])
     expect(filtered[0]!.subagentAnchors!.find(s => s.sessionId === 'spawn-parent')!.spawnPrSets).toEqual({ s1: ['o/r#1'] })
+  })
+
+  it('ignores empty call timestamps when rebuilding session firstTimestamp and day buckets', () => {
+    const c1 = makeCall({ deduplicationKey: 'c1', route: 'bedrock', timestamp: '2026-04-14T10:00:00.000Z' })
+    const c2 = makeCall({ deduplicationKey: 'c2', route: 'bedrock', timestamp: '' })
+    const c3 = makeCall({ deduplicationKey: 'c3', route: 'bedrock', timestamp: '2026-04-15T10:00:00.000Z' })
+
+    const sessionMiddleEmpty = makeSession({
+      sessionId: 'sess-middle-empty',
+      turns: [makeTurn([c1, c2, c3])],
+    })
+    const sessionTrailingEmpty = makeSession({
+      sessionId: 'sess-trailing-empty',
+      turns: [makeTurn([c1, c2], { timestamp: '' })],
+    })
+
+    const filtered = filterProjectsByBillingRoute([makeProject([sessionMiddleEmpty, sessionTrailingEmpty])], { route: 'bedrock' })
+    const sMid = filtered[0]!.sessions.find(s => s.sessionId === 'sess-middle-empty')!
+    const sTrail = filtered[0]!.sessions.find(s => s.sessionId === 'sess-trailing-empty')!
+
+    expect(sMid.firstTimestamp).toBe('2026-04-14T10:00:00.000Z')
+    expect(sMid.lastTimestamp).toBe('2026-04-15T10:00:00.000Z')
+    expect(sTrail.firstTimestamp).toBe('2026-04-14T10:00:00.000Z')
+    expect(sTrail.lastTimestamp).toBe('2026-04-14T10:00:00.000Z')
+
+    const days = aggregateProjectsIntoDays(filtered, (ts) => {
+      const d = new Date(ts)
+      return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`
+    })
+    expect(days.map(d => d.date)).not.toContain('NaN-NaN-NaN')
+    expect(days.map(d => d.date)).toContain('2026-04-14')
   })
 })

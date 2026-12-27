@@ -117,6 +117,18 @@ describe('aggregateModelStats', () => {
     expect(m.lastSeen).toBe('2026-04-15T20:00:00Z')
   })
 
+  it('ignores empty call timestamps when computing firstSeen and lastSeen', () => {
+    const project = makeProject([
+      makeTurn('opus-4-6', 0.10, { timestamp: '2026-04-10T08:00:00Z' }),
+      makeTurn('opus-4-6', 0.10, { timestamp: '' }),
+      makeTurn('opus-4-6', 0.10, { timestamp: '2026-04-15T20:00:00Z' }),
+    ])
+    const stats = aggregateModelStats([project])
+    const m = stats.find(s => s.model === 'opus-4-6')!
+    expect(m.firstSeen).toBe('2026-04-10T08:00:00Z')
+    expect(m.lastSeen).toBe('2026-04-15T20:00:00Z')
+  })
+
   it('filters out <synthetic> model entries', () => {
     const project = makeProject([
       makeTurn('<synthetic>', 0, {}),

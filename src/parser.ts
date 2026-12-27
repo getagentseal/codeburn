@@ -2335,8 +2335,10 @@ function buildSessionSummary(
         subagentBreakdown[sat].savingsUSD += callSavings
       }
 
-      if (!firstTs || call.timestamp < firstTs) firstTs = call.timestamp
-      if (!lastTs || call.timestamp > lastTs) lastTs = call.timestamp
+      if (call.timestamp) {
+        if (!firstTs || call.timestamp < firstTs) firstTs = call.timestamp
+        if (!lastTs || call.timestamp > lastTs) lastTs = call.timestamp
+      }
     }
   }
 
