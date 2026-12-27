@@ -28,19 +28,26 @@ export async function desktop() {
     window.longest = 0
     const note = list => list.getEntries().forEach(({ duration }) => (window.longest = Math.max(window.longest, duration)))
     new PerformanceObserver(note).observe({ type: 'longtask' })
+    // The film goes on in silence when a song is broken.
+    window.songs = 0
+    const { start } = AudioBufferSourceNode.prototype
+    AudioBufferSourceNode.prototype.start = function (...when) {
+      if (this.context instanceof AudioContext && this.buffer.getChannelData(0).some(value => Math.abs(value) > 0.1)) window.songs++
+      return start.apply(this, when)
+    }
   })
-  // A build without the tracks has no music to choose.
-  const tunes = await page.$$eval('#music:not([hidden]) [data-tune]', buttons => buttons.map(button => button.dataset.tune))
+  const tunes = await page.$$eval('#tunes [data-tune]:not([data-tune=off])', buttons => buttons.map(button => button.dataset.tune))
   for (const tune of tunes) {
+    const before = await page.evaluate(() => window.songs)
     await page.click(`#tunes [data-tune=${tune}]`)
+    const heard = await page.waitForFunction(before => window.songs > before, before, { timeout: 10000 }).catch(() => null)
     await page.waitForFunction(() => parseFloat(document.querySelector('#bar i').style.width) > 0.5, null, { timeout: 10000 }).catch(() => {})
     // The first press opens the sound of the computer, which no page can do in the background.
     if (tune === tunes[0]) await page.evaluate(() => (window.longest = 0))
-    check(`plays ${tune}`, (await page.getAttribute('#play', 'aria-label')) === 'Pause' && (await played()) > 0.5)
+    check(`plays ${tune}`, heard && (await page.getAttribute('#play', 'aria-label')) === 'Pause' && (await played()) > 0.5)
   }
   const longest = Math.round(await page.evaluate(() => window.longest))
   check('answers while the music is cut', longest < 250, `longest wait ${longest} ms`)
-  if (!tunes.length) await page.click('#play')
   await page.waitForTimeout(300)
   await page.click('#play')
   const paused = await played()

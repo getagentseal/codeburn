@@ -21,7 +21,7 @@ npm run test:browser  # draws all invented people, measures the words of every l
 
 - `fill.mjs` puts a `RecapData` object (`../src/recap-types.ts`) into the page. It holds totals only: no project names, session titles or prompts.
 - `src/film/` draws. A picture depends only on the data, the style, the size and the second, so the card, the film on the page and the saved video always match. A fact that is missing leaves out its scene.
-- `src/sound/` says which part of a track plays when. Every scene starts on a bar, at any tempo. The tracks lie in `music/` as `<name>.mp3`: 12 bars, then the last hit. They are not part of the repository, and a build without them makes silent films.
+- `src/sound/` says which part of a track plays when. Every scene starts on a bar, at any tempo. The tracks lie in `music/` as `<name>.mp3`: 12 bars, then the last hit. All of them are CC0, so everybody may use them in a video of their own, without a credit. Take only such tracks, and list them in `../THIRD_PARTY_NOTICES.md`.
 - `src/languages/` holds every word of the page, the films and the posts, one file for each language. `prepare` puts the language into the recap, so all of them follow it. A new language is one more file and one line in `index.ts`; the tests then check it with all invented people.
 - `src/page/` plays, saves and shares. Videos are encoded frame by frame, not recorded.
 - `fixtures/people.ts` holds invented people, from one day of usage to extreme amounts. Add one here when some data looks wrong.

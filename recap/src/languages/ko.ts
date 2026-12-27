@@ -44,7 +44,6 @@ export const ko: Language = {
     yourTitle: '나의 칭호',
     noTitle: '칭호 없음',
     music: '음악',
-    tunes: { house: '밝은 하우스', deep: '딥 일렉트로닉', strings: '빠른 스트링', snaps: '스냅과 브라스' },
     noMusic: '음악 없음',
     share: '공유',
     shareOn: '공유할 곳',

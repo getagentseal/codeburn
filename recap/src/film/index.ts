@@ -20,13 +20,13 @@ interface Style {
   untitled?: boolean
 }
 export const STYLES: Record<StyleName, Style> = {
-  posters: { paint: posters, tune: 'house', least: 2 },
-  blocks: { paint: blocks, tune: 'deep', untitled: true },
-  sparks: { paint: sparks, tune: 'deep' },
-  line: { paint: line, tune: 'snaps' },
-  city: { paint: city, tune: 'strings', untitled: true },
-  arcade: { paint: arcade, tune: 'house' },
-  sentences: { paint: sentences, tune: 'snaps', untitled: true },
+  posters: { paint: posters, tune: 'funky-house', least: 2 },
+  blocks: { paint: blocks, tune: 'party-sector', untitled: true },
+  sparks: { paint: sparks, tune: 'hella-bumps' },
+  line: { paint: line, tune: 'midnight-cruiser' },
+  city: { paint: city, tune: 'hella-bumps', untitled: true },
+  arcade: { paint: arcade, tune: 'party-sector' },
+  sentences: { paint: sentences, tune: 'midnight-cruiser', untitled: true },
 }
 
 export const timesOf = (style: StyleName, facts: Recap, bpm: number) => timetable(facts, bpm, STYLES[style].least)

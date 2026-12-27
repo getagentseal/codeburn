@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.10.1 - 2026-12-27
+
+The command line and the desktop app. The menu bar, the Windows tray and the VS Code extension stay at the version they have.
+
+### Added
+- **The recap has music.** Six songs to choose from, cut to the film: Funky House, Hella Bumps, Party Sector, Midnight Cruiser, Funked Up and Wednesday Night. Each film has one that fits, and you can also choose "No music". All songs are in the public domain (CC0), so you can post your video anywhere. Thanks to Of Far Different Nature, cynicmusic, Joth and Zane Little Music.
+
+### Fixed
+- **`codeburn recap` finishes on a very long history.** It stopped with "JavaScript heap out of memory" when a year needed more than the 4 GB Node allows. In the terminal and from the Mac menu bar it may now use up to half of the computer's memory.
+
 ## 0.10.0 - 2026-12-27
 
 Upgrade note: the first start after updating reads your session history once more, because the new screens need more from it and several tools are now counted better. You see how far it is. In the terminal the last 30 days open first and the rest follows; with one history of 41 GB that took about 35 s and 50 s. Later starts take a few seconds. Past days can change: the price list was refreshed, and usage that was missing before now counts, such as Claude Code's background calls and Codex web searches (see Added and Fixed). Days whose session files are gone keep the figures saved for them. Cursor, Cursor Agent and Grok Build are now one tool, so JSON output and exports say `grok` where they said `cursor` or `cursor-agent`. The previous terminal dashboard opens with `codeburn --classic`.

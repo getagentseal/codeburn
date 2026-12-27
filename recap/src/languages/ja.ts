@@ -44,7 +44,6 @@ export const ja: Language = {
     yourTitle: 'あなたの称号',
     noTitle: '称号なし',
     music: '音楽',
-    tunes: { house: '明るいハウス', deep: 'ディープエレクトロ', strings: '速いストリングス', snaps: 'スナップとブラス' },
     noMusic: '音楽なし',
     share: 'シェア',
     shareOn: 'シェア先',

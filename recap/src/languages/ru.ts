@@ -62,7 +62,6 @@ export const ru: Language = {
     yourTitle: 'Ваше звание',
     noTitle: 'Без звания',
     music: 'Музыка',
-    tunes: { house: 'Светлый хаус', deep: 'Дип-электроника', strings: 'Быстрые струнные', snaps: 'Щелчки и духовые' },
     noMusic: 'Без музыки',
     share: 'Поделиться',
     shareOn: 'Поделиться в',

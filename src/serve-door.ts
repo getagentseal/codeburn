@@ -4,18 +4,14 @@
 
 import { spawn } from 'node:child_process'
 import type { Socket } from 'node:net'
-import { totalmem } from 'node:os'
 import { setTimeout as sleep } from 'node:timers/promises'
 
+import { MOST_MEMORY } from './most-memory.js'
 import { GOODBYE, joinSharedReader, readerPlace, sharedAddress, type SharedAddress, SILENT_MS } from './shared-reader.js'
 
 /// A slow computer needs seconds to load CodeBurn.
 const START_MS = 15_000
 const LOOK_AGAIN_MS = 20
-/// Node alone stops at 4 GB, on a small computer at 2, and the whole history of a very busy person needs more.
-/// A container has less than its computer, and a limit that somebody set stays.
-const MOST_MEMORY = /max.old.space/.test(process.env['NODE_OPTIONS'] ?? '') ? []
-  : [`--max-old-space-size=${Math.floor(Math.min(totalmem(), process.constrainedMemory() || Infinity) / 2 / 1024 ** 2)}`]
 
 /// `--start` starts the reader and ends. Windows ends an app together with everything that was started from it, but it
 /// follows the way down only through programs that still run.

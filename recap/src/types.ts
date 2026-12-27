@@ -4,7 +4,7 @@ import type { Language, TitleName } from './languages/language.js'
 export type { RecapData, RecapFacts, RecapReading, RecapState }
 
 export type StyleName = 'posters' | 'blocks' | 'sparks' | 'line' | 'city' | 'arcade' | 'sentences'
-export type TuneName = 'house' | 'deep' | 'strings' | 'snaps'
+export type TuneName = 'funky-house' | 'hella-bumps' | 'party-sector' | 'midnight-cruiser' | 'funked-up' | 'wednesday-night'
 export type FormatName = 'wide' | 'post' | 'story'
 export type FactName = 'days' | 'growth' | 'tools' | 'main' | 'helpers' | 'word' | 'merged' | 'first' | 'round' | 'boss' | 'model'
 export type PartName = 'intro' | FactName | 'end'

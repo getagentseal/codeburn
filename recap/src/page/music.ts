@@ -2,11 +2,8 @@ import type { Timetable, TuneName } from '../types.js'
 import { score } from '../sound/score.js'
 import { RATE, TUNES } from '../sound/tunes.js'
 
-/** The files of `music/` as addresses, put in by the build. A build without all of them has no music. */
-declare const __TRACKS__: Partial<Record<TuneName, string>>
-
-const all = Object.keys(TUNES) as TuneName[]
-export const tunes = all.every(tune => __TRACKS__[tune]) ? all : []
+/** The files of `music/` as addresses, put in by the build. */
+declare const __TRACKS__: Record<TuneName, string>
 
 /** Long enough to hide a cut, too short to hear. */
 const FADE = 0.004
@@ -14,7 +11,7 @@ const FADE = 0.004
 const QUIET = 0.45
 
 async function load(tune: TuneName) {
-  const file = await fetch(__TRACKS__[tune]!)
+  const file = await fetch(__TRACKS__[tune])
   return new OfflineAudioContext(2, 1, RATE).decodeAudioData(await file.arrayBuffer())
 }
 
