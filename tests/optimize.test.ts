@@ -279,6 +279,16 @@ describe('detectLowReadEditRatio', () => {
     expect(finding!.explanation).toContain('0 reads')
   })
 
+  it('does not count a shell command that writes a file as a read', () => {
+    const calls = [
+      ...Array.from({ length: 40 }, () => call('Bash', compactOptimizeInput('Bash', { command: "cat > src/a.ts <<'EOF'\nconst a = 1\nEOF" }))),
+      ...Array.from({ length: 10 }, () => call('Edit', {})),
+    ]
+    const finding = detectLowReadEditRatio(calls)
+    expect(finding).not.toBeNull()
+    expect(finding!.explanation).toContain('0 reads')
+  })
+
   it('returns null below minimum edit count', () => {
     const calls = [
       call('Edit', {}),
