@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { mkdtemp, mkdir, writeFile, appendFile, readFile, rename, rm, stat, unlink } from 'fs/promises'
+import { mkdtemp, mkdir, writeFile, appendFile, readFile, rm, stat, unlink } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
 
@@ -21,6 +21,7 @@ vi.mock('../src/fs-utils.js', async (importOriginal) => {
 
 import { parseAllSessions, clearSessionCache } from '../src/parser.js'
 import { readCacheOnDisk, writeCacheOnDisk } from './fixtures/session-cache-io.js'
+import { replaceSource } from './helpers/replace-source.js'
 import type { ProjectSummary } from '../src/types.js'
 
 let tmpDir: string
@@ -326,19 +327,13 @@ describe('incremental append parsing', () => {
     await parseWith(warmCache)
     const inoBefore = (await stat(sessionPath)).ino
 
-    // Replace the file (new inode) with different, LARGER content. The
-    // replacement is created BESIDE the original and renamed over it: an
-    // unlink-then-create lets ext4 hand the freed inode straight back, which
-    // broke the new-inode premise on Linux CI. Two files alive at once are
-    // guaranteed distinct inodes, and rename keeps the replacement's.
+    // Replace the file (new inode) with different, LARGER content.
     const replaced = [
       ...baseLines(),
       userLine('2026-05-01T12:00:00.000Z', 'brand new task'),
       asstLine('msg-z', '2026-05-01T12:00:02.000Z', { input_tokens: 500, output_tokens: 120 }, [readBlock('/z.ts')]),
     ].join('\n') + '\n'
-    const replacementPath = sessionPath + '.replacement'
-    await writeFile(replacementPath, replaced)
-    await rename(replacementPath, sessionPath)
+    await replaceSource(sessionPath, next => writeFile(next, replaced))
     expect((await stat(sessionPath)).ino).not.toBe(inoBefore)
 
     readLineCalls.length = 0
