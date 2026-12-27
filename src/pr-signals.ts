@@ -18,7 +18,11 @@ export function namedPr(text: string): NamedPr | 'multi' | null {
   let repo: string | undefined
   for (const m of text.matchAll(NAMED_PR_RE)) {
     numbers.add(Number(m[1] ?? m[4]))
-    if (m[2]) repo = `${m[2]}/${m[3]}`
+    if (m[2]) {
+      const nextRepo = `${m[2]}/${m[3]}`
+      if (repo && repo.toLowerCase() !== nextRepo.toLowerCase()) return 'multi'
+      repo = nextRepo
+    }
   }
   if (numbers.size > 1) return 'multi'
   const [number] = numbers
