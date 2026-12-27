@@ -169,6 +169,9 @@ const GIT_READ_SUBCOMMANDS = new Set([
   'shortlog', 'describe', 'rev-parse', 'ls-files',
 ])
 
+/// Words of the shell's own grammar. They stand where a command could, but run nothing.
+export const SHELL_GRAMMAR = new Set(['for', 'while', 'until', 'select', 'in', 'do', 'done', 'if', 'then', 'elif', 'else', 'fi', 'case', 'esac', 'function', 'break', 'continue', '{', '}', '(', ')', '[', ']', '[[', ']]', '!', ':'])
+
 /// True when EVERY segment of the raw command line (split on &&, ;, |) is a
 /// read-only inspection command. A single mutating segment makes the whole
 /// call non-read (`cat x && sed -i ...` edits). Unknown commands are

@@ -1,5 +1,5 @@
 import { modelRowKey } from './models.js'
-import type { ParsedApiCall, ProjectSummary } from './types.js'
+import { CATEGORY_LABELS, type ClassifiedTurn, type ParsedApiCall, type ProjectSummary, type TaskCategory } from './types.js'
 
 export type ModelEfficiency = {
   model: string
@@ -26,6 +26,25 @@ function modelKey(call: ParsedApiCall): string {
   return call.provider === 'devin' ? call.model : modelRowKey(call.model, call.route)
 }
 
+/// Every turn with edits, with the model it is filed under and what it cost.
+function* editTurnsOf(projects: ProjectSummary[]): Generator<{ turn: ClassifiedTurn; model: string; cost: number }> {
+  for (const project of projects) {
+    for (const session of project.sessions) {
+      for (const turn of session.turns) {
+        if (!turn.hasEdits || turn.assistantCalls.length === 0) continue
+
+        const primaryCall = turn.assistantCalls.find(c => modelKey(c) !== '<synthetic>')
+        if (!primaryCall) continue
+        yield {
+          turn,
+          model: modelKey(primaryCall),
+          cost: turn.assistantCalls.reduce((sum, call) => modelKey(call) === '<synthetic>' ? sum : sum + call.costUSD, 0),
+        }
+      }
+    }
+  }
+}
+
 export function aggregateModelEfficiency(projects: ProjectSummary[]): Map<string, ModelEfficiency> {
   const byModel = new Map<string, MutableModelEfficiency>()
 
@@ -38,28 +57,15 @@ export function aggregateModelEfficiency(projects: ProjectSummary[]): Map<string
     return stats
   }
 
-  for (const project of projects) {
-    for (const session of project.sessions) {
-      for (const turn of session.turns) {
-        if (!turn.hasEdits || turn.assistantCalls.length === 0) continue
-
-        const primaryCall = turn.assistantCalls.find(c => modelKey(c) !== '<synthetic>')
-        if (!primaryCall) continue
-        const primaryModel = modelKey(primaryCall)
-
-        const stats = ensure(primaryModel)
-        stats.editTurns++
-        if (turn.retries === 0) stats.oneShotTurns++
-        stats.retries += turn.retries
-        const turnCost = turn.assistantCalls.reduce((sum, call) => {
-          return modelKey(call) === '<synthetic>' ? sum : sum + call.costUSD
-        }, 0)
-        stats.editCostUSD += turnCost
-        if (turn.retries > 0) {
-          stats.retriedEditCostUSD += turnCost
-          stats.retriedTurns++
-        }
-      }
+  for (const { turn, model, cost } of editTurnsOf(projects)) {
+    const stats = ensure(model)
+    stats.editTurns++
+    if (turn.retries === 0) stats.oneShotTurns++
+    stats.retries += turn.retries
+    stats.editCostUSD += cost
+    if (turn.retries > 0) {
+      stats.retriedEditCostUSD += cost
+      stats.retriedTurns++
     }
   }
 
@@ -80,8 +86,26 @@ export function buildRetryTax(models: Iterable<ModelEfficiency>) {
     retries: retried.reduce((s, m) => s + m.retries, 0),
     editTurns: retried.reduce((s, m) => s + m.retriedTurns, 0),
     byModel: retried
-      .map(m => ({ name: m.model, taxUSD: m.retriedEditCostUSD, retries: m.retries, retriesPerEdit: m.retriesPerEdit }))
+      .map(m => ({ name: m.model, taxUSD: m.retriedEditCostUSD, retries: m.retries, retriesPerEdit: m.retriesPerEdit, editTurns: m.editTurns, retriedTurns: m.retriedTurns }))
       .sort((a, b) => b.taxUSD - a.taxUSD)
       .slice(0, 5),
   }
+}
+
+export type ReworkRow = { category: TaskCategory; name: string; editTurns: number; retriedTurns: number; retries: number; taxUSD: number }
+
+/// The same edit turns as the retry tax, by kind of work: the rows add up to its total.
+export function reworkByWork(projects: ProjectSummary[]): ReworkRow[] {
+  const byWork = new Map<TaskCategory, ReworkRow>()
+  for (const { turn, cost } of editTurnsOf(projects)) {
+    const row = byWork.get(turn.category) ?? { category: turn.category, name: CATEGORY_LABELS[turn.category] ?? turn.category, editTurns: 0, retriedTurns: 0, retries: 0, taxUSD: 0 }
+    row.editTurns++
+    row.retries += turn.retries
+    if (turn.retries > 0) {
+      row.retriedTurns++
+      row.taxUSD += cost
+    }
+    byWork.set(turn.category, row)
+  }
+  return [...byWork.values()].filter(row => row.taxUSD > 0).sort((a, b) => b.taxUSD - a.taxUSD || a.name.localeCompare(b.name))
 }

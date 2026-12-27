@@ -41,8 +41,9 @@ body {
   color: var(--pg-ink); font-family: var(--sans); line-height: 1.5; -webkit-font-smoothing: antialiased;
 }
 
-section { margin-top: 76px; }
-h2 { font-size: 20px; font-weight: 650; letter-spacing: -.015em; margin: 0 0 6px; }
+/* The new design's parts (.cb) bring their own look for these. */
+section:where(:not(.cb, .cb *)) { margin-top: 76px; }
+h2:where(:not(.cb, .cb *)) { font-size: 20px; font-weight: 650; letter-spacing: -.015em; margin: 0 0 6px; }
 .lede { color: var(--pg-mut); font-size: 13.5px; max-width: 68ch; margin: 0 0 20px; }
 .cap { color: var(--pg-mut); font-size: 12.5px; max-width: 76ch; margin: 14px 0 0; line-height: 1.7; }
 .cap b { color: var(--pg-ink); font-weight: 600; }
@@ -136,13 +137,13 @@ h2 { font-size: 20px; font-weight: 650; letter-spacing: -.015em; margin: 0 0 6px
 .hint .k { font-family: var(--mono); border: 1px solid var(--line2); border-radius: 4px; padding: 0 4px; margin-right: 4px; color: var(--mut); }
 .hint .r { margin-left: auto; display: flex; align-items: center; gap: 5px; min-width: 112px; justify-content: flex-end; }
 
-table { border-collapse: collapse; width: 100%; }
-th { font-size: 10.5px; color: var(--mut2); font-weight: 500; text-align: right; padding: 0 10px 7px; border-bottom: 1px solid var(--line2); }
-th:first-child, td:first-child { text-align: left; padding-left: 2px; }
-th:last-child, td:last-child { padding-right: 2px; }
-td { font-family: var(--mono); font-size: 11.5px; text-align: right; padding: 7px 10px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; white-space: nowrap; }
-td:first-child { font-family: var(--sans); font-size: 12.5px; font-weight: 520; }
-tr:last-child td { border-bottom: 0; }
+table:where(:not(.cb, .cb *)) { border-collapse: collapse; width: 100%; }
+th:where(:not(.cb, .cb *)) { font-size: 10.5px; color: var(--mut2); font-weight: 500; text-align: right; padding: 0 10px 7px; border-bottom: 1px solid var(--line2); }
+:is(th, td):first-child:where(:not(.cb, .cb *)) { text-align: left; padding-left: 2px; }
+:is(th, td):last-child:where(:not(.cb, .cb *)) { padding-right: 2px; }
+td:where(:not(.cb, .cb *)) { font-family: var(--mono); font-size: 11.5px; text-align: right; padding: 7px 10px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; white-space: nowrap; }
+td:first-child:where(:not(.cb, .cb *)) { font-family: var(--sans); font-size: 12.5px; font-weight: 520; }
+tr:last-child td:where(:not(.cb, .cb *)) { border-bottom: 0; }
 td.pos, td .pos { color: var(--ok); }
 .dim { color: var(--mut2); }
 .est { font-size: 9.5px; color: var(--mut2); font-family: var(--mono); }

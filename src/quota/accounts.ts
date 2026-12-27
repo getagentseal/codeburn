@@ -2,10 +2,10 @@ import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-import { identityId, readIdentityLog, type IdentityLog } from '../claude-identity.js'
+import { currentClaudeMarker, identityId, readIdentityLog, type IdentityLog } from '../claude-identity.js'
 import { readConfig, saveConfig, type CodeburnConfig } from '../config.js'
 import { discoverClaudeConfigSources, resolveClaudeConfigDir, type ClaudeConfigSource } from '../providers/claude.js'
-import { CLAUDE_ACCOUNT_KEY, loadLastReadings, lockLastReadings, saveLastReadings, type LastReading } from './last-reading.js'
+import { CLAUDE_ACCOUNT_KEY, MAX_READING_AGE_MS, loadLastReadings, lockLastReadings, saveLastReadings, type LastReading } from './last-reading.js'
 import { cleanLabel, cleanText } from './security.js'
 
 export { cleanLabel, cleanText }
@@ -66,6 +66,27 @@ export async function claudeAccountsListing(): Promise<string> {
     ...folders.map(source => `    ${source.label}  ${cleanText(source.path)}`),
     ...accounts.map(account => `    ${account.label}  remembered account ${account.id}, last read ${new Date(account.lastReading.at).toLocaleString()}`),
   ].join('\n')
+}
+
+export async function signedInMarker(folder: string): Promise<string | undefined> {
+  return currentClaudeMarker(folder).catch(() => undefined)
+}
+
+/** What `claude-accounts list --format json` prints: the folders and accounts `quota` would show, without
+ *  reading a login. A folder's `account` is the one signed in there now; `rename` takes its id. */
+export async function claudeAccountsReport(now = new Date()): Promise<{ claudeProfiles: (ClaudeConfigSource & { account?: { id: string; label: string; named?: true } })[]; claudeAccounts: RememberedAccount[] }> {
+  const [folders, remembered, config, log] = await Promise.all([claudeAccounts(), rememberedClaudeAccounts(), readConfig(), readIdentityLog().catch(() => null)])
+  const signedIn = new Set<string>()
+  const claudeProfiles = await Promise.all(folders.filter(folder => existsSync(folder.path)).map(async folder => {
+    const marker = await signedInMarker(folder.path)
+    if (!marker) return folder
+    signedIn.add(marker)
+    const named = accountName(config.claudeConfigLabels, log, marker) ? { named: true as const } : {}
+    const label = accountLabel(config.claudeConfigLabels, log, marker, remembered.map(({ id }) => id))
+    return { ...folder, account: { id: marker, label, ...named } }
+  }))
+  const recent = (at: string) => now.getTime() - Date.parse(at) <= MAX_READING_AGE_MS
+  return { claudeProfiles, claudeAccounts: remembered.filter(({ id, lastReading }) => !signedIn.has(id) && recent(lastReading.at)) }
 }
 
 /** A remembered account named by any start of its marker that fits only one; else the folder the value names. */
@@ -191,9 +212,11 @@ export async function removeClaudeAccount(value: string, options: { yes?: boolea
 export async function renameClaudeAccount(value: string, label: string): Promise<string> {
   const clean = cleanLabel(label)
   if (!clean) throw new Error('The label cannot be empty.')
-  const found = await target(value)
+  const folders = await claudeAccounts()
+  const signedIn = await Promise.all(folders.map(source => signedInMarker(source.path)))
+  const found = signedIn.includes(value) ? { marker: value } : await target(value)
   const key = 'marker' in found ? found.marker : found.dir
-  if ('dir' in found && !(await claudeAccounts()).some(source => source.path === found.dir)) throw await noMatch(value)
+  if ('dir' in found && !folders.some(source => source.path === found.dir)) throw await noMatch(value)
   const config = await readConfig()
   config.claudeConfigLabels = { ...config.claudeConfigLabels, [key]: clean }
   await saveConfig(config)

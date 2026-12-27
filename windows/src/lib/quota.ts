@@ -1,8 +1,8 @@
 /// The one live-quota source the page has. Everything that shows a provider's remaining
-/// capacity -- the tab strip capsules and their hover popover, the warning row above the
-/// strip, the Plan insight, the settings window -- reads this store, so one CLI spawn per
-/// cadence feeds them all instead of each surface polling on its own. The cadence is the
-/// settings window's Quota Refresh setting, two minutes by default.
+/// capacity -- the tool tabs and their hover card, the warning under the header, the Limits
+/// section, the settings window -- reads this store, so one CLI spawn per cadence feeds them all
+/// instead of each surface polling on its own. The cadence is the settings window's Quota
+/// Refresh setting, two minutes by default.
 ///
 /// Port of the macOS quota path (Data/QuotaSummary.swift for the presentation types,
 /// SubscriptionRefreshBackoff in CodeBurnApp.swift for the retry schedule). The CLI's
@@ -15,6 +15,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 
 import { subscribeSettings } from './appSettings'
+import { MS_PER_DAY, clockLabel } from './dates'
 
 export type Severity = 'normal' | 'warning' | 'critical' | 'danger'
 
@@ -39,6 +40,95 @@ export function headlineWindow(windows: QuotaWindow[]): QuotaWindow | null {
     find('month') ??
     windows.reduce<QuotaWindow | null>((worst, row) => (worst && worst.usedPct >= row.usedPct ? worst : row), null)
   )
+}
+
+/// What one ring draws, from CapacityDockGauge on the mac. A full limit's `until` is null when
+/// its reset time is not known.
+export type Gauge =
+  | { kind: 'window'; window: QuotaWindow }
+  | { kind: 'full'; window: QuotaWindow; until: number | null }
+  | { kind: 'unknown' }
+
+// The CLI names Codex's allowance "Monthly usage limit · 1 / 2 credits · limit reached".
+const PERIOD =
+  /week|month|hour|daily|minute|rate limit|-(day|min)$|^[\d.,]+ \/ [\d.,]+ credits$|^limit reached$/i
+/// Pools that pay for work past a full "Monthly".
+const POOLS = ['Auto', 'API', 'On-demand', 'Team pool', 'Team on-demand']
+
+/// The model, model group or pool a window covers: "Opus" for "Weekly · Opus", empty for "Weekly".
+function scopeOf(window: QuotaWindow): string {
+  return window.label.split(' · ').filter((part) => !PERIOD.test(part)).join(' · ')
+}
+
+/// The full windows that stop work. Several groups are alternatives: work resumes with the first
+/// of them.
+function usedUpGroups(windows: QuotaWindow[], shown: QuotaWindow): QuotaWindow[][] {
+  const full = windows.filter((row) => row.usedPct >= 100)
+  const group = (scope: string) => full.filter((row) => scopeOf(row) === scope)
+  const wholeTool = group('')
+  if (wholeTool.length > 0) {
+    return windows.some((row) => POOLS.includes(row.label) && row.usedPct < 100) ? [] : [wholeTool]
+  }
+  const scopes = [...new Set(windows.map(scopeOf))]
+  if (scopes.includes('')) return []
+  const groups = scopes.every((scope) => group(scope).length > 0) ? scopes.map(group) : [group(scopeOf(shown))]
+  return groups.filter((rows) => rows.length > 0)
+}
+
+/// Within one group, work resumes with the last full window to reset.
+function waitFor(group: QuotaWindow[], fetchedAt: number | null, now: number): Exclude<Gauge, { kind: 'window' }> {
+  const dated = group.map((window) => ({ window, until: Date.parse(window.resetsAt ?? '') }))
+  // A reading older than the reset says nothing about the new cycle yet.
+  const waiting = dated.filter(({ until }) => !(until <= now && (fetchedAt ?? 0) < until))
+  if (waiting.length === 0) return { kind: 'unknown' }
+  const undated = waiting.find(({ until }) => !(until > now))
+  if (undated) return { kind: 'full', window: undated.window, until: null }
+  return { kind: 'full', ...waiting.reduce((last, row) => (row.until > last.until ? row : last)) }
+}
+
+/// A used-up limit wins over the headline: a week at 42% must not hide 5 hours that are full.
+export function gaugeFor(windows: QuotaWindow[], fetchedAt: number | null, now = Date.now()): Gauge {
+  const shown = headlineWindow(windows)
+  if (!shown) return { kind: 'unknown' }
+  const waits = usedUpGroups(windows, shown).map((group) => waitFor(group, fetchedAt, now))
+  if (waits.length === 0) {
+    const hasReset = shown.usedPct >= 100 && waitFor([shown], fetchedAt, now).kind === 'unknown'
+    return hasReset ? { kind: 'unknown' } : { kind: 'window', window: shown }
+  }
+  const until = (gauge: Gauge) => (gauge.kind === 'full' ? gauge.until ?? Infinity : -Infinity)
+  return waits.reduce((first, wait) => (until(wait) < until(first) ? wait : first))
+}
+
+export function gaugeLabel(gauge: Gauge, now = Date.now()): string {
+  if (gauge.kind === 'unknown') return '--'
+  if (gauge.kind === 'window') return `${pct(gauge.window.usedPct)}%`
+  return gauge.until === null ? 'Full' : waitLabel(gauge.until - now)
+}
+
+/// The time until the reset, or when the recent pace runs out before it. A full limit already
+/// shows its wait as the number.
+export function resetLine(gauge: Gauge, now = Date.now()): { text: string; runsOut: boolean } | null {
+  if (gauge.kind !== 'window') return null
+  const resetsAt = Date.parse(gauge.window.resetsAt ?? '')
+  if (!(resetsAt > now)) return null
+  const runsOutAt = Date.parse(gauge.window.runsOutAt ?? '')
+  // Beyond six days a weekday could be read as the one this week.
+  if (runsOutAt < Math.min(resetsAt, now + 6 * MS_PER_DAY)) {
+    // Overdue since the last reading: neither the old warning nor a calm wait is true.
+    if (runsOutAt <= now) return null
+    // "15:40" today, "Tue" otherwise: a weekday and a clock do not fit the rail.
+    return { text: `out ${clockLabel(new Date(runsOutAt), new Date(now)).split(' ')[0]}`, runsOut: true }
+  }
+  return { text: resetsIn(gauge.window.resetsAt, now), runsOut: false }
+}
+
+/// "48m", "3h" or "2d": one unit fits the smallest rail. Minutes match the hover card; hours and
+/// days round up, so the wait is never shown shorter than it is.
+function waitLabel(ms: number): string {
+  const minutes = Math.max(1, Math.floor(ms / 60_000))
+  if (minutes < 60) return `${minutes}m`
+  const hours = Math.ceil(minutes / 60)
+  return hours < 24 ? `${hours}h` : `${Math.ceil(hours / 24)}d`
 }
 
 export function pct(value: number): number {
@@ -84,6 +174,8 @@ export type QuotaProvider = {
   plan?: string
   windows: QuotaWindow[]
   error?: string
+  /// The Claude login these limits belong to, when several folders or accounts are known.
+  account?: { id: string }
 }
 
 /// One Claude config directory's own answer, from the quota payload's claudeProfiles: the
@@ -170,7 +262,7 @@ const INITIAL_BACKOFF_MS = 30_000
 const MAX_JITTER_MS = 5_000
 const MAX_BACKOFF_DOUBLINGS = 10
 /// Data older than this is described as stale, matching the mac's "as of" caption.
-const STALE_MS = 10 * 60_000
+export const STALE_MS = 10 * 60_000
 /// interactiveQuotaRefreshFloorSeconds. The popover opening asks for a fresh answer whatever
 /// the cadence says, but never more often than this: otherwise a 30 s usage loop would drag
 /// the quota poll along behind it and the cadence setting would mean nothing.
@@ -249,7 +341,7 @@ export function refreshQuotaIfDue(interactive: boolean): Promise<void> {
   return age >= cadenceMs ? run() : Promise.resolve()
 }
 
-/// Single-flight: the strip, the warning row and the Plan insight all mount at once, and a
+/// Single-flight: a timer, a click and the popover opening can ask at the same moment, and a
 /// CLI spawn each would be three Node processes for one answer.
 async function run(): Promise<void> {
   if (inFlight) return inFlight
@@ -377,17 +469,7 @@ export function quotaSummaries(quota: QuotaState): QuotaSummary[] {
     .filter((s): s is QuotaSummary => s !== null)
 }
 
-/// Every connected provider at or over the warning threshold, worst window first. The mac
-/// composes the same list for the header row and the menubar flame tint.
-export function quotaWarnings(quota: QuotaState, thresholdPct = 70): Array<{ name: string; percent: number }> {
-  return quotaSummaries(quota)
-    .filter(s => s.connection !== 'disconnected' && s.connection !== 'terminalFailure')
-    .map(s => ({ name: s.name, percent: s.worst?.usedPct ?? 0 }))
-    .filter(row => row.percent >= thresholdPct)
-    .sort((a, b) => b.percent - a.percent)
-}
-
-/// The worst severity across every connected provider, which is what tints the tray flame.
+/// The worst severity across every connected provider, which is the dot on the tray flame.
 export function worstSeverity(quota: QuotaState): Severity {
   const worst = quotaSummaries(quota)
     .filter(s => s.connection !== 'disconnected' && s.connection !== 'terminalFailure')

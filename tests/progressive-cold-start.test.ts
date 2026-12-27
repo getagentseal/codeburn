@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mkdtemp, mkdir, writeFile, rm, utimes } from 'fs/promises'
-import { join } from 'path'
+import { dirname, join } from 'path'
 import { tmpdir } from 'os'
 
 import {
@@ -37,10 +37,9 @@ afterEach(async () => {
 /** One Claude session file whose only turn is `ageDays` old, with an mtime to
  *  match — the shape the mtime argument is about. */
 async function writeSession(name: string, ageDays: number): Promise<string> {
-  const dir = join(tmpDir, 'projects', 'proj')
-  await mkdir(dir, { recursive: true })
   const at = new Date(Date.now() - ageDays * DAY_MS)
-  const path = join(dir, `${name}.jsonl`)
+  const path = join(tmpDir, 'projects', 'proj', `${name}.jsonl`)
+  await mkdir(dirname(path), { recursive: true })
   await writeFile(path, JSON.stringify({
     type: 'assistant',
     sessionId: name,
@@ -112,6 +111,16 @@ describe('progressive cold start', () => {
     expect(await isColdCacheOnDisk()).toBe(true)
     // Durable partial progress: the file it DID parse is already cached.
     expect(await cachedClaudePaths()).toEqual([join(tmpDir, 'projects', 'proj', 'recent.jsonl')])
+  })
+
+  it('reads the old subagents of a recent session with it, for its totals include them', async () => {
+    const recent = [await writeSession('recent', 1), await writeSession('recent/subagents/agent-early', 200)]
+    await writeSession('old', 200)
+    await writeSession('old/subagents/agent-early', 200)
+
+    const { deferredFiles } = await withColdFirstPaintFloor(lastWeek(), () => parseAllSessions())
+    expect(deferredFiles).toBe(2)
+    expect(await cachedClaudePaths()).toEqual(recent.sort())
   })
 
   it('converges on the full-cold-parse state, without re-parsing what pass 1 did', async () => {

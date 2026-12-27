@@ -746,6 +746,65 @@ describe('Copilot days re-derive from a v111 cache (v112)', () => {
   })
 })
 
+describe('Claude background usage re-derives from a v112 cache (v113)', () => {
+  const date = toDateString(new Date(Date.now() - 20 * 24 * 60 * 60 * 1000))
+  const claudeDay = (calls: number, cost: number): DailyEntry => {
+    const entry = day(date, cost)
+    return { ...entry, calls, providers: { claude: { ...entry.providers['grok']!, calls } } }
+  }
+  const rederived = async (fresh: DailyEntry) => {
+    await writeFile(join(cacheRoot, 'daily-cache.v112.json'), JSON.stringify({
+      version: 112,
+      savingsConfigHash: 'cfg',
+      tzKey: currentTzKey(),
+      lastComputedDate: toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000)),
+      days: [claudeDay(3, 1)],
+      complete: true,
+      watermarkTrusted: true,
+    }))
+    const hydrated = await ensureCacheHydrated(async () => [], () => [fresh], 'cfg', () => true)
+    return hydrated.days.find(entry => entry.date === date)?.cost
+  }
+
+  it('gives a settled day its background usage back while its transcripts are there', async () => {
+    expect(await rederived(claudeDay(3, 2))).toBe(2)
+  })
+
+  it('keeps a settled day whose transcripts are partly gone', async () => {
+    expect(await rederived(claudeDay(1, 0.5))).toBe(1)
+  })
+})
+
+describe('a message a fork copied moves to the project it was written in, from a v113 cache (v114)', () => {
+  const date = toDateString(new Date(Date.now() - 20 * 24 * 60 * 60 * 1000))
+  const claudeDay = (calls: number, cost: number, project: string): DailyEntry => {
+    const entry = day(date, cost)
+    const projects = { [project]: { cost, calls, savingsUSD: 0, sessions: 1 } }
+    return { ...entry, calls, projects, providers: { claude: { ...entry.providers['grok']!, calls, projects } } }
+  }
+  const rederived = async (fresh: DailyEntry) => {
+    await writeFile(join(cacheRoot, 'daily-cache.v113.json'), JSON.stringify({
+      version: 113,
+      savingsConfigHash: 'cfg',
+      tzKey: currentTzKey(),
+      lastComputedDate: toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000)),
+      days: [claudeDay(3, 9, 'app')],
+      complete: true,
+      watermarkTrusted: true,
+    }))
+    const hydrated = await ensureCacheHydrated(async () => [], () => [fresh], 'cfg', () => true)
+    return Object.entries(hydrated.days.find(entry => entry.date === date)?.projects ?? {}).map(([name, { cost }]) => [name, cost])
+  }
+
+  it('while its transcripts are there', async () => {
+    expect(await rederived(claudeDay(3, 9, 'lib'))).toEqual([['lib', 9]])
+  })
+
+  it('but not once they are partly gone', async () => {
+    expect(await rederived(claudeDay(1, 3, 'lib'))).toEqual([['app', 9]])
+  })
+})
+
 describe('Grok Build\'s new stores re-derive from a v104 cache (v105)', () => {
   const writeV104 = (days: DailyEntry[]) => writeFile(join(cacheRoot, 'daily-cache.v104.json'), JSON.stringify({
     version: 104,

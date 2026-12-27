@@ -6,7 +6,7 @@ import { ProviderLogo } from './ProviderLogo'
 
 describe('ProviderLogo', () => {
   it('renders a single image mark for a known provider id', () => {
-    const { container } = render(<ProviderLogo provider="hermes" />)
+    const { container } = render(<ProviderLogo provider="claude" />)
     const img = container.querySelector('img.provider-logo')
     expect(img).toBeInTheDocument()
     expect(img).toHaveAttribute('src')

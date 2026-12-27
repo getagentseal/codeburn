@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as cli from '../src/quota/antigravity.js'
-import * as desktop from '../app/electron/quota/antigravity.js'
+import * as electron from '../app/electron/quota/antigravity.js'
 import { collectQuota, renderQuotaTable, toCommandProvider } from '../src/quota/index.js'
 import { generateIdentity } from '../src/sharing/identity.js'
 
@@ -21,6 +21,9 @@ const execFile: cli.ExecFileFn = async file => ({
 
 // Both shipped copies must understand the same live protocol. Importing the
 // Electron adapter here needs only Node built-ins, not an Electron/jsdom runtime.
+// The desktop reader also says whose limits these are.
+const desktop = { ...electron, fetchAntigravityQuota: async (deps: Parameters<typeof electron.fetchAntigravityQuota>[0]) => (await electron.fetchAntigravityQuota(deps)).quota }
+
 describe.each([['CLI', cli], ['Electron', desktop]] as const)('%s Antigravity 2.16 quota', (_name, reader) => {
   // The desktop reader looks for agy in these folders, and must not start the one on this machine.
   beforeEach(() => { vi.stubEnv('CODEBURN_PATH_DIRS', '') })

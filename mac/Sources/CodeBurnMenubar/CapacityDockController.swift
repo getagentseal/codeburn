@@ -153,6 +153,7 @@ final class CapacityDockController {
             provider: provider,
             sessionCount: store.capacityDockLiveSessions(for: provider)?.count,
             hasToday: store.capacityDockToday(for: provider) != nil,
+            accounts: store.capacityDockAccounts(for: provider),
             tailEdge: model.detailTailEdge,
             scale: model.detailScale
         )
@@ -209,6 +210,9 @@ final class CapacityDockController {
             model: model,
             quota: { [weak self] provider in
                 self?.store.capacityDockQuotaSummary(for: provider)
+            },
+            runsOutAt: { [weak self] window, provider in
+                self?.store.capacityDockRunsOutAt(window, for: provider)
             },
             onProviderClick: { [weak self] provider in
                 self?.providerClicked(provider)

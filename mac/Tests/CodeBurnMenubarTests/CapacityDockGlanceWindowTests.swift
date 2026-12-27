@@ -5,9 +5,13 @@ import Testing
 private func window(
     _ label: String,
     _ percent: Double,
-    resetsAt: Date? = nil
+    resetsAt: Date? = nil,
+    fetchedAt: Date? = nil,
+    storageLabel: String? = nil
 ) -> QuotaSummary.Window {
-    QuotaSummary.Window(label: label, percent: percent, resetsAt: resetsAt)
+    QuotaSummary.Window(
+        label: label, percent: percent, resetsAt: resetsAt, fetchedAt: fetchedAt, storageLabel: storageLabel
+    )
 }
 
 private func quota(
@@ -174,6 +178,222 @@ struct CapacityDockGlanceWindowTests {
     private func defaults(_ testName: String = #function) -> (UserDefaults, String) {
         TestDefaults.make("CodeBurnMenubarTests.CapacityDockGlance.\(testName)")
     }
+
+    // MARK: - A used-up limit
+
+    private static let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func label(
+        _ details: [QuotaSummary.Window],
+        preferred: CapacityDockGlanceWindowKind = .billing
+    ) -> String {
+        CapacityDockGlanceWindow.gauge(preferred: preferred, quota: quota(details), now: Self.now)
+            .label(now: Self.now)
+    }
+
+    private func minutes(_ value: Double) -> Date { Self.now.addingTimeInterval(value * 60) }
+
+    @Test("a full 5-hour limit is not hidden behind a week at 42%")
+    func fullLimitWins() {
+        let week = window("Weekly", 0.42, resetsAt: minutes(4000))
+        let full = window("5-hour", 1, resetsAt: minutes(48))
+        let gauge = CapacityDockGlanceWindow.gauge(preferred: .billing, quota: quota([full, week]), now: Self.now)
+
+        #expect(gauge == .full(full, until: minutes(48)))
+        #expect(gauge.percent == 1)
+        #expect(label([full, week]) == "48m")
+        #expect(label([window("5-hour", 0.996, resetsAt: minutes(48)), week]) == "42%")
+        #expect(label([window("5-hour", 0.2), window("Weekly", 1, resetsAt: minutes(48))], preferred: .burst) == "48m")
+    }
+
+    @Test("the wait is one unit", arguments: [
+        (0.2, "1m"), (48.9, "48m"), (59.5, "59m"), (60.0, "1h"), (61.0, "2h"), (134.0, "3h"), (1380.0, "23h"), (1381.0, "1d"),
+        (1500.0, "2d"),
+    ] as [(Double, String)])
+    func waitIsOneUnit(wait: Double, expected: String) {
+        #expect(label([window("5-hour", 1, resetsAt: minutes(wait))]) == expected)
+    }
+
+    @Test("with several full limits work resumes at the last reset")
+    func lastResetCounts() {
+        #expect(label([
+            window("5-hour", 1, resetsAt: minutes(48)), window("Weekly", 1, resetsAt: minutes(3 * 24 * 60)),
+        ]) == "3d")
+    }
+
+    @Test("a full limit without a usable reset time says Full")
+    func fullWithoutReset() {
+        let week = window("Weekly", 0.42)
+        #expect(label([window("5-hour", 1), week]) == "Full")
+        #expect(label([window("5-hour", 1), window("Weekly", 1, resetsAt: minutes(48))]) == "Full")
+        #expect(label([window("5-hour", 1, resetsAt: minutes(-5), fetchedAt: minutes(-1)), week]) == "Full")
+    }
+
+    @Test("a full reading from before the reset is unknown, never fine")
+    func elapsedResetIsUnknown() {
+        let old = window("5-hour", 1, resetsAt: minutes(-1), fetchedAt: minutes(-3))
+        let gauge = CapacityDockGlanceWindow.gauge(preferred: .billing, quota: quota([old, window("Weekly", 0.42)]), now: Self.now)
+
+        #expect(gauge == .unknown)
+        #expect(gauge.percent == nil)
+        #expect(gauge.label(now: Self.now) == "--")
+        #expect(label([old, window("Weekly", 1, resetsAt: minutes(48))]) == "48m")
+    }
+
+    @Test("one full model does not stop the whole tool")
+    func fullModelAlone() {
+        let week = window("Weekly", 0.42)
+        #expect(label([week, window("Weekly · Opus", 1, resetsAt: minutes(48))]) == "42%")
+        #expect(label([week, window("Auto", 1, resetsAt: minutes(48))]) == "42%")
+        #expect(label([window("5-hour", 1, resetsAt: minutes(48)), window("Weekly · Opus", 0)]) == "48m")
+    }
+
+    @Test("a model group's own short limit counts for the group on the gauge")
+    func fullGroupLimit() {
+        let week = window("Gemini Models · Weekly limit", 0.42)
+        #expect(label([week, window("Gemini Models · Five hour limit", 1, resetsAt: minutes(48))]) == "48m")
+        #expect(label([week, window("Claude and GPT models · Five hour limit", 1, resetsAt: minutes(48))]) == "42%")
+    }
+
+    @Test("a full limit of the whole tool is not stretched by a model that resets later")
+    func fullModelDoesNotStretchTheWait() {
+        let day = 24.0 * 60
+        let week = window("Weekly", 1, resetsAt: minutes(day))
+        #expect(label([week, window("Weekly · Opus", 1, resetsAt: minutes(5 * day))]) == "1d")
+        #expect(label([week, window("Weekly · Opus", 1)]) == "1d")
+    }
+
+    @Test("with every model full, work resumes with the first model to reset")
+    func firstModelToResetCounts() {
+        #expect(label([window("large", 1, resetsAt: minutes(1200)), window("small", 1, resetsAt: minutes(120))]) == "2h")
+        #expect(label([window("large", 1), window("small", 1, resetsAt: minutes(120))]) == "2h")
+        #expect(label([window("large", 1, resetsAt: minutes(1200)), window("small", 0.1)]) == "20h")
+        #expect(label([
+            window("large", 1, resetsAt: minutes(1200)),
+            window("small", 1, resetsAt: minutes(-1), fetchedAt: minutes(-3)),
+        ]) == "--")
+        #expect(label([window("Premium requests", 1), window("Chat", 0)]) == "Full")
+    }
+
+    @Test("a pool with room keeps work going past a full month")
+    func poolWithRoom() {
+        let month = window("Monthly", 1, resetsAt: minutes(600))
+        let auto = window("Auto", 1, resetsAt: minutes(600))
+        #expect(label([month, auto, window("On-demand", 0.2)]) == "100%")
+        #expect(label([month, auto, window("On-demand", 1, resetsAt: minutes(600))]) == "10h")
+        #expect(label([month, window("Something new", 0.1)]) == "10h")
+
+        let ended = window("Monthly", 1, resetsAt: minutes(-1), fetchedAt: minutes(-3))
+        #expect(label([ended, window("On-demand", 0.2)]) == "--")
+    }
+
+    @Test("a full model gives no wait while the tool itself has room")
+    func fullModelWithoutAWeek() {
+        #expect(label([window("5-hour", 0.2), window("Model · Weekly", 1, resetsAt: minutes(600))]) == "100%")
+    }
+
+    @Test("short limits without a familiar name count too")
+    func unusualShortLimits() {
+        let week = window("Weekly", 0.42)
+        #expect(label([week, window("90-min", 1, resetsAt: minutes(48))]) == "48m")
+        #expect(label([week, window("30-day", 1, resetsAt: minutes(48))]) == "48m")
+        #expect(label([week, window("Rate Limit", 1, resetsAt: minutes(48))]) == "48m")
+        #expect(label([week, window("Model-mini · Weekly", 1, resetsAt: minutes(48))]) == "42%")
+    }
+
+    @Test("a full allowance counts in every language")
+    func fullAllowanceIsLanguageFree() {
+        let allowance = window(
+            "Limite d'usage mensuelle · limite atteinte", 1, resetsAt: minutes(48), storageLabel: "Monthly usage limit"
+        )
+        #expect(label([window("Weekly", 0.42), allowance]) == "48m")
+    }
+
+    @Test("a click still leaves the short horizon when only the other group's week is full")
+    func otherGroupFullStaysSwitchable() {
+        let summary = quota([
+            window("Large · Weekly limit", 1, resetsAt: minutes(4000)), window("Small · Five hour limit", 0.6),
+            window("Small · Weekly limit", 0.4), window("Large · Five hour limit", 0.2),
+        ])
+
+        #expect(CapacityDockGlanceWindow.isSwitchable(quota: summary, now: Self.now))
+        #expect(CapacityDockGlanceWindow.next(after: .burst, quota: summary) == .billing)
+    }
+
+    @Test("a gauge held by a full limit has nothing to switch to")
+    func fullLimitIsNotSwitchable() {
+        let summary = quota([window("5-hour", 1, resetsAt: minutes(48)), window("Weekly", 0.42)])
+
+        #expect(!CapacityDockGlanceWindow.isSwitchable(quota: summary, now: Self.now))
+        #expect(CapacityDockGlanceWindow.isSwitchable(quota: claudeQuota(), now: Self.now))
+    }
+
+    // MARK: - The reset line
+
+    private func resetLine(
+        _ details: [QuotaSummary.Window],
+        runsOutIn: TimeInterval? = nil,
+        now: Date = Date()
+    ) -> CapacityDockResetLine? {
+        CapacityDockGlanceWindow.gauge(preferred: .billing, quota: quota(details), now: now)
+            .resetLine(runsOutAt: runsOutIn.map { now.addingTimeInterval($0) }, now: now)
+    }
+
+    @Test("the line counts down to the reset of the window on the gauge")
+    func resetLineShowsTheWait() {
+        let now = Date()
+        let week = window("Weekly", 0.42, resetsAt: now.addingTimeInterval(2 * 3600 + 14 * 60 + 30))
+        let short = window("5-hour", 0.2, resetsAt: now.addingTimeInterval(600))
+
+        #expect(resetLine([short, week], now: now) == CapacityDockResetLine(text: "2h 14m", runsOut: false))
+    }
+
+    @Test("running out before the reset replaces the wait")
+    func resetLineShowsTheRunOut() {
+        let noon = Calendar.current.startOfDay(for: Date()).addingTimeInterval(12 * 3600)
+        let week = window("Weekly", 0.8, resetsAt: noon.addingTimeInterval(3 * 86400))
+        let clock = QuotaPace.clockLabel(noon.addingTimeInterval(3600), now: noon)
+        let weekday = DateFormatter()
+        weekday.dateFormat = "EEE"
+        let tomorrow = weekday.string(from: noon.addingTimeInterval(86400))
+
+        #expect(resetLine([week], runsOutIn: 3600, now: noon) == CapacityDockResetLine(text: "out \(clock)", runsOut: true))
+        #expect(resetLine([week], runsOutIn: 86400, now: noon) == CapacityDockResetLine(text: "out \(tomorrow)", runsOut: true))
+        #expect(resetLine([week], runsOutIn: 4 * 86400, now: noon)?.runsOut == false)
+        #expect(resetLine([week], runsOutIn: -60, now: noon) == nil)
+
+        let month = window("30-day", 0.8, resetsAt: noon.addingTimeInterval(20 * 86400))
+        #expect(resetLine([month], runsOutIn: 5 * 86400, now: noon)?.runsOut == true)
+        #expect(resetLine([month], runsOutIn: 7 * 86400, now: noon)?.runsOut == false)
+    }
+
+    @Test("no line for an unknown or past reset, or beside a full limit")
+    func resetLineStaysEmpty() {
+        let now = Date()
+        #expect(resetLine([]) == nil)
+        #expect(resetLine([window("Weekly", 0.42)], runsOutIn: 60) == nil)
+        #expect(resetLine([window("Weekly", 0.42, resetsAt: now.addingTimeInterval(-60))]) == nil)
+        #expect(resetLine([window("Weekly", 1, resetsAt: now.addingTimeInterval(600))]) == nil)
+    }
+
+    @Test("the reset line is off until chosen, and needs the 80% size")
+    func resetLinePreference() {
+        let (defaults, suiteName) = defaults()
+        defer { TestDefaults.forget(suiteName) }
+        func hasLine(atScale scale: Double) -> Bool {
+            CapacityDockPreferences.setScale(scale, defaults: defaults)
+            return CapacityDockPreferences.load(defaults: defaults).hasResetLine
+        }
+
+        #expect(!hasLine(atScale: 1.2))
+        CapacityDockPreferences.setShowsResetTime(true, defaults: defaults)
+        #expect(hasLine(atScale: 1.2))
+        #expect(hasLine(atScale: 0.6 + 4 * 0.05))
+        #expect(!hasLine(atScale: 0.75))
+        #expect(!hasLine(atScale: 0.6))
+    }
+
+    // MARK: - Preferences
 
     @Test("the glance window defaults to the billing horizon for every provider")
     func defaultsToBilling() {

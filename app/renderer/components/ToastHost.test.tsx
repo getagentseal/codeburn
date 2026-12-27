@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ToastHost } from './ToastHost'
 import { dismissToast, showToast } from '../lib/toast'
@@ -11,6 +11,8 @@ afterEach(() => {
 })
 
 describe('ToastHost', () => {
+  beforeEach(() => { localStorage.setItem('codeburn.design', 'today') })
+
   it('shows an action toast and auto-dismisses it after 3s', () => {
     vi.useFakeTimers()
     render(<ToastHost />)

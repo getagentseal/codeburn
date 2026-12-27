@@ -289,7 +289,7 @@ describe('cursor-agent provider', () => {
     const sources = await provider.discoverSessions()
 
     expect(sources).toHaveLength(1)
-    expect(sources[0]!.project).toBe('transcripts')
+    expect(sources[0]!.project).toBe('No folder')
     expect(sources[0]!.path.endsWith('.jsonl')).toBe(true)
 
     const calls = await collectCalls(provider, sources[0]!)
@@ -557,7 +557,7 @@ skipUnlessSqlite('cursor-agent store.db sessions', () => {
     expect(calls[0]!.tools).toEqual(['Bash'])
     expect(calls.every(c => c.model === CURSOR_AGENT_DEFAULT_MODEL)).toBe(true)
     expect(calls.every(c => c.timestamp === '2026-09-03T13:52:00.000Z')).toBe(true)
-    expect(calls.every(c => c.costIsEstimated && c.sessionId === STORE_AGENT_ID && c.project === 'app')).toBe(true)
+    expect(calls.every(c => c.costIsEstimated && c.sessionId === STORE_AGENT_ID && c.project === 'Users-dev-Projects-store-app' && c.projectPath === '/Users/dev/Projects/store-app')).toBe(true)
     expect(calls[0]!.userMessage).toBe('fix the build')
   })
 
@@ -574,6 +574,49 @@ skipUnlessSqlite('cursor-agent store.db sessions', () => {
 
     const sources = await createCursorAgentProvider(baseDir).discoverSessions()
     expect(sources.map(s => s.path)).toEqual([transcriptPath])
+  })
+
+  it('names a transcript after the folder it ran in, never after the last word of a dashed name', async () => {
+    const baseDir = await makeBaseDir(), projects = join(baseDir, 'projects'), otherId = 'dddddddd-1111-4222-8333-444444444444'
+    await makeStore(baseDir, { roots: [[SYSTEM_MSG, PROMPT_MSG, STEP_TWO]] })
+    const line = [{ role: 'user', text: '<user_query>hi</user_query>' }, { role: 'assistant', text: 'Hello.' }]
+      .map(({ role, text }) => JSON.stringify({ role, message: { content: [{ type: 'text', text }] } })).join('\n')
+    const write = async (name: string, id: string, ...below: string[]) => {
+      const dir = join(projects, name, 'agent-transcripts', id, ...below)
+      await mkdir(dir, { recursive: true })
+      await writeFile(join(dir, `${below.length ? FIXED_UUID : id}.jsonl`), line)
+    }
+    await write('Users-dev-Projects-store-app', STORE_AGENT_ID)
+    await write('Users-dev-Projects-store-app', STORE_AGENT_ID, 'subagents')
+    // Its own store is gone; the session beside it knows the folder.
+    await write('Users-dev-Projects-store-app', otherId)
+    await write('private-tmp-scratch-grok', otherId)
+    await write('Users-dev-gone', otherId)
+    await write('1788443573805', otherId)
+
+    const provider = createCursorAgentProvider(baseDir), folders: Record<string, Set<string>> = {}
+    for (const source of await provider.discoverSessions()) {
+      const name = source.path.slice(projects.length + 1).split(/[\\/]/)[0]!
+      for (const call of await collectCalls(provider, source)) (folders[name] ??= new Set()).add(`${call.project} ${call.projectPath}`)
+    }
+    expect(folders).toEqual({
+      'Users-dev-Projects-store-app': new Set(['Users-dev-Projects-store-app /Users/dev/Projects/store-app']),
+      'private-tmp-scratch-grok': new Set(['tmp-scratch-grok /tmp/scratch-grok']),
+      'Users-dev-gone': new Set(['gone undefined']),
+      '1788443573805': new Set(['No folder undefined']),
+    })
+  })
+
+  it('reads the folder of a session on Windows, and none from a store without one', async () => {
+    const folderOf = async (workspace: string) => {
+      const baseDir = await makeBaseDir()
+      await makeStore(baseDir, { roots: [[SYSTEM_MSG, PROMPT_MSG, STEP_TWO]], workspace })
+      const provider = createCursorAgentProvider(baseDir)
+      const [call] = await collectCalls(provider, (await provider.discoverSessions())[0]!)
+      return [call!.project, call!.projectPath]
+    }
+    expect((await folderOf('file:///c%3A/Users/dev/harbor-web'))[1]).toBe('c:/Users/dev/harbor-web')
+    expect(await folderOf('')).toEqual(['No folder', undefined])
   })
 
   it('leaves transcripts and stores of Cursor IDE chats to the cursor provider', async () => {

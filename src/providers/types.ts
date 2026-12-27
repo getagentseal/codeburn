@@ -3,6 +3,9 @@ import type { CachedFile } from '../session-cache.js'
 import type { SessionWhy } from '../session-why.js'
 import type { CallFailure, DateRange, SessionSummary, ToolCall, ToolStep } from '../types.js'
 
+/// The project of a session whose tool recorded no folder for it.
+export const NO_FOLDER = 'No folder'
+
 export type SessionSource = {
   path: string
   project: string

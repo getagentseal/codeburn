@@ -1,5 +1,5 @@
-import CoreGraphics
-import Foundation
+import AppKit
+import SwiftUI
 import Testing
 @testable import CodeBurnMenubar
 
@@ -37,6 +37,29 @@ struct CapacityDockPresentationTests {
         let expanded = CapacityDockMetrics.railHeight(providerCount: 3, alongPad: model.railAlongPad, scale: model.scale)
         #expect(abs(model.bodyLength - (resting + expanded) / 2) < 0.000_001)
         #expect(model.displayedProviders.first == .codex)
+    }
+
+    @MainActor
+    @Test("the reset line makes a vertical rail's rows taller and a horizontal rail thicker")
+    func resetLineGrowsTheRail() {
+        let (defaults, suite) = TestDefaults.make("CodeBurnMenubarTests.CapacityDock.ResetLine")
+        defer { TestDefaults.forget(suite) }
+        CapacityDockPreferences.setSelectedProviders([.codex, .claude, .gemini], defaults: defaults)
+        CapacityDockPreferences.setScale(1, defaults: defaults)
+        let model = CapacityDockViewModel(preferences: CapacityDockPreferences.load(defaults: defaults))
+        let (resting, expanded) = (model.restingBodyLength, model.expandedBodyLength)
+        CapacityDockPreferences.setShowsResetTime(true, defaults: defaults)
+        model.preferences = CapacityDockPreferences.load(defaults: defaults)
+
+        #expect(model.rowHeight == 99)
+        #expect(model.railWidth == 88)
+        #expect(model.restingBodyLength == resting + 15)
+        #expect(model.expandedBodyLength == expanded + 45)
+
+        model.attachmentEdge = .top
+        #expect(model.rowHeight == 84)
+        #expect(model.railWidth == 121)
+        #expect(model.expandedBodyLength == expanded)
     }
 
     @MainActor
@@ -465,5 +488,29 @@ struct CapacityDockPresentationTests {
             savedCredential: empty,
             requiresExplicitCredential: true
         ) == .requiresCredential)
+    }
+
+    @MainActor
+    @Test("The card's logo stays light in light mode, because the card is always dark")
+    func cardLogoColor() throws {
+        let (defaults, suite) = TestDefaults.make("CodeBurnMenubarTests.CapacityDock.CardLogo")
+        defer { TestDefaults.forget(suite) }
+        let model = CapacityDockViewModel(preferences: CapacityDockPreferences.load(defaults: defaults))
+        model.hoveredProvider = .claude
+        let card = CapacityDockDetailView(model: model, quota: { _ in nil }, onConnect: { _ in }).environment(AppStore())
+        let hosting = NSHostingView(rootView: card)
+        hosting.appearance = NSAppearance(named: .aqua)
+        hosting.frame = CGRect(x: 0, y: 0, width: model.detailWidth, height: model.detailHeight)
+        hosting.layoutSubtreeIfNeeded()
+        let bitmap = try #require(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
+        hosting.cacheDisplay(in: hosting.bounds, to: bitmap)
+
+        let pixelsPerPoint = CGFloat(bitmap.pixelsWide) / hosting.bounds.width
+        let logo = Int(CapacityDockGlance.contentInset * model.detailScale * pixelsPerPoint)
+        let size = Int(18 * model.detailScale * pixelsPerPoint)
+        let brightest = (logo..<logo + size).flatMap { x in
+            (logo..<logo + size).compactMap { y in bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB)?.brightnessComponent }
+        }.max()
+        #expect(try #require(brightest) > 0.9)
     }
 }

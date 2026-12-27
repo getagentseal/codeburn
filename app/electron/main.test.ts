@@ -39,14 +39,19 @@ function fakeSpawn(result: unknown = { current: { cost: 12.34 } }) {
 const CHANNELS = [
   'codeburn:getOverview',
   'codeburn:getOptimizeSnapshot',
+  'codeburn:getBreakdown',
   'codeburn:powerStatus',
   'codeburn:getTimeline',
+  'codeburn:getHistory',
   'codeburn:getQuota',
+  'codeburn:watchLimits',
+  'codeburn:getLimitHistory',
   'codeburn:getPlans',
   'codeburn:getActReport',
   'codeburn:getModels',
   'codeburn:getSessions',
   'codeburn:getSessionsContributions',
+  'codeburn:getSessionParts',
   'codeburn:getSessionWhy',
   'codeburn:getCompareModels',
   'codeburn:getCompare',
@@ -56,6 +61,11 @@ const CHANNELS = [
   'codeburn:getCompareCohort',
   'codeburn:getYield',
   'codeburn:stopYield',
+  'codeburn:getSavedYield',
+  'codeburn:getLines',
+  'codeburn:stopLines',
+  'codeburn:getSavedLines',
+  'codeburn:getResults',
   'codeburn:getSpendFlow',
   'codeburn:getBranchSpend',
   'codeburn:getOptimizeReport',
@@ -135,8 +145,12 @@ const ARGV_CASES: Array<{ channel: string; args: unknown[]; argv: string[] }> = 
   { channel: 'codeburn:getSessions', args: ['30days', 'claude', { from: '2026-07-01', to: '2026-07-11' }], argv: ['sessions', '--format', 'json', '--period', '30days', '--provider', 'claude', '--from', '2026-07-01', '--to', '2026-07-11'] },
   { channel: 'codeburn:getSessionsContributions', args: ['week', 'all'], argv: ['sessions', '--format', 'json', '--contributions', '--period', 'week', '--part', '0/8'] },
   { channel: 'codeburn:getSessionsContributions', args: ['30days', 'claude', { from: '2026-07-01', to: '2026-07-11' }], argv: ['sessions', '--format', 'json', '--contributions', '--period', '30days', '--provider', 'claude', '--from', '2026-07-01', '--to', '2026-07-11', '--part', '0/8'] },
+  { channel: 'codeburn:getSessionParts', args: ['7f3c2a91-4be0', 'week', 'claude'], argv: ['sessions', '--format', 'json', '--contributions', '--id', '7f3c2a91-4be0', '--period', 'week', '--provider', 'claude'] },
+  { channel: 'codeburn:getSessionParts', args: ['7f3c2a91-4be0', '30days', 'all', { from: '2026-07-01', to: '2026-07-11' }], argv: ['sessions', '--format', 'json', '--contributions', '--id', '7f3c2a91-4be0', '--period', '30days', '--from', '2026-07-01', '--to', '2026-07-11'] },
   { channel: 'codeburn:getSessionWhy', args: ['7f3c2a91-4be0'], argv: ['sessions', '--id', '7f3c2a91-4be0', '--why', '--format', 'json'] },
   { channel: 'codeburn:getCompareModels', args: ['month', 'codex'], argv: ['compare', '--format', 'json', '--period', 'month', '--provider', 'codex'] },
+  { channel: 'codeburn:getCompareModels', args: ['month', 'all', { from: '2026-07-01', to: '2026-07-11' }], argv: ['compare', '--format', 'json', '--period', 'month', '--from', '2026-07-01', '--to', '2026-07-11'] },
+  { channel: 'codeburn:getCompare', args: ['month', 'all', 'model-a', 'model-b', { from: '2026-07-01', to: '2026-07-11' }], argv: ['compare', '--format', 'json', '--period', 'month', '--model-a', 'model-a', '--model-b', 'model-b', '--from', '2026-07-01', '--to', '2026-07-11'] },
   { channel: 'codeburn:getCompare', args: ['month', 'all', 'model-a', 'model-b'], argv: ['compare', '--format', 'json', '--period', 'month', '--model-a', 'model-a', '--model-b', 'model-b'] },
   { channel: 'codeburn:getPeriodCompare', args: [{ from: '2026-07-01', to: '2026-07-07' }, { from: '2026-07-08', to: '2026-07-14' }, 'claude'], argv: ['compare-periods', '--format', 'json', '--from-a', '2026-07-01', '--to-a', '2026-07-07', '--from-b', '2026-07-08', '--to-b', '2026-07-14', '--provider', 'claude'] },
   { channel: 'codeburn:getPeriodCompare', args: [{ from: '2026-07-01', to: '2026-07-07' }, { from: '2026-07-08', to: '2026-07-14' }, 'all'], argv: ['compare-periods', '--format', 'json', '--from-a', '2026-07-01', '--to-a', '2026-07-07', '--from-b', '2026-07-08', '--to-b', '2026-07-14'] },
@@ -144,9 +158,22 @@ const ARGV_CASES: Array<{ channel: string; args: unknown[]; argv: string[] }> = 
   // Claude sanitizes project paths to dash-leading slugs; the key rides in the
   // VALUE position of --key, so a dash-leading key must survive validation.
   { channel: 'codeburn:getPeriodCompareSessions', args: [{ from: '2026-07-01', to: '2026-07-07' }, { from: '2026-07-08', to: '2026-07-14' }, 'all', 'project', '-work-pricing'], argv: ['compare-periods', '--format', 'sessions', '--from-a', '2026-07-01', '--to-a', '2026-07-07', '--from-b', '2026-07-08', '--to-b', '2026-07-14', '--dimension', 'project', '--key', '-work-pricing'] },
+  { channel: 'codeburn:getPeriodCompareSessions', args: [{ from: '2026-07-01', to: '2026-07-07' }, { from: '2026-07-08', to: '2026-07-14' }, 'all', 'branch', 'feat/pay /work/app'], argv: ['compare-periods', '--format', 'sessions', '--from-a', '2026-07-01', '--to-a', '2026-07-07', '--from-b', '2026-07-08', '--to-b', '2026-07-14', '--dimension', 'branch', '--key', 'feat/pay /work/app'] },
   { channel: 'codeburn:getCompareCohortModels', args: ['month', 'claude', { from: '2026-07-01', to: '2026-07-11' }], argv: ['compare', '--format', 'cohort-json', '--period', 'month', '--provider', 'claude', '--from', '2026-07-01', '--to', '2026-07-11'] },
   { channel: 'codeburn:getCompareCohort', args: ['month', 'all', 'model-a', 'model-b'], argv: ['compare', '--format', 'cohort-json', '--period', 'month', '--model-a', 'model-a', '--model-b', 'model-b'] },
   { channel: 'codeburn:getCompareCohort', args: ['month', 'all', 'model-a', 'model-b', undefined, ['/Users/gone/alpha', '-Users-gone-alpha'], 'coding'], argv: ['compare', '--format', 'cohort-json', '--period', 'month', '--model-a', 'model-a', '--model-b', 'model-b', '--project-id=/Users/gone/alpha', '--project-id=-Users-gone-alpha', '--category', 'coding'] },
+  { channel: 'codeburn:getLines', args: [], argv: ['lines', '--format', 'json'] },
+  // One Claude account comes after the background flag, which is no argument of the command.
+  { channel: 'codeburn:getSessions', args: ['week', 'all', undefined, true, 'claude-config:abc123'], argv: ['sessions', '--format', 'json', '--period', 'week', '--claude-config-source', 'claude-config:abc123'] },
+  { channel: 'codeburn:getSessionsContributions', args: ['week', 'all', undefined, false, 'claude-config:abc123'], argv: ['sessions', '--format', 'json', '--contributions', '--period', 'week', '--claude-config-source', 'claude-config:abc123', '--part', '0/8'] },
+  { channel: 'codeburn:getSessionParts', args: ['abc', 'week', 'all', undefined, 'claude-config:abc123'], argv: ['sessions', '--format', 'json', '--contributions', '--id', 'abc', '--period', 'week', '--claude-config-source', 'claude-config:abc123'] },
+  { channel: 'codeburn:getCompareModels', args: ['week', 'all', undefined, false, 'claude-config:abc123'], argv: ['compare', '--format', 'json', '--period', 'week', '--claude-config-source', 'claude-config:abc123'] },
+  { channel: 'codeburn:getCompare', args: ['week', 'all', 'model-a', 'model-b', undefined, 'claude-config:abc123'], argv: ['compare', '--format', 'json', '--period', 'week', '--model-a', 'model-a', '--model-b', 'model-b', '--claude-config-source', 'claude-config:abc123'] },
+  { channel: 'codeburn:getPeriodCompare', args: [{ from: '2026-07-01', to: '2026-07-07' }, { from: '2026-07-08', to: '2026-07-14' }, 'all', false, 'claude-config:abc123'], argv: ['compare-periods', '--format', 'json', '--from-a', '2026-07-01', '--to-a', '2026-07-07', '--from-b', '2026-07-08', '--to-b', '2026-07-14', '--claude-config-source', 'claude-config:abc123'] },
+  { channel: 'codeburn:getPeriodCompareSessions', args: [{ from: '2026-07-01', to: '2026-07-07' }, { from: '2026-07-08', to: '2026-07-14' }, 'all', 'project', '/work/app', 'claude-config:abc123'], argv: ['compare-periods', '--format', 'sessions', '--from-a', '2026-07-01', '--to-a', '2026-07-07', '--from-b', '2026-07-08', '--to-b', '2026-07-14', '--claude-config-source', 'claude-config:abc123', '--dimension', 'project', '--key', '/work/app'] },
+  { channel: 'codeburn:getCompareCohortModels', args: ['week', 'all', undefined, false, 'claude-config:abc123'], argv: ['compare', '--format', 'cohort-json', '--period', 'week', '--claude-config-source', 'claude-config:abc123'] },
+  { channel: 'codeburn:getCompareCohort', args: ['week', 'all', 'model-a', 'model-b', undefined, undefined, 'coding', false, 'claude-config:abc123'], argv: ['compare', '--format', 'cohort-json', '--period', 'week', '--model-a', 'model-a', '--model-b', 'model-b', '--claude-config-source', 'claude-config:abc123', '--category', 'coding'] },
+  { channel: 'codeburn:getOptimizeReport', args: ['week', 'all', undefined, false, 'claude-config:abc123'], argv: ['optimize', '--format', 'json', '--period', 'week', '--claude-config-source', 'claude-config:abc123'] },
   { channel: 'codeburn:getYield', args: ['today', 'all'], argv: ['yield', '--format', 'json', '--period', 'today'] },
   { channel: 'codeburn:getYield', args: ['today', 'claude'], argv: ['yield', '--format', 'json', '--period', 'today', '--provider', 'claude'] },
   { channel: 'codeburn:getSpendFlow', args: ['month', 'openai'], argv: ['spend', '--format', 'flow-json', '--period', 'month', '--provider', 'openai'] },
@@ -162,6 +189,9 @@ const ARGV_CASES: Array<{ channel: string; args: unknown[]; argv: string[] }> = 
   { channel: 'codeburn:getOverview', args: ['30days', 'claude', undefined, undefined, undefined, 'local'], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--no-pull-requests', '--provider', 'claude'] },
   // Only the Pull Requests page asks for the list (the seventh argument).
   { channel: 'codeburn:getOverview', args: ['30days', 'all', undefined, undefined, undefined, undefined, true], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize'] },
+  { channel: 'codeburn:getBreakdown', args: ['week', 'all'], argv: ['status', '--format', 'menubar-json', '--period', 'week', '--no-timeline', '--no-optimize', '--no-pull-requests', '--overview', '--breakdown'] },
+  { channel: 'codeburn:getBreakdown', args: ['week', 'claude', { from: '2026-07-01', to: '2026-07-11' }, 'claude-config:abc123'], argv: ['status', '--format', 'menubar-json', '--period', 'week', '--no-timeline', '--no-optimize', '--no-pull-requests', '--overview', '--provider', 'claude', '--from', '2026-07-01', '--to', '2026-07-11', '--claude-config-source', 'claude-config:abc123', '--breakdown'] },
+  { channel: 'codeburn:getOverview', args: ['30days', 'claude', undefined, undefined, undefined, undefined, false, true], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--no-pull-requests', '--overview', '--provider', 'claude'] },
   { channel: 'codeburn:getOverview', args: ['30days', 'all', undefined, undefined, undefined, 'combined', true], argv: ['status', '--format', 'menubar-json', '--period', '30days', '--no-timeline', '--no-optimize', '--scope', 'combined'] },
   { channel: 'codeburn:getModels', args: ['week', 'claude', true, { from: '2026-07-01', to: '2026-07-11' }], argv: ['models', '--format', 'json', '--period', 'week', '--min-cost', '0', '--provider', 'claude', '--by-task', '--from', '2026-07-01', '--to', '2026-07-11'] },
   { channel: 'codeburn:getYield', args: ['today', 'all', { from: '2026-07-01', to: '2026-07-11' }], argv: ['yield', '--format', 'json', '--period', 'today', '--from', '2026-07-01', '--to', '2026-07-11'] },
@@ -188,6 +218,7 @@ const ARGV_CASES: Array<{ channel: string; args: unknown[]; argv: string[] }> = 
   { channel: 'codeburn:removeAlias', args: ['unknown-model'], argv: ['model-alias', '--remove', 'unknown-model'] },
   { channel: 'codeburn:removeDevice', args: ['studio-mac'], argv: ['devices', 'rm', 'studio-mac'] },
   { channel: 'codeburn:setPlan', args: ['claude-max', 'claude'], argv: ['plan', 'set', 'claude-max', '--provider', 'claude'] },
+  { channel: 'codeburn:setPlan', args: ['custom', 'codex', 62.5], argv: ['plan', 'set', 'custom', '--provider', 'codex', '--monthly-usd', '62.5'] },
   { channel: 'codeburn:resetPlan', args: ['cursor'], argv: ['plan', 'reset', '--provider', 'cursor'] },
   { channel: 'codeburn:exportData', args: ['json', 'all', '/tmp/codeburn-export'], argv: ['export', '-f', 'json', '-o', '/tmp/codeburn-export', '--provider', 'all'] },
   // Plugin management
@@ -282,6 +313,26 @@ describe('createBridgeHandlers (IPC wiring)', () => {
     expect(res).toEqual({ ok: true, value: { current: { cost: 12.34 } } })
   })
 
+  it('asks a command line tool that predates --overview without it, and tries again five minutes later', async () => {
+    const calls: string[][] = [], now = vi.spyOn(Date, 'now')
+    const start = Date.now()
+    now.mockReturnValue(start)
+    const spawnCli = vi.fn(async (args: string[]) => {
+      calls.push(args)
+      if (args.includes('--overview')) throw new CliError('nonzero', "error: unknown option '--overview'")
+      return { current: { cost: 1 } }
+    })
+    const handlers = createBridgeHandlers(withQuota({ spawnCli, spawnCliAction: vi.fn(), resolveCodeburnPath: () => null }))
+    const ask = () => handlers['codeburn:getOverview']!('30days', 'all', undefined, undefined, undefined, undefined, false, true)
+    expect(await ask()).toEqual({ ok: true, value: { current: { cost: 1 } } })
+    expect(await ask()).toEqual({ ok: true, value: { current: { cost: 1 } } })
+    expect(calls.map(args => args.includes('--overview'))).toEqual([true, false, false])
+    now.mockReturnValue(start + 5 * 60_000)
+    await ask()
+    expect(calls.map(args => args.includes('--overview'))).toEqual([true, false, false, true, false])
+    now.mockRestore()
+  })
+
   it('adds --provider and --by-task when requested', async () => {
     const { spawnCli, spawnCliAction, calls } = fakeSpawn([])
     const handlers = createBridgeHandlers(withQuota({ spawnCli, spawnCliAction, resolveCodeburnPath: () => null }))
@@ -296,6 +347,13 @@ describe('createBridgeHandlers (IPC wiring)', () => {
     const handlers = createBridgeHandlers(withQuota({ spawnCli, spawnCliAction: vi.fn(), resolveCodeburnPath: () => '/bin/codeburn' }))
     const res = await handlers['codeburn:getYield']!('today', 'all')
     expect(res).toEqual({ ok: false, error: { kind: 'nonzero', message: 'boom' } })
+  })
+
+  it('stopLines ends the other check', async () => {
+    const stopYield = vi.fn()
+    const handlers = createBridgeHandlers(withQuota({ spawnCli: vi.fn(), spawnCliAction: vi.fn(), stopYield, resolveCodeburnPath: () => null }))
+    expect(await handlers['codeburn:stopLines']!()).toEqual({ ok: true, value: null })
+    expect(stopYield).toHaveBeenCalledWith('lines')
   })
 
   it('stopYield ends the running yield through the host', async () => {
@@ -674,7 +732,7 @@ describe('createBridgeHandlers (cold-start warmup)', () => {
     expect(opts[2]?.priority).toBe('background')
   })
 
-  it('stamps background reads with the selection on screen, and never gives the poll a stale check', async () => {
+  it('stamps every read with the selection on screen, and only the ones ahead of time as background', async () => {
     const opts: Array<Record<string, unknown> | undefined> = []
     const spawnCli = vi.fn(async (_args: string[], o?: Record<string, unknown>) => { opts.push(o); return { current: { cost: 1 } } })
     const handlers = createBridgeHandlers(base({ spawnCli, emitProgress: vi.fn() }))
@@ -687,24 +745,22 @@ describe('createBridgeHandlers (cold-start warmup)', () => {
     await handlers['codeburn:getOverview']!('week', 'claude', undefined, null, true)
     await handlers['codeburn:getOverview']!('week', 'all')
     const [coldPoll, yieldRead, snapshot, prefetch, warmPoll] = opts
-    const background = [yieldRead, snapshot, prefetch]
+    const reads = [yieldRead, snapshot, prefetch, coldPoll, warmPoll], all = (isLeft: boolean) => reads.map(() => isLeft)
 
-    expect(background.map(o => o?.priority)).toEqual(['background', 'background', 'background'])
-    expect(background.map(isStale)).toEqual([false, false, false])
-    expect(coldPoll?.stale).toBeUndefined()
-    expect(warmPoll?.stale).toBeUndefined()
+    expect(reads.map(o => o?.priority)).toEqual(['background', 'background', 'background', undefined, undefined])
+    expect(reads.map(isStale)).toEqual(all(false))
 
     await handlers['codeburn:setSelection']!('month', 'all')
-    expect(background.map(isStale)).toEqual([true, true, true])
+    expect(reads.map(isStale)).toEqual(all(true))
     await handlers['codeburn:setSelection']!('week', 'all')
-    expect(background.map(isStale)).toEqual([false, false, false])
+    expect(reads.map(isStale)).toEqual(all(false))
     await handlers['codeburn:setSelection']!('week', 'all', { from: '2026-07-01', to: '2026-07-11' })
-    expect(background.map(isStale)).toEqual([true, true, true])
+    expect(reads.map(isStale)).toEqual(all(true))
     await handlers['codeburn:setSelection']!('week', 'all')
 
     // The project scope is part of the selection too.
     await handlers['codeburn:setTransientProject']!('/work/app')
-    expect(background.map(isStale)).toEqual([true, true, true])
+    expect(reads.map(isStale)).toEqual(all(true))
   })
 
   it('keeps the lifetime pull request hint across period and range changes, but not across a tool or project change', async () => {
@@ -773,7 +829,7 @@ describe('createBridgeHandlers (cold-start warmup)', () => {
       ['codeburn:getPlans', ['today', true]],
       ['codeburn:getModels', ['today', 'all', false, undefined, true]],
       ['codeburn:getSessions', ['today', 'all', undefined, true]],
-      ['codeburn:getCompareModels', ['today', 'all', true]],
+      ['codeburn:getCompareModels', ['today', 'all', undefined, true]],
       ['codeburn:getYield', ['today', 'all', undefined, true]],
       ['codeburn:getSpendFlow', ['today', 'all', undefined, true]],
       ['codeburn:getBranchSpend', ['today', 'all', undefined, true]],

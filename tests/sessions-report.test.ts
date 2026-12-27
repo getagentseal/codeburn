@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { aggregateByBranch, aggregateSessions, attributeSessionPrSpend, foldSubagentRows, renderJson, renderTable, sessionCacheHitPercent } from '../src/sessions-report.js'
+import { aggregateByBranch, aggregateSessions, attributeSessionPrSpend, foldSubagentRows, helperSessions, renderJson, renderTable, sessionCacheHitPercent, underStarter } from '../src/sessions-report.js'
+import { textWidth } from '../src/terminal/draw/text.js'
 import { workUnitSessionKey } from '../src/work-units.js'
 import type { ClassifiedTurn, ParsedApiCall, ProjectSummary, SessionSummary } from '../src/types.js'
 
@@ -162,7 +163,7 @@ describe('sessions JSON emitter', () => {
     expect(output).toContain('Session')
     expect(output).toContain('session-1')
     expect(output).toContain('Sonnet 4.5')
-    expect(output).toContain('1 sessions')
+    expect(output).toContain('1 session ')
   })
 
   it('shows each session cache hit rate, and a dash when cache use is unmeasured', () => {
@@ -218,6 +219,45 @@ describe('sessions JSON emitter', () => {
     expect(output.indexOf('Review the')).toBeLessThan(output.indexOf('Older task'))
     expect(output).not.toContain('Users-private')
     expect(Math.max(...lines.slice(0, -1).map(line => line.length))).toBeLessThanOrEqual(80)
+  })
+
+  it('calls a session without a title by its first prompt, and its project as the Overview does', () => {
+    const [row] = aggregateSessions([makeProject()])
+    const output = renderTable([{ ...row!, title: '', opening: 'fix the login', project: '-home-sam-tide-api', place: { key: '/home/sam/tide-api', name: 'tide-api' } }], { terminalWidth: 140 })
+    expect(output).toContain('│ fix the login ')
+    expect(output).toContain('│ tide-api ')
+    expect(output).not.toContain('home-sam')
+  })
+
+  it('shows when a session started in the time of the reader', () => {
+    const [row] = aggregateSessions([makeProject()])
+    const at = new Date(2026, 6, 10, 0, 5)
+    expect(renderTable([{ ...row!, startedAt: at.toISOString() }], { terminalWidth: 140 })).toContain('│ 2026-07-10 00:05 │')
+  })
+
+  it('puts a session another one started right under that one, each with its own cost', () => {
+    const [row] = aggregateSessions([makeProject()])
+    const one = (sessionId: string, day: string, more: object = {}) => ({ ...row!, sessionId, title: sessionId, startedAt: `2026-07-${day}T10:00:00.000Z`, ...more })
+    const rows = [one('first', '01'), one('newest', '20'), one('run a', '02', { startedBy: 'first' }), one('run b', '03', { startedBy: 'first' }), one('alone', '10', { startedBy: 'not here' })]
+    expect(underStarter(rows).map(({ row: { title }, started }) => [title, started])).toEqual([['newest', false], ['alone', false], ['first', false], ['run b', true], ['run a', true]])
+    const output = renderTable(rows, { terminalWidth: 140 })
+    expect(output).toContain('│   ↳ run b ')
+    expect(output).toContain('5 sessions  •  $0.60 total')
+    expect(output).toContain('↳ started by the session above it')
+    expect(renderTable([rows[0]!], { terminalWidth: 140 })).not.toContain('↳')
+  })
+
+  it('keeps the frame straight around names in wide letters', () => {
+    const [row] = aggregateSessions([makeProject()])
+    const lines = renderTable([{ ...row!, title: '修复登录流程并添加测试以便所有人都能再次登录系统' }, { ...row!, title: 'plain' }], { terminalWidth: 100 }).split('\n').slice(0, -1)
+    expect(new Set(lines.map(line => textWidth(line))).size).toBe(1)
+  })
+
+  it('knows which sessions are helpers of another one that is there', () => {
+    const [{ sessions: [session] }] = [makeProject()], project = makeProject()
+    const helper = (sessionId: string, parentSessionId: string) => ({ ...session!, sessionId, lineage: { role: 'child' as const, parentSessionId, evidence: 'provider-recorded' as const } })
+    project.sessions = [session!, helper('mine', 'session-1'), helper('lost', 'gone')]
+    expect([...helperSessions([project])].map(one => one.sessionId)).toEqual(['mine'])
   })
 })
 

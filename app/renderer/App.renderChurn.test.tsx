@@ -69,6 +69,12 @@ vi.mock('./sections/Overview', () => ({
   // Probe component: every call is one AppMain render (App renders it inline).
   OverviewContent: () => { churn.state.overviewRenders += 1; return null },
 }))
+vi.mock('./next/overview/Overview', () => ({
+  OverviewPage: () => { churn.state.overviewRenders += 1; return null },
+}))
+vi.mock('./next/today/Today', () => ({
+  TodayPage: () => { churn.state.overviewRenders += 1; return null },
+}))
 
 function resetChurn(): void {
   churn.state.overviewRenders = 0
@@ -92,7 +98,9 @@ async function bootApp(): Promise<void> {
   await act(async () => { await Promise.resolve() })
 }
 
-describe('App render churn', () => {
+describe.each(['today', 'next'])('App render churn, design %s', design => {
+  beforeEach(() => { stored.set('codeburn.design', design) })
+
   it('does not re-render the shell on the per-second footer tick', async () => {
     await bootApp()
     const baseline = churn.state.overviewRenders
