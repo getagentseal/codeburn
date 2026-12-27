@@ -85,7 +85,11 @@ import { isWslUncPath } from './wsl.js'
 // metadata; v25 entries hold no effort, so they must reparse to gain it.
 // v27: a turn_context larger than the compact head reads its payload-level
 // effort; v26 entries can hold none, or the value of a nested object's key.
-export const CODEX_CACHE_VERSION = 27
+// v28: turns follow task ids, prompts leave out Codex's own wrapper text,
+// code-mode scripts and namespaced MCP calls count as what they run, Agent is
+// spawns only, and edits name their files. v27 entries hold counter turns and
+// raw tool names.
+export const CODEX_CACHE_VERSION = 28
 export const CODEX_LEGACY_CACHE_FILE = 'codex-results.json'
 export function codexCacheFileName(version = CODEX_CACHE_VERSION): string {
   return `codex-results.v${version}.json`

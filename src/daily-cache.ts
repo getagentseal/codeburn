@@ -550,7 +550,14 @@ import type { DateRange, ProjectSummary } from './types.js'
 // name or the reader's own name. Calls and cost stay, so no
 // PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed. v115 was only used by test
 // builds of the usage database.
-export const DAILY_CACHE_VERSION = 116
+// v117: Codex turns follow Codex's task ids (a prompt typed while a task runs
+// starts the next turn), stored prompts leave out the text Codex adds itself,
+// code-mode scripts count the shell commands, edits, MCP calls and plan updates
+// they run, Agent counts spawns only, and input written to a running command is
+// no call of its own. Turn counts, categories, edit turns and one-shot counts
+// move; calls and cost are unchanged, so no PENDING_REDERIVE_PROVIDER_VERSIONS
+// entry is needed.
+export const DAILY_CACHE_VERSION = 117
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
