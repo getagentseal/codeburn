@@ -47,6 +47,7 @@ const moreText = (count: number) => t(count === 1 ? 'next.notice.more.one' : 'ne
 
 function Line({ notice, children }: { notice: Notice; children?: ReactNode }) {
   const { text, alert, meter, command, acts, close } = notice
+  useEffect(() => notice.shown?.(), [notice.id])
   return (
     <div className={alert ? 'cb-notice alert' : 'cb-notice'}>
       <p>

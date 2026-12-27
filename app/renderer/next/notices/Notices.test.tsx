@@ -28,7 +28,7 @@ const refused = companions({ state: 'error', behind: ['cli', 'menubar'], steps: 
 
 const settle = () => act(async () => { for (let i = 0; i < 6; i++) await Promise.resolve() })
 async function show(props: Partial<NoticesProps> = {}) {
-  const all: NoticesProps = { overview: polled(), provider: 'all', section: 'overview', from: new Date(2026, 11, 22, 17, 40).getTime(), ready: true, onRetry: vi.fn(), onNavigate: vi.fn(), ...props }
+  const all: NoticesProps = { overview: polled(), news: null, provider: 'all', section: 'overview', from: new Date(2026, 11, 22, 17, 40).getTime(), ready: true, onRetry: vi.fn(), onNavigate: vi.fn(), ...props }
   const tree = (next: Partial<NoticesProps> = {}) => <><div className="cb-bar"><nav><button type="button">Back</button></nav><button type="button">Bar</button></div><Notices {...all} {...next} /></>
   const view = render(tree())
   await settle()
@@ -133,7 +133,7 @@ describe('numbers that are not complete', () => {
 
   it('says how much of the older days is read during the first reading', async () => {
     const at = (history: Partial<HistoryState>) => ({ from: 1, version: 1, isFirstTime: true, reading: { from: 0, done: 3e9, total: 12e9 }, ...history })
-    const tree = (history: HistoryState) => <ReadContext.Provider value={history}><Notices overview={polled({ data: reading(3, 9) })} provider="all" section="sessions" from={NOW} ready onRetry={() => {}} onNavigate={() => {}} /></ReadContext.Provider>
+    const tree = (history: HistoryState) => <ReadContext.Provider value={history}><Notices overview={polled({ data: reading(3, 9) })} news={null} provider="all" section="sessions" from={NOW} ready onRetry={() => {}} onNavigate={() => {}} /></ReadContext.Provider>
     const view = render(tree(at({})))
     await settle()
     expect(shown()).toBe('Reading your history: 3 GB of 12 GB. You can go on, older days fill in as it reads.')
@@ -456,6 +456,17 @@ describe('several at once', () => {
     expect(lines()[0]).toMatch(/^The last update/)
     expect(heard()).toEqual(texts)
   })
+})
+
+it('tells a message for everyone, and leaves one with a picture to its card', async () => {
+  const news = { id: 'languages', title: 'The recap speaks nine languages.', text: 'Pick yours at the top of the page.', button: 'Have a look', shown: vi.fn(), open: vi.fn(), close: vi.fn() }
+  const { again } = await show({ news })
+  expect(lines()).toEqual(['The recap speaks nine languages.Pick yours at the top of the page.'])
+  await press('Have a look')
+  await press('Dismiss')
+  expect([news.shown, news.open, news.close].map(call => call.mock.calls.length)).toEqual([1, 1, 1])
+  await again({ news: { ...news, image: 'data:image/png;base64,AAAA' } })
+  expect(lines()).toEqual([])
 })
 
 it.each(LOCALES)('has every text in %s', async code => {

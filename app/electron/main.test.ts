@@ -46,6 +46,7 @@ const CHANNELS = [
   'codeburn:getQuota',
   'codeburn:watchLimits',
   'codeburn:startRecap',
+  'codeburn:getNews',
   'codeburn:getLimitHistory',
   'codeburn:getPlans',
   'codeburn:getActReport',

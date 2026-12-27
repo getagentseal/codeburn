@@ -11,6 +11,7 @@ import { LimitWatch } from './quota/limit-watch'
 import { Telemetry } from './telemetry'
 import { autoUpdateSupported, createAutoUpdateChecker, releaseFeedOverride, type AutoUpdateChecker } from './auto-update'
 import { createCompanionUpdater, type CompanionUpdater, type CompanionUpdateStatus } from './companion-update'
+import { latestNews } from './news'
 import { createUpdateChecker, type UpdateChecker, type UpdateStatus } from './updates'
 
 // Initialized in bootstrap() once Electron paths exist; stays null under tests.
@@ -153,7 +154,7 @@ function broadcastCompanionUpdate(status: CompanionUpdateStatus): void {
 
 
 
-export function createBridgeHandlers(deps: Deps = { spawnCli, spawnCliAction, startRecap, stopYield, resolveCodeburnPath, historyState, getQuota: options => { limitWatch.follow(options?.disabled); return getQuota(options) }, watchLimits: disabled => limitWatch.follow(disabled), getLimitHistory: async () => limitHistory?.read() ?? null, emitProgress: broadcastProgress, telemetry: telemetryInstance, getUpdateStatus: () => updateChecker ? updateChecker.getStatus() : Promise.resolve(NO_UPDATE_STATUS), downloadUpdate: () => autoUpdate ? autoUpdate.download() : Promise.resolve(NO_UPDATE_STATUS), installUpdate: () => autoUpdate?.install(), companionUpdateStatus: () => companionUpdate?.status() ?? null, updateCompanions: () => companionUpdate?.run(), companion: companion, macMenubar: macMenubar, stateDir: app.getPath('userData'), appVersion: app.getVersion(), isOnBatteryPower: () => powerMonitor.isOnBatteryPower() }): Record<string, Handler> {
+export function createBridgeHandlers(deps: Deps = { spawnCli, spawnCliAction, startRecap, stopYield, resolveCodeburnPath, historyState, getQuota: options => { limitWatch.follow(options?.disabled); return getQuota(options) }, watchLimits: disabled => limitWatch.follow(disabled), getLimitHistory: async () => limitHistory?.read() ?? null, emitProgress: broadcastProgress, telemetry: telemetryInstance, getNews: async () => telemetryInstance?.canSend ? latestNews() : null, getUpdateStatus: () => updateChecker ? updateChecker.getStatus() : Promise.resolve(NO_UPDATE_STATUS), downloadUpdate: () => autoUpdate ? autoUpdate.download() : Promise.resolve(NO_UPDATE_STATUS), installUpdate: () => autoUpdate?.install(), companionUpdateStatus: () => companionUpdate?.status() ?? null, updateCompanions: () => companionUpdate?.run(), companion: companion, macMenubar: macMenubar, stateDir: app.getPath('userData'), appVersion: app.getVersion(), isOnBatteryPower: () => powerMonitor.isOnBatteryPower() }): Record<string, Handler> {
   return createHandlers(deps)
 }
 

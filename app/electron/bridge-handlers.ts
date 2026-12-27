@@ -13,6 +13,7 @@ import { readYield, writeYield } from './yield-store'
 import { sanitizeError, type getQuota } from './quota'
 import type { LimitCourse } from './quota/limit-history'
 import { cliErrorReason, durationBucket, type Telemetry } from './telemetry'
+import type { News } from './news'
 import type { UpdateStatus } from './updates'
 
 // The IPC bridge's channel -> argv mapping, free of any `electron` import so a
@@ -434,6 +435,8 @@ export type Deps = {
   resolveCodeburnPath: () => string | null
   /** Start `codeburn recap` and give the address of its page. */
   startRecap?: (onBuilt: () => void) => Promise<string>
+  /** The message for everyone, if there is one (news.ts). */
+  getNews?: () => Promise<News | null>
   /** How far back the resident child has read; absent where none runs. */
   historyState?: () => HistoryState | null
   getQuota: typeof getQuota
@@ -756,6 +759,7 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
       try { return { ok: true, value: await deps.getQuota({ force: Boolean(force), disabled }) } }
       catch (error) { return { ok: false, error: { kind: 'nonzero', message: sanitizeError(error) } } }
     },
+    'codeburn:getNews': async () => ({ ok: true, value: await deps.getNews?.() ?? null }),
     'codeburn:startRecap': async () => {
       try { return { ok: true, value: await deps.startRecap!(() => telemetry?.track('recap', { step: 'built' })) } }
       catch (error) { return { ok: false, error: toEnvelopeError(error) } }
