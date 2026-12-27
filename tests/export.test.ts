@@ -250,9 +250,9 @@ describe('exportCsv', () => {
 
     // The column exists on every row (undefined on normal ones), so rowsToCsv —
     // which reads headers off the first row — always emits it.
-    expect(lines[0]!.endsWith(',costBasis,supplementary,estimated,unpriced,retained')).toBe(true)
-    expect(lines[1]!.endsWith(',1.23,0,calculated,,,,')).toBe(true)
-    expect(lines[2]!.endsWith(',0.5,0,recorded,true,,,')).toBe(true)
+    expect(lines[0]!.endsWith(',costBasis,supplementary,estimated,unpriced,retained,totalOutputTokens')).toBe(true)
+    expect(lines[1]!.endsWith(',1.23,0,calculated,,,,,50')).toBe(true)
+    expect(lines[2]!.endsWith(',0.5,0,recorded,true,,,,50')).toBe(true)
     expect(lines).toHaveLength(3)
   })
 
@@ -265,8 +265,8 @@ describe('exportCsv', () => {
     const folder = await exportCsv([{ label: '30 Days', projects: [project] }], join(tmpDir, 'records.csv'))
     const lines = (await readFile(join(folder, 'records.csv'), 'utf-8')).trimEnd().split('\n')
 
-    expect(lines[1]!.endsWith(',0.3,0,,,,,')).toBe(true)
-    expect(lines[2]!.endsWith(',0.0000001,0,,,,,')).toBe(true)
+    expect(lines[1]!.endsWith(',0.3,0,,,,,,50')).toBe(true)
+    expect(lines[2]!.endsWith(',0.0000001,0,,,,,,50')).toBe(true)
   })
 
   it('counts only behavioral turns in the sessions.csv Turns column', async () => {
@@ -305,7 +305,7 @@ describe('exportCsv', () => {
       'mcp.csv': 'Server,Calls,Share (%)',
       'models.csv': 'Period,Model,Cost (USD),Saved (USD),Share (%),API Calls,Edit Turns,One-shot Rate (%),Retries/Edit,Cost/Edit (USD),Input Tokens,Output Tokens,Cache Read Tokens,Cache Write Tokens',
       'projects.csv': 'Project,Cost (USD),Saved (USD),Avg/Session (USD),Share (%),API Calls,Sessions',
-      'records.csv': 'project,sessionId,timestamp,category,provider,subagentType,model,inputTokens,outputTokens,reasoningTokens,cacheWriteTokens,cacheReadTokens,cost,savings,costBasis,supplementary,estimated,unpriced,retained',
+      'records.csv': 'project,sessionId,timestamp,category,provider,subagentType,model,inputTokens,outputTokens,reasoningTokens,cacheWriteTokens,cacheReadTokens,cost,savings,costBasis,supplementary,estimated,unpriced,retained,totalOutputTokens',
       'sessions.csv': 'Project,Session ID,Started At,Cost (USD),Saved (USD),API Calls,Turns,subagentType,model,retained',
       'shell-commands.csv': 'Command,Calls,Share (%)',
       'summary.csv': 'Period,Cost (USD),Saved (USD),API Calls,Sessions,Projects',
@@ -356,6 +356,24 @@ describe('exportJson', () => {
     expect(dailySum).toBeCloseTo(data.summary[0].cost, 10)
     expect(recordSum).toBeCloseTo(data.summary[0].cost, 10)
     expect(data.records[1].cost).toBe(0.004)
+  })
+
+  it('gives each record a total output that adds up to the daily row', async () => {
+    const project = makeProject('app')
+    const turn = project.sessions[0]!.turns[0]!
+    const call = turn.assistantCalls[0]!
+    const usage = { ...call.usage, outputTokens: 50, reasoningTokens: 20 }
+    turn.assistantCalls = [
+      { ...call, provider: 'antigravity', usage },
+      { ...call, provider: 'codex', usage, deduplicationKey: 'dedup-2' },
+    ]
+
+    const saved = await exportJson([{ label: '30 Days', projects: [project] }], join(tmpDir, 'reasoning.json'))
+    const data = JSON.parse(await readFile(saved, 'utf-8'))
+
+    const tokens = (data.records as Array<Record<string, unknown>>).map(r => [r.provider, r.outputTokens, r.reasoningTokens, r.totalOutputTokens])
+    expect(tokens).toEqual([['antigravity', 50, 20, 70], ['codex', 50, 20, 50]])
+    expect(data.periods[0].daily[0].outputTokens).toBe(120)
   })
 
   it('adds per-call records with optional subagentType and model fields', async () => {
@@ -426,13 +444,12 @@ describe('exportJson', () => {
     expect(data.records[1]).toMatchObject({ supplementary: true, cost: 0.5 })
   })
 
-  it('adds a last retained column to records and sessions', async () => {
+  it('adds a retained column to records and sessions', async () => {
     const project = makeProject('app')
     project.sessions[0]!.retained = { since: '2026-09-25' }
     const periods: PeriodExport[] = [{ label: '30 Days', projects: [project, makeProject('live')] }]
 
     const data = JSON.parse(await readFile(await exportJson(periods, join(tmpDir, 'retained.json')), 'utf-8'))
-    expect(Object.keys(data.records[0]).at(-1)).toBe('retained')
     expect(data.records[0].retained).toBe(true)
     expect(data.records[1]).not.toHaveProperty('retained')
     const session = (project: string) => data.sessions.find((s: { project: string }) => s.project === project)
@@ -442,8 +459,9 @@ describe('exportJson', () => {
     const folder = await exportCsv(periods, join(tmpDir, 'retained-csv'))
     for (const file of ['records.csv', 'sessions.csv']) {
       const [header, ...rows] = (await readFile(join(folder, file), 'utf-8')).trimEnd().split('\n')
-      expect(header!.endsWith(',retained')).toBe(true)
-      expect(rows.map(row => row.split(',').at(-1)).sort()).toEqual(['', 'true'])
+      const column = header!.split(',').indexOf('retained')
+      expect(column).toBeGreaterThan(0)
+      expect(rows.map(row => row.split(',')[column]).sort()).toEqual(['', 'true'])
     }
   })
 

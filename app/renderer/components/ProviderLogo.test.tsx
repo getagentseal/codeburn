@@ -6,7 +6,7 @@ import { ProviderLogo } from './ProviderLogo'
 
 describe('ProviderLogo', () => {
   it('renders a single image mark for a known provider id', () => {
-    const { container } = render(<ProviderLogo provider="hermes" />)
+    const { container } = render(<ProviderLogo provider="claude" />)
     const img = container.querySelector('img.provider-logo')
     expect(img).toBeInTheDocument()
     expect(img).toHaveAttribute('src')
@@ -17,6 +17,13 @@ describe('ProviderLogo', () => {
     const { container } = render(<ProviderLogo provider="grok" />)
     expect(container.querySelector('img.provider-logo.pl-light')).toBeInTheDocument()
     expect(container.querySelector('img.provider-logo.pl-dark')).toBeInTheDocument()
+  })
+
+  it('draws Grok Build with the logo it had as Cursor, and Grok Bot with its own', () => {
+    const marks = (provider: string) => [...render(<ProviderLogo provider={provider} />).container.querySelectorAll('img')].map(img => img.getAttribute('src'))
+    expect(marks('grok')).toEqual(marks('cursor'))
+    expect(marks('cursor-agent')).toEqual(marks('cursor'))
+    expect(marks('grokbot')).not.toEqual(marks('grok'))
   })
 
   it('renders a monogram badge (never null) for an unknown provider id', () => {

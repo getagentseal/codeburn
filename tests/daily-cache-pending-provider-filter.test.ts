@@ -53,7 +53,7 @@ const { buildDashboardHistoryIndex, selectDashboardHistoryIndex } = await import
 const { filterProjectsByDateRange, isSessionHydrationComplete } = await import('../src/parser.js')
 
 const ROOT = join(tmpdir(), `codeburn-pending-filter-${process.pid}-${Date.now()}`)
-// copilot's re-derive contract is 86, so a v85 file owes it one.
+// copilot's re-derive contract is newer than 85, so a v85 file owes it one.
 const OLD_VERSION = 85
 
 function daysAgo(n: number): string {

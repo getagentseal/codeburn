@@ -16,6 +16,11 @@ export function niceTicks(max: number, count = 4): number[] {
   return ticks
 }
 
+/** Three to five round steps, whichever leave the least room above `max`. */
+export function tightTicks(max: number): number[] {
+  return [4, 3, 5].map(count => niceTicks(max, count)).reduce((best, ticks) => ticks.at(-1)! < best.at(-1)! ? ticks : best)
+}
+
 /** Axis money, short enough for a gutter: `$0`, `$300`, `$1.2K`, `$0.50`. */
 export function formatAxisMoney(value: number): string {
   const sign = value < 0 ? '-' : ''

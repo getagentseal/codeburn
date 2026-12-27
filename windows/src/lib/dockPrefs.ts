@@ -45,6 +45,8 @@ export const DOCK_DETAIL_THEMES: Array<{ id: DockDetailTheme; label: string }> =
 export const DOCK_SCALE_MIN = 0.6
 export const DOCK_SCALE_MAX = 1.2
 export const DOCK_SCALE_STEP = 0.05
+/// A second line does not fit the smaller rails.
+export const DOCK_RESET_TIME_MIN_PERCENT = 80
 /// CapacityDockPreferences.maxAutoProviders.
 export const DOCK_MAX_AUTO_PROVIDERS = 5
 
@@ -64,6 +66,8 @@ export type DockPrefs = {
   keepExpanded: boolean
   /// One Claude ring, or one captioned ring per config directory.
   claudeProfiles: DockClaudeProfiles
+  /// A line under each number with the time until the reset, from DOCK_RESET_TIME_MIN_PERCENT up.
+  showResetTime: boolean
 }
 
 export const DEFAULT_DOCK_PREFS: DockPrefs = {
@@ -77,6 +81,7 @@ export const DEFAULT_DOCK_PREFS: DockPrefs = {
   manualSelection: false,
   keepExpanded: false,
   claudeProfiles: 'combined',
+  showResetTime: false,
 }
 
 export function parseDockPrefs(raw: Record<string, unknown>): DockPrefs {
@@ -92,7 +97,12 @@ export function parseDockPrefs(raw: Record<string, unknown>): DockPrefs {
     manualSelection: raw.manualSelection === true,
     keepExpanded: raw.keepExpanded === true,
     claudeProfiles: raw.claudeProfiles === 'separate' ? 'separate' : 'combined',
+    showResetTime: raw.showResetTime === true,
   }
+}
+
+export function hasResetLine(prefs: DockPrefs, scale: number): boolean {
+  return prefs.showResetTime && Math.round(scale * 100) >= DOCK_RESET_TIME_MIN_PERCENT
 }
 
 export async function loadDockPrefs(): Promise<DockPrefs> {

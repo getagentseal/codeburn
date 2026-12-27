@@ -43,7 +43,7 @@ export function Note({ children }: { children: ReactNode }) {
 
 type Option<T> = { id: T; label: string; disabled?: boolean }
 
-/// A native select rather than the popover's DropMenu: this is a resizable window with real
+/// A native select rather than the popover's own menu: this is a resizable window with real
 /// window chrome, so the platform control is the honest one and it comes with keyboard
 /// handling for free.
 export function Select<T extends string | number>({
@@ -113,9 +113,11 @@ export function Slider({ value, min, max, step, onChange, ariaLabel }: {
   )
 }
 
-export function Field({ value, onChange, placeholder, secure = false, ariaLabel, width }: {
+export function Field({ value, onChange, onCommit, placeholder, secure = false, ariaLabel, width }: {
   value: string
   onChange: (value: string) => void
+  /// Enter, or leaving the field.
+  onCommit?: () => void
   placeholder?: string
   secure?: boolean
   ariaLabel?: string
@@ -130,6 +132,8 @@ export function Field({ value, onChange, placeholder, secure = false, ariaLabel,
       value={value}
       style={width ? { width } : undefined}
       onChange={e => onChange(e.target.value)}
+      onBlur={onCommit}
+      onKeyDown={onCommit && (e => { if (e.key === 'Enter') e.currentTarget.blur() })}
     />
   )
 }

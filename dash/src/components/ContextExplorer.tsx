@@ -15,6 +15,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 const PROVIDERS: Array<{ key: ContextProvider; label: string }> = [
   { key: 'claude', label: 'Claude Code' },
   { key: 'codex', label: 'Codex' },
+  { key: 'grok', label: 'Grok Build' },
 ]
 
 function ago(mtimeMs: number): string {
@@ -42,7 +43,7 @@ function TreeTable({ rows }: { rows: ContextRow[] }) {
           >
             {r.label}
           </span>
-          <span className="relative w-16 shrink-0 text-right text-xs tabular-nums text-tertiary-foreground">{fmtNum(r.count)}x</span>
+          <span className="relative w-16 shrink-0 text-right text-xs tabular-nums text-tertiary-foreground">{r.count === null ? '' : `${fmtNum(r.count)}x`}</span>
           <span className={cn('relative w-20 shrink-0 text-right text-[13px] tabular-nums', r.bold ? 'font-semibold text-foreground' : 'text-foreground')}>
             {fmtTokens(r.tokens)}
           </span>
@@ -111,6 +112,13 @@ function SessionDetails({ provider, id }: { provider: ContextProvider; id: strin
         </div>
       )}
 
+      {data.partRows && data.partRows.length > 0 && (
+        <div>
+          <p className="mb-1 text-[11px] text-tertiary-foreground">What fills it, as the app counts it</p>
+          <TreeTable rows={data.partRows} />
+        </div>
+      )}
+
       <div className="flex items-center justify-between">
         <div className="flex rounded-md border border-border bg-interactive-secondary p-0.5">
           {(['effective', 'full'] as const).map((s) => (
@@ -127,7 +135,7 @@ function SessionDetails({ provider, id }: { provider: ContextProvider; id: strin
             </button>
           ))}
         </div>
-        <span className="text-[11px] text-tertiary-foreground">token counts are estimates; “Context (exact)” comes from API usage</span>
+        <span className="text-[11px] text-tertiary-foreground">{data.partRows ? 'message sizes are estimates; “Context (exact)” is the app’s own count' : 'token counts are estimates; “Context (exact)” comes from API usage'}</span>
       </div>
 
       <TreeTable rows={rows} />

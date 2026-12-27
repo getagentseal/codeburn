@@ -68,7 +68,8 @@ import { getEditorDataDir } from '../editor-data-dir.js'
 import { createHash } from 'crypto'
 import { readSessionFile } from '../fs-utils.js'
 import { calculateCost, modelKeyMatches, ownValue } from '../models.js'
-import { NANO_AIU_PER_CREDIT, creditsToUsd, nanoAiuToCredits } from '../copilot-aiu.js'
+import type { CachedFile } from '../session-cache.js'
+import { NANO_AIU_PER_CREDIT, creditsToUsd, isFiniteNanoAiu, nanoAiuToCredits } from '../copilot-aiu.js'
 import { extractBashCommands } from '../bash-utils.js'
 import { estimateTokens } from '../context-tree.js'
 import { BASH_COMMAND_CAP, FILE_PATH_CAP, type ToolCall, type ToolStep } from '../types.js'
@@ -1020,9 +1021,10 @@ type CopilotEvent =
   | { type: 'subagent.started'; data: SubagentSelectedData; timestamp?: string }
   | { type: 'subagent.completed'; data: SubagentSelectedData; timestamp?: string }
   | { type: 'session.shutdown'; data: SessionShutdownData; timestamp?: string }
+  | { type: 'session.usage_record'; data: unknown; timestamp?: string; id?: unknown; occurredAt?: unknown }
   | { type: 'session.compaction_start'; data: Record<string, unknown>; timestamp?: string }
   | { type: 'session.compaction_complete'; data: SessionCompactionCompleteData; timestamp?: string }
-  | { type: 'tool.execution_start' | 'tool.execution_complete' | 'session.context_changed' | 'assistant.turn_start' | 'abort'; data: unknown; timestamp?: string; id?: unknown; parentId?: unknown }
+  | { type: 'tool.execution_start' | 'tool.execution_complete' | 'session.context_changed' | 'session.journal_link' | 'session.resume' | 'assistant.turn_start' | 'abort'; data: unknown; timestamp?: string; id?: unknown; parentId?: unknown }
 
 type ChatJournalPathSegment = string | number
 type ChatSessionRequest = Record<string, unknown>
@@ -1584,6 +1586,97 @@ function inferTranscriptModel(lines: string[]): string {
   return openaiCount >= anthropicCount ? 'copilot-openai-auto' : 'copilot-anthropic-auto'
 }
 
+const JOURNAL_ARCHIVE_RE = /^events\.(\d+)\.jsonl$/
+
+// A long CLI journal is moved to `events.<n>.jsonl` and a new events.jsonl
+// starts with a link to it. The lines of the whole chain, oldest first. The
+// events a journal repeats from its archive (`checkpoint: true`) are copies from
+// line `repeatsFrom` on; before it the archive is gone and they are all there is.
+async function readCliJournal(path: string): Promise<{ lines: string[]; repeatsFrom: number }> {
+  const parts: string[][] = []
+  let next: string | undefined = path
+  let limit = Infinity
+  while (next) {
+    const content = await readSessionFile(next)
+    if (!content) break
+    const lines = content.split('\n').filter((l) => l.trim())
+    parts.unshift(lines)
+    next = undefined
+    if (!lines[0]?.includes('"session.journal_link"')) break
+    const previous = copilotSide(() => (JSON.parse(lines[0]!) as { data?: { previousFile?: unknown } }).data?.previousFile)
+    const n = typeof previous === 'string' ? Number(JOURNAL_ARCHIVE_RE.exec(previous)?.[1] ?? NaN) : NaN
+    if (n < limit) {
+      limit = n
+      next = join(dirname(path), previous as string)
+    }
+  }
+  return { lines: parts.flat(), repeatsFrom: parts[0]?.length ?? 0 }
+}
+
+// One session.usage_record: what one model call used and when. Null when it
+// holds no usage object. `usageRecord` names the record wherever it is copied:
+// the session that made the call and its place there, else the event's own id.
+type UsageRecord = Pick<ParsedProviderCall, 'model' | 'inputTokens' | 'outputTokens' | 'cacheCreationInputTokens' | 'cacheReadInputTokens' |
+  'reasoningTokens' | 'costUSD' | 'costFromBilling' | 'nanoAiu' | 'generationMs'> & { usageRecord: string; timestamp?: string }
+function readUsageRecord(event: Extract<CopilotEvent, { type: 'session.usage_record' }>, fallbackModel: string, sessionId: string): UsageRecord | null {
+  const usage = isRecord(event.data) ? event.data['usage'] : undefined
+  if (!isRecord(usage)) return null
+  const model = typeof usage['model'] === 'string' && usage['model'] ? usage['model'] : fallbackModel
+  if (!model) return null
+  const accounting = isRecord(usage['accounting']) ? usage['accounting'] : {}
+  const cacheReadInputTokens = numberOrZero(usage['cacheReadTokens'])
+  const cacheCreationInputTokens = numberOrZero(usage['cacheWriteTokens'])
+  // Cache-inclusive, as in the shutdown rollup.
+  const inputTokens = Math.max(0, numberOrZero(usage['inputTokens']) - cacheReadInputTokens - cacheCreationInputTokens)
+  const outputTokens = numberOrZero(usage['outputTokens'])
+  const nanoAiu = isRecord(usage['copilotUsage']) ? usage['copilotUsage']['totalNanoAiu'] : undefined
+  const billed = isFiniteNanoAiu(nanoAiu) && nanoAiu > 0
+  const duration = usage['duration']
+  // An event copied from another session keeps the time it happened.
+  const timestamp = [event.occurredAt, event.timestamp].find((t): t is string => typeof t === 'string' && !Number.isNaN(Date.parse(t)))
+  return {
+    model,
+    inputTokens,
+    outputTokens,
+    cacheCreationInputTokens,
+    cacheReadInputTokens,
+    reasoningTokens: numberOrZero(usage['reasoningTokens']),
+    costUSD: billed ? creditsToUsd(nanoAiuToCredits(nanoAiu)) : calculateCost(model, inputTokens, outputTokens, cacheCreationInputTokens, cacheReadInputTokens, 0),
+    ...(billed ? { costFromBilling: true } : {}),
+    ...(isFiniteNanoAiu(nanoAiu) ? { nanoAiu } : {}),
+    ...(typeof duration === 'number' && Number.isFinite(duration) && duration >= 0 ? { generationMs: duration } : {}),
+    ...(timestamp ? { timestamp } : {}),
+    usageRecord: typeof accounting['sourceSessionId'] === 'string' && typeof accounting['sequence'] === 'number' && typeof accounting['usageId'] === 'string'
+      ? `${accounting['sourceSessionId']}:${accounting['sequence']}:${accounting['usageId']}`
+      : `event:${typeof event.id === 'string' ? event.id : `${sessionId}:${event.timestamp}`}`,
+  }
+}
+
+// The calls that repeat a usage record another call already counts. A record is
+// counted in the session that made the call, or, when that one is not stored, in
+// the first by id: a forked session starts with its parent's events, and a
+// helper's events can be copied to the session that started it. Within a session
+// the message that owns the record replaces the bare record, which is stored
+// when a read falls between the two.
+function copiedCallKeys(files: ReadonlyArray<[string, CachedFile]>): Set<string> {
+  const byRecord = new Map<string, Array<{ sessionId: string; key: string; bare: boolean }>>()
+  for (const [, file] of files) for (const turn of file.turns) for (const call of turn.calls) {
+    if (!call.usageRecord) continue
+    const held = byRecord.get(call.usageRecord) ?? []
+    held.push({ sessionId: turn.sessionId, key: call.deduplicationKey, bare: call.deduplicationKey.startsWith(`copilot:${turn.sessionId}:record:`) })
+    byRecord.set(call.usageRecord, held)
+  }
+  const copies = new Set<string>()
+  for (const [record, held] of byRecord) {
+    if (held.length === 1) continue
+    const source = record.slice(0, record.indexOf(':'))
+    const owner = held.some(h => h.sessionId === source) ? source : held.map(h => h.sessionId).sort()[0]!
+    const hasMessage = held.some(h => h.sessionId === owner && !h.bare)
+    for (const h of held) if (h.sessionId !== owner || (hasMessage && h.bare)) copies.add(h.key)
+  }
+  return copies
+}
+
 // ---------------------------------------------------------------------------
 // JSONL parser (handles both regular CLI session-state events and the VS Code
 // transcript format — the same event vocabulary, but transcripts carry no
@@ -1604,8 +1697,10 @@ function createJsonlParser(
 ): SessionParser {
   return {
     async *parse(): AsyncGenerator<ParsedProviderCall> {
-      const content = await readSessionFile(source.path)
-      if (!content) return
+      const { lines, repeatsFrom } = isTranscript
+        ? { lines: (await readSessionFile(source.path) ?? '').split('\n').filter((l) => l.trim()), repeatsFrom: 0 }
+        : await readCliJournal(source.path)
+      if (lines.length === 0) return
       // CLI session-state files live at <sessionId>/events.jsonl; transcripts
       // at transcripts/<sessionId>.jsonl — keying the latter on the parent dir
       // would collapse every transcript into one "transcripts" session (and
@@ -1613,7 +1708,6 @@ function createJsonlParser(
       const sessionId = isTranscript
         ? basename(source.path, '.jsonl')
         : basename(dirname(source.path))
-      const lines = content.split('\n').filter((l) => l.trim())
 
       let currentModel = ''
       let pendingUserMessage = ''
@@ -1683,14 +1777,32 @@ function createJsonlParser(
       // so a user's abort marks the call it stopped.
       let turnStartId = ''
       const lastCallOfTurn = new Map<string, ParsedProviderCall>()
+      // CLI only: a session.usage_record holds one call's full usage. From the
+      // first one on, records are the only source of usage: a shutdown total
+      // repeats them, and a message without one is no billed call. Except in a
+      // run (up to a shutdown or a resume) that writes no record: an older CLI,
+      // such as the one VS Code bundles, can resume the session. Its shutdown
+      // total counts on from the one before, unless that is in a lost archive.
+      let recorded = false
+      let run = { recorded: false }
+      let archiveLost = false
+      const seenRecords = new Set<string>()
+      const recordByApiCall = new Map<string, UsageRecord>()
+      const recordOfBareCall = new Map<ParsedProviderCall, UsageRecord>()
+      let unnamedRecord: UsageRecord | undefined
+      const messages: Array<{ call: ParsedProviderCall; record?: UsageRecord; recorded: boolean; run: { recorded: boolean } }> = []
+      let currentPrompt = ''
 
-      for (const line of lines) {
+      for (const [lineIndex, line] of lines.entries()) {
         let event: CopilotEvent
         try {
           event = JSON.parse(line) as CopilotEvent
         } catch {
           continue
         }
+        // A repeated message whose record is not repeated would lose its usage.
+        if (!isTranscript && (event as { checkpoint?: unknown }).checkpoint === true && (lineIndex >= repeatsFrom ||
+          (event.type === 'assistant.message' && !recordByApiCall.has(String(event.data?.apiCallId))))) continue
         if (typeof event.timestamp === 'string' && event.timestamp) lastEventTimestamp = event.timestamp
 
         if (event.type === 'session.start') {
@@ -1783,7 +1895,51 @@ function createJsonlParser(
             prompt.called = false
             prompts.set(interactionId, prompt)
             unclaimedPrompt.set(interactionId, { text: pendingUserMessage, at: event.timestamp ?? '' })
+            currentPrompt = prompt.reuse ? `${interactionId}#${prompt.reuse}` : interactionId
           }
+          continue
+        }
+
+        // Only a CLI that records every call starts a new journal.
+        if (event.type === 'session.journal_link') {
+          recorded = true
+          archiveLost = lineIndex === 0
+          continue
+        }
+
+        if (event.type === 'session.resume') {
+          run = { recorded: false }
+          if (recorded) legHasPerTurnOutput = false
+          continue
+        }
+
+        if (event.type === 'session.usage_record') {
+          const record = isTranscript ? null : readUsageRecord(event, currentModel, sessionId)
+          if (!record) continue
+          recorded = true
+          run.recorded = true
+          if (seenRecords.has(record.usageRecord)) continue
+          seenRecords.add(record.usageRecord)
+          const id = (event.data as { usage: { apiCallId?: unknown } }).usage.apiCallId
+          if (typeof id !== 'string' || !id) unnamedRecord = record
+          else if (!recordByApiCall.has(id)) recordByApiCall.set(id, record)
+          const call: ParsedProviderCall = {
+            ...record,
+            timestamp: record.timestamp ?? lastEventTimestamp,
+            provider: 'copilot',
+            sessionId,
+            cachedInputTokens: 0,
+            webSearchRequests: 0,
+            tools: [],
+            bashCommands: [],
+            speed: 'standard' as const,
+            deduplicationKey: `copilot:${sessionId}:record:${record.usageRecord}`,
+            userMessage: '',
+            ...(currentPrompt ? { interactionKey: currentPrompt } : {}),
+            ...(currentBranch ? { gitBranch: currentBranch } : {}),
+          }
+          recordOfBareCall.set(call, record)
+          out.push(call)
           continue
         }
 
@@ -1804,6 +1960,7 @@ function createJsonlParser(
           // CLI 1.0.8x and the VS Code agent host write no per-turn output,
           // so for their legs the rollup carries output too.
           if (isTranscript) continue
+          const repeatsRecords = recorded && (run.recorded || archiveLost || !messages.some(m => m.run === run))
           // When session-store.db holds per-request usage rows for this
           // session, those rows are authoritative for input/cache: written
           // per request instead of only on clean shutdown, and they describe
@@ -1855,6 +2012,7 @@ function createJsonlParser(
             prevShutdownUsage.set(model, cumulative)
             const n = (shutdownCountByModel.get(model) ?? 0) + 1
             shutdownCountByModel.set(model, n)
+            if (repeatsRecords) continue
 
             // A cumulative total BELOW the previous rollup means the CLI reset
             // its counters (a fresh accounting epoch): delta from zero, else
@@ -1926,9 +2084,11 @@ function createJsonlParser(
               userMessage: '',
               ...(lastCompactionTs ? { compactedAt: lastCompactionTs } : {}),
               ...(nanoAiu !== undefined ? { nanoAiu } : {}),
+              ...(recorded ? { olderRun: true } : {}),
             })
           }
           legHasPerTurnOutput = false
+          run = { recorded: false }
           continue
         }
 
@@ -1944,7 +2104,7 @@ function createJsonlParser(
           if (msgModel) currentModel = msgModel
           // Older CLIs: skip zero-token messages. A message with no outputTokens
           // field still counts as a request; its tokens arrive with the rollup.
-          if (!isTranscript && hasOutputField && outputTokens === 0) continue
+          if (!isTranscript && hasOutputField && outputTokens === 0 && !(recorded && (run.recorded || archiveLost))) continue
           if (!currentModel) continue
 
           const dedupKey = `copilot:${sessionId}:${messageId}`
@@ -2046,7 +2206,11 @@ function createJsonlParser(
           }
           if (currentBranch) call.gitBranch = currentBranch
           if (!isTranscript && turnStartId) lastCallOfTurn.set(turnStartId, call)
-          if (!isTranscript) firstJournalCall ??= call
+          if (!isTranscript) {
+            firstJournalCall ??= call
+            messages.push({ call, recorded, run, ...(apiCallId ? {} : { record: unnamedRecord }) })
+            if (!apiCallId) unnamedRecord = undefined
+          }
           out.push(call)
           if (!isTranscript) {
             let index = 0
@@ -2076,6 +2240,23 @@ function createJsonlParser(
           copilotSide(() => recordToolCompletion(requests, event.data, event.timestamp))
         }
       }
+      const owned = new Set<UsageRecord>()
+      for (const { call, record: before, recorded: afterRecords, run } of messages) {
+        const record = before ?? (call.apiCallId ? recordByApiCall.get(call.apiCallId) : undefined)
+        if (!record && !(afterRecords && (run.recorded || archiveLost))) continue
+        call.outputTokens = 0
+        call.costUSD = 0
+        if (!record) {
+          call.supplementaryAccounting = true
+        } else if (owned.has(record)) {
+          // The events of one call share its record; the first one holds the usage.
+          call.model = record.model
+          call.usageRecord = record.usageRecord
+        } else {
+          owned.add(record)
+          Object.assign(call, record)
+        }
+      }
       if (!isTranscript) {
         sessionCwd ||= await readSessionFile(join(dirname(source.path), 'workspace.yaml')).then(yaml => parseCwd(yaml ?? '') ?? '', () => '')
         if (sessionCwd) for (const call of out) call.workingDirectory = sessionCwd
@@ -2084,7 +2265,13 @@ function createJsonlParser(
         // alone (the session view) names it as the report does.
         for (const call of out) call.project ??= source.project
       }
-      yield* out
+      // A record no message owns (a title, a stopped reply) is a call of its own,
+      // unless it used nothing.
+      yield* out.filter(call => {
+        const record = recordOfBareCall.get(call)
+        return !record || (!owned.has(record) && Boolean(call.nanoAiu ||
+          call.inputTokens + call.outputTokens + call.cacheReadInputTokens + call.cacheCreationInputTokens > 0))
+      })
     },
   }
 }
@@ -4009,6 +4196,7 @@ export function createCopilotProvider(
     name: 'copilot',
     displayName: 'Copilot',
     durableSources: true,
+    copiedCallKeys,
     sessionTitle: (sourcePath: string) => copilotSide(() => cliSessionTitle(sourcePath, getSessionStoreDbPath(sessionStoreDb))),
 
     async sessionView(session) {

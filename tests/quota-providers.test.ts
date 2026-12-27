@@ -175,6 +175,30 @@ describe('Codex quota', () => {
     expect(quota.primary?.resetsAt).toBe('2025-10-09T08:53:20.000Z')
   })
 
+  it('shows unlimited credits instead of a disconnected warning for an uncapped workspace', () => {
+    const quota = decodeCodexUsage({
+      plan_type: 'business', rate_limit: null, credits: { unlimited: true, has_credits: true },
+    })
+    const provider = toCommandProvider('codex', 'Codex', quota)
+    expect(provider).toMatchObject({ available: true, windows: [], notes: ['Credits · Unlimited'] })
+    const table = renderQuotaTable({ providers: [provider] }, { color: false })
+    expect(table).toMatch(/Codex \(Business\)\s+│  Credits · Unlimited/)
+    expect(table).not.toContain('Not connected')
+    expect(table).not.toContain('No login found')
+  })
+
+  it('prints each note once when a credit balance and banked resets are the only readings', () => {
+    const quota = decodeCodexUsage({
+      rate_limit: null, credits: { has_credits: true, balance: '125' },
+      rate_limit_reset_credits: { available_count: 2 },
+    })
+    const provider = toCommandProvider('codex', 'Codex', quota)
+    const table = renderQuotaTable({ providers: [provider] }, { color: false })
+    expect(table).not.toContain('Not connected')
+    expect(table.match(/Limit resets · 2 available/g)).toHaveLength(1)
+    expect(table.match(/Credits remaining · 125/g)).toHaveLength(1)
+  })
+
   it('reports disconnected when no auth file exists', async () => {
     const result = await fetchCodexQuota({
       fetch: neverFetch as unknown as typeof fetch,
@@ -186,6 +210,13 @@ describe('Codex quota', () => {
 })
 
 describe('Copilot quota', () => {
+  it('says when the allowance starts again, where the answer has the date', () => {
+    const quota_snapshots = { premium_interactions: { percent_remaining: 12 } }
+    expect(decodeCopilotUsage({ quota_snapshots, quota_reset_date: '2027-01-01' }).primary?.resetsAt).toBe('2027-01-01T00:00:00.000Z')
+    expect(decodeCopilotUsage({ quota_snapshots, quota_reset_date: '2027-01-01', quota_reset_date_utc: '2027-01-01T00:00:00.000Z' }).primary?.resetsAt).toBe('2027-01-01T00:00:00.000Z')
+    for (const quota_reset_date of [undefined, null, '', 'soon']) expect(decodeCopilotUsage({ quota_snapshots, quota_reset_date }).primary?.resetsAt).toBeNull()
+  })
+
   it('turns remaining-percent snapshots into used windows', () => {
     const quota = decodeCopilotUsage({
       copilot_plan: 'individual',

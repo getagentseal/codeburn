@@ -87,6 +87,21 @@ struct DataClientProcessTests {
         #expect(value(after: "--period", in: args) == "month")
     }
 
+    @Test("an older CLI is asked for the Grok Build part that holds the spend")
+    func grokBuildArgumentFollowsTheCLI() {
+        func detail(_ id: String, _ cost: Double) -> ProviderDetail {
+            ProviderDetail(id: id, label: id, cost: cost, calls: 1, hasUsage: true)
+        }
+        let older = [detail("claude", 90), detail("grok", 2), detail("cursor", 40), detail("cursor-agent", 5)]
+        #expect(ProviderFilter.grok.cliArg(listedIn: older) == "cursor")
+        #expect(ProviderFilter.grok.cliArg(listedIn: [detail("grok", 47)]) == "grok")
+        #expect(ProviderFilter.grok.cliArg(listedIn: []) == "grok")
+        #expect(ProviderFilter.kiloCode.cliArg(listedIn: older) == "kilo-code")
+
+        let args = DataClient.statusSubcommand(period: .month, provider: .grok, providerArg: "cursor", includeOptimize: false)
+        #expect(value(after: "--provider", in: args) == "cursor")
+    }
+
     /// Concurrency + timeout smoke test: launch more hung subprocesses than
     /// there are cooperative threads, all at once, with a short timeout, and
     /// assert every call returns because the timeout killed its sleep.

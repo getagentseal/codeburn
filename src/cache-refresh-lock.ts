@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'crypto'
-import { existsSync, readFileSync, unlinkSync } from 'fs'
-import { mkdir, open, readFile, rename, stat, unlink, utimes, writeFile } from 'fs/promises'
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'fs'
+import { mkdir, readFile, rename, stat, unlink, utimes, writeFile } from 'fs/promises'
 import { join } from 'path'
 
 import { getCodeburnCacheDir } from './cache-dir.js'
@@ -36,6 +36,9 @@ export type RefreshLockOptions = {
   waitMs?: number
   pollMs?: number
   sleep?: (ms: number) => Promise<void>
+  /** False for a holder that ends its own children on a signal: the cleanup raises the signal a
+   *  second time, which such a holder reads as "stop now". A lock it leaves is taken over at once. */
+  signalCleanup?: boolean
 }
 
 export type RefreshLockHandle = {
@@ -78,13 +81,16 @@ function pidLooksAlive(pid: number): boolean {
 // may legitimately hold different locks at the same time.
 const ownedLockPaths = new Set<string>()
 
+// The guard that whoever checks or replaces a lock holds for a moment.
+const takeoverPathOf = (lockPath: string): string => `${lockPath}.takeover`
+
 // Synchronous variant for the signal path: a handler can't await, so read +
-// unlink synchronously. Only unlinks a lock we actually own.
+// unlink synchronously. Only unlinks a lock and a guard we actually own.
 function removeOurLockSync(): void {
-  for (const lockPath of [...ownedLockPaths]) {
+  for (const path of [...ownedLockPaths].flatMap(lockPath => [lockPath, takeoverPathOf(lockPath)])) {
     try {
-      const parsed = JSON.parse(readFileSync(lockPath, 'utf-8')) as Partial<LockRecord>
-      if (parsed?.pid === process.pid) unlinkSync(lockPath)
+      const parsed = JSON.parse(readFileSync(path, 'utf-8')) as Partial<LockRecord>
+      if (parsed?.pid === process.pid) unlinkSync(path)
     } catch { /* best-effort; nothing to clean or already gone */ }
   }
 }
@@ -140,18 +146,16 @@ async function retryWindowsMutation(operation: () => Promise<void>, sleep: (ms: 
   return false
 }
 
-// The directory entry becomes visible before the awaited body write, so the
-// file is briefly observable at zero bytes. Deliberately left as is: a corrupt
-// body is only ever recovered once its mtime is older than staleMs, and this
-// window is milliseconds wide on a file whose mtime is by definition now, so
-// no observer can reach the age gate through it. Closing it would mean
-// link()ing a temp file into place, which is not portable to filesystems
-// without hard links.
-async function createExclusive(path: string, body: string): Promise<'created' | 'exists' | 'unavailable'> {
+// Synchronous on purpose. A busy event loop can take long between creating the
+// file and writing it, and a process that exits in that gap leaves a file of
+// zero bytes. That names no owner, so nobody can see that its owner is gone and
+// everyone waits the whole staleMs for it. Another process, or an older version
+// that still writes in two steps, may show zero bytes for a moment: a corrupt
+// body is only ever recovered once its mtime is older than staleMs, so no
+// observer reaches the age gate through that.
+function createExclusive(path: string, body: string): 'created' | 'exists' | 'unavailable' {
   try {
-    const handle = await open(path, 'wx', 0o600)
-    try { await handle.writeFile(body, { encoding: 'utf-8' }) }
-    finally { await handle.close() }
+    writeFileSync(path, body, { flag: 'wx', mode: 0o600 })
     return 'created'
   } catch (err) {
     return isExistsError(err) ? 'exists' : 'unavailable'
@@ -262,7 +266,7 @@ export async function acquireCacheRefreshLock(options: RefreshLockOptions = {}):
     return { outcome: 'unavailable' }
   }
   const lockPath = join(cacheDir, lockFile)
-  const takeoverPath = join(cacheDir, `${lockFile}.takeover`)
+  const takeoverPath = takeoverPathOf(lockPath)
   const leaveSingleFlight = await enterSingleFlight(lockPath)
   let ownsSingleFlight = true
   const leave = (): void => {
@@ -312,7 +316,7 @@ export async function acquireCacheRefreshLock(options: RefreshLockOptions = {}):
   }
 
   const acquireTakeoverGuard = async (): Promise<'created' | 'exists' | 'unavailable'> => {
-    const created = await createExclusive(takeoverPath, body())
+    const created = createExclusive(takeoverPath, body())
     if (created !== 'exists') return created
     const staleGuard = await observe(takeoverPath)
     if (staleGuard === 'missing') return createExclusive(takeoverPath, body())
@@ -369,7 +373,7 @@ export async function acquireCacheRefreshLock(options: RefreshLockOptions = {}):
     let released = false
     let heartbeatRunning = false
     ownedLockPaths.add(lockPath)
-    armSignalCleanup()
+    if (options.signalCleanup !== false) armSignalCleanup()
     // One tick at a time, counted from when it is queued, not when it runs:
     // an interval that fires faster than a tick completes would otherwise
     // pile ticks up in the serializer, and the fence waits behind all of them.
@@ -447,7 +451,7 @@ export async function acquireCacheRefreshLock(options: RefreshLockOptions = {}):
   }
 
   const tryCreateOwner = async (): Promise<RefreshLockOutcome | null> => {
-    const result = await createExclusive(lockPath, body())
+    const result = createExclusive(lockPath, body())
     if (result === 'created') return { outcome: 'acquired', handle: makeHandle() }
     if (result === 'unavailable') return { outcome: 'unavailable' }
     return null
@@ -467,7 +471,7 @@ export async function acquireCacheRefreshLock(options: RefreshLockOptions = {}):
       // Publish the successor while the takeover guard is still canonical.
       // Otherwise a waiter can observe neither file and misclassify the narrow
       // unlink/create gap as a clean completion by the stale owner.
-      const successor = await createExclusive(lockPath, body())
+      const successor = createExclusive(lockPath, body())
       if (successor === 'created') return { outcome: 'acquired', handle: makeHandle() }
       if (successor === 'unavailable') return { outcome: 'unavailable' }
       return null

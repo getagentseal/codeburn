@@ -1,4 +1,6 @@
 import { t } from '../i18n'
+import { useDesign } from '../next/design'
+import { Trouble, type TroubleKind } from '../next/notices/Trouble'
 import { Panel } from './Panel'
 import type { CliError } from '../lib/types'
 
@@ -59,8 +61,17 @@ export function CliErrorText({ error }: { error: CliError }) {
   return <p style={{ color: colorForTone(display.tone), margin: 0, fontSize: 'var(--fs-meta)' }}>{display.message}</p>
 }
 
+function troubleKind(error: CliError): TroubleKind {
+  if (isColdHydrating(error)) return 'soon'
+  if (isBundledNotFound(error)) return error.stage === 'bundled-denied' ? 'blocked' : 'engine'
+  if (error.kind === 'not-found') return 'missing'
+  return isPermissionCliError(error) ? 'access' : 'unread'
+}
+
 export function CliErrorPanel({ error, subject = 'usage' }: { error: CliError; subject?: string }) {
+  const next = useDesign() === 'next'
   const display = cliErrorDisplay(error)
+  if (next) return <Trouble kind={troubleKind(error)} reason={error.message} />
   if (isBundledNotFound(error)) {
     return (
       <Panel title={display.title}>

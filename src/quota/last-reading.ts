@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { getCodeburnCacheDir } from '../cache-dir.js'
+import { acquireCacheRefreshLock, type RefreshLockOutcome } from '../cache-refresh-lock.js'
 import { cleanLabel, cleanText } from './security.js'
 
 export type StoredWindow = { label: string; usedPct: number; resetsAt?: string }
@@ -33,14 +34,20 @@ function storePath(): string {
   return join(getCodeburnCacheDir(), 'quota-last-readings.json')
 }
 
+function storedLabel(label: string): string {
+  // `group · window`: each part is capped on its own, so a long group does not cut the window off.
+  const cut = label.lastIndexOf(' · ')
+  return cut < 0 ? cleanLabel(label) : [label.slice(0, cut), label.slice(cut + 3)].map(part => cleanLabel(part)).filter(Boolean).join(' · ')
+}
+
 /// Shown again as a fresh reading would be, so it is cleaned and capped the same way; a number out of range drops the reading.
 function validWindow(value: unknown): StoredWindow | undefined {
   const w = value as StoredWindow
   if (!w || typeof w !== 'object' || typeof w.label !== 'string' || !Number.isFinite(w.usedPct) || w.usedPct < 0 || w.usedPct > 100) return undefined
-  if (w.resetsAt === undefined) return { label: cleanLabel(w.label), usedPct: w.usedPct }
+  if (w.resetsAt === undefined) return { label: storedLabel(w.label), usedPct: w.usedPct }
   const resetsAt = typeof w.resetsAt === 'string' ? cleanText(w.resetsAt) : ''
   if (Number.isNaN(Date.parse(resetsAt))) return undefined
-  return { label: cleanLabel(w.label), usedPct: w.usedPct, resetsAt }
+  return { label: storedLabel(w.label), usedPct: w.usedPct, resetsAt }
 }
 
 function validReading(value: unknown): LastReading | undefined {
@@ -95,6 +102,27 @@ export function toLastReading(live: Omit<LastReading, 'at'>, at: Date): LastRead
     ...(live.run ? { run: live.run } : {}),
     ...(live.signedOut ? { signedOut: live.signedOut } : {}),
   }
+}
+
+const LOCK_WAIT_MS = 2_000
+// Held for a few milliseconds, so one left by a killed CodeBurn is taken over long before the default 90 s.
+const LOCK_STALE_MS = 5_000
+
+/** Holds the store until it is released, so no other CodeBurn saves between this one's read and its save.
+ *  `held` is false once another took it over, as after the computer slept. Null when it cannot be held: a
+ *  cache folder that cannot be written, or one held too long. */
+export async function lockLastReadings(): Promise<{ held: () => Promise<boolean>; release: () => Promise<void> } | null> {
+  const deadline = Date.now() + LOCK_WAIT_MS
+  let lock: RefreshLockOutcome
+  try {
+    await mkdir(getCodeburnCacheDir(), { recursive: true, mode: 0o700 })
+    do {
+      lock = await acquireCacheRefreshLock({ lockFile: 'quota-last-readings.lock', waitMs: LOCK_WAIT_MS, pollMs: 10, staleMs: LOCK_STALE_MS, heartbeatMs: 1_000, signalCleanup: false })
+    } while (lock.outcome === 'completed-by-other' && Date.now() < deadline)
+  } catch {
+    return null
+  }
+  return lock.outcome === 'acquired' ? { held: lock.handle.verifyStillOwner, release: lock.handle.release } : null
 }
 
 export async function saveLastReadings(readings: LastReadings): Promise<void> {

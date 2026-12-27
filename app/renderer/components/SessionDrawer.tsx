@@ -226,9 +226,9 @@ function branchPrLabel({ branches, prs }: { branches: BreakdownRow[]; prs: Break
   return parts.length > 0 ? parts.join(', ') : null
 }
 
-type BreakdownRow = { key: string; label: string; cost: number; approx?: boolean; url?: string }
+export type BreakdownRow = { key: string; label: string; cost: number; approx?: boolean; url?: string }
 
-function buildBreakdowns(row: SessionDrillRow): {
+export function buildBreakdowns(row: SessionDrillRow): {
   models: BreakdownRow[]
   categories: BreakdownRow[]
   branches: BreakdownRow[]

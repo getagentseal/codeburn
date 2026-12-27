@@ -366,7 +366,7 @@ describe('failing-command retry', () => {
   })
 
   it('drops a v4 cache, whose failure counts were cumulative, not consecutive', async () => {
-    expect(GUARD_CACHE_VERSION).toBe(5)
+    expect(GUARD_CACHE_VERSION).toBe(6)
     const { base } = await setup()
     await writeCache({ ...emptyCache(SID), version: 4, failedCommands: { '0123456789abcdef': 5 } }, base)
     expect((await readCache(SID, base)).failedCommands).toEqual({})

@@ -126,6 +126,20 @@ describe.skipIf(process.platform === 'win32')('agy never outlives the run', () =
     expect(await waitFor(() => !alive(child) && !alive(grandchild), 3_000)).toBe(true)
   }, 15_000)
 
+  // What the desktop app does when it quits: asks once, then kills CodeBurn 750 ms later, too late for it to end agy.
+  it('a CodeBurn killed 750 ms after it was asked to stop has already ended an agy that ignores the request', async () => {
+    const dir = join(root, 'app-quit')
+    const { parent, exited } = startParent(dir, 10_000, 2_000)
+    expect(await waitFor(() => existsSync(join(dir, 'child')) && existsSync(join(dir, 'grandchild')), 5_000)).toBe(true)
+    const child = readPid(join(dir, 'child'))
+    const grandchild = readPid(join(dir, 'grandchild'))
+    parent.kill('SIGTERM')
+    const killer = setTimeout(() => parent.kill('SIGKILL'), 750)
+    expect((await exited).signal).toBe('SIGTERM')
+    clearTimeout(killer)
+    expect(await waitFor(() => !alive(child) && !alive(grandchild), 1_000)).toBe(true)
+  }, 15_000)
+
   it.each(['SIGTERM', 'SIGINT', 'SIGHUP'] as const)('%s arriving as agy starts still ends agy and everything in its group', async sig => {
     const dir = join(root, `at-start-${sig}`)
     mkdirSync(dir)

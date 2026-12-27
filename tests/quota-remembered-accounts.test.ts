@@ -1,16 +1,24 @@
 import { createHash } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+
+// The reader keeps the fetch it finds when it loads. An invented login's answer is the number in its token.
+vi.hoisted(() => {
+  globalThis.fetch = (async (_: string, init: { headers: Record<string, string> }) => new Response(JSON.stringify({
+    seven_day: { utilization: Number(init.headers.Authorization!.split('-').at(-1)), resets_at: null },
+  }))) as typeof fetch
+})
 
 import { recordClaudePlan } from '../src/claude-identity.js'
 import { claudeConfigSourceId } from '../src/providers/claude.js'
-import { claudeAccounts, rememberedClaudeAccounts, removeClaudeAccount, renameClaudeAccount } from '../src/quota/accounts.js'
+import { addClaudeAccount, claudeAccounts, claudeAccountsReport, rememberedClaudeAccounts, removeClaudeAccount, renameClaudeAccount } from '../src/quota/accounts.js'
 import { fetchClaudeQuota } from '../src/quota/claude.js'
 import { collectQuota, hiddenAccountsNote, quotaCommandOptions, renderQuotaTable, type ProviderReader } from '../src/quota/index.js'
-import { MAX_READING_AGE_MS } from '../src/quota/last-reading.js'
+import { loadLastReadings, MAX_READING_AGE_MS } from '../src/quota/last-reading.js'
 import type { ProviderName, QuotaProvider } from '../src/quota/types.js'
+import { setWslHomes } from '../src/wsl.js'
 
 let home: string
 let cache: string
@@ -269,5 +277,95 @@ describe('a cache folder that cannot be written', () => {
       chmodSync(cache, 0o700)
       delete process.env.CLAUDE_CONFIG_DIRS
     }
+  })
+})
+
+describe('claude-accounts list --format json', () => {
+  it('lists the folders and only the accounts no folder is signed in to, with ids rename takes', async () => {
+    signIn(mainDir, UUID_A)
+    await run(async () => connected('Pro', 0.4), T0)
+    signIn(mainDir, UUID_B)
+    await run(async () => connected('Max 5x', 0.8), T1)
+    const folder = { id: claudeConfigSourceId(mainDir), label: 'Default Claude', path: mainDir }
+    const before = await claudeAccountsReport(T1)
+    expect(before.claudeProfiles).toEqual([{ ...folder, account: { id: B, label: `account ${B.slice(0, 4)}` } }])
+    expect(before.claudeAccounts.map(({ id, lastReading }) => [id, lastReading.plan, lastReading.at])).toEqual([[A, 'Pro', T0.toISOString()]])
+    await renameClaudeAccount(before.claudeProfiles[0]!.account!.id, 'Work')
+    await renameClaudeAccount(before.claudeAccounts[0]!.id, 'Private')
+    const after = await claudeAccountsReport(T1)
+    expect(after.claudeProfiles[0]!.account).toEqual({ id: B, label: 'Work', named: true })
+    expect(after.claudeAccounts[0]!.label).toBe('Private')
+  })
+
+  it('names an account that was never read, and leaves out a reading older than a month', async () => {
+    signIn(mainDir, UUID_A)
+    await renameClaudeAccount((await claudeAccountsReport(T0)).claudeProfiles[0]!.account!.id, 'New')
+    expect((await claudeAccountsReport(T0)).claudeProfiles[0]!.account).toEqual({ id: A, label: 'New', named: true })
+    await run(async () => connected('Pro', 0.4), T0)
+    signIn(mainDir, UUID_B)
+    expect((await claudeAccountsReport(new Date(T0.getTime() + MAX_READING_AGE_MS))).claudeAccounts).toHaveLength(1)
+    expect((await claudeAccountsReport(new Date(T0.getTime() + MAX_READING_AGE_MS + 1))).claudeAccounts).toEqual([])
+  })
+
+  it('leaves out a folder that is gone', async () => {
+    const gone = join(home, '.claude-gone')
+    mkdirSync(gone)
+    await addClaudeAccount(gone)
+    rmSync(gone, { recursive: true })
+    expect((await claudeAccountsReport(T0)).claudeProfiles.map(({ path }) => path)).toEqual([mainDir])
+  })
+
+  it('names no account when another one signed in during the read', async () => {
+    signIn(mainDir, UUID_A)
+    await run(async () => connected('Pro', 0.4), T0)
+    const report = await run(async () => {
+      signIn(mainDir, UUID_B)
+      return connected('Pro', 0.6)
+    }, T1)
+    expect(report.providers[0]!.account).toBeUndefined()
+    expect((await rememberedClaudeAccounts()).map(({ id, lastReading }) => [id, lastReading.at])).toEqual([[A, T0.toISOString()]])
+  })
+
+  describe('with the real reader', () => {
+    const read = () => collectQuota({ ...quotaCommandOptions({ json: true, claudeProfiles: true, tty: false, provider: 'claude' }), claudeToday: async () => new Map() })
+    const login = (file: string, percent: number, hours: number) => writeFileSync(file, JSON.stringify({
+      claudeAiOauth: { accessToken: `invented-${percent}`, expiresAt: Date.now() + hours * 3_600_000, subscriptionType: 'pro' },
+    }), { mode: 0o600 })
+    const week = (row: { windows?: { label: string; usedPct: number }[] }) => row.windows?.find(({ label }) => label === 'Weekly')?.usedPct
+
+    it('reads the first folder that is on disk', async () => {
+      signIn(mainDir, UUID_A)
+      await run(async () => connected('Pro', 0.4), new Date())
+      const work = join(home, '.claude-work')
+      mkdirSync(work)
+      await addClaudeAccount(work)
+      signIn(work, UUID_B)
+      login(join(work, '.credentials.json'), 77, 5)
+      rmSync(mainDir, { recursive: true })
+      const [claude] = (await read()).providers
+      expect([claude!.account?.id, week(claude!)]).toEqual([B, 77])
+      expect((await claudeAccountsReport()).claudeProfiles.map(({ account }) => account?.id)).toEqual([B])
+    })
+
+    it('keeps a login inside WSL out of the first folder, and names no account for the row it may answer', async () => {
+      const wsl = join(home, 'wsl')
+      mkdirSync(join(wsl, '.claude'), { recursive: true })
+      setWslHomes([wsl])
+      onTestFinished(() => setWslHomes(undefined))
+      signIn(mainDir, UUID_A)
+      signIn(join(wsl, '.claude'), UUID_B)
+      login(join(mainDir, '.credentials.json'), 12, 2)
+      for (const file of [join(wsl, '.claude', '.credentials.json'), `${wsl}\\.claude\\.credentials.json`]) login(file, 88, 6)
+      const report = await read()
+      expect(report.claudeProfiles!.map(row => [row.account?.id, week(row)])).toEqual([[A, 12], [B, 88]])
+      expect([report.providers[0]!.account, week(report.providers[0]!)]).toEqual([undefined, 88])
+      expect((await loadLastReadings()).readings['claude']).toMatchObject({ windows: [{ label: 'Weekly', usedPct: 88 }] })
+    })
+  })
+
+  it('cuts a long name before an emoji, not through it', async () => {
+    const long = 'x'.repeat(39)
+    await renameClaudeAccount(mainDir, `${long}\u{1F600}`)
+    expect((await claudeAccounts())[0]!.label).toBe(long)
   })
 })

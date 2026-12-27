@@ -5,16 +5,19 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { cachedProjectIdentitiesForRange } from './daily-cache.js'
 import { fingerprint, fitsAnswer, readRepoFile, sweepRepoFiles, writeRepoFile, type Answers, type Fingerprint } from './yield-git-cache.js'
 import { gitInvocationsIn } from './bash-utils.js'
+import { withCommas } from './format.js'
 import { reportUnmatchedProjectPatterns } from './project-filter-warnings.js'
 import { beatProgressIfDue, filterProjectsByName, parseAllSessions } from './parser.js'
 import { isTrustedAbsoluteWorkingDirectory } from './path-privacy.js'
 import { inferSessionProvider } from './session-output.js'
+import { helperSessions } from './sessions-report.js'
+import { wrapLines } from './text-table.js'
 import { COMMIT_ID, MAX_CALL_COMMITS, PRINTED_ID, type DateRange, type ProjectSummary, type SessionSummary } from './types.js'
 
 export type YieldCategory = 'productive' | 'reverted' | 'abandoned' | 'ambiguous' | 'untracked'
 
 /** Bumped when the rules that sort sessions change, so shares measured under different rules are never compared. */
-export const YIELD_RULES_VERSION = 7
+export const YIELD_RULES_VERSION = 8
 
 /** Why a session could not be judged, in the order the first match wins. */
 export const UNTRACKED_REASONS = ['unreadable', 'no-folder', 'commit-not-found', 'commit-unreachable', 'not-committed', 'folder-gone', 'outside-git', 'no-edits'] as const
@@ -42,7 +45,8 @@ export type SessionYield = {
   evidence?: YieldEvidence
 }
 
-type YieldBucket = { cost: number; sessions: number }
+/** `helpers`: how many of `sessions` another one started as a part of itself. */
+type YieldBucket = { cost: number; sessions: number; helpers?: number }
 
 /** `none`: a verdict that rests on no credited commit (no commit, or rescued by a merged branch). */
 type ByEvidence<T> = Record<YieldEvidence | 'none', T>
@@ -119,7 +123,7 @@ function beat(): void {
 }
 
 /** Throws when git fails, times out or its output overflows: for lists a verdict depends on. */
-function listGit(args: string[], cwd: string, input?: string, timeout = GIT_TIMEOUT_MS): string {
+export function listGit(args: string[], cwd: string, input?: string, timeout = GIT_TIMEOUT_MS): string {
   try {
     return execFileSync('git', [...GIT_OPTIONS, ...args], { cwd, input, timeout, env: gitEnv(), encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: GIT_MAX_BUFFER }).trim()
   } finally {
@@ -127,7 +131,8 @@ function listGit(args: string[], cwd: string, input?: string, timeout = GIT_TIME
   }
 }
 
-const GIT_OPTIONS = ['-c', 'log.showSignature=false', '-c', 'protocol.allow=never']
+/** Reading a work tree with a submodule would start the file watcher a config names, and a diff inside the submodule its programs. */
+const GIT_OPTIONS = ['-c', 'log.showSignature=false', '-c', 'protocol.allow=never', '-c', 'core.fsmonitor=false', '-c', 'diff.submodule=short']
 const LINES_CHUNK = 64 * 1024
 
 /** Like `listGit`, for a listing too large to hold: git writes to a private temporary file, read back a chunk at a time. */
@@ -330,7 +335,7 @@ function configMatches(args: string[], cwd: string, listings?: Listings): string
 const partialClones = new WeakMap<Listings, Map<string, boolean>>()
 
 /** Per run: whether `cwd` is a partial clone, asked of git once. */
-function isPartialClone(cwd: string, listings: Listings): boolean {
+export function isPartialClone(cwd: string, listings: Listings = new Map()): boolean {
   let known = partialClones.get(listings)
   if (!known) partialClones.set(listings, known = new Map())
   if (!known.has(cwd)) known.set(cwd, detectPartialClone(cwd, listings))
@@ -530,6 +535,9 @@ export type CommitInfo = {
   wasReverted: boolean
 }
 
+/** A commit credited to a session, and the repository (its git folder) it lives in. */
+export type Credit = { commit: CommitInfo; route: YieldEvidence; repo: string; session: SessionSummary; projectPath: string }
+
 type SessionWindow = {
   readonly start: Date
   readonly end: Date
@@ -547,8 +555,8 @@ type SessionAttribution = {
 
 /**
  * Find SHAs that were the target of a `git revert` committed on main, at any
- * time (not just the time window); a revert on an unmerged branch undid
- * nothing. The standard `git revert` body format is "This reverts commit
+ * time (not just the time window), and when the last one was; a revert on an
+ * unmerged branch undid nothing. The standard `git revert` body format is "This reverts commit
  * <SHA>." which we grep out.
  *
  * The previous implementation flagged a commit as `isRevert` based on the
@@ -558,24 +566,23 @@ type SessionAttribution = {
  *    session whose work was being reverted — so the original session always
  *    looked productive even after its work was thrown away.
  */
-function getRevertedShas(cwd: string, mainRefs: readonly string[], listings?: Listings): Set<string> {
-  if (mainRefs.length === 0) return new Set()
+function getRevertedShas(cwd: string, mainRefs: readonly string[], listings?: Listings): Map<string, number> {
+  if (mainRefs.length === 0) return new Map()
   const bodies = listGitOnce(
-    ['log', ...mainRefs, '--grep=^This reverts commit', '--format=%B%x1e'],
+    ['log', ...mainRefs, '--grep=^This reverts commit', '--format=%ct %B%x1e'],
     cwd,
     listings,
   )
-  const set = new Set<string>()
-  const re = /This reverts commit ([0-9a-f]{7,40})/g
-  let m: RegExpExecArray | null
-  while ((m = re.exec(bodies)) !== null) {
-    set.add(m[1].toLowerCase())
+  const last = new Map<string, number>()
+  for (const body of bodies.split('\x1e')) for (const [, sha] of body.matchAll(/This reverts commit ([0-9a-f]{7,40})/g)) {
+    last.set(sha!.toLowerCase(), Math.max(parseInt(body.trimStart(), 10), last.get(sha!.toLowerCase()) ?? 0))
   }
-  return set
+  return last
 }
 
-function isRevertedIn(reverted: ReadonlySet<string>, sha: string): boolean {
-  return reverted.has(sha.toLowerCase()) || reverted.has(sha.toLowerCase().slice(0, 7))
+/** When the commit was last reverted, 0 for never. */
+function revertedAt(reverted: ReadonlyMap<string, number>, sha: string): number {
+  return Math.max(reverted.get(sha.toLowerCase()) ?? 0, reverted.get(sha.toLowerCase().slice(0, 7)) ?? 0)
 }
 
 const COMMIT_FORMAT = '--format=%H|%aI|%ct|%T|%at|%s'
@@ -602,7 +609,7 @@ const UNREACHABLE_LISTING_MS = 20_000
  * repository that borrows objects from another (`objects/info/alternates`),
  * whose commits would all look unreachable; throws past the time limit.
  */
-function unreachableCommits(cwd: string, commonDir: string, listings: Listings): { log: string; parents: string } {
+export function unreachableCommits(cwd: string, commonDir: string, listings: Listings): { log: string; parents: string } {
   const none = { log: '', parents: '' }
   if (isPartialClone(cwd, listings) || existsSync(join(commonDir, 'objects', 'info', 'alternates'))) return none
   const deadline = Date.now() + UNREACHABLE_LISTING_MS
@@ -666,8 +673,7 @@ function judgeCommits(cwd: string, log: string, since: Date, until: Date, mainRe
   const mainCommits = new Set(mainRefs.length === 0 ? [] :
     listGitOnce(['log', ...mainRefs, '--format=%H'], cwd, listings).split('\n').filter(Boolean)
   )
-  const revertedShas = getRevertedShas(cwd, mainRefs, listings)
-  const isReverted = (sha: string) => isRevertedIn(revertedShas, sha)
+  const reverts = getRevertedShas(cwd, mainRefs, listings)
 
   const rows = log.split('\n').filter(Boolean).map(line => {
     const [sha = '', author = '', committed = '', tree = '', authoredAt = '', ...subject] = line.split('|')
@@ -675,6 +681,7 @@ function judgeCommits(cwd: string, log: string, since: Date, until: Date, mainRe
   })
   const offMain = rows.filter(row => !mainCommits.has(row.sha))
   const shippedVia = offMain.length > 0 ? findShippedOffMain(cwd, offMain, mainRefs, since, until, listings, chainTips) : new Map<string, string>()
+  const undone = undoneOf(cwd, [...new Set([...rows.flatMap(({ sha }) => revertedAt(reverts, sha) ? [sha] : []), ...shippedVia.values()])], reverts, sha => mainCommits.has(sha), since, until, listings)
 
   return rows.map(({ sha, timestamp }) => {
     const twin = shippedVia.get(sha)
@@ -686,10 +693,32 @@ function judgeCommits(cwd: string, log: string, since: Date, until: Date, mainRe
       // "This reverts commit <sha>". Compare against the full SHA AND its
       // 7-char short prefix to be safe; git revert sometimes records the
       // short form. Work that shipped under another SHA is reverted when
-      // that main commit was.
-      wasReverted: isReverted(sha) || (twin !== undefined && isReverted(twin)),
+      // that main commit was; neither is when main got the same change once more.
+      wasReverted: undone.has(sha) || (twin !== undefined && undone.has(twin)),
     }
   })
+}
+
+/** Those of `shas` whose patch main lost for good: the last revert of a commit that has it is later than every one of those commits that stands. */
+function undoneOf(cwd: string, shas: readonly string[], reverts: ReadonlyMap<string, number>, isOnMain: (sha: string) => boolean, since: Date, until: Date, listings: Listings): Set<string> {
+  const lastIn = new Map<string, number>(), lastOut = new Map<string, number>()
+  let ids = new Map<string, string>()
+  if (shas.length > 0 && reverts.size > 0 && !isPartialClone(cwd, listings)) {
+    const listing = changedPaths(cwd, since, until, listings)
+    const paths = new Map([...shas, ...[...listing.keys()].filter(isOnMain)].map(sha => [sha, pathSetKey(listing.get(sha)?.files ?? [])]))
+    const lost = new Set([...paths].flatMap(([sha, key]) => key && revertedAt(reverts, sha) ? [key] : []))
+    const asked = new Set(shas.flatMap(sha => lost.has(paths.get(sha)!) ? [paths.get(sha)!] : []))
+    ids = patchIds(cwd, [...paths].flatMap(([sha, key]) => asked.has(key) ? [sha] : []), listings)
+    for (const [sha, id] of ids) {
+      const out = revertedAt(reverts, sha)
+      if (out) lastOut.set(id, Math.max(out, lastOut.get(id) ?? 0))
+      else if (isOnMain(sha)) lastIn.set(id, Math.max(listing.get(sha)?.committedAt ?? 0, lastIn.get(id) ?? 0))
+    }
+  }
+  return new Set(shas.filter(sha => {
+    const id = ids.get(sha)
+    return id === undefined ? revertedAt(reverts, sha) > 0 : (lastOut.get(id) ?? 0) > (lastIn.get(id) ?? 0)
+  }))
 }
 
 /** Main commits that can prove off-main work shipped: the report window, one day earlier for clock skew, 30 days later for merges that land after it. */
@@ -1042,7 +1071,7 @@ function buildMergedBranchIndex(
     mainTrees.set(tree, Math.max(mainTrees.get(tree) ?? 0, Number(committed)))
   }
   const reverted = getRevertedShas(gitDir, mainRefs, listings)
-  const revertedTrees = new Set([...newest].flatMap(([tree, sha]) => isRevertedIn(reverted, sha) ? [tree] : []))
+  const revertedTrees = new Set([...newest].flatMap(([tree, sha]) => revertedAt(reverted, sha) ? [tree] : []))
 
   // Collect EVERY matching ref per branch name: a stale local copy that does
   // not qualify must not hide a remote-tracking ref that does (and vice
@@ -1427,6 +1456,16 @@ function resolveCommits(cwd: string, ids: readonly string[], listings: Listings)
   return found
 }
 
+/** Where main is now, by the refs that count as main: the server's as last fetched, then the local one. */
+export function mainTips(cwd: string): Array<{ sha: string; at: number; isServer: boolean }> {
+  const refs = getMainRefs(cwd)
+  if (refs.length === 0) return []
+  return listGit(['for-each-ref', '--sort=-refname', '--format=%(objectname) %(committerdate:unix) %(refname)', ...refs], cwd).split('\n').map(line => {
+    const [sha = '', at = '', ref = ''] = line.split(' ')
+    return { sha, at: Number(at), isServer: ref.startsWith('refs/remotes/') }
+  }).filter(({ sha }) => isObjectId(sha))
+}
+
 /** The repository most of the session's tool calls point at. */
 function topRepo(scan: WorkScan): WorkRepo | null {
   const winner = [...scan.votes.values()].sort((a, b) => b.count - a.count || (a.repo.identity.key < b.repo.identity.key ? -1 : 1))[0]
@@ -1543,7 +1582,7 @@ function familyKeys(sessions: SessionSummary[]): string[] {
   })
 }
 
-export async function computeYield(range: DateRange, provider: string = 'all', projectFilter?: string[], excludeFilter?: string[]): Promise<YieldSummary> {
+export async function computeYield(range: DateRange, provider: string = 'all', projectFilter?: string[], excludeFilter?: string[], onCredit?: (credit: Credit) => void, onVerdict?: (family: string, verdict: SessionYield, session: SessionSummary, projectPath: string) => void): Promise<YieldSummary> {
   yieldStartedAt = Date.now()
   const parsed = await parseAllSessions(range, provider)
   await reportUnmatchedProjectPatterns(parsed, projectFilter, excludeFilter, () => cachedProjectIdentitiesForRange(range))
@@ -1560,6 +1599,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     details: [],
   }
 
+  const helpers = helperSessions(projects)
   const listings: Listings = new Map()
   const identityCache = new Map<string, RepoIdentity | null>()
   useSavedAnswers(listings, identityCache)
@@ -1982,7 +2022,13 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     return category
   }
 
+  const pathOf = new Map(projects.flatMap(project => project.sessions.map(session => [session, project.projectPath] as const)))
   for (const [index, member] of judged.entries()) {
+    for (const commit of member.redirect?.credited ?? member.commits) {
+      const credit = member.credits.get(commit.sha)
+      const repo = credit?.key ?? member.redirect?.repoKey ?? member.repoKey
+      if (repo) onCredit?.({ commit, route: credit?.route ?? 'time-window', repo, session: member.session, projectPath: pathOf.get(member.session) ?? '' })
+    }
     const key = keys[index]!
     let category: YieldCategory
     let basis: YieldBasis = 'own'
@@ -2017,6 +2063,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     const add = (bucket: YieldBucket) => {
       bucket.cost += cost
       bucket.sessions += 1
+      if (helpers.has(member.session)) bucket.helpers = (bucket.helpers ?? 0) + 1
     }
     add(summary[category])
     add(summary.total)
@@ -2032,7 +2079,7 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
     if (state) add(state === 'unmerged' ? summary.abandoned.unmerged! : summary.abandoned.noCommit!)
     if (category !== 'ambiguous' && category !== 'untracked') add(summary[category].byEvidence![evidence ?? 'none'])
 
-    summary.details.push({
+    const detail: SessionYield = {
       sessionId: member.session.sessionId,
       project: member.project,
       cost,
@@ -2042,7 +2089,9 @@ export async function computeYield(range: DateRange, provider: string = 'all', p
       ...(reason ? { reason } : { basis }),
       ...(state ? { state } : {}),
       ...(evidence ? { evidence } : {}),
-    })
+    }
+    summary.details.push(detail)
+    onVerdict?.(key, detail, member.session, pathOf.get(member.session) ?? '')
   }
 
   saveAnswers(listings)
@@ -2062,17 +2111,24 @@ const REASON_WORDS: Record<UntrackedReason, string> = {
 
 const MATCHED: ReadonlyArray<YieldEvidence> = ['confirmed', 'commit-call', 'edited-files']
 
+/** A helper is judged by its own work, but counted apart: the sessions list has it as a part of its session. */
+function countOf({ sessions, helpers = 0 }: YieldBucket): string {
+  const many = (count: number, word: string) => `${count.toLocaleString('en-US')} ${word}${count === 1 ? '' : 's'}`
+  return helpers === 0 ? many(sessions, 'session') : helpers === sessions ? many(helpers, 'helper') : `${many(sessions - helpers, 'session')} and ${many(helpers, 'helper')}`
+}
+
 export function formatYieldSummary(summary: YieldSummary): string {
   const { productive, reverted, abandoned, ambiguous, untracked, total } = summary
 
   const pct = (n: number) => total.cost > 0 ? Math.round((n / total.cost) * 100) : 0
   // A sum that cancels to a hair below zero prints 0.00, never -0.00.
-  const fmt = (n: number) => `$${n.toFixed(2).replace(/^-(?=0\.00$)/, '')}`
+  const fmt = (n: number) => withCommas(`$${n.toFixed(2).replace(/^-(?=0\.00$)/, '')}`)
+  const amount = (n: number) => fmt(n).padStart(Math.max(8, fmt(total.cost).length))
 
-  const viaFamily = (bucket: { byFamily?: YieldBucket }) => bucket.byFamily?.sessions ? `, of which ${bucket.byFamily.sessions} sessions through their family` : ''
+  const viaFamily = (bucket: { byFamily?: YieldBucket }) => bucket.byFamily?.sessions ? `, of which ${countOf(bucket.byFamily)} through their family` : ''
   const reasons = UNTRACKED_REASONS.flatMap(reason => {
     const bucket = untracked.reasons?.[reason]
-    return bucket?.sessions ? [`${' '.repeat(18)}${fmt(bucket.cost).padStart(8)} - ${bucket.sessions} sessions: ${REASON_WORDS[reason]}`] : []
+    return bucket?.sessions ? [`${' '.repeat(18)}${amount(bucket.cost)} - ${countOf(bucket)}: ${REASON_WORDS[reason]}`] : []
   })
   // Proven: the tool recorded the commit; matched: its message or files; inferred: everything else, so the three add up to productive.
   const shipped = productive.byEvidence
@@ -2081,27 +2137,27 @@ export function formatYieldSummary(summary: YieldSummary): string {
   const shippedSplit = shipped && productive.sessions ? [`${' '.repeat(18)}${fmt(proven)} proven, ${fmt(matched)} matched, ${fmt(productive.cost - proven - matched)} inferred`] : []
   // Only an unmerged verdict can come through the family: a family verdict always rests on commits.
   const unshipped = [
-    abandoned.unmerged?.sessions ? [`Not merged yet: ${fmt(abandoned.unmerged.cost).padStart(8)} (${pct(abandoned.unmerged.cost)}%) - ${abandoned.unmerged.sessions} sessions with commits not on main yet${viaFamily(abandoned)}`] : [],
-    abandoned.noCommit?.sessions ? [`No commit:      ${fmt(abandoned.noCommit.cost).padStart(8)} (${pct(abandoned.noCommit.cost)}%) - ${abandoned.noCommit.sessions} sessions with no commit in their time window`] : [],
+    abandoned.unmerged?.sessions ? [`Not merged yet: ${amount(abandoned.unmerged.cost)} (${pct(abandoned.unmerged.cost)}%) - ${countOf(abandoned.unmerged)} with commits not on main yet${viaFamily(abandoned)}`] : [],
+    abandoned.noCommit?.sessions ? [`No commit:      ${amount(abandoned.noCommit.cost)} (${pct(abandoned.noCommit.cost)}%) - ${countOf(abandoned.noCommit)} with no commit in their time window`] : [],
   ].flat()
 
   const lines = [
     '',
-    `Productive:     ${fmt(productive.cost).padStart(8)} (${pct(productive.cost)}%) - ${productive.sessions} sessions shipped to main${viaFamily(productive)}`,
+    `Productive:     ${amount(productive.cost)} (${pct(productive.cost)}%) - ${countOf(productive)} shipped to main${viaFamily(productive)}`,
     ...shippedSplit,
-    `Reverted:       ${fmt(reverted.cost).padStart(8)} (${pct(reverted.cost)}%) - ${reverted.sessions} sessions were reverted`,
+    `Reverted:       ${amount(reverted.cost)} (${pct(reverted.cost)}%) - ${countOf(reverted)} reverted`,
     ...unshipped,
-    `Ambiguous:      ${fmt(ambiguous.cost).padStart(8)} (${pct(ambiguous.cost)}%) - ${ambiguous.sessions} sessions lost commits to concurrent sessions`,
-    `Untracked:      ${fmt(untracked.cost).padStart(8)} (${pct(untracked.cost)}%) - ${untracked.sessions} sessions that could not be judged`,
+    `Ambiguous:      ${amount(ambiguous.cost)} (${pct(ambiguous.cost)}%) - ${countOf(ambiguous)} lost commits to concurrent sessions`,
+    `Untracked:      ${amount(untracked.cost)} (${pct(untracked.cost)}%) - ${countOf(untracked)} that could not be judged`,
     ...reasons,
     '',
     'Evidence, strongest first: commits git reported, commit calls and edits matched to commits, then family and timing',
     '',
-    `Total:          ${fmt(total.cost).padStart(8)}     - ${total.sessions} sessions`,
+    `Total:          ${amount(total.cost)}     - ${countOf(total)}`,
     '',
   ]
 
-  return lines.join('\n')
+  return wrapLines(lines.join('\n'))
 }
 
 export function buildYieldJsonReport(

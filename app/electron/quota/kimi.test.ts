@@ -33,16 +33,16 @@ describe('Kimi usage decode', () => {
     const quota = decodeKimiUsage(liveBody)!
     expect(quota.connection).toBe('connected')
     expect(quota.planLabel).toBe('Intermediate')
-    expect(quota.primary).toEqual({ label: 'Weekly', percent: 0.05, resetsAt: '2026-07-30T13:27:17.211Z' })
+    expect(quota.primary).toEqual({ label: 'Weekly', percent: 0.05, resetsAt: '2026-07-30T13:27:17.211Z', windowSeconds: 604_800 })
     // 300 minutes rolls up to a 5-hour label; used derives from remaining.
-    expect(quota.details.map(row => row.label)).toEqual(['Weekly', '5-hour'])
+    expect(quota.details.map(row => [row.label, row.windowSeconds])).toEqual([['Weekly', 604_800], ['5-hour', 18_000]])
     expect(quota.details[1]!.percent).toBe(0)
     expect(quota.footerLines).toEqual(['Parallel sessions: 20'])
   })
 
   it('accepts numeric fields and the snake_case reset spelling', () => {
     const quota = decodeKimiUsage({ usage: { limit: 100, used: 40, remaining: 60, reset_at: '2026-07-30T12:00:00Z' } })!
-    expect(quota.primary).toEqual({ label: 'Weekly', percent: 0.4, resetsAt: '2026-07-30T12:00:00.000Z' })
+    expect(quota.primary).toEqual({ label: 'Weekly', percent: 0.4, resetsAt: '2026-07-30T12:00:00.000Z', windowSeconds: 604_800 })
     expect(quota.planLabel).toBeNull()
     expect(quota.footerLines).toEqual([])
   })
@@ -57,7 +57,8 @@ describe('Kimi usage decode', () => {
   it('labels windows by duration and promotes the first when there is no usage envelope', () => {
     const quota = decodeKimiUsage({ limits: [{ window: { duration: 7, timeUnit: 'day' }, detail: { limit: 1000, used: 250 } }] })!
     expect(quota.details.map(row => row.label)).toEqual(['Weekly'])
-    expect(quota.primary).toEqual({ label: 'Weekly', percent: 0.25, resetsAt: null })
+    expect(quota.primary).toEqual({ label: 'Weekly', percent: 0.25, resetsAt: null, windowSeconds: 604_800 })
+    expect(decodeKimiUsage({ limits: [{ window: { duration: 1, timeUnit: 'month' }, detail: { limit: 10, used: 1 } }] })!.primary).toEqual({ label: 'Monthly', percent: 0.1, resetsAt: null })
   })
 
   it('clamps over-limit usage to 100% instead of overflowing the bar', () => {

@@ -86,6 +86,11 @@ describe('storyOf', () => {
     ])
   })
 
+  it('says a helper finished, not that it stopped, when only its report is unrecorded', () => {
+    const lines = texts(turn([model(0, 2_000, { answer: true })], { helpers: [helper({ handedBackAt: null, handedBackIn: null }), helper({ id: 'h2', state: 'stopped', handedBackAt: null, handedBackIn: null })] }))
+    expect(lines.filter(l => l.startsWith('It handed')).map(l => l.replace(/^.*4 tool calls /, ''))).toEqual(['and finished in 18s.', 'in 18s and stopped without reporting back.'])
+  })
+
   it('tells a compaction with sizes when both sides are known, else without', () => {
     const steps = [model(0, 1_000, { toolCalls: 0 }), model(5_000, 6_000, { answer: true, tokens: { input: 0, output: 10, cacheRead: 0, cacheWrite: 3_000 } })]
     expect(texts(turn(steps, { compactions: [iso(2_000)] }))).toContain('The conversation was compacted here, from 10K to 3K tokens.')
@@ -112,7 +117,7 @@ describe('story catalog', () => {
   it('has every story template in all six locales with the same placeholders', () => {
     const vars = (s: string | undefined) => (s?.match(/\{(\w+)\}/g) ?? []).sort()
     const keys = Object.keys(sessionView.en).filter(k => k.startsWith('sessions.why.story.') || k === 'sessions.why.view.story')
-    expect(keys).toHaveLength(24)
+    expect(keys).toHaveLength(25)
     for (const [locale, catalog] of Object.entries(sessionView)) {
       for (const key of keys) expect({ locale, key, has: key in catalog, vars: vars(catalog[key]) }).toEqual({ locale, key, has: true, vars: vars(sessionView.en[key]) })
     }

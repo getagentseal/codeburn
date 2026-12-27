@@ -36,6 +36,7 @@ type SessionRow = {
   directory: Uint8Array | string
   title: Uint8Array | string
   time_created: number
+  time_updated: number | null
 }
 
 type SessionTokenRow = {
@@ -111,9 +112,15 @@ function v2ContentItemToPart(item: unknown): PartData | null {
       && typeof (state as Record<string, unknown>)['input'] === 'object'
       ? (state as Record<string, unknown>)['input'] as Record<string, unknown>
       : {}
-    return { type: 'tool', tool: typeof c['name'] === 'string' ? c['name'] : '', state: { input } }
+    const metadata = (state as PartData['state'] | null)?.metadata
+    return { type: 'tool', tool: typeof c['name'] === 'string' ? c['name'] : '', opencode2: true, state: { input, metadata } }
   }
   return null
+}
+
+// The stored result is left out: two copies of one part can differ in it.
+function partKey(part: PartData): string {
+  return JSON.stringify([part.type, part.text, part.tool, part.state?.input])
 }
 
 function v2RowsToLegacyShape(rows: V2MessageRow[], extraParts?: Map<string, PartData[]>): { messages: MessageRow[]; partsByMsg: Map<string, PartData[]> } {
@@ -159,12 +166,12 @@ function v2RowsToLegacyShape(rows: V2MessageRow[], extraParts?: Map<string, Part
     // OpenCode 2.4+ writes parts to `session_part` and leaves content empty;
     // those rows come before any inline content (upstream history order).
     const parts: PartData[] = [...(extraParts?.get(row.id) ?? [])]
-    const tableKeys = new Set(parts.map(p => JSON.stringify(p)))
+    const tableKeys = new Set(parts.map(partKey))
     const content = payload['content']
     if (Array.isArray(content)) {
       for (const item of content) {
         const part = v2ContentItemToPart(item)
-        if (part && !tableKeys.has(JSON.stringify(part))) parts.push(part)
+        if (part && !tableKeys.has(partKey(part))) parts.push(part)
       }
     }
 
@@ -530,6 +537,44 @@ export function createSqliteSessionParser(
   }
 }
 
+/** `time_updated` is the per-session clock (discovery takes the MAX over a
+ *  session's descendants, see `topLevelSessionsQuery`), but a store older than the column
+ *  must still be discoverable. Missing means the row keeps the file-stat
+ *  fingerprint (correct, just slower) rather than a `time_created` that will
+ *  never move again. */
+function hasTimeUpdatedColumn(db: SqliteDatabase, table: string): boolean {
+  try {
+    return db.query<{ name: string }>(`PRAGMA table_info(${table})`).some((r) => r.name === 'time_updated')
+  } catch (err) {
+    if (isSqliteBusyError(err)) throw err
+    return false
+  }
+}
+
+/** Top-level sessions of `table`. When versioned, `time_updated` is the MAX
+ *  over the session and all its descendants, because `parse()` reads the whole
+ *  `parent_id` tree and OpenCode only touches the row that owns the step. UNION
+ *  (not UNION ALL) so a `parent_id` cycle terminates, matching `parse()`.
+ *  `extraWhere` filters the top-level row, aliased `s`. */
+function topLevelSessionsQuery(table: string, versioned: boolean, extraWhere = ''): string {
+  if (!versioned) {
+    return `SELECT id, CAST(directory AS BLOB) AS directory, CAST(title AS BLOB) AS title, time_created,
+                   NULL AS time_updated
+            FROM ${table} s WHERE s.parent_id IS NULL${extraWhere} ORDER BY time_created DESC`
+  }
+  return `WITH RECURSIVE tree(root, id) AS (
+            SELECT id, id FROM ${table} WHERE parent_id IS NULL
+            UNION
+            SELECT tree.root, c.id FROM ${table} c JOIN tree ON c.parent_id = tree.id
+          )
+          SELECT s.id, CAST(s.directory AS BLOB) AS directory, CAST(s.title AS BLOB) AS title, s.time_created,
+                 MAX(COALESCE(d.time_updated, d.time_created)) AS time_updated
+          FROM ${table} s JOIN tree ON tree.root = s.id JOIN ${table} d ON d.id = tree.id
+          WHERE s.parent_id IS NULL${extraWhere}
+          GROUP BY s.id
+          ORDER BY s.time_created DESC`
+}
+
 export async function discoverSqliteSessions(
   config: SqliteProviderConfig,
 ): Promise<SessionSource[]> {
@@ -565,32 +610,46 @@ export async function discoverSqliteSessions(
         continue
       }
 
-      // Same projection on both generations; only the table name moves.
+      // Same projection on both generations; only the table name moves. The
+      // projected `time_updated` covers the session's descendants, since parse
+      // reads the whole tree. A store that predates `time_updated` still
+      // projects the column as NULL, so the row falls back to the file
+      // fingerprint instead of failing discovery.
       const table = generation === 'v2' ? 'session_v2' : 'session'
-      const rows = db.query<SessionRow>(
-        `SELECT id, CAST(directory AS BLOB) AS directory, CAST(title AS BLOB) AS title, time_created
-         FROM ${table} WHERE parent_id IS NULL ORDER BY time_created DESC`,
-      )
+      const primaryVersioned = hasTimeUpdatedColumn(db, table)
+      const discovered: Array<{ row: SessionRow; versioned: boolean }> = db
+        .query<SessionRow>(topLevelSessionsQuery(table, primaryVersioned))
+        .map((row) => ({ row, versioned: primaryVersioned }))
 
       // On an upgraded DB, also surface legacy top-level sessions that never
       // migrated into session_v2 — their frozen history is otherwise dropped
       // (#1293). Sessions present in both are excluded here so each is listed once.
       if (generation === 'v2' && validateSchemaDetailed(db).ok) {
-        rows.push(...db.query<SessionRow>(
-          `SELECT id, CAST(directory AS BLOB) AS directory, CAST(title AS BLOB) AS title, time_created
-           FROM session
-           WHERE parent_id IS NULL AND id NOT IN (SELECT id FROM session_v2)
-           ORDER BY time_created DESC`,
-        ))
+        const legacyVersioned = hasTimeUpdatedColumn(db, 'session')
+        discovered.push(
+          ...db
+            .query<SessionRow>(
+              topLevelSessionsQuery('session', legacyVersioned, ' AND s.id NOT IN (SELECT id FROM session_v2)'),
+            )
+            .map((row) => ({ row, versioned: legacyVersioned })),
+        )
       }
 
-      for (const row of rows) {
+      for (const { row, versioned } of discovered) {
         const dir = blobToText(row.directory)
         const title = blobToText(row.title)
+        // OpenCode and KiloCode touch the session row whenever they append a
+        // message, so `time_updated` is that session's own clock; the query
+        // takes the MAX over this session and its descendants because parse
+        // reads the whole tree. Rows from before the column existed fall back
+        // to `time_created`. A store without the column stays unversioned and
+        // keeps the file fingerprint.
+        const version = Number(row.time_updated ?? row.time_created)
         sessions.push({
           path: `${dbPath}:${row.id}`,
           project: dir ? sanitize(dir) : sanitize(title),
           provider: config.providerName,
+          sourceVersion: versioned && Number.isFinite(version) && version > 0 ? version : undefined,
         })
       }
     } catch (err) {

@@ -510,4 +510,39 @@ describe('menubar project identity pipeline', () => {
     expect(ids).toEqual([['/a/vault', 2], ['/b/vault', 3]])
     expect(payload.current.topProjects.reduce((s, p) => s + p.cost, 0)).toBe(5)
   })
+
+  it('top sessions show the folder name for a Windows cwd, not the full path (#2091)', async () => {
+    for (const key of named) saved[key] = process.env[key]
+
+    const claudeRoot = await mkdtemp(join(tmpdir(), 'cb-ident-win-claude-'))
+    const cacheDir = await mkdtemp(join(tmpdir(), 'cb-ident-win-cache-'))
+    const desktopDir = await mkdtemp(join(tmpdir(), 'cb-ident-win-desktop-'))
+    process.env['CLAUDE_CONFIG_DIR'] = claudeRoot
+    process.env['CODEBURN_CACHE_DIR'] = cacheDir
+    process.env['CODEBURN_DESKTOP_SESSIONS_DIR'] = desktopDir
+    const projDir = join(claudeRoot, 'projects', 'C--work-myapp')
+    mkdirSync(projDir, { recursive: true })
+    mkdirSync(desktopDir, { recursive: true })
+
+    const now = new Date()
+    const todayUtcMidnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())
+    const ts = new Date(Math.max(todayUtcMidnight, now.getTime() - 60_000)).toISOString()
+    const cwd = 'C:\\work\\myapp'
+    const sessionId = 'win-cwd-session'
+    writeFileSync(join(projDir, `${sessionId}.jsonl`), [
+      JSON.stringify({ type: 'user', sessionId, timestamp: ts, cwd, message: { role: 'user', content: 'hello' } }),
+      JSON.stringify({
+        type: 'assistant', sessionId, timestamp: ts, cwd,
+        message: {
+          id: 'msg_win_1', type: 'message', role: 'assistant', model: 'claude-sonnet-4-5',
+          content: [{ type: 'text', text: 'done' }],
+          usage: { input_tokens: 2000, output_tokens: 3000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+        },
+      }),
+    ].join('\n') + '\n')
+
+    const payload = await buildMenubarPayloadForRange(getDateRange('today'), { provider: 'claude', optimize: false, timeline: false })
+    expect(payload.current.topSessions.map(s => s.project)).toEqual(['myapp'])
+    expect(payload.current.topProjects.map(p => p.name)).toEqual(['myapp'])
+  })
 })

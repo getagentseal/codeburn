@@ -16,9 +16,9 @@ import { identitySplit } from './claude-identity.js'
 import { type DailyCache } from './daily-cache.js'
 import { exitAfterCacheCleanup } from './session-cache.js'
 import { getAllProviders, safeDiscoverSessions } from './providers/index.js'
-import { classHeaderLine, classTotals, findingBasis, findingClass, findingUSD, scanAndDetect, type FindingClass, type WasteFinding, type WasteAction, type OptimizeResult } from './optimize.js'
+import { classHeaderLine, classTotals, findingBasis, findingClass, findingUSD, scanAndDetect, totalSavingsUSD, type FindingClass, type WasteFinding, type WasteAction, type OptimizeResult } from './optimize.js'
 import { appliedFixGlyph, formatAppliedFix, type AppliedFix } from './act/types.js'
-import { aggregateFileChurn, buildCoachingNotes, computePricingCoverage, medianTimeToFirstEditMs, scanUserCorrections, worstOneShotCategory, type ReworkedFile } from './workflow-insights.js'
+import { aggregateFileChurn, coachingNotesOf, computePricingCoverage, medianTimeToFirstEditMs, scanUserCorrections, type ReworkedFile } from './workflow-insights.js'
 import { estimateContextBudget, type ContextBudget } from './context-budget.js'
 import { dateKey } from './day-aggregator.js'
 import { behavioralCallCount } from './behavioral-weight.js'
@@ -30,6 +30,7 @@ import { BSU, patchStdoutForWindows } from './ink-win.js'
 import { startUserTimingGuard } from './user-timing-guard.js'
 import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, originRepoName, projectOriginKey, TEMPORARY_PROJECTS } from './git-origin.js'
 import { countSessions } from './session-output.js'
+import { readersOf, toolOf } from './tools.js'
 import { sessionCacheHitPercent } from './sessions-report.js'
 
 type View = 'dashboard' | 'optimize' | 'compare'
@@ -306,7 +307,7 @@ const PANEL_COLORS = {
 const PROVIDER_COLORS: Record<string, string> = {
   claude: '#FF8C42',
   codex: '#5BF5A0',
-  cursor: '#00B4D8',
+  grok: '#00B4D8',
   'ibm-bob': '#0F62FE',
   opencode: '#A78BFA',
   pi: '#F472B6',
@@ -329,6 +330,7 @@ const CATEGORY_COLORS: Record<TaskCategory, string> = {
   conversation: '#888888',
   brainstorming: '#F55BE0',
   general: '#666666',
+  background: '#A8A29E',
 }
 
 const IMPACT_PANEL_COLORS: Record<string, string> = { high: '#F55B5B', medium: ORANGE, low: DIM }
@@ -547,8 +549,13 @@ function renderPlanBar(percentUsed: number, width: number): string {
   return `${'▓'.repeat(width)}${'▶'.repeat(chevrons)}`
 }
 
+// Grok Build has a subscription for its app and one for its command line. Each
+// counts less than the cost shown for the tool, so its line says which part.
+const PLAN_PART: Record<string, string> = { cursor: 'app', grok: 'CLI' }
+
 function planLabel(planUsage: PlanUsage): string {
-  const name = planDisplayName(planUsage.plan.id)
+  const part = PLAN_PART[planUsage.plan.provider]
+  const name = planDisplayName(planUsage.plan.id) + (part && planUsage.plan.id !== 'custom' ? ` ${part}` : '')
   return planUsage.plan.id === 'custom' ? `${name} (${planUsage.plan.provider})` : name
 }
 
@@ -791,7 +798,7 @@ export function getDashboardMaxWidth(projects: ProjectSummary[], budgets?: Map<s
     rowWidth(Object.keys(modelTotals), 5, modelMetricWidth),
     rowWidth([...categoryLabels, ...skillLabels.map(skill => `  /${skill}`)], 3),
     rowWidth(sessions.flatMap(session => Object.keys(session.mcpBreakdown)), 1),
-    rowWidth(sessions.flatMap(session => Object.keys(session.toolBreakdown).filter(tool => activeProvider === 'cursor' ? tool.startsWith('lang:') : !tool.startsWith('lang:'))), 1),
+    rowWidth(sessions.flatMap(session => Object.keys(session.toolBreakdown).filter(tool => activeProvider === 'grok' || !tool.startsWith('lang:'))), 1),
     rowWidth(sessions.flatMap(session => Object.keys(session.bashBreakdown)), 1),
     rowWidth([...skillLabels, ...agentLabels], 2),
   )
@@ -1258,20 +1265,6 @@ export function buildWorkflowRows(data: WorkflowPanelData): WorkflowRow[] {
   return rows
 }
 
-/// Coaching notes for the footer, over the same inputs as the report's workflow
-/// section. Empty when no signal crosses a threshold.
-export function computeCoachingNotes(projects: ProjectSummary[]): string[] {
-  const corrections = scanUserCorrections(projects)
-  const churn = aggregateFileChurn(projects)
-  return buildCoachingNotes({
-    worstOneShot: worstOneShotCategory(projects),
-    corrections: corrections.corrections,
-    correctionRate: corrections.correctionRate,
-    topReworkedFile: churn[0] ?? null,
-    medianTimeToFirstEditMs: medianTimeToFirstEditMs(projects),
-  })
-}
-
 /// Picks the note to show for a rotation tick. Null when there are no notes.
 export function selectRotatingNote(notes: string[], tick: number): string | null {
   if (notes.length === 0) return null
@@ -1300,7 +1293,7 @@ const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
   all: 'All',
   claude: 'Claude',
   codex: 'Codex',
-  cursor: 'Cursor',
+  grok: 'Grok Build',
   'ibm-bob': 'IBM Bob',
   opencode: 'OpenCode',
   pi: 'Pi',
@@ -1403,10 +1396,10 @@ const APPLIED_FIX_COLORS: Record<AppliedFix['verdict'], string> = {
   pending: DIM,
 }
 
-function OptimizeView({ findings, costRate, projects, label, width, healthScore, healthGrade, cursor, appliedFixes = [] }: { findings: WasteFinding[]; costRate: number; projects: ProjectSummary[]; label: string; width: number; healthScore: number; healthGrade: string; cursor: number; appliedFixes?: AppliedFix[] }) {
+export function OptimizeView({ findings, costRate, projects, label, width, healthScore, healthGrade, cursor, appliedFixes = [] }: { findings: WasteFinding[]; costRate: number; projects: ProjectSummary[]; label: string; width: number; healthScore: number; healthGrade: string; cursor: number; appliedFixes?: AppliedFix[] }) {
   const periodCost = projects.reduce((s, p) => s + p.totalCostUSD, 0)
   const totalTokens = findings.reduce((s, f) => s + f.tokensSaved, 0)
-  const totalCost = findings.reduce((s, f) => s + findingUSD(f, costRate), 0)
+  const totalCost = totalSavingsUSD(findings, costRate)
   const pctRaw = periodCost > 0 ? (totalCost / periodCost) * 100 : 0
   const pct = pctRaw >= 1 ? pctRaw.toFixed(0) : pctRaw.toFixed(1)
   const gradeColor = GRADE_COLORS[healthGrade] ?? DIM
@@ -1506,16 +1499,17 @@ function StatusBar({ width, showProvider, view, findingCount, optimizeAvailable,
 
 function DashboardContent({ projects, period, columns, maxContentWidth, activeProvider, budgets, planUsages, label, dayMode, dailyHistoryProjects, dailyHistoryPageSize, scrollableDailyHistory = false, dailyHistoryCursor = 0, dailyHistoryLoading = false, durable }: { projects: ProjectSummary[]; period: Period; columns?: number; maxContentWidth: number; activeProvider?: string; budgets?: Map<string, ContextBudget>; planUsages?: PlanUsage[]; label?: string; dayMode?: boolean; dailyHistoryProjects?: ProjectSummary[]; dailyHistoryPageSize?: number; scrollableDailyHistory?: boolean; dailyHistoryCursor?: number; dailyHistoryLoading?: boolean; durable?: DurableOverview }) {
   const { dashWidth, columnCount, panelWidth, barWidth } = getLayout(columns, maxContentWidth)
-  const isCursor = activeProvider === 'cursor'
+  // Cursor's older chats recorded languages in place of tools.
+  const showsLanguages = activeProvider === 'grok' && projects.some(p => p.sessions.some(s => Object.keys(s.toolBreakdown).some(tool => tool.startsWith('lang:'))))
   const activeLabel = label ?? PERIOD_LABELS[period]
   if (showEmptyState(projects.length, scrollableDailyHistory, (dailyHistoryProjects ?? []).length, dailyHistoryLoading)) return <Panel title="CodeBurn" color={ORANGE} width={dashWidth}><Text dimColor>No usage data found for {activeLabel}.</Text></Panel>
   const projectRows = Math.min(projects.length, getProjectBreakdownRowLimit(period, dayMode))
   const days = dailyHistoryPageSize ?? getDailyActivityPageSize(columnCount, projectRows, getActivityBreakdownRowCount(projects), dayMode)
   // A provider-scoped plan (e.g. SuperGrok) only makes sense on its own
-  // provider tab, where the shown cost matches the plan's spend. Hide it on
+  // provider tab, where the shown cost covers the plan's spend. Hide it on
   // every other tab, including All, so its budget isn't compared to spend it
   // doesn't cover.
-  const visiblePlanUsages = (planUsages ?? []).filter(p => p.plan.provider === (activeProvider ?? 'all'))
+  const visiblePlanUsages = (planUsages ?? []).filter(p => readersOf(activeProvider ?? 'all').includes(p.plan.provider))
   return (
     <Box flexDirection="column" width={dashWidth}>
       <Overview projects={projects} label={activeLabel} width={dashWidth} planUsages={visiblePlanUsages} durable={durable} />
@@ -1525,16 +1519,13 @@ function DashboardContent({ projects, period, columns, maxContentWidth, activePr
         <IdentityBreakdown projects={projects} pw={panelWidth} bw={barWidth} />
         <ActivityBreakdown projects={projects} pw={panelWidth} bw={barWidth} />
         <ModelBreakdown projects={projects} pw={panelWidth} bw={barWidth} />
-        {isCursor
-          ? <><ToolBreakdown projects={projects} pw={panelWidth} bw={barWidth} title="Languages" filterPrefix="lang:" /><WorkflowInsights projects={projects} pw={panelWidth} /></>
-          : <>
-              <McpBreakdown projects={projects} pw={panelWidth} bw={barWidth} />
-              <ToolBreakdown projects={projects} pw={panelWidth} bw={barWidth} />
-              <BashBreakdown projects={projects} pw={panelWidth} bw={barWidth} />
-              <SkillsAndAgents projects={projects} pw={panelWidth} bw={barWidth} />
-              <WorkflowInsights projects={projects} pw={panelWidth} />
-              <ClaudeAgentTypes projects={projects} pw={panelWidth} bw={barWidth} />
-            </>}
+        {showsLanguages && <ToolBreakdown projects={projects} pw={panelWidth} bw={barWidth} title="Languages" filterPrefix="lang:" />}
+        <McpBreakdown projects={projects} pw={panelWidth} bw={barWidth} />
+        <ToolBreakdown projects={projects} pw={panelWidth} bw={barWidth} />
+        <BashBreakdown projects={projects} pw={panelWidth} bw={barWidth} />
+        <SkillsAndAgents projects={projects} pw={panelWidth} bw={barWidth} />
+        <WorkflowInsights projects={projects} pw={panelWidth} />
+        <ClaudeAgentTypes projects={projects} pw={panelWidth} bw={barWidth} />
       </Box>
     </Box>
   )
@@ -1734,7 +1725,7 @@ export function InteractiveDashboard({ initialProjects, initialDailyHistoryProje
   const currentReloadRef = useRef<{ period: Period; provider: string; day: string | null } | null>(null)
   const pendingReloadRef = useRef<{ period: Period; provider: string; day: string | null; background: boolean } | null>(null)
   const findingCount = optimizeResult?.findings.length ?? 0
-  const coachingNotes = useMemo(() => computeCoachingNotes(projects), [projects])
+  const coachingNotes = useMemo(() => coachingNotesOf(projects), [projects])
 
   useEffect(() => {
     if (coachingNotes.length <= 1) return
@@ -1747,8 +1738,8 @@ export function InteractiveDashboard({ initialProjects, initialDailyHistoryProje
     let cancelled = false
     async function detect() {
       const found: string[] = []
-      for (const p of await getAllProviders()) { const s = await safeDiscoverSessions(p); if (s.length > 0) found.push(p.name) }
-      if (!cancelled) setDetectedProviders(found)
+      for (const p of await getAllProviders()) { const s = await safeDiscoverSessions(p); if (s.length > 0) found.push(toolOf(p.name)) }
+      if (!cancelled) setDetectedProviders([...new Set(found)])
     }
     detect()
     return () => { cancelled = true }

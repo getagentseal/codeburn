@@ -1,4 +1,4 @@
-/// The one update source the page has. The header badge, the CLI banner and the About pane
+/// The one update source the page has. The header badge, the notice about the CLI and the About pane
 /// all read this store, so one answer feeds them all rather than each asking Rust its own
 /// question.
 ///
@@ -214,22 +214,16 @@ export function subscribeUpdate(listener: Listener): () => void {
   }
 }
 
-/// UpdateChecker.updateBadgeLabel, saying what the click will do rather than promising an
-/// install the app no longer performs.
-export function badgeLabel(state: UpdateState): string {
-  const status = state.status
-  if (state.cliUpdate.running) return t('Updating the CLI...')
-  if (status?.failureStage === 'check') return 'Update Check Failed'
-  if (status?.updateAvailable && status.installRoute === 'oneClick') {
-    if (status.readyToInstall) return 'Restart to Update'
-    return state.downloading ? 'Downloading...' : 'Update Available'
-  }
-  if (status?.updateAvailable) return 'Download from GitHub'
-  if (status?.cliUpdateAvailable) return 'CLI Update Available'
-  return 'Update'
+/// UpdateChecker.updateBadgeLabel. The tooltip says what the click will do.
+export function badgeLabel({ status, downloading, cliUpdate }: UpdateState): string {
+  if (cliUpdate.running) return t('Updating CLI...')
+  if (status?.failureStage === 'check') return t('Check failed')
+  if (downloading) return t('Downloading...')
+  if (status?.updateAvailable && status.readyToInstall) return t('Restart to Update')
+  return t('Update')
 }
 
-/// UpdateChecker.updateHelpText: the whole story in the tooltip, since the pill has room for
+/// UpdateChecker.updateHelpText: the whole story in the tooltip, since the badge has room for
 /// three words.
 export function helpText(state: UpdateState): string {
   const status = state.status
