@@ -10,8 +10,12 @@
 // this; anything past it is not read.
 const SCAN_CAP = 4 * 1024 * 1024
 
-// `tools.name(`, `tools?.name(`, `tools['name'](` and `tools?.["name"](`.
-const TOOL_CALL = /tools\s*(?:\??\.\s*([A-Za-z_$][\w$]*)|(?:\?\.)?\s*\[\s*(['"])([A-Za-z_$][\w$]*)\2\s*\])\s*(?:\?\.\s*)?\(/y
+// `tools.name(`, `tools?.name(`, `tools['name'](` and `tools?.["name"](`, read
+// from the first character after `tools` and its spaces. The spaces are
+// skipped by hand: a pattern that took them too backtracked over the whole
+// run for each way to split it.
+const TOOL_CALL = /(?:\??\.\s*([A-Za-z_$][\w$]*)|(?:\?\.\s*)?\[\s*(['"])([A-Za-z_$][\w$]*)\2\s*\])\s*(?:\?\.\s*)?\(/y
+const SPACES = /\s*/y
 const WORD = /[A-Za-z_$][\w$]*/y
 const NUMBER = /[0-9][\w.]*/y
 const REGEX_FLAGS = /[a-z]*/y
@@ -141,7 +145,9 @@ export function scanCodeModeScript(script: string): { calls: string[]; texts: st
     const word = WORD.exec(source)
     if (word) {
       if (word[0] === 'tools' && source[i - 1] !== '.') {
-        TOOL_CALL.lastIndex = i
+        SPACES.lastIndex = WORD.lastIndex
+        SPACES.exec(source)
+        TOOL_CALL.lastIndex = SPACES.lastIndex
         const m = TOOL_CALL.exec(source)
         if (m) {
           calls.push((m[1] ?? m[3])!)
@@ -189,14 +195,19 @@ export function patchFilePaths(text: string): string[] {
 }
 
 /// The files each of a script's `count` apply_patch calls edits, read from
-/// the values of its string literals and template text. One call takes every
-/// header in the script. Several calls take one `*** Begin Patch` block each,
-/// in order; when the blocks do not line up with the calls, none of them gets
-/// a file from the script.
+/// the values of its string literals and template text. Only a header inside
+/// a `*** Begin Patch` block counts, up to its `*** End Patch`: apply_patch
+/// takes nothing else, so a note or a command that quotes a header names no
+/// edit. One call takes every block in the script. Several calls take one
+/// block each, in order; when the blocks do not line up with the calls, none
+/// of them gets a file from the script.
 export function scriptPatchFiles(source: string, count: number): string[][] {
   const text = scanCodeModeScript(source).texts.join('\n')
-  if (count === 1) return [patchFilePaths(text)]
-  const blocks = text.split('*** Begin Patch').slice(1)
+  const blocks = text.split('*** Begin Patch').slice(1).map(block => {
+    const end = block.indexOf('*** End Patch')
+    return end === -1 ? block : block.slice(0, end)
+  })
+  if (count === 1) return [patchFilePaths(blocks.join('\n'))]
   if (blocks.length !== count) return Array.from({ length: count }, () => [])
   return blocks.map(patchFilePaths)
 }

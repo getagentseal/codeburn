@@ -7,7 +7,7 @@ import { createTextReadStream, FS_SCAN_CONCURRENCY, mapWithConcurrency, readSess
 import { billableOutputTokens, calculateCost, getModelCosts, ownValue, pricingModelAt } from '../models.js'
 import { readCachedCodexResults, writeCachedCodexResults, getCachedCodexProject, fingerprintFile, type CodexFileFingerprint } from '../codex-cache.js'
 import { mergeToolIntervals } from '../codex-throughput.js'
-import { codexReplayNativeToolIdentity, codexReplayResponseIdentity, codexReplayUsageIdentity, isCodexForkReplay, isCodexForkReplayState, loadCodexParentReplayIndex, startCodexForkReplay, type CodexForkReplayState } from '../codex-fork-replay.js'
+import { codexReplayNativeToolIdentity, codexReplayResponseIdentity, codexReplayUsageIdentity, forgetMissingCodexRollouts, isCodexForkReplay, isCodexForkReplayState, loadCodexParentReplayIndex, startCodexForkReplay, type CodexForkReplayState, type CodexParentReplayIndex } from '../codex-fork-replay.js'
 import { findRawObjectField, getRawJsonStringFieldAtObject, getRawObjectFieldWindow } from '../codex-jsonl-fields.js'
 import { codeModeToolCalls, codexPromptText, isCodexWrapperText, patchFilePaths, scriptPatchFiles } from '../codex-code-mode.js'
 import { normalizeContentBlocks } from '../content-utils.js'
@@ -90,10 +90,63 @@ function codeModeToolKind(name: string): string | 'stdin' | null {
 // shell flag, or the exec tool's `cmd:`), optionally behind a directory prefix.
 // Options before `call` are skipped, and the server and tool must be
 // identifier-shaped, so a commit message or an echo that mentions it is not a call.
-const MCP_CLI_CALL = /(?:^|[;|&\n(`]|\s-l?c\s+['"]?|cmd:\s*['"]?)\s*(?:[\w.~/-]*\/)?(?<![\w.-])mcp-cli(?:\s+(?!call\b)[^\s;|&]+)*\s+call\s+(['"]?)([\w.-]+)\1\s+(['"]?)([\w.-]+)\3(?=[\s'"`;|&)]|$)/
+// Read in two steps so the time stays linear in the command's length: find
+// each `mcp-cli`, look back for what opens the command, then match the rest
+// at that spot. A single pattern with all of this backtracked over every run
+// of whitespace.
+const MCP_CLI_REST = /mcp-cli(?:\s+(?!call\b)[^\s;|&]+)*\s+call\s+(['"]?)([\w.-]+)\1\s+(['"]?)([\w.-]+)\3(?=[\s'"`;|&)]|$)/y
+// The words after `mcp-cli` up to the first `call`, a separator or the end.
+const MCP_CLI_WORDS = /mcp-cli(?:\s+(?!call\b)[^\s;|&]+)*/y
+const SPACE_CHAR = /\s/
+const PATH_CHAR = /[\w.~/-]/
+const NAME_CHAR = /[\w.-]/
+/// Whether the `mcp-cli` at `at` is the command being run: behind an optional
+/// directory prefix and spaces, the text starts, or a separator, `(`, a
+/// backtick, a line break, `cmd:` or a `-c`/`-lc` flag (each of the last two
+/// optionally followed by a quote) comes before it.
+function mcpCliOpensCommand(text: string, at: number): boolean {
+  let start = at
+  const prev = text[at - 1]
+  if (prev === '/') {
+    while (start > 0 && PATH_CHAR.test(text[start - 1]!)) start--
+  } else if (prev !== undefined && NAME_CHAR.test(prev)) {
+    return false
+  }
+  let q = start
+  let lineBreak = false
+  while (q > 0 && SPACE_CHAR.test(text[q - 1]!)) {
+    if (text[q - 1] === '\n') lineBreak = true
+    q--
+  }
+  if (q === 0 || lineBreak || ';|&(`'.includes(text[q - 1]!)) return true
+  let end = q
+  let gap = start - q
+  if (text[q - 1] === '"' || text[q - 1] === "'") {
+    end = q - 1
+    while (end > 0 && SPACE_CHAR.test(text[end - 1]!)) end--
+    gap = q - 1 - end
+  }
+  if (text.slice(Math.max(0, end - 4), end) === 'cmd:') return true
+  if (gap === 0 || text[end - 1] !== 'c') return false
+  const dash = text[end - 2] === 'l' ? end - 3 : end - 2
+  return dash > 0 && text[dash] === '-' && SPACE_CHAR.test(text[dash - 1]!)
+}
 function mcpToolFromShellCommand(text: string): string | null {
-  const m = MCP_CLI_CALL.exec(text)
-  return m ? `mcp__${m[2]}__${m[4]}` : null
+  for (let at = text.indexOf('mcp-cli'); at !== -1;) {
+    let next = at + 1
+    if (mcpCliOpensCommand(text, at)) {
+      MCP_CLI_REST.lastIndex = at
+      const m = MCP_CLI_REST.exec(text)
+      if (m) return `mcp__${m[2]}__${m[4]}`
+      // Every later `mcp-cli` among these words ends on the same word, so it
+      // fails the same way.
+      MCP_CLI_WORDS.lastIndex = at
+      MCP_CLI_WORDS.exec(text)
+      next = Math.max(next, MCP_CLI_WORDS.lastIndex)
+    }
+    at = text.indexOf('mcp-cli', next)
+  }
+  return null
 }
 
 // Codex has no dedicated skill tool: loading a skill is an ordinary shell exec
@@ -145,6 +198,9 @@ export function countUnifiedDiffLoc(diff: unknown): { added: number; removed: nu
 type CodexEntry = {
   type: string
   timestamp?: string
+  /// Paginated rollouts number every line; a helper's lines below its
+  /// session_meta `subagent_history_start_ordinal` are copied history.
+  ordinal?: number
   payload?: {
     type?: string
     id?: string
@@ -165,7 +221,20 @@ type CodexEntry = {
     /// history like a fork does, but names the parent under `source`, not
     /// `forked_from_id`.
     parent_thread_id?: string
-    source?: { subagent?: { thread_spawn?: { parent_thread_id?: string } } }
+    source?: { subagent?: { thread_spawn?: { parent_thread_id?: string }; other?: string } }
+    /// session_meta: who started the thread (`guardian_review` for a reviewer).
+    thread_source?: string
+    /// event_msg/raw_response_completed: a reviewer response forwarded into
+    /// its parent's rollout, with the reviewer's model and usage.
+    guardian?: { parent_turn_id?: unknown; model?: unknown; incomplete_error?: unknown }
+    token_usage?: unknown
+    /// session_meta: `paginated` when every line carries its ordinal.
+    history_mode?: string
+    /// session_meta of a helper: the ordinal of its first own line.
+    subagent_history_start_ordinal?: number
+    /// session_meta: the Codex build that wrote the rollout.
+    cli_version?: string
+    history_base?: unknown
     model?: string
     name?: string
     /// function_call: the tool's namespace (`mcp__<server>__` for an MCP tool).
@@ -184,6 +253,12 @@ type CodexEntry = {
     /// against the known level vocabulary where it is bound to a call.
     effort?: string
     item?: Record<string, unknown>
+    /// web_search_call: what the call did (`search`, `open_page`, `find_in_page`).
+    action?: { type?: string }
+    /// web_search_call: `completed`, or `failed` / `in_progress` / `searching`.
+    status?: string
+    /// configuration_update: a reasoning effort chosen mid-turn.
+    reasoning?: { effort?: unknown }
     invocation?: { server?: string; tool?: string }
     content?: Array<{ type?: string; text?: string }>
     info?: {
@@ -199,13 +274,27 @@ type CodexEntry = {
 type CodexNativeToolEvent = {
   tool: 'WebSearch' | 'ToolSearch' | 'ImageGeneration'
   identity?: string
+  /// A web search that ran a query and completed. Opening or reading a page
+  /// is tool use but not a search, and a failed or interrupted search costs
+  /// nothing, so neither is priced per search.
+  search?: true
+  /// A web_search_call record, which carries the status its WebSearch item
+  /// lacks: whether it completed.
+  completed?: boolean
+  /// A WebSearch item, whose call record (same id, or the id-less mirror
+  /// after it) says whether it completed.
+  searchItem?: true
 }
 
 type CodexPendingNativeToolEvent = {
   tool: CodexNativeToolEvent['tool']
   toolIndex: number
   sequenceIndex: number
+  search?: true
 }
+
+const isSearchAction = (action: unknown): boolean =>
+  !!action && typeof action === 'object' && (action as Record<string, unknown>)['type'] === 'search'
 
 function nativeToolEvent(entry: CodexEntry): CodexNativeToolEvent | null {
   const payload = entry.payload
@@ -213,6 +302,7 @@ function nativeToolEvent(entry: CodexEntry): CodexNativeToolEvent | null {
 
   let tool: CodexNativeToolEvent['tool'] | null = null
   let identity: string | undefined
+  let search = false
   if (entry.type === 'response_item') {
     if (payload.type === 'web_search_call') tool = 'WebSearch'
     else if (payload.type === 'tool_search_call') tool = 'ToolSearch'
@@ -223,16 +313,27 @@ function nativeToolEvent(entry: CodexEntry): CodexNativeToolEvent | null {
       : typeof payload.call_id === 'string' && payload.call_id
         ? payload.call_id
         : undefined
+    if (tool === 'WebSearch') {
+      const completed = payload.status === 'completed'
+      search = isSearchAction(payload.action) && completed
+      return { tool, ...(identity ? { identity: codexReplayNativeToolIdentity(tool, identity) } : {}), ...(search ? { search: true as const } : {}), completed }
+    }
   } else if (entry.type === 'event_msg' && payload.type === 'item_completed') {
     const item = payload.item
     if (!item) return null
-    if (item['type'] !== 'WebSearch' && !(item['type'] === 'Extension' && item['kind'] === 'web.search')) return null
+    const standalone = item['type'] === 'Extension' && item['kind'] === 'web.search'
+    if (item['type'] !== 'WebSearch' && !standalone) return null
     tool = 'WebSearch'
     identity = typeof item['id'] === 'string' && item['id'] ? item['id'] : undefined
+    // A standalone search that failed comes back without results.
+    search = isSearchAction(item['action']) && (!standalone || Array.isArray(item['results']))
+    if (!standalone) {
+      return { tool, ...(identity ? { identity: codexReplayNativeToolIdentity(tool, identity) } : {}), ...(search ? { search: true as const } : {}), searchItem: true }
+    }
   }
 
   if (!tool) return null
-  return { tool, ...(identity ? { identity: codexReplayNativeToolIdentity(tool, identity) } : {}) }
+  return { tool, ...(identity ? { identity: codexReplayNativeToolIdentity(tool, identity) } : {}), ...(search ? { search: true as const } : {}) }
 }
 
 type CodexTokenUsage = {
@@ -355,6 +456,24 @@ function getRawPayloadFieldWindow(source: Buffer, field: string, windowBytes = 4
   return payloadStart === undefined ? undefined : getRawObjectFieldWindow(source, payloadStart, field, windowBytes)
 }
 
+/// Whether the payload's `field` is present and not null, read without decoding it.
+function rawPayloadFieldIsSet(source: Buffer, field: string): boolean {
+  const payloadStart = getRawPayloadObjectStart(source)
+  if (payloadStart === undefined) return false
+  const bounds = findRawObjectField(source, payloadStart, field)
+  return !!bounds && source[bounds.valueStart] !== 0x6e
+}
+
+/// Whether the payload item's `field` holds an array, read without decoding it.
+function rawPayloadItemFieldIsArray(source: Buffer, field: string): boolean {
+  const payloadStart = getRawPayloadObjectStart(source)
+  if (payloadStart === undefined) return false
+  const item = findRawObjectField(source, payloadStart, 'item')
+  if (!item || source[item.valueStart] !== 0x7b) return false
+  const bounds = findRawObjectField(source, item.valueStart, field)
+  return !!bounds && source[bounds.valueStart] === 0x5b
+}
+
 function getRawPayloadItemFieldWindow(source: Buffer, field: string, windowBytes = 4096): string | undefined {
   const payloadStart = getRawPayloadObjectStart(source)
   if (payloadStart === undefined) return undefined
@@ -448,29 +567,53 @@ function countJsonStringBytes(source: Buffer, valueStart: number): number {
   return count
 }
 
-function extractFirstJsonText(source: Buffer, cap = LARGE_TEXT_CAP): string {
+// The tail kept of a text cut at LARGE_TEXT_CAP, so a block that closes with
+// a tag (`</external_...>`, `</image>`) still reads as closed.
+const LARGE_TEXT_TAIL = 256
+const LARGE_TEXT_BLOCKS = 16
+
+/// Every `"text"` string of an oversized message, in order, decoded. A text
+/// longer than LARGE_TEXT_CAP keeps its first LARGE_TEXT_CAP bytes and its
+/// last LARGE_TEXT_TAIL, joined by a line break, so a wrapper block is told
+/// apart by both of its tags as in a fully parsed line.
+function extractJsonTexts(source: Buffer): string[] {
   const key = Buffer.from('"text"')
-  const idx = source.indexOf(key)
-  if (idx === -1) return ''
-  const colon = source.indexOf(0x3a, idx + key.length)
-  if (colon === -1) return ''
-  const qStart = source.indexOf(0x22, colon + 1)
-  if (qStart === -1) return ''
-  const chunks: number[] = []
-  for (let i = qStart + 1; i < source.length && chunks.length < cap; i++) {
-    const ch = source[i]
-    if (ch === 0x5c) {
-      const next = source[++i]
-      if (next === 0x6e) chunks.push(0x0a)
-      else if (next === 0x72) chunks.push(0x0d)
-      else if (next === 0x74) chunks.push(0x09)
-      else if (next !== undefined) chunks.push(next)
-      continue
+  const texts: string[] = []
+  let from = 0
+  while (texts.length < LARGE_TEXT_BLOCKS) {
+    const idx = source.indexOf(key, from)
+    if (idx === -1) break
+    let i = idx + key.length
+    while (source[i] === 0x20 || source[i] === 0x09 || source[i] === 0x0a || source[i] === 0x0d) i++
+    if (source[i] !== 0x3a) { from = idx + key.length; continue }
+    i++
+    while (source[i] === 0x20 || source[i] === 0x09 || source[i] === 0x0a || source[i] === 0x0d) i++
+    if (source[i] !== 0x22) { from = i; continue }
+    const head: number[] = []
+    let tail: number[] = []
+    let cut = false
+    for (i++; i < source.length; i++) {
+      let ch = source[i]!
+      if (ch === 0x22) break
+      if (ch === 0x5c) {
+        const next = source[++i]
+        if (next === undefined) break
+        ch = next === 0x6e ? 0x0a : next === 0x72 ? 0x0d : next === 0x74 ? 0x09 : next
+      }
+      if (head.length < LARGE_TEXT_CAP) { head.push(ch); continue }
+      cut = true
+      tail.push(ch)
+      if (tail.length > 4 * LARGE_TEXT_TAIL) tail = tail.slice(-LARGE_TEXT_TAIL)
     }
-    if (ch === 0x22) break
-    chunks.push(ch)
+    from = i + 1
+    if (!cut) { texts.push(Buffer.from(head).toString('utf-8')); continue }
+    tail = tail.slice(-LARGE_TEXT_TAIL)
+    // Start the tail on a character, not inside one.
+    let start = 0
+    while (start < tail.length && (tail[start]! & 0xc0) === 0x80) start++
+    texts.push(`${Buffer.from(head).toString('utf-8')}\n${Buffer.from(tail.slice(start)).toString('utf-8')}`)
   }
-  return Buffer.from(chunks).toString('utf-8')
+  return texts
 }
 
 function countFirstJsonText(source: Buffer): number {
@@ -610,8 +753,11 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
   const isFileItem = compactItemType === 'FileChange'
   const itemIdWindow = isSearchItem || isFileItem ? getRawPayloadItemFieldWindow(line, 'id') : undefined
   const itemKindWindow = isSearchItem ? getRawPayloadItemFieldWindow(line, 'kind') : undefined
+  const itemActionWindow = isSearchItem ? getRawPayloadItemFieldWindow(line, 'action') : undefined
+  const compactItemAction = itemActionWindow ? getRawJsonStringField(itemActionWindow, 'type') : undefined
   const compactItemId = itemIdWindow ? getRawJsonStringField(itemIdWindow, 'id') : undefined
   const compactItemKind = itemKindWindow ? getRawJsonStringField(itemKindWindow, 'kind') : undefined
+  const compactItemHasResults = compactItemType === 'Extension' && rawPayloadItemFieldIsArray(line, 'results')
   // An MCP item's server and tool, and the first file a file change names,
   // sit ahead of its arguments, results and file contents.
   const itemServerWindow = isMcpItem ? getRawPayloadItemFieldWindow(line, 'server') : undefined
@@ -624,6 +770,8 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
       type: compactItemType,
       ...(compactItemId ? { id: compactItemId } : {}),
       ...(compactItemKind ? { kind: compactItemKind } : {}),
+      ...(compactItemAction ? { action: { type: compactItemAction } } : {}),
+      ...(compactItemHasResults ? { results: [] } : {}),
       ...(compactItemServer ? { server: compactItemServer } : {}),
       ...(compactItemTool ? { tool: compactItemTool } : {}),
       ...(changedFiles?.length ? { changes: Object.fromEntries(changedFiles.map(file => [file, {}])) } : {}),
@@ -634,6 +782,10 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
   )
   const nativeIdWindow = isNativeResponseTool ? getRawPayloadFieldWindow(line, 'id') : undefined
   const nativeCallIdWindow = isNativeResponseTool ? getRawPayloadFieldWindow(line, 'call_id') : undefined
+  const nativeActionWindow = isNativeResponseTool ? getRawPayloadFieldWindow(line, 'action') : undefined
+  const nativeStatusWindow = isNativeResponseTool && payloadType === 'web_search_call' ? getRawPayloadFieldWindow(line, 'status', 256) : undefined
+  const compactStatus = nativeStatusWindow ? getRawJsonStringField(nativeStatusWindow, 'status') : undefined
+  const compactAction = nativeActionWindow ? getRawJsonStringField(nativeActionWindow, 'type') : undefined
   const compactId = nativeIdWindow ? getRawJsonStringField(nativeIdWindow, 'id') : undefined
   const compactCallId = isNativeResponseTool
     ? nativeCallIdWindow ? getRawJsonStringField(nativeCallIdWindow, 'call_id') : undefined
@@ -644,10 +796,18 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
   const invocation = getRawInvocation(pHead) ?? getRawInvocation(timingTail)
   const payloadStart = getRawPayloadObjectStart(line)
 
+  const ordinalWindow = getRawObjectFieldWindow(line, 0, 'ordinal', 64)
+  const ordinal = ordinalWindow ? getRawJsonNumberField(ordinalWindow, 'ordinal') : undefined
+  const historyStartWindow = type === 'session_meta' ? getRawPayloadFieldWindow(line, 'subagent_history_start_ordinal', 128) : undefined
   const entry: CodexEntry = {
     type,
     timestamp: getRawJsonStringField(head, 'timestamp'),
+    ...(ordinal !== undefined ? { ordinal } : {}),
     payload: {
+      ...(type === 'session_meta' ? {
+        history_mode: payloadString('history_mode'),
+        subagent_history_start_ordinal: historyStartWindow ? getRawJsonNumberField(historyStartWindow, 'subagent_history_start_ordinal') : undefined,
+      } : {}),
       type: payloadType,
       id: compactId ?? (type === 'session_meta' ? payloadString('id') : undefined),
       role,
@@ -659,6 +819,12 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
       parent_thread_id: type === 'session_meta'
         ? getRawJsonStringField(getRawPayloadFieldWindow(line, 'source') ?? '', 'parent_thread_id')
         : undefined,
+      ...(type === 'session_meta' ? {
+        thread_source: payloadString('thread_source'),
+        cli_version: payloadString('cli_version'),
+        ...(rawPayloadFieldIsSet(line, 'history_base') ? { history_base: true } : {}),
+        source: { subagent: { other: getRawJsonStringField(getRawPayloadFieldWindow(line, 'source') ?? '', 'other') } },
+      } : {}),
       model: compactModel,
       name: payloadString('name'),
       namespace: type === 'response_item' && payloadType === 'function_call'
@@ -666,6 +832,11 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
         : undefined,
       toolInput: type === 'response_item' && payloadType === 'custom_tool_call' ? compactToolInput(line) : undefined,
       item: compactItem,
+      ...(compactAction ? { action: { type: compactAction } } : {}),
+      ...(compactStatus ? { status: compactStatus } : {}),
+      ...(type === 'response_item' && payloadType === 'configuration_update'
+        ? { reasoning: { effort: getRawJsonStringField(getRawPayloadFieldWindow(line, 'reasoning') ?? '', 'effort') } }
+        : {}),
       invocation,
       call_id: compactCallId,
       turn_id: getRawJsonStringField(pHead, 'turn_id'),
@@ -697,13 +868,51 @@ function parseCodexLine(line: string | Buffer): CodexEntry | null {
     },
   }
 
-  if (type === 'response_item' && payloadType === 'message' && role === 'user') {
-    entry.payload!.content = [{ type: 'input_text', text: extractFirstJsonText(line) }]
+  if (type === 'response_item' && ((payloadType === 'message' && role === 'user') || payloadType === 'agent_message')) {
+    entry.payload!.content = extractJsonTexts(line).map(text => ({ type: 'input_text', text }))
   } else if (type === 'response_item' && payloadType === 'message' && role === 'assistant') {
     entry.payload!.content = [{ type: 'output_text', text: 'x'.repeat(Math.min(countFirstJsonText(line), LARGE_TEXT_CAP)) }]
   }
 
   return entry
+}
+
+/// Whether the timestamp burst after a child rollout's meta line is history
+/// copied from its parent. A helper spawned without history, and a fork that
+/// wrote no copy, open with their own lines, and those must count. A copy
+/// opens with the parent's session_meta line (newer builds) or with the
+/// parent's own records: the first usage record of the burst is one the
+/// parent file holds. A burst with no usage record copied nothing that is
+/// priced. A parent with usage records, none before the child started, had
+/// none to copy, so the burst is the child's own. Where the parent holds no
+/// usage record at all, is missing (it may have been deleted after the child
+/// copied it, and its own parent may still be counted), cannot be read now,
+/// or the file ends inside the burst, there is nothing to tell by, and the
+/// burst stays a copy as before: an undercount at worst, never a double count.
+async function codexBurstIsCopy(path: string, threadId: string, state: CodexForkReplayState, parentIndex: () => Promise<CodexParentReplayIndex | null>): Promise<boolean> {
+  const burst = { ...state }
+  let sawMeta = false
+  for await (const raw of readSessionLines(path, undefined, { largeLineAsBuffer: true })) {
+    const entry = parseCodexLine(raw)
+    if (!entry) continue
+    if (!sawMeta) { sawMeta = entry.type === 'session_meta'; continue }
+    if (entry.type === 'session_meta') {
+      const id = entry.payload?.id ?? entry.payload?.session_id
+      if (id && id !== threadId) return true
+      continue
+    }
+    if (!isCodexForkReplay(burst, entry.timestamp)) return false
+    const responseId = entry.type === 'token_usage_record' ? entry.payload?.response_id : undefined
+    const info = entry.type === 'event_msg' && entry.payload?.type === 'token_count' ? entry.payload.info : undefined
+    const identity = typeof responseId === 'string' && responseId ? codexReplayResponseIdentity(responseId)
+      : info ? codexReplayUsageIdentity(info)
+      : undefined
+    if (identity === undefined) continue
+    const index = await parentIndex()
+    if (!index) return true
+    return index.usageIdentities.has(identity)
+  }
+  return true
 }
 
 async function discoverSessionFile(filePath: string): Promise<SessionSource | null> {
@@ -804,6 +1013,50 @@ function resolveModel(info: CodexEntry['payload'], sessionModel?: string): strin
   return firstModelString(info?.model, info?.model_name, info?.info?.model, info?.info?.model_name, sessionModel) ?? 'gpt-5'
 }
 
+/// Whether a `cli_version` such as `0.166.0-alpha.3` is at least major.minor.
+function codexBuildAtLeast(version: unknown, major: number, minor: number): boolean {
+  if (typeof version !== 'string') return false
+  const match = /^(\d+)\.(\d+)\./.exec(version)
+  if (!match) return false
+  const [maj, min] = [Number(match[1]), Number(match[2])]
+  return maj > major || (maj === major && min >= minor)
+}
+
+/// A response id names one API response wherever it is recorded: a reviewer's
+/// rollout and its parent's both record the reviewer's responses, under keys
+/// with different thread prefixes. Every response-keyed call also claims this
+/// thread-free alias, so either file counts it once, while the call itself
+/// keeps the key 0.9.29 gave it (keys are what sync pushes).
+const codexResponseKey = (responseId: string): string => `codex:response:${responseId}`
+export function codexDedupAlias(key: string): string | undefined {
+  const match = /^codex:([^:]+):response:(.+)$/.exec(key)
+  return match && match[1] !== 'response' ? codexResponseKey(match[2]!) : undefined
+}
+
+/// Tokens and cost of one response's usage, normalized the way every Codex
+/// call is: cached input carved out of input, cache writes billed only where
+/// the pricing source publishes a rate, reasoning inside output.
+function priceCodexUsage(model: string, timestamp: string, usage: CodexTokenUsage, speed: 'standard' | 'fast') {
+  const inputTokens = usage.input_tokens ?? 0
+  const cachedInputTokens = usage.cached_input_tokens ?? 0
+  const outputTokens = usage.output_tokens ?? 0
+  const reasoningTokens = usage.reasoning_output_tokens ?? 0
+  const uncachedInputTokens = Math.max(0, inputTokens - cachedInputTokens)
+  const cacheWriteInputTokens = Math.max(0, Math.min(usage.cache_write_input_tokens ?? 0, uncachedInputTokens))
+  const pricingModel = pricingModelAt(model, timestamp)
+  const cacheCreationInputTokens = cacheWriteInputTokens > 0 && getModelCosts(pricingModel)?.cacheWriteCostIsExplicit ? cacheWriteInputTokens : 0
+  const billedInputTokens = uncachedInputTokens - cacheCreationInputTokens
+  return {
+    inputTokens: billedInputTokens,
+    outputTokens,
+    cacheCreationInputTokens,
+    cacheReadInputTokens: cachedInputTokens,
+    cachedInputTokens,
+    reasoningTokens,
+    costUSD: calculateCost(pricingModel, billedInputTokens, billableOutputTokens('codex', outputTokens, reasoningTokens), cacheCreationInputTokens, cachedInputTokens, 0, speed, 0, 'codex'),
+  }
+}
+
 function isValidCodexTokenUsage(value: unknown): value is CodexTokenUsage {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const usage = value as Record<string, unknown>
@@ -832,6 +1085,11 @@ type CodexResumeState = {
   threadId?: string
   sessionCwd?: string
   forkedFromId: string
+  /// The thread and session ids dedup keys are built from, as 0.9.29 read
+  /// them: from the last session_meta line, copied ones included. Required: a
+  /// state without them cannot rebuild the keys, so its file is read whole.
+  keyThread: string
+  keySessionId: string
   forkReplayState?: CodexForkReplayState
   prevCumulativeTotal: number | null
   /// Counter restarts seen so far; keys a repeated cumulative state after one.
@@ -867,6 +1125,22 @@ type CodexResumeState = {
   /// attribution after an append resume or a task-boundary checkpoint.
   pendingNativeToolEvents?: CodexPendingNativeToolEvent[]
   nativeToolEventIdentities?: string[]
+  /// Web searches not yet priced on a call. Optional so older states decode.
+  pendingWebSearches?: number
+  /// A paginated helper's copy boundary, whether a line at or past it has been
+  /// read, and whether the first turn still waits for its spawn prompt.
+  historyStartOrdinal?: number
+  historyBoundaryReached?: boolean
+  awaitSpawnPrompt?: boolean
+  /// The rollout of a reviewer (guardian) thread, whose responses its parent
+  /// may also record. Optional so older states decode.
+  reviewerRollout?: boolean
+  /// The boundary decides copied lines from the first line on (Codex 0.156+
+  /// helpers, whose meta line comes first). Optional so older states decode.
+  historyFromStart?: boolean
+  /// Level the latest turn_context recorded, which a successful compaction
+  /// restores after a mid-turn update. Optional so older states decode.
+  effortBase?: string | null
   /// Optional so a resume state written before skills attribution existed still
   /// decodes (isResumeState does not require it); absent reads as "no skills".
   pendingSkills?: string[]
@@ -936,6 +1210,8 @@ function isResumeState(value: unknown): value is CodexResumeState {
   return typeof v['sessionId'] === 'string'
     && (v['threadId'] === undefined || typeof v['threadId'] === 'string')
     && typeof v['forkedFromId'] === 'string'
+    && typeof v['keyThread'] === 'string'
+    && typeof v['keySessionId'] === 'string'
     && (v['forkReplayState'] === undefined || isCodexForkReplayState(v['forkReplayState']))
     && (v['prevCumulativeTotal'] === null || typeof v['prevCumulativeTotal'] === 'number')
     && (v['restartEpoch'] === undefined || typeof v['restartEpoch'] === 'number')
@@ -965,6 +1241,13 @@ function isResumeState(value: unknown): value is CodexResumeState {
     && Array.isArray(pendingToolSequence)
     && validPendingNativeToolEvents
     && (nativeToolEventIdentities === undefined || (Array.isArray(nativeToolEventIdentities) && nativeToolEventIdentities.every(id => typeof id === 'string')))
+    && (v['pendingWebSearches'] === undefined || (typeof v['pendingWebSearches'] === 'number' && Number.isInteger(v['pendingWebSearches']) && v['pendingWebSearches'] >= 0))
+    && (v['historyStartOrdinal'] === undefined || (typeof v['historyStartOrdinal'] === 'number' && Number.isInteger(v['historyStartOrdinal'])))
+    && (v['historyBoundaryReached'] === undefined || typeof v['historyBoundaryReached'] === 'boolean')
+    && (v['awaitSpawnPrompt'] === undefined || typeof v['awaitSpawnPrompt'] === 'boolean')
+    && (v['reviewerRollout'] === undefined || typeof v['reviewerRollout'] === 'boolean')
+    && (v['historyFromStart'] === undefined || typeof v['historyFromStart'] === 'boolean')
+    && (v['effortBase'] === undefined || v['effortBase'] === null || typeof v['effortBase'] === 'string')
     && typeof v['pendingUserMessage'] === 'string'
     && (v['pendingEstChars'] === undefined || typeof v['pendingEstChars'] === 'number')
     && (v['legacyTurnId'] === undefined || typeof v['legacyTurnId'] === 'string')
@@ -996,11 +1279,20 @@ export type CodexCacheWrite = {
 function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { write?: CodexCacheWrite }): SessionParser {
   return {
     async *parse(): AsyncGenerator<ParsedProviderCall> {
+      const claimed = (key: string): boolean => {
+        const alias = codexDedupAlias(key)
+        return seenKeys.has(key) || (alias !== undefined && seenKeys.has(alias))
+      }
+      const claim = (key: string): void => {
+        seenKeys.add(key)
+        const alias = codexDedupAlias(key)
+        if (alias !== undefined) seenKeys.add(alias)
+      }
       const hit = capture ? null : await readCachedCodexResults(source.path)
       if (hit?.kind === 'exact') {
         for (const call of hit.calls) {
-          if (seenKeys.has(call.deduplicationKey)) continue
-          seenKeys.add(call.deduplicationKey)
+          if (claimed(call.deduplicationKey)) continue
+          claim(call.deduplicationKey)
           yield call
         }
         return
@@ -1017,6 +1309,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       let threadId = resume?.state.threadId ?? sessionId
       let sessionCwd: string | undefined = resume?.state.sessionCwd
       let forkedFromId = resume?.state.forkedFromId ?? ''
+      let keyThread = resume?.state.keyThread ?? (forkedFromId || threadId)
+      let keySessionId = resume?.state.keySessionId ?? sessionId
       let forkReplayState = resume?.state.forkReplayState ? { ...resume.state.forkReplayState } : undefined
       // What the parent rollout recorded before the fork. Usage records use
       // their conservative replay anchor; native items use exact ID membership.
@@ -1024,11 +1318,30 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       let parentReplay: Set<string> | null | undefined
       let parentNativeReplay: Set<string> | null | undefined
       let parentReplayAnchored = false
+      // Paginated helpers name where their own history starts. Codex 0.156+
+      // writes it as the ordinal of the first own line, so with the meta line
+      // first every line below it is copied. Older builds wrote the line count
+      // of the whole file, own calls included: there the field is used only
+      // once a line at or past it is read, and the timestamp rule decides
+      // before that.
+      let historyStartOrdinal: number | undefined = resume?.state.historyStartOrdinal
+      let historyFromStart = resume?.state.historyFromStart ?? false
+      let sawEntry = resume !== null
+      let historyBoundaryReached = resume?.state.historyBoundaryReached ?? false
+      let awaitSpawnPrompt = resume?.state.awaitSpawnPrompt ?? false
+      let sawSessionMeta = resume !== null && resume.state.sessionId !== ''
+      // A reviewer's responses can also reach its parent's rollout; both key
+      // them by response id alone so either file counts each one once.
+      let reviewerRollout = resume?.state.reviewerRollout ?? false
+      // The parent's index, read once per rollout: the copy check at the meta
+      // line and the replay masking share it.
+      let parentIndexLoad: Promise<CodexParentReplayIndex | null> | undefined
+      const parentIndex = (): Promise<CodexParentReplayIndex | null> => parentIndexLoad ??= forkedFromId && forkReplayState
+        ? loadCodexParentReplayIndex(source.path, forkedFromId, forkReplayState.startedAtMs)
+        : Promise.resolve(null)
       const loadParentReplay = async (): Promise<void> => {
         if (parentReplay !== undefined) return
-        const index = forkedFromId && forkReplayState
-          ? await loadCodexParentReplayIndex(source.path, forkedFromId, forkReplayState.startedAtMs)
-          : null
+        const index = await parentIndex()
         parentReplay = index?.usageIdentities.size ? index.usageIdentities : null
         parentNativeReplay = index?.nativeIdentities ?? null
       }
@@ -1070,6 +1383,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       let effortContext: [string | null, string | null, string | null] | undefined = resume?.state.effortContext
         ? [...resume.state.effortContext] as [string | null, string | null, string | null]
         : undefined
+      let effortBase: string | null = resume?.state.effortBase !== undefined ? resume.state.effortBase : effortContext?.[2] ?? null
       const effortContexts = new Map<string, [string | null, string | null]>(
         resume?.state.effortContexts
           ? Object.entries(resume.state.effortContexts).map(([k, pair]) => [k, [...pair] as [string | null, string | null]])
@@ -1093,6 +1407,13 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         ? resume.state.pendingNativeToolEvents.map(event => ({ ...event }))
         : []
       const nativeToolEventIdentities = new Set(resume?.state.nativeToolEventIdentities ?? [])
+      // Searches since the last call, priced on the next one (or, written
+      // after a task's last call, on that call).
+      let pendingWebSearches = resume?.state.pendingWebSearches ?? 0
+      // Searches are priced only where the pricing source publishes a price
+      // for the call's model; elsewhere they stay tool use.
+      const pricedSearches = (pricingModel: string, searches: number): number =>
+        searches > 0 && getModelCosts(pricingModel)?.webSearchCostIsExplicit ? searches : 0
       let afterSearchItem = false
       let pendingSkills: string[] = resume?.state.pendingSkills ? [...resume.state.pendingSkills] : []
       // Attribution names already emitted from a `response_item` tool call.
@@ -1104,7 +1425,9 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       // makes repeats of the same call line up one-for-one. The response item is
       // always written first (the model requests the call, the item completes
       // it), so the item side only ever cancels an attribution, never adds a
-      // duplicate.
+      // duplicate. Both shapes of one call sit in one task, so the counts
+      // start over at each task start, which is also where a resumed parse
+      // starts: nothing carries over to save.
       const itemDedup = new Map<string, number>()
       const claimItem = (name: string, viaItem: boolean): boolean => {
         const pending = itemDedup.get(name) ?? 0
@@ -1112,6 +1435,17 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         if (pending === 0) return true
         itemDedup.set(name, pending - 1)
         return false
+      }
+      // The same for an MCP call's `mcp_tool_call_end` event: a call already
+      // counted from its request or its item ends with one, and only an end
+      // with neither counts on its own.
+      const endDedup = new Map<string, number>()
+      const claimEnd = (name: string): void => { endDedup.set(name, (endDedup.get(name) ?? 0) + 1) }
+      const endIsRepeat = (name: string): boolean => {
+        const pending = endDedup.get(name) ?? 0
+        if (pending === 0) return false
+        endDedup.set(name, pending - 1)
+        return true
       }
 
       /// The single classification pipeline every Codex shell-command shape
@@ -1162,7 +1496,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             pendingToolSequence.push([step])
             continue
           }
-          if (kind.startsWith('mcp__')) claimItem(kind, false)
+          if (kind.startsWith('mcp__')) { claimItem(kind, false); claimEnd(kind) }
           pendingToolSequence.push([{ tool: kind }])
         }
         if (!counted && !kinds.includes('stdin')) {
@@ -1174,6 +1508,10 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       /// A task that carries its id is one turn. A prompt left over from the
       /// previous task stays as a fallback until this task's own arrives;
       /// wrapper text written before the first task never becomes one.
+      // The last user message read before any task id, whole and as typed.
+      // When a task follows, its prompt is the typed part only: the same
+      // message can carry AGENTS.md or session context first.
+      let preTaskMessage: { joined: string; prompt: string } | undefined
       const beginTaskTurn = (taskId: unknown): void => {
         if (typeof taskId === 'string' && taskId && taskId.length <= 512) {
           taskTurnBase = `${sessionId}:${taskId}`
@@ -1181,20 +1519,47 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           taskSubTurn = 0
           turnHasCall = false
           turnPromptSeen = false
-          if (isCodexWrapperText(pendingUserMessage)) pendingUserMessage = ''
+          if (preTaskMessage && pendingUserMessage === preTaskMessage.joined) pendingUserMessage = preTaskMessage.prompt
+          else if (isCodexWrapperText(pendingUserMessage)) pendingUserMessage = ''
+          preTaskMessage = undefined
         } else {
           taskTurnBase = undefined
         }
       }
 
+      // Web search records by identity, so a later record of the same search
+      // (a status change, or the item a call record repeats) can settle its
+      // price: the latest call status wins, and a completed search is priced
+      // once. The latest search item also stands for an id-less mirror.
+      const searchEvents = new Map<string, CodexPendingNativeToolEvent>()
+      let lastSearchItemEvent: CodexPendingNativeToolEvent | undefined
+      const unpriceSearch = (pending: CodexPendingNativeToolEvent | undefined): void => {
+        if (!pending?.search || !pendingNativeToolEvents.includes(pending)) return
+        delete pending.search
+        if (pendingWebSearches > 0) pendingWebSearches--
+      }
+      const priceSearch = (pending: CodexPendingNativeToolEvent | undefined): void => {
+        if (!pending || pending.search || !pendingNativeToolEvents.includes(pending)) return
+        pending.search = true
+        pendingWebSearches++
+      }
       const attributeNativeToolEvent = (event: CodexNativeToolEvent): void => {
-        if (event.identity && nativeToolEventIdentities.has(event.identity)) return
+        if (event.identity && nativeToolEventIdentities.has(event.identity)) {
+          // Only a call record carries a status; an item never changes it.
+          if (event.completed === true && event.search) priceSearch(searchEvents.get(event.identity))
+          else if (event.completed === false) unpriceSearch(searchEvents.get(event.identity))
+          return
+        }
         if (event.identity) nativeToolEventIdentities.add(event.identity)
         const toolIndex = pendingTools.length
         const sequenceIndex = pendingToolSequence.length
         pendingTools.push(event.tool)
         pendingToolSequence.push([{ tool: event.tool }])
-        pendingNativeToolEvents.push({ tool: event.tool, toolIndex, sequenceIndex })
+        const pending: CodexPendingNativeToolEvent = { tool: event.tool, toolIndex, sequenceIndex, ...(event.search ? { search: true as const } : {}) }
+        pendingNativeToolEvents.push(pending)
+        if (event.search) pendingWebSearches++
+        if (event.tool === 'WebSearch' && event.identity) searchEvents.set(event.identity, pending)
+        if (event.searchItem && event.search) lastSearchItemEvent = pending
       }
       let pendingUserMessage = resume?.state.pendingUserMessage ?? ''
       let pendingEstChars = resume?.state.pendingEstChars ?? pendingUserMessage.length
@@ -1229,8 +1594,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       // same cross-provider dedup a full decode would have applied to them.
       if (resume) {
         for (const call of resume.calls) {
-          if (seenKeys.has(call.deduplicationKey)) continue
-          seenKeys.add(call.deduplicationKey)
+          if (claimed(call.deduplicationKey)) continue
+          claim(call.deduplicationKey)
           results.push(call)
         }
       }
@@ -1240,6 +1605,10 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       // decodes in agreement instead of back-patching already-emitted calls.
       // Bounded by one task's calls; flushed at the next task_started and at EOF.
       let pendingTaskCalls: ParsedProviderCall[] = []
+      // Reviewer responses of the open task. They carry no prompt, and a turn
+      // takes the prompt of its first call, so they follow the task's own
+      // calls. Flushed with them; empty at every resume point.
+      let pendingReviewCalls: ParsedProviderCall[] = []
       // Null-info ping estimates. Measured usage later in the same turn and
       // task replaces all of them, so the turn is measured calls only.
       let pingEstimates: ParsedProviderCall[] = []
@@ -1257,6 +1626,15 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       const attachPendingNativeToolEvents = (target: ParsedProviderCall | undefined): void => {
         if (!target || pendingNativeToolEvents.length === 0) return
         const ordered = [...pendingNativeToolEvents].sort((a, b) => a.sequenceIndex - b.sequenceIndex)
+        const searches = Math.min(pendingWebSearches, ordered.filter(event => event.search).length)
+        if (searches > 0) {
+          pendingWebSearches -= searches
+          const priced = pricedSearches(pricingModelAt(target.model, target.timestamp), searches)
+          if (priced > 0) {
+            target.webSearchRequests += priced
+            target.costUSD += calculateCost(pricingModelAt(target.model, target.timestamp), 0, 0, 0, 0, priced, target.speed, 0, 'codex')
+          }
+        }
         target.tools.push(...ordered.map(event => event.tool))
         target.toolSequence = [
           ...(target.toolSequence ?? []),
@@ -1278,6 +1656,14 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         const outputTokens = usage.output_tokens ?? 0
         const reasoningTokens = usage.reasoning_output_tokens ?? 0
         const totalTokens = inputTokens + cachedInputTokens + outputTokens + reasoningTokens
+        // A record with empty counters prices nothing, even when the running
+        // total jumped past it. Codex writes one after it recounts the context
+        // (compaction, a cut of the history) and when the context window
+        // overflows. On real rollouts every jump of the first kind comes at a
+        // turn start, before any response, and equals the usage of turns cut
+        // from this file that another rollout still holds (the parent's calls
+        // after a fork point, or the fork taken before a cut), so pricing it
+        // would count those calls twice. An overflow resets the total.
         if (totalTokens === 0) return
 
         const ests = pingEstimates.filter(est => estimateBasis.get(est)?.turn === legacyTurnId && pendingTaskCalls.includes(est))
@@ -1295,9 +1681,17 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             pendingLocAdded += est.locAdded ?? 0
             pendingLocRemoved += est.locRemoved ?? 0
             pendingEditFailed += est.editFailed ?? 0
+            pendingWebSearches += est.webSearchRequests
           }
         }
-        if (seenKeys.has(dedupKey)) return
+        if (claimed(dedupKey)) {
+          // The response was counted from another rollout, with the searches
+          // that led to it. They leave with it, or the next new call of this
+          // file would price them a second time.
+          pendingWebSearches = 0
+          pendingNativeToolEvents = pendingNativeToolEvents.filter(event => event.tool !== 'WebSearch')
+          return
+        }
 
         // OpenAI includes cached tokens inside input_tokens; Anthropic does not.
         // Normalize to Anthropic semantics: inputTokens = non-cached only.
@@ -1319,7 +1713,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           ? cacheWriteInputTokens
           : 0
         const billedInputTokens = uncachedInputTokens - billedCacheWriteTokens
-        seenKeys.add(dedupKey)
+        claim(dedupKey)
 
         // Reasoning tokens are already inside output_tokens, so they are NOT
         // added here. The cache-rehydration twin of this line lives in
@@ -1328,13 +1722,14 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         // #1616: a turn running under the priority service tier (Codex's Fast
         // speed setting) bills at the priority rates via the fast multiplier.
         const speed = speedForServiceTier(serviceTier)
+        const webSearchRequests = pricedSearches(pricingModel, pendingWebSearches)
         const costUSD = calculateCost(
           pricingModel,
           billedInputTokens,
           billableOutputTokens('codex', outputTokens, reasoningTokens),
           billedCacheWriteTokens,
           cachedInputTokens,
-          0,
+          webSearchRequests,
           speed,
           0,
           'codex',
@@ -1349,7 +1744,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           cacheReadInputTokens: cachedInputTokens,
           cachedInputTokens,
           reasoningTokens,
-          webSearchRequests: 0,
+          webSearchRequests,
           costUSD,
           tools: pendingTools,
           bashCommands: [],
@@ -1370,10 +1765,12 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         })
         taskGeneratedTokens += billableOutputTokens('codex', outputTokens, reasoningTokens)
         turnHasCall = true
+        awaitSpawnPrompt = false
 
         pendingTools = []
         pendingToolSequence = []
         pendingNativeToolEvents = []
+        pendingWebSearches = 0
         pendingSkills = []
         pendingUserMessage = ''
         pendingEstChars = 0
@@ -1402,9 +1799,35 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         sawAnyLine = true
         const entry = parseCodexLine(rawLine)
         if (!entry) continue
+        const firstEntry = !sawEntry
+        sawEntry = true
 
         if (entry.type === 'session_meta') {
+          // The first session_meta is the rollout's own. A later one naming
+          // another thread is a copy: a fork, sub-agent or reviewer keeps its
+          // parent's meta line in the history it copies, and that must not
+          // turn the rollout into its parent (a reviewer would key its
+          // responses per thread and bill them a second time).
+          const metaThreadId = entry.payload?.id ?? entry.payload?.session_id
+          // Dedup keys follow every start line, copied ones included, exactly
+          // as 0.9.29 read them: a key that moved would be synced again.
+          keySessionId = entry.payload?.session_id ?? rolloutStem(basename(source.path))
+          keyThread = entry.payload?.forked_from_id
+            || entry.payload?.parent_thread_id
+            || entry.payload?.source?.subagent?.thread_spawn?.parent_thread_id
+            || (entry.payload?.id ?? entry.payload?.session_id ?? keySessionId)
+          if (sawSessionMeta && metaThreadId && metaThreadId !== threadId) continue
+          if (!sawSessionMeta) {
+            sawSessionMeta = true
+            const start = entry.payload?.subagent_history_start_ordinal
+            if (entry.payload?.history_mode === 'paginated' && typeof entry.ordinal === 'number'
+              && typeof start === 'number' && Number.isInteger(start) && start > entry.ordinal) {
+              historyStartOrdinal = start
+              historyFromStart = firstEntry && codexBuildAtLeast(entry.payload.cli_version, 0, 156)
+            }
+          }
           sessionId = entry.payload?.session_id ?? rolloutStem(basename(source.path))
+          reviewerRollout = entry.payload?.thread_source === 'guardian_review' || entry.payload?.source?.subagent?.other === 'guardian'
           // `id` is the thread UUID a fork names in `forked_from_id` (older
           // rollouts carry only `id`). Dedup keys use it so a fork's replayed
           // history collides with the parent's own records.
@@ -1425,8 +1848,16 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           parentReplay = undefined
           parentNativeReplay = undefined
           parentReplayAnchored = false
+          parentIndexLoad = undefined
           if (forkedFromId) {
             forkReplayState = startCodexForkReplay(entry.timestamp)
+            // Newer helpers mark the copy by ordinal, and a history base names
+            // it; otherwise the burst is a copy only if it opens like one.
+            // Read once, at the rollout's own first line.
+            if (forkReplayState && firstEntry && !historyFromStart && entry.payload?.history_base == null
+              && !await codexBurstIsCopy(source.path, threadId, forkReplayState, parentIndex)) {
+              forkReplayState = { ...forkReplayState, active: false }
+            }
             // Byte identity only collapses consecutive records inside one
             // stream. A fork's first real no-cumulative request may have the
             // same token breakdown as its last copied parent request.
@@ -1452,13 +1883,26 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           if (Number.isFinite(ctxAt)) taskActiveStartedAt = ctxAt
         }
 
-        const isForkReplay = isCodexForkReplay(forkReplayState, entry.timestamp)
+        // From the first line at or past a paginated helper's boundary on,
+        // every line is its own: the copy ended there, whatever the timestamps.
+        const pastHistoryBoundary = historyStartOrdinal !== undefined && typeof entry.ordinal === 'number' && entry.ordinal >= historyStartOrdinal
+        if (pastHistoryBoundary && !historyBoundaryReached) {
+          historyBoundaryReached = true
+          awaitSpawnPrompt = true
+          if (forkReplayState) forkReplayState = { ...forkReplayState, active: false }
+        }
+        const isForkReplay = pastHistoryBoundary ? false
+          : historyFromStart && typeof entry.ordinal === 'number' ? true
+          : isCodexForkReplay(forkReplayState, entry.timestamp)
         const nativeEvent = nativeToolEvent(entry)
         // Codex builds of May 2026 follow each item_completed WebSearch with an
         // id-less web_search_call repeating its action: the same search.
         const searchMirror = afterSearchItem && entry.type === 'response_item' && nativeEvent?.tool === 'WebSearch' && !nativeEvent.identity
         afterSearchItem = entry.type === 'event_msg' && nativeEvent?.tool === 'WebSearch'
-        if (searchMirror) continue
+        if (searchMirror) {
+          if (nativeEvent.completed === false) unpriceSearch(lastSearchItemEvent)
+          continue
+        }
 
         if (nativeEvent && isForkReplay && await isParentNativeReplay(nativeEvent.identity)) continue
 
@@ -1470,6 +1914,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           const ctxTurnId = typeof entry.payload.turn_id === 'string' && entry.payload.turn_id && entry.payload.turn_id.length <= 512 ? entry.payload.turn_id : null
           const ctxLevel = codexRecordedEffort(entry.payload) ?? null
           effortContext = [ctxTurnId, entry.payload.model, ctxLevel]
+          effortBase = ctxLevel
           if (ctxTurnId) {
             effortContexts.delete(ctxTurnId)
             effortContexts.set(ctxTurnId, [entry.payload.model, ctxLevel])
@@ -1478,6 +1923,33 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
               if (oldest === undefined) break
               effortContexts.delete(oldest)
             }
+          }
+          continue
+        }
+
+        // A reasoning effort chosen mid-turn applies to the calls after it, in
+        // the turn the latest context opened, until the next update or a
+        // successful compaction. An update naming no known level leaves the
+        // level as it was; one copied with a parent's history is the parent's.
+        if (entry.type === 'response_item' && entry.payload?.type === 'configuration_update') {
+          if (isForkReplay) continue
+          const effort = entry.payload.reasoning?.effort
+          const level = typeof effort === 'string' ? codexRecordedEffort({ effort }) : undefined
+          if (level) {
+            const [ctxTurnId, ctxModel] = effortContext ?? [null, sessionModel ?? null]
+            effortContext = [ctxTurnId, ctxModel, level]
+            if (ctxTurnId && ctxModel !== null) effortContexts.set(ctxTurnId, [ctxModel, level])
+          }
+          continue
+        }
+
+        // A successful compaction retires mid-turn updates: the next requests
+        // run at the level the step itself selected, which its context records.
+        if (entry.type === 'compacted') {
+          if (!isForkReplay && effortContext) {
+            const [ctxTurnId, ctxModel] = effortContext
+            effortContext = [ctxTurnId, ctxModel, effortBase]
+            if (ctxTurnId && ctxModel !== null && effortContexts.has(ctxTurnId)) effortContexts.set(ctxTurnId, [ctxModel, effortBase])
           }
           continue
         }
@@ -1549,8 +2021,9 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           // Emit the previous task. If it never reached task_complete its timing
           // fields simply stay unset, matching the un-buffered behaviour.
           attachPendingNativeToolEvents(pendingTaskCalls.at(-1))
-          results.push(...pendingTaskCalls)
+          results.push(...pendingTaskCalls, ...pendingReviewCalls)
           pendingTaskCalls = []
+          pendingReviewCalls = []
           pingEstimates = []
           taskGeneratedTokens = 0
           taskToolIntervals = []
@@ -1560,6 +2033,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           openToolStarts.clear()
           pathlessEdits = []
           directEditCallIds.clear()
+          itemDedup.clear()
+          endDedup.clear()
           beginTaskTurn(entry.payload.turn_id)
           // Everything decoded so far is now in `results` and the per-task
           // accumulators are empty: a clean restart point for an appended tail.
@@ -1571,6 +2046,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             threadId,
             ...(sessionCwd !== undefined ? { sessionCwd } : {}),
             forkedFromId,
+            keyThread,
+            keySessionId,
             ...(forkReplayState ? { forkReplayState: { ...forkReplayState } } : {}),
             prevCumulativeTotal,
             restartEpoch,
@@ -1588,6 +2065,11 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             pendingToolSequence: [...pendingToolSequence],
             pendingNativeToolEvents: pendingNativeToolEvents.map(event => ({ ...event })),
             nativeToolEventIdentities: [...nativeToolEventIdentities],
+            ...(pendingWebSearches > 0 ? { pendingWebSearches } : {}),
+            ...(historyStartOrdinal !== undefined ? { historyStartOrdinal, historyBoundaryReached, awaitSpawnPrompt } : {}),
+            ...(reviewerRollout ? { reviewerRollout } : {}),
+            ...(historyFromStart ? { historyFromStart } : {}),
+            ...(effortContext ? { effortBase } : {}),
             pendingSkills: [...pendingSkills],
             pendingUserMessage,
             pendingEstChars,
@@ -1613,7 +2095,13 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           // Status transitions share an item identity. The first observed
           // record proves tool activity even when the rollout ends before its
           // completed status; mirrors from the item model are ignored by id.
-          attributeNativeToolEvent(nativeEvent)
+          // A search copied with a parent's history was the parent's to pay.
+          if (isForkReplay && nativeEvent.search) {
+            const { search: _copied, ...unpriced } = nativeEvent
+            attributeNativeToolEvent(unpriced)
+          } else {
+            attributeNativeToolEvent(nativeEvent)
+          }
           continue
         }
 
@@ -1643,7 +2131,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           const mapped = codexToolName(rawName, entry.payload.namespace)
           pendingTools.push(mapped)
           const call: ToolCall = { tool: mapped }
-          if (mapped.startsWith('mcp__')) claimItem(mapped, false)
+          if (mapped.startsWith('mcp__')) { claimItem(mapped, false); claimEnd(mapped) }
           const args = typeof rawArgs === 'string'
             ? (() => { try { return JSON.parse(rawArgs) as Record<string, unknown> } catch { return null } })()
             : typeof rawArgs === 'object' && rawArgs ? rawArgs as Record<string, unknown> : null
@@ -1767,8 +2255,11 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           const tool = typeof inv?.['tool'] === 'string' ? inv['tool'] as string : ''
           if (server && tool) {
             const name = `mcp__${server}__${tool}`
-            pendingTools.push(name)
-            pendingToolSequence.push([{ tool: name }])
+            if (!endIsRepeat(name)) {
+              claimItem(name, false)
+              pendingTools.push(name)
+              pendingToolSequence.push([{ tool: name }])
+            }
           }
           continue
         }
@@ -1793,6 +2284,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             if (typeof server === 'string' && server && typeof tool === 'string' && tool) {
               const name = `mcp__${server}__${tool}`
               if (claimItem(name, true)) {
+                claimEnd(name)
                 pendingTools.push(name)
                 pendingToolSequence.push([{ tool: name }])
               }
@@ -1820,6 +2312,22 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           continue
         }
 
+        // The message that spawned the helper, right past its copy boundary,
+        // is its first turn's prompt unless the turn already has one.
+        if (awaitSpawnPrompt && entry.type === 'response_item' && entry.payload?.type === 'agent_message') {
+          awaitSpawnPrompt = false
+          const texts = normalizeContentBlocks(entry.payload.content)
+            .filter(c => c.type === 'input_text')
+            .map(c => c.text ?? '')
+            .filter(Boolean)
+          const prompt = codexPromptText(texts).slice(0, 500).trim()
+          if (prompt && !turnHasCall && !turnPromptSeen) {
+            pendingUserMessage = prompt
+            turnPromptSeen = true
+          }
+          continue
+        }
+
         if (entry.type === 'response_item' && entry.payload?.type === 'message' && entry.payload?.role === 'user') {
           const texts = normalizeContentBlocks(entry.payload.content)
             .filter(c => c.type === 'input_text')
@@ -1832,6 +2340,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             if (taskTurnBase === undefined) {
               // No task id: every user-role text starts a turn and is its prompt.
               pendingUserMessage = joined
+              preTaskMessage = { joined, prompt: codexPromptText(texts).slice(0, 500) }
               currentTurnId = legacyTurnId
             } else {
               const prompt = codexPromptText(texts).slice(0, 500)
@@ -1868,9 +2377,46 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           hasTokenUsageRecord = true
 
           const dedupKey = typeof responseId === 'string' && responseId
-            ? `codex:${forkedFromId || threadId}:response:${responseId}`
+            ? `codex:${keyThread}:response:${responseId}`
             : `codex:usage-record:${JSON.stringify([source.path, tracker.lastCompleteLineOffset])}`
           accountUsage(entry, usage, dedupKey)
+          continue
+        }
+
+        // Codex 0.178+ writes every response of a reviewer (guardian) into the
+        // parent's rollout with the reviewer's model and usage. A review that
+        // keeps no rollout of its own leaves only this. It is the reviewer's
+        // call, not the parent's: it takes none of the pending tools or prompt.
+        if (entry.type === 'event_msg' && entry.payload?.type === 'raw_response_completed') {
+          if (isForkReplay) continue
+          const guardian = entry.payload.guardian
+          const usage: unknown = entry.payload.token_usage
+          const responseId = entry.payload.response_id
+          const reviewModel = guardian && typeof guardian === 'object' ? guardian.model : undefined
+          if (typeof reviewModel !== 'string' || !reviewModel || typeof responseId !== 'string' || !responseId) continue
+          if (!isValidCodexTokenUsage(usage)) continue
+          // The reviewer names this thread as its parent, so its own rollout
+          // keys the response the same way; the alias covers one that did not.
+          const dedupKey = `codex:${threadId}:response:${responseId}`
+          if (claimed(dedupKey)) continue
+          claim(dedupKey)
+          const timestamp = entry.timestamp ?? ''
+          const priced = priceCodexUsage(reviewModel, timestamp, usage, 'standard')
+          pendingReviewCalls.push({
+            provider: 'codex',
+            model: reviewModel,
+            ...priced,
+            webSearchRequests: 0,
+            tools: [],
+            bashCommands: [],
+            timestamp,
+            speed: 'standard',
+            deduplicationKey: dedupKey,
+            turnId: currentTurnId,
+            userMessage: '',
+            sessionId,
+            ...(sessionCwd ? { projectPath: sessionCwd, workingDirectory: sessionCwd } : {}),
+          })
           continue
         }
 
@@ -1895,16 +2441,17 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
 
             const model = sessionModel ?? 'gpt-5'
             const timestamp = entry.timestamp ?? ''
-            const dedupKey = `codex:${sessionId}:${timestamp}:est${estCounter++}`
+            const dedupKey = `codex:${keySessionId}:${timestamp}:est${estCounter++}`
 
-            if (seenKeys.has(dedupKey)) { pendingTools = []; pendingToolSequence = []; pendingNativeToolEvents = []; pendingSkills = []; pendingUserMessage = ''; pendingEstChars = 0; pendingOutputChars = 0; pendingLocAdded = 0; pendingLocRemoved = 0; pendingEditFailed = 0; continue }
+            if (seenKeys.has(dedupKey)) { pendingTools = []; pendingToolSequence = []; pendingNativeToolEvents = []; pendingWebSearches = 0; pendingSkills = []; pendingUserMessage = ''; pendingEstChars = 0; pendingOutputChars = 0; pendingLocAdded = 0; pendingLocRemoved = 0; pendingEditFailed = 0; continue }
             seenKeys.add(dedupKey)
 
             // An estimated prompt can cross a long-context threshold and tier
             // itself; measured corpora hold no estimated calls that cross. The
             // service tier applies to it exactly as to a measured turn (#1616).
             const speed = speedForServiceTier(serviceTier)
-            const costUSD = calculateCost(pricingModelAt(model, timestamp), estInput, estOutput, 0, 0, 0, speed, 0, 'codex')
+            const webSearchRequests = pricedSearches(pricingModelAt(model, timestamp), pendingWebSearches)
+            const costUSD = calculateCost(pricingModelAt(model, timestamp), estInput, estOutput, 0, 0, webSearchRequests, speed, 0, 'codex')
 
             pendingTaskCalls.push({
               provider: 'codex',
@@ -1915,7 +2462,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
               cacheReadInputTokens: 0,
               cachedInputTokens: 0,
               reasoningTokens: 0,
-              webSearchRequests: 0,
+              webSearchRequests,
               costUSD,
               costIsEstimated: true,
               tools: pendingTools,
@@ -1938,10 +2485,12 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             estimateBasis.set(pendingTaskCalls.at(-1)!, { turn: legacyTurnId, chars: pendingEstChars })
             taskGeneratedTokens += estOutput
             turnHasCall = true
+            awaitSpawnPrompt = false
 
             pendingTools = []
             pendingToolSequence = []
             pendingNativeToolEvents = []
+            pendingWebSearches = 0
             pendingSkills = []
             pendingUserMessage = ''
             pendingEstChars = 0
@@ -1972,6 +2521,10 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           const prevTotal = prevCumulativeTotal
           prevCumulativeTotal = reportsCumulative ? cumulativeTotal : null
 
+          // `last_token_usage` prices the event, not the advance of the total.
+          // On real rollouts the two are equal on every advancing event, and
+          // nothing in the writer shows a retried response folded into the
+          // total without its own event.
           const last = info.last_token_usage
           let inputTokens = 0
           let cachedInputTokens = 0
@@ -2058,7 +2611,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           // The prev counters hold the resolved totals (an omitted field reads
           // as unchanged), so omitted and explicit forms share one key.
           const dedupKey = reportsCumulative
-            ? `codex:${forkedFromId || threadId}:${cumulativeTotal}:${prevInput}:${prevCached}:${prevOutput}:${prevReasoning}${restartEpoch ? `:r${restartEpoch}` : ''}`
+            ? `codex:${keyThread}:${cumulativeTotal}:${prevInput}:${prevCached}:${prevOutput}:${prevReasoning}${restartEpoch ? `:r${restartEpoch}` : ''}`
             : `codex:record:${JSON.stringify([source.path, tracker.lastCompleteLineOffset])}`
 
           accountUsage(entry, {
@@ -2083,7 +2636,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
 
       // Flush the final task, which has no following task_started to trigger it.
       attachPendingNativeToolEvents(pendingTaskCalls.at(-1))
-      results.push(...pendingTaskCalls)
+      results.push(...pendingTaskCalls, ...pendingReviewCalls)
 
       // Offsets into decompressed text cannot pass the cache's raw-byte append
       // check, and a compressed rollout is never appended to anyway.
@@ -2183,6 +2736,7 @@ export function createCodexProvider(
       // Same physical tree via two factories is complete overlap, not a
       // distinct nest. isNestedLauncherCodexHome is false in that case.
       if (duplicateHome) return []
+      forgetMissingCodexRollouts()
       const sources = await discoverSessionsInDir(dir)
       const wslSources = (
         await Promise.all(wslCodexDirs().map(d => discoverSessionsInDir(d)))
