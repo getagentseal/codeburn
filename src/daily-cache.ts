@@ -575,7 +575,9 @@ import type { DateRange, ProjectSummary } from './types.js'
 // session takes its spawn message as its first prompt, so categories move.
 // Calls and cost are unchanged, so no PENDING_REDERIVE_PROVIDER_VERSIONS entry
 // is needed.
-export const DAILY_CACHE_VERSION = 119
+// v120: include agent-prefixed Cursor transcripts missed on sealed days.
+// Existing store and IDE copies still count once.
+export const DAILY_CACHE_VERSION = 120
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
