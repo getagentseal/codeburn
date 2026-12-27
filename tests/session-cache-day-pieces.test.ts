@@ -179,7 +179,7 @@ describe('v9 -> v10 migration', () => {
 
   it('leaves v9 in place when the v10 directory cannot be written', async () => {
     await writeV9()
-    await writeFile(join(TMP_DIR, `session-cache.v${CACHE_VERSION}`), 'in the way')
+    await writeFile(sessionCacheDir(), 'in the way')
     await loadCache().catch(() => null)
     expect(existsSync(join(v9(), 'envelope.json'))).toBe(true)
     expect(await readdir(v9())).toHaveLength(3)

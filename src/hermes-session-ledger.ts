@@ -1,9 +1,10 @@
-import { open, rename, unlink, mkdir } from 'fs/promises'
+import { open, unlink, mkdir } from 'fs/promises'
 import { existsSync, readFileSync, unlinkSync } from 'fs'
 import { randomBytes } from 'crypto'
 import { join } from 'path'
 
 import { getCodeburnCacheDir } from './cache-dir.js'
+import { replaceFile } from './fs-utils.js'
 import type { CachedCall, ProviderSection } from './session-cache.js'
 
 // Sidecar ledger for Hermes lifetime totals that keep growing after a day is
@@ -444,16 +445,7 @@ async function writeFileAtomic(finalPath: string, payload: string): Promise<void
     await handle.close()
   }
   try {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        await rename(tempPath, finalPath)
-        return
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException).code
-        if ((code !== 'EPERM' && code !== 'EBUSY') || attempt === 2) throw err
-        await new Promise(resolve => { setTimeout(resolve, 10 * (attempt + 1)) })
-      }
-    }
+    await replaceFile(tempPath, finalPath)
   } catch (err) {
     await unlink(tempPath).catch(() => undefined)
     throw err

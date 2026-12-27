@@ -33,7 +33,7 @@ const WORK = process.env['UPGRADE_PATH_WORK'] || join(tmpdir(), 'codeburn upgrad
 // else these two are the knobs to move, and the assertions below will say so.
 const OLD_SESSION_CACHE = 'session-cache.v7.json'
 const OLD_DAILY_CACHE = 'daily-cache.v17.json'
-const NEW_SESSION_CACHE_DIR = 'session-cache.v10'
+const NEW_SESSION_CACHE_DIR = /^session-cache\.v10-[0-9a-f]{8}$/
 
 const HOME = join(WORK, 'user home')
 const PAYLOADS = join(WORK, 'payloads')
@@ -47,6 +47,10 @@ const ok = msg => console.log(`  ok    ${msg}`)
 const fail = msg => { failures++; console.log(`  FAIL  ${msg}`) }
 const skip = msg => { skipped++; console.log(`  skip  ${msg}`) }
 const check = (cond, msg) => (cond ? ok(msg) : fail(msg))
+
+function newSessionCacheDir(cacheDir) {
+  return join(cacheDir, readdirSync(cacheDir).find(name => NEW_SESSION_CACHE_DIR.test(name)) ?? 'session-cache.v10-missing')
+}
 
 function newestDailyCacheAfter(dir, baselineName) {
   const baseline = Number(baselineName.match(/^daily-cache\.v(\d+)\.json$/)?.[1] ?? -1)
@@ -144,7 +148,7 @@ const stripGenerated = obj => JSON.parse(JSON.stringify(obj, (k, v) => (k.starts
 // Rows are compared by path, not position: a date-ranged run reorders them
 // exactly as v9 reordered its month shards, and v9's check ignored order too.
 function shardSnapshot(cacheDir) {
-  const dir = join(cacheDir, NEW_SESSION_CACHE_DIR)
+  const dir = newSessionCacheDir(cacheDir)
   if (!existsSync(dir)) return null
   const out = {}
   for (const name of readdirSync(dir).sort()) {
@@ -176,7 +180,7 @@ function sortDeep(v) {
 }
 
 function shardMtimes(cacheDir) {
-  const dir = join(cacheDir, NEW_SESSION_CACHE_DIR)
+  const dir = newSessionCacheDir(cacheDir)
   return Object.fromEntries(readdirSync(dir).sort().map(n => [n, statSync(join(dir, n)).mtimeMs]))
 }
 
@@ -219,15 +223,14 @@ checkShim(newBin, upgradeCache)
 const upgraded = capture(newBin, upgradeCache, join(PAYLOADS, 'upgraded'))
 
 check(!existsSync(join(upgradeCache, OLD_SESSION_CACHE)), `${OLD_SESSION_CACHE} removed after the re-layout`)
-check(existsSync(join(upgradeCache, NEW_SESSION_CACHE_DIR)), `${NEW_SESSION_CACHE_DIR}/ present`)
-check(existsSync(join(upgradeCache, NEW_SESSION_CACHE_DIR, 'envelope.json')), `${NEW_SESSION_CACHE_DIR}/envelope.json present`)
-const envelope = JSON.parse(readFileSync(join(upgradeCache, NEW_SESSION_CACHE_DIR, 'envelope.json'), 'utf8'))
+check(existsSync(join(newSessionCacheDir(upgradeCache), 'envelope.json')), 'session-cache.v10-<parsers>/envelope.json present')
+const envelope = JSON.parse(readFileSync(join(newSessionCacheDir(upgradeCache), 'envelope.json'), 'utf8'))
 check(envelope.version === 10 && Object.keys(envelope.providers ?? {}).length > 0,
   `envelope at version ${envelope.version} with ${Object.keys(envelope.providers ?? {}).length} providers`)
 // Every provider names an index, every index names its pieces, and every piece
 // has its key file; together they hold one member per index row.
 {
-  const dir = join(upgradeCache, NEW_SESSION_CACHE_DIR)
+  const dir = newSessionCacheDir(upgradeCache)
   let rows = 0, members = 0, missing = []
   for (const [provider, meta] of Object.entries(envelope.providers ?? {})) {
     if (!meta.index || !existsSync(join(dir, meta.index))) { missing.push(`${provider} index`); continue }

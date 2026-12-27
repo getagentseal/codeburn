@@ -11,6 +11,17 @@ import type { UsageQuery } from './share-server.js'
 // the socket connects, so the TLS handshake and the read/approval timeouts
 // (req.setTimeout) are unaffected even over a slow VPN link.
 const CONNECT_TIMEOUT_MS = 3000
+// A device with a large history can need longer than the other requests' 15
+// seconds to add up its usage.
+const DEFAULT_USAGE_TIMEOUT_MS = 60_000
+// A large history answers in under 1 MB. Without a limit, a peer that never stops
+// sending crashes this process.
+export const MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+
+export function usageTimeoutMs(raw: string | undefined): number {
+  const parsed = Number(raw)
+  return raw && Number.isInteger(parsed) && parsed > 0 ? parsed : DEFAULT_USAGE_TIMEOUT_MS
+}
 
 export type PeerEndpoint = {
   identity: Identity // our own identity (we present our cert so the peer can bind a token to us)
@@ -57,11 +68,18 @@ function call(
           reject(new Error('server fingerprint mismatch'))
           return
         }
-        let data = ''
-        res.on('data', (chunk) => {
-          data += chunk
+        const chunks: Buffer[] = []
+        let received = 0
+        res.on('data', (chunk: Buffer) => {
+          received += chunk.length
+          if (received > MAX_RESPONSE_BYTES) {
+            res.destroy(new Error('peer sent too much data'))
+            return
+          }
+          chunks.push(chunk)
         })
-        res.on('end', () => resolve({ status: res.statusCode ?? 0, serverFingerprint, json: safeJson(data) }))
+        res.on('error', reject)
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, serverFingerprint, json: safeJson(Buffer.concat(chunks).toString('utf-8')) }))
       },
     )
     req.on('error', reject)
@@ -99,7 +117,14 @@ export function fetchUsage(ep: PeerEndpoint, token: string, query: UsageQuery = 
   const params = new URLSearchParams()
   for (const [k, v] of Object.entries(query)) if (v) params.set(k, v)
   const qs = params.toString()
-  return call(ep, 'GET', `/api/usage${qs ? `?${qs}` : ''}`, { authorization: `Bearer ${token}` })
+  return call(
+    ep,
+    'GET',
+    `/api/usage${qs ? `?${qs}` : ''}`,
+    { authorization: `Bearer ${token}` },
+    undefined,
+    usageTimeoutMs(process.env.CODEBURN_PEER_TIMEOUT_MS),
+  )
 }
 
 function safeJson(s: string): unknown {

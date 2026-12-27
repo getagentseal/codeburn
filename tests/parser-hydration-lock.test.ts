@@ -4,14 +4,14 @@
 // Stale / dead-pid locks are ignored and replaced. The lock is an optimization,
 // never a correctness gate.
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { existsSync } from 'fs'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { existsSync, readFileSync } from 'fs'
 import { mkdir, mkdtemp, rm, unlink, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 
 import { clearSessionCache, parseAllSessions } from '../src/parser.js'
-import { sessionCacheDir } from '../src/session-cache.js'
+import { beginColdHydration, exitAfterCacheCleanup, sessionCacheDir } from '../src/session-cache.js'
 import { readCacheOnDisk, writeCacheOnDisk } from './fixtures/session-cache-io.js'
 
 let tmpHome: string
@@ -22,7 +22,7 @@ let cacheDir: string
 const LIVE_FOREIGN_PID = process.ppid
 
 function lockPath(): string {
-  return join(cacheDir, 'hydrating.lock')
+  return `${sessionCacheDir()}.hydrating.lock`
 }
 
 function delay(ms: number): Promise<void> {
@@ -63,6 +63,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   clearSessionCache()
+  vi.restoreAllMocks()
   await rm(tmpHome, { recursive: true, force: true })
   await rm(cacheDir, { recursive: true, force: true })
 })
@@ -162,5 +163,17 @@ describe('parseAllSessions hydration lock', () => {
     expect(totalOutput(result)).toBe(50)
     // No leftover lock: the takeover acquired it and released it in the finally.
     expect(existsSync(lockPath())).toBe(false)
+  })
+
+  it('leaves no lock when the program exits the moment it is created', async () => {
+    vi.spyOn(process, 'exit').mockImplementation((() => {}) as never)
+    for (let i = 0; i < 20; i++) {
+      const turn = beginColdHydration(true)
+      while (!existsSync(lockPath())) await new Promise(resolve => { setImmediate(resolve) })
+      exitAfterCacheCleanup(130)
+      const left = existsSync(lockPath()) && readFileSync(lockPath(), 'utf-8')
+      await (await turn).release()
+      expect(left).toBe(false)
+    }
   })
 })

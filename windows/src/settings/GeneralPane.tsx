@@ -4,19 +4,23 @@ import { openUrl } from '@tauri-apps/plugin-opener'
 
 import type { CurrencyState } from '../lib/currency'
 import { CURRENCY_CODES, CURRENCY_NAMES, USD } from '../lib/currency'
-import { ACCENT_PRESETS, accentById, applyAccent } from '../lib/accent'
+import { ACCENT_PRESETS, OWN_ACCENT, applyAccent } from '../lib/accent'
 import {
   DISPLAY_METRICS, MENUBAR_PERIODS, QUOTA_WARNING_PERCENTS, TERMINALS, USAGE_CADENCES, subscribeSettings, writeSettings,
   type AppSettings, type DisplayMetric, type MenubarPeriod, type MenubarScope, type ThemeChoice,
 } from '../lib/appSettings'
 import { applyTheme } from '../lib/settings'
+import { toHex } from '../lib/tones'
 import { TRAY_BADGE_SUPPORTED, homePath } from '../lib/platform'
 import { summaryFor, type QuotaState } from '../lib/quota'
 import {
-  DEFAULT_DOCK_PREFS, DOCK_CLAUDE_PROFILES, DOCK_DETAIL_THEMES, DOCK_GAUGE_SHAPES, DOCK_SCALE_MAX, DOCK_SCALE_MIN, DOCK_SCALE_STEP,
+  DEFAULT_DOCK_PREFS, DOCK_CLAUDE_PROFILES, DOCK_DETAIL_THEMES, DOCK_GAUGE_SHAPES, DOCK_RESET_TIME_MIN_PERCENT, DOCK_SCALE_MAX, DOCK_SCALE_MIN, DOCK_SCALE_STEP,
   DOCK_THEMES, canDeselect, loadDockPrefs, manageableProviders, onDockPrefsChanged,
   writeDockPrefs, type DockPrefs,
 } from '../lib/dockPrefs'
+import {
+  addClaudeAccount, cliMessage, loadClaudeAccounts, renameClaudeAccount, subscribeClaudeAccounts, type ClaudeAccount,
+} from '../lib/claudeAccounts'
 import { ProviderGlyph } from '../providerIcons'
 import { TelemetryNotice } from '../components/TelemetryNotice'
 import {
@@ -64,11 +68,17 @@ export function GeneralPane({ quota, anchor }: Props) {
     }
   }
 
+  // The own colour is picked in the popover; here it is one more choice.
+  const accents = [
+    ...ACCENT_PRESETS.map(({ id, label, color }) => ({ id, label, color: toHex(color) })),
+    { id: OWN_ACCENT, label: 'Your own', color: settings.accentOwn },
+  ]
   const chooseAccent = (id: string) => {
     // Applied here as well as persisted: this window is tinted by the same tokens, so the
     // swatch has to take effect before the event comes back.
-    applyAccent(accentById(id))
-    void writeSettings({ accent: id })
+    const choice = { accent: id, accentOwn: settings.accentOwn }
+    applyAccent(choice)
+    void writeSettings(choice)
   }
 
   const chooseTheme = (theme: ThemeChoice) => {
@@ -145,17 +155,17 @@ export function GeneralPane({ quota, anchor }: Props) {
           hint="Tints the popover, this window and the Capacity Dock."
           control={
             <div className="stg-swatches" role="radiogroup" aria-label="Accent">
-              {ACCENT_PRESETS.map(preset => (
+              {accents.map(({ id, label, color }) => (
                 <button
-                  key={preset.id}
+                  key={id}
                   type="button"
                   role="radio"
-                  aria-checked={settings.accent === preset.id}
-                  aria-label={preset.label}
-                  title={preset.label}
-                  className={`stg-swatch ${settings.accent === preset.id ? 'stg-swatch-on' : ''}`}
-                  style={{ background: preset.base }}
-                  onClick={() => chooseAccent(preset.id)}
+                  aria-checked={settings.accent === id}
+                  aria-label={label}
+                  title={label}
+                  className={`stg-swatch ${settings.accent === id ? 'stg-swatch-on' : ''}`}
+                  style={{ background: color }}
+                  onClick={() => chooseAccent(id)}
                 />
               ))}
             </div>
@@ -431,6 +441,17 @@ function CapacityDockSection({ quota }: { quota: QuotaState }) {
           />
         }
       />
+      <Row
+        label="Show reset time"
+        hint={`Shown under each gauge at a size of ${DOCK_RESET_TIME_MIN_PERCENT}% or larger. A gauge with a Claude profile name keeps the name.`}
+        control={
+          <Switch
+            ariaLabel="Show the reset time in the Capacity Dock"
+            on={prefs.showResetTime}
+            onToggle={() => apply({ showResetTime: !prefs.showResetTime })}
+          />
+        }
+      />
       {/* Only meaningful with more than one Claude config directory. */}
       {quota.claudeProfiles.length > 1 && (
         <Row
@@ -473,7 +494,81 @@ function CapacityDockSection({ quota }: { quota: QuotaState }) {
           )
         })
       )}
+      {manageable.includes('claude') && <ClaudeAccountRows />}
     </Group>
+  )
+}
+
+/// The mac's ClaudeAccountsSettings. The accounts are the CLI's own list, so a name given here
+/// shows in `codeburn quota` too.
+export function ClaudeAccountRows() {
+  const [accounts, setAccounts] = useState<ClaudeAccount[]>([])
+  const [error, setError] = useState<string | null>(null)
+  const [adding, setAdding] = useState(false)
+
+  const run = async (action: () => Promise<void>): Promise<boolean> => {
+    try {
+      await action()
+      setError(null)
+      return true
+    } catch (err) {
+      setError(cliMessage(err))
+      return false
+    }
+  }
+
+  useEffect(() => {
+    const stop = subscribeClaudeAccounts(setAccounts)
+    void run(loadClaudeAccounts)
+    return stop
+  }, [])
+
+  const add = async () => {
+    const folder = await invoke<string | null>('pick_directory', {
+      title: 'Choose the Claude config folder of the account.',
+    }).catch(() => null)
+    if (!folder) return
+    setAdding(true)
+    await run(() => addClaudeAccount(folder))
+    setAdding(false)
+  }
+
+  return (
+    <>
+      <Row label="Claude accounts" hint="The usage reports read an added folder too." />
+      {accounts.map(account => (
+        <ClaudeAccountRow key={account.id} account={account} onRename={name => run(() => renameClaudeAccount(account, name))} />
+      ))}
+      {error && <Note><span className="stg-error">{error}</span></Note>}
+      {accounts.length > 0 && (
+        <Row control={<button type="button" className="btn" disabled={adding} onClick={() => { void add() }}>Add Account...</button>} />
+      )}
+    </>
+  )
+}
+
+function ClaudeAccountRow({ account, onRename }: { account: ClaudeAccount; onRename: (name: string) => Promise<boolean> }) {
+  const [name, setName] = useState(account.name)
+  useEffect(() => setName(account.name), [account.name])
+
+  const save = async () => {
+    const typed = name.trim()
+    if (typed === '' || typed === account.name) return setName(account.name)
+    if (!await onRename(typed)) setName(account.name)
+  }
+
+  return (
+    <Row
+      label={<Field ariaLabel="Account name" value={name} onChange={setName} onCommit={() => { void save() }} width={190} />}
+      control={
+        <span
+          className="stg-path stg-account-folder"
+          title={account.folder ?? 'Read before, and no folder is signed in to it now.'}
+        >
+          {account.folder ?? 'Remembered'}
+        </span>
+      }
+    />
   )
 }
 
@@ -586,7 +681,7 @@ function AlertsSection({ settings, currency }: { settings: AppSettings; currency
   const armed = stored !== null && stored > 0
   const help = custom && !armed
     ? 'Enter an amount above, or the alert stays off.'
-    : `The tray flame turns yellow when today's ${isTokens ? 'tokens pass' : 'cost passes'} the daily budget.`
+    : `The tray flame gets a yellow dot when today's ${isTokens ? 'tokens pass' : 'cost passes'} the daily budget.`
 
   return (
     <Group title="Alerts">

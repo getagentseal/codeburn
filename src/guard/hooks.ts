@@ -36,7 +36,7 @@
 //   is a top-level statusLine: { type: "command", command }.
 // ===========================================================================
 import { BASH_TOOLS } from '../classifier.js'
-import { isReadShapedBashCommand } from '../bash-utils.js'
+import { isReadShapedBashCommand, WRITE_REDIRECT } from '../bash-utils.js'
 import { readGuardConfig } from './store.js'
 import {
   computeSessionUsage,
@@ -89,8 +89,6 @@ const ASSIGN_AT = new RegExp(`^${ASSIGN}(?=\\s|$)`)
 const GH_READ = new RegExp(`^(?:${ASSIGN}[^\\S\\n]+)*gh\\s+[\\w-]+\\s+(?:view|list|checks|status|diff|watch)\\b(?:'[^']*'|${DQ}|[^;&|\\n'"]|(?<=>)&|&(?=>))*$`)
 const ENV_PREFIX = new RegExp(`(^|[;&|][^\\S\\n]*)env(?:[^\\S\\n]+(?:-i|--ignore-environment|-u[^\\S\\n]*[A-Za-z_]\\w*|--unset=[A-Za-z_]\\w*|-C[^\\S\\n]*(?:${WORD})|--chdir=(?:${WORD})|-|${ASSIGN}))*[^\\S\\n]+`, 'g')
 // A bare echo after a sleep is a blind timer wait: no redirection, chaining or substitution.
-// Output may go to /dev/null or another stream (2>&1); any other target is a write.
-const WRITE_REDIRECT = /(?<![\d>&])(?:&|\d+)?>>?(?!>)(?![^\S\n]*(?:\/dev\/null|&(?:\d+|-))(?![^\s;&|]))/
 const QUOTED = new RegExp(`'[^']*'|${DQ}`, 'g')
 // Pieces of a command split on any of `seps`, never inside a quoted string.
 function splitOutsideQuotes(command: string, seps: string): string[] {

@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { mkdtemp, writeFile, rm } from 'fs/promises'
+import { mkdtemp, readFile, writeFile, rm } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import * as zlib from 'zlib'
@@ -10,7 +10,11 @@ import {
   readSessionFile,
   readSessionLines,
   readTextHeadSync,
+  replaceFile,
 } from '../src/fs-utils.js'
+
+const renamed = vi.hoisted(() => vi.fn())
+vi.mock('fs/promises', async original => ({ ...await original<typeof import('fs/promises')>(), rename: renamed }))
 
 describe('readSessionFile', () => {
   const tmpDirs: string[] = []
@@ -206,6 +210,28 @@ describe('readTextHeadSync', () => {
       const head = readTextHeadSync(file, 1024 * 1024)
       expect(head.length).toBe(1024 * 1024)
       expect(head.toString('utf8').split('\n')[0]).toBe('{"type":"session_meta"}')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('replaceFile', () => {
+  it('tries again while Windows lets nobody replace the file, and gives up on anything else', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'codeburn-replace-')), temp = join(dir, 'temp'), target = join(dir, 'target')
+    const refuse = (code: string) => Object.assign(new Error(code), { code })
+    const { rename } = await vi.importActual<typeof import('fs/promises')>('fs/promises')
+    try {
+      await writeFile(target, 'old'); await writeFile(temp, 'new')
+      renamed.mockRejectedValueOnce(refuse('EPERM')).mockRejectedValueOnce(refuse('EBUSY')).mockImplementation(rename)
+      await replaceFile(temp, target)
+      expect(await readFile(target, 'utf-8')).toBe('new')
+      renamed.mockReset().mockRejectedValue(refuse('EPERM'))
+      await expect(replaceFile(temp, target)).rejects.toThrow('EPERM')
+      expect(renamed).toHaveBeenCalledTimes(3)
+      renamed.mockReset().mockRejectedValue(refuse('ENOSPC'))
+      await expect(replaceFile(temp, target)).rejects.toThrow('ENOSPC')
+      expect(renamed).toHaveBeenCalledTimes(1)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

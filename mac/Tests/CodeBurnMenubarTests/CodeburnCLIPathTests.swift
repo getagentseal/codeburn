@@ -264,7 +264,8 @@ struct CodeburnCLIPathTests {
             stderr: "env: codeburn: No such file or directory\n",
             tried: { tried }
         )
-        #expect(message.hasPrefix("No CodeBurn CLI found"))
+        // The window has room for four lines, so what to do comes first.
+        #expect(message.hasPrefix("No CodeBurn CLI found. Install the desktop app, or run `npm install -g codeburn`."))
         #expect(message.contains("Tried: /opt/homebrew/bin/codeburn, /Applications/CodeBurn.app/Contents/Resources/cli/codeburn."))
         #expect(CodeburnCLI.explainedFailure(code: 1, stderr: "boom", tried: { tried }) == "boom")
     }

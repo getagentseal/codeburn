@@ -1,20 +1,24 @@
 import { createHash } from 'crypto'
 import { existsSync } from 'fs'
 import { readdir, readFile, stat } from 'fs/promises'
-import { join, basename, dirname } from 'path'
+import { join, basename, dirname, relative, sep } from 'path'
 import { homedir } from 'os'
 
 import { calculateCost, getShortModelName, ownValue } from '../models.js'
 import { blobToText, isSqliteAvailable, isSqliteBusyError, openDatabase, type SqliteDatabase } from '../sqlite.js'
 import { normalizeContentBlocks } from '../content-utils.js'
+import { temporaryFolderOf } from '../git-origin.js'
 import { estimateTokensFromChars } from '../token-estimate.js'
-import { getCursorDbPath } from './cursor.js'
-import type {
-  Provider,
-  SessionSource,
-  SessionParser,
-  ParsedProviderCall,
-  ProbeRoot,
+import { folderOfUri, getCursorDbPath } from './cursor.js'
+import { cursorTool, cursorToolDetails, type CursorTool } from './cursor-tools.js'
+import { sanitize as folderLabel } from './session-message.js'
+import {
+  NO_FOLDER,
+  type Provider,
+  type SessionSource,
+  type SessionParser,
+  type ParsedProviderCall,
+  type ProbeRoot,
 } from './types.js'
 
 type ConversationSummary = {
@@ -27,7 +31,8 @@ type ConversationSummary = {
 type AssistantTurn = {
   body: string
   reasoning: string
-  tools: string[]
+  tools: CursorTool[]
+  toolErrors?: number
 }
 
 type ParsedTurn = {
@@ -54,6 +59,7 @@ const USER_QUERY_OPEN = '<user_query>'
 const USER_QUERY_CLOSE = '</user_query>'
 const warnedUnrecognizedTranscripts = new Set<string>()
 const STORE_DB_NAME = 'store.db'
+const TRANSCRIPTS_DIR = 'agent-transcripts'
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 // Cursor stamps each prompt with the local wall-clock minute and its offset:
 // `<timestamp>Thursday, Sep 3, 2026, 6:52 AM (UTC-7)</timestamp>`.
@@ -135,15 +141,8 @@ function normalizeTimestamp(raw: string | number | null | undefined): string | n
 }
 
 function prettifyProjectId(raw: string): string {
-  if (!raw) return raw
-
-  if (DIGITS_ONLY.test(raw)) {
-    const num = Number(raw)
-    if (!Number.isNaN(num) && raw.length >= 13) {
-      const iso = new Date(num).toISOString()
-      return `cursor-agent:${iso}`
-    }
-  }
+  // Cursor names it after the time when no folder is open.
+  if (/^\d{13,}$/.test(raw) || raw === TRANSCRIPTS_DIR) return NO_FOLDER
 
   const withoutPrefix = raw.replace(/^-Users-/, '')
   const parts = withoutPrefix.split('-').filter(Boolean)
@@ -301,13 +300,13 @@ function parseJsonlTranscript(raw: string): { turns: ParsedTurn[]; recognized: b
     if (entry.role === 'assistant' && seenUser) {
       const content = normalizeContentBlocks(entry.message?.content)
       const bodyParts: string[] = []
-      const tools: string[] = []
+      const tools: CursorTool[] = []
 
       for (const block of content) {
         if (block.type === 'text' && block.text) {
           bodyParts.push(block.text)
         } else if (block.type === 'tool_use' && block.name) {
-          tools.push(`cursor:${block.name.toLowerCase()}`)
+          tools.push(cursorTool(block.name, block.input))
           if (block.input !== undefined) {
             try {
               bodyParts.push(JSON.stringify(block.input))
@@ -387,7 +386,7 @@ function parseTranscript(raw: string): { turns: ParsedTurn[]; recognized: boolea
     const userMessage = carried ? lastUserMessage : pendingUsers.shift()!
     if (userMessage !== null) {
       lastUserMessage = userMessage
-      const tools = Array.from(toolsByTurn.keys())
+      const tools = Array.from(toolsByTurn.keys(), name => ({ name, bash: [] }))
       turns.push({
         userMessage: userMessage.slice(0, MAX_USER_TEXT_LENGTH),
         userTextFull: userMessage,
@@ -498,6 +497,7 @@ function readProtoFields(buf: Uint8Array): ProtoField[] | null {
 type StoreMessage = {
   role?: string
   content?: unknown
+  providerOptions?: { cursor?: { highLevelToolCallResult?: { isError?: unknown } } }
 }
 
 type StoreContentBlock = {
@@ -511,7 +511,7 @@ type StoreTurn = ParsedTurn & { timestamp: string }
 
 type StoreSession = {
   agentId: string
-  workspacePath: string | null
+  folder: string | null
   turns: StoreTurn[]
 }
 
@@ -519,6 +519,36 @@ function toBytes(value: unknown): Uint8Array | null {
   if (value instanceof Uint8Array) return value
   if (typeof value === 'string') return Buffer.from(value, 'utf-8')
   return null
+}
+
+function readStoreMeta(db: SqliteDatabase): { agentId?: unknown; createdAt?: unknown; latestRootBlobId?: unknown } | null {
+  const row = db.query<{ value: unknown }>(`SELECT value FROM meta WHERE key = '0'`)[0]
+  if (!row || typeof row.value !== 'string' || !/^(?:[0-9a-f]{2})+$/i.test(row.value)) return null
+  return JSON.parse(Buffer.from(row.value, 'hex').toString('utf-8'))
+}
+
+function workspaceUriOf(root: ProtoField[]): string | null {
+  const workspace = root.find(f => f.field === ROOT_WORKSPACE_FIELD && typeof f.value !== 'number')
+  return workspace ? blobToText(workspace.value as Uint8Array) : null
+}
+
+/// The folder a session ran in, from its newest root alone. Null when the store does not say.
+function readStoreFolder(dbPath: string): string | null {
+  let db: SqliteDatabase | null = null
+  try {
+    db = openDatabase(dbPath)
+    const id = readStoreMeta(db)?.latestRootBlobId
+    const root = typeof id === 'string' && toBytes(db.query<{ data: unknown }>('SELECT data FROM blobs WHERE id = ?', [id])[0]?.data)
+    return root ? folderOfUri(workspaceUriOf(readProtoFields(root) ?? [])) : null
+  } catch {
+    return null
+  } finally {
+    db?.close()
+  }
+}
+
+function projectOf(folder: string | null, unknown: string): { project: string; projectPath?: string } {
+  return folder ? { project: folderLabel(folder), projectPath: folder } : { project: unknown }
 }
 
 // Every conversation-state root still in the store, oldest first, merged into
@@ -552,8 +582,7 @@ function readStoreMessages(db: SqliteDatabase): { messages: StoreMessage[]; work
       seen.add(id)
       order.push(id)
     }
-    const ws = fields.find(f => f.field === ROOT_WORKSPACE_FIELD && typeof f.value !== 'number')
-    if (ws) workspaceUri = blobToText(ws.value as Uint8Array)
+    workspaceUri = workspaceUriOf(fields) ?? workspaceUri
   }
 
   const messages: StoreMessage[] = []
@@ -571,11 +600,9 @@ function readStoreSession(dbPath: string, fallbackTimestamp: string): StoreSessi
   let db: SqliteDatabase | null = null
   try {
     db = openDatabase(dbPath)
-    const metaRow = db.query<{ value: unknown }>(`SELECT value FROM meta WHERE key = '0'`)[0]
-    if (!metaRow || typeof metaRow.value !== 'string' || !/^(?:[0-9a-f]{2})+$/i.test(metaRow.value)) return null
-    const meta = JSON.parse(Buffer.from(metaRow.value, 'hex').toString('utf-8')) as { agentId?: unknown; createdAt?: unknown }
-    const agentId = meta.agentId
-    if (typeof agentId !== 'string' || agentId !== basename(dirname(dbPath))) return null
+    const meta = readStoreMeta(db)
+    const agentId = meta?.agentId
+    if (!meta || typeof agentId !== 'string' || agentId !== basename(dirname(dbPath))) return null
 
     const { messages, workspaceUri } = readStoreMessages(db)
     let timestamp = typeof meta.createdAt === 'number' ? normalizeTimestamp(meta.createdAt) ?? fallbackTimestamp : fallbackTimestamp
@@ -600,17 +627,21 @@ function readStoreSession(dbPath: string, fallbackTimestamp: string): StoreSessi
         continue
       }
 
+      const last = turns[turns.length - 1]
+      if (message.role === 'tool' && last && message.providerOptions?.cursor?.highLevelToolCallResult?.isError === true) {
+        last.assistant.toolErrors = (last.assistant.toolErrors ?? 0) + 1
+      }
       if (message.role !== 'assistant') continue
       const bodyParts: string[] = []
       const reasoningParts: string[] = []
-      const tools: string[] = []
+      const tools: CursorTool[] = []
       for (const block of blocks) {
         if (block.type === 'text' && block.text) {
           bodyParts.push(block.text)
         } else if (block.type === 'reasoning') {
           if (block.text) reasoningParts.push(block.text)
         } else if (block.type === 'tool-call' && block.toolName) {
-          tools.push(`cursor:${block.toolName.toLowerCase()}`)
+          tools.push(cursorTool(block.toolName, block.args))
           if (block.args !== undefined) {
             try {
               bodyParts.push(JSON.stringify(block.args))
@@ -635,17 +666,7 @@ function readStoreSession(dbPath: string, fallbackTimestamp: string): StoreSessi
       userBilled = true
     }
 
-    let workspacePath: string | null = null
-    if (workspaceUri?.startsWith('file://')) {
-      try {
-        // Not fileURLToPath: on Windows it rejects a drive-less file URI, and
-        // only the dash-joined project name is needed here.
-        workspacePath = decodeURIComponent(new URL(workspaceUri).pathname)
-      } catch {
-        workspacePath = null
-      }
-    }
-    return { agentId, workspacePath, turns }
+    return { agentId, folder: folderOfUri(workspaceUri), turns }
   } finally {
     db?.close()
   }
@@ -669,10 +690,7 @@ function createStoreParser(source: SessionSource, seenKeys: Set<string>): Sessio
         return
       }
 
-      // Same derivation as the dash-joined projects/ directory name transcripts use.
-      const project = session.workspacePath
-        ? prettifyProjectId(session.workspacePath.replace(/[^A-Za-z0-9]+/g, '-'))
-        : undefined
+      const project = projectOf(session.folder, source.project)
 
       for (let turnIndex = 0; turnIndex < session.turns.length; turnIndex++) {
         const turn = session.turns[turnIndex]!
@@ -699,38 +717,34 @@ function createStoreParser(source: SessionSource, seenKeys: Set<string>): Sessio
           webSearchRequests: 0,
           costUSD: calculateCost(costModel(model), inputTokens, outputTokens + reasoningTokens, 0, 0, 0),
           costIsEstimated: true,
-          tools: turn.assistant.tools,
-          bashCommands: [],
+          ...cursorToolDetails(turn.assistant.tools),
+          ...(turn.assistant.toolErrors ? { toolErrors: turn.assistant.toolErrors } : {}),
           timestamp: turn.timestamp,
           speed: 'standard',
           deduplicationKey,
           userMessage: turn.userMessage,
           sessionId: session.agentId,
-          ...(project ? { project } : {}),
+          ...project,
         }
       }
     },
   }
 }
 
-// Store-only sessions: a session whose transcript was exported is read from the
-// transcript alone, so the two can never both count.
-async function appendStoreSources(
-  chatsDir: string,
-  transcriptIds: Set<string>,
-  sources: SessionSource[],
-): Promise<void> {
+/// Each session's store, by the session's id.
+async function findStores(chatsDir: string): Promise<Map<string, string>> {
+  const stores = new Map<string, string>()
   const hashDirs = await readdir(chatsDir, { withFileTypes: true }).catch(() => [])
   for (const hashDir of hashDirs) {
     if (!hashDir.isDirectory()) continue
     const agentDirs = await readdir(join(chatsDir, hashDir.name), { withFileTypes: true }).catch(() => [])
     for (const agentDir of agentDirs) {
-      if (!agentDir.isDirectory() || !UUID_LIKE.test(agentDir.name) || transcriptIds.has(agentDir.name)) continue
+      if (!agentDir.isDirectory() || !UUID_LIKE.test(agentDir.name)) continue
       const path = join(chatsDir, hashDir.name, agentDir.name, STORE_DB_NAME)
-      if (!existsSync(path)) continue
-      sources.push({ path, project: 'cursor-agent', provider: 'cursor-agent' })
+      if (existsSync(path)) stores.set(agentDir.name, path)
     }
   }
+  return stores
 }
 
 // Cursor IDE agent-mode chats also write agent transcripts, but the `cursor`
@@ -764,6 +778,7 @@ function createParser(
   seenKeys: Set<string>,
   dbPath: string,
   summariesByConversationId: Map<string, ConversationSummary>,
+  folderOf: (transcriptPath: string) => Promise<string | null>,
 ): SessionParser {
   return {
     async *parse(): AsyncGenerator<ParsedProviderCall> {
@@ -819,6 +834,7 @@ function createParser(
         }
 
         const model = resolveModel(summary?.model ?? null)
+        const project = projectOf(await folderOf(source.path), source.project)
 
         for (let turnIndex = 0; turnIndex < parsed.turns.length; turnIndex++) {
           const turn = parsed.turns[turnIndex]!
@@ -851,8 +867,7 @@ function createParser(
             webSearchRequests: 0,
             costUSD,
             costIsEstimated: true,
-            tools: turn.assistant.tools,
-            bashCommands: [],
+            ...cursorToolDetails(turn.assistant.tools),
             // Not the session's last write: that lands work Cursor already
             // billed after a synced export's newest event, counting it twice.
             timestamp: turn.promptAt ?? timestamp,
@@ -860,6 +875,7 @@ function createParser(
             deduplicationKey,
             userMessage: turn.userMessage,
             sessionId: conversationId,
+            ...project,
           }
         }
       } finally {
@@ -875,10 +891,29 @@ export function createCursorAgentProvider(baseDirOverride?: string, ideDbPathOve
   const chatsDir = getChatsDir(baseDir)
   const dbPath = getAttributionDbPath(baseDir)
   const summariesByConversationId = new Map<string, ConversationSummary>()
+  let stores = new Map<string, string>()
+  const folders = new Map<string, string | null>()
+
+  // Transcripts lie together by the folder they ran in, and only a store holds
+  // its real name.
+  async function folderOf(transcriptPath: string): Promise<string | null> {
+    const name = relative(projectsDir, transcriptPath).split(sep)[0]!
+    const known = folders.get(name)
+    if (known !== undefined) return known
+    const ids = name === TRANSCRIPTS_DIR ? [] : await readdir(join(projectsDir, name, TRANSCRIPTS_DIR)).catch(() => [])
+    let folder: string | null = null
+    for (const id of ids) {
+      const store = stores.get(id)
+      if (store && (folder = readStoreFolder(store))) break
+    }
+    folder ??= temporaryFolderOf(name)
+    folders.set(name, folder)
+    return folder
+  }
 
   return {
     name: 'cursor-agent',
-    displayName: 'Cursor Agent',
+    displayName: 'Grok Build',
 
     modelDisplayName(model: string): string {
       if (model === 'cursor-agent-auto') return 'Cursor (auto)'
@@ -907,25 +942,29 @@ export function createCursorAgentProvider(baseDirOverride?: string, ideDbPathOve
 
         const projectId = prettifyProjectId(entry.name)
         const projectDir = join(projectsDir, entry.name)
-        if (entry.name === 'agent-transcripts') {
+        if (entry.name === TRANSCRIPTS_DIR) {
           await appendTranscriptSources(projectDir, projectId, sources)
           continue
         }
 
-        const transcriptDir = join(projectDir, 'agent-transcripts')
+        const transcriptDir = join(projectDir, TRANSCRIPTS_DIR)
         if (!existsSync(transcriptDir)) continue
         await appendTranscriptSources(transcriptDir, projectId, sources)
       }
 
       const transcriptIds = new Set(sources.map(s => toConversationId(s.path)))
-      await appendStoreSources(chatsDir, transcriptIds, sources)
+      stores = await findStores(chatsDir)
+      folders.clear()
+      // A session whose transcript was exported is read from the transcript
+      // alone, so the two can never both count.
+      for (const [id, path] of stores) if (!transcriptIds.has(id)) sources.push({ path, project: NO_FOLDER, provider: 'cursor-agent' })
       const ideIds = loadIdeComposerIds(ideDbPathOverride ?? getCursorDbPath())
       return ideIds.size === 0 ? sources : sources.filter(s => !ideIds.has(sourceSessionId(s)))
     },
 
     createSessionParser(source: SessionSource, seenKeys: Set<string>): SessionParser {
       if (basename(source.path) === STORE_DB_NAME) return createStoreParser(source, seenKeys)
-      return createParser(source, seenKeys, dbPath, summariesByConversationId)
+      return createParser(source, seenKeys, dbPath, summariesByConversationId, folderOf)
     },
   }
 }

@@ -134,8 +134,8 @@ enum CodeburnCLI {
     /// nothing was found; this names every path that was checked instead.
     static func explainedFailure(code: Int32, stderr: String, tried: () -> [String] = { CodeburnCLI.installedCLI().tried }) -> String {
         guard code == 127, stderr.contains("env: codeburn: No such file or directory") else { return stderr }
-        return "No CodeBurn CLI found: nothing on PATH, and no CodeBurn desktop app to borrow one from. "
-            + "Tried: \(tried().joined(separator: ", ")). Install the desktop app, or run `npm install -g codeburn`."
+        return "No CodeBurn CLI found. Install the desktop app, or run `npm install -g codeburn`. "
+            + "Tried: \(tried().joined(separator: ", "))."
     }
 
     private static func persistedCLIPath() -> String? {

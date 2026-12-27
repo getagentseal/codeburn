@@ -6,7 +6,7 @@ import path from 'node:path'
 export type OptimizeBlock = {
   findingCount: number
   savingsUSD: number
-  topFindings: Array<{ title: string; impact: 'high' | 'medium' | 'low'; savingsUSD: number }>
+  topFindings: Array<{ id?: string; title: string; impact: 'high' | 'medium' | 'low'; savingsUSD: number }>
 }
 
 export type OptimizeSnapshot = {

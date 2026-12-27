@@ -4,8 +4,8 @@ import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
 import { EMPTY_QUOTA, subscribeQuota, summaryFor, type QuotaState } from './lib/quota'
-import { cacheThemeAndAccent, subscribeSettings } from './lib/appSettings'
-import { accentById, applyAccent } from './lib/accent'
+import { subscribeSettings } from './lib/appSettings'
+import { applyAccent } from './lib/accent'
 import { applyTheme } from './lib/settings'
 import { ProviderGlyph } from './providerIcons'
 import { GeneralPane } from './settings/GeneralPane'
@@ -26,9 +26,9 @@ const KNOWN_PROVIDERS: Array<{ id: string; name: string }> = [
   { id: 'copilot', name: 'GitHub Copilot' },
   { id: 'antigravity', name: 'Antigravity' },
   { id: 'kimi', name: 'Kimi' },
-  { id: 'cursor', name: 'Cursor' },
+  { id: 'cursor', name: 'Grok Build' },
   { id: 'zai', name: 'Z.ai' },
-  { id: 'grok', name: 'Grok' },
+  { id: 'grok', name: 'Grok Build CLI' },
   { id: 'clinepass', name: 'ClinePass' },
   { id: 'devin', name: 'Devin' },
   { id: 'commandcode', name: 'Command Code' },
@@ -45,13 +45,12 @@ export function Settings() {
   useEffect(() => subscribeQuota(setQuota), [])
 
   // This window renders from the same tokens as the popover, so it follows a theme or an
-  // accent changed anywhere else: the tray's theme item, or the popover's More menu. Its own
+  // accent changed anywhere else: the tray's theme item, or the popover's color panel. Its own
   // controls apply the change as they make it; this is what keeps it honest when it was not
   // the one that made it.
   useEffect(() => subscribeSettings(next => {
     applyTheme(next.theme === 'system' ? null : next.theme)
-    applyAccent(accentById(next.accent))
-    cacheThemeAndAccent(next)
+    applyAccent(next)
   }), [])
 
   // Where the tray item or the popover asked for. Taken once on mount, because an event

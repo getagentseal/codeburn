@@ -1,18 +1,20 @@
-import { basename, isAbsolute, join, posix } from 'path'
+import { basename, isAbsolute, join, posix, win32 } from 'path'
 import stripAnsi from 'strip-ansi'
 
 import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID } from './types.js'
 
-const WHITESPACE = /\s/
+// Quoted or escaped text; an unclosed quote runs to the end. A backslash keeps a quote from
+// closing its text, but not in a Windows path ("C:\dir\") or in '…', other than $'…'.
+const QUOTED = /\\(?:["' \\]|[;|](?=\S))|"(?:[A-Za-z]:|\.\.?|\$[\w:]+)\\(?!")[^"]*"|"[^"\\]*(?:\\[^][^"\\]*)*"?|\$'[^'\\]*(?:\\[^][^'\\]*)*'?|'[^']*'?/
 
 function stripQuotedStrings(command: string): string {
-  return command.replace(/"[^"]*"|'[^']*'/g, match => ' '.repeat(match.length))
+  return command.replace(new RegExp(QUOTED, 'g'), match => '_'.repeat(match.length))
 }
 
 const HEREDOC_START = /<<(?!<)-?[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?(\w+))/y
 
 // A newline separates commands like ';' does. A command with more than one line
-// is scanned once: quoted text, comments and heredoc bodies are blanked, and an
+// is scanned once: quoted text is masked, comments and heredoc bodies are blanked, and an
 // unquoted newline becomes ';' unless an odd run of backslashes continues the
 // line. The result keeps the input's length, because callers slice the original
 // string with indices taken from it. A single-line command is masked as before.
@@ -20,16 +22,16 @@ function maskForSplitting(command: string): string {
   if (!command.includes('\n')) return stripQuotedStrings(command)
   let out = ''
   const delimiters: string[] = []
+  const quoted = new RegExp(QUOTED, 'y')
   let i = 0
   while (i < command.length) {
     const ch = command[i]!
-    if (ch === '"' || ch === "'") {
-      const close = command.indexOf(ch, i + 1)
-      if (close !== -1) {
-        out += ' '.repeat(close + 1 - i)
-        i = close + 1
-        continue
-      }
+    quoted.lastIndex = i
+    const text = quoted.exec(command)?.[0]
+    if (text) {
+      out += '_'.repeat(text.length)
+      i += text.length
+      continue
     } else if (ch === '#' && (i === 0 || /[\s;&|()]/.test(command[i - 1]!))) {
       let lineEnd = command.indexOf('\n', i)
       if (lineEnd === -1) lineEnd = command.length
@@ -86,47 +88,23 @@ const COMMAND_PREFIXES = new Set([
   'rtk',
 ])
 
+const PATH_START = /^(?:~|\.\.?|\$\w+)?\/|^[A-Za-z]:\\/
+
 export function extractBashCommands(rawCommand: string): string[] {
   if (!rawCommand || !rawCommand.trim()) return []
 
   const command = stripAnsi(rawCommand)
-  const stripped = maskForSplitting(command)
-
-  // Match the separator alone, then widen over surrounding whitespace by hand.
-  // /\s*(?:&&|;|\|)\s*/ retried its leading \s* from every offset, quadratic on
-  // long whitespace-heavy commands. Widening is required (not cosmetic): stripQuotedStrings
-  // blanks quoted text, and segments are sliced from the original string.
-  const separatorRegex = /(?:&&|;|\|)/g
-  const separators: Array<{ start: number; end: number }> = []
-  let match: RegExpExecArray | null
-
-  while ((match = separatorRegex.exec(stripped)) !== null) {
-    let start = match.index
-    while (start > 0 && WHITESPACE.test(stripped[start - 1]!)) start--
-    let end = match.index + match[0].length
-    while (end < stripped.length && WHITESPACE.test(stripped[end]!)) end++
-    const prevEnd = separators[separators.length - 1]?.end ?? 0
-    separators.push({ start: Math.max(start, prevEnd), end })
-    separatorRegex.lastIndex = end
-  }
-
-  const ranges: Array<[number, number]> = []
-  let cursor = 0
-  for (const sep of separators) {
-    ranges.push([cursor, sep.start])
-    cursor = sep.end
-  }
-  ranges.push([cursor, command.length])
-
   const commands: string[] = []
-  for (const [start, end] of ranges) {
-    const segment = command.slice(start, end).trim()
-    if (!segment) continue
-
-    const tokens = segment.split(/\s+/)
+  let at = 0
+  // Commands and their words are found in the masked text, which has the same length.
+  for (const [n, segment] of maskForSplitting(command).split(/(&&|;|\|)/).entries()) {
+    const start = at
+    at += segment.length
+    if (n % 2 === 1) continue
+    const tokens = Array.from(segment.matchAll(/\S+/g), word => command.slice(start + word.index, start + word.index + word[0].length))
     let i = 0
     while (i < tokens.length) {
-      if (/^\w+=/.test(tokens[i]!)) { i++; continue }
+      if (/^[$\w:]+=/.test(tokens[i]!)) { i++; continue }
       const next = tokens[i + 1]
       if (
         next !== undefined &&
@@ -136,7 +114,10 @@ export function extractBashCommands(rawCommand: string): string[] {
       ) { i++; continue }
       break
     }
-    const base = i < tokens.length ? basename(tokens[i]!) : ''
+    const program = (tokens[i] ?? '').replace(/["']|\\(?=\s)/g, '')
+    // Text with a space is a program only as a path.
+    if (/\s/.test(program) && !PATH_START.test(program)) continue
+    const base = /^[A-Za-z]:\\/.test(program) ? win32.basename(program) : basename(program)
 
     if (base && base !== 'cd' && base !== 'true' && base !== 'false') {
       commands.push(base)
@@ -169,13 +150,22 @@ const GIT_READ_SUBCOMMANDS = new Set([
   'shortlog', 'describe', 'rev-parse', 'ls-files',
 ])
 
+/// Words of the shell's own grammar. They stand where a command could, but run nothing.
+export const SHELL_GRAMMAR = new Set(['for', 'while', 'until', 'select', 'in', 'do', 'done', 'if', 'then', 'elif', 'else', 'fi', 'case', 'esac', 'function', 'break', 'continue', '{', '}', '(', ')', '[', ']', '[[', ']]', '!', ':'])
+
+// Output may go to /dev/null or another stream (2>&1); any other target is a write.
+// Test it on a command whose quoted text is already blanked.
+export const WRITE_REDIRECT = /(?<![\d>&])(?:&|\d+)?>>?(?!>)(?![^\S\n]*(?:\/dev\/null|&(?:\d+|-))(?![^\s;&|]))/
+
 /// True when EVERY segment of the raw command line (split on &&, ;, |) is a
 /// read-only inspection command. A single mutating segment makes the whole
-/// call non-read (`cat x && sed -i ...` edits). Unknown commands are
-/// non-read: the conservative default both call sites want.
+/// call non-read (`cat x && sed -i ...` edits), and so does output sent to a
+/// file (`cat > a.ts <<'EOF'`). Unknown commands are non-read: the
+/// conservative default both call sites want.
 export function isReadShapedBashCommand(rawCommand: string): boolean {
   if (!rawCommand || !rawCommand.trim()) return false
   const stripped = maskForSplitting(stripAnsi(rawCommand))
+  if (WRITE_REDIRECT.test(stripped)) return false
   const segments = stripped.split(/(?:&&|;|\|)/)
   let sawCommand = false
   for (const segment of segments) {

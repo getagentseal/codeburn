@@ -18,7 +18,7 @@ describe('cursor provider', () => {
   it('is registered', () => {
     expect(cursorProvider).toBeDefined()
     expect(cursorProvider.name).toBe('cursor')
-    expect(cursorProvider.displayName).toBe('Cursor')
+    expect(cursorProvider.displayName).toBe('Grok Build')
   })
 
   describe('model display names', () => {

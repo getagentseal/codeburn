@@ -1,4 +1,5 @@
 import { localeTag, t } from '../i18n'
+import { tightTicks } from './chartAxis'
 import type { MenubarPayload } from './types'
 
 export type ActiveCurrency = { code: string; symbol: string; rate: number }
@@ -8,9 +9,15 @@ export type ActiveCurrency = { code: string; symbol: string; rate: number }
 // Defaults to USD so the first render (before the payload arrives) is correct.
 let activeCurrency: ActiveCurrency = { code: 'USD', symbol: '$', rate: 1 }
 
+/** The smallest coin of the currency: yen and won have no hundredths. */
+let coin = 0.01
+
 export function setActiveCurrency(currency: ActiveCurrency): void {
   activeCurrency = currency
+  try { coin = 10 ** -(new Intl.NumberFormat('en', { style: 'currency', currency: currency.code }).resolvedOptions().maximumFractionDigits ?? 2) } catch { coin = 0.01 }
 }
+
+export const activeRate = (): number => activeCurrency.rate
 
 /** Raw-USD input: multiplies by the active FX rate, then prefixes the symbol. */
 export function formatUsd(n: number): string {
@@ -46,6 +53,24 @@ export function formatUsdWithCurrency(n: number, currency: ActiveCurrency): stri
   return `${currency.symbol}${(n * currency.rate).toLocaleString(localeTag(), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 }
 
+/** Raw-USD input with cents below 1,000 and without them from there on, or from 10 on when `rounded`. */
+export function formatMoney(n: number, rounded = false): string {
+  const shown = Math.abs(n * activeCurrency.rate)
+  const digits = coin < 1 && shown < (rounded ? 9.995 : 999.995) && !(rounded && Number.isInteger(shown)) ? 2 : 0
+  return `${activeCurrency.symbol}${shown.toLocaleString(localeTag(), { minimumFractionDigits: digits, maximumFractionDigits: digits })}`
+}
+
+/** Round steps for a money axis, in the shown currency: raw-USD values with their labels. */
+export function moneyTicks(top: number): Array<{ at: number; text: string }> {
+  const shown = top * activeCurrency.rate, coins = Math.max(1, Math.ceil(shown / (4 * coin)))
+  // Steps below a whole cent would repeat the same label.
+  const steps = shown > 0 && shown <= 12.5 * coin ? [0, 1, 2, 3, 4].map(i => Number((i * coins * coin).toFixed(2))) : tightTicks(shown)
+  return steps.map(value => ({
+    at: value / activeCurrency.rate,
+    text: `${activeCurrency.symbol}${value >= 10_000 ? formatCompact(value) : value.toLocaleString(localeTag(), value % 1 ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : {})}`,
+  }))
+}
+
 /** a − b as displayed: the difference of the two rounded figures, so shown numbers add up. */
 export function formatUsdDifference(a: number, b: number): string {
   const shown = (n: number) => Number((n * activeCurrency.rate).toFixed(2))
@@ -59,6 +84,12 @@ export function formatUsdDifference(a: number, b: number): string {
 export function formatConverted(n: number): string {
   return `${activeCurrency.symbol}${n.toLocaleString(localeTag(), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 }
+
+/** Between raw USD and amounts that are already in the shown currency. */
+export const toShown = (usd: number): number => usd * activeCurrency.rate
+export const toUsd = (shown: number): number => shown / activeCurrency.rate
+/** For "less than". */
+export const leastMoney = (): string => formatMoney(toUsd(coin))
 
 /** Shorten filesystem and CLI-mangled project paths to their useful trailing segments. */
 export function shortenProjectPath(value: string, maxSegments = 3): string {
@@ -90,6 +121,9 @@ export function formatCount(n: number, singular: string, plural = `${singular}s`
   // Fall back to English when a noun has no catalog entry (templates carry {count}).
   return template.includes('{count}') ? template.replace('{count}', count) : `${count} ${n === 1 ? singular : plural}`
 }
+
+/** Money where there is little room for it: "IDR7.9M". */
+export const shortMoney = (n: number): string => toShown(n) >= 10_000 ? `${activeCurrency.symbol}${formatCompact(toShown(n))}` : formatMoney(n, true)
 
 /** Compact token/count formatting: 1_842 → "1.8K", 184_000 → "184K", 1_200_000 → "1.2M". */
 export function formatCompact(n: number): string {

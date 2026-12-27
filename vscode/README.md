@@ -1,16 +1,16 @@
 # CodeBurn for VS Code
 
-See where your AI coding spend goes without leaving the editor: by project, model, session, pull request and day, for Claude Code, Codex, Cursor, Copilot, Gemini, OpenCode and every other tool the CodeBurn CLI reads.
+See where your AI coding spend goes without leaving the editor: by project, model, session, pull request and day, for Claude Code, Codex, Grok Build, Copilot, Gemini, OpenCode and every other tool the CodeBurn CLI reads.
 
 CodeBurn reads the session logs these tools already write on your machine. Nothing is uploaded, and the extension sends no telemetry.
 
 ![The CodeBurn dashboard Overview in a dark VS Code window](media/screenshots/overview-dark.png)
 
-The Overview for this workspace: spend, activity, efficiency and the month so far.
+The Overview: what each day cost and on which model, how long your plans last and where the month is heading.
 
 ![The why it cost view for one session](media/screenshots/session-why-it-cost.png)
 
-Why a session cost what it did, with the prompts worth a look ranked by cost.
+Why a session cost what it did: the biggest reasons first, then the cost of each prompt.
 
 ![The status bar item with its hover open](media/screenshots/status-bar.png)
 

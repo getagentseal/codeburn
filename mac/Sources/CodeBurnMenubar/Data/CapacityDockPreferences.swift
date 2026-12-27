@@ -61,12 +61,12 @@ struct CapacityDockProvider: RawRepresentable, CaseIterable, Identifiable, Hasha
     /// Every payload provider this one tile stands for. A tile is an account the
     /// user recognises; the CLI splits some accounts across more than one provider
     /// row, and a tile that reads only the first row reports zero while the account
-    /// was busy. Cursor is the case in hand: one subscription, but sessions land
-    /// under `cursor` for the editor and `cursor-agent` for the agent.
+    /// was busy.
     var payloadProviderIDs: [String] {
         switch payloadProviderID {
-        // One subscription, two rows: the editor and the agent.
-        case "cursor": ["cursor", "cursor-agent"]
+        // One tool with two logins, so both tiles stand for all of Grok Build.
+        // Older CLIs list it as three rows.
+        case "cursor", "grok": ["grok", "cursor", "cursor-agent"]
         // The tile is the Factory account, which the CLI records under its
         // product name. Without this the Droid tile reads zero while Droid works.
         case "factory": ["droid"]
@@ -182,6 +182,7 @@ enum CapacityDockPreferences {
     static let scaleKey = "CodeBurnCapacityDockScale"
     static let themeKey = "CodeBurnCapacityDockTheme"
     static let gaugeShapeKey = "CodeBurnCapacityDockGaugeShape"
+    static let showsResetTimeKey = "CodeBurnCapacityDockShowsResetTime"
     static let glanceWindowsKey = "CodeBurnCapacityDockGlanceWindows"
     static let manualSelectionKey = "CodeBurnCapacityDockManualSelection"
 
@@ -190,6 +191,7 @@ enum CapacityDockPreferences {
     static let maxAutoProviders = 5
     static let defaultScale = 0.6
     static let scaleRange = 0.6 ... 1.2
+    static let resetTimeMinimumPercent = 80
 
     struct Snapshot: Equatable, Sendable {
         let isEnabled: Bool
@@ -202,6 +204,7 @@ enum CapacityDockPreferences {
         let scale: Double
         let theme: CapacityDockTheme
         let gaugeShape: CapacityDockGaugeShape
+        let showsResetTime: Bool
         /// Which quota horizon each provider's gauge reports, keyed by provider
         /// id. Sparse: an absent provider uses the billing horizon, which is
         /// what the dock has always shown.
@@ -209,6 +212,11 @@ enum CapacityDockPreferences {
 
         func glanceWindow(for provider: CapacityDockProvider) -> CapacityDockGlanceWindowKind {
             glanceWindows[provider.rawValue] ?? .billing
+        }
+
+        /// A second line does not fit the smaller rails.
+        var hasResetLine: Bool {
+            showsResetTime && Int((scale * 100).rounded()) >= resetTimeMinimumPercent
         }
     }
 
@@ -268,6 +276,7 @@ enum CapacityDockPreferences {
                 .flatMap(CapacityDockTheme.init(rawValue:)) ?? .graphite,
             gaugeShape: defaults.string(forKey: gaugeShapeKey)
                 .flatMap(CapacityDockGaugeShape.init(rawValue:)) ?? .squircle,
+            showsResetTime: defaults.bool(forKey: showsResetTimeKey),
             glanceWindows: normalizedGlanceWindows(
                 defaults.dictionary(forKey: glanceWindowsKey)
             )
@@ -425,6 +434,11 @@ enum CapacityDockPreferences {
         defaults: UserDefaults = .standard
     ) {
         defaults.set(gaugeShape.rawValue, forKey: gaugeShapeKey)
+        notifyChanged()
+    }
+
+    static func setShowsResetTime(_ shows: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(shows, forKey: showsResetTimeKey)
         notifyChanged()
     }
 

@@ -91,7 +91,7 @@ describe('redirected editor data paths', () => {
     await writeFile(join(workspace, 'workspace.json'), JSON.stringify({ folder: 'file:///work/redirected' }))
 
     const provider = createCursorProvider()
-    expect(await provider.probeRoots!()).toEqual([{ path: dbPath, label: 'db' }])
+    expect((await provider.probeRoots!())[0]).toEqual({ path: dbPath, label: 'db' })
     expect((await provider.discoverSessions()).map(s => s.project)).toContain('-work-redirected')
   })
 

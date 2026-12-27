@@ -5,7 +5,7 @@ export const onboarding: SectionCatalog = {
     'onboarding.dialog.ariaLabel': 'Welcome to CodeBurn',
 
     'onboarding.screens.dashboard.title': 'Every agent. One dashboard.',
-    'onboarding.screens.dashboard.body': 'Claude Code, Codex, Cursor, Copilot and 20+ more: spend, sessions, models and quotas, side by side.',
+    'onboarding.screens.dashboard.body': 'Claude Code, Codex, Grok Build, Copilot and 20+ more: spend, sessions, models and quotas, side by side.',
     'onboarding.screens.localFirst.title': 'Local-first by design.',
     'onboarding.screens.localFirst.body': 'Usage is read from files already on your machine. No accounts, no API keys, nothing leaves your device.',
     'onboarding.screens.findWaste.title': 'Find the waste.',
@@ -53,7 +53,7 @@ export const onboarding: SectionCatalog = {
     'onboarding.dialog.ariaLabel': 'Bienvenue dans CodeBurn',
 
     'onboarding.screens.dashboard.title': 'Chaque agent. Un seul tableau de bord.',
-    'onboarding.screens.dashboard.body': 'Claude Code, Codex, Cursor, Copilot et 20+ autres : dépenses, sessions, modèles et quotas, côte à côte.',
+    'onboarding.screens.dashboard.body': 'Claude Code, Codex, Grok Build, Copilot et 20+ autres : dépenses, sessions, modèles et quotas, côte à côte.',
     'onboarding.screens.localFirst.title': 'Local-first, par conception.',
     'onboarding.screens.localFirst.body': "L'utilisation est lue depuis des fichiers déjà présents sur votre machine. Aucun compte, aucune clé API, rien ne quitte votre appareil.",
     'onboarding.screens.findWaste.title': 'Traquez le gaspillage.',
@@ -101,7 +101,7 @@ export const onboarding: SectionCatalog = {
     'onboarding.dialog.ariaLabel': 'CodeBurn へようこそ',
 
     'onboarding.screens.dashboard.title': 'すべてのエージェントを、ひとつのダッシュボードに。',
-    'onboarding.screens.dashboard.body': 'Claude Code、Codex、Cursor、Copilot ほか20+:支出、セッション、モデル、クォータを横並びで確認。',
+    'onboarding.screens.dashboard.body': 'Claude Code、Codex、Grok Build、Copilot ほか20+:支出、セッション、モデル、クォータを横並びで確認。',
     'onboarding.screens.localFirst.title': '設計からローカルファースト。',
     'onboarding.screens.localFirst.body': '使用状況はお使いのマシン上に既にあるファイルから読み取られます。アカウントもAPIキーも不要、デバイスの外には何も送信されません。',
     'onboarding.screens.findWaste.title': '無駄を見つける。',
@@ -149,7 +149,7 @@ export const onboarding: SectionCatalog = {
     'onboarding.dialog.ariaLabel': 'CodeBurn에 오신 것을 환영합니다',
 
     'onboarding.screens.dashboard.title': '모든 에이전트를 하나의 대시보드에.',
-    'onboarding.screens.dashboard.body': 'Claude Code, Codex, Cursor, Copilot 외 20+개:지출, 세션, 모델, 할당량을 한눈에 비교하세요.',
+    'onboarding.screens.dashboard.body': 'Claude Code, Codex, Grok Build, Copilot 외 20+개:지출, 세션, 모델, 할당량을 한눈에 비교하세요.',
     'onboarding.screens.localFirst.title': '설계부터 로컬 우선.',
     'onboarding.screens.localFirst.body': '사용 내역은 이미 내 컴퓨터에 있는 파일에서 읽어옵니다. 계정도, API 키도 필요 없으며 아무것도 기기 밖으로 나가지 않습니다.',
     'onboarding.screens.findWaste.title': '낭비를 찾아내세요.',
@@ -197,7 +197,7 @@ export const onboarding: SectionCatalog = {
     'onboarding.dialog.ariaLabel': '欢迎使用 CodeBurn',
 
     'onboarding.screens.dashboard.title': '所有智能体,一个仪表盘。',
-    'onboarding.screens.dashboard.body': 'Claude Code、Codex、Cursor、Copilot 等 20+ 款工具:支出、会话、模型和配额一目了然。',
+    'onboarding.screens.dashboard.body': 'Claude Code、Codex、Grok Build、Copilot 等 20+ 款工具:支出、会话、模型和配额一目了然。',
     'onboarding.screens.localFirst.title': '设计即本地优先。',
     'onboarding.screens.localFirst.body': '使用情况从你机器上已有的文件中读取。无需账户,无需 API 密钥,任何内容都不会离开你的设备。',
     'onboarding.screens.findWaste.title': '找出浪费。',
@@ -245,7 +245,7 @@ export const onboarding: SectionCatalog = {
     'onboarding.dialog.ariaLabel': '歡迎使用 CodeBurn',
 
     'onboarding.screens.dashboard.title': '所有代理,一個儀表板。',
-    'onboarding.screens.dashboard.body': 'Claude Code、Codex、Cursor、Copilot 等 20+ 款工具:支出、工作階段、模型和配額一目了然。',
+    'onboarding.screens.dashboard.body': 'Claude Code、Codex、Grok Build、Copilot 等 20+ 款工具:支出、工作階段、模型和配額一目了然。',
     'onboarding.screens.localFirst.title': '設計上就是本地優先。',
     'onboarding.screens.localFirst.body': '使用情況會從你機器上已有的檔案中讀取。不需要帳號,不需要 API 金鑰,任何內容都不會離開你的裝置。',
     'onboarding.screens.findWaste.title': '找出浪費。',

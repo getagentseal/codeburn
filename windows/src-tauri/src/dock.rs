@@ -1399,6 +1399,8 @@ pub fn show(app: &AppHandle) -> tauri::Result<()> {
             let builder = builder.transparent(true);
 
             let window = builder.build()?;
+            #[cfg(target_os = "windows")]
+            crate::taskbar::install(&window);
             // Click-through from its very first frame: the painted shapes are a sliver of this
             // window, and until the first cursor read says otherwise everything in it would
             // swallow clicks meant for whatever is behind.

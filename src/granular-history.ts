@@ -1,5 +1,6 @@
 import stripAnsi from 'strip-ansi'
 
+import { toolOf } from './tools.js'
 import type { DateRange, ProjectSummary } from './types.js'
 
 const FIFTEEN_MINUTES = 15
@@ -125,7 +126,7 @@ function shortSessionId(sessionId: string): string {
   return trimmed.length > 12 ? `${trimmed.slice(0, 6)}…${trimmed.slice(-4)}` : trimmed || 'unknown'
 }
 
-function cleanSessionTitle(title: string | undefined): string | undefined {
+export function cleanSessionTitle(title: string | undefined, most = MAX_SESSION_TITLE_LENGTH): string | undefined {
   if (title === undefined) return undefined
 
   // Match the control-character range used by the model-name sanitizer. ANSI
@@ -137,7 +138,7 @@ function cleanSessionTitle(title: string | undefined): string | undefined {
     .trim()
   if (!cleaned) return undefined
 
-  return Array.from(cleaned).slice(0, MAX_SESSION_TITLE_LENGTH).join('').trimEnd() || undefined
+  return Array.from(cleaned).slice(0, most).join('').trimEnd() || undefined
 }
 
 // SessionSummary.lastTimestamp is normally an ISO timestamp, but fixtures and
@@ -383,7 +384,8 @@ export function buildGranularHistory(
           // Session ids are usually globally unique, but a few providers scope
           // them to a workspace. Include the project path so two workspaces do
           // not collapse into one line when they reuse the same local id.
-          const sessionKey = `${call.provider}\0${project.projectPath}\0${session.sessionId}`
+          const provider = toolOf(call.provider)
+          const sessionKey = `${provider}\0${project.projectPath}\0${session.sessionId}`
           const projectName = session.project || project.project || 'Unknown project'
 
           bucket.cost += cost
@@ -397,7 +399,7 @@ export function buildGranularHistory(
           // session-key candidate after all calls are aggregated, so a late
           // cache title can win without putting sanitisation on the call path.
           const labelInfo = sessionLabelInputs.get(sessionKey) ?? {
-            provider: call.provider,
+            provider,
             projectPath: project.projectPath,
             projectNames: new Set<string>(),
             sessionId: session.sessionId,

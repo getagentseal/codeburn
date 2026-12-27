@@ -395,6 +395,72 @@ describe('Kimi Code provider', () => {
     expect(new Set(calls.map(call => call.deduplicationKey)).size).toBe(2)
   })
 
+  it('names the model from the kimi-code/ alias when the wire has no llm.request', async () => {
+    // The current CLI writes usage.record in its alias spelling and no
+    // llm.request for most sessions; those calls landed on `kimicode-unknown`.
+    const [wirePath] = await writeSession('no-request', [{ id: 'main', lines: [
+      prompt('Continue without a request event.', 1782900600000),
+      usage('kimi-code/k3.1-pro', 1782900602000, { input: 14564, output: 118 }),
+      usage('kimi-code/kimi-for-coding', 1782900603000, { input: 100, output: 20 }),
+    ] }])
+    const provider = createKimicodeProvider(fixtureHome)
+
+    const calls = await collect(provider, {
+      path: wirePath!, project: 'neutral-project', provider: 'kimicode', sourceId: 'main',
+    })
+
+    expect(calls.map(c => c.model)).toEqual(['k3.1-pro', 'kimi-for-coding'])
+    expect(calls[0]!.costUSD).toBe(calculateCost('kimi-k3.1-pro', 14564, 118, 0, 0, 0))
+    expect(calls[0]!.costUSD).toBeGreaterThan(0)
+  })
+
+  it('lets an llm.request name the id behind a kimi-code/ alias', async () => {
+    const [wirePath] = await writeSession('aliased-request', [{ id: 'main', lines: [
+      prompt('A request event knows the served model.', 1782900650000),
+      request('0.1', 'kimi-code/kimi-for-coding', 'kimi-k2.7-code', 1782900651000),
+      usage('kimi-code/kimi-for-coding', 1782900652000, { input: 100, output: 20 }),
+    ] }])
+    const provider = createKimicodeProvider(fixtureHome)
+
+    const calls = await collect(provider, {
+      path: wirePath!, project: 'neutral-project', provider: 'kimicode', sourceId: 'main',
+    })
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.model).toBe('kimi-k2.7-code')
+  })
+
+  it('does not give a kimi-code/ alias the model of a request for another alias', async () => {
+    const [wirePath] = await writeSession('second-model', [{ id: 'main', lines: [
+      prompt('The model changes and only the first has a request.', 1782900660000),
+      request('0.1', 'kimi-code/kimi-for-coding', 'kimi-for-coding', 1782900661000),
+      usage('kimi-code/kimi-for-coding', 1782900662000, { input: 100, output: 20 }),
+      usage('kimi-code/k3.1-pro', 1782900663000, { input: 100, output: 20 }),
+    ] }])
+    const provider = createKimicodeProvider(fixtureHome)
+
+    const calls = await collect(provider, {
+      path: wirePath!, project: 'neutral-project', provider: 'kimicode', sourceId: 'main',
+    })
+
+    expect(calls.map(c => c.model)).toEqual(['kimi-for-coding', 'k3.1-pro'])
+  })
+
+  it('leaves an alias outside the kimi-code/ namespace unnamed without a request', async () => {
+    const [wirePath] = await writeSession('user-alias', [{ id: 'main', lines: [
+      prompt('A user-chosen alias names no catalog model.', 1782900700000),
+      usage('friendly-alias', 1782900702000, { input: 10, output: 5 }),
+    ] }])
+    const provider = createKimicodeProvider(fixtureHome)
+
+    const calls = await collect(provider, {
+      path: wirePath!, project: 'neutral-project', provider: 'kimicode', sourceId: 'main',
+    })
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.model).toBe('kimicode-unknown')
+  })
+
   it('skips malformed JSONL lines and continues with later valid events', async () => {
     const [wirePath] = await writeSession('malformed-lines', [{ id: 'main', lines: [
       prompt('Continue after malformed fixture data.', 1782900500000),

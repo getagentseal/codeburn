@@ -47,13 +47,13 @@
 
 Your bill gives you a month total. It does not break that down by project, by model or by task, and it does not show which part of it was wasted.
 
-Claude Code, Codex, Cursor and the rest each write a session file every time you use them, and those files hold every token and every model call. CodeBurn reads those files and produces the breakdown.
+Claude Code, Codex, Grok Build and the rest each write a session file every time you use them, and those files hold every token and every model call. CodeBurn reads those files and produces the breakdown.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/readme/all-surfaces.png" alt="CodeBurn on macOS: the desktop app Overview, the menu bar popover, the Capacity Dock rail on the screen edge, and the Claude glance card, all open at once" />
+  <img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/readme/all-surfaces.gif" alt="CodeBurn on macOS with example data: the desktop app shows Overview, Breakdown and Sessions, npx codeburn runs in the terminal, then the menu bar window and the Capacity Dock with the Claude glance card open" />
 </p>
 
-<p align="center"><sub>Desktop app, macOS menu bar, Capacity Dock and the Claude glance card, one engine behind all of them.</sub></p>
+<p align="center"><sub>Desktop app, terminal, macOS menu bar, Capacity Dock and the Claude glance card, one engine behind all of them.</sub></p>
 
 ## Sixty seconds
 
@@ -65,10 +65,10 @@ There is no account and no sign-up. CodeBurn looks in the folders your tools alr
 
 Under the total are the tables: cost by tool, by model, by project and by task. Task means what the agent was doing, such as coding, debugging or planning, worked out from the session itself.
 
-Arrow keys move the period, from today out to your whole history. Press <kbd>p</kbd> to switch between tools. Press <kbd>q</kbd> to quit.
+The first start reads your history once and shows how far it is. Arrow keys move the period, from today out to your whole history. Click anything to open it, press <kbd>/</kbd> to find something, <kbd>p</kbd> to see one tool, <kbd>?</kbd> for all keys and <kbd>q</kbd> to quit. `codeburn --classic` opens the previous dashboard.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/readme/terminal.png" alt="The codeburn terminal dashboard: today's cost, per-model and per-project tables, and a daily activity chart" />
+  <img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/readme/terminal.png" alt="The codeburn terminal dashboard: cost, calls and sessions of 30 days, a chart by day, and what each project, model, tool and session cost" />
 </p>
 
 ## See it
@@ -80,6 +80,8 @@ One click from the clock, the menu bar popover shows the short version of that p
 All four read the same files on your disk, so they show the same numbers, allowing for when each one last refreshed.
 
 The same numbers are in your browser with `codeburn web`, and in the terminal with `codeburn`.
+
+`npx codeburn recap` turns your year, or your last 30 days, into a card, a short film and a ready-made post. You pick the style and the size. Nothing is uploaded, and it never shows a project name, a session title or a prompt.
 
 ## Understand it
 
@@ -102,7 +104,7 @@ Optimize reads your sessions and your config, then lists what costs tokens witho
 Each finding comes with a grade, the fix, and what that fix should save you over the period it scanned.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/readme/optimize.png" alt="CodeBurn Optimize: a setup health grade with findings, estimated savings, and the fix for each one" />
+  <img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/readme/optimize.png" alt="CodeBurn Optimize: seven ways to use less, each with an estimated saving, the fix to copy and the sessions it was found in" />
 </p>
 
 CodeBurn can make the config changes for you, and take them back:
@@ -164,56 +166,54 @@ That registers a local MCP server over stdio. Your agent can then answer "where 
 
 It reads the same files on disk that the CLI reads. The server answers from that local data and makes no network call of its own, and project names are pseudonymized unless the agent asks for them.
 
-## Works with 42 tools
+## Works with 40 tools
 
 CodeBurn detects the tools you already use. There is nothing to configure and no folder to point it at. If a tool is installed and has sessions on disk, it shows up. Each logo links to that tool's page.
 
 <p align="center">
-  <a href="docs/providers/claude.md" title="Claude Code &amp; Claude Desktop"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/claude.jpg" alt="Claude Code &amp; Claude Desktop" height="34" /></a>
-  <a href="docs/providers/cline.md" title="Cline"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/cline.svg" alt="Cline" height="34" /></a>
-  <a href="docs/providers/codewhale.md" title="CodeWhale"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/codewhale.svg" alt="CodeWhale" height="34" /></a>
-  <a href="docs/providers/codex.md" title="Codex (OpenAI)"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/codex.png" alt="Codex (OpenAI)" height="34" /></a>
-  <a href="docs/providers/cursor.md" title="Cursor"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/cursor.jpg" alt="Cursor" height="34" /></a>
-  <a href="docs/providers/cursor-agent.md" title="cursor-agent"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/cursor-agent.jpg" alt="cursor-agent" height="34" /></a>
-  <a href="docs/providers/devin.md" title="Devin"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/devin.png" alt="Devin" height="34" /></a>
-  <a href="docs/providers/forge.md" title="Forge"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/forge.png" alt="Forge" height="34" /></a>
-  <a href="docs/providers/gemini.md" title="Gemini CLI"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/gemini.png" alt="Gemini CLI" height="34" /></a>
-  <a href="docs/providers/mistral-vibe.md" title="Mistral Vibe"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/mistral-vibe.svg" alt="Mistral Vibe" height="34" /></a>
-  <a href="docs/providers/copilot.md" title="GitHub Copilot"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/copilot.jpg" alt="GitHub Copilot" height="34" /></a>
-  <a href="docs/providers/ibm-bob.md" title="IBM Bob"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/ibm-bob.svg" alt="IBM Bob" height="34" /></a>
-  <a href="docs/providers/kiro.md" title="Kiro"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/kiro.png" alt="Kiro" height="34" /></a>
-  <a href="docs/providers/opencode.md" title="OpenCode"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/opencode.png" alt="OpenCode" height="34" /></a>
-  <a href="docs/providers/openclaw.md" title="OpenClaw"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/openclaw.jpg" alt="OpenClaw" height="34" /></a>
-  <a href="docs/providers/pi.md" title="Pi"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/pi.png" alt="Pi" height="34" /></a>
-  <a href="docs/providers/omp.md" title="OMP (Oh My Pi)"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/omp.svg" alt="OMP (Oh My Pi)" height="34" /></a>
-  <a href="docs/providers/droid.md" title="Droid"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/droid.png" alt="Droid" height="34" /></a>
-  <a href="docs/providers/kilo-code.md" title="KiloCode"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/kilo-code.png" alt="KiloCode" height="34" /></a>
-  <a href="docs/providers/qwen.md" title="Qwen"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/qwen.png" alt="Qwen" height="34" /></a>
-  <a href="docs/providers/kimi.md" title="Kimi Code CLI"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/kimi.svg" alt="Kimi Code CLI" height="34" /></a>
-  <a href="docs/providers/lingtai-tui.md" title="LingTai TUI">LingTai TUI</a>
-  <a href="docs/providers/goose.md" title="Goose"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/goose.png" alt="Goose" height="34" /></a>
-  <a href="docs/providers/antigravity.md" title="Antigravity"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/antigravity.png" alt="Antigravity" height="34" /></a>
-  <a href="docs/providers/crush.md" title="Crush"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/crush.png" alt="Crush" height="34" /></a>
-  <a href="docs/providers/warp.md" title="Warp"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/warp.jpg" alt="Warp" height="34" /></a>
-  <a href="docs/providers/mux.md" title="Mux (coder)"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/mux.png" alt="Mux (coder)" height="34" /></a>
-  <a href="docs/providers/vercel-gateway.md" title="Vercel AI Gateway"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/vercel-gateway.png" alt="Vercel AI Gateway" height="34" /></a>
-  <a href="docs/providers/zerostack.md" title="Zerostack"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/zerostack.png" alt="Zerostack" height="34" /></a>
-  <a href="docs/providers/grok.md" title="Grok Build"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/grok.png" alt="Grok Build" height="34" /></a>
-  <a href="docs/providers/grokbot.md" title="Grok Bot"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/grok.png" alt="Grok Bot" height="34" /></a>
-  <a href="docs/providers/zcode.md" title="ZCode"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/zcode.jpg" alt="ZCode" height="34" /></a>
-  <a href="docs/providers/zed.md" title="Zed"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/zed.jpg" alt="Zed" height="34" /></a>
-  <a href="docs/providers/hermes.md" title="Hermes Agent"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/providers/hermes.png" alt="Hermes Agent" height="34" /></a>
+  <a href="docs/providers/claude.md" title="Claude Code &amp; Claude Desktop"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/claude.svg" alt="Claude Code &amp; Claude Desktop" height="34" /></a>
+  <a href="docs/providers/cline.md" title="Cline"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/cline-dark.svg" /><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/cline-light.svg" alt="Cline" height="34" /></picture></a>
+  <a href="docs/providers/codewhale.md" title="CodeWhale"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/codewhale.svg" alt="CodeWhale" height="34" /></a>
+  <a href="docs/providers/codex.md" title="Codex (OpenAI)"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/codex.svg" alt="Codex (OpenAI)" height="34" /></a>
+  <a href="docs/providers/devin.md" title="Devin"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/devin-dark.svg" /><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/devin-light.svg" alt="Devin" height="34" /></picture></a>
+  <a href="docs/providers/forge.md" title="Forge"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/forge-dark.svg" /><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/forge-light.svg" alt="Forge" height="34" /></picture></a>
+  <a href="docs/providers/gemini.md" title="Gemini CLI"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/gemini.svg" alt="Gemini CLI" height="34" /></a>
+  <a href="docs/providers/mistral-vibe.md" title="Mistral Vibe"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/mistral-vibe.svg" alt="Mistral Vibe" height="34" /></a>
+  <a href="docs/providers/copilot.md" title="GitHub Copilot"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/copilot-dark.svg" /><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/copilot-light.svg" alt="GitHub Copilot" height="34" /></picture></a>
+  <a href="docs/providers/ibm-bob.md" title="IBM Bob"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/ibm-bob-dark.svg" /><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/ibm-bob-light.svg" alt="IBM Bob" height="34" /></picture></a>
+  <a href="docs/providers/kiro.md" title="Kiro"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/kiro-dark.svg" /><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/kiro-light.svg" alt="Kiro" height="34" /></picture></a>
+  <a href="docs/providers/opencode.md" title="OpenCode"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/opencode-dark.svg" /><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/opencode-light.svg" alt="OpenCode" height="34" /></picture></a>
+  <a href="docs/providers/openclaw.md" title="OpenClaw"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/openclaw.svg" alt="OpenClaw" height="34" /></a>
+  <a href="docs/providers/pi.md" title="Pi"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/pi.svg" alt="Pi" height="34" /></a>
+  <a href="docs/providers/omp.md" title="OMP (Oh My Pi)"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/omp.svg" alt="OMP (Oh My Pi)" height="34" /></a>
+  <a href="docs/providers/droid.md" title="Droid"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/droid-dark.svg" /><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/droid-light.svg" alt="Droid" height="34" /></picture></a>
+  <a href="docs/providers/kilo-code.md" title="KiloCode"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/kilo-code-dark.svg" /><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/kilo-code-light.svg" alt="KiloCode" height="34" /></picture></a>
+  <a href="docs/providers/qwen.md" title="Qwen"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/qwen.svg" alt="Qwen" height="34" /></a>
+  <a href="docs/providers/kimi.md" title="Kimi Code CLI"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/kimi-dark.svg" /><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/kimi-light.svg" alt="Kimi Code CLI" height="34" /></picture></a>
+  <a href="docs/providers/lingtai-tui.md" title="LingTai TUI"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/lingtai-tui-dark.svg" /><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/lingtai-tui-light.svg" alt="LingTai TUI" height="34" /></picture></a>
+  <a href="docs/providers/goose.md" title="Goose"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/goose-dark.svg" /><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/goose-light.svg" alt="Goose" height="34" /></picture></a>
+  <a href="docs/providers/antigravity.md" title="Antigravity"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/antigravity.svg" alt="Antigravity" height="34" /></a>
+  <a href="docs/providers/crush.md" title="Crush"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/crush.png" alt="Crush" height="34" /></a>
+  <a href="docs/providers/warp.md" title="Warp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/warp-dark.svg" /><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/warp-light.svg" alt="Warp" height="34" /></picture></a>
+  <a href="docs/providers/mux.md" title="Mux (coder)"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/mux-dark.svg" /><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/mux-light.svg" alt="Mux (coder)" height="34" /></picture></a>
+  <a href="docs/providers/vercel-gateway.md" title="Vercel AI Gateway"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/vercel-gateway-dark.svg" /><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/vercel-gateway-light.svg" alt="Vercel AI Gateway" height="34" /></picture></a>
+  <a href="docs/providers/zerostack.md" title="Zerostack"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/zerostack-dark.png" /><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/zerostack-light.png" alt="Zerostack" height="34" /></picture></a>
+  <a href="docs/providers/grok.md" title="Grok Build (formerly Cursor)"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/cursor-dark.svg" /><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/cursor-light.svg" alt="Grok Build (formerly Cursor)" height="34" /></picture></a>
+  <a href="docs/providers/grokbot.md" title="Grok Bot"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/grok-dark.svg" /><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/grok-light.svg" alt="Grok Bot" height="34" /></picture></a>
+  <a href="docs/providers/zcode.md" title="ZCode"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/zcode-dark.svg" /><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/zcode-light.svg" alt="ZCode" height="34" /></picture></a>
+  <a href="docs/providers/zed.md" title="Zed"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/zed-dark.svg" /><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/zed-light.svg" alt="Zed" height="34" /></picture></a>
+  <a href="docs/providers/hermes.md" title="Hermes Agent"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/hermes-dark.svg" /><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/app/renderer/assets/providers/hermes-light.svg" alt="Hermes Agent" height="34" /></picture></a>
 </p>
 
 <details>
-<summary><strong>All 42 tools</strong></summary>
+<summary><strong>All 40 tools</strong></summary>
 
 Each page lists where that tool keeps its data, the format it uses, and the quirks CodeBurn works around.
 
 [Amp](docs/providers/amp.md) &middot; [Antigravity](docs/providers/antigravity.md) &middot; [Claude Code](docs/providers/claude.md) &middot; [Cline](docs/providers/cline.md) &middot; [Cline CLI](docs/providers/cline-cli.md) &middot; [Codebuff](docs/providers/codebuff.md) &middot; [Codex](docs/providers/codex.md) &middot;
-[CodeWhale](docs/providers/codewhale.md) &middot; [Command Code](docs/providers/command-code.md) &middot; [Copilot](docs/providers/copilot.md) &middot; [Crush](docs/providers/crush.md) &middot; [Cursor](docs/providers/cursor.md) &middot; [Cursor Agent](docs/providers/cursor-agent.md) &middot; [DeepSeek Harness](docs/providers/dsh.md) &middot;
+[CodeWhale](docs/providers/codewhale.md) &middot; [Command Code](docs/providers/command-code.md) &middot; [Copilot](docs/providers/copilot.md) &middot; [Crush](docs/providers/crush.md) &middot; [DeepSeek Harness](docs/providers/dsh.md) &middot;
 [Devin](docs/providers/devin.md) &middot; [Droid](docs/providers/droid.md) &middot; [Forge](docs/providers/forge.md) &middot; [Gemini CLI](docs/providers/gemini.md) &middot; [Goose](docs/providers/goose.md) &middot; [Grok Bot](docs/providers/grokbot.md) &middot;
-[Grok Build](docs/providers/grok.md) &middot; [Hermes Agent](docs/providers/hermes.md) &middot; [IBM Bob](docs/providers/ibm-bob.md) &middot; [KiloCode](docs/providers/kilo-code.md) &middot; [Kimi](docs/providers/kimi.md) &middot; [Kimi Code](docs/providers/kimicode.md) &middot;
+[Grok Build](docs/providers/grok.md) (formerly Cursor) &middot; [Hermes Agent](docs/providers/hermes.md) &middot; [IBM Bob](docs/providers/ibm-bob.md) &middot; [KiloCode](docs/providers/kilo-code.md) &middot; [Kimi](docs/providers/kimi.md) &middot; [Kimi Code](docs/providers/kimicode.md) &middot;
 [Kiro](docs/providers/kiro.md) &middot; [LingTai TUI](docs/providers/lingtai-tui.md) &middot; [Mistral Vibe](docs/providers/mistral-vibe.md) &middot; [Mux](docs/providers/mux.md) &middot; [OMP](docs/providers/omp.md) &middot; [Open Design](docs/providers/open-design.md) &middot;
 [OpenClaude](docs/providers/openclaude.md) &middot; [OpenClaw](docs/providers/openclaw.md) &middot; [OpenCode](docs/providers/opencode.md) &middot; [Pi](docs/providers/pi.md) &middot; [Qwen](docs/providers/qwen.md) &middot; [Quick Desktop](docs/providers/quickdesk.md) &middot;
 [Warp](docs/providers/warp.md) &middot; [ZCode](docs/providers/zcode.md) &middot; [Zed](docs/providers/zed.md) &middot; [Zerostack](docs/providers/zerostack.md)
@@ -281,7 +281,7 @@ MIT licensed. Development happens in this repo.
   </tr>
 </table>
 
-<p align="center"><sub>Keeping 42 integrations working takes constant time. The tools underneath change often, and each change means a config path to follow or a stored format to relearn. Sponsorship pays for that work.</sub></p>
+<p align="center"><sub>Keeping 40 integrations working takes constant time. The tools underneath change often, and each change means a config path to follow or a stored format to relearn. Sponsorship pays for that work.</sub></p>
 
 <p align="center">
   <a href="https://github.com/sponsors/iamtoruk"><img src="https://img.shields.io/badge/Sponsor_CodeBurn-%E2%99%A5-F97316?style=for-the-badge&logo=github&labelColor=1a1a1a" alt="Sponsor CodeBurn" /></a>
@@ -348,7 +348,7 @@ Run `codeburn optimize`. It reads the last 30 days of sessions and your `~/.clau
 <details>
 <summary><strong>Which sessions burn the most, and why?</strong></summary>
 
-The desktop Overview and the terminal dashboard both list the five most expensive sessions. Click one in the app and you land on Sessions with the drawer open on it: project, models, tokens, and the per-model, per-category, per-branch and per-day split of that one session. `codeburn sessions` is the same list in the terminal. `codeburn optimize` flags sessions that cost more than twice their own project's average. The drawer usually shows the cause, such as one model doing most of the work or one category taking most of the turns. See [Drill-through](docs/drill-through.md).
+The desktop Overview lists the five most expensive sessions, and Sessions in the terminal sorts all of them by cost. Click one in the app and you land on Sessions with the drawer open on it: project, models, tokens, and the per-model, per-category, per-branch and per-day split of that one session. `codeburn sessions` is the same list in the terminal. `codeburn optimize` flags sessions that cost more than twice their own project's average. The drawer usually shows the cause, such as one model doing most of the work or one category taking most of the turns. See [Drill-through](docs/drill-through.md).
 
 </details>
 
@@ -429,7 +429,7 @@ Plans are stored per provider, so `codeburn plan set claude-max`, `codeburn plan
 <details>
 <summary><strong>How much of my context is tool output, and what is it costing me?</strong></summary>
 
-Run `codeburn context` and pick a session. It works for Claude Code and Codex, and gives you a tree: `assistant` split into text, reasoning and tool calls with a row per tool, `user` split into text, images, compaction summaries and meta, then `tool` with the `tool-result` line, and `system`. The headline shows the exact context size from the last call's usage next to the model's window. The tree counts tokens rather than dollars, because that context is re-sent every turn and its price depends on how much of it came from cache. For the dollars over a period, `codeburn models` prices the same sessions.
+Run `codeburn context` and pick a session. It works for Claude Code, Codex and Grok Build, and gives you a tree: `assistant` split into text, reasoning and tool calls with a row per tool, `user` split into text, images, compaction summaries and meta, then `tool` with the `tool-result` line, and `system`. The headline shows the exact context size from the last call's usage next to the model's window. The tree counts tokens rather than dollars, because that context is re-sent every turn and its price depends on how much of it came from cache. For the dollars over a period, `codeburn models` prices the same sessions.
 
 </details>
 
@@ -459,7 +459,7 @@ From the tools the session used and the words in your own messages, with no mode
 <details>
 <summary><strong>On a subscription the dollars are an estimate. What is estimated and what is measured?</strong></summary>
 
-The tokens are measured for most tools. Claude Code, Codex, Gemini, Zed, OpenCode and others write real per-call input, output and cache counts into their own session files, and CodeBurn reads those rather than guessing. The price applied to them is published API pricing, so the dollar figure is arithmetic on measured tokens, not a guess about your bill. A few tools record no counts at all, so Cursor, Kiro and some Copilot sessions are estimated from content length, and those are marked estimated in the tables. Claude Code also bills some calls it does not write to its transcripts: some advisor calls, and subagent replies that keep only part of their usage. For those, CodeBurn can show less than Claude Code's own cost counter. `codeburn audit` prints a row per provider and model saying where every number came from.
+The tokens are measured for most tools. Claude Code, Codex, Gemini, Zed, OpenCode and others write real per-call input, output and cache counts into their own session files, and CodeBurn reads those rather than guessing. The price applied to them is published API pricing, so the dollar figure is arithmetic on measured tokens, not a guess about your bill. A few tools record no counts at all, so desktop chats in Grok Build (formerly Cursor), Kiro and some Copilot sessions are estimated from content length, and those are marked estimated in the tables. Claude Code also bills some calls it does not write to its transcripts: some advisor calls, and subagent replies that keep only part of their usage. For those, CodeBurn can show less than Claude Code's own cost counter. `codeburn audit` prints a row per provider and model saying where every number came from.
 
 The JSON outputs say it per call. `export -f json` gives every record a `costBasis` of `recorded` (the tool's own figure), `calculated` (measured tokens at published prices), `estimated` (guessed tokens), `included` (covered by a subscription, $0) or `unpriced` (no known price, $0), and sessions, days, `sessions --format json` and MCP `get_usage` carry the share of cost from each of the first three. Since `codeburn.export.v3` the JSON uses fixed camelCase keys (`cost`, `apiCalls`, `inputTokens`, ...) with the currency stated once in `currency.code`; CSV headers are unchanged. New keys like this can still appear under v3.
 
@@ -482,7 +482,7 @@ The daily numbers do not. CodeBurn keeps a durable daily history under `~/.cache
 <details>
 <summary><strong>What actually leaves my computer, and how can I check?</strong></summary>
 
-Model prices are fetched from LiteLLM and cached for 24 hours, so that call happens at most once a day. `codeburn quota` asks each provider you are signed in to how much of your plan is left, using the credential that tool already stores on your machine. If you set a non-USD currency, exchange rates come from Frankfurter, cached the same way. If you use Cursor, CodeBurn downloads your own usage export from cursor.com with the Cursor app's login, at most about once an hour, so Cursor figures match your bill; nothing is uploaded, and `CODEBURN_CURSOR_SYNC=0` or `"cursorSync": false` in `~/.config/codeburn/config.json` turns it off. Commands that install something, such as `codeburn menubar`, reach GitHub releases, which is the point of them. Your prompts, your code, your file names and your project names are read on disk and never sent anywhere, and nothing else leaves unless you point CodeBurn at a destination yourself, apart from the anonymous telemetry the desktop app, the macOS menu bar and the Windows tray send unless you turn it off (see [Telemetry](#telemetry)). It is not a proxy, so no traffic of yours passes through it. You can watch what does leave with a network monitor.
+Model prices are fetched from LiteLLM and cached for 24 hours, so that call happens at most once a day. `codeburn quota` asks each provider you are signed in to how much of your plan is left, using the credential that tool already stores on your machine. If you set a non-USD currency, exchange rates come from Frankfurter, cached the same way. If you use the Grok Build desktop app (formerly Cursor), CodeBurn downloads your own usage export from cursor.com with that app's login, at most about once an hour, so its figures match your bill; nothing is uploaded, and `CODEBURN_CURSOR_SYNC=0` or `"cursorSync": false` in `~/.config/codeburn/config.json` turns it off. Commands that install something, such as `codeburn menubar`, reach GitHub releases, which is the point of them. Your prompts, your code, your file names and your project names are read on disk and never sent anywhere, and nothing else leaves unless you point CodeBurn at a destination yourself, apart from the anonymous telemetry the desktop app, the macOS menu bar and the Windows tray send unless you turn it off (see [Telemetry](#telemetry)). It is not a proxy, so no traffic of yours passes through it. You can watch what does leave with a network monitor.
 
 </details>
 

@@ -68,12 +68,12 @@ function withTestDb(dbPath: string, fn: (db: TestDb) => void): void {
 function insertSession(
   db: TestDb,
   id: string,
-  opts: { directory?: string; title?: string; parentId?: string | null; archived?: number | null } = {},
+  opts: { directory?: string; title?: string; parentId?: string | null; archived?: number | null; timeCreated?: number; timeUpdated?: number | null } = {},
 ): void {
   db.prepare(`
-    INSERT INTO session (id, project_id, slug, directory, title, version, time_created, time_archived, parent_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(id, 'proj-1', 'slug-1', opts.directory ?? '/home/user/myproject', opts.title ?? 'My Project', '1.0', 1700000000000, opts.archived ?? null, opts.parentId ?? null)
+    INSERT INTO session (id, project_id, slug, directory, title, version, time_created, time_updated, time_archived, parent_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(id, 'proj-1', 'slug-1', opts.directory ?? '/home/user/myproject', opts.title ?? 'My Project', '1.0', opts.timeCreated ?? 1700000000000, opts.timeUpdated ?? null, opts.archived ?? null, opts.parentId ?? null)
 }
 
 type MessageFixture = {
@@ -183,6 +183,71 @@ skipUnlessSqlite('opencode provider - session discovery', () => {
     expect(sessions[0]!.provider).toBe('opencode')
     expect(sessions[0]!.project).toBe('home-user-myproject')
     expect(sessions[0]!.path).toBe(`${dbPath}:sess-1`)
+  })
+
+  it('carries time_updated as the per-session cache version', async () => {
+    const dbPath = createTestDb(tmpDir)
+    withTestDb(dbPath, (db) => {
+      insertSession(db, 'sess-1', { timeCreated: 1700000000000, timeUpdated: 1700000500000 })
+    })
+
+    const provider = createOpenCodeProvider(tmpDir)
+    const sessions = await provider.discoverSessions()
+
+    expect(sessions).toHaveLength(1)
+    // The path stays stable: the version is a field, not part of the cache key,
+    // so a session that moves from one version to the next keeps one entry.
+    expect(sessions[0]!.path).toBe(`${dbPath}:sess-1`)
+    expect(sessions[0]!.sourceVersion).toBe(1700000500000)
+  })
+
+  it('falls back to time_created when time_updated is null', async () => {
+    const dbPath = createTestDb(tmpDir)
+    withTestDb(dbPath, (db) => {
+      insertSession(db, 'sess-legacy', { timeCreated: 1700000000000, timeUpdated: null })
+    })
+
+    const provider = createOpenCodeProvider(tmpDir)
+    const [session] = await provider.discoverSessions()
+    expect(session!.sourceVersion).toBe(1700000000000)
+  })
+
+  it('versions a top-level session by its newest descendant, not its own row', async () => {
+    const dbPath = createTestDb(tmpDir)
+    withTestDb(dbPath, (db) => {
+      insertSession(db, 'sess-parent', { timeCreated: 1700000000000, timeUpdated: 1700000100000 })
+      insertSession(db, 'sess-child', { parentId: 'sess-parent', timeCreated: 1700000000000, timeUpdated: 1700000200000 })
+      insertSession(db, 'sess-grandchild', { parentId: 'sess-child', timeCreated: 1700000000000, timeUpdated: 1700000900000 })
+    })
+
+    const provider = createOpenCodeProvider(tmpDir)
+    const sessions = await provider.discoverSessions()
+
+    // Child sessions are folded into the parent, never listed as sources.
+    expect(sessions.map((s) => s.path)).toEqual([`${dbPath}:sess-parent`])
+    expect(sessions[0]!.sourceVersion).toBe(1700000900000)
+  })
+
+  it('moves the parent version when only a child session is updated', async () => {
+    const dbPath = createTestDb(tmpDir)
+    withTestDb(dbPath, (db) => {
+      insertSession(db, 'sess-parent', { timeCreated: 1700000000000, timeUpdated: 1700000100000 })
+      insertSession(db, 'sess-child', { parentId: 'sess-parent', timeCreated: 1700000000000, timeUpdated: 1700000200000 })
+    })
+
+    const provider = createOpenCodeProvider(tmpDir)
+    const [before] = await provider.discoverSessions()
+    expect(before!.sourceVersion).toBe(1700000200000)
+
+    // A subagent write touches only the child row; the parent row is unchanged.
+    withTestDb(dbPath, (db) => {
+      db.prepare(`UPDATE session SET time_updated = ? WHERE id = ?`).run(1700000700000, 'sess-child')
+    })
+
+    const [after] = await provider.discoverSessions()
+    expect(after!.path).toBe(before!.path)
+    expect(after!.sourceVersion).not.toBe(before!.sourceVersion)
+    expect(after!.sourceVersion).toBe(1700000700000)
   })
 
   it('discovers archived sessions (#1362: the archive is organizational, the rows stay)', async () => {
@@ -1164,6 +1229,24 @@ function insertV2Message(db: TestDb, id: string, sessionId: string, type: string
 }
 
 skipUnlessSqlite('opencode provider - v2 generation (session_v2 + session_message)', () => {
+  it('versions a v2 top-level session by its newest descendant', async () => {
+    const dbPath = createV2TestDb(tmpDir)
+    withTestDb(dbPath, (db) => {
+      insertV2Session(db, 'ses_v2_parent')
+      insertV2Session(db, 'ses_v2_child', { parentId: 'ses_v2_parent' })
+      insertV2Session(db, 'ses_v2_grandchild', { parentId: 'ses_v2_child' })
+      // insertV2Session stamps every row with the same time_updated; only the
+      // grandchild moves, as when a nested subagent writes a step.
+      db.prepare(`UPDATE session_v2 SET time_updated = ? WHERE id = ?`).run(1700000900000, 'ses_v2_grandchild')
+    })
+
+    const provider = createOpenCodeProvider(tmpDir)
+    const sessions = await provider.discoverSessions()
+
+    expect(sessions.map((s) => s.path)).toEqual([`${dbPath}:ses_v2_parent`])
+    expect(sessions[0]!.sourceVersion).toBe(1700000900000)
+  })
+
   it('discovers and parses v2 sessions with tokens, cost, model, tools and user attribution', async () => {
     const dbPath = createV2TestDb(tmpDir)
     withTestDb(dbPath, (db) => {
@@ -1242,7 +1325,7 @@ skipUnlessSqlite('opencode provider - v2 generation (session_v2 + session_messag
 
     const provider = createOpenCodeProvider(tmpDir)
     const sessions = await provider.discoverSessions()
-    expect(sessions).toEqual([{ path: `${dbPath}:ses_f2cbda7f0ffevXtdfk20qxO7K9`, project: 'home-user-proj', provider: 'opencode' }])
+    expect(sessions).toEqual([{ path: `${dbPath}:ses_f2cbda7f0ffevXtdfk20qxO7K9`, project: 'home-user-proj', provider: 'opencode', sourceVersion: 1700000000000 }])
 
     const calls = await collectCalls(provider, dbPath, 'ses_f2cbda7f0ffevXtdfk20qxO7K9')
     expect(calls.map((c) => c.tools)).toEqual([['Glob'], ['Read'], []])

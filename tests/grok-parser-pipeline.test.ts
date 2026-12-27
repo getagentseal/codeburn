@@ -277,7 +277,7 @@ describe('Grok parser through the session-cache pipeline', () => {
     expect(warmCall.costUSD).toBeCloseTo(expected, 12)
   })
 
-  it('reads a logged session from the log, then from its dir once the log no longer holds it', async () => {
+  it('reads a session from its dir, whether or not the log still holds it', async () => {
     const uuid = '019edf9c-0000-7000-8000-000000000107'
     await writeSession(usage({ input: 1000, output: 100 }), uuid)
     const dir = join(GROK_HOME, 'sessions', '%2FUsers%2Ftest%2Fgrok-pipeline', uuid)
@@ -295,16 +295,21 @@ describe('Grok parser through the session-cache pipeline', () => {
 
     const logged = (await parseGrokSessions())[0]!
     const calls = logged.turns.flatMap(turn => turn.assistantCalls)
-    expect(calls.map(call => call.deduplicationKey.startsWith('grok:unified:'))).toEqual([true, true])
-    expect(logged.turns[0]!.userMessage).toBe('pipeline regression')
-    expect(calls[0]!.bashCommands).toEqual(['git'])
-    expect(calls[1]!.tools).toEqual([])
+    expect(calls.map(call => [call.usage.inputTokens, call.usage.outputTokens])).toEqual([[1000, 100]])
+    expect(logged.title).toBe('pipeline regression')
+    expect(calls.flatMap(call => call.tools)).toEqual(['Bash'])
+    expect(calls.flatMap(call => call.bashCommands)).toEqual(['git'])
     expect(calls[0]!.isEstimated).toBeFalsy()
 
     await writeFile(logPath, JSON.stringify({ ts: '2026-08-18T00:00:00.000Z', pid: 2, msg: 'AuthManager::new' }) + '\n')
     clearSessionCache()
     const rotated = (await parseGrokSessions())[0]!
-    expect(rotated.apiCalls).toBe(1)
-    expect(rotated.turns[0]!.assistantCalls[0]!.deduplicationKey).not.toContain('unified')
+    expect(rotated.turns.flatMap(turn => turn.assistantCalls).map(call => call.usage.inputTokens)).toEqual([1000])
+
+    clearSessionCache()
+    await rm(CACHE_DIR, { recursive: true, force: true })
+    const fresh = (await parseGrokSessions())[0]!
+    expect(fresh.apiCalls).toBe(1)
+    expect(fresh.turns[0]!.assistantCalls[0]!.usage.inputTokens).toBe(1000)
   })
 })

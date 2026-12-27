@@ -168,6 +168,13 @@ describe('classifyTurn — retry detection via toolSequence', () => {
     expect(classifyTurn(turn).retries).toBe(1)
   })
 
+  it('does not take a shell command that writes a file for a lookup', () => {
+    const call = makeCall({ tools: ['Edit', 'Bash'] })
+    call.toolSequence = [[{ tool: 'Edit', file: 'a.ts' }], [{ tool: 'Bash', command: "cat > b.ts <<'EOF'\nexport {}\nEOF" }], [{ tool: 'Edit', file: 'a.ts' }]]
+    const turn = makeTurn([call], 'fix the build')
+    expect(classifyTurn(turn).retries).toBe(1)
+  })
+
   it('keeps counting command-less bash steps as verification (unknown stays conservative)', () => {
     const call = makeCall({ tools: ['Edit', 'Bash'] })
     call.toolSequence = [[{ tool: 'Edit', file: 'a.ts' }], [{ tool: 'Bash' }], [{ tool: 'Edit', file: 'a.ts' }]]

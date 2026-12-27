@@ -56,6 +56,15 @@ function makeProject(opts: {
 }
 
 describe('renderOverview', () => {
+  it('counts helpers with the session that started them, and the cache share as the dashboard does', () => {
+    const project = makeProject({ project: 'app', projectPath: '/w/app', cost: 1, calls: 2, model: 'claude-opus-4-8', provider: 'claude', tokens: { input: 100, output: 10, cacheR: 800, cacheW: 100 } })
+    const [session] = project.sessions
+    project.sessions.push({ ...session!, sessionId: 's2', lineage: { role: 'child', parentSessionId: 's1', evidence: 'provider-recorded' } })
+    const out = renderOverview([project], { label: 'June 2026', color: false })
+    expect(out).toContain('1 session and 1 helper')
+    expect(out).toMatch(/Cache hit +80\.0%/)
+  })
+
   it('renders the detailed sections from real aggregation', () => {
     const out = renderOverview([makeProject({
       project: 'myproject',
@@ -238,7 +247,7 @@ describe('renderOverview Cursor local-estimate disclosure (#1545)', () => {
       dedupKey: 'cursor:state-vscdb:1',
     })], { label: 'June 2026', color: false })
 
-    expect(out).toContain("includes $3.14 of Cursor priced from local files, not Cursor's bill")
+    expect(out).toContain("includes $3.14 of Grok Build priced from local files, not from its bill")
     expect(out).toContain('codeburn import cursor')
   })
 
@@ -254,7 +263,7 @@ describe('renderOverview Cursor local-estimate disclosure (#1545)', () => {
       dedupKey: 'cursor-import:abc123',
     })], { label: 'June 2026', color: false })
 
-    expect(out).not.toContain("not Cursor's bill")
+    expect(out).not.toContain('not from its bill')
   })
 
   it('stays silent for non-Cursor providers and names the Cursor-agent variant too', () => {
@@ -279,7 +288,7 @@ describe('renderOverview Cursor local-estimate disclosure (#1545)', () => {
       tokens: { input: 100, output: 20, cacheR: 0, cacheW: 0 },
       dedupKey: 'cursor-agent:session:1',
     })], { label: 'June 2026', color: false })
-    expect(agent).toContain("includes $2.00 of Cursor priced from local files, not Cursor's bill")
+    expect(agent).toContain("includes $2.00 of Grok Build priced from local files, not from its bill")
   })
 })
 

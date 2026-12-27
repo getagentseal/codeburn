@@ -54,9 +54,20 @@ struct CodeBurnApp: App {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSMenuDelegate {
+    /// `NSApp.delegate` is SwiftUI's own object under `NSApplicationDelegateAdaptor`.
+    private(set) static weak var current: AppDelegate?
+
+    override init() {
+        super.init()
+        Self.current = self
+    }
+
     private var statusItem: NSStatusItem!
     private var statusItemPlacementRecoveryTask: Task<Void, Never>?
     private var popover: NSPopover!
+    private var popoverAnchor: PopoverAnchor?
+    /// The press that closed the popover must not open it again when it is released.
+    private var ignoresNextClick = false
     private var capacityDockController: CapacityDockController?
     private var remoteCommandObserver: DefaultsKeyObserver?
     private var languageObserver: DefaultsKeyObserver?
@@ -740,6 +751,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         case (false, false):
             break
         }
+        if shouldRefreshClaude {
+            // Not awaited: a run over several accounts can take far longer than this tick.
+            Task { [store] in await store.refreshClaudeAccounts() }
+        }
         await store.quotaCrossingMonitor.record(windows: store.recordQuotaReadings())
         return true
     }
@@ -1006,8 +1021,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         timer.resume()
     }
 
+    /// `keepingFigures` leaves the figures on show until the new ones are here.
     @MainActor
-    func refreshSubscriptionNow() {
+    func refreshSubscriptionNow(keepingFigures: Bool = false) {
         manualRefreshTask?.cancel()
         manualRefreshGeneration &+= 1
         let generation = manualRefreshGeneration
@@ -1022,7 +1038,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         pendingRefreshWork?.cancel()
         pendingRefreshWork = nil
         stopRefreshTimer()
-        store.resetRefreshState(clearCache: true)
+        store.resetRefreshState(clearCache: !keepingFigures)
         lastRefreshTime = .distantPast
         refreshStatusButton()
 
@@ -1122,6 +1138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
             _ = self.store.capacityDockProviderErrors
             _ = self.store.capacityDockProvidersLoading
             _ = self.store.capacityDockProviderTransientFailures
+            _ = self.store.claudeAccounts
         } onChange: { [weak self] in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -1698,6 +1715,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
             return
         }
 
+        if ignoresNextClick {
+            ignoresNextClick = false
+            return
+        }
+
         if popover.isShown {
             popover.performClose(sender)
         } else {
@@ -1726,6 +1748,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
                 window.collectionBehavior.insert(.canJoinAllSpaces)
                 window.makeKeyAndOrderFront(nil)
             }
+            popoverAnchor = PopoverAnchor(popover: popover, flame: button)
             refreshPayloadForPopoverOpen()
             refreshLiveQuotaProgressForPopoverOpen()
         }
@@ -1835,7 +1858,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         openSettings()
     }
 
-    @objc private func openSettings() {
+    @objc func openSettings() {
         Telemetry.shared.track("settings_open")
         // Accessory-policy apps (no Dock icon, no main menu) don't get the
         // SwiftUI Settings scene wired into the responder chain reliably, so
@@ -1909,7 +1932,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         return icon
     }
 
-    @objc private func checkForUpdates() {
+    @objc func checkForUpdates() {
         Task {
             await updateChecker.check()
             let alert = NSAlert()
@@ -1948,7 +1971,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         }
     }
 
-    @objc private func quitApp() {
+    @objc func quitApp() {
         NSApp.terminate(nil)
     }
 
@@ -1958,7 +1981,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         false
     }
 
+    func popoverWillClose(_ notification: Notification) {
+        ignoresNextClick = popoverAnchor?.isPressed ?? false
+        guard ignoresNextClick else { return }
+        Task { [weak self] in
+            // Released somewhere else, the press never arrives as a click.
+            while NSEvent.pressedMouseButtons & 1 == 1 { try? await Task.sleep(for: .milliseconds(50)) }
+            try? await Task.sleep(for: .milliseconds(100))
+            self?.ignoresNextClick = false
+        }
+    }
+
     func popoverDidClose(_ notification: Notification) {
+        popoverAnchor?.stop()
+        popoverAnchor = nil
         store.menuPopoverVisible = false
         popover.contentViewController = nil
         // Catch up on any menubar title updates that were skipped while the

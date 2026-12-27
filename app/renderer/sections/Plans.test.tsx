@@ -100,6 +100,7 @@ function quotaProviders(): QuotaProvider[] {
 
 describe('Plans', () => {
   beforeEach(() => {
+    localStorage.setItem('codeburn.design', 'today')
     setActiveCurrency({ code: 'USD', symbol: '$', rate: 1 })
     getPlans.mockReset()
     getQuota.mockReset()

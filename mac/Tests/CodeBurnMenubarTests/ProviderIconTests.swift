@@ -36,6 +36,11 @@ struct ProviderIconTests {
             ProviderIconCache.ResourceCandidate(name: "provider-antigravity", fileExtension: "svg"),
             ProviderIconCache.ResourceCandidate(name: "antigravity", fileExtension: "png"),
         ])
+        // Grok Build kept the logo it had as Cursor; Grok Bot has its own.
+        #expect(ProviderIconCache.resourceCandidates(for: "grok") == ProviderIconCache.resourceCandidates(for: "cursor"))
+        #expect(ProviderIconCache.resourceCandidates(for: "grokbot") == [
+            ProviderIconCache.ResourceCandidate(name: "provider-grok", fileExtension: "svg"),
+        ])
         #expect(ProviderIconCache.resourceCandidates(for: "provider-without-artwork").isEmpty)
     }
 
