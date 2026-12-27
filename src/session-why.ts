@@ -53,6 +53,8 @@ export type WhyAgent = WhyHelper & {
   delegatedAt: string | null; firstCallAt: string | null; lastCallAt: string | null; handedBackAt: string | null; handedBackIn: number | null
   taskTokensEst: number; reportTokensEst: number; handBackCost: number; cacheSaving: number
   requests: number; toolCalls: number; parts: WhyParts; tokens: WhyTokens; steps: WhyStep[]; truncatedSteps?: number
+  /// Parent lines the helper copied in before its own work: a count, never drawn as steps.
+  copiedItems?: number
 }
 export type WhyDetail = {
   command?: string
@@ -128,6 +130,10 @@ export type SessionWhy = {
   sessionId: string
   /// A helper session: the id of the session that started it.
   parentId?: string
+  /// A fork: parent lines it copied in before its own work, counted, not drawn.
+  copiedItems?: number
+  /// A fork the user made: the session it came from. It stays a session of its own.
+  forkedFrom?: string
   title: string
   project: string
   startedAt: string
@@ -1204,6 +1210,8 @@ export function renderSessionWhyText(why: SessionWhy): string {
   out.push(`${usd(why.cost)} this session${why.helperCount ? `  +${usd(why.helperCost)} in ${plural(why.helperCount, 'helper')}` : ''}  ·  ${plural(why.turns.length, 'prompt')} · ${plural(why.calls, 'call')} · ${formatWhyDuration(Date.parse(why.endedAt) - Date.parse(why.startedAt))}`)
   if (why.goal) out.push(`Goal (${why.goal.status}, ${formatWhyDuration(why.goal.activeMs)} active${why.goal.continuations ? `, continued ${why.goal.continuations === 1 ? 'once' : `${why.goal.continuations} times`}` : ''}): ${why.goal.objective.replace(/\s+/g, ' ').slice(0, 200)}`)
   out.push(verdictText(why))
+  if (why.forkedFrom) out.push(`Forked from ${why.forkedFrom.slice(0, 8)}`)
+  if (why.copiedItems) out.push(`Copied ${plural(why.copiedItems, 'item')} of parent history (not counted)`)
   if (why.context) {
     const { used, window, parts } = why.context
     out.push('')

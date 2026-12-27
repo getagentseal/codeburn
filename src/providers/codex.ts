@@ -183,21 +183,6 @@ function shellCommandText(command: unknown): string {
   return ''
 }
 
-// Count added/removed lines from a Codex `patch_apply_end` change's
-// `unified_diff`. A leading '+' is an added line and '-' a removed line; the
-// '+++'/'---' file headers and '@@' hunk headers are excluded. Numbers only —
-// the diff text is never stored. Rich-session-capture (capture-only).
-export function countUnifiedDiffLoc(diff: unknown): { added: number; removed: number } {
-  let added = 0
-  let removed = 0
-  if (typeof diff !== 'string') return { added, removed }
-  for (const line of diff.split('\n')) {
-    if (line.startsWith('+') && !line.startsWith('+++')) added++
-    else if (line.startsWith('-') && !line.startsWith('---')) removed++
-  }
-  return { added, removed }
-}
-
 type CodexEntry = {
   type: string
   timestamp?: string
@@ -1372,6 +1357,11 @@ type CodexResumeState = {
   /// The boundary decides copied lines from the first line on (Codex 0.156+
   /// helpers, whose meta line comes first). Optional so older states decode.
   historyFromStart?: boolean
+  /// Parent lines a fork copied in, for the session view, and whether the
+  /// copy check was still undecided when that read ended. Optional so older
+  /// states decode.
+  copiedItems?: number
+  copyUndecided?: boolean
   /// Level the latest turn_context recorded, which a successful compaction
   /// restores after a mid-turn update. Optional so older states decode.
   effortBase?: string | null
@@ -1493,6 +1483,8 @@ function isResumeState(value: unknown): value is CodexResumeState {
     && (v['rolloutTitle'] === undefined || (!!v['rolloutTitle'] && typeof v['rolloutTitle'] === 'object'))
     && (v['reviewerRollout'] === undefined || typeof v['reviewerRollout'] === 'boolean')
     && (v['historyFromStart'] === undefined || typeof v['historyFromStart'] === 'boolean')
+    && (v['copiedItems'] === undefined || (typeof v['copiedItems'] === 'number' && Number.isInteger(v['copiedItems']) && v['copiedItems'] >= 0))
+    && (v['copyUndecided'] === undefined || typeof v['copyUndecided'] === 'boolean')
     && (v['effortBase'] === undefined || v['effortBase'] === null || typeof v['effortBase'] === 'string')
     && typeof v['pendingUserMessage'] === 'string'
     && (v['pendingEstChars'] === undefined || typeof v['pendingEstChars'] === 'number')
@@ -1634,6 +1626,11 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       const parentIndex = (): Promise<CodexParentReplayIndex | null> => parentIndexLoad ??= forkedFromId && forkReplayState
         ? loadCodexParentReplayIndex(source.path, forkedFromId, forkReplayState.startedAtMs)
         : Promise.resolve(null)
+      // Parent lines this fork or helper copied in, counted for the session view.
+      let copiedItems = resume?.state.copiedItems ?? 0
+      // The copy check could not decide yet (the file ended inside the burst).
+      // The next read asks it again, for the count only.
+      let copyUndecided = false
       const loadParentReplay = async (): Promise<void> => {
         if (parentReplay !== undefined) return
         const index = await parentIndex()
@@ -1641,6 +1638,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         parentNativeReplay = index?.nativeIdentities ?? null
       }
       const isParentReplay = async (identity: string | undefined): Promise<boolean> => {
+        // The ordinals say what was copied; the parent need not still hold it.
+        if (historyFromStart) return true
         await loadParentReplay()
         if (!parentReplay || identity === undefined) return true
         if (parentReplay.has(identity)) { parentReplayAnchored = true; return true }
@@ -1791,8 +1790,11 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         ...(client ? { client } : {}),
         ...(helperRun ? { helperRun } : {}),
         ...(helperRole ? { subagentTypes: [helperRole] } : {}),
+        ...(copiedItems > 0 ? { copiedItems } : {}),
+        ...(reviewerRollout ? { reviewer: true } : {}),
       })
       const takePending = (call: ParsedProviderCall): void => {
+        countedElsewhere = false
         stepsOf.set(call, pendingToolSteps)
         for (const step of pendingToolSteps) stepOwner.set(step, call)
         if (pendingCompactions.length > 0) call.compactions = pendingCompactions
@@ -1913,8 +1915,18 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           if (folder && folder !== sessionCwd) call.cwd = folder
         }
       }
+      // A response counted from another rollout was counted with its searches,
+      // recorded before or after it. They leave with it, or the next new call of
+      // this file would price them a second time.
+      let countedElsewhere = false
+      const dropSearches = (): void => {
+        pendingWebSearches = 0
+        pendingNativeToolEvents = pendingNativeToolEvents.filter(event => event.tool !== 'WebSearch')
+      }
       // Flush the running task's calls: stamps still waiting go to its last call.
       const flushTask = (): void => {
+        if (countedElsewhere) dropSearches()
+        countedElsewhere = false
         const last = pendingTaskCalls.at(-1)
         attachPendingNativeToolEvents(last)
         if (last && pendingCompactions.length > 0) { last.compactions = [...(last.compactions ?? []), ...pendingCompactions]; pendingCompactions = [] }
@@ -2086,7 +2098,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         pendingNativeToolEvents.push(pending)
         if (event.search) pendingWebSearches++
         if (event.tool === 'WebSearch' && event.identity) searchEvents.set(event.identity, pending)
-        if (event.searchItem && event.search) lastSearchItemEvent = pending
+        if (event.searchItem) lastSearchItemEvent = pending
       }
       let pendingUserMessage = resume?.state.pendingUserMessage ?? ''
       let pendingEstChars = resume?.state.pendingEstChars ?? pendingUserMessage.length
@@ -2219,11 +2231,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           }
         }
         if (claimed(dedupKey)) {
-          // The response was counted from another rollout, with the searches
-          // that led to it. They leave with it, or the next new call of this
-          // file would price them a second time.
-          pendingWebSearches = 0
-          pendingNativeToolEvents = pendingNativeToolEvents.filter(event => event.tool !== 'WebSearch')
+          countedElsewhere = true
+          dropSearches()
           return
         }
 
@@ -2329,6 +2338,14 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
       // the readSessionFile cap or push V8 toward its 512 MB string limit
       // after split('\n'). readSessionLines streams raw buffers and hands
       // huge lines to the compact parser without full string conversion.
+      // A count kept while the copy check was undecided: the file may tell now.
+      // A burst that turns out to be the helper's own copied nothing.
+      if (resume?.state.copyUndecided && forkReplayState && copiedItems > 0) {
+        const { startedAtMs } = forkReplayState
+        let undecided = false
+        if (!await codexBurstIsCopy(source.path, threadId, { startedAtMs, lastReplayAtMs: startedAtMs, active: true }, parentIndex, () => { undecided = true })) copiedItems = 0
+        copyUndecided = undecided
+      }
       for await (const rawLine of readSessionLines(source.path, undefined, {
         largeLineAsBuffer: true,
         byteOffsetTracker: tracker,
@@ -2355,7 +2372,10 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             || entry.payload?.parent_thread_id
             || entry.payload?.source?.subagent?.thread_spawn?.parent_thread_id
             || (entry.payload?.id ?? entry.payload?.session_id ?? keySessionId)
-          if (sawSessionMeta && metaThreadId && metaThreadId !== threadId) continue
+          if (sawSessionMeta && metaThreadId && metaThreadId !== threadId) {
+            copiedItems++
+            continue
+          }
           if (!sawSessionMeta) {
             sawSessionMeta = true
             const start = entry.payload?.subagent_history_start_ordinal
@@ -2427,7 +2447,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             // it; otherwise the burst is a copy only if it opens like one.
             // Read once, at the rollout's own first line.
             if (forkReplayState && firstEntry && !historyFromStart && entry.payload?.history_base == null
-              && !await codexBurstIsCopy(source.path, threadId, forkReplayState, parentIndex)) {
+              && !await codexBurstIsCopy(source.path, threadId, forkReplayState, parentIndex, () => { copyUndecided = true })) {
               forkReplayState = { ...forkReplayState, active: false }
             }
             // Byte identity only collapses consecutive records inside one
@@ -2466,6 +2486,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         const isForkReplay = pastHistoryBoundary ? false
           : historyFromStart && typeof entry.ordinal === 'number' ? true
           : isCodexForkReplay(forkReplayState, entry.timestamp)
+        if (isForkReplay) copiedItems++
         const nativeEvent = nativeToolEvent(entry)
         // Codex builds of May 2026 follow each item_completed WebSearch with an
         // id-less web_search_call repeating its action: the same search.
@@ -2673,6 +2694,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             ...(rolloutTitle !== undefined ? { rolloutTitle } : {}),
             ...(reviewerRollout ? { reviewerRollout } : {}),
             ...(historyFromStart ? { historyFromStart } : {}),
+            ...(copiedItems > 0 ? { copiedItems } : {}),
+            ...(copiedItems > 0 && copyUndecided ? { copyUndecided } : {}),
             ...(effortContext ? { effortBase } : {}),
             pendingSkills: [...pendingSkills],
             pendingUserMessage,
@@ -2710,7 +2733,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         }
 
         if (entry.type === 'response_item' && (entry.payload?.type === 'function_call' || entry.payload?.type === 'custom_tool_call')) {
-          const rawName = entry.payload.name ?? ''
+          const rawName = typeof entry.payload.name === 'string' ? entry.payload.name : ''
           const rawArgs = (entry.payload as Record<string, unknown>)['arguments']
           // The model generated this call, so a tool-only turn still has output
           // for the null-ping estimate.
@@ -2865,24 +2888,12 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           const counted = patchId !== undefined && countedPatchIds.has(patchId)
           if (patchId !== undefined) countedPatchIds.add(patchId)
           const changes = p['changes']
-          const changesObj = typeof changes === 'object' && changes ? changes as Record<string, unknown> : {}
-          const filePaths = Object.keys(changesObj)
+          const filePaths = typeof changes === 'object' && changes ? Object.keys(changes) : []
           // A declined patch never ran. A failed one may have written files
           // before it stopped, so its lines still count.
-          const applied = !counted && p['status'] !== 'declined'
-          if (filePaths.length > 0) {
-            for (const fp of filePaths) {
-              pendingToolSequence.push([{ tool: 'Edit', file: fp }])
-              const diff = (changesObj[fp] as Record<string, unknown> | undefined)?.['unified_diff']
-              const loc = applied ? countUnifiedDiffLoc(diff) : { added: 0, removed: 0 }
-              pendingLocAdded += loc.added
-              pendingLocRemoved += loc.removed
-              if (loc.added) patchStep.added = (patchStep.added ?? 0) + loc.added
-              if (loc.removed) patchStep.removed = (patchStep.removed ?? 0) + loc.removed
-            }
-          } else {
-            pendingToolSequence.push([{ tool: 'Edit' }])
-          }
+          if (!counted && p['status'] !== 'declined') addLines(patchStep, codexFileChangeLines(changes))
+          for (const file of filePaths) pendingToolSequence.push([{ tool: 'Edit', file }])
+          if (filePaths.length === 0) pendingToolSequence.push([{ tool: 'Edit' }])
           // Only an explicit failure counts; a missing `success` is treated as ok.
           if (p['success'] === false) {
             if (!counted) pendingEditFailed++
@@ -3082,6 +3093,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
             ...(sessionCwd ? { projectPath: sessionCwd, workingDirectory: sessionCwd } : {}),
             ...(gitBranch ? { gitBranch } : {}),
             ...(client ? { client } : {}),
+            reviewer: true,
           })
           continue
         }
@@ -3437,6 +3449,10 @@ export function createCodexProvider(
 
     createSessionParser(source: SessionSource, seenKeys: Set<string>): SessionParser {
       return createParser(source, seenKeys)
+    },
+
+    async sessionView(session, stored) {
+      return (await import('./codex-session-view.js')).codexSessionWhy(session, stored)
     },
   }
 }

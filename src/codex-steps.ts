@@ -156,11 +156,11 @@ export function codexDurationMs(value: unknown): number | undefined {
 
 const PROMPT_TITLE_CHARS = 80
 
-/// A short title cut from a prompt: whitespace flattened, secrets masked over
-/// the whole text before the cut (a cut inside a token would hide it from the
-/// mask), at most 80 characters ending at a word with an ellipsis when cut.
+/// A short title cut from a prompt: secrets masked over the whole text, in its
+/// own lines and again once flattened, before the cut (a cut inside a token
+/// would hide it from the mask), at most 80 characters ending at a word with an ellipsis when cut.
 export function codexPromptTitle(prompt: string): string | undefined {
-  const flat = redact(prompt.replace(/\s+/g, ' ').trim())
+  const flat = redact(redact(prompt).replace(/\s+/g, ' ').trim())
   if (!flat) return undefined
   if (flat.length <= PROMPT_TITLE_CHARS) return flat
   const room = flat.slice(0, PROMPT_TITLE_CHARS)

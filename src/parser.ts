@@ -3423,6 +3423,8 @@ function providerCallToCachedCall(call: ParsedProviderCall): CachedCall {
     ...(call.firstTokenMs !== undefined ? { firstTokenMs: call.firstTokenMs } : {}),
     ...(call.limitHits?.length ? { limitHits: call.limitHits } : {}),
     ...(call.client ? { client: call.client } : {}),
+    ...(call.copiedItems ? { copiedItems: call.copiedItems } : {}),
+    ...(call.reviewer ? { reviewer: true } : {}),
     ...(call.supplementaryAccounting ? { supplementaryAccounting: true } : {}),
     activeDurationMs: call.activeDurationMs,
     activeGeneratedTokens: call.activeGeneratedTokens,
@@ -3563,9 +3565,10 @@ function providerCallsToCachedTurns(calls: ParsedProviderCall[]): CachedTurn[] {
 // Stamps a served call records, for the session view only. Copilot: the
 // compactions (a store compaction row its own time, a CLI journal call its
 // session's events) and when the prompt it takes was sent. Codex: its
-// compactions, task length, first-token time, limit hits and client. They stay
+// compactions, task length, first-token time, limit hits, client and the
+// parent lines a fork copied in. They stay
 // off the call, so no output of calls carries them.
-export type ViewStamps = { compactions?: string[]; promptAt?: string; taskMs?: number; firstTokenMs?: number; limitHits?: LimitHit[]; client?: string }
+export type ViewStamps = { compactions?: string[]; promptAt?: string; taskMs?: number; firstTokenMs?: number; limitHits?: LimitHit[]; client?: string; copiedItems?: number; reviewer?: boolean }
 const callStamps = new WeakMap<ParsedApiCall, ViewStamps>()
 export const viewStampsOf = (call: ParsedApiCall): ViewStamps => callStamps.get(call) ?? {}
 
@@ -3659,7 +3662,7 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
   }
   if (costUSD < listCostUSD && !apiCall.isLocalSavings) apiCall.listCostUSD = listCostUSD
   const compactions = call.initiator === 'compaction' ? [call.timestamp] : call.compactions
-  if (compactions || call.promptAt || call.taskMs !== undefined || call.firstTokenMs !== undefined || call.limitHits || call.client) {
+  if (compactions || call.promptAt || call.taskMs !== undefined || call.firstTokenMs !== undefined || call.limitHits || call.client || call.copiedItems || call.reviewer) {
     callStamps.set(apiCall, {
       ...(compactions ? { compactions } : {}),
       ...(call.promptAt ? { promptAt: call.promptAt } : {}),
@@ -3667,6 +3670,8 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
       ...(call.firstTokenMs !== undefined ? { firstTokenMs: call.firstTokenMs } : {}),
       ...(call.limitHits ? { limitHits: call.limitHits } : {}),
       ...(call.client ? { client: call.client } : {}),
+      ...(call.copiedItems ? { copiedItems: call.copiedItems } : {}),
+      ...(call.reviewer ? { reviewer: true } : {}),
     })
   }
   return apiCall
@@ -7731,7 +7736,25 @@ export async function readStoredSessions(providerName: string): Promise<ProjectS
   const cache = await loadCache(undefined, true, providerName)
   const section = cache.providers[providerName]
   if (section && section.envFingerprint !== computeEnvFingerprint(providerName)) return []
-  return runParse('', cache, undefined, providerName, { readOnly: true, snapshotOnly: true, burstSig: '', parseStartedAt: Date.now() })
+  // A Codex session folds in its helpers' rollouts and takes its project from
+  // discovery: while any rollout is new or still being written, the stored
+  // copy would show it short or split, so the read in memory serves it.
+  if (providerName === 'codex' && await codexStoreBehind(cache)) return []
+  // Titles as the report shows them (Codex session names).
+  return applyCodexSessionNames(await runParse('', cache, undefined, providerName, { readOnly: true, snapshotOnly: true, burstSig: '', parseStartedAt: Date.now() }))
+}
+
+async function codexStoreBehind(cache: SessionCache): Promise<boolean> {
+  const provider = await getProvider('codex')
+  if (!provider) return false
+  const stored = new Map(cacheEntriesInLoadOrder(cache, 'codex'))
+  const sources = await safeDiscoverSessions(provider)
+  const behind = await mapWithConcurrency(sources, FS_SCAN_CONCURRENCY, async source => {
+    const held = stored.get(source.path)
+    const fp = held ? await fingerprintFile(source.path) : null
+    return !held || !fp || reconcileFile(fp, held).action !== 'unchanged'
+  })
+  return behind.some(Boolean)
 }
 
 /// One provider's sessions as a refresh of that provider would serve them,
@@ -7741,7 +7764,7 @@ export async function readSessionsInMemory(providerName: string): Promise<Projec
   const provider = await getProvider(providerName)
   if (!provider) return []
   const sources = await safeDiscoverSessions(provider)
-  return parseProviderSources(providerName, sources, new Set(), await loadCache(undefined, true, providerName), undefined, undefined, false, true)
+  return applyCodexSessionNames(await parseProviderSources(providerName, sources, new Set(), await loadCache(undefined, true, providerName), undefined, undefined, false, true))
 }
 
 function parseAllSessionsUnfiltered(dateRange?: DateRange, providerFilter?: string): Promise<ProjectSummary[]> {

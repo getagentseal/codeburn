@@ -608,6 +608,19 @@ describe('codex review fixes', () => {
     expect(flat[cut.length - 1]).toBe(' ')
   })
 
+  it('masks a secret on a line of its own in a title', () => {
+    expect(codexPromptTitle('Please test this\nDB_PWD=example8675309')).not.toContain('8675309')
+  })
+
+  it('reads the rest of a rollout with a tool call that has no usable name', async () => {
+    await writeRollout('a', [
+      meta(), taskStarted('t1'), user('go'), usage(),
+      JSON.stringify({ type: 'response_item', timestamp: at(), payload: { type: 'function_call', name: 13, call_id: 'x' } }),
+      usage(), taskComplete('t1'),
+    ])
+    expect(await parseAll()).toHaveLength(2)
+  })
+
   it('titles an exec run without the secret its first prompt names', async () => {
     const secret = SECRETS[0]!
     await writeRollout('a', [
@@ -733,6 +746,16 @@ describe('codex review fixes', () => {
     const calls = await parseAll()
     expect(calls.map(c => [c.locAdded ?? 0, c.locRemoved ?? 0]).slice(0, 2)).toEqual([[2, 1], [2, 1]])
     expect(calls[2]!.editFailed).toBe(1)
+  })
+
+  it('counts the lines of a new file in a patch event as in a file change', async () => {
+    const changes = { '/Users/test/proj/a.ts': { type: 'add', content: 'a\nb\n' } }
+    const end = JSON.stringify({ type: 'event_msg', timestamp: at(), payload: { type: 'patch_apply_end', call_id: 'p1', success: true, changes } })
+    await writeRollout('a', [
+      meta(), taskStarted('t1'), user('add'), customCall('apply_patch', 'p1', '*** Begin Patch'), end,
+      item({ type: 'FileChange', id: 'p1', status: 'completed', changes }), usage(), taskComplete('t1'),
+    ])
+    expect((await parseAll())[0]!.locAdded).toBe(2)
   })
 
   it('counts no lines for a patch the user declined', async () => {

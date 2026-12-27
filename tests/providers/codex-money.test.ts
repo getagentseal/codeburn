@@ -133,6 +133,32 @@ describe('codex web search is priced per search', () => {
     expect(call!.costUSD).toBeCloseTo(tokenCost(), 12)
   })
 
+  it('keeps the price of a search when a page opened after it failed', async () => {
+    await writeRollout('a', [
+      meta(), taskStarted('t1'), user('look it up'),
+      searchItem(SEARCH), searchCall(SEARCH), searchItem(OPEN),
+      JSON.stringify({ type: 'response_item', timestamp: at(), payload: { type: 'web_search_call', status: 'failed', action: OPEN } }),
+      usage(), taskComplete('t1'),
+    ])
+    const [call] = await parseAll()
+    expect(call!.webSearchRequests).toBe(1)
+  })
+
+  it('prices a search recorded after its response once when a second rollout repeats both', async () => {
+    const repeated = [taskStarted('t1'), user('look it up'), usage(), searchCall(SEARCH, 'ws-r'), taskComplete('t1')]
+    await writeRollout('a', [meta(), ...repeated])
+    await writeRollout('b', [meta('sess-1'), ...repeated, taskStarted('t2'), user('next'), usage(), taskComplete('t2')])
+    const calls = await parseAll()
+    expect(calls.map(call => call.webSearchRequests)).toEqual([1, 0])
+  })
+
+  it('prices a search recorded after an own response that follows a repeated one', async () => {
+    const repeated = [user('look it up'), usage()]
+    await writeRollout('a', [meta(), taskStarted('t1'), ...repeated, taskComplete('t1')])
+    await writeRollout('b', [meta('sess-1'), taskStarted('t1'), ...repeated, usage(), searchCall(SEARCH, 'ws-own'), taskComplete('t1')])
+    expect((await parseAll()).map(call => call.webSearchRequests)).toEqual([0, 1])
+  })
+
   it('prices a search its id-less mirror repeats once', async () => {
     await writeRollout('a', [
       meta(), taskStarted('t1'), user('look it up'),
@@ -621,6 +647,22 @@ describe('codex copy boundary of paginated helper rollouts', () => {
     expect(helperCalls(calls)).toHaveLength(1)
     expect(helperCalls(calls)[0]!.userMessage).toBe('audit the parser')
     expect(calls.filter(call => call.deduplicationKey.includes('resp-parent'))).toHaveLength(1)
+  })
+
+  it('counts nothing below the boundary, also where the parent no longer holds a copied record', async () => {
+    const record = (id: string, ms: number) => ({ type: 'token_usage_record', timestamp: ts(60_000 + ms), payload: { response_id: id, usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 100, reasoning_output_tokens: 0 } } })
+    await writeRollout('thread-sess-p', [
+      meta('sess-p', {}, ts(0)), taskStarted('p1'), user('parent work'), JSON.stringify(record('resp-kept', -50_000)), taskComplete('p1'),
+    ], '01')
+    await writeRollout('helper', [
+      { type: 'session_meta', timestamp: ts(60_000), payload: {
+        id: 'thread-c', session_id: 'sess-p', forked_from_id: 'thread-sess-p', cwd: '/Users/test/proj', originator: 'codex_exec', model: 'gpt-5.5', cli_version: '0.166.0',
+        history_mode: 'paginated', subagent_history_start_ordinal: 3, source: { subagent: { thread_spawn: { parent_thread_id: 'thread-sess-p' } } },
+      } },
+      record('resp-kept', 1), record('resp-lost', 2),
+      { type: 'event_msg', timestamp: ts(60_100), payload: { type: 'task_started', turn_id: 'c1' } }, record('resp-own', 200),
+    ].map((row, i) => line(i, row)), '02')
+    expect((await parseAll()).map(call => call.deduplicationKey.split(':').at(-1))).toEqual(['resp-kept', 'resp-own'])
   })
 
   it('keeps the timestamp rule where the field points past the end, the file is not paginated, or lines carry no ordinal', async () => {
