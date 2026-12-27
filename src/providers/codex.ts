@@ -183,21 +183,6 @@ function shellCommandText(command: unknown): string {
   return ''
 }
 
-// Count added/removed lines from a Codex `patch_apply_end` change's
-// `unified_diff`. A leading '+' is an added line and '-' a removed line; the
-// '+++'/'---' file headers and '@@' hunk headers are excluded. Numbers only —
-// the diff text is never stored. Rich-session-capture (capture-only).
-export function countUnifiedDiffLoc(diff: unknown): { added: number; removed: number } {
-  let added = 0
-  let removed = 0
-  if (typeof diff !== 'string') return { added, removed }
-  for (const line of diff.split('\n')) {
-    if (line.startsWith('+') && !line.startsWith('+++')) added++
-    else if (line.startsWith('-') && !line.startsWith('---')) removed++
-  }
-  return { added, removed }
-}
-
 type CodexEntry = {
   type: string
   timestamp?: string
@@ -1653,6 +1638,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         parentNativeReplay = index?.nativeIdentities ?? null
       }
       const isParentReplay = async (identity: string | undefined): Promise<boolean> => {
+        // The ordinals say what was copied; the parent need not still hold it.
+        if (historyFromStart) return true
         await loadParentReplay()
         if (!parentReplay || identity === undefined) return true
         if (parentReplay.has(identity)) { parentReplayAnchored = true; return true }
@@ -1807,6 +1794,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         ...(reviewerRollout ? { reviewer: true } : {}),
       })
       const takePending = (call: ParsedProviderCall): void => {
+        countedElsewhere = false
         stepsOf.set(call, pendingToolSteps)
         for (const step of pendingToolSteps) stepOwner.set(step, call)
         if (pendingCompactions.length > 0) call.compactions = pendingCompactions
@@ -1927,8 +1915,18 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           if (folder && folder !== sessionCwd) call.cwd = folder
         }
       }
+      // A response counted from another rollout was counted with its searches,
+      // recorded before or after it. They leave with it, or the next new call of
+      // this file would price them a second time.
+      let countedElsewhere = false
+      const dropSearches = (): void => {
+        pendingWebSearches = 0
+        pendingNativeToolEvents = pendingNativeToolEvents.filter(event => event.tool !== 'WebSearch')
+      }
       // Flush the running task's calls: stamps still waiting go to its last call.
       const flushTask = (): void => {
+        if (countedElsewhere) dropSearches()
+        countedElsewhere = false
         const last = pendingTaskCalls.at(-1)
         attachPendingNativeToolEvents(last)
         if (last && pendingCompactions.length > 0) { last.compactions = [...(last.compactions ?? []), ...pendingCompactions]; pendingCompactions = [] }
@@ -2100,7 +2098,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         pendingNativeToolEvents.push(pending)
         if (event.search) pendingWebSearches++
         if (event.tool === 'WebSearch' && event.identity) searchEvents.set(event.identity, pending)
-        if (event.searchItem && event.search) lastSearchItemEvent = pending
+        if (event.searchItem) lastSearchItemEvent = pending
       }
       let pendingUserMessage = resume?.state.pendingUserMessage ?? ''
       let pendingEstChars = resume?.state.pendingEstChars ?? pendingUserMessage.length
@@ -2233,11 +2231,8 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           }
         }
         if (claimed(dedupKey)) {
-          // The response was counted from another rollout, with the searches
-          // that led to it. They leave with it, or the next new call of this
-          // file would price them a second time.
-          pendingWebSearches = 0
-          pendingNativeToolEvents = pendingNativeToolEvents.filter(event => event.tool !== 'WebSearch')
+          countedElsewhere = true
+          dropSearches()
           return
         }
 
@@ -2738,7 +2733,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
         }
 
         if (entry.type === 'response_item' && (entry.payload?.type === 'function_call' || entry.payload?.type === 'custom_tool_call')) {
-          const rawName = entry.payload.name ?? ''
+          const rawName = typeof entry.payload.name === 'string' ? entry.payload.name : ''
           const rawArgs = (entry.payload as Record<string, unknown>)['arguments']
           // The model generated this call, so a tool-only turn still has output
           // for the null-ping estimate.
@@ -2893,24 +2888,12 @@ function createParser(source: SessionSource, seenKeys: Set<string>, capture?: { 
           const counted = patchId !== undefined && countedPatchIds.has(patchId)
           if (patchId !== undefined) countedPatchIds.add(patchId)
           const changes = p['changes']
-          const changesObj = typeof changes === 'object' && changes ? changes as Record<string, unknown> : {}
-          const filePaths = Object.keys(changesObj)
+          const filePaths = typeof changes === 'object' && changes ? Object.keys(changes) : []
           // A declined patch never ran. A failed one may have written files
           // before it stopped, so its lines still count.
-          const applied = !counted && p['status'] !== 'declined'
-          if (filePaths.length > 0) {
-            for (const fp of filePaths) {
-              pendingToolSequence.push([{ tool: 'Edit', file: fp }])
-              const diff = (changesObj[fp] as Record<string, unknown> | undefined)?.['unified_diff']
-              const loc = applied ? countUnifiedDiffLoc(diff) : { added: 0, removed: 0 }
-              pendingLocAdded += loc.added
-              pendingLocRemoved += loc.removed
-              if (loc.added) patchStep.added = (patchStep.added ?? 0) + loc.added
-              if (loc.removed) patchStep.removed = (patchStep.removed ?? 0) + loc.removed
-            }
-          } else {
-            pendingToolSequence.push([{ tool: 'Edit' }])
-          }
+          if (!counted && p['status'] !== 'declined') addLines(patchStep, codexFileChangeLines(changes))
+          for (const file of filePaths) pendingToolSequence.push([{ tool: 'Edit', file }])
+          if (filePaths.length === 0) pendingToolSequence.push([{ tool: 'Edit' }])
           // Only an explicit failure counts; a missing `success` is treated as ok.
           if (p['success'] === false) {
             if (!counted) pendingEditFailed++
