@@ -30,6 +30,7 @@ import {
   type CachedFile,
 } from '../src/session-cache.js'
 import { publishedMembers, readCacheOnDisk, writeCacheOnDisk } from './fixtures/session-cache-io.js'
+import { replaceSource } from './helpers/replace-source.js'
 import { setHome } from './setup/home.js'
 
 const codexHome = vi.hoisted(() => {
@@ -147,15 +148,6 @@ async function writeClaudeSession(name: string, prompt: string): Promise<string>
     }),
   ].join('\n') + '\n')
   return path
-}
-
-// The new file exists beside the old one before it takes its name, so its inode
-// always differs and the cache sees a replacement on every file system, even
-// one that hands a freed inode straight to the next file.
-async function replaceSource(path: string, write: (next: string) => Promise<unknown>): Promise<void> {
-  const next = `${path}.next`
-  await write(next)
-  await rename(next, path)
 }
 
 function synthCall(key: string, timestamp = new Date().toISOString()): ParsedProviderCall {

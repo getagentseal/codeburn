@@ -18,6 +18,7 @@ import {
 } from '../src/parser.js'
 import { clearLoadCacheMemo, fingerprintFileCount, loadCache, markCacheDirty, saveCache } from '../src/session-cache.js'
 import { publishedMembers } from './fixtures/session-cache-io.js'
+import { replaceSource } from './helpers/replace-source.js'
 
 let tmpDir: string
 
@@ -153,7 +154,7 @@ describe('incremental discovery sweep', () => {
     expect(totalCalls(await poll())).toBe(1)
 
     const swap = await session('p', 'swap.jsonl.tmp', 4)
-    await rename(swap, path)
+    await replaceSource(path, next => rename(swap, next))
     fake.changed = [path]
     expect(totalCalls(await poll())).toBe(4)
   })
