@@ -97,6 +97,10 @@ export const EVENT_NAMES = new Set([
   // Enums only: a provider id, a stage and an error kind; a version pair and an outcome.
   'provider_read_fail',
   'update_result',
+  // The offer of a recap: shown, clicked, closed, or built.
+  'recap',
+  // A message for everyone, by its id: shown, clicked or closed.
+  'news',
 ])
 
 /// A few seconds of wall time is too short a base for a percent: one burst of startup work
@@ -323,7 +327,7 @@ export class Telemetry {
     return next
   }
 
-  private get canSend(): boolean {
+  get canSend(): boolean {
     if (!this.state.enabled || this.state.onboardedAt === undefined) return false
     return this.deps.isPackaged || process.env.CODEBURN_TELEMETRY_DEV === '1'
   }
@@ -458,7 +462,7 @@ export class Telemetry {
   /** Best-effort batch POST. Keeps the queue on failure, clears on success. */
   async flush(): Promise<boolean> {
     if (!this.canSend || this.queue.length === 0) return false
-    const events = this.queue
+    const events = [...this.queue]
     const body = JSON.stringify({
       schema: TELEMETRY_SCHEMA,
       installId: this.state.installId,

@@ -24,6 +24,8 @@ let package = Package(
             path: "Sources/CodeBurnMenubar",
             resources: [
                 .process("Resources/ProviderIcons"),
+                .process("Resources/PopoverIcons"),
+                .process("Resources/Recap"),
                 // Emitted into the target resource bundle as `<locale>.lproj/
                 // Localizable.strings`, which is the layout NSBundle needs to
                 // resolve a table per localization. Lookups go through

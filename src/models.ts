@@ -22,6 +22,12 @@ export type ModelCosts = {
   /// them by) must consult this before routing tokens to the cache-write
   /// bucket. Optional so an incomplete literal defaults to the safe answer.
   cacheWriteCostIsExplicit?: boolean
+  /// True only when the pricing source published a per-query web search
+  /// price (LiteLLM `search_context_cost_per_query`), carried in
+  /// `publishedWebSearchCostPerRequest`. Only Codex calls are priced at it;
+  /// every other provider keeps `webSearchCostPerRequest`, the default rate.
+  webSearchCostIsExplicit?: boolean
+  publishedWebSearchCostPerRequest?: number
   /// The vendor's long-context tiers (LiteLLM `*_above_<n>k_tokens`), lowest
   /// threshold first. A request is priced at the highest tier its prompt tokens
   /// (input + cached input) cross. Each rate the source published for that tier
@@ -83,17 +89,19 @@ type LiteLLMEntry = {
   cache_creation_input_token_cost?: number
   cache_read_input_token_cost?: number
   provider_specific_entry?: { fast?: number }
+  search_context_cost_per_query?: unknown
 }
 
-// [input, output, cacheWrite, cacheRead, fastMultiplier, longContextTiers?, flex?, ultrafastMultiplier?].
+// [input, output, cacheWrite, cacheRead, fastMultiplier, longContextTiers?, flex?, ultrafastMultiplier?, webSearch?].
 // The trailing fast multiplier is carried straight from LiteLLM's
 // provider_specific_entry.fast so new models pick it up automatically — no
 // hand-maintained per-model table. The optional sixth slot carries the
 // vendor's long-context tier, or a list of them, lowest threshold first, where
 // it publishes several; older bundles without it parse unchanged. The
 // optional seventh is the Flex tier's own tuple, present only where published.
+// The optional ninth is the published web search price per query.
 type SnapshotTier = { threshold: number, input: number, output: number, cacheWrite: number | null, cacheRead: number | null, fast?: number }
-type SnapshotEntry = [number, number, number | null, number | null, (number | null)?, (SnapshotTier | SnapshotTier[] | null)?, (SnapshotEntry | null)?, number?]
+type SnapshotEntry = [number, number, number | null, number | null, (number | null)?, (SnapshotTier | SnapshotTier[] | null)?, (SnapshotEntry | null)?, (number | null)?, (number | null)?]
 
 const LITELLM_URL = 'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json'
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000
@@ -114,8 +122,10 @@ const CACHE_TTL_MS = 24 * 60 * 60 * 1000
 // row over a reseller's $0 one, so a cached map can still hold azure_ai's rate under `grok-4.6`.
 // 9: ModelCosts carries ultrafastMultiplier, derived from `<rate>_ultrafast` keys.
 // 10: the cache carries `tiered`, the gap-fill rows priced only through `tiered_pricing` (#1982).
-// 11: ModelCosts carries every long-context tier (`longContextTiers`), not only the largest (#2015).
-export const CACHE_SCHEMA_VERSION = 11
+// 11: ModelCosts carries the published web search price per query (`search_context_cost_per_query`).
+// 12: that price moves to `publishedWebSearchCostPerRequest`, read for Codex only.
+// 13: ModelCosts carries every long-context tier (`longContextTiers`), not only the largest (#2015).
+export const CACHE_SCHEMA_VERSION = 13
 const WEB_SEARCH_COST = 0.01
 const ONE_HOUR_CACHE_WRITE_MULTIPLIER_FROM_FIVE_MINUTE_RATE = 1.6
 
@@ -157,8 +167,10 @@ function buildCosts(
   tiers?: SnapshotTier | SnapshotTier[] | null,
   flex?: SnapshotEntry | null,
   ultrafast?: number | null,
+  webSearch?: number | null,
 ): ModelCosts {
   const tierList = Array.isArray(tiers) ? tiers : tiers ? [tiers] : []
+  const webSearchPublished = webSearch !== null && webSearch !== undefined
   return {
     inputCostPerToken: input,
     outputCostPerToken: output,
@@ -167,6 +179,8 @@ function buildCosts(
     webSearchCostPerRequest: WEB_SEARCH_COST,
     fastMultiplier: fast ?? 1,
     cacheWriteCostIsExplicit: cacheWrite !== null && cacheWrite !== undefined,
+    webSearchCostIsExplicit: webSearchPublished,
+    ...(webSearchPublished ? { publishedWebSearchCostPerRequest: webSearch } : {}),
     ...(tierList.length > 0 ? { longContextTiers: tierList.map(tier => ({
       thresholdTokens: tier.threshold,
       inputCostPerToken: tier.input,
@@ -236,8 +250,8 @@ export function tieredCostsFor(model: string, baseCosts: ModelCosts, promptToken
 
 
 function tupleToCosts(raw: SnapshotEntry): ModelCosts {
-  const [input, output, cacheWrite, cacheRead, fast, tier, flex, ultrafast] = raw
-  return buildCosts(input, output, cacheWrite, cacheRead, fast, tier, flex, ultrafast)
+  const [input, output, cacheWrite, cacheRead, fast, tier, flex, ultrafast, webSearch] = raw
+  return buildCosts(input, output, cacheWrite, cacheRead, fast, tier, flex, ultrafast, webSearch)
 }
 
 function applyBuiltinPriceOverrides(pricing: Map<string, ModelCosts>): Map<string, ModelCosts> {
@@ -489,7 +503,18 @@ export function parseLiteLLMEntry(rawEntry: LiteLLMEntry): ModelCosts | null {
     tiers,
     flexOf(entry, cacheWrite, cacheRead, tiers),
     priorityMultiplierOf(entry, '_ultrafast'),
+    webSearchPriceOf(entry),
   )
+}
+
+// LiteLLM publishes a web search price per query for each search context
+// size. A request that names no size runs at medium, so that is the price
+// carried. Mirrored in scripts/bundle-litellm.mjs.
+function webSearchPriceOf(entry: LiteLLMEntry): number | null {
+  const sizes = entry.search_context_cost_per_query
+  if (!sizes || typeof sizes !== 'object') return null
+  const medium = (sizes as Record<string, unknown>)['search_context_size_medium']
+  return typeof medium === 'number' && Number.isFinite(medium) && medium >= 0 ? medium : null
 }
 
 // Timestamp of whichever live LiteLLM data (freshly fetched or read back from
@@ -1797,6 +1822,9 @@ export function findUnpricedModels(
     || (a.model < b.model ? -1 : a.model > b.model ? 1 : 0))
 }
 
+/// Whether a call cost nothing because nobody knows its price. A free local model has one, zero.
+export const hasNoPrice = ({ model, costUSD }: { model: string; costUSD: number }): boolean => !(costUSD > 0) && findUnpricedModels([{ model, calls: 1, cost: 0 }]).length > 0
+
 function shouldWarnAboutUnknownModel(name: string): boolean {
   if (!name || name === '<synthetic>') return false
   if (warnedUnknownModels.has(name)) return false
@@ -1890,14 +1918,20 @@ export function calculateCost(
   // arithmetic below short-circuits to 0 when any operand is non-finite.
   const cacheWriteRate = cacheWriteCostPerToken(model, tieredCosts)
   const d = applyDiscount && hasPriceDiscounts() ? discountFactors(model, provider) : NO_DISCOUNT
-  return multiplier * (
+  const tokenCost =
     safe(inputTokens) * tieredCosts.inputCostPerToken * d.input +
     safe(outputTokens) * tieredCosts.outputCostPerToken * d.output +
     safeFiveMinuteCacheCreation * cacheWriteRate * d.cacheWrite +
     safeOneHourCacheCreation * cacheWriteRate * ONE_HOUR_CACHE_WRITE_MULTIPLIER_FROM_FIVE_MINUTE_RATE * d.cacheWrite +
-    safe(cacheReadTokens) * tieredCosts.cacheReadCostPerToken * d.cacheRead +
-    safe(webSearchRequests) * tieredCosts.webSearchCostPerRequest * d.other
-  )
+    safe(cacheReadTokens) * tieredCosts.cacheReadCostPerToken * d.cacheRead
+  // A Codex web search is a flat fee per search at the price the source
+  // publishes for the row, whatever the speed tier: Fast, Flex and long
+  // context reprice tokens, not tool fees. Other providers keep the default
+  // rate inside the speed multiplier, as before.
+  if (provider === 'codex' && costs.publishedWebSearchCostPerRequest !== undefined) {
+    return multiplier * tokenCost + safe(webSearchRequests) * costs.publishedWebSearchCostPerRequest * d.other
+  }
+  return multiplier * (tokenCost + safe(webSearchRequests) * tieredCosts.webSearchCostPerRequest * d.other)
 }
 
 export function ownValue<T>(map: Readonly<Record<string, T>>, key: string): T | undefined {
@@ -2125,6 +2159,16 @@ export function getShortModelName(model: string): string {
   return name
 }
 
+let publicNames: Set<string> | undefined
+
+/// False for a display name that only this person's setup can have produced, such as a private deployment.
+export function isPublicModelName(name: string): boolean {
+  publicNames ??= new Set([...Object.values(SHORT_NAMES), ...Object.values(autoModelNames)])
+  return publicNames.has(name)
+    || Object.values(CLAUDE_FAMILY).some(family => name.startsWith(`${family} `) && /^\d+(\.\d+)?$/.test(name.slice(family.length + 1)))
+    || pricingCache.has(name.toLowerCase().replaceAll(' ', '-'))
+}
+
 // --- Billing routes ---------------------------------------------------------
 //
 // The same model can be billed through more than one door: Claude through
@@ -2289,6 +2333,12 @@ export function modelRowKey(model: string, route?: string | null): string {
   if (!suffix) return getShortModelName(model)
   const name = getShortModelName(getModelRoute(model)?.baseModel ?? model)
   return `${name} ${suffix}`
+}
+
+/// A model row key without the door it was billed through: "Haiku 4.5 (Bedrock us)" is "Haiku 4.5".
+export function withoutRoute(rowKey: string): string {
+  const route = ROUTES.find(({ label }) => rowKey.endsWith(')') && rowKey.includes(` (${label}`))
+  return route ? rowKey.slice(0, rowKey.lastIndexOf(` (${route.label}`)) : rowKey
 }
 
 /// Provider-first display name. Local labels win (Cursor estimated suffixes,

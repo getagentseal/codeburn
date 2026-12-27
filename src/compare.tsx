@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react'
-import { render, Box, Text, useInput, useApp, useStdout } from 'ink'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { render, Box, Text, useInput, useApp, useWindowSize } from 'ink'
 
 import type { ModelStats, ComparisonRow, CategoryComparison, WorkingStyleRow } from './compare-stats.js'
 import { aggregateModelStats, computeComparison, computeCategoryComparison, computeWorkingStyle, findModelStat, projectSessionIds, scanSelfCorrections } from './compare-stats.js'
@@ -9,7 +9,9 @@ import { getAllProviders, safeDiscoverSessions } from './providers/index.js'
 import type { ProjectSummary, DateRange } from './types.js'
 import { patchStdoutForWindows } from './ink-win.js'
 import { startUserTimingGuard } from './user-timing-guard.js'
-import { recommendModelDefault, type ModelDefaultRecommendation } from './act/model-defaults.js'
+import { applyModelCommand, recommendModelDefault, type ModelDefaultRecommendation } from './act/model-defaults.js'
+import { cut } from './terminal/draw/text.js'
+import { projectNames } from './usage-aggregator.js'
 
 const ORANGE = '#FF8C42'
 const GREEN = '#5BF5A0'
@@ -20,10 +22,13 @@ const BAR_B = '#5BF5A0'
 const LOW_DATA_THRESHOLD = 20
 const LABEL_WIDTH = 20
 const VALUE_WIDTH = 14
-const MODEL_NAME_COL = 24
+const MODEL_NAME_COL = 22
 const BAR_MAX_WIDTH = 30
-const MIN_WIDE = 90
 const PANEL_CHROME = 4
+/// Two panels side by side, each with a label and both models.
+const MIN_WIDE = 2 * (LABEL_WIDTH + 2 * VALUE_WIDTH + PANEL_CHROME)
+const MAX_WIDTH = 160
+const MARGIN = 2
 const MS_PER_DAY = 24 * 60 * 60 * 1000
 const FULL_BLOCK = '\u2588'
 
@@ -51,14 +56,25 @@ function barWidth(rate: number): number {
   return Math.round((rate / 100) * BAR_MAX_WIDTH)
 }
 
-type ModelSelectorProps = {
+type Shown = {
+  /// The time the numbers are from. Not in the dashboard, which shows it above and has keys for another one.
+  label?: string
+}
+
+function Keys({ keys = [], label }: Shown & { keys?: Array<[key: string, does: string]> }) {
+  const all = [...keys, ...(label ? [] : [['<>', 'switch period']]), ['[esc]', 'back'], ['[q]', 'quit']]
+  return <Text>{all.map(([key, does]) => <Text key={key}><Text color={ORANGE} bold>{key}</Text><Text dimColor>{` ${does}  `}</Text></Text>)}</Text>
+}
+
+type ModelSelectorProps = Shown & {
   models: ModelStats[]
+  nameOf: (project: ModelDefaultRecommendation) => string
   recommendations: ModelDefaultRecommendation[]
   onSelect: (a: ModelStats, b: ModelStats) => void
   onBack: () => void
 }
 
-function ModelSelector({ models, recommendations, onSelect, onBack }: ModelSelectorProps) {
+function ModelSelector({ models, nameOf, recommendations, onSelect, onBack, label }: ModelSelectorProps) {
   const { exit } = useApp()
   const [cursor, setCursor] = useState(0)
   const [selected, setSelected] = useState<Set<number>>(new Set())
@@ -98,7 +114,7 @@ function ModelSelector({ models, recommendations, onSelect, onBack }: ModelSelec
   return (
     <Box flexDirection="column" paddingX={2} paddingY={1}>
       <Box flexDirection="column" borderStyle="round" borderColor={ORANGE} paddingX={1}>
-        <Text bold color={ORANGE}>Model Comparison</Text>
+        <Text><Text bold color={ORANGE}>Model Comparison</Text>{label && <Text dimColor>{`  ${label}`}</Text>}</Text>
         <Text> </Text>
         <Text color={DIM}>Select two models to compare:</Text>
         <Text> </Text>
@@ -111,7 +127,7 @@ function ModelSelector({ models, recommendations, onSelect, onBack }: ModelSelec
             <Text key={m.model}>
               <Text color={isCursor ? ORANGE : undefined}>{prefix}</Text>
               <Text bold={isSelected} color={isSelected ? GREEN : undefined}>
-                {shortName(m.model).padEnd(MODEL_NAME_COL)}
+                {cut(shortName(m.model), MODEL_NAME_COL - 1).padEnd(MODEL_NAME_COL)}
               </Text>
               <Text>{m.calls.toLocaleString().padStart(8)} calls</Text>
               <Text color={GOLD}>{formatCost(m.cost).padStart(10)}</Text>
@@ -122,29 +138,23 @@ function ModelSelector({ models, recommendations, onSelect, onBack }: ModelSelec
         })}
       </Box>
       <Text> </Text>
-      <Text>
-        <Text color={ORANGE} bold>[space]</Text><Text dimColor> select  </Text>
-        <Text color={ORANGE} bold>[enter]</Text><Text dimColor> compare  </Text>
-        <Text color={ORANGE} bold>{'<>'}</Text><Text dimColor> switch period  </Text>
-        <Text color={ORANGE} bold>[esc]</Text><Text dimColor> back  </Text>
-        <Text color={ORANGE} bold>[q]</Text><Text dimColor> quit</Text>
-      </Text>
+      <Keys keys={[['[space]', 'select'], ['[enter]', 'compare']]} label={label} />
 
       {recommendations.length > 0 && (
         <Box flexDirection="column" marginTop={1} borderStyle="round" borderColor={ORANGE} paddingX={1}>
           <Text bold color={ORANGE}>Model defaults recommendation</Text>
           <Text> </Text>
           {recommendations.map(rec => (
-            <Box flexDirection="column" key={rec.project} marginBottom={1}>
+            <Box flexDirection="column" key={rec.projectPath || rec.project} marginBottom={1}>
               <Text>
-                <Text>{rec.project}: </Text>
+                <Text>{nameOf(rec)}: </Text>
                 <Text bold>{rec.currentModel}</Text>
                 <Text>{' -> '}</Text>
                 <Text bold color={GREEN}>{rec.candidateModel}</Text>
               </Text>
               <Text color={DIM}>  Current:  {(rec.currentOneShotRate*100).toFixed(1)}% one-shot over {rec.currentEditTurns} edits, {formatCost(rec.currentCostPerEdit)}/edit</Text>
               <Text color={DIM}>  Candidate: {(rec.candidateOneShotRate*100).toFixed(1)}% one-shot over {rec.candidateEditTurns} edits, {formatCost(rec.candidateCostPerEdit)}/edit</Text>
-              <Text>  To apply: <Text color="#00FFFF">codeburn act apply-model {rec.project}</Text></Text>
+              <Text>  To apply: <Text color="#00FFFF">{applyModelCommand(rec)}</Text></Text>
             </Box>
           ))}
         </Box>
@@ -153,7 +163,7 @@ function ModelSelector({ models, recommendations, onSelect, onBack }: ModelSelec
   )
 }
 
-type ComparisonResultsProps = {
+type ComparisonResultsProps = Shown & {
   modelA: ModelStats
   modelB: ModelStats
   rows: ComparisonRow[]
@@ -207,16 +217,15 @@ function ContextPanel({ title, rows, nameA, nameB, pw, lowDataWarning }: { title
   )
 }
 
-function ComparisonResults({ modelA, modelB, rows, categories, workingStyle, onBack }: ComparisonResultsProps) {
+function ComparisonResults({ modelA, modelB, rows, categories, workingStyle, onBack, label }: ComparisonResultsProps) {
   const { exit } = useApp()
-  const { stdout } = useStdout()
-  const termWidth = stdout?.columns || 80
-  const dashWidth = Math.min(160, termWidth)
+  const { columns } = useWindowSize()
+  const dashWidth = Math.min(MAX_WIDTH, columns - 2 * MARGIN)
   const wide = dashWidth >= MIN_WIDE
-  const halfWidth = wide ? Math.floor(dashWidth / 2) : dashWidth
+  const side = wide ? 'row' : 'column'
 
-  const nameA = shortName(modelA.model)
-  const nameB = shortName(modelB.model)
+  const nameA = cut(shortName(modelA.model), VALUE_WIDTH - 1)
+  const nameB = cut(shortName(modelB.model), VALUE_WIDTH - 1)
   const lowDataA = modelA.calls < LOW_DATA_THRESHOLD
   const lowDataB = modelB.calls < LOW_DATA_THRESHOLD
 
@@ -249,19 +258,20 @@ function ComparisonResults({ modelA, modelB, rows, categories, workingStyle, onB
     ? `Note: ${[lowDataA && shortName(modelA.model), lowDataB && shortName(modelB.model)].filter(Boolean).join(' and ')} ha${lowDataA && lowDataB ? 've' : 's'} fewer than ${LOW_DATA_THRESHOLD} calls`
     : undefined
 
-  const pw = wide ? halfWidth : dashWidth
+  const pw = wide ? Math.floor(dashWidth / 2) : dashWidth
 
   return (
     <Box flexDirection="column" paddingX={2} paddingY={1}>
       <Box flexDirection="column" borderStyle="round" borderColor={ORANGE} paddingX={1} width={dashWidth}>
         <Text>
-          <Text bold color={ORANGE}>{nameA}</Text>
+          <Text bold color={ORANGE}>{shortName(modelA.model)}</Text>
           <Text dimColor>  vs  </Text>
-          <Text bold color={ORANGE}>{nameB}</Text>
+          <Text bold color={ORANGE}>{shortName(modelB.model)}</Text>
+          {label && <Text dimColor>{`   ${label}`}</Text>}
         </Text>
       </Box>
 
-      <Box width={dashWidth}>
+      <Box width={dashWidth} flexDirection={side}>
         <MetricPanel title={sectionOrder[0] ?? 'Performance'} rows={sectionRows.get(sectionOrder[0] ?? '') ?? []} nameA={nameA} nameB={nameB} pw={pw} />
         <MetricPanel title={sectionOrder[1] ?? 'Efficiency'} rows={sectionRows.get(sectionOrder[1] ?? '') ?? []} nameA={nameA} nameB={nameB} pw={pw} />
       </Box>
@@ -309,23 +319,19 @@ function ComparisonResults({ modelA, modelB, rows, categories, workingStyle, onB
         </Box>
       )}
 
-      <Box width={dashWidth}>
+      <Box width={dashWidth} flexDirection={side}>
         {workingStyle.length > 0 && (
           <ContextPanel title="Working Style" rows={workingStyle.map(r => ({ label: r.label, valueA: formatValue(r.valueA, r.formatFn), valueB: formatValue(r.valueB, r.formatFn) }))} nameA={nameA} nameB={nameB} pw={pw} />
         )}
         <ContextPanel title="Context" rows={contextRows} nameA={nameA} nameB={nameB} pw={pw} lowDataWarning={lowDataWarning} />
       </Box>
 
-      <Text>
-        <Text color={ORANGE} bold>{'<>'}</Text><Text dimColor> switch period  </Text>
-        <Text color={ORANGE} bold>[esc]</Text><Text dimColor> back  </Text>
-        <Text color={ORANGE} bold>[q]</Text><Text dimColor> quit</Text>
-      </Text>
+      <Keys label={label} />
     </Box>
   )
 }
 
-type CompareViewProps = {
+type CompareViewProps = Shown & {
   projects: ProjectSummary[]
   onBack: () => void
   // Pre-resolved canonical model ids from --model-a/--model-b (already
@@ -335,7 +341,7 @@ type CompareViewProps = {
   range: DateRange
 }
 
-export function CompareView({ projects, onBack, presetModels, range }: CompareViewProps) {
+export function CompareView({ projects, onBack, presetModels, range, label }: CompareViewProps) {
   const { exit } = useApp()
   const [phase, setPhase] = useState<'select' | 'loading' | 'results'>('select')
   const [models, setModels] = useState<ModelStats[]>(() => aggregateModelStats(projects))
@@ -354,6 +360,7 @@ export function CompareView({ projects, onBack, presetModels, range }: CompareVi
   const [categories, setCategories] = useState<CategoryComparison[]>([])
   const [style, setStyle] = useState<WorkingStyleRow[]>([])
   const [loadTrigger, setLoadTrigger] = useState(presetModels ? 1 : 0)
+  const nameOf = useMemo(() => projectNames(projects), [projects])
   const projectsRef = useRef(projects)
   projectsRef.current = projects
 
@@ -490,6 +497,7 @@ export function CompareView({ projects, onBack, presetModels, range }: CompareVi
         categories={categories}
         workingStyle={style}
         onBack={() => setPhase('select')}
+        label={label}
       />
     )
   }
@@ -498,13 +506,15 @@ export function CompareView({ projects, onBack, presetModels, range }: CompareVi
     <ModelSelector
       models={models}
       recommendations={recommendations}
+      nameOf={nameOf}
       onSelect={handleSelect}
       onBack={onBack}
+      label={label}
     />
   )
 }
 
-export async function renderCompare(range: DateRange, provider: string, modelA?: string, modelB?: string, projectFilter?: string[], excludeFilter?: string[]): Promise<void> {
+export async function renderCompare(range: DateRange, label: string, provider: string, modelA?: string, modelB?: string, projectFilter?: string[], excludeFilter?: string[]): Promise<void> {
   // Interactive Ink UI: suppress the CLI scan-progress line for the whole
   // lifetime so it can't print over the rendered comparison. Plain CLI
   // commands still show progress.
@@ -540,7 +550,7 @@ export async function renderCompare(range: DateRange, provider: string, modelA?:
   const stopUserTimingGuard = startUserTimingGuard()
   try {
     const { waitUntilExit } = render(
-      <CompareView projects={projects} onBack={() => process.exit(0)} presetModels={presetModels} range={range} />
+      <CompareView projects={projects} onBack={() => process.exit(0)} presetModels={presetModels} range={range} label={label} />
     )
     await waitUntilExit()
   } finally {

@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { ProviderGlyph } from './providerIcons'
-import { providerColor } from './components/AgentTabStrip'
+import { ProviderGlyph, providerColor } from './providerIcons'
 import {
   ACCEPTS_KEY,
   EMPTY_QUOTA,

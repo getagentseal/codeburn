@@ -8,7 +8,7 @@ import { InstallFlowModal } from './InstallFlow'
 import styles from './Plugins.module.css'
 import { isMacPlatform, isWindowsPlatform } from '../lib/platform'
 import { Icon } from '../components/icons'
-import { BarNav } from '../components/TopBar'
+import { PageBar } from '../components/PageBar'
 import { MenuBarCard } from './MenuBarCard'
 import { WindowsCompanionCard } from './WindowsCompanionCard'
 import { TeamsAboutModal } from './MenuBarAbout'
@@ -95,7 +95,7 @@ export function PluginsSection({ onNavigate }: { onNavigate?: (section: Section,
   // Decided before the loader renders rather than inside it, so its effects never run.
   return (
     <>
-      <div className="bar"><BarNav /><h1 className="t">{t('plugins.title')}</h1></div>
+      <PageBar title={t('plugins.title')} />
       {isWindowsPlatform() ? <WindowsPluginsList onNavigate={onNavigate} /> : <PluginsList />}
     </>
   )

@@ -2,6 +2,7 @@ import { readFile, writeFile, mkdir, rename } from 'fs/promises'
 import { join } from 'path'
 import { homedir } from 'os'
 import { randomBytes } from 'crypto'
+import { replaceFile } from './fs-utils.js'
 import { PLAN_PROVIDERS } from './plans.js'
 
 export type PlanId = 'claude-pro' | 'claude-max' | 'claude-max-5x' | 'cursor-pro' | 'supergrok' | 'supergrok-heavy' | 'copilot-pro' | 'copilot-pro-plus' | 'copilot-max' | 'google-ai-pro' | 'google-ai-ultra-5x' | 'google-ai-ultra-20x' | 'custom' | 'none'
@@ -157,7 +158,7 @@ export async function saveConfig(config: CodeburnConfig): Promise<void> {
   // process reading partial bytes the other was mid-writing.
   const tmpPath = `${configPath}.${randomBytes(8).toString('hex')}.tmp`
   await writeFile(tmpPath, JSON.stringify(config, null, 2) + '\n', 'utf-8')
-  await rename(tmpPath, configPath)
+  await replaceFile(tmpPath, configPath)
 }
 
 export async function readPlan(): Promise<Plan | undefined> {

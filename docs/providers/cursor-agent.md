@@ -8,10 +8,11 @@ Agent transcripts from the Cursor CLI (`cursor-agent`) and Cursor IDE agent chat
 
 ## Where it reads from
 
-`~/.cursor/projects/<projectId>/agent-transcripts/`. Inside each project, two layouts coexist:
+`~/.cursor/projects/<projectId>/agent-transcripts/`. Inside each project, the following layouts are supported:
 
 1. **Legacy:** `*.txt` flat files.
 2. **Composer 2:** UUID-named subdirectories, each containing JSONL.
+3. **Agent-prefixed transcripts** such as those from T3 Code use `agent-<uuid>/agent-<uuid>.jsonl`. The UUID identifies the session across transcripts, stores and IDE chats.
 
 Sessions with no exported transcript are read from `~/.cursor/chats/<hash>/<agentId>/store.db` (#986). A store whose `agentId` has a transcript is skipped at discovery, so a session is counted from one source only. `meta['0']` is hex JSON (`agentId`, `createdAt`, and a `blobEncryptionKey` that is never read); `blobs` holds JSON messages and protobuf conversation roots (field 1: message blob ids in order, 9: workspace URI, 26: ms stamp). Every root is merged in rowid order, because the latest root drops what Cursor summarized away. Turn time comes from the prompt's `<timestamp>` tag. Store turns are priced at the Cursor (auto) rate, like transcripts, so a session does not change price when Cursor writes its transcript at the end.
 

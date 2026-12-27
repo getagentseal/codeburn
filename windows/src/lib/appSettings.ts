@@ -12,8 +12,8 @@
 
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { t } from './i18n'
-import { readSetting, writeSetting } from './settings'
+import { parseAccent, type Accent } from './accent'
+import { readSetting } from './settings'
 
 /// What the tray shows beside the flame. The mac's fifth choice, Credits (Codex), is not
 /// here: it reads `current.codexCredits`, which the CLI payload does not carry.
@@ -47,27 +47,6 @@ export const MENUBAR_SUFFIX: Record<MenubarPeriod, string> = {
 export type MenubarScope = 'local' | 'combined'
 
 export type ThemeChoice = 'system' | 'light' | 'dark'
-
-/// System, then Light, then Dark, then back. The tray item and the popover's More menu both
-/// step through this, and both name the state they move to rather than the one they are in.
-/// Kept in step by hand with `next_theme` in src-tauri/src/lib.rs, which the tray reads
-/// before any webview exists.
-export function nextTheme(current: ThemeChoice): ThemeChoice {
-  return current === 'light' ? 'dark' : current === 'dark' ? 'system' : 'light'
-}
-
-/// The English sentence `theme_menu_text` looks up in Rust. The footer and the tray item
-/// both name the theme the control moves to, so they have to share this key.
-export function themeMenuKey(current: ThemeChoice): string {
-  const next = nextTheme(current)
-  if (next === 'light') return 'Switch to Light Theme'
-  if (next === 'dark') return 'Switch to Dark Theme'
-  return 'Switch to System Theme'
-}
-
-export function themeCycleLabel(current: ThemeChoice): string {
-  return t(themeMenuKey(current))
-}
 
 /// UsageRefreshCadence. Auto is the adaptive default, manual never auto-spawns.
 export const USAGE_CADENCES: Array<{ id: number; label: string }> = [
@@ -103,11 +82,10 @@ export const TERMINALS: Array<{ id: TerminalId; label: string }> = [
 /// a quota notice (quota_crossing.rs).
 export const QUOTA_WARNING_PERCENTS = [70, 80, 90]
 
-export type AppSettings = {
+export type AppSettings = Accent & {
   metric: DisplayMetric
   menubarPeriod: MenubarPeriod
   menubarScope: MenubarScope
-  accent: string
   theme: ThemeChoice
   trayBadge: boolean
   usageRefreshSeconds: number
@@ -121,7 +99,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   metric: 'cost',
   menubarPeriod: 'today',
   menubarScope: 'local',
-  accent: 'ember',
+  ...parseAccent(null, null),
   theme: 'system',
   // Off by default: a second tray icon for the number reads as clutter beside the logo, so
   // the figure lives in the tooltip and the menu until someone asks for it.
@@ -148,7 +126,7 @@ export function parseSettings(raw: Record<string, unknown>): AppSettings {
     metric: oneOf(raw.metric, DISPLAY_METRICS.map(m => m.id), DEFAULT_SETTINGS.metric),
     menubarPeriod: oneOf(raw.menubarPeriod, MENUBAR_PERIODS.map(p => p.id), DEFAULT_SETTINGS.menubarPeriod),
     menubarScope: oneOf(raw.menubarScope, ['local', 'combined'] as const, DEFAULT_SETTINGS.menubarScope),
-    accent: typeof raw.accent === 'string' ? raw.accent : DEFAULT_SETTINGS.accent,
+    ...parseAccent(raw.accent, raw.accentOwn),
     theme: oneOf(raw.theme, ['system', 'light', 'dark'] as const, DEFAULT_SETTINGS.theme),
     trayBadge: typeof raw.trayBadge === 'boolean' ? raw.trayBadge : DEFAULT_SETTINGS.trayBadge,
     usageRefreshSeconds: oneOfNumber(raw.usageRefreshSeconds, USAGE_CADENCES.map(c => c.id), DEFAULT_SETTINGS.usageRefreshSeconds),
@@ -222,11 +200,12 @@ export async function writeSettings(patch: Partial<AppSettings>): Promise<void> 
 }
 
 /// Mirrors the popover's own writes (theme, accent, tray badge) into the store so the
-/// settings window shows what the popover just did.
+/// settings window shows what the popover just did. A listener hears nothing before the file is
+/// read: the defaults would replace the colors of the last start.
 export function subscribeSettings(listener: Listener): () => void {
   listeners.push(listener)
-  listener(current)
-  if (!loaded) void loadSettings()
+  if (loaded) listener(current)
+  else void loadSettings()
   if (listeners.length === 1) {
     void listen<Record<string, unknown>>('codeburn://settings-changed', event => {
       publish(parseSettings(event.payload ?? {}))
@@ -239,12 +218,4 @@ export function subscribeSettings(listener: Listener): () => void {
       unlisten = null
     }
   }
-}
-
-/// The accent and the theme are applied before the first paint, which a round trip to Rust
-/// cannot be. localStorage stays as that fast cache; the file is the source of truth and
-/// this keeps the two the same.
-export function cacheThemeAndAccent(settings: AppSettings): void {
-  writeSetting('accent', settings.accent)
-  writeSetting('theme', settings.theme === 'system' ? null : settings.theme)
 }

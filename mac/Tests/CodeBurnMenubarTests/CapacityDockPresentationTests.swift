@@ -1,5 +1,5 @@
-import CoreGraphics
-import Foundation
+import AppKit
+import SwiftUI
 import Testing
 @testable import CodeBurnMenubar
 
@@ -488,5 +488,29 @@ struct CapacityDockPresentationTests {
             savedCredential: empty,
             requiresExplicitCredential: true
         ) == .requiresCredential)
+    }
+
+    @MainActor
+    @Test("The card's logo stays light in light mode, because the card is always dark")
+    func cardLogoColor() throws {
+        let (defaults, suite) = TestDefaults.make("CodeBurnMenubarTests.CapacityDock.CardLogo")
+        defer { TestDefaults.forget(suite) }
+        let model = CapacityDockViewModel(preferences: CapacityDockPreferences.load(defaults: defaults))
+        model.hoveredProvider = .claude
+        let card = CapacityDockDetailView(model: model, quota: { _ in nil }, onConnect: { _ in }).environment(AppStore())
+        let hosting = NSHostingView(rootView: card)
+        hosting.appearance = NSAppearance(named: .aqua)
+        hosting.frame = CGRect(x: 0, y: 0, width: model.detailWidth, height: model.detailHeight)
+        hosting.layoutSubtreeIfNeeded()
+        let bitmap = try #require(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
+        hosting.cacheDisplay(in: hosting.bounds, to: bitmap)
+
+        let pixelsPerPoint = CGFloat(bitmap.pixelsWide) / hosting.bounds.width
+        let logo = Int(CapacityDockGlance.contentInset * model.detailScale * pixelsPerPoint)
+        let size = Int(18 * model.detailScale * pixelsPerPoint)
+        let brightest = (logo..<logo + size).flatMap { x in
+            (logo..<logo + size).compactMap { y in bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB)?.brightnessComponent }
+        }.max()
+        #expect(try #require(brightest) > 0.9)
     }
 }

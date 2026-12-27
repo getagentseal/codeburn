@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { render } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 
 import { CliErrorPanel } from './CliErrorPanel'
 
 describe('CliErrorPanel not-found', () => {
+  beforeEach(() => { localStorage.setItem('codeburn.design', 'today') })
+
   it('gives app advice, not npm, when the bundled engine is unreachable', () => {
     const { container } = render(<CliErrorPanel error={{ kind: 'not-found', message: 'x', stage: 'bundled-missing' }} />)
     expect(container.textContent).toContain('reinstall the app from codeburn.app')

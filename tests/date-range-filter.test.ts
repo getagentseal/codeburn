@@ -32,19 +32,27 @@ describe('parseDateRangeFlags', () => {
 
   it('accepts --to alone with a 6-month default start', () => {
     // Previously the missing --from defaulted to epoch (1970), opening a
-    // 55-year scan window that was almost never what the user meant. The
-    // default is now 6 months back from now, matching the dashboard's
-    // "6 Months" period boundary.
-    const to = new Date(Date.now() - 24 * 3600_000)
-    const toDay = `${to.getFullYear()}-${String(to.getMonth() + 1).padStart(2, '0')}-${String(to.getDate()).padStart(2, '0')}`
-    const range = parseDateRangeFlags(undefined, toDay)
+    // 55-year scan window that was almost never what the user meant.
+    const range = parseDateRangeFlags(undefined, '2026-04-10')
     expect(range).not.toBeNull()
-    expect(range!.start.getTime()).toBeGreaterThan(new Date(0).getTime())
-    const sixMonthsMs = 6 * 31 * 24 * 60 * 60 * 1000
-    const ageMs = Date.now() - range!.start.getTime()
-    expect(ageMs).toBeLessThanOrEqual(sixMonthsMs + 1000)
-    expect(ageMs).toBeGreaterThanOrEqual(sixMonthsMs - 1000)
-    expect(range!.end.getDate()).toBe(to.getDate())
+    expect(range!.start).toEqual(new Date(2026, 3, 10 - 6 * 31))
+    expect(range!.end).toEqual(new Date(2026, 3, 10, 23, 59, 59, 999))
+  })
+
+  it.each(['2026-12-22', '2026-05-31', '2024-02-29'])('measures the default start from --to %s, not from today', to => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 23, 15, 30))
+    const range = parseDateRangeFlags(undefined, to)!
+    const [y, m, d] = to.split('-').map(Number) as [number, number, number]
+    expect(range.start).toEqual(new Date(y, m - 1, d - 6 * 31))
+    expect(range.end).toEqual(new Date(y, m - 1, d, 23, 59, 59, 999))
+  })
+
+  it('names today when --from alone is in the future', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 23, 15, 30))
+    expect(() => parseDateRangeFlags('2026-12-24', undefined))
+      .toThrow('--from must not be after --to (got 2026-12-24 > today)')
   })
 
   it('throws when --from > --to', () => {

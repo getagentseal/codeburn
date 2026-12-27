@@ -7,7 +7,9 @@ import { describe, expect, it } from 'vitest'
 
 import { buildSessionContributions, parseContributionPart, selectContributionPart, withContributions } from '../src/session-contributions.js'
 import type { SessionDrillRow } from '../src/session-contributions.js'
-import { aggregateSessions } from '../src/sessions-report.js'
+import { aggregateSessions, buildPrAttribution } from '../src/sessions-report.js'
+import { describeSessions } from '../src/session-name.js'
+import { projectPlaces } from '../src/usage-aggregator.js'
 import { dateKey } from '../src/day-aggregator.js'
 import { aggregateProjectsIntoDays } from '../src/day-aggregator.js'
 import type { ClassifiedTurn, ParsedApiCall, ProjectSummary, SessionSummary, TokenUsage } from '../src/types.js'
@@ -309,6 +311,18 @@ describe('withContributions', () => {
     expect(rows[0]!.contributions!.segments[0]!.cost).toBeCloseTo(0.5, 10)
   })
 
+  it('gives a pull request what the by-PR report gives it, helpers included', () => {
+    const url = 'https://github.com/o/r/pull/7', at = (minute: number) => `2026-09-10T10:${minute}:00.000Z`
+    const did = (minute: number, costUSD: number, extra: Partial<ClassifiedTurn> = {}) => turn({ timestamp: at(minute), assistantCalls: [call({ costUSD, timestamp: at(minute) })], ...extra })
+    const parent = sessionWith([did(10, 1), did(20, 2, { prRefs: [url] }), did(40, 4)], { sessionId: 'parent-1', prLinks: [url] })
+    const helper = (id: string, minute: number, costUSD: number) => sessionWith([did(minute, costUSD)], { sessionId: `agent-${id}`, parentSessionId: 'parent-1', agentId: id, isSidechain: true })
+    const project = { ...projectOf(parent), sessions: [parent, helper('early', 15, 8), helper('late', 30, 16)] }
+    const rows = withContributions(aggregateSessions([project]), [project])
+    const tied = rows.map(row => [row.sessionId, row.contributions!.segments.filter(segment => segment.prs.includes(url)).reduce((sum, segment) => sum + segment.cost, 0)])
+    expect(Object.fromEntries(tied)).toEqual({ 'parent-1': 6, 'agent-early': 0, 'agent-late': 16 })
+    expect(buildPrAttribution([project]).rows).toMatchObject([{ url, cost: 22 }])
+  })
+
   it('degrade to un-annotated rows instead of wrong attribution on drift', () => {
     const session = sessionWith([turn({ timestamp: DAY1, assistantCalls: [call({ costUSD: 0.5, timestamp: DAY1 })] })])
     const projects = [projectOf(session)]
@@ -354,6 +368,69 @@ describe('contributions report slices (--part)', () => {
   })
 })
 
+describe('describeSessions', () => {
+  const at = '2026-09-10T10:00:00.000Z'
+  const turns = (...messages: Array<[string, string?]>) => messages.map(([userMessage, gitBranch]) => turn({ timestamp: at, userMessage, ...(gitBranch ? { gitBranch } : {}), assistantCalls: [call({ costUSD: 1, timestamp: at })] }))
+  const project = (...sessions: SessionSummary[]) => ({ project: 'codeburn', projectPath: '/w/codeburn', sessions, totalCostUSD: 0, totalSavingsUSD: 0, totalApiCalls: 0, totalProxiedCostUSD: 0 }) as ProjectSummary
+  const describe = (...projects: ProjectSummary[]) => describeSessions(aggregateSessions(projects), projects, projectPlaces(projects))
+
+  it('gives a session without a title its first typed prompt, and only then', () => {
+    const [untitled, titled, early, silent] = describe(project(
+      sessionWith(turns(['<command-name>/clear</command-name>'], ['fix the login'], ['and the logout'])),
+      sessionWith(turns(['fix the login']), { title: 'Login work' }),
+      sessionWith(turns(['yes']), { openingPrompt: 'Build the page' }),
+    ), project(sessionWith(turns(['<command-name>/clear</command-name>']))))
+    expect([untitled!.title, untitled!.opening]).toEqual(['', 'fix the login'])
+    expect([titled!.title, titled!.opening]).toEqual(['Login work', undefined])
+    expect(early!.opening).toBe('Build the page')
+    expect(silent).not.toHaveProperty('opening')
+  })
+
+  it('says the account of a session only where another one has its id', () => {
+    const source = (id: string) => ({ id, label: id, path: `/${id}`, kind: 'claude-config' as const }), one = (sessionId: string, account: string) => sessionWith(turns(['fix the login']), { sessionId, source: source(account) })
+    const rows = describe(project(one('a', 'home'), one('a', 'work'), one('b', 'work')), { ...project({ ...one('b', 'home'), project: 'site' }), project: 'site', projectPath: '/w/site' })
+    expect(rows.map(row => [row.sessionId, row.account])).toEqual([['a', 'home'], ['a', 'work'], ['b', undefined], ['b', undefined]])
+    expect(rows[2]).not.toHaveProperty('account')
+  })
+
+  it('names no Cursor chat by a prompt that is stored together with its answer', () => {
+    const chat = (deduplicationKey: string, over: Partial<SessionSummary> = {}) => sessionWith([turn({ timestamp: at, userMessage: 'fix the login Done, the tests pass', assistantCalls: [call({ costUSD: 1, timestamp: at, provider: 'cursor', deduplicationKey })] })], over)
+    const rows = describe(project(chat('cursor:bubble:1', { openingPrompt: 'fix the login Done, the tests pass' })), project(chat('cursor:host:1:0')))
+    expect(rows.map(row => row.opening)).toEqual([undefined, 'fix the login Done, the tests pass'])
+  })
+
+  it('hides a secret in the prompt', () => {
+    expect(describe(project(sessionWith(turns(['use password=hunter2hunter2 for it']))))[0]!.opening).toBe('use password=•••• for it')
+  })
+
+  it('cleans titles as the Overview does', () => {
+    const name = (title: string) => { const [row] = describe(project(sessionWith(turns(['fix the login']), { title }))); return [row!.title, row!.opening] }
+    expect(name('Rotate password=hunter2hunter2 in staging')).toEqual(['Rotate password=•••• in staging', undefined])
+    for (const topic of ['Add secret rotation', 'Token counting is off', 'Fix token validation, then secret Rotation.']) expect(name(topic)[0]).toBe(topic)
+    for (const [title, shown] of [
+      ['Use token abcd1234efgh now', 'Use token •••• now'], ['secret qWeRtYuIoP', 'secret ••••'], ['token rotation9', 'token ••••'],
+      ['token abcdefghijklmnopqrst', 'token ••••'], ['token: rotation', 'token: ••••'], ['the password swordfish', 'the password ••••'],
+      ['secret rotation with password=hunter2hunter2', 'secret rotation with password=••••'],
+      ['token secret: abcd1234efgh', 'token secret: ••••'], ['Secret token abcd1234efgh', 'Secret token ••••'], ['token password hunter2hunter2', 'token password ••••'], ['secret accesstoken: abcd1234efgh', 'secret accesstoken: ••••'],
+    ]) expect(name(title!)[0]).toBe(shown)
+    expect(name('Fix \u202Egnp.exe\u202C now')).toEqual(['Fix gnp.exe now', undefined])
+    expect(name('\u001b[31m\u001b[0m')).toEqual(['', 'fix the login'])
+  })
+
+  it('names projects as the Overview does, and tells two folders of one name apart', () => {
+    const at2 = (projectPath: string) => ({ ...project(sessionWith(turns(['a']))), project: projectPath.replaceAll('/', '-'), projectPath }) as ProjectSummary
+    const places = describe(at2('/w/one/app'), at2('/w/two/app'), at2('/w/site')).map(row => row.place!)
+    expect(places.map(place => place.name)).toEqual(['one/app', 'two/app', 'site'])
+    expect(places[2]!.key).toBe('/w/site')
+  })
+
+  it('names every branch once, in order', () => {
+    const [many, none] = describe(project(sessionWith(turns(['a', 'main'], ['b', 'fix/x'], ['c', 'main'])), sessionWith(turns(['a']))))
+    expect(many!.branches).toEqual(['main', 'fix/x'])
+    expect(none).not.toHaveProperty('branches')
+  })
+})
+
 describe('sessions --contributions CLI flag', () => {
   it('emits drill rows whose segments reconcile to the session cost', async () => {
     const home = await mkdtemp(join(tmpdir(), 'codeburn-contributions-'))
@@ -394,6 +471,13 @@ describe('sessions --contributions CLI flag', () => {
       expect(segments[0]!.day).toBe('2026-09-10')
       expect(segments[0]!.branch).toBe('main')
       expect(Object.keys(segments[0]!.models)).toContain('Sonnet 4.5')
+      expect(row).toMatchObject({ opening: 'task', branches: ['main'] })
+
+      const only = (...args: string[]) => spawnSync(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'sessions', '--format', 'json', '--period', 'lifetime', ...args], { cwd: process.cwd(), env, encoding: 'utf-8', timeout: 120_000 })
+      expect(JSON.parse(only('--contributions', '--id', 'contrib-session').stdout)).toEqual([row])
+      expect(JSON.parse(only('--contributions', '--id', 'contrib').stdout)).toEqual([])
+      const alone = only('--id', 'contrib-session')
+      expect([alone.status, alone.stderr]).toEqual([1, expect.stringContaining('--why and --id go together')])
     } finally {
       await rm(home, { recursive: true, force: true })
     }

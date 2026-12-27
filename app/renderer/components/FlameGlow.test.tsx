@@ -49,6 +49,20 @@ describe('FlameGlow', () => {
     expect(loseContext).toHaveBeenCalledTimes(1)
   })
 
+  it('goes on moving on a fresh canvas when the ground changes from dark to light', () => {
+    const sources: string[] = [], lost = vi.fn()
+    const gl = new Proxy(fakeGl(lost), { get: (real, key) => key === 'shaderSource' ? (_: unknown, source: string) => { sources.push(source) } : Reflect.get(real, key) })
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(gl as never)
+    const { container, rerender } = render(<FlameGlow size={232} />)
+    const before = container.querySelector('canvas')
+    rerender(<FlameGlow size={232} ground="light" />)
+    const after = container.querySelector('canvas')
+    expect(after).not.toBeNull()
+    expect(after).not.toBe(before)
+    expect(lost).toHaveBeenCalledTimes(1)
+    expect(sources.map(source => source.startsWith('#define LIGHT'))).toEqual([false, false, false, true])
+  })
+
   it('never asks for WebGL when the dots would be under 3 device px', () => {
     const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext')
     const { container } = render(<FlameGlow size={64} />)

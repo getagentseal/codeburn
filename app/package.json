@@ -303,5 +303,10 @@
     }
   },
   "homepage": "https://github.com/getagentseal/codeburn",
-  "author": "AgentSeal <hello@agentseal.org>"
+  "author": "AgentSeal <hello@agentseal.org>",
+  "overrides": {
+    "electron-updater": {
+      "semver": "^7.8.6"
+    }
+  }
 }

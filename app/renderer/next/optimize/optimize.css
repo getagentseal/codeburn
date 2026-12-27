@@ -1,0 +1,12 @@
+.cb .cb-optimize-finds { --beside: minmax(0, 2fr) minmax(0, 3fr); }
+.cb .cb-optimize-group { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
+.cb .cb-optimize-group + .cb-optimize-group { margin-top: var(--space-14); }
+.cb .cb-optimize-detail { display: grid; gap: var(--space-8); align-content: start; }
+.cb .cb-optimize-detail > .cb-hint { max-width: 72ch; overflow-wrap: anywhere; }
+.cb .cb-optimize-step { display: grid; gap: var(--space-6); margin-block: var(--space-8); padding: var(--space-12); border-radius: var(--radius-inner); box-shadow: inset 0 0 0 1px var(--edge); }
+.cb .cb-optimize-facts { margin-top: var(--space-14); }
+
+@container (max-width: 300px) {
+  .cb .cb-optimize-group > .cb-row:has(small) > span { display: contents; }
+  .cb .cb-optimize-group > .cb-row:has(small) > span > b { grid-column: 1 / -1; }
+}

@@ -5,11 +5,15 @@ import path from 'node:path'
 
 import { CliError, DESKTOP_COLD_TIMEOUT_MS, PROGRESS_LINE_PREFIX, Superseded, type ActionResult, type SpawnPriority } from './cli'
 import type { CompanionUpdateStatus } from './companion-update'
+import type { HistoryState } from './history'
 import type { CompanionStatus, MenubarCompanion } from './menubar'
 import { NO_MAC_MENUBAR, type MacMenubar } from './mac-menubar'
 import { readOptimizeSnapshot, sameLocalDay, writeOptimizeSnapshot, type OptimizeBlock, type OptimizeSnapshot } from './optimize-store'
+import { readYield, writeYield } from './yield-store'
 import { sanitizeError, type getQuota } from './quota'
+import type { LimitCourse } from './quota/limit-history'
 import { cliErrorReason, durationBucket, type Telemetry } from './telemetry'
+import type { News } from './news'
 import type { UpdateStatus } from './updates'
 
 // The IPC bridge's channel -> argv mapping, free of any `electron` import so a
@@ -426,10 +430,20 @@ function cliErrorProps(err: unknown, argv: readonly string[] | undefined, starte
 export type Deps = {
   spawnCli: (args: string[], opts?: { timeoutMs?: number; onStderr?: (chunk: string) => void; extraEnv?: NodeJS.ProcessEnv; priority?: SpawnPriority; stale?: () => boolean }) => Promise<unknown>
   spawnCliAction: (args: string[], opts?: { timeoutMs?: number }) => Promise<ActionResult>
-  /** End the running `yield` process, if any. */
-  stopYield?: () => void
+  /** End the running `yield` (or `lines`) process, if any. */
+  stopYield?: (check?: 'yield' | 'lines') => void
   resolveCodeburnPath: () => string | null
+  /** Start `codeburn recap` and give the address of its page. */
+  startRecap?: (onBuilt: () => void) => Promise<string>
+  /** The message for everyone, if there is one (news.ts). */
+  getNews?: () => Promise<News | null>
+  /** How far back the resident child has read; absent where none runs. */
+  historyState?: () => HistoryState | null
   getQuota: typeof getQuota
+  /** Starts the reads that keep the limit history going; absent where none is kept. */
+  watchLimits?: (disabled: unknown) => void
+  /** What was kept of the limits; absent where no history is. */
+  getLimitHistory?: () => Promise<LimitCourse[] | null>
   /** Forward cold-start scan-progress events to the renderer splash. */
   emitProgress?: (event: unknown) => void
   /** Consent-gated anonymous telemetry; absent under tests unless injected. */
@@ -480,6 +494,11 @@ const CONTRIBUTION_PARTS = 8
  * prints `No usage data found.` and still exits 0, so the exit code alone
  * cannot tell the two apart.
  */
+const OVERVIEW_BLOCK = '--overview'
+/** What the Results page takes of an overview answer. */
+type ResultsSource = { current: { calls: number; pullRequests?: unknown }; overview?: { firstDay: string | null; months?: unknown }; hydration?: unknown; stale?: boolean }
+const LINES_FILE = 'lines-results.v3.json'
+const BLOCK_AGAIN_MS = 5 * 60_000
 const EXPORT_SAVED_MARKER = 'Exported ('
 const EXPORT_PATH_SEPARATOR = ') to: '
 const EXPORT_NOTHING_WRITTEN = 'Nothing to export: no usage in the export window, or the project filter hides all of it.'
@@ -521,10 +540,12 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
   const onScreen = (anyPeriod: boolean): string | null => selection === null
     ? null
     : JSON.stringify([projectEpoch, selection.provider, anyPeriod ? null : [selection.period, selection.range]])
-  const background = (anyPeriod = false): { priority: SpawnPriority; stale?: () => boolean } => {
+  /** Until the selection of now has been left. */
+  const whileOnScreen = (anyPeriod = false): { stale: () => boolean } | undefined => {
     const madeFor = onScreen(anyPeriod)
-    return madeFor === null ? { priority: 'background' } : { priority: 'background', stale: () => onScreen(anyPeriod) !== madeFor }
+    return madeFor === null ? undefined : { stale: () => onScreen(anyPeriod) !== madeFor }
   }
+  const background = (anyPeriod = false): { priority: SpawnPriority; stale?: () => boolean } => ({ priority: 'background', ...whileOnScreen(anyPeriod) })
   const telemetry = deps.telemetry ?? null
   // The CLI lists providers it could not read on the payload; forwarded as enums only,
   // and the telemetry budget keeps it to one per provider per day.
@@ -580,20 +601,15 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
     return stillCold() && error.kind === 'timeout' ? { ...error, cold: true } : error
   }
 
-  const run = (build: (...args: any[]) => string[], backgroundIndex?: number): Handler => async (...args: any[]) => {
+  const run = (build: (...args: any[]) => string[], backgroundIndex?: number, opts?: { onStderr: (chunk: string) => void }): Handler => async (...args: any[]) => {
     let argv: string[] | undefined
     const startedAt = Date.now()
     try {
       const isBackground = backgroundIndex !== undefined && args[backgroundIndex] === true
       // `background` is renderer scheduling metadata, not a CLI argument.
-      argv = build(...(backgroundIndex === undefined ? args : args.slice(0, backgroundIndex)))
-      const baseOpts = readOpts()
-      return {
-        ok: true,
-        value: await deps.spawnCli(argv, isBackground
-          ? { ...(baseOpts ?? {}), ...background() }
-          : baseOpts),
-      }
+      argv = build(...args.filter((_, index) => index !== backgroundIndex))
+      const lane = isBackground ? background() : whileOnScreen(), given = [readOpts(), opts, lane].filter(one => one !== undefined)
+      return { ok: true, value: await deps.spawnCli(argv, given.length > 0 ? Object.assign({}, ...given) : undefined) }
     } catch (err) {
       if (err instanceof Superseded) return { ok: false, error: toEnvelopeError(err) }
       const error = coldError(err)
@@ -601,6 +617,15 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
       return { ok: false, error }
     }
   }
+
+  const yieldArgs = (period: string, provider: string, range?: DateRange): string[] => [
+    'yield', '--format', 'json', '--period', vPeriod(period),
+    ...providerArgs(vProvider(provider)),
+    ...projectArgs(),
+    ...rangeArgs(vRange(range)),
+  ]
+
+  const linesArgs = (): string[] => ['lines', '--format', 'json', ...filterArgs(savedFilter())]
 
   // The desktop never renders the granular timeline, so it always passes
   // --no-timeline (skips buildGranularHistory on every poll). The Swift menubar
@@ -624,14 +649,16 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
   // The pull request list is OFF this argv too (`--no-pull-requests`): it is
   // most of the payload's bytes on a large history and only the Pull Requests
   // page draws it, so that page alone asks with `pullRequests` set.
-  const buildOverviewArgs = (period: string, provider: string, range?: DateRange, configSource?: string | null, scope?: string, optimize = false, pullRequests = false): string[] => {
+  //
+  // `block` adds everything the new Overview draws.
+  const buildOverviewArgs = (period: string, provider: string, range?: DateRange, configSource?: string | null, scope?: string, optimize = false, pullRequests = false, block = false, filterArgs = projectArgs()): string[] => {
     const vScopeValue = vScope(scope)
-    const filterArgs = projectArgs()
     const combined = vScopeValue === 'combined' && filterArgs.length === 0
     return [
       'status', '--format', 'menubar-json', '--period', vPeriod(period), '--no-timeline',
       ...(optimize ? [] : ['--no-optimize']),
       ...(pullRequests ? [] : ['--no-pull-requests']),
+      ...(block ? [OVERVIEW_BLOCK] : []),
       ...(combined ? ['--scope', 'combined'] : providerArgs(vProvider(provider))),
       ...filterArgs,
       ...rangeArgs(vRange(range)), ...configSourceArgs(vConfigSource(configSource)),
@@ -684,13 +711,15 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
   // `background` (renderer prefetch only) drops this fetch to background priority
   // so it yields the CLI's run slots to any interactive poll or click. Optional
   // and defaulting to interactive, so an older preload that omits it is unchanged.
-  const getOverview: Handler = async (period: string, provider: string, range?: DateRange, configSource?: string | null, isBackground?: boolean, scope?: string, pullRequests?: boolean) => {
+  /** When the installed tool last refused the block. It is asked again later, for it may have been updated. */
+  let refusedBlock = -Infinity
+  const getOverview: Handler = async (period: string, provider: string, range?: DateRange, configSource?: string | null, isBackground?: boolean, scope?: string, pullRequests?: boolean, block?: boolean) => {
     coldStartBegan ??= Date.now()
-    const lane = isBackground ? background(period === 'lifetime' && !range && pullRequests === true) : undefined
+    const lane = isBackground ? background(period === 'lifetime' && !range && pullRequests === true) : whileOnScreen()
     const startedAt = Date.now()
     let args: string[] | undefined
     try {
-      args = buildOverviewArgs(period, provider, range, configSource, scope, false, pullRequests === true)
+      args = buildOverviewArgs(period, provider, range, configSource, scope, false, pullRequests === true, block === true && Date.now() - refusedBlock >= BLOCK_AGAIN_MS)
       if (overviewWarmed) return { ok: true, value: trackProviderIssues(await deps.spawnCli(args, lane)) }
       const value = trackProviderIssues(await deps.spawnCli(args, {
         timeoutMs: WARMUP_TIMEOUT_MS,
@@ -704,6 +733,11 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
       return { ok: true, value }
     } catch (err) {
       if (err instanceof Superseded) return { ok: false, error: toEnvelopeError(err) }
+      // A command line tool installed on its own can be older than this app.
+      if (args?.includes(OVERVIEW_BLOCK) && err instanceof Error && err.message.includes(`unknown option '${OVERVIEW_BLOCK}'`)) {
+        refusedBlock = Date.now()
+        return getOverview(period, provider, range, configSource, isBackground, scope, pullRequests)
+      }
       const error = coldError(err)
       if (!overviewWarmed) emitColdStart(error.kind === 'timeout')
       telemetry?.track('cli_error', cliErrorProps(err, args ?? ['status'], startedAt))
@@ -720,12 +754,26 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
   }
 
   return {
+    'codeburn:getHistory': async () => ({ ok: true, value: deps.historyState?.() ?? null }),
     'codeburn:getQuota': async (force?: boolean, disabled?: string[]) => {
       try { return { ok: true, value: await deps.getQuota({ force: Boolean(force), disabled }) } }
       catch (error) { return { ok: false, error: { kind: 'nonzero', message: sanitizeError(error) } } }
     },
+    'codeburn:getNews': async () => ({ ok: true, value: await deps.getNews?.() ?? null }),
+    'codeburn:startRecap': async () => {
+      try { return { ok: true, value: await deps.startRecap!(() => telemetry?.track('recap', { step: 'built' })) } }
+      catch (error) { return { ok: false, error: toEnvelopeError(error) } }
+    },
+    'codeburn:watchLimits': async (disabled: unknown) => {
+      deps.watchLimits?.(disabled)
+      return { ok: true, value: undefined }
+    },
+    'codeburn:getLimitHistory': async () => ({ ok: true, value: await deps.getLimitHistory?.() ?? null }),
     'codeburn:getOverview': getOverview,
     'codeburn:getOptimizeSnapshot': getOptimizeSnapshot,
+    // What is in every name of every split. An older command line tool refuses it.
+    'codeburn:getBreakdown': run((period: string, provider: string, range?: DateRange, configSource?: string | null) =>
+      [...buildOverviewArgs(period, provider, range, configSource, undefined, false, false, true), '--breakdown']),
     'codeburn:powerStatus': async () => {
       try { return { ok: true, value: deps.isOnBatteryPower ? deps.isOnBatteryPower() : false } }
       catch { return { ok: true, value: false } }
@@ -754,11 +802,11 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
       ...(byTask ? ['--by-task'] : []),
       ...rangeArgs(vRange(range)),
     ], 4),
-    'codeburn:getSessions': run((period: string, provider: string, range?: DateRange) => [
+    'codeburn:getSessions': run((period: string, provider: string, range?: DateRange, configSource?: string | null) => [
       'sessions', '--format', 'json', '--period', vPeriod(period),
       ...providerArgs(vProvider(provider)),
       ...projectArgs(),
-      ...rangeArgs(vRange(range)),
+      ...rangeArgs(vRange(range)), ...configSourceArgs(vConfigSource(configSource)),
     ], 3),
     // Drill-through report: plain session rows plus per-turn contribution
     // segments (day/category/branch/model/PR). Same filtering semantics as
@@ -767,14 +815,14 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
     // over all time is ~28MB, past the pipe cap. So it is fetched in fixed
     // slices, one after another (in parallel they would be parallel spawns on
     // the fallback path), and put back in report order here.
-    'codeburn:getSessionsContributions': async (period: string, provider: string, range?: DateRange, background?: boolean) => {
+    'codeburn:getSessionsContributions': async (period: string, provider: string, range?: DateRange, background?: boolean, configSource?: string | null) => {
       const entries: Array<{ index: number; row: unknown }> = []
       for (let part = 0; part < CONTRIBUTION_PARTS; part++) {
         const slice = await run((p: string, pv: string, r?: DateRange) => [
           'sessions', '--format', 'json', '--contributions', '--period', vPeriod(p),
           ...providerArgs(vProvider(pv)),
           ...projectArgs(),
-          ...rangeArgs(vRange(r)),
+          ...rangeArgs(vRange(r)), ...configSourceArgs(vConfigSource(configSource)),
           '--part', `${part}/${CONTRIBUTION_PARTS}`,
         ], 3)(period, provider, range, background)
         if (!slice.ok) return slice
@@ -783,64 +831,113 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
       }
       return { ok: true, value: entries.sort((a, b) => a.index - b.index).map(entry => entry.row) }
     },
+    // The same segments of one session, for its details.
+    'codeburn:getSessionParts': run((id: string, period: string, provider: string, range?: DateRange, configSource?: string | null) => [
+      'sessions', '--format', 'json', '--contributions', '--id', vToken(id), '--period', vPeriod(period),
+      ...providerArgs(vProvider(provider)),
+      ...projectArgs(),
+      ...rangeArgs(vRange(range)), ...configSourceArgs(vConfigSource(configSource)),
+    ]),
     // One session's cost diagnosis. Reads that transcript's content on demand;
     // never routed through serve (its output memo would hold the text).
     'codeburn:getSessionWhy': run((id: string) => ['sessions', '--id', vToken(id), '--why', '--format', 'json']),
-    'codeburn:getCompareModels': run((period: string, provider: string) => [
+    'codeburn:getCompareModels': run((period: string, provider: string, range?: DateRange, configSource?: string | null) => [
       'compare', '--format', 'json', '--period', vPeriod(period),
       ...providerArgs(vProvider(provider)),
       ...projectArgs(),
-    ], 2),
-    'codeburn:getCompare': run((period: string, provider: string, modelA: string, modelB: string) => [
+      ...rangeArgs(vRange(range)), ...configSourceArgs(vConfigSource(configSource)),
+    ], 3),
+    'codeburn:getCompare': run((period: string, provider: string, modelA: string, modelB: string, range?: DateRange, configSource?: string | null) => [
       'compare', '--format', 'json', '--period', vPeriod(period),
       ...providerArgs(vProvider(provider)),
       ...projectArgs(),
       '--model-a', vToken(modelA), '--model-b', vToken(modelB),
+      ...rangeArgs(vRange(range)), ...configSourceArgs(vConfigSource(configSource)),
     ]),
     // Compare periods (B minus A). Both ranges are REQUIRED local YYYY-MM-DD
     // key pairs; the renderer computes the 7v7 default so argv stays explicit.
-    'codeburn:getPeriodCompare': run((rangeA: DateRange, rangeB: DateRange, provider: string, background?: boolean) => [
+    'codeburn:getPeriodCompare': run((rangeA: DateRange, rangeB: DateRange, provider: string, configSource?: string | null) => [
       'compare-periods', '--format', 'json',
       '--from-a', vRequiredRange(rangeA, 'A').from, '--to-a', vRequiredRange(rangeA, 'A').to,
       '--from-b', vRequiredRange(rangeB, 'B').from, '--to-b', vRequiredRange(rangeB, 'B').to,
       ...providerArgs(vProvider(provider)),
-      ...projectArgs(),
+      ...projectArgs(), ...configSourceArgs(vConfigSource(configSource)),
     ], 3),
-    'codeburn:getPeriodCompareSessions': run((rangeA: DateRange, rangeB: DateRange, provider: string, dimension: string, key: string) => {
-      if (dimension !== 'project' && dimension !== 'model') throw new CliError('bad-args', 'invalid drill-down dimension')
+    'codeburn:getPeriodCompareSessions': run((rangeA: DateRange, rangeB: DateRange, provider: string, dimension: string, key: string, configSource?: string | null) => {
+      if (!['project', 'model', 'tool', 'branch', 'work'].includes(dimension)) throw new CliError('bad-args', 'invalid drill-down dimension')
       return [
         'compare-periods', '--format', 'sessions',
         '--from-a', vRequiredRange(rangeA, 'A').from, '--to-a', vRequiredRange(rangeA, 'A').to,
         '--from-b', vRequiredRange(rangeB, 'B').from, '--to-b', vRequiredRange(rangeB, 'B').to,
         ...providerArgs(vProvider(provider)),
-        ...projectArgs(),
+        ...projectArgs(), ...configSourceArgs(vConfigSource(configSource)),
         '--dimension', dimension, '--key', vContributionKey(key),
       ]
     }),
     // Cohort mode: the facet query (models/projects/categories) and the report
     // for two models over an explicit selection. Same `compare` command, new
     // cohort-json format; project identities are exact, category is one id.
-    'codeburn:getCompareCohortModels': run((period: string, provider: string, range?: DateRange) => [
+    'codeburn:getCompareCohortModels': run((period: string, provider: string, range?: DateRange, configSource?: string | null) => [
       'compare', '--format', 'cohort-json', '--period', vPeriod(period), ...providerArgs(vProvider(provider)),
-      ...projectArgs(), ...rangeArgs(vRange(range)),
+      ...projectArgs(), ...rangeArgs(vRange(range)), ...configSourceArgs(vConfigSource(configSource)),
     ], 3),
     // The saved project filter still scopes the population; --project-id then
     // narrows it further to one identity the facet report offered.
-    'codeburn:getCompareCohort': run((period: string, provider: string, modelA: string, modelB: string, range?: DateRange, projects?: string[], category?: string) => [
+    'codeburn:getCompareCohort': run((period: string, provider: string, modelA: string, modelB: string, range?: DateRange, projects?: string[], category?: string, configSource?: string | null) => [
       'compare', '--format', 'cohort-json', '--period', vPeriod(period), ...providerArgs(vProvider(provider)),
       ...projectArgs(),
-      '--model-a', vToken(modelA), '--model-b', vToken(modelB), ...rangeArgs(vRange(range)),
+      '--model-a', vToken(modelA), '--model-b', vToken(modelB), ...rangeArgs(vRange(range)), ...configSourceArgs(vConfigSource(configSource)),
       ...(vProjectIds(projects)), ...(category ? ['--category', vCategory(category)] : []),
     ], 7),
-    'codeburn:getYield': run((period: string, provider: string, range?: DateRange) => [
-      'yield', '--format', 'json', '--period', vPeriod(period),
-      ...providerArgs(vProvider(provider)),
-      ...projectArgs(),
-      ...rangeArgs(vRange(range)),
-    ], 3),
+    'codeburn:getYield': async (period: string, provider: string, range?: DateRange, background?: boolean) => {
+      // The project filter can change while git is asked.
+      let scope = ''
+      const answer = await run((...args: Parameters<typeof yieldArgs>) => {
+        const argv = yieldArgs(...args)
+        scope = argv.join(' ')
+        return argv
+      }, 3)(period, provider, range, background)
+      if (answer.ok && deps.stateDir) writeYield(deps.stateDir, { scope, at: new Date().toISOString(), appVersion: deps.appVersion ?? '0', report: answer.value })
+      return answer
+    },
+    'codeburn:getSavedYield': async (period: string, provider: string, range?: DateRange) => {
+      const saved = deps.stateDir ? readYield(deps.stateDir, yieldArgs(period, provider, range).join(' '), deps.appVersion ?? '0') : null
+      return { ok: true, value: saved && { at: saved.at, report: saved.report } }
+    },
     'codeburn:stopYield': async () => {
       deps.stopYield?.()
       return { ok: true, value: null }
+    },
+    // The Results page has no filters: the project picked in the bar is not applied, the saved filter is.
+    'codeburn:getLines': async () => {
+      const argv = linesArgs()
+      const answer = await run(() => argv, undefined, { onStderr: makeProgressReader(event => { if ((event as { provider?: unknown }).provider === 'lines') emitProgress(event) }) })()
+      if (answer.ok && deps.stateDir) writeYield(deps.stateDir, { scope: argv.join(' '), at: new Date().toISOString(), appVersion: deps.appVersion ?? '0', report: answer.value }, LINES_FILE)
+      return answer
+    },
+    'codeburn:getSavedLines': async () => {
+      const saved = deps.stateDir ? readYield(deps.stateDir, linesArgs().join(' '), deps.appVersion ?? '0', LINES_FILE) : null
+      return { ok: true, value: saved && { at: saved.at, report: saved.report } }
+    },
+    'codeburn:stopLines': async () => {
+      deps.stopYield?.('lines')
+      return { ok: true, value: null }
+    },
+    // What was merged follows the saved filter. A plan is paid for every project, so its work does not.
+    'codeburn:getResults': async () => {
+      const read = async (filter: string[]): Promise<Envelope<ResultsSource>> => {
+        const ask = (block: boolean) => run(() => buildOverviewArgs('lifetime', 'all', undefined, null, undefined, false, true, block, filter))() as Promise<Envelope<ResultsSource>>
+        const answer = await ask(true)
+        return !answer.ok && answer.error.message.includes(`unknown option '${OVERVIEW_BLOCK}'`) ? ask(false) : answer
+      }
+      const saved = filterArgs(savedFilter())
+      const [shown, whole] = await Promise.all([read(saved), saved.length ? read([]) : null])
+      if (!shown.ok) return shown
+      const { current, overview, hydration, stale } = shown.value, plans = whole ?? shown
+      return { ok: true, value: {
+        pullRequests: current.pullRequests ?? null, used: current.calls > 0, firstDay: overview?.firstDay ?? null, months: plans.ok ? plans.value.overview?.months ?? null : null,
+        ...(hydration ? { hydration } : {}), ...(stale ? { stale } : {}),
+      } }
     },
     'codeburn:getSpendFlow': run((period: string, provider: string, range?: DateRange) => [
       'spend', '--format', 'flow-json', '--period', vPeriod(period),
@@ -856,11 +953,11 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
       ...projectArgs(),
       ...rangeArgs(vRange(range)),
     ], 3),
-    'codeburn:getOptimizeReport': run((period: string, provider: string, range?: DateRange) => [
+    'codeburn:getOptimizeReport': run((period: string, provider: string, range?: DateRange, configSource?: string | null) => [
       'optimize', '--format', 'json', '--period', vPeriod(period),
       ...providerArgs(vProvider(provider)),
       ...projectArgs(),
-      ...rangeArgs(vRange(range)),
+      ...rangeArgs(vRange(range)), ...configSourceArgs(vConfigSource(configSource)),
     ], 3),
     'codeburn:getDevices': run((period: string) => ['devices', '--format', 'json', '--period', vPeriod(period)]),
     'codeburn:getDevicesScan': run(() => ['devices', 'scan', '--format', 'json']),
@@ -938,7 +1035,7 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
     'codeburn:setPriceOverride': runAction((model: string, rates: PriceRates) => priceOverrideArgs(model, rates)),
     'codeburn:removePriceOverride': runAction((model: string) => ['price-override', '--remove', vToken(model)]),
     'codeburn:removeDevice': runAction((name: string) => ['devices', 'rm', vToken(name)]),
-    'codeburn:setPlan': runAction((id: string, provider: string) => ['plan', 'set', vToken(id), '--provider', vProvider(provider)]),
+    'codeburn:setPlan': runAction((id: string, provider: string, monthlyUsd?: number) => ['plan', 'set', vToken(id), '--provider', vProvider(provider), ...rateArg('--monthly-usd', monthlyUsd)]),
     'codeburn:resetPlan': runAction((provider: string) => ['plan', 'reset', '--provider', vProvider(provider)]),
     // Not plain runAction: `export` prints prose and exits 0 when every period
     // came back empty, and a filter that hides every project now makes that

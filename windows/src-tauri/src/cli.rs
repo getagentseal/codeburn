@@ -44,6 +44,11 @@ const VERSION_SILENCE_SECS: u64 = 20;
 /// They share stderr with real diagnostics, so they must never become the error message.
 const PROGRESS_LINE_PREFIX: &str = "CODEBURN_PROGRESS ";
 
+type ProgressHook = Box<dyn Fn(&str) + Send + Sync>;
+
+/// Takes the JSON of every scan-progress line, for the window that waits for the first reading.
+pub static ON_PROGRESS: std::sync::OnceLock<ProgressHook> = std::sync::OnceLock::new();
+
 /// Set once a payload has come back, which is what lifts the cold silence budget. Process
 /// wide, as the mac's is: the corpus is the same for every window asking.
 static PAYLOAD_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -421,7 +426,7 @@ impl CodeburnCli {
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
         let stderr = child.stderr.take().ok_or_else(|| anyhow!("no stderr"))?;
         let activity = std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
-        let stderr_task = tokio::spawn(drain(stderr, MAX_STDERR_BYTES, activity));
+        let stderr_task = tokio::spawn(drain(stderr, MAX_STDERR_BYTES, activity, |_| {}));
 
         let mut lines = BufReader::new(stdout).lines();
         let read = timeout(Duration::from_secs(CEILING_SECS), async {
@@ -489,8 +494,17 @@ impl CodeburnCli {
         // byte either pipe produces restarts the clock, which is the whole point: what is
         // bounded is silence, not work.
         let activity = std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
-        let stdout_task = tokio::spawn(drain(stdout, MAX_PAYLOAD_BYTES, activity.clone()));
-        let stderr_task = tokio::spawn(drain(stderr, MAX_STDERR_BYTES, activity.clone()));
+        let stdout_task = tokio::spawn(drain(stdout, MAX_PAYLOAD_BYTES, activity.clone(), |_| {}));
+        let stderr_task = tokio::spawn(drain(
+            stderr,
+            MAX_STDERR_BYTES,
+            activity.clone(),
+            progress_lines(|json| {
+                if let Some(tell) = ON_PROGRESS.get() {
+                    tell(json);
+                }
+            }),
+        ));
 
         let started = std::time::Instant::now();
         let status = loop {
@@ -583,6 +597,7 @@ async fn drain<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
     mut pipe: R,
     cap: usize,
     activity: std::sync::Arc<std::sync::Mutex<std::time::Instant>>,
+    mut on_chunk: impl FnMut(&[u8]) + Send + 'static,
 ) -> Vec<u8> {
     let mut kept: Vec<u8> = Vec::with_capacity(8 * 1024);
     let mut chunk = vec![0u8; 32 * 1024];
@@ -593,6 +608,7 @@ async fn drain<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
                 if let Ok(mut at) = activity.lock() {
                     *at = std::time::Instant::now();
                 }
+                on_chunk(&chunk[..read]);
                 if kept.len() < cap {
                     let room = cap - kept.len();
                     kept.extend_from_slice(&chunk[..read.min(room)]);
@@ -601,6 +617,27 @@ async fn drain<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
         }
     }
     kept
+}
+
+/// Puts chunks back together to lines and passes on the progress lines among them.
+fn progress_lines(tell: impl Fn(&str)) -> impl FnMut(&[u8]) {
+    const LONGEST_LINE: usize = 16 * 1024;
+    let mut line: Vec<u8> = Vec::new();
+    move |chunk| {
+        for &byte in chunk {
+            if byte != b'\n' {
+                if line.len() < LONGEST_LINE {
+                    line.push(byte);
+                }
+                continue;
+            }
+            let text = String::from_utf8_lossy(&line);
+            if let Some(json) = text.strip_prefix(PROGRESS_LINE_PREFIX) {
+                tell(json.trim_end());
+            }
+            line.clear();
+        }
+    }
 }
 
 /// Ask, then insist. The CLI unlinks its own refresh lock when it is asked to stop
@@ -1571,6 +1608,19 @@ mod tests {
         assert_eq!(silence_window(false), COLD_SILENCE_SECS);
         assert_eq!(silence_window(true), SILENCE_SECS);
         assert!(silence_window(false) > silence_window(true));
+    }
+
+    #[test]
+    fn progress_lines_are_told_however_the_pipe_cuts_them() {
+        let told = std::cell::RefCell::new(Vec::new());
+        let mut hear = progress_lines(|json| told.borrow_mut().push(json.to_owned()));
+        hear(b"a warning\nCODEBURN_PRO");
+        hear(b"GRESS {\"kind\":\"tick\"}\r\nCODEBURN_PROGRESS {\"kind\":\"keepalive\"}\nCODE");
+        drop(hear);
+        assert_eq!(
+            told.into_inner(),
+            [r#"{"kind":"tick"}"#, r#"{"kind":"keepalive"}"#]
+        );
     }
 
     /// Progress lines share stderr with real diagnostics, and every read spawn now turns

@@ -137,7 +137,10 @@ describe('devin provider', () => {
               cache_read_tokens: 5,
             },
           },
-          tool_calls: [{ function_name: 'read_file' }],
+          tool_calls: [
+            { function_name: 'read_file', arguments: { command: 'should-not-count' } },
+            { function_name: 'exec', arguments: { command: 'git status && ls' } },
+          ],
         },
         {
           step_id: 3,
@@ -167,7 +170,8 @@ describe('devin provider', () => {
       cacheReadInputTokens: 5,
       cachedInputTokens: 5,
       costUSD: calculateCost('claude-opus-4-6', 100, 20, 10, 5, 0),
-      tools: ['read_file'],
+      tools: ['read_file', 'exec'],
+      bashCommands: ['git', 'ls'],
       timestamp: '2027-01-15T08:00:01.000Z',
       deduplicationKey: 'devin:session-123:2',
       userMessage: 'please inspect the repo',

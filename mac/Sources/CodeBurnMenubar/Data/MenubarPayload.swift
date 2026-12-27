@@ -25,6 +25,9 @@ struct MenubarPayload: Codable, Sendable {
     /// Cursor's usage sync from cursor.com. Absent on an older CLI and whenever
     /// Cursor is not on this machine.
     let cursorSync: CursorSyncStatus?
+    /// Absent on an older CLI, while the history is still being read, and when
+    /// there is too little to look back on.
+    let recap: RecapRange?
 
     init(generated: String,
          current: CurrentBlock,
@@ -35,7 +38,9 @@ struct MenubarPayload: Codable, Sendable {
          stale: Bool? = nil,
          liveSessions: LiveSessionsBlock? = nil,
          telemetrySnapshot: JSONValue? = nil,
-         cursorSync: CursorSyncStatus? = nil) {
+         cursorSync: CursorSyncStatus? = nil,
+         recap: RecapRange? = nil) {
+        self.recap = recap
         self.cursorSync = cursorSync
         self.liveSessions = liveSessions
         self.telemetrySnapshot = telemetrySnapshot
@@ -50,7 +55,7 @@ struct MenubarPayload: Codable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case generated, stale, current, optimize, history, combined, claudeConfigs, liveSessions
-        case telemetrySnapshot, cursorSync
+        case telemetrySnapshot, cursorSync, recap
     }
 
     init(from decoder: Decoder) throws {
@@ -66,7 +71,13 @@ struct MenubarPayload: Codable, Sendable {
         telemetrySnapshot = try c.decodeIfPresent(JSONValue.self, forKey: .telemetrySnapshot)
         // A status line must never cost the whole payload.
         cursorSync = try? c.decodeIfPresent(CursorSyncStatus.self, forKey: .cursorSync)
+        recap = try? c.decodeIfPresent(RecapRange.self, forKey: .recap)
     }
+}
+
+/// What `codeburn recap` looks back on: a year, or the last 30 days.
+struct RecapRange: Codable, Sendable, Equatable {
+    let year: Int?
 }
 
 struct CursorSyncStatus: Codable, Sendable, Equatable {
@@ -337,6 +348,8 @@ struct CurrentBlock: Codable, Sendable {
     /// How `sessions` was derived. Nil on older payloads. `identity` is exact;
     /// `partial` is a lower bound.
     var sessionCountBasis: String? = nil
+    /// `sessions` without helpers, which belong to the session that started them. Nil on older payloads.
+    var listedSessions: Int? = nil
     let oneShotRate: Double?
     let inputTokens: Int
     let outputTokens: Int
@@ -404,8 +417,11 @@ struct PullRequestRow: Codable, Sendable {
 }
 
 extension CurrentBlock {
+    /// The count to show, the same one as in the sessions list of the other apps.
+    var shownSessions: Int { listedSessions ?? sessions }
+
     enum CodingKeys: String, CodingKey {
-        case label, cost, calls, sessions, sessionCountBasis, oneShotRate, inputTokens, outputTokens,
+        case label, cost, calls, sessions, sessionCountBasis, listedSessions, oneShotRate, inputTokens, outputTokens,
              cacheHitPercent, codexCredits, topActivities, topModels, localModelSavings, providers, providerDetails, topProjects,
              modelEfficiency, topSessions, retryTax, routingWaste,
              tools, skills, subagents, mcpServers,
@@ -418,6 +434,7 @@ extension CurrentBlock {
         calls = try c.decode(Int.self, forKey: .calls)
         sessions = try c.decode(Int.self, forKey: .sessions)
         sessionCountBasis = try c.decodeIfPresent(String.self, forKey: .sessionCountBasis)
+        listedSessions = try c.decodeIfPresent(Int.self, forKey: .listedSessions)
         oneShotRate = try c.decodeIfPresent(Double.self, forKey: .oneShotRate)
         inputTokens = try c.decode(Int.self, forKey: .inputTokens)
         outputTokens = try c.decode(Int.self, forKey: .outputTokens)
@@ -705,7 +722,10 @@ struct ProjectEntry: Codable, Sendable {
     let sessions: Int
     let avgCostPerSession: Double?
     let sessionCountBasis: String?
+    let listedSessions: Int?
     let sessionDetails: [SessionDetailEntry]
+
+    var shownSessions: Int { listedSessions ?? sessions }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -715,11 +735,12 @@ struct ProjectEntry: Codable, Sendable {
         sessions = try c.decode(Int.self, forKey: .sessions)
         avgCostPerSession = try c.decodeIfPresent(Double.self, forKey: .avgCostPerSession)
         sessionCountBasis = try c.decodeIfPresent(String.self, forKey: .sessionCountBasis)
+        listedSessions = try c.decodeIfPresent(Int.self, forKey: .listedSessions)
         sessionDetails = try c.decodeIfPresent([SessionDetailEntry].self, forKey: .sessionDetails) ?? []
     }
 
     private enum CodingKeys: String, CodingKey {
-        case name, cost, savingsUSD, sessions, avgCostPerSession, sessionCountBasis, sessionDetails
+        case name, cost, savingsUSD, sessions, avgCostPerSession, sessionCountBasis, listedSessions, sessionDetails
     }
 }
 

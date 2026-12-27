@@ -41,7 +41,27 @@ import { DAILY_CACHE_VERSION } from './daily-cache.js'
 // push evidence moves spend between rows; an older snapshot shows the old card.
 // v13: today's live session identities are exact, including project/provider counts.
 // v14: Cursor, Cursor Agent and Grok Build are one provider row, `grok`.
-export const STATUS_SNAPSHOT_RENDER_VERSION = 14
+// v15: pullRequests rows carry closedAt, and their runs the session they are in.
+// v16: retryTax says how many prompts were redone, by model and by kind of work.
+// v17: a single day says when each of its sessions was at work.
+// v18: subagents holds those started without a kind, breakdown tells sessions of one id apart, and optimize counts a session once in its total.
+// v19: a day's course compares what reading the conversation costs a call, and a session started when its first line was written.
+// v20: claudeConfigs says that the other reports can be limited to one config too, and the time to the first edit leaves out sessions with one time for a whole turn. The overview says which of its buckets and hours hold estimates, and each device how much of its cost is one. Its totals say when their number of sessions is exact.
+// v21: a finding of optimize carries its id, and the largest saving is always among them.
+// v22: listedSessions counts the sessions as the sessions list shows them, with helpers as part of theirs,
+// and medianPromptToFirstEditMs measures the first edit from its own prompt.
+// v23: pullRequests rows carry the title of the pull request.
+// v24: over weeks, the overview says what each tool's work cost by calendar month.
+// v25: listedSessions has a helper that went on in a forked session once, medianPromptToFirstEditMs counts past what a helper reported
+// and a period's start, and pullRequests rows have the commands after a `<<` and those that name a pull request by its address.
+// v26: what a helper did on in a forked session counts for that fork, under an id of its own, and pullRequests rows have
+// what runs in a `$(...)` or in a script that is written and run, and none for an address that a command writes down.
+// medianPromptToFirstEditMs starts at a prompt that has a reminder before it.
+// v27: a helper counts for the session whose folder holds its file, also once the session it was copied from is deleted,
+// and pullRequests rows have the text of a here-document when any program could run it.
+// v28: in the names of sessions only a known topic stays readable after "token" or "secret".
+// v29: topProjects rows have listedSessions too.
+export const STATUS_SNAPSHOT_RENDER_VERSION = 29
 
 /// The semantic key recorded on every status snapshot. A snapshot whose stored
 /// key differs (an older render revision, or a different daily-cache version)

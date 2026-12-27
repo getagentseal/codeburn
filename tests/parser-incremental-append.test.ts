@@ -154,6 +154,31 @@ describe('incremental append parsing', () => {
     await rm(warmCache, { recursive: true, force: true })
   })
 
+  it('TITLE: the one Claude shows is kept when only its own suggestion is appended, and a new one replaces it', async () => {
+    const warmCache = await mkdtemp(join(tmpdir(), 'incr-title-'))
+    const shown = (customTitle: string) => JSON.stringify({ type: 'custom-title', customTitle, sessionId: 'sess-1' }) + '\n'
+    const suggested = JSON.stringify({ type: 'ai-title', aiTitle: 'Suggested', sessionId: 'sess-1' }) + '\n'
+    const turn = (id: string, minute: number) =>
+      userLine(`2026-05-01T11:${minute}:00.000Z`, 'go on') + '\n' +
+      asstLine(id, `2026-05-01T11:${minute}:02.000Z`, { input_tokens: 10, output_tokens: 5 }) + '\n'
+    const titleOf = (projects: ProjectSummary[]) => projects[0]!.sessions[0]!.title
+    await writeFile(sessionPath, turn('msg-0', 5) + shown('Read with the rest'))
+    await parseWith(warmCache)
+    await appendFile(sessionPath, turn('msg-1', 6) + suggested)
+    expect(titleOf(await parseWith(warmCache))).toBe('Read with the rest')
+    await writeFile(sessionPath, turn('msg-a', 10) + suggested)
+    expect(titleOf(await parseWith(warmCache))).toBe('Suggested')
+    for (const [tail, title] of [[turn('msg-b', 20) + shown('Billing webhooks'), 'Billing webhooks'], [turn('msg-c', 30) + suggested, 'Billing webhooks'], [turn('msg-d', 40) + shown('Retry the webhooks'), 'Retry the webhooks']] as const) {
+      await appendFile(sessionPath, tail)
+      readLineCalls.length = 0
+      const warm = await parseWith(warmCache)
+      expect(offsetsFor(sessionPath).some(o => o !== undefined && o > 0)).toBe(true)
+      expect(titleOf(warm)).toBe(title)
+      expect(warm).toEqual(await coldFullReparse())
+    }
+    await rm(warmCache, { recursive: true, force: true })
+  })
+
   it('PR-REFS: survive the incremental append path (continuation merge unions refs)', async () => {
     const warmCache = await mkdtemp(join(tmpdir(), 'incr-pr-'))
     // Base: one turn that creates PR-1.
@@ -205,6 +230,21 @@ describe('incremental append parsing', () => {
       'https://github.com/o/r/pull/1', 'https://github.com/o/r/pull/2',
     ])
     await rm(warmCache, { recursive: true, force: true })
+  })
+
+  it('TITLE: a custom title stays when a later append only brings an ai-title, and a newer one replaces it', async () => {
+    const cacheDir = join(tmpDir, 'cache-title'), title = (type: 'custom' | 'ai', text: string): string => JSON.stringify({ type: `${type}-title`, [`${type}Title`]: text, sessionId: 'sess-1' })
+    const titleNow = async (): Promise<string | undefined> => (await parseWith(cacheDir))[0]!.sessions[0]!.title
+    await writeFile(sessionPath, [...baseLines(), title('custom', 'Design proposal')].join('\n') + '\n')
+    expect(await titleNow()).toBe('Design proposal')
+    readLineCalls.length = 0
+    await appendFile(sessionPath, title('ai', 'generated again') + '\n')
+    expect(await titleNow()).toBe('Design proposal')
+    expect(readLineCalls.some(call => call.filePath === sessionPath && (call.startByteOffset ?? 0) > 0)).toBe(true)
+    await appendFile(sessionPath, title('custom', 'Renamed') + '\n')
+    expect(await titleNow()).toBe('Renamed')
+    await appendFile(sessionPath, title('ai', 'generated last') + '\n')
+    expect(await titleNow()).toBe('Renamed')
   })
 
   it('SUBAGENT-LINKS: spawnToolUseIds + agentSpawnLinks survive the incremental append path', async () => {
