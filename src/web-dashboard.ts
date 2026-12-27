@@ -9,6 +9,7 @@ import { AddressInfo } from 'net'
 import { hostname } from 'os'
 
 import { loadPricing } from './models.js'
+import { toolOf } from './tools.js'
 import { buildMenubarPayloadForRange } from './usage-aggregator.js'
 import type { MenubarPayload } from './menubar-json.js'
 import { periodInfoFromQuery, UsageQueryError } from './cli-date.js'
@@ -19,8 +20,7 @@ import { pairingCode } from './sharing/pairing.js'
 import { getSharingDir, loadRemotes, loadShareAlways, saveShareAlways } from './sharing/store.js'
 import { ShareController } from './sharing/share-controller.js'
 import { sanitizeForSharing } from './sharing/sanitize.js'
-import { buildContextTree, findClaudeSession, listRecentTitledSessions, snapshotRows, type ContextTreeResult, type SessionRef } from './context-tree.js'
-import { buildCodexContextTree, findCodexSession, listRecentCodexSessions } from './context-tree-codex.js'
+import { contextSource, isContextProvider, partRows, snapshotRows, type ContextProvider, type ContextTreeResult, type SessionRef } from './context-tree.js'
 
 function readBody(req: import('http').IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -81,13 +81,30 @@ const NOT_BUILT_PAGE =
   '<pre style="background:#141417;padding:12px 16px;border-radius:8px;color:#ff8c42">cd dash &amp;&amp; npm install &amp;&amp; npm run build</pre>' +
   '<p>The CLI keeps serving the live data API in the meantime.</p></body>'
 
-function openBrowser(url: string): void {
+export function openBrowser(url: string): void {
   const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'start ""' : 'xdg-open'
   try {
     exec(`${cmd} ${url}`)
   } catch {
     /* user can open it manually */
   }
+}
+
+/** Listens for this computer only, on a free port when `preferred` is taken. Returns the port. */
+export async function listenOnLoopback(server: Server, preferred: number): Promise<number> {
+  const port = await new Promise<number>((resolve, reject) => {
+    server.once('error', (err: NodeJS.ErrnoException) => {
+      if (err.code === 'EADDRINUSE') {
+        server.listen(0, '127.0.0.1', () => resolve((server.address() as AddressInfo).port))
+      } else {
+        reject(err)
+      }
+    })
+    server.listen(preferred, '127.0.0.1', () => resolve((server.address() as AddressInfo).port))
+  })
+  // Durable handler so a post-bind socket error never crashes the process.
+  server.on('error', () => {})
+  return port
 }
 
 export function injectDashboardBootstrap(html: string, payload: unknown): string {
@@ -196,7 +213,7 @@ export async function runWebDashboard(opts: {
   // Context trees re-read a whole transcript (up to 100MB), so cache each by
   // file version. Keyed on mtime: an active session invalidates itself.
   const contextTreeCache = new Map<string, Promise<ContextTreeResult>>()
-  const getContextTree = (provider: 'claude' | 'codex', ref: SessionRef): Promise<ContextTreeResult> => {
+  const getContextTree = (provider: ContextProvider, ref: SessionRef): Promise<ContextTreeResult> => {
     const key = `${provider}:${ref.sessionId}:${ref.mtimeMs}`
     const hit = contextTreeCache.get(key)
     if (hit) {
@@ -205,7 +222,7 @@ export async function runWebDashboard(opts: {
       contextTreeCache.set(key, hit)
       return hit
     }
-    const tree = provider === 'claude' ? buildContextTree(ref) : buildCodexContextTree(ref)
+    const tree = contextSource(provider).then(source => source.build(ref))
     contextTreeCache.set(key, tree)
     void tree.catch(() => contextTreeCache.delete(key))
     while (contextTreeCache.size > 12) {
@@ -249,7 +266,7 @@ export async function runWebDashboard(opts: {
 
       if (url.pathname === '/api/usage') {
         const period = url.searchParams.get('period') ?? opts.period
-        const provider = url.searchParams.get('provider') ?? opts.provider
+        const provider = toolOf(url.searchParams.get('provider') ?? opts.provider)
         const from = url.searchParams.get('from') ?? opts.from
         const to = url.searchParams.get('to') ?? opts.to
         let payload
@@ -269,7 +286,7 @@ export async function runWebDashboard(opts: {
       // payloads arrive already sanitized (aggregate numbers only).
       if (url.pathname === '/api/devices') {
         const period = url.searchParams.get('period') ?? opts.period
-        const provider = url.searchParams.get('provider') ?? opts.provider
+        const provider = toolOf(url.searchParams.get('provider') ?? opts.provider)
         const from = url.searchParams.get('from') ?? opts.from
         const to = url.searchParams.get('to') ?? opts.to
         let results
@@ -368,11 +385,11 @@ export async function runWebDashboard(opts: {
       // local file paths.
       if (url.pathname === '/api/context/sessions') {
         const provider = url.searchParams.get('provider') ?? 'claude'
-        if (provider !== 'claude' && provider !== 'codex') {
-          writeJsonError(res, 400, 'provider must be claude or codex')
+        if (!isContextProvider(provider)) {
+          writeJsonError(res, 400, 'provider must be claude, codex or grok')
           return
         }
-        const refs = provider === 'claude' ? await listRecentTitledSessions(15) : await listRecentCodexSessions(15)
+        const refs = await (await contextSource(provider)).list(15)
         const sessions = refs.map((r) => ({ provider, sessionId: r.sessionId, project: r.project, title: r.title, mtimeMs: r.mtimeMs, sizeBytes: r.sizeBytes }))
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
         res.end(JSON.stringify({ sessions }))
@@ -381,15 +398,15 @@ export async function runWebDashboard(opts: {
       if (url.pathname === '/api/context/tree') {
         const provider = url.searchParams.get('provider') ?? 'claude'
         const id = url.searchParams.get('id') ?? ''
-        if ((provider !== 'claude' && provider !== 'codex') || !id) {
-          writeJsonError(res, 400, 'provider (claude|codex) and id are required')
+        if (!isContextProvider(provider) || !id) {
+          writeJsonError(res, 400, 'provider (claude|codex|grok) and id are required')
           return
         }
-        // findClaudeSession/findCodexSession resolve an id prefix the same way
+        // A source's find resolves an id prefix the same way
         // `codeburn context <session>` does (see context-tree.ts's resolveSession) -
         // trust that match instead of re-requiring the full id here, so a prefix
         // that works on the CLI works through the API too.
-        const ref = provider === 'claude' ? await findClaudeSession(id) : await findCodexSession(id)
+        const ref = await (await contextSource(provider)).find(id)
         if (!ref) {
           writeJsonError(res, 404, `no ${provider} session ${id}`)
           return
@@ -400,6 +417,7 @@ export async function runWebDashboard(opts: {
           session: { sessionId: tree.session.sessionId, project: tree.session.project, mtimeMs: tree.session.mtimeMs, sizeBytes: tree.session.sizeBytes },
           effectiveRows: snapshotRows(tree.effective),
           fullRows: snapshotRows(tree.full),
+          partRows: tree.parts ? partRows(tree.parts) : null,
         }
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
         res.end(JSON.stringify(payload))
@@ -446,18 +464,7 @@ export async function runWebDashboard(opts: {
     }
   })
 
-  const port = await new Promise<number>((resolve, reject) => {
-    server.once('error', (err: NodeJS.ErrnoException) => {
-      if (err.code === 'EADDRINUSE') {
-        server.listen(0, '127.0.0.1', () => resolve((server.address() as AddressInfo).port))
-      } else {
-        reject(err)
-      }
-    })
-    server.listen(opts.port, '127.0.0.1', () => resolve((server.address() as AddressInfo).port))
-  })
-  // Durable handler so a post-bind socket error never crashes the process.
-  server.on('error', () => {})
+  const port = await listenOnLoopback(server, opts.port)
 
   void Promise.resolve().then(() => getLocalPayload(opts.period, opts.provider, opts.from, opts.to)).catch(() => {})
 

@@ -1,15 +1,20 @@
-import { readFile, stat, open, rename, unlink, readdir, mkdir, rm, type FileHandle } from 'fs/promises'
-import { existsSync, readFileSync, unlinkSync } from 'fs'
+import { copyFile, link, readFile, stat, open, rename, unlink, readdir, mkdir, rm, type FileHandle } from 'fs/promises'
+import { constants, existsSync, readFileSync, unlinkSync, writeFileSync } from 'fs'
 import { createHash, randomBytes } from 'crypto'
-import { basename, dirname, join } from 'path'
+import { basename, dirname, join, relative } from 'path'
 import { StringDecoder } from 'string_decoder'
 
 import { getCodeburnCacheDir, RETIRED_PROVIDER_NAMES } from './cache-dir.js'
 import { acquireCacheRefreshLock, releaseOwnedRefreshLocksForExit } from './cache-refresh-lock.js'
 import { continues, rescueEntries, rescueFiles, type ConversationView, type EvictedEntry } from './history-rescue.js'
 import { parseBillingMode, type BillingMode } from './models.js'
+import { readersOf } from './tools.js'
+import { replaceFile } from './fs-utils.js'
+import { letQuestionsIn } from './held-history.js'
 import { isGrokbotMirrorPath } from './providers/grokbot.js'
+import { grokHelperUpdates } from './providers/grok-session-dir.js'
 import { COMMIT_ID, MAX_CALL_COMMITS, MAX_CALL_PRINTED, PRINTED_ID, SPEEDS, type Speed, TOOL_STEP_CAUSES, CALL_FAILURES, type CallFailure, type ToolCall, type ToolStep } from './types.js'
+import { PROVIDER_ENV_VARS } from './provider-env.js'
 import { isWslUncPath } from './wsl.js'
 
 // ── Types ──────────────────────────────────────────────────────────────
@@ -92,6 +97,8 @@ export type CachedCall = {
   apiCallId?: string
   interactionKey?: string
   helperRun?: string
+  usageRecord?: string
+  olderRun?: true
   // Copilot store rows, at serve time only: the served call the row pairs with.
   twinOf?: string
   // Hermes observation-time deltas persist this so a warm read does not
@@ -142,6 +149,14 @@ export type FileFingerprint = {
   sizeBytes: number
 }
 
+/** Cache identity for a source whose provider supplies its own row-level
+ *  version instead of a physical file's stat (many sessions in one SQLite
+ *  store). `mtimeMs` is the row's own timestamp, so the date floor and the
+ *  first-paint deferral judge the session, not the store that holds it. */
+export function fingerprintFromSourceVersion(version: number): FileFingerprint {
+  return { dev: 0, ino: version, mtimeMs: version, sizeBytes: 0 }
+}
+
 export type CachedFile = {
   fingerprint: FileFingerprint
   lastCompleteLineOffset?: number
@@ -151,6 +166,10 @@ export type CachedFile = {
   canonicalProjectName?: string
   mcpInventory: string[]
   turns: CachedTurn[]
+  // Claude Code only: the prompt the transcript stops in while no call of it is in
+  // `turns` (no reply yet, or only replies another transcript owns). An append
+  // that starts with a reply continues it.
+  openTurn?: Omit<CachedTurn, 'calls' | 'spawnToolUseIds'>
   // Claude Code only: for a subagent transcript (`subagents/.../agent-*.jsonl`),
   // the `agentType` from its sibling `.meta.json` (e.g. `workflow-subagent`,
   // `Explore`, `general-purpose`). Drives the Claude-scoped agent-type breakdown.
@@ -163,8 +182,8 @@ export type CachedFile = {
   // fingerprint. Cached so we don't re-read + re-throw it on every refresh; it
   // is re-parsed when the file changes (fingerprint differs) and, for provider
   // sources, once a day after `failedAt`, so a repair that keeps size and
-  // mtime is still picked up. Carries no turns, except for a durable
-  // provider, whose earlier turns stay. (issue #441 follow-up)
+  // mtime is still picked up. Carries no turns, except for a durable provider
+  // or a Claude file that grew, whose earlier turns stay. (issue #441 follow-up)
   failed?: boolean
   failedAt?: string
   // Network sources: consecutive refreshes whose fetch failed retryably. At
@@ -172,11 +191,13 @@ export type CachedFile = {
   // not re-fetched again until the next day.
   retryableFailures?: number
   // Rich-session-capture, Claude session-level.
-  // `title` is the LAST `ai-title` entry's text; `prLinks` accumulates every
+  // `title` is the LAST `custom-title` entry's text (`hasCustomTitle`), else the
+  // last `ai-title`'s; `prLinks` accumulates every
   // `pr-link` entry's URL. `isSidechain` is true when any entry is a sidechain:
   // parentUuid references an intra-file entry uuid, not another session id, so it
   // cannot link sessions — only the boolean marker is reliable. All optional.
   title?: string
+  hasCustomTitle?: boolean
   prLinks?: string[]
   isSidechain?: boolean
   // Subagent-attribution linkage (Claude only). On a SIDECHAIN file,
@@ -197,7 +218,8 @@ export type CachedFile = {
   // inferring lineage from directory layout or time adjacency.
   lineage?: import('./types.js').SessionLineage
   // The provider's own record of what this source was copied from (see
-  // Provider.copyOrigin). Opaque here.
+  // Provider.copyOrigin); for Claude Code, the transcripts it left messages
+  // to that it holds a copy of. Opaque here.
   copyOrigin?: unknown
   // Local date of the first write refresh that kept this entry after its
   // source file was gone. Absent while the source is still present.
@@ -280,6 +302,17 @@ export const CACHE_VERSION = 10
 // be: different binaries (an old launchd menubar, a newer desktop app) each own
 // a distinct layout and can never clobber each other's incompatible schema.
 const CACHE_DIR_NAME = `session-cache.v${CACHE_VERSION}`
+// Versions that parse differently each keep a directory and locks of their own,
+// named after what they parse with (see sessionCacheDir). Up to 0.9.29 they
+// shared the plain name, and each dropped the sections the other had just
+// parsed. A layout bump has to migrate from the newest of these directories.
+const VERSION_DIR = new RegExp(`^session-cache\\.v${CACHE_VERSION}(-[0-9a-f]{8})?$`)
+// The days this version ran on since the version of a directory last did, kept in
+// that directory: its first line is the envelope they were counted from. Days of
+// use are counted, not time, so a break or a wrong clock retires nothing. A
+// version that runs sweeps the file from its own directory.
+const UNUSED_DAYS_FILE = 'unused-days'
+const UNUSED_DAYS_MAX = 14
 // The v9 month shards and the v8 provider shards, each read once by a lossless
 // re-layout.
 const MONTH_SHARD_DIR_NAME = 'session-cache.v9'
@@ -300,84 +333,7 @@ const TEMP_FILE_MAX_AGE_MS = 5 * 60 * 1000
 // naming a file that no longer exists. No save takes an hour.
 const UNREFERENCED_SHARD_MAX_AGE_MS = 60 * 60 * 1000
 
-// Env vars that change what a provider discovers or how its sessions parse.
-// computeEnvFingerprint hashes exactly these to decide when a provider's cache
-// section is stale; a var read by the provider but missing here means changing
-// it serves the old section silently, reporting nothing from the new root.
-// One read in src/providers/ is deliberately absent: CODEBURN_VERBOSE
-// (sqlite-session-parser.ts:276) only changes logging verbosity, never parsed
-// output.
-//
-// Copilot is deliberately NOT declared here. Declaring any CODEBURN_COPILOT_*
-// var would change its fingerprint, and on a fingerprint change
-// getOrCreateProviderSection (src/parser.ts:2650) keeps only the cached
-// entries whose source path no longer exists — but copilot's OTel discovery
-// returns one source per DB file ({ path: dbPath }, src/providers/copilot.ts:1935)
-// and that DB keeps existing, so its cached entry would be dropped and
-// re-parsed, destroying conversations Copilot has since pruned from the DB
-// that only the cache still holds (see DURABLE_PROVIDER_NAMES below). Do not
-// "complete" the map for copilot until the durable carry-forward learns to
-// merge instead of drop.
-//
-// CODEBURN_COPILOT_SESSION_STORE_DB is covered by that ruling too, and needs
-// no exception: repointing it cannot serve stale data. Copilot's
-// rollup-vs-store reconciliation runs at SERVE time over the cached serve set
-// (parseProviderSources), never against a discovery-time snapshot, so a
-// repointed path is simply a new source parsed on sight while the old path's
-// cached rows persist as durable orphans contributing exactly what they
-// always did. There is no cross-file dependency for the fingerprint to catch,
-// so declaring it would buy nothing and cost the durable-history loss above.
-//
-// CODEBURN_WSL (src/wsl.ts) is also deliberately absent, for claude and codex
-// alike. It is a live read policy, not parsed content: active roots add paths;
-// stopped roots retain historical WSL rows without touching their UNC share;
-// and active-root deletions are reconciled explicitly by src/parser.ts.
-// `off` disables discovery/UNC access while leaving that retained history
-// readable. Hashing the policy here would instead discard the rows that make a
-// shutdown/restart cycle lossless and force a full 9P re-parse after re-enable.
-export const PROVIDER_ENV_VARS: Record<string, string[]> = {
-  amp: ['AMP_DATA_DIR'],
-  claude: ['CLAUDE_CONFIG_DIRS', 'CLAUDE_CONFIG_DIR', 'CODEBURN_DESKTOP_SESSIONS_DIR', 'APPDATA', 'LOCALAPPDATA'],
-  'cline-cli': ['CLINE_SESSION_DATA_DIR', 'CLINE_DATA_DIR', 'CLINE_DIR'],
-  codebuff: ['CODEBUFF_DATA_DIR'],
-  codewhale: ['CODEWHALE_HOME'],
-  'command-code': ['CODEBURN_COMMANDCODE_DIR'],
-  codex: ['CODEX_HOME'],
-  hermes: ['HERMES_HOME', 'LOCALAPPDATA'],
-  'lingtai-tui': ['LINGTAI_HOME', 'LINGTAI_TUI_HOME', 'LINGTAI_TUI_GLOBAL_DIR'],
-  droid: ['FACTORY_DIR'],
-  dsh: ['DSH_HOME'],
-  cursor: ['CODEBURN_CURSOR_MAX_BUBBLES', 'APPDATA', 'XDG_CONFIG_HOME'],
-  // XDG_DATA_HOME is stale here (cursor-agent never reads it) but deliberately
-  // kept: removing it would force a re-parse to fix nothing.
-  'cursor-agent': ['XDG_DATA_HOME'],
-  'open-design': ['CODEBURN_OPEN_DESIGN_DIR', 'APPDATA'],
-  openclaude: ['CODEBURN_OPENCLAUDE_DIR'],
-  opencode: ['XDG_DATA_HOME', 'OPENCODE_DATA_DIR', 'OPENCODE_DB_PREFIX'],
-  goose: ['XDG_DATA_HOME', 'GOOSE_PATH_ROOT'],
-  grok: ['GROK_HOME'],
-  grokbot: ['CODEBURN_GROKBOT_DIR', 'APPDATA'],
-  crush: ['XDG_DATA_HOME', 'CRUSH_GLOBAL_DATA', 'LOCALAPPDATA'],
-  warp: ['WARP_DB_PATH', 'XDG_STATE_HOME', 'LOCALAPPDATA'],
-  antigravity: ['CODEBURN_CACHE_DIR'],
-  'kilo-code': ['XDG_DATA_HOME'],
-  kimi: ['KIMI_SHARE_DIR', 'KIMI_MODEL_NAME'],
-  kiro: ['KIRO_HOME'],
-  'mistral-vibe': ['VIBE_HOME'],
-  mux: ['MUX_ROOT', 'CODEBURN_MUX_DIR'],
-  qwen: ['QWEN_DATA_DIR'],
-  'ibm-bob': ['XDG_CONFIG_HOME', 'APPDATA'],
-  quickdesk: ['QUICKWORK_HOME'],
-  kimicode: ['KIMI_CODE_HOME'],
-  zerostack: ['ZS_DATA_DIR', 'XDG_DATA_HOME'],
-  // The gateway credential is a deliberate user override and MUST move the
-  // fingerprint: a read-only refresh (the refresh-lock fallback) serves the
-  // cached report straight from the section (parser.ts:2875 seeds servedSources
-  // before the network re-fetch at parser.ts:2888, which only runs when
-  // !readOnly), so an undeclared credential would keep serving the previous
-  // account's usage after a swap — the exact #920 defect.
-  'vercel-gateway': ['AI_GATEWAY_API_KEY', 'VERCEL_OIDC_TOKEN'],
-}
+export { PROVIDER_ENV_VARS }
 
 // Names of providers whose cache entries are never evicted when source files
 // disappear — they are preserved so month-to-date totals never drop.
@@ -389,8 +345,9 @@ export const DURABLE_PROVIDER_NAMES: ReadonlySet<string> = new Set(['copilot'])
 // durable, and antigravity, devin and gemini decide a re-parse from the cached
 // entry itself (cachedFileNeedsProviderReparse in parser.ts). opencode and
 // kilo-code decide whether a repeated turn hides the session totals from the
-// usage of the copy already cached, which a stub's bare keys do not carry.
-const FULL_LOAD_PROVIDER_NAMES: ReadonlySet<string> = new Set(['hermes', 'quickdesk', 'antigravity', 'devin', 'gemini', 'opencode', 'kilo-code'])
+// usage of the copy already cached, which a stub's bare keys do not carry. grok
+// drops a log's copy of a turn by the time its usage record began.
+const FULL_LOAD_PROVIDER_NAMES: ReadonlySet<string> = new Set(['hermes', 'quickdesk', 'antigravity', 'devin', 'gemini', 'opencode', 'kilo-code', 'grok'])
 
 // Estimated-cost surfacing (#639): providers that set `costIsEstimated` carry a
 // `-est-cost` suffix (or a new entry) so their already-cached sessions reparse
@@ -435,7 +392,18 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // recorded-effort-v1: the reasoning effort recorded on each assistant entry
   // (perTurnEffort override, else effort) rides on the call as display
   // metadata. Cached calls hold no effort, so they must re-parse to gain it.
-  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1-recorded-commits-v1-printed-commits-v1-long-commands-v1-git-own-options-v1-result-flags-edit-paths-v1-recorded-effort-v1',
+  // background-calls-v1: usage in Claude Code's saved running total that no
+  // transcript row records becomes calls of its own.
+  // empty-copy-v1: a copy of a message written without its usage is dropped.
+  // one-owner-v1: a message two transcripts hold is saved under one of them only,
+  // and a prompt read before its reply starts its own turn.
+  // background-before-copy-v1: an empty copy rules out only the saved totals that
+  // may include its message, not every total of the session.
+  // custom-title-v2: a session is named by its `custom-title`, as in Claude's own
+  // session list, and `hasCustomTitle` marks it.
+  // originals-first-v4: a message a fork copied is saved under the session it was written in,
+  // also when a first paint put that session off, and the fork's entry says which files it left messages to.
+  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-sidechain-output-estimate-v1-multiline-bash-v1-recorded-commits-v1-printed-commits-v1-long-commands-v1-git-own-options-v1-result-flags-edit-paths-v1-recorded-effort-v1-background-calls-v1-empty-copy-v1-one-owner-v1-background-before-copy-v1-custom-title-v2-originals-first-v4',
   // reported-cost-v1: a request's recorded `cost` is kept through the cache
   // instead of being re-priced from tokens on every read.
   cline: 'worktree-project-grouping-v1-reported-cost-v1',
@@ -444,9 +412,9 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // hold costUSD: undefined and get re-priced from tokens on every read.
   // cache-inclusive-input-v1: cached calls hold inputTokens with cache reads
   // and writes still inside it, so they must re-parse.
-  'cline-cli': 'reported-cost-v1-est-reprice-v1-cache-inclusive-input-v1-multiline-bash-v1',
-  codewhale: 'aggregate-session-v1-est-cost-multiline-bash-v1',
-  'command-code': 'cache-inclusive-input-v1-multiline-bash-v1',
+  'cline-cli': 'reported-cost-v1-est-reprice-v1-cache-inclusive-input-v1-multiline-bash-v1-shell-words-v1',
+  codewhale: 'aggregate-session-v1-est-cost-multiline-bash-v1-shell-words-v1',
+  'command-code': 'cache-inclusive-input-v1-multiline-bash-v1-shell-words-v1',
   // Bump when the Codex parser changes attribution so unchanged, already-cached
   // session files re-parse (session-cache.json serves them without invoking the
   // provider parser otherwise). Covers native mcp_tool_call_end (#513) and
@@ -524,7 +492,9 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // the whole agent stream.
   // cap-resume-v1: agent-stream ids past the lookup cap were never billed on
   // an unchanged DB.
-  cursor: 'composer-anchored-crediting-v1-est-cost-import-guess-est-v1-full-lookback-v1-bubble-id-dedupe-v1-agentkv-first-seen-v1-own-bubble-prompt-v1-agentkv-json-valid-v1-cap-resume-v1-multiline-bash-v1',
+  // agent-host-v1: chats made in the renamed desktop app, from its agent host's store.
+  // tool-details-v1: files, commands, helper types and failed tools of older chats.
+  cursor: 'composer-anchored-crediting-v1-est-cost-import-guess-est-v1-full-lookback-v1-bubble-id-dedupe-v1-agentkv-first-seen-v1-own-bubble-prompt-v1-agentkv-json-valid-v1-cap-resume-v1-multiline-bash-v1-agent-host-v1-tool-details-v1-folder-v1',
   // full-turn-accounting: every assistant message counts as a turn
   // (previously only the first after each user message survived), tool_use
   // inputs join the output text, and input tokens use the full user text
@@ -537,7 +507,8 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // the session's last write.
   // ide-composer-skip-v1: transcripts of Cursor IDE chats are not read; the
   // cursor provider counts those chats.
-  'cursor-agent': 'workspaceless-transcript-v1-full-turn-accounting-v2-store-db-v1-est-cost-prompt-time-v1-ide-composer-skip-v1',
+  // tool-details-v1: shared tool names, shell commands, files, helper types and failed tools.
+  'cursor-agent': 'workspaceless-transcript-v1-full-turn-accounting-v2-store-db-v1-est-cost-prompt-time-v1-ide-composer-skip-v1-tool-details-v1-folder-v1',
   // source-provenance-v1 (#944): CLI sessions were misread as VS Code
   // transcripts (both carry producer 'copilot-agent'), skipping the shutdown
   // input/cache rollup; this bump re-parses them so the missing tokens land.
@@ -602,13 +573,17 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // cli-call-project-v1: CLI calls keep the session's project name.
   // cli-compactions-v1: a CLI session keeps the stamp of each compaction its
   // journal records, and a prompt's first call the time the prompt was sent.
-  copilot: 'cli-shutdown-cost-v1-skills-source-provenance-v1-session-store-v3-chatsession-otel-skills-v1-otel-trace-metadata-once-v1-transcript-unknown-usage-v1-otel-workspace-project-v1-journal-request-input-v1-tokenless-turns-v1-store-row-output-v1-jetbrains-opus-4-7-v1-chatsession-agent-totals-v1-otel-cache-inclusive-input-v1-legacy-estimated-reasoning-in-output-v1-journal-auto-model-v1-jetbrains-guid-case-v1-multiline-bash-v1-api-call-ids-v1-cli-tool-steps-v1-helper-run-v1-cli-call-project-v1-cli-compactions-v1',
+  copilot: 'cli-shutdown-cost-v1-skills-source-provenance-v1-session-store-v3-chatsession-otel-skills-v1-otel-trace-metadata-once-v1-transcript-unknown-usage-v1-otel-workspace-project-v1-journal-request-input-v1-tokenless-turns-v1-store-row-output-v1-jetbrains-opus-4-7-v1-chatsession-agent-totals-v1-otel-cache-inclusive-input-v1-legacy-estimated-reasoning-in-output-v1-journal-auto-model-v1-jetbrains-guid-case-v1-multiline-bash-v1-api-call-ids-v1-cli-tool-steps-v1-helper-run-v1-cli-call-project-v1-cli-compactions-v1-usage-records-v1',
   // authoritative-usage-v4: persist one Grok session call from top-level
   // authoritative totals, use modelUsage only for priced attribution, clamp
   // reasoning per record, and label mixed sessions estimated.
   // unified-log-v1: per-request usage from logs/unified.jsonl replaces the
   // session-dir rollup for every session the log holds.
-  grok: 'authoritative-usage-v4-unified-log-v1-multiline-bash-v1',
+  // agent-host-usage-v1: per-turn usage from agent-host/sessions/<uuid>/usage.json
+  // replaces both for every session that has one, one call per model call.
+  // session-dir-v1: a session dir gives each turn its prompt, tools and recorded
+  // cost, its own requests from the log, and no copy of a fork's or helper's usage.
+  grok: 'authoritative-usage-v4-unified-log-v1-agent-host-usage-v1-multiline-bash-v1-session-dir-v1-no-folder-v1',
   // Estimated from message text: Grok Bot's local mirror records no tokens.
   // import-guess-est-v1: synced Grok Bot rows with no dollar amount are estimated.
   grokbot: 'estimated-usage-v1-import-guess-est-v1',
@@ -617,13 +592,13 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // usage-ledger-v1: schema-15+ databases yield one call per usage_ledger
   // row (per-call dates, cache tokens) instead of one lump
   // from the session accumulators, so cached lumps must re-parse.
-  goose: 'sqlite-utc-timestamp-v1-multiline-bash-v1-usage-ledger-v1',
+  goose: 'sqlite-utc-timestamp-v1-multiline-bash-v1-usage-ledger-v1-shell-words-v1',
   // v0-v4 generations, embedded attempt streams, retry accounting, and the
   // version-specific inherited-prefix rules all change cached DSH calls.
-  dsh: 'session-formats-v0-v4-attempts-v6-multiline-bash-v1',
+  dsh: 'session-formats-v0-v4-attempts-v6-multiline-bash-v1-shell-words-v1',
   // model-minor-version-v1: undated ids keep their minor version
   // (claude-opus-4-6 no longer stored and priced as claude-opus-4).
-  droid: 'model-minor-version-v1',
+  droid: 'model-minor-version-v1-shell-words-v1',
   // cost-provenance-v3: preserve Hermes included/estimated/actual status and
   // rebuild the provider section alongside the v3 lifetime ledger. The parse
   // bump is required with the ledger bump: seeding a new ledger from a section
@@ -644,7 +619,7 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // sqlite-store-v1: id-less dedup keys now carry an occurrence index
   // (`h:<hash>:<n>`) instead of the bare payload hash; cached turns hold the
   // old keys, so without this bump they would suppress the re-parsed calls.
-  openclaw: 'reported-cost-v1-sqlite-store-v1-multiline-bash-v1',
+  openclaw: 'reported-cost-v1-sqlite-store-v1-multiline-bash-v1-shell-words-v1',
   // sessions-db-v1: usage now comes from sessions.db message_nodes, one
   // source per session keyed by request_id; transcripts are read only when the
   // database is unusable. The legacy metadata.metrics path no longer carves
@@ -686,13 +661,18 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // costUSD: undefined, so they must re-parse once.
   // fork-dedup-v1 (#1986): a fork no longer counts the history it copied from
   // its parent, so cached forks hold calls that must leave.
-  pi: 'cwd-project-path-v1-project-group-by-abs-v1-reported-cost-v1-multiline-bash-v1-fork-dedup-v1',
+  // usage-entry-v1 (#1987): counts Pi's cache warming (`usage` entries), so
+  // cached sessions must re-parse to gain it.
+  // fork-copies-v1 (#2016): a fork keeps the calls it copied, and the serve step
+  // drops them, so forks cached without their copies must re-parse to gain them.
+  pi: 'cwd-project-path-v1-project-group-by-abs-v1-reported-cost-v1-multiline-bash-v1-fork-dedup-v1-usage-entry-v1-fork-copies-v1',
   // project-group-by-abs-v1: shared Pi/OMP serve grouping uses abs identity.
   // model-usage-v1: counts OMP side calls (`model_usage` entries: find, judge,
   // cache warming), so cached sessions must re-parse to gain them.
   // fork-dedup-v1 (#1986): as for pi, also for forks and clones that name the
   // parent by session id.
-  omp: 'nested-agent-v1-reported-cost-v2-cwd-project-path-v1-project-group-by-abs-v1-model-usage-v1-multiline-bash-v1-fork-dedup-v1',
+  // fork-copies-v1 (#2016): as for pi.
+  omp: 'nested-agent-v1-reported-cost-v2-cwd-project-path-v1-project-group-by-abs-v1-model-usage-v1-multiline-bash-v1-fork-dedup-v1-fork-copies-v1',
   // archived-subtree-v1 (#1362): the subtree walk no longer filters
   // `time_archived IS NULL`. An archived ROOT self-heals — it was evicted as an
   // undiscovered non-durable source and comes back new — but a root whose CHILD
@@ -718,11 +698,13 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // totals only when the copy counted there recorded usage.
   // rollup-not-a-call-v1: session totals beside calls the session already has
   // are supplementary accounting, not a request.
+  // code-mode-mcp-v1: MCP calls made inside code mode are listed, and built-in
+  // tools with an underscore in their name are not MCP tools.
   // cached-prompt-v1: promptTokenCount includes the cached tokens, which
   // were billed again as fresh input.
   // output-thoughts-v1: thoughts already inside candidates are not added again.
-  qwen: 'cached-prompt-v1-output-thoughts-v1-multiline-bash-v1',
-  opencode: 'session-model-v1-archived-subtree-v1-billing-routes-v2-v2-legacy-union-v1-unknown-usage-v1-vertex-fallback-cost-v1-multiline-bash-v1-session-part-v1-part-totals-v1-seen-usage-v1-rollup-not-a-call-v1',
+  qwen: 'cached-prompt-v1-output-thoughts-v1-multiline-bash-v1-shell-words-v1',
+  opencode: 'session-model-v1-archived-subtree-v1-billing-routes-v2-v2-legacy-union-v1-unknown-usage-v1-vertex-fallback-cost-v1-multiline-bash-v1-session-part-v1-part-totals-v1-seen-usage-v1-rollup-not-a-call-v1-code-mode-mcp-v1',
   // snapshot-db-v1: sessions.db estimates are replaced on re-parse, so an
   // estimate superseded by metrics no longer stays cached beside them.
   quickdesk: 'emf-sqlite-v2-est-cost-snapshot-db-v1',
@@ -738,15 +720,18 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // on that folder instead of a path decoded from the wd_ directory name.
   // tool-sequence-v1: calls carry each tool call's path and shell command, so
   // optimize sees commits/PRs and retries per file. Costs are unchanged.
-  kimicode: 'wire-usage-v1-est-cost-session-lineage-capture-v1-cwd-project-v1-tool-sequence-v1-multiline-bash-v1',
+  // usage-record-model-v1: a usage.record's own `kimi-code/<id>` alias names
+  // the call when the wire holds no llm.request for it, so those calls carry a
+  // priced model instead of `kimicode-unknown`.
+  kimicode: 'wire-usage-v1-est-cost-session-lineage-capture-v1-cwd-project-v1-tool-sequence-v1-usage-record-model-v1-multiline-bash-v1',
   // subagent-session-id-v1: subagent wire logs take `<session>/<subagent>` as
   // their session id, so cached subagents merged across sessions re-parse.
-  kimi: 'subagent-session-id-v1-multiline-bash-v1',
+  kimi: 'subagent-session-id-v1-multiline-bash-v1-shell-words-v1',
   // archived-subtree-v1: KiloCode shares the SQLite parser and the same schema.
   // billing-routes-v2: its warm cache must move with both shared route fields.
-  // part-totals-v1, seen-usage-v1, rollup-not-a-call-v1: same shared parser
-  // changes as opencode.
-  'kilo-code': 'worktree-project-grouping-v1-session-model-v1-archived-subtree-v1-billing-routes-v2-v2-legacy-union-v1-unknown-usage-v1-vertex-fallback-cost-v1-reported-cost-v1-multiline-bash-v1-session-part-v1-part-totals-v1-seen-usage-v1-rollup-not-a-call-v1',
+  // part-totals-v1, seen-usage-v1, rollup-not-a-call-v1, code-mode-mcp-v1: same
+  // shared parser changes as opencode.
+  'kilo-code': 'worktree-project-grouping-v1-session-model-v1-archived-subtree-v1-billing-routes-v2-v2-legacy-union-v1-unknown-usage-v1-vertex-fallback-cost-v1-reported-cost-v1-multiline-bash-v1-session-part-v1-part-totals-v1-seen-usage-v1-rollup-not-a-call-v1-code-mode-mcp-v1',
   // billing-cost-v1: Warp's own billing record (total_provider_cost_in_cents,
   // total_charged_usage, credits_spent) now rides on each call as
   // `costFromBilling` and is preserved by providerCallToCachedCall. Entries
@@ -758,7 +743,7 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // exchange-share-v1: cached exchanges keep their share of a conversation's
   // cost and only new spend goes to new exchanges (parser.ts
   // keepCachedWarpShares); unchanged databases re-parse once onto that rule.
-  warp: 'worktree-project-grouping-v1-est-cost-billing-cost-v1-billed-cost-v1-exchange-share-v1-multiline-bash-v1',
+  warp: 'worktree-project-grouping-v1-est-cost-billing-cost-v1-billed-cost-v1-exchange-share-v1-multiline-bash-v1-shell-words-v1',
   // cache-read-v1-est-cost: gen_metadata and RPC usage now carry cache-read
   // tokens, fields 9/10 read as thinking/response (they were swapped), and
   // placeholder-only models are priced and flagged costIsEstimated.
@@ -788,7 +773,7 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // Claude Code shell calls keep theirs (results cache v16 in lockstep).
   // steps-v1: folders from step paths, failed prompts as calls of no tokens,
   // cancelled runs, command result sizes (results cache v17 in lockstep).
-  antigravity: 'worktree-project-grouping-v7-cache-read-v1-est-cost-model-fallback-v1-user-msg-v1-cli-workspace-v1-rpc-output-total-v1-multiline-bash-v1-tool-calls-v1-usage-v1-turns-v1-step-details-v1-commands-v1-steps-v1',
+  antigravity: 'worktree-project-grouping-v7-cache-read-v1-est-cost-model-fallback-v1-user-msg-v1-cli-workspace-v1-rpc-output-total-v1-multiline-bash-v1-tool-calls-v1-usage-v1-turns-v1-step-details-v1-commands-v1-steps-v1-shell-words-v1',
   // pr-attribution-v1: the parser now reads the `message`/`part` tables for
   // per-turn user prompt text and the GitHub PR URLs it references. Cached
   // ZCode sessions hold empty userMessage turns and no session prLinks, so
@@ -796,21 +781,22 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // userMessage / per-turn prRefs / session prLinks. Cost totals are
   // unchanged.
   zcode: 'pr-attribution-v1',
-  codebuff: 'multiline-bash-v1',
-  forge: 'multiline-bash-v1',
-  gemini: 'multiline-bash-v1',
-  'mistral-vibe': 'multiline-bash-v1',
-  mux: 'multiline-bash-v1',
-  openclaude: 'multiline-bash-v1',
+  codebuff: 'multiline-bash-v1-shell-words-v1',
+  forge: 'multiline-bash-v1-shell-words-v1',
+  gemini: 'multiline-bash-v1-shell-words-v1',
+  'mistral-vibe': 'multiline-bash-v1-shell-words-v1',
+  mux: 'multiline-bash-v1-shell-words-v1',
+  openclaude: 'multiline-bash-v1-shell-words-v1',
 }
 
 function getLegacyCachePath(): string {
   return join(getCodeburnCacheDir(), LEGACY_CACHE_FILE)
 }
 
-/** Absolute path of the active (version-suffixed) session cache directory. */
+/** Absolute path of the session cache directory of this parse version. */
 export function sessionCacheDir(): string {
-  return join(getCodeburnCacheDir(), CACHE_DIR_NAME)
+  const parsers = createHash('sha256').update(JSON.stringify([PROVIDER_PARSE_VERSIONS, PROVIDER_ENV_VARS])).digest('hex').slice(0, 8)
+  return join(getCodeburnCacheDir(), `${CACHE_DIR_NAME}-${parsers}`)
 }
 
 // A provider's envelope entry names its index; the index names the provider's
@@ -854,6 +840,7 @@ type IndexRow = {
 const ROW_ALWAYS = 1
 const ROW_PR = 2
 const ROW_DURABLE = 4
+const ROW_COPY = 8
 
 // A cached source that is durable on its own (CachedFile.durable). A file or
 // index row written before that stamp existed falls back to the provider's
@@ -941,7 +928,7 @@ function rowFor(path: string, file: CachedFile): IndexRow {
     fingerprint: file.fingerprint,
     lo,
     hi,
-    flags: (file.failed || file.turns.length === 0 || anchor ? ROW_ALWAYS : 0) | (file.prLinks?.length ? ROW_PR : 0) | (file.durable ? ROW_DURABLE : 0),
+    flags: (file.failed || file.turns.length === 0 || anchor ? ROW_ALWAYS : 0) | (file.prLinks?.length ? ROW_PR : 0) | (file.durable ? ROW_DURABLE : 0) | (file.copyOrigin !== undefined ? ROW_COPY : 0),
     offset: 0,
     length: 0,
   }
@@ -1097,14 +1084,26 @@ export function cacheHiddenFingerprint(cache: SessionCache, provider: string, pa
   return hiddenOf(stateOf(cache), cache, provider)?.get(path)?.fingerprint
 }
 
+/** The hidden files, those whose source is gone included: they stay until a load that sees them. */
+export function cacheHiddenPaths(cache: SessionCache, provider: string): string[] {
+  return [...hiddenOf(stateOf(cache), cache, provider)?.keys() ?? []]
+}
+
 /** The dedup keys of hidden files, per turn. A transcript parsed now can replay
  *  their message ids (a fork or resume of an old session), and the cached copy
  *  must win, as it does for every loaded month. */
-export async function loadCacheHiddenKeys(cache: SessionCache, provider: string, paths: Iterable<string>): Promise<string[][][]> {
+export const loadCacheHiddenKeys = (cache: SessionCache, provider: string, paths: Iterable<string>): Promise<Array<[path: string, keys: string[][]]>> =>
+  readHidden(cache, provider, paths, readKeyLists)
+
+/** Hidden files in full. */
+export const loadCacheHiddenFiles = (cache: SessionCache, provider: string, paths: Iterable<string>): Promise<Array<[path: string, file: CachedFile]>> =>
+  readHidden(cache, provider, paths, (dir, name, rows) => readMembersAt(join(dir, name), rows))
+
+async function readHidden<T>(cache: SessionCache, provider: string, paths: Iterable<string>, read: (dir: string, piece: string, rows: Array<[string, IndexRow]>) => Promise<Map<string, T>>): Promise<Array<[path: string, value: T]>> {
   const state = stateOf(cache)
   const hidden = hiddenOf(state, cache, provider)
   const base = state.base.get(provider)
-  const out: string[][][] = []
+  const out: Array<[path: string, value: T]> = []
   if (!hidden || !base) return out
   const byPiece = new Map<string, Array<[string, IndexRow]>>()
   for (const path of paths) {
@@ -1113,8 +1112,24 @@ export async function loadCacheHiddenKeys(cache: SessionCache, provider: string,
   }
   for (const [day, rows] of byPiece) {
     const name = base.pieces[day]
-    if (name) for (const list of (await readKeyLists(state.dir, name, rows)).values()) out.push(list)
+    if (name) out.push(...await read(state.dir, name, rows))
   }
+  return out
+}
+
+/** The `copyOrigin` of every file of `provider` that has one, by path. */
+export async function loadCacheCopyOrigins(cache: SessionCache, provider: string): Promise<Map<string, unknown>> {
+  const state = stateOf(cache)
+  const files = cache.providers[provider]?.files ?? {}
+  const base = state.base.get(provider)
+  const byPiece = new Map<string, Array<[string, IndexRow]>>()
+  for (const [path, row] of base?.rows ?? []) if ((row.flags & ROW_COPY) !== 0 && !files[path]) pushTo(byPiece, row.day, [path, row])
+  const out = new Map<string, unknown>()
+  for (const [day, rows] of byPiece) {
+    const name = base!.pieces[day]
+    if (name) for (const [path, file] of await readMembersAt(join(state.dir, name), rows)) out.set(path, file.copyOrigin)
+  }
+  for (const [path, file] of Object.entries(files)) if (file.copyOrigin !== undefined) out.set(path, file.copyOrigin)
   return out
 }
 
@@ -1280,7 +1295,7 @@ export function isCacheComplete(cache: SessionCache, providerFilter?: string, si
     const from = section?.completeFrom
     return from === undefined || (sinceMs !== undefined && sinceMs >= from)
   }
-  if (providerFilter && providerFilter !== 'all') return sectionComplete(providerFilter)
+  if (providerFilter && providerFilter !== 'all') return readersOf(providerFilter).every(sectionComplete)
   return cache.complete === true && Object.keys(cache.providers).every(sectionComplete)
 }
 
@@ -1320,6 +1335,14 @@ export function markProviderComplete(cache: SessionCache, provider: string, comp
  *  hydration through `isCacheComplete` on its own. */
 export async function isColdCacheOnDisk(): Promise<boolean> {
   return (await readEnvelope(sessionCacheDir()))?.complete !== true
+}
+
+const SAVED_SESSIONS = /^session-cache(\.v\d+(-[0-9a-f]{8})?)?(\.json)?$/
+
+/** Whether another version saved sessions here, in any layout there ever was. */
+export async function hasSessionsOfOtherVersion(): Promise<boolean> {
+  const own = basename(sessionCacheDir())
+  return (await readdir(getCodeburnCacheDir()).catch(() => [] as string[])).some(name => SAVED_SESSIONS.test(name) && name !== own)
 }
 
 function isNum(v: unknown): v is number {
@@ -1427,6 +1450,8 @@ function validateCall(c: unknown): c is CachedCall {
     && isOptionalString(o['apiCallId'])
     && isOptionalString(o['interactionKey'])
     && isOptionalString(o['helperRun'])
+    && isOptionalString(o['usageRecord'])
+    && (o['olderRun'] === undefined || o['olderRun'] === true)
     && isOptionalString(o['twinOf'])
     && isStringArray(o['tools'])
     && isStringArray(o['bashCommands'])
@@ -1453,7 +1478,7 @@ function validateCall(c: unknown): c is CachedCall {
     && validateUsage(o['usage'])
 }
 
-function validateTurn(t: unknown): t is CachedTurn {
+function validateOpenTurn(t: unknown): boolean {
   if (!t || typeof t !== 'object') return false
   const o = t as Record<string, unknown>
   return typeof o['timestamp'] === 'string'
@@ -1461,7 +1486,12 @@ function validateTurn(t: unknown): t is CachedTurn {
     && typeof o['userMessage'] === 'string'
     && isOptionalString(o['gitBranch'])
     && (o['prRefs'] === undefined || isStringArray(o['prRefs']))
-    && (o['spawnToolUseIds'] === undefined || isStringArray(o['spawnToolUseIds']))
+}
+
+function validateTurn(t: unknown): t is CachedTurn {
+  if (!validateOpenTurn(t)) return false
+  const o = t as Record<string, unknown>
+  return (o['spawnToolUseIds'] === undefined || isStringArray(o['spawnToolUseIds']))
     && Array.isArray(o['calls'])
     && (o['calls'] as unknown[]).every(validateCall)
 }
@@ -1476,6 +1506,7 @@ function validateCachedFile(f: unknown): f is CachedFile {
     && isOptionalString(o['canonicalProjectName'])
     && isStringArray(o['mcpInventory'])
     && isOptionalString(o['title'])
+    && isOptionalBool(o['hasCustomTitle'])
     && (o['prLinks'] === undefined || isStringArray(o['prLinks']))
     && isOptionalBool(o['isSidechain'])
     && isOptionalString(o['agentType'])
@@ -1490,6 +1521,7 @@ function validateCachedFile(f: unknown): f is CachedFile {
     && isOptionalLineage(o['lineage'])
     && isOptionalString(o['retainedSince'])
     && isOptionalBool(o['durable'])
+    && (o['openTurn'] === undefined || validateOpenTurn(o['openTurn']))
     && Array.isArray(o['turns'])
     && (o['turns'] as unknown[]).every(validateTurn)
 }
@@ -1921,6 +1953,7 @@ async function readMembersAt(path: string, rows: Array<[string, IndexRow]>, scra
     try {
       const sorted = [...rows].sort((a, b) => a[1].offset - b[1].offset)
       for (let i = 0; i < sorted.length;) {
+        await letQuestionsIn()
         const from = sorted[i]![1].offset
         let j = i + 1
         while (j < sorted.length && sorted[j]![1].offset + sorted[j]![1].length - from <= SHARD_READ_CHUNK) j++
@@ -2043,21 +2076,27 @@ export async function loadShardMemoized(dir: string, name: string): Promise<Reco
 /// `only` loads that one provider's section, for a read that never saves; such
 /// a partial view is not memoized, and a cache not in the current layout reads
 /// as empty instead of being migrated.
-export async function loadCache(scope?: CacheLoadScope, dropStale = false, only?: string): Promise<SessionCache> {
+export async function loadCache(scope?: CacheLoadScope, dropStale = false, only?: string, retries = 2): Promise<SessionCache> {
   if (process.env['CODEBURN_CACHE_SCOPE'] === 'all') scope = undefined
   const dir = sessionCacheDir()
   let envelope = await readEnvelope(dir)
+  copyCutShort = false
+  if (!envelope && await startFromNewestVersion(dir)) envelope = await readEnvelope(dir)
   if (!envelope && only) return emptyCache()
   if (!envelope) {
     // A process that loses the re-layout race reads the winner's publish.
-    await migrateMonthShardCache(dir)
+    if (!await migrateMonthShardCache(dir)) await startFromNewestVersion(dir)
     envelope = await readEnvelope(dir)
   }
   if (!envelope) return afterMissingShardCache()
   const scopeKey = scope ? `${scope.fromMonth}..${scope.toMonth}` : 'all'
   if (!only && cacheMemo && cacheMemo.dir === dir && cacheMemo.nonce === envelope.nonce
     && (cacheMemo.scope === 'all' || cacheMemo.scope === scopeKey)) {
+    const state = stateOf(cacheMemo.cache)
+    // Unsaved changes live only in this object, so it is not swapped for a fresh read.
+    const unsaved = state.dirtyPaths.size > 0
     if (scope) await coverRange(cacheMemo.cache, scope.startMs ?? -Infinity, scope.endMs ?? Infinity)
+    if (retries > 0 && !unsaved && await supersededMidLoad(state)) return loadCache(scope, dropStale, only, retries - 1)
     return cacheMemo.cache
   }
   // Released before the new view is read, so the two are never held at once.
@@ -2106,9 +2145,19 @@ export async function loadCache(scope?: CacheLoadScope, dropStale = false, only?
     reads.push(loadProvider(state, provider, section, meta.index, full ? null : scope!, stubbed ? ranged : null, dropStale && stale && !durable))
   }
   await Promise.all(reads)
+  // Returned, not awaited: this partial view is freed before the next is read.
+  if (retries > 0 && await supersededMidLoad(state)) return loadCache(scope, dropStale, only, retries - 1)
   state.scope = scopeKey
   if (!only) cacheMemo = { dir, nonce: envelope.nonce, scope: scopeKey, cache }
   return cache
+}
+
+// A publish that lands mid-load unlinks files the envelope read first still
+// names, so what they held reads as absent. The new envelope has it.
+async function supersededMidLoad(state: CacheState): Promise<boolean> {
+  if (state.dirtyPaths.size === 0) return false
+  const live = await readEnvelope(state.dir)
+  return live !== null && live.nonce !== state.nonce
 }
 
 // The months of `rows` a query over `scope` reports on: a v9 shard's span was
@@ -2186,6 +2235,136 @@ async function loadProvider(state: CacheState, provider: string, section: Provid
       section.files[path] = entry
     }
   }
+}
+
+// The directories of the other versions that parse into this layout, most
+// recently saved first.
+async function otherVersionDirs(dir: string): Promise<string[]> {
+  const found: Array<{ dir: string; at: number }> = []
+  for (const name of await readdir(dirname(dir)).catch(() => [] as string[])) {
+    const other = join(dirname(dir), name)
+    if (!VERSION_DIR.test(name) || other === dir) continue
+    const saved = await stat(join(other, ENVELOPE_FILE)).catch(() => null)
+    if (saved) found.push({ dir: other, at: saved.mtimeMs })
+  }
+  return found.sort((a, b) => b.at - a.at).map(other => other.dir)
+}
+
+// The first run of a version starts from a copy of the newest directory there
+// is: sections it parses the same way are reused, and the others are read again,
+// keeping what only a cache still holds. Another process can publish to that
+// directory meanwhile and delete files not copied yet, so a pass only counts
+// when the envelope is still the one it began with. File names are never reused,
+// so the next pass copies just the new ones, and those that could not be read.
+// What is still missing after the last pass is read again from its source. A copy
+// cut short, by a full disk say, is left to a later run, and this one saves nothing:
+// it would replace the copy with the little it has read itself.
+let copyCutShort = false
+async function startFromNewestVersion(dir: string): Promise<boolean> {
+  copyCutShort = false
+  const from = (await otherVersionDirs(dir))[0]
+  const own = join(dir, ENVELOPE_FILE)
+  if (!from || existsSync(own)) return false
+  try {
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+    for (let pass = 1; ; pass++) {
+      const envelope = await readEnvelope(from)
+      if (!envelope) return false
+      let missed = false
+      for (const meta of Object.values(envelope.providers)) {
+        const pieces = (await readIndex(from, meta.index))?.pieces
+        if (!pieces) missed = true
+        for (const name of [meta.index, ...Object.values(pieces ?? {}).flatMap(piece => [piece, keysFileName(piece)])]) {
+          if (!await copyCacheFile(join(from, name), join(dir, name))) missed = true
+        }
+      }
+      if (pass < 10 && (missed || (await readEnvelope(from))?.nonce !== envelope.nonce)) {
+        await new Promise(resolve => { setTimeout(resolve, 10 * pass) })
+        continue
+      }
+      const providers = Object.entries(envelope.providers).map(([provider, meta]): [string, EnvelopeProvider] =>
+        [provider, meta.envFingerprint === computeEnvFingerprint(provider) ? meta : { ...meta, complete: undefined }])
+      await writeFileOnce(own, JSON.stringify({ ...envelope, complete: false, providers: Object.fromEntries(providers) }))
+      return true
+    }
+  } catch {
+    copyCutShort = true
+    return false
+  }
+}
+
+// Linked, as a rename would replace what a faster process of the same version has
+// saved since. Not every file system has links.
+async function writeFileOnce(path: string, payload: string): Promise<void> {
+  const staged = `${path}.${randomBytes(8).toString('hex')}.tmp`
+  await writeFileAtomic(staged, payload)
+  try {
+    await link(staged, path)
+  } catch {
+    if (!existsSync(path)) await rename(staged, path)
+  }
+  await unlink(staged).catch(() => {})
+}
+
+// Returns whether `to` holds the file. A full disk or quota ends the copy.
+async function copyCacheFile(from: string, to: string): Promise<boolean> {
+  if (existsSync(to)) return true
+  const temp = `${to}.${randomBytes(8).toString('hex')}.tmp`
+  try {
+    await copyFile(from, temp, constants.COPYFILE_FICLONE)
+    await rename(temp, to)
+    return true
+  } catch (err) {
+    await unlink(temp).catch(() => {})
+    if (['ENOSPC', 'EDQUOT'].includes((err as NodeJS.ErrnoException).code ?? '')) throw err
+    return false
+  }
+}
+
+// True on the first run of a day, once this version ran on UNUSED_DAYS_MAX
+// others and the version of `other` on none.
+async function isOutOfUse(other: string): Promise<boolean> {
+  const nonce = (await readEnvelope(other))?.nonce
+  if (!nonce) return false
+  const path = join(other, UNUSED_DAYS_FILE)
+  const [countedFrom, ...counted] = (await readFile(path, 'utf-8').catch(() => '')).split('\n')
+  const days = new Set(countedFrom === nonce ? counted : [])
+  const today = new Date().toISOString().slice(0, 10)
+  if (days.has(today)) return false
+  days.add(today)
+  await writeFileAtomic(path, [nonce, ...days].join('\n')).catch(() => {})
+  return days.size > UNUSED_DAYS_MAX
+}
+
+// Delete the directory of a version out of use, once what may be the last copy
+// is in the rescue area, whatever this version holds itself: entries whose
+// source is gone or has been cut shorter, and those of tools that prune their
+// own history. The directory stays when one cannot be read or kept.
+async function retireVersionDir(old: string): Promise<void> {
+  const envelope = await readEnvelope(old)
+  if (!envelope) return
+  for (const [provider, meta] of Object.entries(envelope.providers)) {
+    const base = await readIndex(old, meta.index)
+    if (!base) return
+    const last = new Map<string, Array<[string, IndexRow]>>()
+    for (const [path, row] of base.rows) {
+      const durable = meta.durable || isDurableCachedSource(provider, path, (row.flags & ROW_DURABLE) !== 0)
+      const source = durable ? null : await stat(path).catch(() => null)
+      if (!source || source.size < row.fingerprint.sizeBytes) pushTo(last, row.day, [path, row])
+    }
+    const entries: EvictedEntry[] = []
+    for (const [day, rows] of last) {
+      const texts = await readMemberTexts(join(old, base.pieces[day] ?? ''), rows)
+      for (const [path] of rows) {
+        const text = texts.get(path)
+        if (text === undefined) return
+        entries.push({ tool: provider, family: 'session-cache', version: CACHE_VERSION, path, reason: 'superseded', read: () => text })
+      }
+    }
+    if (!await rescueEntries(dirname(old), entries)) return
+  }
+  if ((await readEnvelope(old))?.nonce !== envelope.nonce) return
+  await retryCacheFileMutation(() => rm(old, { recursive: true, force: true }))
 }
 
 // The piece directory is absent/unreadable. Prefer a LOSSLESS re-layout of the
@@ -2320,6 +2499,7 @@ async function migrateMonthShardCache(dir: string): Promise<boolean> {
       await yieldToEventLoop()
     }
     if (await readEnvelope(dir)) throw new Error('another process published first')
+    if (!existsSync(join(v9, ENVELOPE_FILE))) throw new Error('another version moved the shards first')
     const envelope: CacheEnvelope = { version: CACHE_VERSION, complete: prior.complete === true, nonce: randomBytes(8).toString('hex'), providers }
     await writeFileAtomic(join(dir, ENVELOPE_FILE), JSON.stringify(envelope))
   } catch {
@@ -2444,16 +2624,7 @@ async function writeFileAtomic(finalPath: string, payload: string | AsyncIterabl
     await handle.close()
   }
   try {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        await rename(tempPath, finalPath)
-        return
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException).code
-        if ((code !== 'EPERM' && code !== 'EBUSY') || attempt === 2) throw err
-        await new Promise(resolve => { setTimeout(resolve, 10 * (attempt + 1)) })
-      }
-    }
+    await replaceFile(tempPath, finalPath)
   } catch (err) {
     await retryCacheFileMutation(() => unlink(tempPath))
     throw err
@@ -2734,6 +2905,7 @@ function entryContinues(provider: string, before: CachedFile, after: CachedFile 
 
 export async function saveCache(cache: SessionCache, verifyStillOwner?: () => Promise<boolean>): Promise<boolean> {
   const dir = sessionCacheDir()
+  if (copyCutShort) throw new Error('the first copy of the session cache was cut short')
   if (!existsSync(dir)) await mkdir(dir, { recursive: true, mode: 0o700 })
   const state = stateOf(cache)
 
@@ -2914,6 +3086,20 @@ async function fingerprintSqliteFile(dbPath: string): Promise<FileFingerprint | 
   }
 }
 
+// The identity of a file read together with others in its folder, any of which
+// can change alone. A missing one hashes as undefined.
+async function withSiblings(filePath: string, own: { dev: number; ino: number; mtimeMs: number; size: number }, names: string[]): Promise<FileFingerprint> {
+  const siblings = await Promise.all(names.map(name => stat(join(dirname(filePath), name)).catch(() => null)))
+  const hash = createHash('sha256').update(`${own.ino}:${own.mtimeMs}:${own.size}`)
+  for (const sibling of siblings) hash.update(`\0${sibling?.ino}:${sibling?.mtimeMs}:${sibling?.size}`)
+  return {
+    dev: own.dev,
+    ino: parseInt(hash.digest('hex').slice(0, 12), 16),
+    mtimeMs: Math.max(own.mtimeMs, ...siblings.map(sibling => sibling?.mtimeMs ?? 0)),
+    sizeBytes: own.size + siblings.reduce((sum, sibling) => sum + (sibling?.size ?? 0), 0),
+  }
+}
+
 let fingerprintCalls = 0
 export function fingerprintFileCount(): number {
   return fingerprintCalls
@@ -2948,16 +3134,17 @@ export async function fingerprintFile(filePath: string): Promise<FileFingerprint
     // Cline-family tasks key on ui_messages.json, but the model and workspace
     // come from api_conversation_history.json, which can appear or change
     // without ui_messages.json moving. A missing sibling hashes as undefined.
-    if (basename(filePath) === 'ui_messages.json') {
-      const sibling = await stat(join(dirname(filePath), 'api_conversation_history.json')).catch(() => null)
-      const hash = createHash('sha256').update(`${s.ino}:${s.mtimeMs}:${s.size}\0${sibling?.ino}:${sibling?.mtimeMs}:${sibling?.size}`)
-      return {
-        dev: s.dev,
-        ino: parseInt(hash.digest('hex').slice(0, 12), 16),
-        mtimeMs: Math.max(s.mtimeMs, sibling?.mtimeMs ?? 0),
-        sizeBytes: s.size + (sibling?.size ?? 0),
-      }
+    if (basename(filePath) === 'ui_messages.json') return withSiblings(filePath, s, ['api_conversation_history.json'])
+    // An agent-host chat: its title and current state are named in meta.json, and
+    // the CLI's usage record takes its tools and prompts from the database.
+    if (basename(filePath) === 'session.sqlite') return withSiblings(filePath, s, ['session.sqlite-wal', 'meta.json'])
+    // A Grok CLI session: its usage record can get a turn the updates never did, its
+    // title comes later than its first turn, and its helpers' usage is taken off its own.
+    if (basename(filePath) === 'updates.jsonl') {
+      const dir = dirname(filePath)
+      return withSiblings(filePath, s, ['usage.json', 'summary.json', ...grokHelperUpdates(dir).map(path => relative(dir, path))])
     }
+    if (basename(filePath) === 'usage.json') return withSiblings(filePath, s, ['session.sqlite', 'session.sqlite-wal', 'meta.json'])
     // A source path that IS a SQLite database (copilot OTel's agent-traces.db)
     // needs the same WAL fold as the virtual-suffix forms below.
     if (SQLITE_DB_PATH.test(filePath)) return fingerprintSqliteFile(filePath)
@@ -3131,6 +3318,9 @@ export async function cleanupOrphanedTempFiles(): Promise<void> {
         if (now - s.mtimeMs > UNREFERENCED_SHARD_MAX_AGE_MS) await retireOldLayout(old, version, () => rm(old, { recursive: true, force: true }))
       } catch {}
     }
+    for (const other of await otherVersionDirs(dir)) {
+      if (await isOutOfUse(other)) await retireVersionDir(other)
+    }
   }
 
   try {
@@ -3139,6 +3329,7 @@ export async function cleanupOrphanedTempFiles(): Promise<void> {
         await unlinkIfOlderThan(join(dir, entry), TEMP_FILE_MAX_AGE_MS, now)
         continue
       }
+      if (entry === UNUSED_DAYS_FILE) await unlink(join(dir, entry))
       if (!envelope || referenced.has(entry)) continue
       await unlinkIfOlderThan(join(dir, entry), UNREFERENCED_SHARD_MAX_AGE_MS, now)
     }
@@ -3148,14 +3339,13 @@ export async function cleanupOrphanedTempFiles(): Promise<void> {
 // ── Hydration Lock ─────────────────────────────────────────────────────
 //
 // Advisory, cross-process coordination for the expensive cold hydration. When
-// two live processes (e.g. an old launchd menubar and the desktop app) both
+// two live processes of one version (e.g. the menubar and the desktop app) both
 // cold-start against the same cache dir, without this they each parse full
 // history and race their writes. The first to arrive creates the lock and
 // hydrates; a second live process waits for release, then reads the now-warm
 // cache instead of re-parsing. It is strictly an optimization: on any
 // uncertainty we proceed with the parse, so it can never wedge a cold start.
 
-const HYDRATION_LOCK_FILE = 'hydrating.lock'
 const LOCK_FRESH_MS = 15 * 60_000
 const LOCK_WAIT_MAX_MS = 10 * 60_000
 const LOCK_POLL_MS = 250
@@ -3166,7 +3356,7 @@ export type HydrationHandle = { waited: boolean; release: () => Promise<void> }
 const NOOP_HANDLE: HydrationHandle = { waited: false, release: async () => {} }
 
 function lockPath(): string {
-  return join(getCodeburnCacheDir(), HYDRATION_LOCK_FILE)
+  return `${sessionCacheDir()}.hydrating.lock`
 }
 
 // Our own pid never counts as a foreign holder: a same-process lock is either
@@ -3191,9 +3381,9 @@ async function writeOurLock(): Promise<boolean> {
   try {
     const dir = getCodeburnCacheDir()
     if (!existsSync(dir)) await mkdir(dir, { recursive: true })
-    const handle = await open(lockPath(), 'wx', 0o600)
-    try { await handle.writeFile(JSON.stringify({ pid: process.pid, at: Date.now() }), { encoding: 'utf-8' }) }
-    finally { await handle.close() }
+    // Synchronous, so no exit can land between creating the lock and naming its
+    // owner: removeOurLockSync would leave such a lock behind.
+    writeFileSync(lockPath(), JSON.stringify({ pid: process.pid, at: Date.now() }), { flag: 'wx', mode: 0o600 })
     return true
   } catch { return false }
 }
@@ -3214,13 +3404,13 @@ function removeOurLockSync(): void {
   } catch { /* best-effort; nothing to clean or already gone */ }
 }
 
-/** Terminate an interactive CLI after synchronously releasing both cache-lock
+/** Terminate an interactive CLI or a resident reader after synchronously releasing both cache-lock
  * families it can own. The process cannot wait for background parsing to drain,
  * but a direct exit must not make the next launch recover a stale live-pid lock. */
-export function exitAfterCacheCleanup(exitCode: number): never {
+export function exitAfterCacheCleanup(exitCode: number, exit: (code: number) => never = code => process.exit(code)): never {
   releaseOwnedRefreshLocksForExit()
   removeOurLockSync()
-  process.exit(exitCode)
+  exit(exitCode)
 }
 
 // Arm once, only while we hold the lock: on a catchable termination (Ctrl-C, or a

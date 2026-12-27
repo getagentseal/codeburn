@@ -7,7 +7,7 @@ import { ProviderLogo, hasProviderLogo } from '../components/ProviderLogo'
 import { SectionSkeleton } from '../components/Skeleton'
 import type { Section } from '../components/Sidebar'
 import { StaleBanner } from '../components/StaleBanner'
-import { BarNav } from '../components/TopBar'
+import { PageBar } from '../components/PageBar'
 import { usePolled } from '../hooks/usePolled'
 import { localeTag, t } from '../i18n'
 import { formatConverted, formatResetTime } from '../lib/format'
@@ -20,7 +20,7 @@ import type { SettingsPane } from './Settings'
 
 const PROVIDER_ORDER: PlanProvider[] = ['all', 'claude', 'codex', 'cursor', 'grok', 'antigravity']
 
-const PLAN_NAMES: Record<PlanId, string> = {
+export const PLAN_NAMES: Record<PlanId, string> = {
   'claude-pro': 'Claude Pro',
   'claude-max': 'Claude Max',
   'claude-max-5x': 'Claude Max 5x',
@@ -61,7 +61,7 @@ function formatShortDate(value: string | Date): string {
   }).format(date)
 }
 
-function planSummaries(status: StatusJson): JsonPlanSummary[] {
+export function planSummaries(status: StatusJson): JsonPlanSummary[] {
   const plans = status.plans
   if (plans) {
     const ordered = PROVIDER_ORDER.flatMap(provider => {
@@ -153,7 +153,7 @@ export function stabilizeQuota(raw: QuotaProvider[], known: Map<QuotaProvider['p
   return out
 }
 
-function useStableQuota(raw: QuotaProvider[] | null): QuotaProvider[] | null {
+export function useStableQuota(raw: QuotaProvider[] | null): QuotaProvider[] | null {
   const known = useRef(new Map<QuotaProvider['provider'], QuotaKnown>())
   const lastRaw = useRef<QuotaProvider[] | null | undefined>(undefined)
   const stable = useRef<QuotaProvider[] | null>(null)
@@ -188,14 +188,7 @@ export function Plans({ period, refreshToken = 0, userRefreshToken = 0, onNaviga
 
   return (
     <>
-      <div className="bar">
-        <BarNav />
-        <h1 className="t">{t('plans.title')}</h1>
-        <div className="sp" />
-        <button type="button" className="btn btn-s" onClick={() => onNavigate?.('settings', 'plans')}>
-          {t('plans.addPlan')}
-        </button>
-      </div>
+      <PageBar title={t('plans.title')} action={{ label: t('plans.addPlan'), onClick: () => onNavigate?.('settings', 'plans') }} />
       <div className={motionClass('body', 'section-fade')}>
         {budgetReport.data && budgetReport.error && <StaleBanner error={budgetReport.error} />}
         {renderQuota(stableQuota, quota.error, reconnect)}

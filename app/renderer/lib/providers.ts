@@ -92,9 +92,15 @@ export function detectedProviders(current: MenubarPayload['current'] | undefined
     .map(([key, cost]) => ({ id: key, label: providerLabel(key), cost, idle: false }))
 }
 
-/** Title-cases a lowercased provider key from the legacy providers map. */
+/** Cursor and Cursor Agent became Grok Build: the CLI's scan events and positions saved before that still name them. */
+export function toolOf(provider: string): string {
+  return provider === 'cursor' || provider === 'cursor-agent' ? 'grok' : provider
+}
+
+/** Names a provider id the CLI has not named yet. */
 export function providerLabel(provider: string): string {
   if (provider === 'all') return t('shell.provider.all')
+  if (provider === 'grok') return 'Grok Build'
   return provider
     .split(/[-\s]+/)
     .filter(Boolean)

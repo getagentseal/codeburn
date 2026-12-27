@@ -27,6 +27,7 @@ enum ProviderIconCache {
         "codex": "codex",
         "openai": "codex",
         "githubcopilot": "copilot",
+        "grok": "cursor",
         "grokbot": "grok",
         "googlegemini": "gemini",
         "moonshot": "kimi",

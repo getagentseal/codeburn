@@ -1,10 +1,9 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'fs'
-import { join } from 'path'
+import { basename, dirname, join } from 'path'
 import { homedir } from 'os'
 import { getEditorDataDir } from '../editor-data-dir.js'
 
 import { calculateCost, ownValue } from '../models.js'
-import { extractBashCommands } from '../bash-utils.js'
 import { readCachedResults, readFirstSeen, writeCachedResults, writeFirstSeen } from '../cursor-cache.js'
 import { importSource, importSourceParser } from '../cursor-import.js'
 import {
@@ -19,7 +18,9 @@ import {
 } from '../sqlite.js'
 import { estimateTokensFromChars } from '../token-estimate.js'
 import type { DateRange } from '../types.js'
-import type { ProbeRoot, Provider, SessionSource, SessionParser, ParsedProviderCall } from './types.js'
+import { desktopHostRoots, HOST_SESSION_DB, hostCallDetails, hostMetaTitle, hostMetaWorkspace, hostSessionDirs, readHostMeta, readHostSession, requestedEffort, type HostReply, type HostSession, type HostTurn } from './agent-host-session.js'
+import { cursorTool, cursorToolDetails, type CursorTool } from './cursor-tools.js'
+import { NO_FOLDER, type ProbeRoot, type Provider, type SessionSource, type SessionParser, type ParsedProviderCall } from './types.js'
 
 /** Matches cli-date.ts "all" period cap (6 months). */
 const CURSOR_MAX_LOOKBACK_MONTHS = 6
@@ -74,6 +75,7 @@ type BubbleRow = {
 
 type AgentKvRow = {
   role: string | null
+  is_error: number | null
   content: Uint8Array | string | null
   request_id: string | null
   model: string | null
@@ -115,11 +117,18 @@ type WorkspaceMapping = {
 }
 
 const ORPHAN_TAG = '__orphan__'
-// Catch-all project label for composers that did not register against any
-// workspace. When the user has no workspaces at all this is the only label
-// shown, matching the pre-PR `cursor` project so legacy installs are not
-// renamed by the breakdown change.
-const ORPHAN_PROJECT = 'cursor'
+
+/// The folder of a `file://` address; null for one on another machine. Not
+/// fileURLToPath: on Windows it rejects an address without a drive.
+export function folderOfUri(uri: string | null): string | null {
+  if (!uri?.startsWith('file://')) return null
+  try {
+    const { host, pathname } = new URL(uri)
+    return `${host && `//${host}`}${decodeURIComponent(pathname).replace(/^\/(?=[A-Za-z]:)/, '')}`
+  } catch {
+    return null
+  }
+}
 
 function sanitizeWorkspaceUri(uri: string): string {
   // Mirrors Claude's slug convention so two providers reporting the same
@@ -370,7 +379,8 @@ const AGENTKV_QUERY = `
     json_extract(value, '$.role') as role,
     CAST(json_extract(value, '$.content') AS BLOB) as content,
     json_extract(value, '$.providerOptions.cursor.requestId') as request_id,
-    json_extract(value, '$.providerOptions.cursor.modelName') as model
+    json_extract(value, '$.providerOptions.cursor.modelName') as model,
+    json_extract(value, '$.providerOptions.cursor.highLevelToolCallResult.isError') as is_error
   ${AGENTKV_WHERE}
     AND json_valid(value, 10)
   ORDER BY ROWID ASC
@@ -536,8 +546,8 @@ function loadComposerMeta(db: SqliteDatabase): { meta: Map<string, ComposerMeta>
 }
 
 type AgentStream = {
-  tools: string[]
-  bash: string[]
+  tools: CursorTool[]
+  toolErrors: number
   userChars: number
   contextChars: number
   assistantChars: number
@@ -545,8 +555,13 @@ type AgentStream = {
   promptAt: number | null
 }
 
+const streamToolDetails = (stream: AgentStream | undefined) => ({
+  ...cursorToolDetails(stream?.tools ?? []),
+  ...(stream?.toolErrors ? { toolErrors: stream.toolErrors } : {}),
+})
+
 function newAgentStream(): AgentStream {
-  return { tools: [], bash: [], userChars: 0, contextChars: 0, assistantChars: 0, model: null, promptAt: null }
+  return { tools: [], toolErrors: 0, userChars: 0, contextChars: 0, assistantChars: 0, model: null, promptAt: null }
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
@@ -697,7 +712,11 @@ function loadAgentStreams(
       continue
     }
     if (row.role === 'tool') {
-      if (currentRequestId) bucketFor(currentRequestId).contextChars += contentTextLength(blobToText(row.content))
+      if (currentRequestId) {
+        const bucket = bucketFor(currentRequestId)
+        bucket.contextChars += contentTextLength(blobToText(row.content))
+        if (row.is_error) bucket.toolErrors++
+      }
       continue
     }
     if (row.role !== 'assistant' || !currentRequestId) continue
@@ -710,16 +729,11 @@ function loadAgentStreams(
     }
     if (!Array.isArray(content)) continue
     const bucket = bucketFor(currentRequestId)
-    for (const block of content as Array<{ type?: string; text?: unknown; toolName?: unknown; args?: { command?: unknown } }>) {
+    for (const block of content as Array<{ type?: string; text?: unknown; toolName?: unknown; args?: unknown }>) {
       if (block == null || typeof block !== 'object') continue
       if (typeof block.text === 'string') bucket.assistantChars += block.text.length
       if (block.type !== 'tool-call' || typeof block.toolName !== 'string' || !block.toolName) continue
-      // Cursor's terminal tool is 'Shell'; emit the canonical 'Bash' so the
-      // cross-provider tool and command breakdowns merge.
-      bucket.tools.push(block.toolName === 'Shell' ? 'Bash' : block.toolName)
-      if (block.toolName === 'Shell' && typeof block.args?.command === 'string') {
-        bucket.bash.push(...extractBashCommands(block.args.command))
-      }
+      bucket.tools.push(cursorTool(block.toolName, block.args))
     }
   }
   return { byComposer, unjoined, order, malformed }
@@ -914,17 +928,18 @@ function parseBubbles(
         agentTurn = agentStreams.get(conversationId)
         if (agentTurn) toolsAttached.add(conversationId)
       }
+      const agentTools = streamToolDetails(agentTurn)
 
       emit({
         model: modelForDisplay(effectiveModel),
         inputTokens,
         outputTokens,
         costUSD,
+        ...agentTools,
         tools: [
           ...(hasCode ? ['cursor:edit', ...languages.map(l => `lang:${l}`)] : []),
-          ...(agentTurn?.tools ?? []),
+          ...agentTools.tools,
         ],
-        bashCommands: agentTurn?.bash ?? [],
         timestamp: createdAt,
         deduplicationKey: dedupKey,
         userMessage: userText,
@@ -969,8 +984,7 @@ function parseBubbles(
       inputTokens,
       outputTokens,
       costUSD: calculateCost(resolveModel(effectiveModel), inputTokens, outputTokens, 0, 0, 0),
-      tools: stream?.tools ?? [],
-      bashCommands: stream?.bash ?? [],
+      ...streamToolDetails(stream),
       timestamp,
       deduplicationKey: dedupKey,
       userMessage: '',
@@ -1072,8 +1086,7 @@ function parseBubbles(
       inputTokens,
       outputTokens,
       costUSD: calculateCost(resolveModel(stream.model), inputTokens, outputTokens, 0, 0, 0),
-      tools: stream.tools,
-      bashCommands: stream.bash,
+      ...streamToolDetails(stream),
       timestamp: bubbleTime ?? datedAt ?? firstSeen.get(requestId)!,
       deduplicationKey: dedupKey,
       userMessage: '',
@@ -1106,6 +1119,7 @@ function createParser(
       }
 
       const { dbPath, workspaceTag } = decodeSourcePath(source.path)
+      const projectPath = folderOfUri(workspaceTag)
 
       // Decide which composers belong to this source. The workspace map is
       // built once per process from `workspaceStorage/*` and reused across
@@ -1187,16 +1201,180 @@ function createParser(
         }
         if (seenKeys.has(call.deduplicationKey)) continue
         seenKeys.add(call.deduplicationKey)
-        yield call
+        yield { ...call, project: source.project, ...(projectPath ? { projectPath } : {}) }
       }
     },
   }
 }
 
-export function createCursorProvider(dbPathOverride?: string): Provider {
+function fromStateDb<T>(dbPath: string, read: (db: SqliteDatabase) => T): T | undefined {
+  if (!existsSync(dbPath)) return undefined
+  let db: SqliteDatabase | undefined
+  try {
+    db = openDatabase(dbPath)
+    return read(db)
+  } catch (err) {
+    rethrowBusy(err)
+    return undefined
+  } finally {
+    db?.close()
+  }
+}
+
+/// The names Cursor gave these chats. Null while Cursor is writing.
+export function cursorChatNames(chatIds: string[], dbPath = getCursorDbPath()): Map<string, string> | null {
+  try {
+    return fromStateDb(dbPath, db => new Map(chatIds.flatMap((id): Array<[string, string]> => {
+      const [chat] = db.query<{ name: unknown }>("SELECT json_extract(value, '$.name') AS name FROM cursorDiskKV WHERE key = ? AND json_valid(value, 10)", [`composerData:${id}`])
+      return typeof chat?.name === 'string' && chat.name.trim() ? [[id, chat.name]] : []
+    }))) ?? new Map()
+  } catch {
+    return null
+  }
+}
+
+// The requests state.vscdb holds for one chat, or for every chat.
+function requestsIn(db: SqliteDatabase, chatId?: string): Set<string | null> {
+  const prefix = chatId === undefined ? 'bubbleId' : `bubbleId:${chatId}`
+  return new Set(db.query<{ request_id: string | null }>(
+    "SELECT DISTINCT json_extract(value, '$.requestId') AS request_id FROM cursorDiskKV WHERE key >= ? AND key < ? AND json_valid(value, 10)",
+    [`${prefix}:`, `${prefix};`],
+  ).map(row => row.request_id))
+}
+
+let allRequests: { key: string; ids: ReadonlySet<string | null> } | undefined
+
+// Read once per version of the database, and only when a chat is a fork: nothing
+// leads from a request to the chat that made it.
+function everyRequestIn(dbPath: string): ReadonlySet<string | null> {
+  const st = existsSync(dbPath) ? statSync(dbPath) : undefined
+  const key = `${dbPath}:${st?.size}:${st?.mtimeMs}`
+  if (allRequests?.key !== key) allRequests = { key, ids: fromStateDb(dbPath, db => requestsIn(db)) ?? new Set() }
+  return allRequests.ids
+}
+
+// Since its rename to Grok Build (2026-11-30) the desktop app keeps new chats in
+// its agent host's store and copies older ones there; state.vscdb gets neither.
+// A copied chat's earlier turns stay counted from state.vscdb, so its history
+// never moves: only turns made after the copy count here, with the context they
+// added. A fork is a new chat that starts with another's turns, dated before it.
+function turnsMadeInHost(session: HostSession, dbPath: string): { turns: HostTurn[]; countedContext: number } {
+  const { copiedAt, createdAt } = session
+  if (copiedAt !== undefined) {
+    const later = session.turns.filter(turn => turn.at !== undefined && turn.at > copiedAt)
+    const older = later.length === 0 ? undefined : fromStateDb(dbPath, db => ({
+      requests: requestsIn(db, session.id),
+      meter: db.query<{ used: number | null; ctx: number | null }>(
+        "SELECT json_extract(value, '$.promptTokenBreakdown.totalUsedTokens') AS used, json_extract(value, '$.contextTokensUsed') AS ctx FROM cursorDiskKV WHERE key = ? AND json_valid(value, 10)",
+        [`composerData:${session.id}`],
+      )[0],
+    }))
+    return {
+      turns: later.filter(turn => !turn.requestId || !older?.requests.has(turn.requestId)),
+      countedContext: (older?.meter?.used || older?.meter?.ctx) ?? 0,
+    }
+  }
+  // A turn made in the host always has a time, and one copied from the older store may not.
+  const inherited = (turn: HostTurn) => createdAt !== undefined && !(turn.at !== undefined && turn.at >= createdAt)
+  if (!session.turns.some(inherited)) return { turns: session.turns, countedContext: 0 }
+  const counted = everyRequestIn(dbPath)
+  return { turns: session.turns.filter(turn => !inherited(turn) || !turn.requestId || !counted.has(turn.requestId)), countedContext: 0 }
+}
+
+const NO_REPLY: HostReply = { ownStart: false, writtenChars: 0, thinkingChars: 0, tools: [] }
+
+// The host records no token totals, only the chat's messages and the size of its
+// context, so the figures are estimated: what each model call was sent and the
+// text it wrote. One call per model reply.
+function hostSessionCalls(session: HostSession, dbPath: string): ParsedProviderCall[] {
+  const { turns, countedContext } = turnsMadeInHost(session, dbPath)
+  const knownModel = turns.find(turn => turn.model)?.model ?? session.requested?.model ?? null
+  const calls: ParsedProviderCall[] = []
+  // Without the messages, the context counts once, as it does from state.vscdb.
+  const measured = turns.some(turn => turn.replies.some(reply => reply.newTokens !== undefined))
+  const context = Math.max(0, session.contextTokens - countedContext)
+  // On a turn of the chat's own: a fork's first turns are another chat's.
+  const ownTurn = turns.find(turn => turn.replies.length > 0 && (turn.at ?? 0) >= (session.createdAt ?? 0)) ?? turns.find(turn => turn.replies.length > 0)
+  for (const turn of turns) {
+    // A turn that failed before the model answered is one call of no output.
+    const replies = turn.replies.length > 0 ? turn.replies : turn.failure ? [NO_REPLY] : []
+    let model = turn.model ?? knownModel
+    replies.forEach((reply, i) => {
+      model = reply.model ?? model
+      const effort = requestedEffort(session, model ?? undefined)
+      const at = reply.at ?? turn.at ?? session.createdAt
+      if (at === undefined) return
+      const inputTokens = session.contextTokens > 0 && measured ? reply.newTokens ?? 0
+        : i > 0 ? 0 : session.contextTokens === 0 ? estimateTokensFromChars(turn.promptChars) : turn === ownTurn ? context : 0
+      const rereadTokens = reply.rereadTokens ?? 0
+      const outputTokens = estimateTokensFromChars(reply.writtenChars)
+      const reasoningTokens = estimateTokensFromChars(reply.thinkingChars)
+      calls.push({
+        provider: 'cursor',
+        model: modelForDisplay(model),
+        inputTokens,
+        outputTokens,
+        cacheCreationInputTokens: 0,
+        cacheReadInputTokens: rereadTokens,
+        cachedInputTokens: rereadTokens,
+        reasoningTokens,
+        webSearchRequests: 0,
+        costUSD: calculateCost(resolveModel(model), inputTokens, outputTokens + reasoningTokens, 0, rereadTokens, 0),
+        costIsEstimated: true,
+        speed: 'standard',
+        ...hostCallDetails(turn, [reply], { first: i === 0, last: i === replies.length - 1 }),
+        timestamp: new Date(at).toISOString(),
+        // Not named by chat: a fork repeats the turns it started from, and they
+        // are served once, from the oldest chat that still holds them.
+        deduplicationKey: `cursor:host:${turn.requestId ?? `${session.id}:${turn.index}`}:${i}`,
+        turnId: turn.requestId ?? `turn:${turn.index}`,
+        userMessage: i === 0 ? turn.prompt : '',
+        sessionId: session.id,
+        ...(effort ? { effort } : {}),
+        ...(session.branch ? { gitBranch: session.branch } : {}),
+        ...(session.workspace
+          ? { project: folderProject(session.workspace), projectPath: session.workspace, workingDirectory: session.workspace }
+          : { project: NO_FOLDER }),
+      })
+    })
+  }
+  return calls
+}
+
+function createHostSessionParser(source: SessionSource, dbPath: string): SessionParser {
+  return {
+    async *parse(): AsyncGenerator<ParsedProviderCall> {
+      const session = readHostSession(dirname(source.path))
+      if (session) yield* hostSessionCalls(session, dbPath)
+    },
+  }
+}
+
+// Oldest first, so a turn a fork repeats counts in the chat that made it.
+function discoverHostSessions(roots: readonly string[]): SessionSource[] {
+  return hostSessionDirs(roots)
+    .map(dir => ({ dir, meta: readHostMeta(dir) }))
+    .sort((a, b) => Number(a.meta?.createdAtMs ?? 0) - Number(b.meta?.createdAtMs ?? 0))
+    .map(({ dir, meta }) => {
+      const workspace = hostMetaWorkspace(meta)
+      return { path: join(dir, HOST_SESSION_DB), project: workspace ? folderProject(workspace) : NO_FOLDER, provider: 'cursor' }
+    })
+}
+
+// A folder in the form its project name takes from state.vscdb's folder URIs.
+function folderProject(folder: string): string {
+  const path = folder.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, drive: string) => `/${drive.toLowerCase()}:`)
+  return sanitizeWorkspaceUri(`file://${encodeURI(path)}`)
+}
+
+const isHostSource = (path: string) => basename(path) === HOST_SESSION_DB
+
+export function createCursorProvider(dbPathOverride?: string, hostRootsOverride?: string[]): Provider {
+  // A caller that names its own database gets no chats from this machine's store.
+  const hostRoots = () => hostRootsOverride ?? (dbPathOverride ? [] : desktopHostRoots())
   return {
     name: 'cursor',
-    displayName: 'Cursor',
+    displayName: 'Grok Build',
 
     modelDisplayName(model: string): string {
       return ownValue(modelDisplayNames, model) ?? model
@@ -1207,15 +1385,19 @@ export function createCursorProvider(dbPathOverride?: string): Provider {
     },
 
     async probeRoots(): Promise<ProbeRoot[]> {
-      return [{ path: dbPathOverride ?? getCursorDbPath(), label: 'db' }]
+      return [
+        { path: dbPathOverride ?? getCursorDbPath(), label: 'db' },
+        ...hostRoots().map(root => ({ path: join(root, 'sessions'), label: 'agent host chats' })),
+      ]
     },
 
     async discoverSessions(): Promise<SessionSource[]> {
       const imported = importSource('cursor')
       if (!isSqliteAvailable()) return imported
 
+      const hosted = [...discoverHostSessions(hostRoots()), ...imported]
       const dbPath = dbPathOverride ?? getCursorDbPath()
-      if (!existsSync(dbPath)) return imported
+      if (!existsSync(dbPath)) return hosted
 
       const wsMap = loadWorkspaceMap(getCursorWorkspaceStorageDir(dbPath), true)
       const sources: SessionSource[] = []
@@ -1229,19 +1411,29 @@ export function createCursorProvider(dbPathOverride?: string): Provider {
       // Always emit a catch-all source for composers with no workspace
       // mapping. About a third of composers in real-world Cursor installs
       // are unmapped (multi-root workspaces, "no folder open" sessions,
-      // deleted workspaces with surviving global rows). When the user has
-      // no workspaces at all this source captures everything and the
-      // dashboard looks identical to the pre-PR `cursor` project.
+      // deleted workspaces with surviving global rows).
       sources.push({
         path: encodeSourcePath(dbPath, ORPHAN_TAG),
-        project: ORPHAN_PROJECT,
+        project: NO_FOLDER,
         provider: 'cursor',
       })
-      return [...sources, ...imported]
+      return [...sources, ...hosted]
     },
 
     createSessionParser(source: SessionSource, seenKeys: Set<string>): SessionParser {
+      if (isHostSource(source.path)) return createHostSessionParser(source, dbPathOverride ?? getCursorDbPath())
       return importSourceParser(source, seenKeys, 'cursor') ?? createParser(source, seenKeys)
+    },
+
+    sessionTitle(sourcePath: string): string | undefined {
+      return isHostSource(sourcePath) ? hostMetaTitle(readHostMeta(dirname(sourcePath))) : undefined
+    },
+
+    async sessionView(session, stored) {
+      // Today's folder comes first, and its copy of a chat is the one kept up.
+      const dirs = new Map(hostSessionDirs(hostRoots()).reverse().map(dir => [basename(dir), dir]))
+      const { agentHostSessionWhy, readHostChat } = await import('./agent-host-session-why.js')
+      return agentHostSessionWhy(session, stored, id => readHostChat(dirs.get(id)))
     },
   }
 }

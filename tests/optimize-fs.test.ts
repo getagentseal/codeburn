@@ -382,6 +382,16 @@ describe('detectBashBloat', () => {
     expect(finding!.impact).toBe('medium')
   })
 
+  it('names a way to set it that works on this system', () => {
+    delete process.env['BASH_MAX_OUTPUT_LENGTH']
+    const real = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const fixOn = (value: string) => { Object.defineProperty(process, 'platform', { value }); return detectBashBloat()!.fix }
+    try {
+      expect(fixOn('win32')).toMatchObject({ type: 'command', text: 'setx BASH_MAX_OUTPUT_LENGTH 15000' })
+      expect(fixOn('darwin')).toMatchObject({ type: 'paste', text: 'export BASH_MAX_OUTPUT_LENGTH=15000' })
+    } finally { Object.defineProperty(process, 'platform', real) }
+  })
+
   it('does not flag when env var is at recommended 15K', () => {
     process.env['BASH_MAX_OUTPUT_LENGTH'] = '15000'
     expect(detectBashBloat()).toBeNull()

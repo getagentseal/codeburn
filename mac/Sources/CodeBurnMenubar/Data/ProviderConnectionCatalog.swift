@@ -56,7 +56,7 @@ enum ProviderConnectionCatalog {
               [.localAppOrCLI, .oauth, .apiTokenOrCloudCredentials, .cookieOrWebSession], live: true),
         entry("clinepass", "ClinePass", [.automatic, .api, .cli],
               [.localAppOrCLI, .apiTokenOrCloudCredentials], live: true),
-        entry("cursor", "Cursor", [.automatic, .cli, .web], [.localAppOrCLI, .cookieOrWebSession], live: true),
+        entry("cursor", "Grok Build", [.automatic, .cli, .web], [.localAppOrCLI, .cookieOrWebSession], live: true),
         entry("opencode", "OpenCode", [.automatic, .web], [.cookieOrWebSession]),
         entry("opencodego", "OpenCode Go", [.automatic, .api, .web],
               [.localAppOrCLI, .apiTokenOrCloudCredentials, .cookieOrWebSession, .none]),
@@ -120,7 +120,7 @@ enum ProviderConnectionCatalog {
         entry("qoder", "Qoder", [.automatic, .web], [.cookieOrWebSession]),
         entry("stepfun", "StepFun", [.automatic, .web], [.cookieOrWebSession]),
         entry("bedrock", "AWS Bedrock", [.automatic, .api], [.apiTokenOrCloudCredentials]),
-        entry("grok", "Grok", [.automatic, .cli, .oauth],
+        entry("grok", "Grok Build CLI", [.automatic, .cli, .oauth],
               [.localAppOrCLI, .oauth], live: true),
         entry("grokbot", "Grok Bot", [.automatic, .cli], [.localAppOrCLI], live: true),
         entry("groq", "Groq", [.automatic, .web, .api],
@@ -170,6 +170,10 @@ enum ProviderConnectionGuidance {
         // ClinePass rides on the Cline sign-in; there is no ClinePass app.
         if provider.id == "clinepass" {
             return L("Sign in with Cline, or enter a ClinePass API key below, then click Retry.")
+        }
+        // This login is the command line's own; the Grok Build app has another.
+        if provider.id == "grok" {
+            return L("Run `grok login` in your terminal, then click Retry.")
         }
         if methods == [.apiTokenOrCloudCredentials] {
             return L("Enter an API key or token below, then press Save & Connect.")

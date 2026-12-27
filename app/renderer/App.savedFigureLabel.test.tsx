@@ -83,6 +83,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(NOW)
   stored.clear()
+  stored.set('codeburn.design', 'today')
   __resetPolledMemo()
   __resetGeneration()
   stored.set('codeburn.defaultPeriod', '30days')

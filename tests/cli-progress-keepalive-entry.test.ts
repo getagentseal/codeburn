@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
+
+import { sessionCacheDir } from '../src/session-cache.js'
 
 // A one-shot read that waits on another process's cold hydration lock does no
 // parsing yet, and the app watchdogs kill on silence. It must beat anyway.
@@ -12,7 +14,7 @@ describe('one-shot CLI keepalive', () => {
     const home = await mkdtemp(join(tmpdir(), 'cb-entry-keepalive-home-'))
     const cacheDir = await mkdtemp(join(tmpdir(), 'cb-entry-keepalive-cache-'))
     // This test process is alive and is not the child, so the child waits.
-    await writeFile(join(cacheDir, 'hydrating.lock'), JSON.stringify({ pid: process.pid, at: Date.now() }))
+    await writeFile(join(cacheDir, `${basename(sessionCacheDir())}.hydrating.lock`), JSON.stringify({ pid: process.pid, at: Date.now() }))
     const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'status', '--format', 'menubar-json', '--provider', 'claude'], {
       cwd: process.cwd(),
       env: {

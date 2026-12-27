@@ -130,7 +130,8 @@ describe('vercel-gateway end-to-end (parseAllSessions network path)', () => {
     // halves of that round-trip — the total above is the read half, the stored
     // record is the write half.
     const { readdirSync, readFileSync } = await import('node:fs')
-    const cacheRoot = join(cacheDir, 'session-cache.v10')
+    const { sessionCacheDir } = await import('../../src/session-cache.js')
+    const cacheRoot = sessionCacheDir()
     const stored = readdirSync(cacheRoot)
       .map(f => readFileSync(join(cacheRoot, f), 'utf-8'))
       .join('')

@@ -50,3 +50,5 @@ codeburn devices rm <name>      # forget a device
 
 Pairing is PIN-authorized and stays on your local network. You can also discover and pair devices straight from the browser dashboard.
 
+A paired device has 60 seconds to answer, so one with a large history can finish reading it. To change that, set `CODEBURN_PEER_TIMEOUT_MS` (milliseconds) on the machine that runs `codeburn devices` or `codeburn web`.
+

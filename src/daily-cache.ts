@@ -495,14 +495,69 @@ import type { DateRange, ProjectSummary } from './types.js'
 // Astra) and a model whose rate moved are costed at the new list. Only cost
 // moves; call counts are unchanged, so no PENDING_REDERIVE_PROVIDER_VERSIONS
 // entry is needed.
-// v104: Codex turns follow Codex's task ids (a prompt typed while a task runs
+// v104: Claude calls the transcript leaves out (claude-background.ts) add cost
+// and tokens under their own category. Cost only rises; call counts are
+// unchanged, so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+// v105: a Grok Build session is read turn by turn, on the day each turn ran and
+// at the cost Grok recorded, from its session dir or from the background
+// service's record (agent-host/sessions/<uuid>/usage.json). A build before this
+// put a session's usage on its last day, and saw none for one with that record. grok keeps its entry at 65: its log rotates while its session dirs stay,
+// so a day re-derived regardless could fall to the few sessions still on disk.
+// Also v105: chats made in the desktop app since its rename are read from its
+// agent host's store, where a build before this saw none. cursor gets no entry:
+// its calls fall only by the Grok CLI's rows on a synced bill, and a day a bill
+// covers whole is re-derived anyway; one it covers in part keeps those rows.
+// v106: the copy of a Claude message written at auto-compact without its usage no
+// longer replaces the message, so a day's tokens and cost can rise. A copy whose
+// message is in no transcript was a call and is not one now. claude gets no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry: Claude Code deletes old transcripts, so
+// a day re-derived regardless could fall to the few still on disk. A settled day
+// that would lose such a call therefore keeps its old figures.
+// v107: a Kimi Code usage record whose alias no llm.request names takes its
+// model from the kimi-code/<id> alias, and the bare k3.1-pro ids price. Calls
+// on such wires were saved as `kimicode-unknown` at $0, so a settled day
+// holding them understates its Kimi Code cost; the day is re-derived. Only the
+// model row, the cost and the estimated share move; call counts are unchanged,
+// so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+// v108: settled days pick up Pi cache warming and sessions kept in a custom Pi
+// session folder (#1987). Calls only rise, so no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+// v109: a Claude message held by two transcripts could be saved under both when
+// one was read while the other was growing or outside the range, and a prompt
+// read before its reply was merged into the prompt before it. Calls and cost
+// fall, turn counts and categories move. claude gets no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry: Claude Code deletes old transcripts,
+// so a day re-derived regardless could fall to the few still on disk. Recent
+// days are corrected; an older saved day with a repeated message stays as it is.
+// v111: OpenCode and KiloCode turns take their category from the MCP calls made
+// inside code mode, and no longer from built-in tools misread as MCP calls. Only
+// the activity split moves; call counts are unchanged, so no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed. v110 was never used.
+// v112: a Copilot CLI call counts from its own usage record (#2109). A saved day
+// could miss the input of a session that never shut down, hold a shutdown total
+// on top of the calls it sums, or hold a forked session's copied calls again.
+// Calls can fall, so copilot is re-derived once (see
+// PENDING_REDERIVE_PROVIDER_VERSIONS).
+// v113: one empty copy of a Claude message no longer drops all background usage
+// of its session, so a day's tokens and cost can rise. claude gets no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry: Claude Code deletes old transcripts,
+// so a day re-derived regardless could fall to the few still on disk.
+// v114: a Claude message a fork copied counts for the session it was written in,
+// so a day's cost can move from one project to another. Its calls and cost stay,
+// so no PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+// v116: a Cursor or Grok Build session is under the folder it ran in, and under
+// "No folder" when none was recorded, no longer under the last word of a dashed
+// name or the reader's own name. Calls and cost stay, so no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed. v115 was only used by test
+// builds of the usage database.
+// v117: Codex turns follow Codex's task ids (a prompt typed while a task runs
 // starts the next turn), stored prompts leave out the text Codex adds itself,
 // code-mode scripts count the shell commands, edits, MCP calls and plan updates
 // they run, Agent counts spawns only, and input written to a running command is
 // no call of its own. Turn counts, categories, edit turns and one-shot counts
 // move; calls and cost are unchanged, so no PENDING_REDERIVE_PROVIDER_VERSIONS
 // entry is needed.
-export const DAILY_CACHE_VERSION = 104
+export const DAILY_CACHE_VERSION = 117
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
@@ -530,8 +585,9 @@ const PENDING_REDERIVE_PROVIDER_VERSIONS: Readonly<Record<string, number>> = {
   // move one call across midnight. 75: chat sessions that also ran on the
   // agent host are no longer counted from the journal. 79: the transcript of
   // a chat the trace database also holds is no longer an extra call. 86: the
-  // events of one API call are one call.
-  copilot: 86,
+  // events of one API call are one call. 112: a call a forked session copied,
+  // or a store row saved after its shutdown, is no longer counted again.
+  copilot: 112,
   // Codex response records replace stale/zero token_count twins and can
   // legitimately reduce counts as well as recover missing usage. 79: a
   // turn-start rate-limit ping is no longer an estimated call. A day whose
@@ -570,7 +626,9 @@ const PENDING_REDERIVE_PROVIDER_VERSIONS: Readonly<Record<string, number>> = {
   goose: 93,
   // 79: a sessions.db estimate stops counting once the session's metrics land.
   quickdesk: 79,
-  // 83: a fork's copied history is counted once, in its parent.
+  // 83: a fork's copied history is counted once, in its parent. Not raised for
+  // #2016: few saved days hold copies it still missed, and any day whose session
+  // files were partly deleted would fall to the ones left.
   pi: 83,
   omp: 83,
 }
@@ -1302,7 +1360,7 @@ function addSliceIntoDay(day: DailyEntry, provider: string, slice: ProviderDaySl
   }
 }
 
-function addSliceInto(target: ProviderDaySlice, add: ProviderDaySlice): ProviderDaySlice {
+export function addSliceInto(target: ProviderDaySlice, add: ProviderDaySlice): ProviderDaySlice {
   for (const key of ['calls', 'cost', 'savingsUSD', 'sessions', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'editTurns', 'oneShotTurns'] as const) {
     target[key] = (target[key] ?? 0) + (add[key] ?? 0)
   }

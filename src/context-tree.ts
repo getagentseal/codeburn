@@ -5,7 +5,10 @@ import { homedir } from 'os'
 import chalk from 'chalk'
 
 import { readSessionLines, type SessionLine } from './fs-utils.js'
-import { formatTokens } from './format.js'
+import { fileSize, formatTokens } from './format.js'
+import { cleanSessionProjectLabel } from './sessions-report.js'
+import { cut } from './terminal/draw/text.js'
+import { terminalWidth } from './text-table.js'
 import { estimateTokensFromChars } from './token-estimate.js'
 
 // Block token counts are chars/4 estimates; the "context (exact)" line comes
@@ -53,6 +56,9 @@ export type ContextTreeResult = {
   model: string
   compactions: number
   reported: { context: number; window: number | null } | null
+  /// Set when `reported.context` is the tool's own count: what it is made of,
+  /// or empty when the tool kept only the total.
+  parts?: Array<{ label: string; tokens: number; items?: Array<{ label: string; tokens: number }> }>
   effective: ContextSnapshot
   full: ContextSnapshot
 }
@@ -496,7 +502,7 @@ async function listSessionFiles(): Promise<SessionFile[]> {
         files.push({
           filePath: join(root, dir, name),
           sessionId: name.slice(0, -'.jsonl'.length),
-          project: dir.split('-').filter(Boolean).pop() ?? dir,
+          project: cleanSessionProjectLabel(dir),
         })
       }
     }
@@ -514,32 +520,56 @@ async function statRef(file: SessionFile): Promise<SessionRef | null> {
   }
 }
 
+/// The folder a session ran in, as its first lines say. The name of the folder Claude keeps it in can't tell which
+/// dashes were slashes.
+async function withProject(ref: SessionRef): Promise<SessionRef> {
+  try {
+    const cwd = /"cwd":("(?:[^"\\]|\\.)+")/.exec(await readChunk(ref.filePath, 0, TITLE_CHUNK_BYTES))
+    const folder = cwd && (JSON.parse(cwd[1]!) as string).replace(/[\\/]\.claude[\\/]worktrees[\\/].*$/, '').split(/[\\/]/).filter(Boolean).pop()
+    return folder ? { ...ref, project: folder } : ref
+  } catch {
+    return ref
+  }
+}
+
 function newestFirst(refs: Array<SessionRef | null>): SessionRef[] {
   return refs.filter((r): r is SessionRef => r !== null).sort((a, b) => b.mtimeMs - a.mtimeMs)
 }
 
 export async function listRecentSessions(limit = 15): Promise<SessionRef[]> {
   const files = await listSessionFiles()
-  return newestFirst(await Promise.all(files.map(statRef))).slice(0, limit)
+  return Promise.all(newestFirst(await Promise.all(files.map(statRef))).slice(0, limit).map(withProject))
 }
 
 // Id lookups match filenames directly so only the matching files get stated.
 export async function findClaudeSession(idPrefix: string): Promise<SessionRef | null> {
   const matches = (await listSessionFiles()).filter((f) => f.sessionId.startsWith(idPrefix))
-  return newestFirst(await Promise.all(matches.map(statRef)))[0] ?? null
+  const [newest] = newestFirst(await Promise.all(matches.map(statRef)))
+  return newest ? withProject(newest) : null
 }
 
-// Claude Code stores an AI-generated session name as "ai-title" entries (the
-// last one is current; sessions get re-titled) and, in older sessions, as
+// Claude Code stores the name shown in its session list as "custom-title" and an
+// AI-generated one as "ai-title" entries (the last one is current; sessions get
+// re-titled) and, in older sessions, as
 // "summary" entries near the top. Scanning one tail and one head chunk finds
 // it without reading a potentially 100MB transcript.
 const TITLE_CHUNK_BYTES = 262_144
 
-function titleFromChunk(chunk: string): string {
+type Titles = { custom: string; title: string; summary: string }
+
+function titlesFromChunk(chunk: string): Titles {
+  let custom = ''
   let title = ''
   let summary = ''
   for (const line of chunk.split('\n')) {
-    if (line.includes('"type":"ai-title"')) {
+    if (line.includes('"type":"custom-title"')) {
+      try {
+        const t = (JSON.parse(line) as { customTitle?: unknown }).customTitle
+        if (typeof t === 'string' && t.trim()) custom = t
+      } catch {
+        continue
+      }
+    } else if (line.includes('"type":"ai-title"')) {
       try {
         const t = (JSON.parse(line) as { aiTitle?: unknown }).aiTitle
         if (typeof t === 'string' && t) title = t
@@ -555,7 +585,7 @@ function titleFromChunk(chunk: string): string {
       }
     }
   }
-  return title || summary
+  return { custom, title, summary }
 }
 
 export async function readChunk(filePath: string, start: number, length: number): Promise<string> {
@@ -572,15 +602,40 @@ export async function readChunk(filePath: string, start: number, length: number)
 export async function readSessionTitle(ref: SessionRef): Promise<string> {
   try {
     const tailStart = Math.max(0, ref.sizeBytes - TITLE_CHUNK_BYTES)
-    let title = titleFromChunk(await readChunk(ref.filePath, tailStart, TITLE_CHUNK_BYTES))
-    if (!title && tailStart > 0) title = titleFromChunk(await readChunk(ref.filePath, 0, TITLE_CHUNK_BYTES))
-    return title.replace(/\s+/g, ' ').trim()
+    const tail = titlesFromChunk(await readChunk(ref.filePath, tailStart, TITLE_CHUNK_BYTES))
+    // A name somebody gave long ago still counts more than one generated since.
+    const head = !tail.custom && tailStart > 0 ? titlesFromChunk(await readChunk(ref.filePath, 0, TITLE_CHUNK_BYTES)) : tail
+    return (tail.custom || head.custom || tail.title || head.title || tail.summary || head.summary).replace(/\s+/g, ' ').trim()
   } catch {
     return ''
   }
 }
 
-async function resolveSession(arg: string | undefined, provider: 'claude' | 'codex'): Promise<SessionRef | null> {
+export const CONTEXT_PROVIDERS = ['claude', 'codex', 'grok'] as const
+export type ContextProvider = typeof CONTEXT_PROVIDERS[number]
+export const CONTEXT_PROVIDER_LABELS: Record<ContextProvider, string> = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok Build' }
+export const isContextProvider = (value: unknown): value is ContextProvider => CONTEXT_PROVIDERS.includes(value as ContextProvider)
+
+export type ContextSource = {
+  list: (limit: number) => Promise<TitledSessionRef[]>
+  newest: (limit: number) => Promise<SessionRef[]>
+  find: (idPrefix: string) => Promise<SessionRef | null>
+  build: (session: SessionRef) => Promise<ContextTreeResult>
+}
+
+export async function contextSource(provider: ContextProvider): Promise<ContextSource> {
+  if (provider === 'codex') {
+    const codex = await import('./context-tree-codex.js')
+    return { list: codex.listRecentCodexSessions, newest: codex.listRecentCodexSessions, find: codex.findCodexSession, build: codex.buildCodexContextTree }
+  }
+  if (provider === 'grok') {
+    const grok = await import('./context-tree-grok.js')
+    return { list: grok.listRecentGrokSessions, newest: grok.listRecentGrokSessions, find: grok.findGrokSession, build: grok.buildGrokContextTree }
+  }
+  return { list: listRecentTitledSessions, newest: listRecentSessions, find: findClaudeSession, build: buildContextTree }
+}
+
+async function resolveSession(arg: string | undefined, source: ContextSource): Promise<SessionRef | null> {
   if (arg && (arg.endsWith('.jsonl') || arg.includes('/'))) {
     if (!existsSync(arg)) return null
     const info = await stat(arg)
@@ -593,13 +648,7 @@ async function resolveSession(arg: string | undefined, provider: 'claude' | 'cod
       sizeBytes: info.size,
     }
   }
-  if (provider === 'codex') {
-    const codex = await import('./context-tree-codex.js')
-    if (!arg) return (await codex.listRecentCodexSessions(1))[0] ?? null
-    return codex.findCodexSession(arg)
-  }
-  if (!arg) return (await listRecentSessions(1))[0] ?? null
-  return findClaudeSession(arg)
+  return arg ? source.find(arg) : (await source.newest(1))[0] ?? null
 }
 
 function num(n: number): string {
@@ -613,7 +662,7 @@ export function relativeAge(mtimeMs: number): string {
   return `${Math.round(mins / (60 * 24))}d ago`
 }
 
-export type ContextRow = { depth: number; label: string; count: number; tokens: number; bold?: boolean }
+export type ContextRow = { depth: number; label: string; count: number | null; tokens: number; bold?: boolean }
 
 export function snapshotRows(view: ContextSnapshot): ContextRow[] {
   const rows: ContextRow[] = []
@@ -633,17 +682,25 @@ export function snapshotRows(view: ContextSnapshot): ContextRow[] {
   return rows
 }
 
+/// The rows of `parts`, whose count the app does not give.
+export function partRows(parts: NonNullable<ContextTreeResult['parts']>): ContextRow[] {
+  return parts.flatMap(part => [
+    { depth: 0, label: part.label, count: null, tokens: part.tokens, bold: true },
+    ...(part.items ?? []).map(item => ({ depth: 1, label: item.label, count: null, tokens: item.tokens })),
+  ])
+}
+
 function renderRows(rows: ContextRow[]): string[] {
   const leftLen = (r: ContextRow): number => r.depth * 2 + (r.depth > 0 ? 2 : 0) + r.label.length
   const labelWidth = Math.max(...rows.map(leftLen)) + 2
-  const countWidth = Math.max(...rows.map((r) => num(r.count).length)) + 1
+  const countWidth = Math.max(...rows.map((r) => num(r.count ?? 0).length)) + 1
   const tokenWidth = Math.max(...rows.map((r) => num(r.tokens).length))
   return rows.map((r) => {
     const indent = '  '.repeat(r.depth)
     const bullet = r.depth > 0 ? chalk.dim('◦ ') : ''
     const label = r.depth === 0 ? chalk.bold(r.label) : r.label
     const pad = ' '.repeat(labelWidth - leftLen(r))
-    const count = chalk.dim(`${num(r.count)}x`.padStart(countWidth + 1))
+    const count = chalk.dim((r.count === null ? '' : `${num(r.count)}x`).padStart(countWidth + 1))
     const tokens = (r.bold ? chalk.cyan.bold : chalk.cyan)(num(r.tokens).padStart(tokenWidth + 2))
     return `  ${indent}${bullet}${label}${pad}${count}${tokens} ${chalk.dim('tokens')}`
   })
@@ -656,17 +713,16 @@ export function renderContextTree(result: ContextTreeResult, opts: { full?: bool
 
   lines.push('')
   lines.push(`  ${chalk.bold('Context Token Usage')} ${chalk.dim(`(${scopeLabel})`)}`)
-  const sizeMb = (result.session.sizeBytes / 1024 / 1024).toFixed(1)
   const project = result.session.project ? `${result.session.project} · ` : ''
-  lines.push(chalk.dim(`  session ${result.session.sessionId.slice(0, 8)} · ${project}${result.model} · ${relativeAge(result.session.mtimeMs)} · ${sizeMb}MB on disk`))
+  lines.push(chalk.dim(`  session ${result.session.sessionId.slice(0, 8)} · ${project}${result.model} · ${relativeAge(result.session.mtimeMs)} · ${fileSize(result.session.sizeBytes)} on disk`))
   lines.push('')
 
   const masked = Math.max(0, result.full.tokens - result.effective.tokens)
   lines.push(`  messages: ${chalk.bold(num(view.messages))}`)
   lines.push(`  tokens: ${chalk.bold(formatTokens(result.full.tokens))} ${chalk.dim('estimated across the session')}`)
-  if (result.compactions > 0) {
+  if (result.compactions > 0 || masked > 0) {
     const pct = result.full.tokens > 0 ? Math.round((result.effective.tokens / result.full.tokens) * 100) : 0
-    lines.push(`    ${chalk.dim('◦')} ${formatTokens(masked)} ${chalk.dim(`compacted away (${num(result.compactions)} compaction${result.compactions === 1 ? '' : 's'})`)}`)
+    lines.push(`    ${chalk.dim('◦')} ${formatTokens(masked)} ${chalk.dim(result.compactions > 0 ? `compacted away (${num(result.compactions)} compaction${result.compactions === 1 ? '' : 's'})` : 'no longer in the context, since an earlier message was edited')}`)
     lines.push(`    ${chalk.dim('◦')} ${formatTokens(result.effective.tokens)} ${chalk.dim(`effective (${pct}%)`)}`)
   }
   if (result.reported) {
@@ -674,17 +730,23 @@ export function renderContextTree(result: ContextTreeResult, opts: { full?: bool
     const windowPart = window ? ` ${chalk.dim(`of ${formatTokens(window)} window (${Math.round((context / window) * 100)}%)`)}` : ''
     lines.push(`  context (exact, last turn): ${chalk.bold(formatTokens(context))}${windowPart}`)
     const overhead = result.reported.context - result.effective.tokens
-    if (overhead >= 0) {
+    if (overhead >= 0 && !result.parts) {
       lines.push(`    ${chalk.dim('◦')} ${formatTokens(overhead)} ${chalk.dim('system prompt, tools & memory (derived)')}`)
     }
   }
   lines.push('')
 
+  if (result.parts?.length) {
+    lines.push(`  ${chalk.bold('What fills it')} ${chalk.dim('(as the app counts it)')}`)
+    lines.push(...renderRows(partRows(result.parts)))
+    lines.push('')
+    lines.push(`  ${chalk.bold('The messages in it')} ${chalk.dim('(estimated)')}`)
+  }
   lines.push(...renderRows(snapshotRows(view)))
 
   lines.push('')
   lines.push(chalk.dim('  block tokens are estimated (chars/4, images by pixel count, reasoning from per-message usage);'))
-  lines.push(chalk.dim('  "context (exact)" comes from API usage.'))
+  lines.push(chalk.dim(result.parts ? '  "context (exact)" is the app\'s own count, which also covers reasoning kept out of the chat.' : '  "context (exact)" comes from API usage.'))
   if (!opts.full && result.compactions > 0) lines.push(chalk.dim('  showing the live window since the last compaction; use --full for the whole session.'))
   lines.push('')
   return lines.join('\n')
@@ -692,15 +754,19 @@ export function renderContextTree(result: ContextTreeResult, opts: { full?: bool
 
 export type TitledSessionRef = SessionRef & { title: string }
 
-function renderSessionList(refs: TitledSessionRef[], provider: 'claude' | 'codex'): string {
-  const heading = provider === 'codex' ? 'Recent Codex sessions' : 'Recent Claude Code sessions'
-  const hint = provider === 'codex' ? 'codeburn context <id> --provider codex to inspect one' : 'codeburn context <id> to inspect one'
+/// What a row of the list is called: the name its app gave it, else a clear placeholder.
+export function sessionPrimaryLabel(title: string | undefined): string {
+  return title?.trim() || 'untitled session'
+}
+
+function renderSessionList(refs: TitledSessionRef[], provider: ContextProvider): string {
+  const heading = `Recent ${CONTEXT_PROVIDER_LABELS[provider]} sessions`
+  const hint = `codeburn context <id>${provider === 'claude' ? '' : ` --provider ${provider}`} to inspect one`
   const lines = ['', `  ${chalk.bold(heading)}`, '']
   const projectWidth = Math.max(...refs.map((r) => r.project.length))
+  const titleRoom = Math.max(16, Math.min(48, terminalWidth() - projectWidth - 33))
   for (const ref of refs) {
-    const sizeMb = (ref.sizeBytes / 1024 / 1024).toFixed(1).padStart(6)
-    const shortTitle = ref.title.length > 48 ? `${ref.title.slice(0, 47)}…` : ref.title
-    lines.push(`  ${chalk.cyan(ref.sessionId.slice(0, 8))}  ${chalk.dim(`${sizeMb}MB`)}  ${relativeAge(ref.mtimeMs).padStart(7)}  ${chalk.dim(ref.project.padEnd(projectWidth))}  ${shortTitle}`)
+    lines.push(`  ${chalk.cyan(ref.sessionId.slice(0, 8))}  ${chalk.dim(fileSize(ref.sizeBytes).padStart(8))}  ${relativeAge(ref.mtimeMs).padStart(7)}  ${chalk.dim(ref.project.padEnd(projectWidth))}  ${cut(sessionPrimaryLabel(ref.title), titleRoom)}`)
   }
   lines.push('')
   lines.push(chalk.dim(`  ${hint}`))
@@ -718,12 +784,12 @@ export async function runContextCommand(
   sessionArg: string | undefined,
   opts: { list?: boolean; full?: boolean; json?: boolean; provider?: string },
 ): Promise<void> {
-  const provider: 'claude' | 'codex' = opts.provider === 'codex' ? 'codex' : 'claude'
+  const provider = isContextProvider(opts.provider) ? opts.provider : 'claude'
+  const source = await contextSource(provider)
   if (opts.list) {
-    const refs =
-      provider === 'codex' ? await (await import('./context-tree-codex.js')).listRecentCodexSessions(15) : await listRecentTitledSessions(15)
+    const refs = await source.list(15)
     if (refs.length === 0) {
-      console.log(provider === 'codex' ? 'No Codex sessions found.' : 'No Claude Code sessions found.')
+      console.log(`No ${CONTEXT_PROVIDER_LABELS[provider]} sessions found.`)
       return
     }
     if (opts.json) {
@@ -733,14 +799,20 @@ export async function runContextCommand(
     console.log(renderSessionList(refs, provider))
     return
   }
-  const session = await resolveSession(sessionArg, provider)
+  const session = await resolveSession(sessionArg, source)
   if (!session) {
     console.error(sessionArg ? `No ${provider} session matching "${sessionArg}".` : `No ${provider} sessions found.`)
     process.exitCode = 1
     return
   }
-  const result =
-    provider === 'codex' ? await (await import('./context-tree-codex.js')).buildCodexContextTree(session) : await buildContextTree(session)
+  let result: ContextTreeResult
+  try {
+    result = await source.build(session)
+  } catch (err) {
+    console.error(`codeburn: could not read ${CONTEXT_PROVIDER_LABELS[provider]} session ${session.sessionId.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`)
+    process.exitCode = 1
+    return
+  }
   if (opts.json) {
     console.log(JSON.stringify(result, null, 2))
     return

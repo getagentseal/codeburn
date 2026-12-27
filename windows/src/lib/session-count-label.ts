@@ -1,42 +1,20 @@
-/// Display copy for period session counts. Keep in lockstep with
-/// `src/session-count-label.ts`.
+/// How a count of sessions is worded. Keep in step with `src/session-count-label.ts`.
+
+import { formatCount } from './currency'
+import { t } from './i18n'
+
 export type SessionCountBasis = 'identity' | 'partial'
 
-export const SESSION_COUNT_HELP = 'Older session logs may be unavailable.'
-export const COMBINED_SESSION_COUNT_HELP = 'Session identities are unavailable across devices.'
-export const COMBINED_SESSION_COUNT_LABEL = 'Session count unavailable'
+/// Only a count of known sessions is exact; anything else is the least there were.
+export const isExactCount = (basis: SessionCountBasis | undefined): boolean => basis === 'identity'
 
-export function sessionCountIsExact(basis: SessionCountBasis | undefined): boolean {
-  return basis === 'identity'
+export function sessionCount(sessions: number, basis: SessionCountBasis | undefined): string {
+  if (isExactCount(basis)) return sessions === 1 ? t('1 session') : t('%@ sessions', formatCount(sessions))
+  if (sessions <= 0) return t('Session count unavailable')
+  return sessions === 1 ? t('At least 1 session') : t('At least %@ sessions', formatCount(sessions))
 }
 
-export function formatSessionCount(
-  sessions: number,
-  basis: SessionCountBasis | undefined,
-): string {
-  if (!sessionCountIsExact(basis)) {
-    if (sessions <= 0) return 'Session count unavailable'
-    return sessions === 1 ? 'At least 1 session' : `At least ${sessions.toLocaleString('en-US')} sessions`
-  }
-  if (sessions === 1) return '1 session'
-  return `${sessions.toLocaleString('en-US')} sessions`
-}
-
-export function formatCompactSessionCount(
-  sessions: number,
-  basis: SessionCountBasis | undefined,
-): string {
-  if (!sessionCountIsExact(basis)) {
-    if (sessions <= 0) return 'Unavailable'
-    return `≥${sessions.toLocaleString('en-US')} sess`
-  }
-  return `${sessions.toLocaleString('en-US')} sess`
-}
-
-export function formatSessionAveragePlaceholder(): string {
-  return '—'
-}
-
-export function formatCombinedSessionCount(): string {
-  return COMBINED_SESSION_COUNT_LABEL
+export function shortSessionCount(sessions: number, basis: SessionCountBasis | undefined): string {
+  if (isExactCount(basis)) return t('%@ sess', formatCount(sessions))
+  return sessions <= 0 ? t('Unavailable') : t('≥%@ sess', formatCount(sessions))
 }

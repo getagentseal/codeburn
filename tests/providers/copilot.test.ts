@@ -4803,6 +4803,7 @@ describe('copilot deduplication key prefixes (durable-union contract)', () => {
       'copilot-otel:$',                     // agent-traces.db span
       'copilot-store:$:$:${fnv1a64(',       // session-store row + content hash
       'copilot:$:$',                        // CLI per-turn assistant.message
+      'copilot:$:record:$',                 // session.usage_record no message owns; <source sid>:<sequence>:<usage id>
       'copilot:$:shutdown-residual:$:$',    // parser.ts; <model>:<leg epoch ms>
       'copilot:$:shutdown:$:$',             // session.shutdown rollup leg
       'copilot:jb:$:$:$',                   // JetBrains nitrite conversation
@@ -4814,6 +4815,7 @@ describe('copilot deduplication key prefixes (durable-union contract)', () => {
       // remotely would class reconciled output as the rollup it replaces.
       'copilot:$:shutdown',
       'copilot:$:shutdown:',
+      'copilot:$:record:',
     ].sort())
   })
 

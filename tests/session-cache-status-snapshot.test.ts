@@ -15,10 +15,10 @@ import { existsSync } from 'fs'
 import { createHash } from 'crypto'
 import { spawn, spawnSync } from 'child_process'
 import { tmpdir } from 'os'
-import { delimiter, join } from 'path'
+import { basename, delimiter, join } from 'path'
 
 import { acquireCacheRefreshLock } from '../src/cache-refresh-lock.js'
-import { loadStatusSnapshot, saveStatusSnapshot } from '../src/session-cache.js'
+import { loadStatusSnapshot, saveStatusSnapshot, sessionCacheDir } from '../src/session-cache.js'
 import { noonTz } from './fixtures/clock.js'
 
 let TMP_DIR: string
@@ -169,7 +169,7 @@ describe('load-time re-validation mirrors the save gate', () => {
 })
 
 // Post-merge review of PR #999: a `status --format menubar-json --no-optimize`
-// poll that runs while ANOTHER process holds `session-refresh.lock` parses
+// poll that runs while ANOTHER process holds the refresh lock parses
 // read-only and serves a degraded corpus (payload.stale === true), and a later
 // in-process parse — the payload builder's own history re-parse, running after
 // the holder releases — flips the module-level hydration global back to
@@ -297,14 +297,6 @@ describe('degraded read-only parse is never persisted as a status snapshot', () 
       expect(workSourceId).toBeTruthy()
       expect(await snapshotFileNames(cacheDir)).toEqual([])
 
-      // New activity in the SELECTED root that the warm cache has never seen.
-      // A read-only parse has no cache entry for it and must skip it,
-      // under-reporting the totals.
-      await writeFile(
-        join(work, 'projects', 'app', 'w2.jsonl'),
-        [userLine('w2', ts(120_000)), assistantLine('w2', ts(180_000), 'msg-w2')].join('\n') + '\n',
-      )
-
       const args = [
         'status', '--format', 'menubar-json', '--period', 'today', '--provider', 'all',
         '--claude-config-source', workSourceId!,
@@ -315,7 +307,7 @@ describe('degraded read-only parse is never persisted as a status snapshot', () 
       // cache-refresh-lock.test.ts: the pid answers signal 0 and the mtime
       // stays fresh, so the child's primary parse can neither acquire nor
       // take over — it parks in the wait loop.
-      const held = await acquireCacheRefreshLock({ cacheDir })
+      const held = await acquireCacheRefreshLock({ cacheDir, lockFile: `${basename(sessionCacheDir())}.refresh.lock` })
       expect(held.outcome).toBe('acquired')
       if (held.outcome !== 'acquired') return
 
@@ -332,6 +324,14 @@ describe('degraded read-only parse is never persisted as a status snapshot', () 
         // path while leaving the lock free for the payload builder's later
         // history re-parse — the exact PR #999 sequence.
         await delay(warmElapsedMs + 1_500)
+        // New activity in the SELECTED root that the warm cache has never seen,
+        // since the child began: activity from before it is never skipped. A
+        // read-only parse has no cache entry for it and must skip it,
+        // under-reporting the totals.
+        await writeFile(
+          join(work, 'projects', 'app', 'w2.jsonl'),
+          [userLine('w2', ts(120_000)), assistantLine('w2', ts(180_000), 'msg-w2')].join('\n') + '\n',
+        )
         await held.handle.release()
         degraded = await running
       } finally {

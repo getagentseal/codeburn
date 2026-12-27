@@ -130,8 +130,14 @@ void main() {
   }
 
   float dth = (hash(p + 7.77) - 0.5) / 255.0;
+#ifdef LIGHT
+  // The flame itself is black, and the ground shows around it and through the inner one.
+  float body = (1.0 - isOutside) * smoothstep(-1.0, 1.0, dI);
+  gl_FragColor = vec4(min(col * body, body), body);
+#else
   vec3 c = clamp(col + dth, 0.0, 1.0);
   gl_FragColor = vec4(c, max(max(c.r, c.g), c.b));
+#endif
 }
 `
 
@@ -149,6 +155,9 @@ const CORE = [1.0, 0.9, 0.55]
 
 const NOISE = 0.42
 const EASE = 0.14
+const FRAME_MS = 1000 / 60
+// It burns while the history is read, so it draws no more often than it has to.
+const DRAW_MS = 1000 / 30
 
 const DOTS_ACROSS = 46
 // Below about 3 device px per dot the ember grid turns to mush, so the still mark stands in.
@@ -158,7 +167,7 @@ const SRC = 1254
 const C_OUT = 620
 const C_IN = 320
 
-function link(gl: WebGLRenderingContext): WebGLProgram | null {
+function link(gl: WebGLRenderingContext, ground: 'dark' | 'light'): WebGLProgram | null {
   const compile = (t: number, src: string) => {
     const sh = gl.createShader(t)!
     gl.shaderSource(sh, src)
@@ -169,7 +178,7 @@ function link(gl: WebGLRenderingContext): WebGLProgram | null {
   try {
     const prog = gl.createProgram()!
     gl.attachShader(prog, compile(gl.VERTEX_SHADER, VS))
-    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FS))
+    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, ground === 'light' ? `#define LIGHT\n${FS}` : FS))
     gl.linkProgram(prog)
     return prog
   } catch {
@@ -182,10 +191,10 @@ function dotPx(size: number): number {
 }
 
 // The site's flame as it sits untouched: ember dots on rising noise, the lit inner rim and a
-// light sweeping the outline. Transparent where the site paints black, so it is meant for a
-// dark ground. Too small for its dots, or without WebGL, it shows the still mark with the
-// light pulsing instead.
-export function FlameGlow({ size, className = '' }: { size: number; className?: string }) {
+// light sweeping the outline. On a dark ground it is transparent where the site paints black.
+// Too small for its dots, or without WebGL, it shows the still mark with the light pulsing
+// instead.
+export function FlameGlow({ size, className = '', ground = 'dark' }: { size: number; className?: string; ground?: 'dark' | 'light' }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [still, setStill] = useState(() => dotPx(size) < MIN_DOT_PX)
 
@@ -203,7 +212,7 @@ export function FlameGlow({ size, className = '' }: { size: number; className?: 
       canvas.removeEventListener('webglcontextlost', onLost)
       gl.getExtension('WEBGL_lose_context')?.loseContext()
     }
-    const prog = link(gl)
+    const prog = link(gl, ground)
     if (!prog) {
       release()
       setStill(true)
@@ -282,16 +291,21 @@ export function FlameGlow({ size, className = '' }: { size: number; className?: 
       const uLamp = U('uLamp')
 
       const t0 = performance.now()
+      let drawn = -Infinity
       ;(function frame(now: number) {
         if (disposed) return
+        raf = requestAnimationFrame(frame)
+        // Half a frame of slack: the next one can come a little early.
+        if (now - drawn < DRAW_MS - FRAME_MS / 2) return
+        const ease = 1 - (1 - EASE) ** Math.min((now - drawn) / FRAME_MS, 60)
+        drawn = now
         const elapsed = reduce.matches ? 0 : now - t0
         const n = onOutline((elapsed % SWEEP_PERIOD) / SWEEP_PERIOD)
-        lx += (n[0] * px - lx) * EASE
-        ly += (n[1] * px - ly) * EASE
+        lx += (n[0] * px - lx) * ease
+        ly += (n[1] * px - ly) * ease
         gl.uniform1f(uTime, 12 + (elapsed / 1000) % 3600) // wrapped: float precision fades on long-open windows
         gl.uniform2f(uLamp, lx, ly)
         gl.drawArrays(gl.TRIANGLES, 0, 3)
-        raf = requestAnimationFrame(frame)
       })(t0)
     }
     img.src = 'data:image/png;base64,' + SDF_B64
@@ -301,7 +315,7 @@ export function FlameGlow({ size, className = '' }: { size: number; className?: 
       cancelAnimationFrame(raf)
       release()
     }
-  }, [size, still])
+  }, [size, still, ground])
 
   if (still) {
     return (
@@ -312,5 +326,6 @@ export function FlameGlow({ size, className = '' }: { size: number; className?: 
       </div>
     )
   }
-  return <canvas ref={canvasRef} className={className} style={{ display: 'block', width: size, height: size }} aria-hidden="true" />
+  // A context that was let go never comes back, so another ground or size gets a canvas of its own.
+  return <canvas key={`${ground} ${size}`} ref={canvasRef} className={className} style={{ display: 'block', width: size, height: size }} aria-hidden="true" />
 }

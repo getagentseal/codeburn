@@ -6,7 +6,7 @@ struct ProviderStripPagingStateTests {
     @Test("paging changes the viewport without selecting a provider")
     func pagingDoesNotSelect() {
         var state = ProviderStripPagingState(
-            filters: [.all, .claude, .cursor],
+            filters: [.all, .claude, .codex],
             selectedProvider: .all,
             viewportAnchor: .all
         )
@@ -15,8 +15,8 @@ struct ProviderStripPagingStateTests {
         #expect(state.viewportAnchor == .claude)
         #expect(state.selectedProvider == .all)
 
-        #expect(state.move(direction: .forward) == .cursor)
-        #expect(state.viewportAnchor == .cursor)
+        #expect(state.move(direction: .forward) == .codex)
+        #expect(state.viewportAnchor == .codex)
         #expect(state.selectedProvider == .all)
         #expect(!state.canMoveForward)
     }
@@ -24,7 +24,7 @@ struct ProviderStripPagingStateTests {
     @Test("paging clamps a missing anchor to the selected provider")
     func missingAnchorUsesSelection() {
         var state = ProviderStripPagingState(
-            filters: [.all, .claude, .cursor],
+            filters: [.all, .claude, .codex],
             selectedProvider: .claude,
             viewportAnchor: .grok
         )

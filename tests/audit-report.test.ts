@@ -1,6 +1,7 @@
+import stripAnsi from 'strip-ansi'
 import { describe, it, expect } from 'vitest'
 
-import { aggregateAudit } from '../src/audit-report.js'
+import { aggregateAudit, renderAuditTable } from '../src/audit-report.js'
 import { calculateCost } from '../src/models.js'
 import type {
   ProjectSummary,
@@ -72,6 +73,17 @@ function makeProject(calls: ParsedApiCall[]): ProjectSummary {
   }
   return { project: 'p', projectPath: 'p', sessions: [session], totalCostUSD: 0, totalApiCalls: 0 }
 }
+
+describe('renderAuditTable', () => {
+  it('leaves out columns a small window has no room for, and says which', async () => {
+    const rows = await aggregateAudit([makeProject([makeCall({ inputTokens: 1_200_000, outputTokens: 900_000, reasoningTokens: 5, cacheReadInputTokens: 9_000_000, cacheCreationInputTokens: 700_000 }, 12.5, 'claude-opus-4-8')])])
+    expect(renderAuditTable(rows, 200)).toContain('│  Cache wr  │')
+    const narrow = renderAuditTable(rows, 72)
+    expect(narrow).toMatch(/No room for .*Cache wr\. A wider window shows (it|them)\./)
+    expect(narrow).toContain('$12.50')
+    expect(Math.max(...narrow.split('\n').map(line => stripAnsi(line).length))).toBeLessThanOrEqual(72)
+  })
+})
 
 describe('aggregateAudit', () => {
   it('tiers the audit recompute per call, never on the bucket sum (#1076 review blocker)', async () => {

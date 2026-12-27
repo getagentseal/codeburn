@@ -7,6 +7,7 @@ import { ESTIMATED_COST_LEGEND, formatCost, formatTokens, isEstimatedCost, markE
 import { billableOutputTokens, fallbackRawModelDisplayName, getModelRoute, getRouteById, getShortModelName, modelRowKey, resolveCanonicalModelId, routeSuffix, sanitizeModelForDisplay } from './models.js'
 import { classifyPeak, peakBillingKind } from './peak-hours.js'
 import { getProvider } from './providers/index.js'
+import { toolOf } from './tools.js'
 import { CATEGORY_LABELS, type ProjectSummary, type TaskCategory } from './types.js'
 
 export type ModelReportRow = {
@@ -336,8 +337,9 @@ export async function aggregateModels(projects: ProjectSummary[], opts: Aggregat
     const routeId = getRouteById(bucket.route)?.id ?? getModelRoute(bucket.model)?.id ?? null
     const modelDisplayName = sanitizeModelForDisplay(routedDisplayName(meta.formatModel(bucket.model), bucket.model, routeId))
     const canonicalId = modelFoldKey(bucket.model, routeId)
-    const resolvedKey = bucketKey(bucket.provider, canonicalId, null, bucket.category, bucket.agentType)
-    const foldKey = `${bucket.provider} ${canonicalId}`
+    const tool = toolOf(bucket.provider)
+    const resolvedKey = bucketKey(tool, canonicalId, null, bucket.category, bucket.agentType)
+    const foldKey = `${tool} ${canonicalId}`
     const total = bucket.inputTokens + bucket.outputTokens + bucket.cacheWriteTokens + bucket.cacheReadTokens
     // Sum the rated calls and flag the row incomplete when any contributor is
     // unrated — nulling the whole merge would zero a real menubar total.
@@ -370,7 +372,7 @@ export async function aggregateModels(projects: ProjectSummary[], opts: Aggregat
       if (existingRated !== incomingRated || bucketCreditsIncomplete) existing.creditsIncomplete = true
     } else {
       rowsByKey.set(resolvedKey, {
-        provider: bucket.provider,
+        provider: tool,
         providerDisplayName: meta.displayName,
         model: bucket.model,
         modelDisplayName,

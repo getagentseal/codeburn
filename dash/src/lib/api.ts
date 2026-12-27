@@ -51,6 +51,8 @@ export type Current = {
   topActivities: Array<{ name: string; cost: number; turns: number; oneShotRate: number | null }>
   topModels: Array<{ name: string; cost: number; calls: number; savingsUSD: number }>
   providers: Record<string, number>
+  // The same tools with the id `provider=` takes. Absent on older payloads.
+  providerDetails?: Array<{ id: string; label: string; cost: number }>
   topProjects: Array<{ name: string; cost: number; sessions: number; avgCostPerSession?: number; sessionCountBasis?: 'identity' | 'partial' }>
   tools: Array<{ name: string; calls: number }>
   subagents: Array<{ name: string; calls: number; cost: number }>
@@ -104,6 +106,17 @@ declare global {
   }
 }
 
+// A device on a version from before Cursor became Grok Build sends it as separate
+// tools, which would not add up with the others' one.
+export function byTool(providers: Record<string, number>): Record<string, number> {
+  const out: Record<string, number> = {}
+  for (const [name, cost] of Object.entries(providers)) {
+    const tool = name === 'cursor' || name === 'cursor agent' ? 'grok build' : name
+    out[tool] = (out[tool] ?? 0) + cost
+  }
+  return out
+}
+
 // A device may run a different CodeBurn version and send a payload missing
 // fields we treat as required. Fill safe defaults at the boundary so the UI
 // can iterate them without crashing (the alternative is a white screen for an
@@ -149,7 +162,8 @@ function normalizePayload(p?: Payload): Payload | undefined {
       codexCredits: c.codexCredits ?? 0,
       topActivities: c.topActivities ?? [],
       topModels: c.topModels ?? [],
-      providers: c.providers ?? {},
+      providers: byTool(c.providers ?? {}),
+      providerDetails: c.providerDetails,
       topProjects: c.topProjects ?? [],
       tools: c.tools ?? [],
       subagents: c.subagents ?? [],
@@ -240,7 +254,7 @@ export async function pairDevice(d: DiscoveredDevice): Promise<{ ok: boolean; na
   return res.json() as Promise<{ ok: boolean; name?: string; error?: string }>
 }
 
-export type ContextProvider = 'claude' | 'codex'
+export type ContextProvider = 'claude' | 'codex' | 'grok'
 
 export type ContextSessionInfo = {
   provider: ContextProvider
@@ -276,7 +290,7 @@ export type ContextSnapshot = {
   system: BlockStat
 }
 
-export type ContextRow = { depth: number; label: string; count: number; tokens: number; bold?: boolean }
+export type ContextRow = { depth: number; label: string; count: number | null; tokens: number; bold?: boolean }
 
 export type ContextTree = {
   session: { sessionId: string; project: string; mtimeMs: number; sizeBytes: number }
@@ -287,6 +301,8 @@ export type ContextTree = {
   full: ContextSnapshot
   effectiveRows: ContextRow[]
   fullRows: ContextRow[]
+  /** Set when the exact context is the tool's own count: what it is made of, or empty when only the total is kept. */
+  partRows: ContextRow[] | null
 }
 
 export async function fetchContextSessions(provider: ContextProvider): Promise<ContextSessionInfo[]> {

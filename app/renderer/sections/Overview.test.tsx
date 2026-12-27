@@ -186,6 +186,7 @@ function consecutiveDays(now: Date, count: number, cost: (index: number) => numb
 
 describe('Overview', () => {
   beforeEach(() => {
+    localStorage.setItem('codeburn.design', 'today')
     setActiveCurrency({ code: 'USD', symbol: '$', rate: 1 })
     getOverview.mockReset()
     getActReport.mockReset()
@@ -735,10 +736,10 @@ describe('Overview', () => {
     expect(await screen.findByText(/Locate the codeburn CLI/i)).toBeInTheDocument()
   })
 
-  it('shows the Cursor sync line under the hero only for a Cursor filter', async () => {
+  it('shows the Cursor sync line under the hero only for the Grok Build filter', async () => {
     const payload = makePayload(new Date())
     payload.cursorSync = { enabled: true, state: 'error', lastSuccessAt: null, errorCode: 'login', error: 'Cursor login expired, open Cursor to sign in again' }
-    const { container, rerender } = render(<OverviewContent period="30days" provider="cursor" overview={polled(payload)} />)
+    const { container, rerender } = render(<OverviewContent period="30days" provider="grok" overview={polled(payload)} />)
     const line = await screen.findByText('Cursor login expired, open Cursor to sign in again')
     expect(line).toHaveClass('cursor-sync-line', 'warn')
     expect(line.closest('.ov-hero-figures')).not.toBeNull()

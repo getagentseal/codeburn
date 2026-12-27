@@ -127,6 +127,16 @@ describe('Splash', () => {
     expect(document.querySelector('.splash-status-line')?.textContent).toBe('Indexing your usage history…')
   })
 
+  it('shows the three stores of Grok Build as one tool', () => {
+    render(<Splash hasData={false} hasError={false} />)
+    act(() => {
+      progressCb?.({ kind: 'providers', cold: true, providers: ['cursor', 'grok', 'cursor-agent'] })
+      progressCb?.({ kind: 'provider', provider: 'cursor-agent', state: 'start' })
+    })
+    expect([...document.querySelectorAll('.splash-prov')].map(el => el.getAttribute('title'))).toEqual(['Grok Build'])
+    expect(document.querySelector('.splash-status-line')?.textContent).toBe('Indexing Grok Build')
+  })
+
   it('never reveals the indexing status on a warm launch (providers/ticks without cold)', () => {
     render(<Splash hasData={false} hasError={false} />)
     expect(splashEl()).toBeInTheDocument()

@@ -85,7 +85,7 @@ struct CapacityDockTodayTests {
     @Test("One Cursor tile sums the editor and the agent rows the CLI splits it into")
     func tileCoveringSeveralRowsSums() {
         let cursor = CapacityDockProvider(rawValue: "cursor")!
-        #expect(cursor.payloadProviderIDs == ["cursor", "cursor-agent"])
+        #expect(cursor.payloadProviderIDs == ["grok", "cursor", "cursor-agent"])
         // Every other tile stands for exactly one row.
         #expect(CapacityDockProvider.claude.payloadProviderIDs == ["claude"])
         #expect(CapacityDockProvider.kimiCode.payloadProviderIDs == ["kimicode"])
@@ -116,6 +116,25 @@ struct CapacityDockTodayTests {
         #expect(row?.hasUsage == true)
         // The tile keeps its own identity rather than borrowing a row's.
         #expect(row?.id == "cursor")
+    }
+
+    @Test("Both Grok Build logins read the one Grok Build row")
+    func grokBuildTilesShareTheRow() {
+        let store = store(todayPayload(
+            cost: 3,
+            calls: 9,
+            inputTokens: 0,
+            outputTokens: 0,
+            providerDetails: [
+                ProviderDetail(id: "claude", label: "Claude", cost: 1, calls: 4, hasUsage: true),
+                ProviderDetail(id: "grok", label: "Grok Build", cost: 2, calls: 5, hasUsage: true),
+            ]
+        ))
+        for id in ["cursor", "grok"] {
+            #expect(store.capacityDockToday(for: CapacityDockProvider(rawValue: id)!)?.cost == 2)
+        }
+        #expect(CapacityDockProvider(rawValue: "cursor")!.displayName == "Grok Build")
+        #expect(CapacityDockProvider(rawValue: "grok")!.displayName == "Grok Build CLI")
     }
 
     @Test("The Droid tile reads the CLI's droid rows, not its own catalog id")
