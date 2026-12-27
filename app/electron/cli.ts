@@ -721,6 +721,56 @@ function runCli(spec: SpawnSpec, cmdLabel: string, timeoutMs: number, onStderr?:
   })
 }
 
+/** How long the page of a recap may take to open, and how long it can be loaded again after that. */
+const RECAP_OPENS_MS = 60_000
+const RECAP_STAYS_MS = 60 * 60_000
+let recap: ChildProcess | null = null
+
+/** Start `codeburn recap` and give the address of its page, which fills while the history is read. The process
+ *  stays for as long as somebody may look at the page, and takes no slot from the reads of the app. */
+export function startRecap(onBuilt: () => void): Promise<string> {
+  const target = resolveTarget()
+  if (!target) return Promise.reject(new CliError('not-found', 'codeburn CLI not found', notFoundStage()))
+  if (shuttingDown) return Promise.reject(new CliError('nonzero', 'codeburn is shutting down'))
+  const spec = spawnSpecFor(target, ['recap', '--no-open'])
+  return new Promise((resolve, reject) => {
+    const child = spawn(spec.bin, spec.args, { stdio: ['ignore', 'pipe', 'pipe'], ...spawnOptionsFor(spec) })
+    activeChildren.add(child)
+    // One page is enough: a second try ends the one before.
+    if (recap) killGracefully(recap)
+    recap = child
+    let said = '', failure = '', isOpen = false, isBuilt = false
+    const end = () => {
+      killGracefully(child)
+      reject(new CliError('timeout', `codeburn recap did not open within ${RECAP_OPENS_MS}ms`))
+    }
+    let timer = setTimeout(end, RECAP_OPENS_MS)
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+      said += chunk
+      const url = /(http:\/\/127\.0\.0\.1:\d+)\s/.exec(said)?.[1]
+      if (url && !isOpen) {
+        isOpen = true
+        clearTimeout(timer)
+        timer = setTimeout(end, RECAP_STAYS_MS)
+        resolve(url)
+      }
+      if (!isBuilt && said.includes('Ready.')) {
+        isBuilt = true
+        onBuilt()
+      }
+    })
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => { failure = chunk })
+    const gone = (error: CliError) => {
+      clearTimeout(timer)
+      activeChildren.delete(child)
+      if (recap === child) recap = null
+      reject(error)
+    }
+    child.on('error', err => gone(new CliError('not-found', err.message, 'spawn-error')))
+    child.on('close', code => gone(new CliError('nonzero', failure.trim() || `codeburn recap ended with code ${code}`, undefined, String(code))))
+  })
+}
+
 /** Run a one-shot read under the global child cap. A slot grant resumes on a
  * microtask, so terminal shutdown must be checked again immediately before the
  * synchronous spawn call. */

@@ -228,6 +228,14 @@
 "Star on GitHub" = "Star on GitHub";
 "Export" = "Export";
 "Full Report" = "Full Report";
+"Your %@ is ready" = "Your %@ is ready";
+"Your recap is ready" = "Your recap is ready";
+"A short film of your year" = "A short film of your year";
+"A short film of your last 30 days" = "A short film of your last 30 days";
+"Replay recap" = "Replay recap";
+"Opening…" = "Opening…";
+"It didn't open. Try again." = "It didn't open. Try again.";
+"Close" = "Close";
 
 /* MARK: Hero section */
 "%@ call" = "%@ call";

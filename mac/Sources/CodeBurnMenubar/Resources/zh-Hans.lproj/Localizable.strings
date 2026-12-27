@@ -222,6 +222,14 @@
 "Star on GitHub" = "在 GitHub 上点 Star";
 "Export" = "导出";
 "Full Report" = "完整报告";
+"Your %@ is ready" = "您的 %@ 年已准备好";
+"Your recap is ready" = "您的回顾已准备好";
+"A short film of your year" = "您这一年的短片";
+"A short film of your last 30 days" = "您最近 30 天的短片";
+"Replay recap" = "播放回顾";
+"Opening…" = "正在打开…";
+"It didn't open. Try again." = "未能打开，请重试。";
+"Close" = "关闭";
 
 /* MARK: Hero section */
 "%@ call" = "%@ 次调用";

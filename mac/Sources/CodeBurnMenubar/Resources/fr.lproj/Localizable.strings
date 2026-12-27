@@ -221,6 +221,14 @@
 "Star on GitHub" = "Ajouter une étoile sur GitHub";
 "Export" = "Exporter";
 "Full Report" = "Rapport complet";
+"Your %@ is ready" = "Votre %@ est prêt";
+"Your recap is ready" = "Votre récap est prêt";
+"A short film of your year" = "Un court film de votre année";
+"A short film of your last 30 days" = "Un court film de vos 30 derniers jours";
+"Replay recap" = "Revoir le récap";
+"Opening…" = "Ouverture…";
+"It didn't open. Try again." = "Échec de l'ouverture. Réessayez.";
+"Close" = "Fermer";
 
 /* MARK: Hero section */
 "%@ call" = "%@ appel";

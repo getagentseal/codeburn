@@ -478,6 +478,9 @@ final class AppStore {
         cache[menubarStatusKey]?.payload
     }
 
+    /// The recap there is to show. A payload of one tool does not say.
+    var recap: RecapRange? { menubarPayload?.recap ?? todayPayload?.recap }
+
     private var menubarCombinedKey: PayloadCacheKey {
         PayloadCacheKey(scope: .combined, period: menubarPeriod, provider: .all, day: nil, claudeConfigSourceId: selectedClaudeConfigSourceId)
     }

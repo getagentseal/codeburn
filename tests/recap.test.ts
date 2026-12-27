@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { toDateString, type DailyEntry } from '../src/daily-cache.js'
 import { setModelAliases, setPriceOverrides } from '../src/models.js'
-import { buildRecap, recapRange } from '../src/recap.js'
+import { buildRecap, recapOffer, recapRange } from '../src/recap.js'
 import { createRecapServer, RecapProgress } from '../src/recap-page.js'
 import type { ParsedApiCall, ProjectSummary, SessionSummary } from '../src/types.js'
 
@@ -42,6 +42,13 @@ const helper = (id: string, parent: string, times: Date[]) => session(id, [turn(
 const facts = (projects: ProjectSummary[]) => buildRecap(lastDays(30), projects, 'year', NOW)!
 
 describe('the days of a recap', () => {
+  it('are offered from a week on, as the year or the last 30 days', () => {
+    expect(recapOffer([], NOW)).toBeUndefined()
+    expect(recapOffer(lastDays(6), NOW)).toBeUndefined()
+    expect(recapOffer(lastDays(7), NOW)).toEqual({ year: null })
+    expect(recapOffer(lastDays(80), NOW)).toEqual({ year: 2026 })
+  })
+
   it('is the year when there is more than a month of history', () => {
     const recap = buildRecap(lastDays(80), [], 'year', NOW)!
     expect(recap.facts).toMatchObject({ year: 2026, span: 80, days: 80 })
@@ -223,6 +230,7 @@ describe('the page', () => {
     await new Promise<void>(resolve => server!.listen(0, '127.0.0.1', resolve))
     expect(await get('/', '127.0.0.1')).toEqual([200, '<p>recap</p>'])
     expect(await get('/state', '127.0.0.1')).toEqual([200, '{"reading":{"done":0,"total":0,"tools":[]}}'])
+    expect(await get('/?style=city', '127.0.0.1')).toEqual([200, '<p>recap</p>'])
     expect(await get('/', 'evil.example')).toEqual([403, ''])
     expect(await get('/state', 'evil.example')).toEqual([403, ''])
     expect(await get('/other', 'localhost')).toEqual([404, ''])

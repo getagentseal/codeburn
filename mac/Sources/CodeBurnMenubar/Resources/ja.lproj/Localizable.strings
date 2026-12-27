@@ -221,6 +221,14 @@
 "Star on GitHub" = "GitHub でスターを付ける";
 "Export" = "書き出す";
 "Full Report" = "完全なレポート";
+"Your %@ is ready" = "%@ 年のまとめができました";
+"Your recap is ready" = "まとめができました";
+"A short film of your year" = "あなたの 1 年の短い映像";
+"A short film of your last 30 days" = "直近 30 日間の短い映像";
+"Replay recap" = "まとめを再生";
+"Opening…" = "開いています…";
+"It didn't open. Try again." = "開けませんでした。もう一度お試しください。";
+"Close" = "閉じる";
 
 /* MARK: Hero section */
 "%@ call" = "%@回の呼び出し";

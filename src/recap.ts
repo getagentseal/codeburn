@@ -14,6 +14,8 @@ const HALF_HOUR_MS = 30 * 60_000
 const MONTH = 30
 /// How many models, and how many families of the remaining ones, get a colour of their own.
 const BANDS = 3
+/// Fewer days than this are no recap to offer anyone.
+const WEEK = 7
 /// More points than this make the bands too thin to carry a name.
 const POINTS = 12
 const OTHERS = 'Others'
@@ -58,6 +60,12 @@ function recapDates(days: DailyEntry[], period: RecapPeriod, now: Date): string[
   if (dates.length === 0) return []
   const first = dayNumber(dates[0]!)
   return Array.from({ length: spanOf(dates) }, (_, i) => new Date((first + i) * DAY_MS).toISOString().slice(0, 10))
+}
+
+/// The recap there is to offer: the one of `year`, or of the last 30 days (`null`). Nothing where there is too little to look back on.
+export function recapOffer(days: DailyEntry[], now = new Date()): { year: number | null } | undefined {
+  const { length } = recapDates(days, 'year', now)
+  return length < WEEK ? undefined : { year: length > MONTH ? yearOf(now) : null }
 }
 
 /// A name that only this computer knows, such as a private deployment, could tell who the person works for.

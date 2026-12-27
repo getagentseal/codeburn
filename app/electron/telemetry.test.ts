@@ -61,6 +61,17 @@ describe('consent gating', () => {
     expect(posts.length).toBe(0)
   })
 
+  it('keeps what happens while a batch is on its way for the next one', async () => {
+    const { telemetry, fetchFn } = make()
+    telemetry.completeOnboarding(true)
+    telemetry.track('section_view', { section: 'spend' })
+    const sent = telemetry.flush()
+    telemetry.track('section_view', { section: 'models' })
+    expect(await sent).toBe(true)
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+    expect(telemetry.queueLength).toBe(1)
+  })
+
   it('sends after onboarding, and stops (dropping the queue) when disabled', async () => {
     const { telemetry, posts } = make()
     telemetry.completeOnboarding(true)
