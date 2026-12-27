@@ -3,7 +3,7 @@ import { cachedProjectIdentitiesForRange } from './daily-cache.js'
 import { toDateString } from './daily-cache.js'
 import { gitOriginKey } from './git-origin.js'
 import { filterProjectsByName, parseAllSessions } from './parser.js'
-import { inferSessionProvider } from './session-output.js'
+import { sessionTool } from './session-output.js'
 import { behavioralCallCount } from './behavioral-weight.js'
 import { spendProjectIdentity } from './spend-flow.js'
 import type { DateRange, ProjectSummary, SessionSummary } from './types.js'
@@ -152,7 +152,7 @@ function distinctSessionKey(session: SessionSummary): string {
 
 function linkageProvider(session: SessionSummary): string {
   if (session.parentSessionId || session.agentSpawnLinks || session.spawnPrSets) return 'claude'
-  return inferSessionProvider(session)
+  return sessionTool(session)
 }
 
 function emptyTokens(): BranchTokenSplit {

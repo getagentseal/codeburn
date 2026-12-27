@@ -278,6 +278,13 @@ fn roots() -> Vec<Root> {
             .join("ai-tracking")
             .join("ai-code-tracking.db"),
     ));
+    for chats in [
+        home.join(".grok").join("agent-host-daemon"),
+        home.join(".cursor-agents"),
+        home.join(".molten-glass"),
+    ] {
+        roots.push(dir(chats.join("sessions")));
+    }
 
     roots.push(leaf(home.join(".gemini").join("tmp")));
     for flavour in ["antigravity", "antigravity-cli", "antigravity-ide"] {

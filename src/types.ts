@@ -1,3 +1,4 @@
+import type { SavedTotal } from './claude-background.js'
 import type { BillingMode } from './models.js'
 
 export const SPEEDS = ['standard', 'fast', 'flex', 'ultrafast'] as const
@@ -95,6 +96,10 @@ export type JournalEntry = {
   /// carried through compaction and validated at call construction.
   effort?: unknown
   perTurnEffort?: unknown
+  /// Claude Code `cost-state` rows: see claude-background.ts.
+  savedTotal?: SavedTotal
+  /// Claude Code `derived-from` rows: the ids of the sessions this one came from.
+  derivedFrom?: string[]
   [key: string]: unknown
 }
 
@@ -190,6 +195,8 @@ export type ParsedApiCall = {
   generationMs?: number
   /// Copilot CLI: an opaque id of the helper run that made this call.
   helperRun?: string
+  // Copilot CLI: the usage record this call's figures come from.
+  usageRecord?: string
   /// Copilot store rows: the key of the served call this row is the record of.
   twinOf?: string
   /// Supplementary accounting: this call's tokens/cost are real but the call is
@@ -276,6 +283,8 @@ export type TaskCategory =
   | 'conversation'
   | 'brainstorming'
   | 'general'
+  /// Calls Claude Code billed but left out of the transcript. Never a prompt's category.
+  | 'background'
 
 export type ClassifiedTurn = ParsedTurn & {
   category: TaskCategory
@@ -286,6 +295,8 @@ export type ClassifiedTurn = ParsedTurn & {
   /// holds the turn's first call carries the turn's weight; this one only cost
   /// (it reads as no edits and no retries).
   projectContinuation?: boolean
+  /// When a turn that was cut to a period or a filter began: its `timestamp` is then that of the first call left.
+  promptedAt?: string
 }
 
 export type SessionSourceMetadata = {
@@ -353,8 +364,8 @@ export type SessionSummary = {
   /// OMP nested-agent session-header timestamp.
   agentStartedAt?: string
   /// Claude Code only: for a sidechain (subagent) transcript, the id of the
-  /// session that spawned it (the transcript's internal `sessionId`, which is the
-  /// parent, cross-checked against the owning directory). Lets by-PR attribution
+  /// session that spawned it (the one whose folder holds the transcript, else the
+  /// transcript's internal `sessionId`). Lets by-PR attribution
   /// fold this session's spend into the parent turn that launched it. Undefined
   /// for ordinary (non-sidechain) sessions.
   parentSessionId?: string
@@ -404,9 +415,14 @@ export type SessionSummary = {
   /// reference made before the window into its later, in-range, ref-less turns.
   /// Absent when no PR was referenced before the range (or no range filter).
   prRefsAtRangeStart?: string[]
+  /// What the PRs opened or renamed in this session were called, by URL. From the full transcript, like `everHadBranch`.
+  prTitles?: Record<string, string>
   /// Human title from the transcript or the optional Codex session index.
   /// Codex names are refreshed at report time, independently of usage caches.
   title?: string
+  /// First prompt somebody typed, from the full transcript, so a session is called the same in every period.
+  /// Only without a `title`.
+  openingPrompt?: string
   /// True when the session observed a git branch on ANY turn of its FULL
   /// (pre-date-filter) transcript. Set before turns are sliced to a range so the
   /// by-branch report can still tell a branch-bearing Claude session (whose
@@ -438,6 +454,8 @@ export type SessionSummary = {
   /// the source of truth for by-PR subagent folding and are kept populated
   /// independently of this field.
   lineage?: SessionLineage
+  /// The session whose shell command started this one, in another tool or the same. See started-by.ts.
+  startedBy?: string
   /// Codex: the session a user fork was made from. A link only: the fork is a
   /// session of its own and is never folded into that one.
   forkedFrom?: string
@@ -491,4 +509,5 @@ export const CATEGORY_LABELS: Record<TaskCategory, string> = {
   conversation: 'Conversation',
   brainstorming: 'Brainstorming',
   general: 'General',
+  background: 'Background calls',
 }

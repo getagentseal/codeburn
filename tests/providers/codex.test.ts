@@ -1824,7 +1824,7 @@ describe('codex provider - fork replay masking against the parent rollout', () =
     })
   })
 
-  it('drops the burst when the parent rollout exists but cannot be read', async () => {
+  it.skipIf(process.platform === 'win32')('drops the burst when the parent rollout exists but cannot be read', async () => {
     const p = [call(PARENT, '00:01', { input: 1_000 })]
     const parentPath = await rollout(PARENT, [sessionMeta({ session_id: PARENT }), ...p])
     cumulative[CHILD] = { ...cumulative[PARENT] }

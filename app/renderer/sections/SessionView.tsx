@@ -16,15 +16,15 @@ import { codeburn, normalizeCliError } from '../lib/ipc'
 import { added, at, context, formatStepDuration, type ModelStep, offset, type Request, requestsOf, span, storyMarkdown, storyOf, type StoryKind, tookOf, type ToolRef, toolName } from '../lib/story'
 import type { CliError, SessionDrillRow, SessionWhy, WhyAgent, WhyFinding, WhyParts, WhyPrWork, WhyStep, WhyTokens, WhyTurn } from '../lib/types'
 
-/** Claude Code main sessions are `<uuid>.jsonl`, Antigravity conversations `<uuid>.db`, Copilot CLI sessions `<uuid>/events.jsonl` and Codex sessions their session id; `--why` resolves those. */
+/** Claude Code main sessions are `<uuid>.jsonl`, Antigravity conversations `<uuid>.db`, Copilot CLI sessions `<uuid>/events.jsonl` and Codex sessions their session id; `--why` resolves those. Grok Build chats say so themselves, as its older ones cannot be laid out. */
 const CLAUDE_SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 /** An older Codex rollout records no session id, so its file name is the id. */
 const CODEX_ROLLOUT_ID = /^rollout-[0-9T:-]+-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export function hasSessionView(row: SessionDrillRow): boolean {
   if (row.isSidechain) return false
-  if (row.provider === 'codex') return CLAUDE_SESSION_ID.test(row.sessionId) || CODEX_ROLLOUT_ID.test(row.sessionId)
-  return (row.provider === 'claude' || row.provider === 'antigravity' || row.provider === 'copilot') && CLAUDE_SESSION_ID.test(row.sessionId)
+  if (row.provider === 'codex' && CODEX_ROLLOUT_ID.test(row.sessionId)) return true
+  return (row.provider === 'claude' || row.provider === 'antigravity' || row.provider === 'copilot' || row.provider === 'codex' || row.hasView === true) && CLAUDE_SESSION_ID.test(row.sessionId)
 }
 
 const FINDINGS_SHOWN = 5
@@ -139,7 +139,7 @@ function findingCopy(f: WhyFinding, why: SessionWhy): FindingCopy {
           ? t(one('sessions.why.f.carry.paste', f.calls), { chars: f.chars.toLocaleString(), tokens: tok(f.tokens), calls: f.calls })
           : t(one('sessions.why.f.carry.tool', f.calls), { tool: f.tool, chars: f.chars.toLocaleString(), tokens: tok(f.tokens), calls: f.calls }),
         lines: [
-          { text: (f.label ? `“${f.label}”. ` : '') + t(one('sessions.why.f.carry.line', f.calls - 1), { write: formatUsd(f.writeUsd), later: f.calls - 1, read: formatUsd(f.readUsd), amount }) },
+          { text: (f.label ? `“${f.label}”. ` : '') + t(one(f.asInput ? 'sessions.why.f.carry.lineInput' : 'sessions.why.f.carry.line', f.calls - 1), { write: formatUsd(f.writeUsd), later: f.calls - 1, read: formatUsd(f.readUsd), amount }) },
           { text: t('sessions.why.f.carry.lever') },
         ],
       }
@@ -157,6 +157,29 @@ function findingCopy(f: WhyFinding, why: SessionWhy): FindingCopy {
     case 'slowCall':
       return { chip, title: t('sessions.why.f.slowCall.title', { turn: f.turn ?? 0, model: f.model, duration: formatStepDuration(f.timeMs) }), lines: [{ text: t('sessions.why.f.slowCall.line', { tokens: tok(f.outputTokens) }) }] }
   }
+}
+
+const CONTEXT_PARTS = new Set(['system_prompt', 'tools', 'rules', 'skills', 'mcp', 'subagents', 'summarized_conversation', 'conversation'])
+
+function ContextPanel({ context: { used, window, parts } }: { context: NonNullable<SessionWhy['context']> }) {
+  return (
+    <Panel
+      title={t('sessions.why.context.title')}
+      right={window ? t('sessions.why.context.ofWindow', { used: tok(used), window: tok(window), share: pct(used / window) }) : t('sessions.why.context.used', { used: tok(used) })}
+      className="sv-ctx"
+    >
+      {parts.length === 0
+        ? <p className="sv-note">{t('sessions.why.context.noSplit')}</p>
+        : parts.map(p => (
+          <div key={p.id} className="sv-ctx-row">
+            <span>{CONTEXT_PARTS.has(p.id) ? t(`sessions.why.context.part.${p.id}`) : p.label}</span>
+            <i aria-hidden="true"><b style={{ width: `${p.tokens / used * 100}%` }} /></i>
+            <span className="tk">{tok(p.tokens)}</span>
+            <span className="tk">{pct(p.tokens / used)}</span>
+          </div>
+        ))}
+    </Panel>
+  )
 }
 
 function verdict(why: SessionWhy): string {
@@ -544,7 +567,7 @@ function Lifecycle({ h }: { h: WhyAgent }) {
     {
       key: 'handBack', offset: off(h.handedBackAt), body: h.handedBackAt
         ? <><p>{t('sessions.why.agents.report', { tokens: tok(h.reportTokensEst) })}</p>{h.handedBackIn !== null && <p>{t('sessions.why.agents.readIn', { n: h.handedBackIn })}</p>}</>
-        : <p>{t(`sessions.why.agents.noReport.${h.state === 'running' ? 'running' : 'stopped'}`)}</p>,
+        : <p>{t(`sessions.why.agents.noReport.${h.state}`)}</p>,
     },
     {
       key: 'cost', offset: `+${formatStepDuration(tookOf(h))}`, body: (
@@ -602,7 +625,6 @@ function AgentsView({ turn, why, seg }: { turn: WhyTurn; why: SessionWhy; seg: R
           </div>
           {h.task && <p className="sv-ag-task">{h.task}</p>}
           <p className="sv-ag-stats">{statsLine(tookOf(h), h.requests, h.toolCalls, h.tokens, h.cost)}</p>
-          {h.copiedItems ? <p className="sv-ag-copied">{plural('sessions.why.copied', h.copiedItems)}</p> : null}
           <Lifecycle h={h} />
           {open === h.id && (
             <TurnDetail
@@ -804,13 +826,17 @@ export function SessionView({ row, filters, medianCost, onBack }: {
           <span className="sv-figure"><Usd value={why.cost} tokens={{ inputTokens: why.tokens.input, outputTokens: why.tokens.output, cacheReadTokens: why.tokens.cacheRead, cacheWriteTokens: why.tokens.cacheWrite, calls: why.calls }} /></span>
           <span className="sv-figure-sub">
             {t('sessions.why.thisSession')}
+            {why.backgroundCost !== undefined && <> · <span title={t('sessions.why.backgroundTip')}>{t('sessions.why.background', { amount: formatUsd(why.backgroundCost) })}</span></>}
             {why.helperCount > 0 && <> · <b>{plural('sessions.why.plusHelpers', why.helperCount, { amount: formatUsd(why.helperCost) })}</b></>}
           </span>
         </div>
         {Math.abs(why.cost + why.helperCost - row.cost) > 0.005 && <p className="sv-note">{t('sessions.why.periodNote', { amount: formatUsd(row.cost) })}</p>}
         <p className="sv-lead">{verdict(why)}</p>
-        {why.forkedFrom ? <p className="sv-note">{t('sessions.why.forkedFrom', { id: why.forkedFrom.slice(0, 8) })}</p> : null}
-        {why.copiedItems ? <p className="sv-note">{plural('sessions.why.copied', why.copiedItems)}</p> : null}
+        {why.goal && (
+          <p className="sv-note">
+            <b>{t(`sessions.why.goal.status.${why.goal.status}`)}</b> {why.goal.objective} ({t('sessions.why.goal.active', { duration: formatStepDuration(why.goal.activeMs) })}{why.goal.continuations > 0 && `, ${plural('sessions.why.goal.continued', why.goal.continuations)}`})
+          </p>
+        )}
         <div className="sv-kpis">
           <span><b>{why.turns.length}</b> {t(`sessions.why.kpi.prompts.${why.turns.length === 1 ? 'one' : 'other'}`)}{why.turns.length !== ownTurns && <small className="sv-kpi-note">{t('sessions.why.kpi.promptsNote', { turns: ownTurns })}</small>}</span>
           <span><b>{why.calls}</b> {t(`sessions.why.kpi.calls.${why.calls === 1 ? 'one' : 'other'}`)}</span>
@@ -846,6 +872,8 @@ export function SessionView({ row, filters, medianCost, onBack }: {
 
       {why.prWork && (why.prWork.opened.length > 0 || why.prWork.reviewRuns.length > 0) && <PrWorkPanel work={why.prWork} />}
 
+      {why.context && <ContextPanel context={why.context} />}
+
       <Panel title={t('sessions.why.chart.title')} right={t('sessions.why.chart.hint')}>
         <SpendChart why={why} flagged={new Set(byTurn.keys())} selected={openTurn} onSelect={turn => open(turn)} />
       </Panel>
@@ -878,6 +906,8 @@ export function SessionView({ row, filters, medianCost, onBack }: {
                   <span className="sv-tr-time">{clock(turn.ts)}</span>
                   <span className={`sv-tr-prompt${turn.prompt.kind === 'system' ? ' system' : ''}`} title={turn.prompt.text}>
                     {turn.prompt.kind !== 'text' && <span className="k">{t(`sessions.why.prompts.${turn.prompt.kind}`)}</span>}
+                    {turn.mode && <span className="k">{t(`sessions.why.prompts.mode.${turn.mode}`)}</span>}
+                    {turn.attempts !== undefined && <span className="k">{t('sessions.why.prompts.attempts', { count: turn.attempts })}</span>}
                     {turn.prompt.text || t('sessions.why.prompts.empty')}
                   </span>
                   <span className="sv-tr-chips">

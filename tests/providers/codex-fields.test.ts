@@ -3,8 +3,9 @@
 // client. None of it may move calls, tokens or cost.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { appendFile, mkdtemp, mkdir, rm, writeFile } from 'fs/promises'
-import { join } from 'path'
+import { join, resolve } from 'path'
 import { tmpdir } from 'os'
+import { pathToFileURL } from 'url'
 
 import { clearCodexMemCaches, flushCodexCache, withCodexCacheDirectory } from '../../src/codex-cache.js'
 import { createCodexProvider } from '../../src/providers/codex.js'
@@ -113,7 +114,7 @@ describe('codex output outcome', () => {
     expect(codexArgvCommand(['/bin/zsh', '-lc', 'git status'])).toBe('git status')
     expect(codexArgvCommand(['ls', '-la'])).toBe('ls -la')
     expect(codexArgvCommand('x'.repeat(20_000))).toHaveLength(16_000)
-    expect(codexFolderPath('file:///Users/test/other%20dir')).toBe('/Users/test/other dir')
+    expect(codexFolderPath(pathToFileURL('/Users/test/other dir').href)).toBe(resolve('/Users/test/other dir'))
     expect(codexFolderPath('/Users/test/plain')).toBe('/Users/test/plain')
   })
 
@@ -229,7 +230,7 @@ describe('codex tool steps', () => {
       user('check'),
       customCall('exec', 'c1', 'await tools.exec_command({cmd: "make"}); await tools.exec_command({cmd: "ls"})'),
       usage(),
-      item({ type: 'CommandExecution', id: 'x1', command: ['/bin/zsh', '-lc', 'make build'], cwd: 'file:///Users/test/proj/sub', status: 'failed', exit_code: 2, duration: { secs: 1, nanos: 500_000_000 }, source: 'unified_exec_startup' }),
+      item({ type: 'CommandExecution', id: 'x1', command: ['/bin/zsh', '-lc', 'make build'], cwd: pathToFileURL('/Users/test/proj/sub').href, status: 'failed', exit_code: 2, duration: { secs: 1, nanos: 500_000_000 }, source: 'unified_exec_startup' }),
       item({ type: 'CommandExecution', id: 'x2', command: ['/bin/zsh', '-lc', 'ls -la'], cwd: 'file:///Users/test/proj', status: 'completed', exit_code: 0, duration: { secs: 0, nanos: 0 }, source: 'unified_exec_startup' }),
       customOut('c1', [{ type: 'input_text', text: 'ok' }]),
       usage(),
@@ -238,7 +239,7 @@ describe('codex tool steps', () => {
     const calls = await parseAll()
     expect(calls[0]!.tools).toEqual(['Bash', 'Bash'])
     expect(calls[0]!.toolSequence).toEqual([
-      [{ tool: 'Bash', command: 'make build', cwd: '/Users/test/proj/sub' }],
+      [{ tool: 'Bash', command: 'make build', cwd: resolve('/Users/test/proj/sub') }],
       [{ tool: 'Bash', command: 'ls -la' }],
     ])
     expect(calls[0]!.toolSteps![0]).toMatchObject({ cause: 'non-zero exit', exitCode: 2, ms: 1500 })
@@ -707,7 +708,7 @@ describe('codex review fixes', () => {
       customOut('p1', 'ok'),
       customCall('exec', 'c2', 'await tools.exec_command({cmd: "make"})'),
       usage(),
-      item({ type: 'CommandExecution', id: 'z', command: ['/bin/zsh', '-lc', 'make big'], cwd: 'file:///Users/test/other', source: 'unified_exec_startup', status: 'completed', aggregated_output: 'y'.repeat(4_300_000), exit_code: 0 }),
+      item({ type: 'CommandExecution', id: 'z', command: ['/bin/zsh', '-lc', 'make big'], cwd: pathToFileURL('/Users/test/other').href, source: 'unified_exec_startup', status: 'completed', aggregated_output: 'y'.repeat(4_300_000), exit_code: 0 }),
       customOut('c2', [{ type: 'input_text', text: 'ok' }]),
       usage(), taskComplete('t1'),
     ])
@@ -715,7 +716,22 @@ describe('codex review fixes', () => {
     const steps = calls.flatMap(c => c.toolSteps ?? [])
     expect(steps[0]).toMatchObject({ added: 2_200_000, newFiles: 1 })
     const sequence = calls.flatMap(c => (c.toolSequence ?? []).flat())
-    expect(sequence.find(t => t.tool === 'Bash')).toMatchObject({ command: 'make big', cwd: '/Users/test/other' })
+    expect(sequence.find(t => t.tool === 'Bash')).toMatchObject({ command: 'make big', cwd: resolve('/Users/test/other') })
+  })
+
+  it('counts a patch once when the patch event and the file change both record it, in either order', async () => {
+    const changes = { '/Users/test/proj/a.ts': { type: 'update', unified_diff: '@@ -1 +1,2 @@\n-a\n+b\n+c\n' } }
+    const end = (id: string, success: boolean) => JSON.stringify({ type: 'event_msg', timestamp: at(), payload: { type: 'patch_apply_end', call_id: id, success, changes } })
+    const change = (id: string, status: string) => item({ type: 'FileChange', id, status, changes })
+    await writeRollout('a', [
+      meta(), taskStarted('t1'), user('edit'),
+      end('p1', true), change('p1', 'completed'), usage(),
+      change('p2', 'completed'), end('p2', true), usage(),
+      change('p3', 'failed'), end('p3', false), usage(), taskComplete('t1'),
+    ])
+    const calls = await parseAll()
+    expect(calls.map(c => [c.locAdded ?? 0, c.locRemoved ?? 0]).slice(0, 2)).toEqual([[2, 1], [2, 1]])
+    expect(calls[2]!.editFailed).toBe(1)
   })
 
   it('counts no lines for a patch the user declined', async () => {

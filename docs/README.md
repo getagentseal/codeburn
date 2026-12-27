@@ -14,6 +14,7 @@ One line per file in this directory, recursively.
 - [export.md](export.md) — `codeburn export` writes usage to CSV files or one JSON file: options, output names, which period each section covers, every field, and the format versions.
 - [guard.md](guard.md) — Opt-in Claude Code hooks that watch session cost while you work: soft cap, hard cap, checkpoint nudge, session openers.
 - [how-it-works.md](how-it-works.md) — Pricing, task categories, breakdowns, one-shot rate, per-tool data locations and parsing, and how to read the dashboard.
+- [lines.md](lines.md): `codeburn lines` counts how many of the lines your sessions committed are still on main, by month.
 - [mcp.md](mcp.md) — `codeburn mcp` runs a local MCP server over stdio so an AI agent can ask about your usage and savings mid-conversation.
 - [menubar.md](menubar.md) — The macOS menu bar app, Windows tray app (with WSL discovery), and Linux GNOME Shell extension.
 - [optimize.md](optimize.md) — `codeburn optimize` scans your Claude Code sessions and your `~/.claude/` setup, reports what is costing tokens without earning them, and grades the setup A to F.
@@ -45,15 +46,15 @@ One line per file in this directory, recursively.
 - [providers/codex.md](providers/codex.md) — OpenAI Codex CLI.
 - [providers/copilot.md](providers/copilot.md) — GitHub Copilot Chat (CLI, VS Code core chat sessions, VS Code extension transcripts, and JetBrains IDE sessions).
 - [providers/crush.md](providers/crush.md) — Charmbracelet's Crush TUI coding agent.
-- [providers/cursor-agent.md](providers/cursor-agent.md) — Cursor's background agent transcripts (separate from the regular chat).
-- [providers/cursor.md](providers/cursor.md) — Cursor IDE chat history.
+- [providers/cursor-agent.md](providers/cursor-agent.md) — the `cursor-agent` transcripts of Grok Build (Cursor until 2026-11-30).
+- [providers/cursor.md](providers/cursor.md) — the chats of the Grok Build desktop app (Cursor until 2026-11-30).
 - [providers/devin.md](providers/devin.md) — Cognition Devin CLI local usage tracking.
 - [providers/droid.md](providers/droid.md) — Factory's Droid CLI.
 - [providers/dsh.md](providers/dsh.md) — DeepSeek's open-source agent harness (`dsh`, npm `@deepseek-ai/dsh`).
 - [providers/forge.md](providers/forge.md) — Forge agent CLI.
 - [providers/gemini.md](providers/gemini.md) — Google Gemini CLI.
 - [providers/goose.md](providers/goose.md) — Block's Goose CLI.
-- [providers/grok.md](providers/grok.md) — Grok Build, xAI's coding CLI.
+- [providers/grok.md](providers/grok.md) — the `grok` command line of Grok Build, and how its three readers show as one tool.
 - [providers/hermes.md](providers/hermes.md) — Hermes Agent CLI profiles.
 - [providers/ibm-bob.md](providers/ibm-bob.md) — IBM Bob IDE task history.
 - [providers/kilo-code.md](providers/kilo-code.md) — KiloCode VS Code extension.

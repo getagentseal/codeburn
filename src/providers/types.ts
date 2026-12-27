@@ -3,6 +3,9 @@ import type { CachedFile } from '../session-cache.js'
 import type { SessionWhy } from '../session-why.js'
 import type { CallFailure, DateRange, LimitHit, SessionSummary, ToolCall, ToolStep } from '../types.js'
 
+/// The project of a session whose tool recorded no folder for it.
+export const NO_FOLDER = 'No folder'
+
 export type SessionSource = {
   path: string
   project: string
@@ -31,6 +34,11 @@ export type SessionSource = {
   // estimates are superseded once metrics land). Orphan handling still
   // follows the provider.
   durable?: boolean
+  // Providers that pack many logical sessions into one physical file can pin
+  // each session's cache identity to a row-level version. The file's mtime
+  // then cannot invalidate every session when any one of them is written, and
+  // the date floor judges this session by its own clock instead of the file's.
+  sourceVersion?: number
 }
 
 // Thrown by a parser whose source is temporarily unreadable (a network fetch
@@ -123,6 +131,12 @@ export type ParsedProviderCall = {
   // Copilot CLI and Codex helper calls: an opaque id of the helper run that
   // made the call.
   helperRun?: string
+  // Copilot CLI: the session.usage_record this call's usage comes from, named
+  // alike in every session that holds a copy of it.
+  usageRecord?: string
+  // Copilot CLI: a shutdown rollup of a run without usage records, in a session
+  // that had them before.
+  olderRun?: true
   // Codex: on a task's first call, how long the task ran and how long its
   // first token took, as recorded.
   taskMs?: number
@@ -243,7 +257,8 @@ export type Provider = {
   // holds. The serve step drops them before counting.
   copiedCallKeys?(files: ReadonlyArray<[string, CachedFile]>): Set<string>
   // Optional: the session view (`sessions --id <id> --why`) of one stored
-  // session, built from stored data only. `stored` is every stored session of
-  // this provider.
-  sessionView?(session: SessionSummary, stored: SessionSummary[]): Promise<SessionWhy>
+  // session, built from stored data; one whose own files hold more may add it.
+  // `stored` is every stored session of this provider. Null when what is stored
+  // cannot be laid out.
+  sessionView?(session: SessionSummary, stored: SessionSummary[]): Promise<SessionWhy | null>
 }

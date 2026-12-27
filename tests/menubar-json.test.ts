@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { buildMenubarPayload, type CombinedUsage, type LocalModelSavings, type PeriodData, type ProviderCost } from '../src/menubar-json.js'
 import { getShortModelName } from '../src/models.js'
-import type { OptimizeResult } from '../src/optimize.js'
+import type { FindingId, OptimizeResult } from '../src/optimize.js'
 
 function emptyPeriod(label: string): PeriodData {
   return {
@@ -381,6 +381,26 @@ describe('buildMenubarPayload', () => {
     expect(payload.optimize.topFindings[0].title).toBe('F0')
     expect(payload.optimize.topFindings[0].savingsUSD).toBeCloseTo(1000 * 0.00002)
     expect(payload.optimize.savingsUSD).toBeCloseTo(15 * 1000 * 0.00002)
+
+    // The one with the largest saving is sent however far down it is.
+    const late = findings.map((finding, i) => ({ ...finding, id: `f${i}` as FindingId, savingsUSD: i === 13 ? 9 : 1 }))
+    const sent = buildMenubarPayload(emptyPeriod('Today'), [], { ...optimize, findings: late }).optimize.topFindings
+    expect(sent.map(finding => finding.id)).toEqual(['f0', 'f1', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7', 'f8', 'f13'])
+
+    // Two findings in one session that cost less than they say together.
+    const twice = findings.slice(0, 2).map(finding => ({ ...finding, savingsUSD: 2, sessions: [{ project: 'app', sessionId: 's1', usd: 2, cost: 3 }] }))
+    const both = buildMenubarPayload(emptyPeriod('Today'), [], { ...optimize, findings: twice }).optimize
+    expect([both.savingsUSD, ...both.topFindings.map(finding => finding.savingsUSD)]).toEqual([3, 2, 2])
+  })
+
+  it('keeps the sentences of an explanation and drops the sessions it lists by folder and id', () => {
+    const explain = (explanation: string) => buildMenubarPayload(emptyPeriod('Today'), [], {
+      findings: [{ title: 'F', explanation, impact: 'low', tokensSaved: 1, fix: { type: 'paste', label: '', text: '' } }],
+      costRate: 0.00002, healthScore: 60, healthGrade: 'C',
+    }).optimize.topFindings[0]!.explanation
+    expect(explain('Sessions costing more than 2x their average: -w-my-api/1a2b on 2026-12-22: $9.24 (2.2x avg); w-site/ses_9 on 2026-12-21: $3.00 (2.1x avg); +2 more. These come from broad prompts. Split them.')).toBe('Sessions costing more than 2x their average. These come from broad prompts. Split them.')
+    expect(explain('These sessions read less than 80% from the cache: -w-api/1a2b (Claude): 58.2% of 6.9M input. Low rates come from switching models.')).toBe('These sessions read less than 80% from the cache. Low rates come from switching models.')
+    expect(explain('In ~/.claude/skills/ but not invoked this period: api-docs, k8s-deploy. Each adds ~80 tokens.')).toBe('In ~/.claude/skills/ but not invoked this period: api-docs, k8s-deploy. Each adds ~80 tokens.')
   })
 
   it('maps providers into a lowercased display-name dict inside the current-period block', () => {

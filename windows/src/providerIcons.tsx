@@ -56,7 +56,7 @@ const GLYPHS: Record<string, Glyph> = {
       'M47.6233 90.0215L54.2478 80.6157C55.2592 79.1492 56.9785 78.2389 58.799 78.2389H94.6524V90.0215H47.6233Z',
     ],
   },
-  grok: {
+  grokbot: {
     viewBox: '0 0 24 24',
     d: 'M9.27 15.29l7.978-5.897c.391-.29.95-.177 1.137.272.98 2.369.542 5.215-1.41 7.169-1.951 1.954-4.667 2.382-7.149 1.406l-2.711 1.257c3.889 2.661 8.611 2.003 11.562-.953 2.341-2.344 3.066-5.539 2.388-8.42l.006.007c-.983-4.232.242-5.924 2.75-9.383.06-.082.12-.164.179-.248l-3.301 3.305v-.01L9.267 15.292M7.623 16.723c-2.792-2.67-2.31-6.801.071-9.184 1.761-1.763 4.647-2.483 7.166-1.425l2.705-1.25a7.808 7.808 0 00-1.829-1A8.975 8.975 0 005.984 5.83c-2.533 2.536-3.33 6.436-1.962 9.764 1.022 2.487-.653 4.246-2.34 6.022-.599.63-1.199 1.259-1.682 1.925l7.62-6.815',
   },
@@ -121,6 +121,7 @@ const ALIASES: Record<string, string> = {
 
   kimicode: 'kimi',
   'cursor-agent': 'cursor',
+  grok: 'cursor',
   droid: 'factory',
   qwen: 'qwencloud',
 }
@@ -212,4 +213,44 @@ export function ProviderGlyph({ id, size }: { id: string; size: number }) {
       ))}
     </svg>
   )
+}
+
+/// The brand colours, from ProviderFilter.color in mac/.../Views/AgentTabStrip.swift, by the
+/// CLI's provider id.
+const PROVIDER_COLORS: Record<string, string> = {
+  all: '#C9521D',
+  claude: '#C9521D',
+  cline: '#238A7E',
+  codewhale: '#38BDF8',
+  'command-code': '#10B981',
+  codex: '#4A7D5C',
+  cursor: '#3F6B8C',
+  'cursor-agent': '#4EC9B0',
+  copilot: '#6D8FA6',
+  devin: '#25A08D',
+  droid: '#7C3AED',
+  gemini: '#4485F4',
+  'ibm-bob': '#0F62FE',
+  'kilo-code': '#009688',
+  kiro: '#4A9EC4',
+  kimi: '#A4C639',
+  kimicode: '#A3E635',
+  'lingtai-tui': '#22A7A0',
+  openclaw: '#DA7056',
+  openclaude: '#C2416B',
+  opencode: '#5B835B',
+  pi: '#B26B3D',
+  qwen: '#615EEB',
+  omp: '#8B5CB0',
+  amp: '#3A3A3C',
+  crush: '#E06C9F',
+  antigravity: '#FF7A45',
+  goose: '#B78D52',
+  grok: '#8E8E93',
+  hermes: '#C7523E',
+  zcode: '#526ED6',
+}
+
+export function providerColor(id: string): string {
+  return PROVIDER_COLORS[id] ?? 'var(--label-3)'
 }

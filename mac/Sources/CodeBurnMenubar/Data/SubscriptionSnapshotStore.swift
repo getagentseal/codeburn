@@ -25,41 +25,71 @@ private actor SnapshotLock {
 
 enum SubscriptionSnapshotStore {
     /// Append a snapshot. Auto-prunes entries older than 30 days. Idempotent: if a snapshot
-    /// with the same windowKey + resetsAt already exists, only update percent if new is higher
+    /// of the same windowKey and cycle already exists, only update percent if new is higher
     /// (so "final" reading near reset is preserved).
     static func record(_ snapshot: SubscriptionSnapshot) async {
         await SnapshotLock.shared.run {
             do {
-                var all = loadAll()
-                let key = "\(snapshot.windowKey)|\(snapshot.resetsAt.timeIntervalSince1970)"
-                if let idx = all.firstIndex(where: { "\($0.windowKey)|\($0.resetsAt.timeIntervalSince1970)" == key }) {
-                    if snapshot.percent > all[idx].percent {
-                        all[idx] = snapshot
-                    }
-                } else {
-                    all.append(snapshot)
-                }
-                let cutoff = Date().addingTimeInterval(-pruneOlderThanSeconds)
-                all = all.filter { $0.capturedAt >= cutoff }
-                try save(all)
+                try save(merging(snapshot, into: loadAll()))
             } catch {
                 NSLog("CodeBurn: snapshot record failed: \(error)")
             }
         }
     }
 
+    /// Claude's `resets_at` carries microseconds that change from one response to the next
+    /// (`…T06:59:59.599658+00:00`, then `…T06:59:59.457220+00:00`), sometimes across a whole
+    /// second, and the file keeps whole seconds, so readings of one cycle almost never share an
+    /// exact `resetsAt`. Resets this close together are one cycle.
+    static func sameCycle(_ a: Date, _ b: Date) -> Bool {
+        abs(a.timeIntervalSince(b)) <= QuotaPace.sameCycleTolerance
+    }
+
+    /// The file contents after recording `snapshot`: folded into the entry of its cycle when
+    /// there is one, appended otherwise, then pruned.
+    static func merging(
+        _ snapshot: SubscriptionSnapshot,
+        into existing: [SubscriptionSnapshot],
+        now: Date = Date()
+    ) -> [SubscriptionSnapshot] {
+        var all = existing
+        if let idx = all.firstIndex(where: {
+            $0.windowKey == snapshot.windowKey && sameCycle($0.resetsAt, snapshot.resetsAt)
+        }) {
+            if snapshot.percent > all[idx].percent {
+                all[idx] = snapshot
+            }
+        } else {
+            all.append(snapshot)
+        }
+        let cutoff = now.addingTimeInterval(-pruneOlderThanSeconds)
+        return all.filter { $0.capturedAt >= cutoff }
+    }
+
     /// Returns the final percent of the immediately-prior cycle for this window, or nil if no
-    /// prior data is available. Logic: among snapshots whose resetsAt < currentResetsAt, pick
-    /// the group with the largest resetsAt (most recent prior cycle), then return the max
-    /// percent in that group (the closest-to-final reading we have).
+    /// prior data is available. Logic: among snapshots of earlier cycles, pick the most recent
+    /// cycle, then return the max percent in it (the closest-to-final reading we have).
     static func previousWindowFinal(windowKey: String, currentResetsAt: Date) async -> Double? {
         await SnapshotLock.shared.run {
-            let all = loadAll()
-            let priors = all.filter { $0.windowKey == windowKey && $0.resetsAt < currentResetsAt }
-            guard let mostRecentPriorReset = priors.map({ $0.resetsAt }).max() else { return nil }
-            let priorWindow = priors.filter { $0.resetsAt == mostRecentPriorReset }
-            return priorWindow.map(\.percent).max()
+            priorCycleFinal(in: loadAll(), windowKey: windowKey, currentResetsAt: currentResetsAt)
         }
+    }
+
+    /// Pure core of `previousWindowFinal`. Resets within `sameCycle` of each other are one
+    /// cycle, so an earlier reading of the current cycle is never taken for the prior one.
+    static func priorCycleFinal(
+        in all: [SubscriptionSnapshot],
+        windowKey: String,
+        currentResetsAt: Date
+    ) -> Double? {
+        let priors = all.filter {
+            $0.windowKey == windowKey
+                && $0.resetsAt < currentResetsAt
+                && !sameCycle($0.resetsAt, currentResetsAt)
+        }
+        guard let mostRecentPriorReset = priors.map({ $0.resetsAt }).max() else { return nil }
+        let priorWindow = priors.filter { sameCycle($0.resetsAt, mostRecentPriorReset) }
+        return priorWindow.map(\.percent).max()
     }
 
     /// Return all snapshots for a given window key, useful for capacity estimation.

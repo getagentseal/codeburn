@@ -6,12 +6,14 @@ import { t } from '../i18n'
 import { codeburn } from '../lib/ipc'
 import { DUR, useExitAnimation } from '../lib/motion'
 import { isIdeHost } from '../lib/platform'
+import { useDesign } from '../next/design'
+import { First, type FirstProps } from '../next/first/First'
 import { SOCIALS } from './AboutModal'
 import { Splash } from './Splash'
 
 const LAUNCH_COUNT_KEY = 'codeburn.launchCount'
 const DONE_KEY = 'codeburn.starNudgeDone'
-const REPO_URL = 'https://github.com/getagentseal/codeburn'
+export const REPO_URL = 'https://github.com/getagentseal/codeburn'
 const GITHUB_MARK = SOCIALS.find(social => social.label === 'GitHub')?.icon
 
 function read(key: string): string | null {
@@ -26,26 +28,33 @@ export function countLaunch(): void {
   write(LAUNCH_COUNT_KEY, String((Number(read(LAUNCH_COUNT_KEY)) || 0) + 1))
 }
 
+export function starNudgeDue(): boolean {
+  return !isIdeHost() && read(DONE_KEY) !== '1' && (Number(read(LAUNCH_COUNT_KEY)) || 0) >= 3
+}
+
+export function finishStarNudge(): void {
+  write(DONE_KEY, '1')
+}
+
 export function StarNudge() {
-  const [hidden, setHidden] = useState(() => isIdeHost() || read(DONE_KEY) === '1' || (Number(read(LAUNCH_COUNT_KEY)) || 0) < 3)
+  const [hidden, setHidden] = useState(() => !starNudgeDue())
   return hidden ? null : <StarNudgeDialog onClose={() => setHidden(true)} />
 }
 
-export function SplashThenNudge({ hasData, hasError }: { hasData: boolean; hasError: boolean }) {
+/** What covers the window until there is something to show. Once it is gone it
+ *  stays gone, also when the design is changed in the running app. */
+export function SplashThenNudge({ hasData, hasError, first }: { hasData: boolean; hasError: boolean; first: Pick<FirstProps, 'tools' | 'slow' | 'onRetry'> }) {
+  const next = useDesign() === 'next'
   const [splashDone, setSplashDone] = useState(false)
   const onDone = useCallback(() => setSplashDone(true), [])
-  return (
-    <>
-      <Splash hasData={hasData} hasError={hasError} onDone={onDone} />
-      {splashDone ? <StarNudge /> : null}
-    </>
-  )
+  if (next) return <First {...first} ready={hasData || hasError} over={splashDone} onOver={onDone} />
+  return splashDone ? <StarNudge /> : <Splash hasData={hasData} hasError={hasError} onDone={onDone} />
 }
 
 function StarNudgeDialog({ onClose }: { onClose: () => void }) {
   const { closing, beginExit } = useExitAnimation(onClose, DUR.base, 'star')
   const done = () => {
-    write(DONE_KEY, '1')
+    finishStarNudge()
     beginExit()
   }
 

@@ -25,6 +25,7 @@ Delegated. Per `<providerName>:<taskId>:<index>` (handled in `vscode-cline-parse
 ## Quirks
 
 - This file is a thin wrapper. Almost every bug for KiloCode actually lives in `vscode-cline-parser.ts`.
+- Sessions in the SQLite store (`kilo*.db`) go through the parser OpenCode uses. How MCP servers, code mode and KiloCode's own tools are told apart is in [`opencode.md`](opencode.md).
 - The VS Code extension wrappers using the Cline-family parser differ **only** by extension ID.
 
 ## When fixing a bug here

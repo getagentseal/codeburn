@@ -16,6 +16,8 @@ Run `codeburn` for the dashboard, or use a subcommand below. Most commands also 
 | `codeburn report -p all` | Every recorded session |
 | `codeburn report --from 2026-04-01 --to 2026-04-10` | An exact date range |
 | `codeburn report --format json` | Full dashboard data as JSON, printed to stdout |
+| `codeburn recap` | Your year with AI as a card, a short film and a ready-made post, in the browser. Nothing is uploaded, and no project, session title or prompt is in it |
+| `codeburn recap -p 30days` | The same for the last 30 days (also what you get while your history is shorter than a month) |
 | `codeburn report --refresh 60` | Auto-refresh every 60s (the minimum and default; `--refresh 0` disables) |
 
 **Status & export**
@@ -56,17 +58,20 @@ Sync sends token counts, costs, models, and projects, never prompts or code. Thi
 |---------|--------------|
 | `codeburn quota` | Live provider capacity: quota windows for each signed-in coding tool |
 | `codeburn quota --format json` | The same capacity readings as JSON |
+| `codeburn quota --provider <name>` | One provider only, such as `claude`, `codex` or `antigravity` |
 | `codeburn gateway-totals` | Show whether Vercel AI Gateway spend counts toward totals (`include`, `exclude`) |
 | `codeburn doctor` | Per-provider detection status: paths probed, sessions found, parse health (`--json`, `--provider`) |
 | `codeburn audit` | Per provider-model token source table: where every number comes from |
-| `codeburn context` | What fills a session's context window: interactive browser (Claude Code and Codex) |
+| `codeburn context` | What fills a session's context window: interactive browser (Claude Code, Codex and Grok Build) |
 | `codeburn context <id> --json` | The same context tree, scriptable |
-| `codeburn sessions --id <id> --why` | Why one session cost what it did: findings, spend by prompt, and each prompt's model calls and tools (`--format json` for the desktop view). Claude Code sessions are read from their transcript; Antigravity, Copilot and Codex sessions from CodeBurn's stored data, or from their files when not stored yet, without writing to the cache |
+| `codeburn sessions --id <id> --why` | Why one session cost what it did: findings, spend by prompt, and each prompt's model calls and tools (`--format json` for the desktop view). Claude Code sessions are read from their transcript; Antigravity, Copilot, Codex and Grok Build sessions from CodeBurn's stored data, or from their files when not stored yet, without writing to the cache. Grok Build chats also show what their files still hold: each step's input and output, helpers' tasks, goals and what fills the context |
 | `codeburn optimize` | Scan for waste and print copy-paste fixes (last 30 days) |
 | `codeburn optimize -p week` | Scope the waste scan to the last 7 days |
 | `codeburn compare` | Side-by-side model comparison |
 | `codeburn yield` | Productive vs reverted, not merged yet or no-commit spend, correlated against git |
 | `codeburn yield -p 30days` | Yield analysis for the last 30 days |
+| `codeburn --classic` | The previous dashboard |
+| `codeburn lines` | How many of the lines your sessions committed are still on main, by the month they were written |
 
 **Fix & control**
 
@@ -98,7 +103,36 @@ Sync sends token counts, costs, models, and projects, never prompts or code. Thi
 
 DeepSeek and GLM/Z.ai rows carry a Peak / Off-peak column when their calls have usable timestamps. The split is a consumption report, not a repricing: both amounts are shares of the stored list-rate cost, so they always add up to the Cost column. DeepSeek peak hours are Mon–Fri 01:00–04:00 and 06:00–10:00 UTC (excluding Chinese public holidays), and their bill discounts off-peak usage to 0.5x. GLM/Z.ai peak hours are Mon–Fri 14:00–18:00 Singapore time, and the 0.5x off-peak discount applies to plan credits. Only first-party routes are split (`dsh` for DeepSeek, `zcode` for Z.ai): the same model reached through a gateway does not carry the vendor discount, and provider-billed costs are left alone.
 
-Left/right arrow keys switch between Today, 7 Days, 30 Days, Month, 6 Months, and Lifetime (use `--from` / `--to` for an exact historical window). Up/down scroll the full dashboard one line, Page Up/Page Down move one screen, and Home/End jump to either end. The main Daily Activity panel shows at least 10 dates from scrollable full history: use `j`/`k` to move one day, Shift+Space/Space to page, and `g`/`G` to jump to either end. Panels flow in the same order across three columns at maximum width, two at medium width, and one when narrow. In the three-column layout, all columns widen equally by one character for every three additional terminal columns until the dashboard reaches the lesser of 256 characters or the widest renderable source row. Press `q` to quit, `1` `2` `3` `4` `5` `6` as period shortcuts, `c` to open model comparison, or `o` to open optimize. Mouse-wheel scrolling is off so that click and drag still selects text for copying; press `m` to turn the wheel on for the rest of the run. Today, 7 Days, and concrete-day views refresh in place at most once per minute by default (`--refresh 0` to disable) without changing the active view or scroll position. The heavier aggregate views remain static between deliberate navigation changes. The dashboard also shows average cost per session and the five most expensive sessions across all projects.
+### In the terminal
+
+`codeburn` opens on today, or on the last 7 days while today is empty. The very first start reads your history once: the last 30 days open first, 6 months and Lifetime follow when they are read. Later starts show today first.
+
+| Key | What it does |
+|-----|--------------|
+| `w` `i` `s` `e` `l` `o` `c` | Overview, Live, Sessions, Breakdown, Plans, Optimize, Compare |
+| Left, Right or `1` to `6` | Today, 7 days, 30 days, This month, 6 months, Lifetime (use `--from` / `--to` for an exact range) |
+| `d` | One day. Left and Right then go from day to day |
+| `j` `k` or Up, Down | Choose a row. `Enter` opens it, `Esc` or `b` goes back |
+| `Tab` | The next panel |
+| `Space`, Page Up, Page Down, Home, End, `g`, `G` | Scroll |
+| `/` | Find a page, project, model, session or action |
+| `p` | One tool, on every page |
+| `u` | Cost or tokens |
+| `v` | The next tab of a page |
+| `x` | Sort the list on Sessions |
+| `h` | Hide or show panels |
+| `t` | Colors |
+| `f` | Apply the chosen fix on Optimize |
+| `r` | Read the plan limits again |
+| `m` | Mouse on or off. While it is on, hold Shift to select text (Option in iTerm2, Fn in Terminal on a Mac) |
+| `?` | All keys |
+| `q` | Quit |
+
+Everything can be clicked, and the wheel scrolls the panel under the mouse. The layout follows the size of the window. Colors follow the background of your terminal, and `NO_COLOR=1` turns them off. What is on screen is read again once a minute (`--refresh 0` turns that off).
+
+A session that another one started with a shell command, such as `codex exec` from Claude Code, is its sub session. The list shows the session that started it with `+9 sub sessions` and what all of them cost, and opening it lists each one. Totals do not change. `codeburn sessions --format json` has the id of that session in `startedBy`.
+
+`codeburn --classic` opens the previous dashboard. `today`, `month` and `report` take `--classic` too. A screen reader (`INK_SCREEN_READER=true`) and `TERM=dumb` get it without asking.
 
 ## Your month at a glance
 
@@ -171,7 +205,7 @@ Filter by provider, project, or exact date range. The `--project` and `--exclude
 ```bash
 codeburn report --from 2026-04-01 --to 2026-04-10   # explicit window
 codeburn report --from 2026-04-01                    # this date through today
-codeburn report --to 2026-04-10                      # earliest data through this date
+codeburn report --to 2026-04-10                      # the 6 months up to this date
 ```
 
 Either flag alone is valid. Inverted or malformed dates exit with a clear error. In the TUI, the custom range sets the initial load only; pressing `1` through `6` switches back to predefined periods.
@@ -187,14 +221,14 @@ codeburn month --format json              # this month as JSON
 codeburn report -p 30days --format json   # 30-day window
 ```
 
-The JSON includes all dashboard panels: overview (cost, calls, sessions, cache hit %), daily breakdown, projects (with `avgCostPerSession`), models with token counts, activities with one-shot rates, core tools, MCP servers, and shell commands. Pipe to `jq` for filtering:
+The JSON includes all dashboard panels: overview (cost, calls, sessions, cache hit %), daily breakdown, projects (with `avgCostPerSession`, and `contextTokens` for the first eight: about how many tokens a session there starts with), models with token counts and `tokensPerSecond` (null for tools that do not record it), `coachingNotes`, activities with one-shot rates, core tools, MCP servers, and shell commands. Pipe to `jq` for filtering:
 
 ```bash
 codeburn report --format json | jq '.projects'
 codeburn today --format json | jq '.overview.cost'
 ```
 
-For lighter output, use `status --format json` (today and month totals only), `optimize --format json` (setup health, findings, and copy-paste fixes), `yield --format json` (spend by outcome: productive, reverted, not merged yet, no commit, ambiguous, untracked), or file exports (`export -f json`).
+For lighter output, use `status --format json` (today and month totals only), `optimize --format json` (setup health, findings, and copy-paste fixes), `yield --format json` (spend by outcome: productive, reverted, not merged yet, no commit, ambiguous, untracked), `lines --format json` (lines your sessions committed and how many main still has, by month), or file exports (`export -f json`).
 
 Every dollar says where it came from. Each record in `export -f json` and `records.csv` has a `costBasis`: `recorded` is the tool's own figure, `calculated` is measured tokens at published prices, `estimated` is tokens guessed from content length, `included` is $0 a subscription already paid for, and `unpriced` is $0 for a model with no known price. Sessions and days in the JSON export, `sessions --format json` rows and their `subagents`, and the MCP `get_usage` totals carry `costBasis` as the share of cost that is `recorded`, `calculated` or `estimated`, from 0 to 1, with zero shares left out. Keys like this can be added under the same schema string, so read fields by name.
 

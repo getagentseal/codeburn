@@ -243,6 +243,19 @@ export function isTemporaryProjectPath(projectPath: string | undefined): boolean
   return tempRoots().some(root => key === root || key.startsWith(`${root}/`))
 }
 
+/** The temporary folder that a tool named a folder of its own after, with a dash for each separator.
+ *  Below the temp root the dashes stay: which of them were separators is lost. */
+export function temporaryFolderOf(dashed: string): string | null {
+  const name = foldTempKey(dashed).replace(/^-/, '')
+  for (const root of tempRoots()) {
+    for (const spelling of [root, `/private${root}`]) {
+      const start = `${spelling.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-/, '')}-`
+      if (name.startsWith(start)) return `${root}/${name.slice(start.length)}`
+    }
+  }
+  return null
+}
+
 /** Every repository an earlier parse saw a checkout of. */
 export function knownOriginKeys(): string[] {
   recorded ??= readRecorded()

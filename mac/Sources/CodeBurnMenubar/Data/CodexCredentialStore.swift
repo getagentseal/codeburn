@@ -30,10 +30,35 @@ enum CodexCredentialStore {
 
     // MARK: - Injectable seams (tests + staged Keychain migration)
 
-    nonisolated(unsafe) static var applicationSupportDirectoryOverride: URL?
-    nonisolated(unsafe) static var homeDirectoryOverride: URL?
-    nonisolated(unsafe) static var userDefaultsOverride: UserDefaults?
-    nonisolated(unsafe) static var keychainCache: any KeychainCredentialCaching = LiveKeychainCredentialCache()
+    private struct Seams {
+        var applicationSupportDirectoryOverride: URL?
+        var homeDirectoryOverride: URL?
+        var userDefaultsOverride: UserDefaults?
+        var keychainCache: any KeychainCredentialCaching = LiveKeychainCredentialCache()
+        var lastCacheDeleteResult: CacheDeleteResult?
+        var unlinkLegacyOverride: ((URL) throws -> Void)?
+        var tightenLegacyOverride: ((URL) throws -> Void)?
+    }
+
+    /// Guarded by `lock`: suites replace these while others read them.
+    private nonisolated(unsafe) static var seams = Seams()
+
+    static var applicationSupportDirectoryOverride: URL? {
+        get { lock.withLock { seams.applicationSupportDirectoryOverride } }
+        set { lock.withLock { seams.applicationSupportDirectoryOverride = newValue } }
+    }
+    static var homeDirectoryOverride: URL? {
+        get { lock.withLock { seams.homeDirectoryOverride } }
+        set { lock.withLock { seams.homeDirectoryOverride = newValue } }
+    }
+    static var userDefaultsOverride: UserDefaults? {
+        get { lock.withLock { seams.userDefaultsOverride } }
+        set { lock.withLock { seams.userDefaultsOverride = newValue } }
+    }
+    static var keychainCache: any KeychainCredentialCaching {
+        get { lock.withLock { seams.keychainCache } }
+        set { lock.withLock { seams.keychainCache = newValue } }
+    }
 
     static func resetTestSeams() {
         applicationSupportDirectoryOverride = nil
@@ -151,9 +176,18 @@ enum CodexCredentialStore {
         var isSuccess: Bool { keychainDeletedOrAbsent && legacyDeletedOrAbsent }
     }
 
-    nonisolated(unsafe) static var lastCacheDeleteResult: CacheDeleteResult?
-    nonisolated(unsafe) static var unlinkLegacyOverride: ((URL) throws -> Void)?
-    nonisolated(unsafe) static var tightenLegacyOverride: ((URL) throws -> Void)?
+    static var lastCacheDeleteResult: CacheDeleteResult? {
+        get { lock.withLock { seams.lastCacheDeleteResult } }
+        set { lock.withLock { seams.lastCacheDeleteResult = newValue } }
+    }
+    static var unlinkLegacyOverride: ((URL) throws -> Void)? {
+        get { lock.withLock { seams.unlinkLegacyOverride } }
+        set { lock.withLock { seams.unlinkLegacyOverride = newValue } }
+    }
+    static var tightenLegacyOverride: ((URL) throws -> Void)? {
+        get { lock.withLock { seams.tightenLegacyOverride } }
+        set { lock.withLock { seams.tightenLegacyOverride = newValue } }
+    }
 
 
     // MARK: - Public API

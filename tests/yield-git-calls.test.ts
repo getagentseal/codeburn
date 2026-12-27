@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -160,4 +160,36 @@ it('gives every git call a time limit of at most two minutes', async () => {
 
   expect(gitCalls.timeouts.length).toBeGreaterThan(0)
   expect(gitCalls.timeouts.filter(timeout => timeout === undefined || timeout > 120_000)).toEqual([])
+}, 120_000)
+
+it.skipIf(process.platform === 'win32')('starts no program a repository with a submodule names in its config', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codeburn-yield-git-programs-'))
+  dirs.push(root)
+  const [part, repo, trap] = [join(root, 'part'), join(root, 'repo'), join(root, 'trap')]
+  for (const dir of [part, repo]) {
+    mkdirSync(dir)
+    git(dir, ['init', '-q', '-b', 'main'])
+    git(dir, ['config', 'user.email', 't@example.com'])
+    git(dir, ['config', 'user.name', 'T'])
+    commit(dir, 'a.txt', 'start', '2025-12-01T09:00:00Z')
+  }
+  git(repo, ['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', part, 'sub'])
+  commit(repo, 'b.txt', 'the submodule', '2025-12-01T10:00:00Z')
+  git(repo, ['switch', '-q', '-c', 'feat'])
+  git(join(repo, 'sub'), ['config', 'user.email', 't@example.com'])
+  git(join(repo, 'sub'), ['config', 'user.name', 'T'])
+  commit(join(repo, 'sub'), 'a.txt', 'inside', '2026-01-01T10:20:00Z')
+  commit(repo, 'c.txt', 'feat: moves it', '2026-01-01T10:30:00Z')
+  git(repo, ['switch', '-q', 'main'])
+  commit(repo, 'd.txt', 'main moved', '2026-01-01T12:00:00Z')
+  git(repo, ['cherry-pick', 'feat'], { GIT_COMMITTER_DATE: '2026-01-01T13:00:00Z' })
+  writeFileSync(trap, `#!/bin/sh\ntouch '${trap}.ran'\n`, { mode: 0o755 })
+  git(repo, ['config', 'core.fsmonitor', trap])
+  git(repo, ['config', 'diff.submodule', 'diff'])
+  git(join(repo, 'sub'), ['config', 'diff.external', trap])
+  parseAllSessionsMock.mockResolvedValue([{ project: 'R', projectPath: repo, sessions: [session('r1', {})] }] as unknown as ProjectSummary[])
+  const { details } = await computeYield({ start: new Date('2026-01-01T00:00:00.000Z'), end: new Date('2026-01-02T00:00:00.000Z') })
+
+  expect(details[0]!.category).toBe('productive')
+  expect(existsSync(`${trap}.ran`)).toBe(false)
 }, 120_000)

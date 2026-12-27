@@ -354,7 +354,7 @@ struct AppStoreRefreshRecoveryTests {
 
         let snapshot = store.selectionRefreshKeysForTesting()
         store.switchTo(period: .today)
-        store.switchTo(provider: .cursor)
+        store.switchTo(provider: .codex)
 
         #expect(snapshot.scoped.period == .month)
         #expect(snapshot.scoped.provider == .hermes)
@@ -402,12 +402,12 @@ struct AppStoreRefreshRecoveryTests {
             fetchedAt: Date()
         )
 
-        store.switchTo(provider: .cursor)
+        store.switchTo(provider: .codex)
 
-        // Keeping the all-provider payload mounted under the Cursor tab is not
+        // Keeping the all-provider payload mounted under the Codex tab is not
         // continuity, it is a wrong number: $12.34 is every provider's spend.
         // Empty here is what puts the popover on its loading state instead.
-        #expect(store.selectedProvider == .cursor)
+        #expect(store.selectedProvider == .codex)
         #expect(!store.hasCachedData)
         #expect(store.payload.current.cost == 0)
 

@@ -1,49 +1,43 @@
 import React, { useEffect, useState } from 'react'
-import { render, Box, Text, useApp, useInput } from 'ink'
+import { render, Box, Text, useApp, useInput, useWindowSize } from 'ink'
 
-import { formatTokens } from './format.js'
+import { fileSize, formatTokens } from './format.js'
 import { patchStdoutForWindows } from './ink-win.js'
 import { startUserTimingGuard } from './user-timing-guard.js'
 import {
-  buildContextTree,
-  listRecentTitledSessions,
+  CONTEXT_PROVIDER_LABELS,
+  CONTEXT_PROVIDERS,
+  contextSource,
+  partRows,
   relativeAge,
+  sessionPrimaryLabel,
   snapshotRows,
+  type ContextProvider,
   type ContextTreeResult,
   type TitledSessionRef,
 } from './context-tree.js'
-import { buildCodexContextTree, listRecentCodexSessions } from './context-tree-codex.js'
+import { cut, textWidth } from './terminal/draw/text.js'
 
-type Provider = 'claude' | 'codex'
 type Scope = 'effective' | 'full'
 
 const ORANGE = '#FF8C42'
 const DIM = '#555555'
 const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
-const PROVIDERS: Array<{ key: Provider; label: string }> = [
-  { key: 'claude', label: 'Claude Code' },
-  { key: 'codex', label: 'Codex' },
-]
+const PROVIDERS = CONTEXT_PROVIDERS.map((key) => ({ key, label: CONTEXT_PROVIDER_LABELS[key] }))
 
-function truncate(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text
+function fit(text: string, width: number): string {
+  const shown = cut(text, width)
+  return shown + ' '.repeat(width - textWidth(shown))
 }
 
-/// The primary label for a session row: its AI-generated title when present,
-/// else a clear placeholder. The short id is demoted to the dim metadata
-/// cluster, so a titled session reads by what it was about, not its hash.
-export function sessionPrimaryLabel(title: string | undefined): string {
-  const trimmed = (title ?? '').trim()
-  return trimmed || 'untitled session'
-}
-
-async function loadSessions(provider: Provider): Promise<TitledSessionRef[]> {
-  return provider === 'codex' ? listRecentCodexSessions(15) : listRecentTitledSessions(15)
+async function loadSessions(provider: ContextProvider): Promise<TitledSessionRef[]> {
+  return (await contextSource(provider)).list(15)
 }
 
 function TreeDetails({ tree, scope }: { tree: ContextTreeResult; scope: Scope }) {
   const view = scope === 'full' ? tree.full : tree.effective
-  const rows = snapshotRows(view)
+  const parts = partRows(tree.parts ?? [])
+  const rows = [...parts, ...snapshotRows(view)]
   const labelWidth = Math.max(...rows.map((r) => r.depth * 2 + r.label.length)) + 2
   const countWidth = Math.max(...rows.map((r) => `${r.count}x`.length)) + 1
   const tokenWidth = Math.max(...rows.map((r) => formatTokens(r.tokens).length)) + 2
@@ -65,16 +59,20 @@ function TreeDetails({ tree, scope }: { tree: ContextTreeResult; scope: Scope })
       </Text>
       <Box height={1} />
       {rows.map((r, i) => (
-        <Text key={i}>
-          {' '.repeat(r.depth * 2)}
-          <Text bold={r.bold} color={r.bold ? undefined : DIM}>
-            {(r.label + ' ').padEnd(labelWidth - r.depth * 2, r.bold ? ' ' : '·')}
+        <React.Fragment key={i}>
+          {parts.length > 0 && i === 0 && <Text color={DIM}>what fills it, as the app counts it</Text>}
+          {parts.length > 0 && i === parts.length && <Text color={DIM}>{'\n'}the messages in it, estimated</Text>}
+          <Text>
+            {' '.repeat(r.depth * 2)}
+            <Text bold={r.bold} color={r.bold ? undefined : DIM}>
+              {(r.label + ' ').padEnd(labelWidth - r.depth * 2, r.bold ? ' ' : '·')}
+            </Text>
+            <Text color={DIM}>{(r.count === null ? '' : `${r.count.toLocaleString('en-US')}x`).padStart(countWidth)}</Text>
+            <Text color={ORANGE} bold={r.bold}>
+              {formatTokens(r.tokens).padStart(tokenWidth)}
+            </Text>
           </Text>
-          <Text color={DIM}>{`${r.count.toLocaleString('en-US')}x`.padStart(countWidth)}</Text>
-          <Text color={ORANGE} bold={r.bold}>
-            {formatTokens(r.tokens).padStart(tokenWidth)}
-          </Text>
-        </Text>
+        </React.Fragment>
       ))}
     </Box>
   )
@@ -82,7 +80,7 @@ function TreeDetails({ tree, scope }: { tree: ContextTreeResult; scope: Scope })
 
 function ContextTuiApp({ initialScope }: { initialScope: Scope }) {
   const { exit } = useApp()
-  const [provider, setProvider] = useState<Provider>('claude')
+  const [provider, setProvider] = useState<ContextProvider>('claude')
   const [sessions, setSessions] = useState<TitledSessionRef[] | null>(null)
   const [cursor, setCursor] = useState(0)
   const [expandedId, setExpandedId] = useState<string | null>(null)
@@ -121,8 +119,8 @@ function ContextTuiApp({ initialScope }: { initialScope: Scope }) {
     if (trees[key]) return
     setBuilding(true)
     setErrors((e) => ({ ...e, [key]: '' }))
-    const build = provider === 'claude' ? buildContextTree(session) : buildCodexContextTree(session)
-    void build
+    void contextSource(provider)
+      .then((source) => source.build(session))
       .then((tree) => setTrees((t) => ({ ...t, [key]: tree })))
       .catch((err: unknown) => setErrors((e) => ({ ...e, [key]: err instanceof Error ? err.message : String(err) })))
       .finally(() => setBuilding(false))
@@ -135,12 +133,15 @@ function ContextTuiApp({ initialScope }: { initialScope: Scope }) {
     }
     if (key.upArrow || input === 'k') setCursor((c) => Math.max(0, c - 1))
     if (key.downArrow || input === 'j') setCursor((c) => Math.min((sessions?.length ?? 1) - 1, c + 1))
-    if (key.tab || key.leftArrow || key.rightArrow) setProvider((p) => (p === 'claude' ? 'codex' : 'claude'))
+    if (key.tab || key.rightArrow) setProvider((p) => CONTEXT_PROVIDERS[(CONTEXT_PROVIDERS.indexOf(p) + 1) % CONTEXT_PROVIDERS.length]!)
+    if (key.leftArrow) setProvider((p) => CONTEXT_PROVIDERS.at(CONTEXT_PROVIDERS.indexOf(p) - 1)!)
     if (input === 'f') setScope((s) => (s === 'effective' ? 'full' : 'effective'))
     if ((key.return || input === ' ') && sessions && sessions[cursor]) toggleExpand(sessions[cursor])
   })
 
-  const titleWidth = 46
+  const { columns } = useWindowSize()
+  const projectWidth = Math.min(columns < 100 ? 14 : 24, Math.max(8, ...(sessions ?? []).map((s) => textWidth(s.project))))
+  const titleWidth = Math.max(16, Math.min(60, columns - projectWidth - 34))
 
   return (
     <Box flexDirection="column" paddingX={1} paddingY={1}>
@@ -156,7 +157,6 @@ function ContextTuiApp({ initialScope }: { initialScope: Scope }) {
             </Text>
           </Text>
         ))}
-        <Text color={DIM}>{'   ↑↓ move · enter expand · tab provider · f scope · q quit'}</Text>
       </Box>
       <Box height={1} />
 
@@ -174,11 +174,11 @@ function ContextTuiApp({ initialScope }: { initialScope: Scope }) {
             <Text>
               <Text color={ORANGE}>{selected ? '❯ ' : '  '}</Text>
               <Text bold={selected} color={selected ? ORANGE : undefined}>
-                {truncate(sessionPrimaryLabel(s.title), titleWidth).padEnd(titleWidth)}
+                {fit(sessionPrimaryLabel(s.title), titleWidth)}
               </Text>
               <Text color={DIM}>
                 {'  '}
-                {s.sessionId.slice(0, 8)}  {truncate(s.project, 12).padEnd(12)} {relativeAge(s.mtimeMs).padStart(8)} {`${(s.sizeBytes / 1024 / 1024).toFixed(1)}MB`.padStart(8)}
+                {s.sessionId.slice(0, 8)}  {fit(s.project, projectWidth)} {relativeAge(s.mtimeMs).padStart(8)} {fileSize(s.sizeBytes).padStart(8)}
               </Text>
             </Text>
             {expanded && error && (
@@ -189,7 +189,7 @@ function ContextTuiApp({ initialScope }: { initialScope: Scope }) {
             {expanded && !tree && !error && (
               <Box marginLeft={4} marginBottom={1}>
                 <Text color={ORANGE}>{SPINNER[frame % SPINNER.length]} </Text>
-                <Text color={DIM}>reading transcript ({(s.sizeBytes / 1024 / 1024).toFixed(0)}MB)…</Text>
+                <Text color={DIM}>reading transcript ({fileSize(s.sizeBytes)})…</Text>
               </Box>
             )}
             {expanded && tree && <TreeDetails tree={tree} scope={scope} />}
@@ -198,7 +198,8 @@ function ContextTuiApp({ initialScope }: { initialScope: Scope }) {
       })}
 
       <Box height={1} />
-      <Text color={DIM}>block tokens are estimates; context (exact) comes from API usage</Text>
+      <Text color={DIM}>↑↓ move · enter expand · tab provider · f scope · q quit</Text>
+      <Text color={DIM}>block tokens are estimates; context (exact) {provider === 'grok' ? "is the app's own count" : 'comes from API usage'}</Text>
     </Box>
   )
 }

@@ -1,8 +1,9 @@
 import { behavioralCallWeight } from './behavioral-weight.js'
 import { billableOutputTokens, billedCostsFor, cacheWriteCostPerToken, fallbackRawModelDisplayName, getModelCosts, getShortModelName, pricingModelAt, sanitizeModelForDisplay, type ModelCosts } from './models.js'
 import { getProvider } from './providers/index.js'
+import { toolOf } from './tools.js'
 import { formatCost, formatTokens } from './format.js'
-import { renderTable, type TableColumn } from './text-table.js'
+import { renderTable, terminalWidth, wrapLines, type TableColumn } from './text-table.js'
 import type { ProjectSummary } from './types.js'
 
 // One (provider, model) bucket, exposing both the raw token fields as recorded
@@ -72,7 +73,7 @@ export async function aggregateAudit(projects: ProjectSummary[]): Promise<AuditR
         for (const call of turn.assistantCalls) {
           const provider = call.provider || 'unknown'
           const model = call.model || 'unknown'
-          const key = `${provider} ${model}`
+          const key = `${toolOf(provider)} ${model}`
           let bucket = buckets.get(key)
           if (!bucket) {
             bucket = {
@@ -120,7 +121,7 @@ export async function aggregateAudit(projects: ProjectSummary[]): Promise<AuditR
           const rates = pricingModel === bucket.model ? bucket.rates : getModelCosts(pricingModel)
           if (rates) {
             const promptTokens = u.inputTokens + cacheReadForCall + u.cacheCreationInputTokens
-            const tiered = billedCostsFor(pricingModel, promptTokens, bucket.provider) ?? rates
+            const tiered = billedCostsFor(pricingModel, promptTokens, provider) ?? rates
             const outputForCall = billableOutputTokens(bucket.provider, u.outputTokens, u.reasoningTokens)
             bucket.recomputed.input += u.inputTokens * tiered.inputCostPerToken
             bucket.recomputed.output += outputForCall * tiered.outputCostPerToken
@@ -178,7 +179,7 @@ export async function aggregateAudit(projects: ProjectSummary[]): Promise<AuditR
     }
     const rates = bucket.rates
     rows.push({
-      provider: bucket.provider,
+      provider: toolOf(bucket.provider),
       providerDisplayName: meta.displayName,
       model: bucket.model,
       modelDisplayName: meta.formatModel(bucket.model),
@@ -195,15 +196,15 @@ export async function aggregateAudit(projects: ProjectSummary[]): Promise<AuditR
   return rows
 }
 
-export function renderAuditTable(rows: AuditRow[]): string {
+export function renderAuditTable(rows: AuditRow[], width = terminalWidth()): string {
   const columns: TableColumn[] = [
-    { header: 'Provider' },
-    { header: 'Model' },
+    { header: 'Provider', min: 8 },
+    { header: 'Model', min: 14 },
     { header: 'Calls', right: true },
     { header: 'Input', right: true },
     { header: 'Output', right: true },
-    { header: 'Reason', right: true },
-    { header: 'Cache wr', right: true },
+    { header: 'Reason', right: true, leaves: 2 },
+    { header: 'Cache wr', right: true, leaves: 1 },
     { header: 'Cache rd', right: true },
     { header: 'Cost', right: true },
   ]
@@ -244,7 +245,7 @@ export function renderAuditTable(rows: AuditRow[]): string {
     formatCost(totals.cost),
   ])
 
-  const table = renderTable(columns, body, { boldRows: new Set([body.length - 1]) })
+  const table = renderTable(columns, body, { boldRows: new Set([body.length - 1]), width })
   const legend = [
     '',
     'Columns are the raw token fields each provider records. codeburn then normalizes for pricing:',
@@ -253,7 +254,7 @@ export function renderAuditTable(rows: AuditRow[]): string {
     '  - Cache wr is priced at 1.25x the input rate, Cache rd at 0.1x, when a model omits explicit cache rates',
     'Use --format json for per-component cost, the rates applied, and both raw cache-read fields.',
   ].join('\n')
-  return table + '\n' + legend
+  return table + '\n' + wrapLines(legend, width)
 }
 
 export function renderAuditJson(rows: AuditRow[]): string {

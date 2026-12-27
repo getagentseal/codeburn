@@ -748,8 +748,6 @@ const BUILTIN_ALIASES: Record<string, string> = {
   // so it takes grok-4.6's 200k-prompt tier like the local Cursor rows do.
   'grok-4.6-high':                 'grok-4.6',
   'grok-4.6-high-fast':            'grok-4.6',
-  'cursor-grok-4.6-high':          'grok-4.6',
-  'cursor-grok-4.6-high-fast':     'grok-4.6',
   'GPT-5.3 Codex (low reasoning)': 'gpt-5.3-codex',
   'GPT-5.3 Codex (medium reasoning)': 'gpt-5.3-codex',
   'GPT-5.3 Codex (high reasoning)': 'gpt-5.3-codex',
@@ -785,6 +783,11 @@ const BUILTIN_ALIASES: Record<string, string> = {
   // Kimi Code wires report the bare `k3` id in llm.request.model; without an
   // alias those calls priced at $0 and the provider looked absent in the UI.
   'k3':                            'kimi-k3',
+  // K3.1 Pro is recorded by its bare id too (Kimi Code's `kimi-code/k3.1-pro`
+  // alias leaf, OpenCode's Kimi plan), and the catalog indexes it with the
+  // vendor prefix.
+  'k3.1-pro':                      'kimi-k3.1-pro',
+  'k3.1-pro-highspeed':            'kimi-k3.1-pro-highspeed',
   // Kimi desktop/IDE embedded runtime serves `k3-agent` / `k2d6-agent`.
   'k3-agent':                      'kimi-k3',
   'k2d6-agent':                    'kimi-k2p6',
@@ -1257,6 +1260,8 @@ function resolveAlias(model: string): string {
   if (Object.hasOwn(BUILTIN_ALIASES, model)) return BUILTIN_ALIASES[model]!
   const lowercase = model.toLowerCase()
   if (lowercase !== model && Object.hasOwn(BUILTIN_ALIASES, lowercase)) return BUILTIN_ALIASES[lowercase]!
+  // Grok as Cursor hosts it, at any version and effort: `cursor-grok-4.7-high`.
+  if (lowercase.startsWith('cursor-grok-')) return resolveAlias(model.slice('cursor-'.length))
   return model
 }
 function getCanonicalName(model: string): string {
@@ -1814,6 +1819,9 @@ export function findUnpricedModels(
     || (a.model < b.model ? -1 : a.model > b.model ? 1 : 0))
 }
 
+/// Whether a call cost nothing because nobody knows its price. A free local model has one, zero.
+export const hasNoPrice = ({ model, costUSD }: { model: string; costUSD: number }): boolean => !(costUSD > 0) && findUnpricedModels([{ model, calls: 1, cost: 0 }]).length > 0
+
 function shouldWarnAboutUnknownModel(name: string): boolean {
   if (!name || name === '<synthetic>') return false
   if (warnedUnknownModels.has(name)) return false
@@ -2148,6 +2156,16 @@ export function getShortModelName(model: string): string {
   return name
 }
 
+let publicNames: Set<string> | undefined
+
+/// False for a display name that only this person's setup can have produced, such as a private deployment.
+export function isPublicModelName(name: string): boolean {
+  publicNames ??= new Set([...Object.values(SHORT_NAMES), ...Object.values(autoModelNames)])
+  return publicNames.has(name)
+    || Object.values(CLAUDE_FAMILY).some(family => name.startsWith(`${family} `) && /^\d+(\.\d+)?$/.test(name.slice(family.length + 1)))
+    || pricingCache.has(name.toLowerCase().replaceAll(' ', '-'))
+}
+
 // --- Billing routes ---------------------------------------------------------
 //
 // The same model can be billed through more than one door: Claude through
@@ -2312,6 +2330,12 @@ export function modelRowKey(model: string, route?: string | null): string {
   if (!suffix) return getShortModelName(model)
   const name = getShortModelName(getModelRoute(model)?.baseModel ?? model)
   return `${name} ${suffix}`
+}
+
+/// A model row key without the door it was billed through: "Haiku 4.5 (Bedrock us)" is "Haiku 4.5".
+export function withoutRoute(rowKey: string): string {
+  const route = ROUTES.find(({ label }) => rowKey.endsWith(')') && rowKey.includes(` (${label}`))
+  return route ? rowKey.slice(0, rowKey.lastIndexOf(` (${route.label}`)) : rowKey
 }
 
 /// Provider-first display name. Local labels win (Cursor estimated suffixes,

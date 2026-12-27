@@ -9,6 +9,7 @@ import { cursorImportPath, importCursorCsvText, loadCursorImport, replacedProvid
 import { invalidateProviderDays, toDateString } from './daily-cache.js'
 import { cursorAccessTokenFromDatabase, cursorDatabasePath, cursorLockedMessage, cursorSessionCookie, cursorTokenClaims, isCursorSafeStorageToken, unwrapCursorStoredToken } from './quota/cursor.js'
 import { readKeychainPassword, sanitizeError } from './quota/security.js'
+import { readersOf } from './tools.js'
 
 // Downloads the account's own usage export, the same CSV as Export CSV at
 // cursor.com/dashboard/usage, with the session the Cursor app keeps locally
@@ -174,7 +175,7 @@ export function setCursorImportRunner(runner: ImportRunner | null): void {
 /// skips the sync. Earlier accounts' synced usage stays, and a new account's window
 /// starts after their coverage so no stretch of local usage is replaced twice.
 export async function maybeSyncCursor(opts: { force?: boolean; now?: number; fetchImpl?: typeof fetch; provider?: string; deferImport?: boolean } = {}): Promise<CursorImportSummary | null> {
-  if (opts.provider !== undefined && opts.provider !== 'all' && !replacedProviders().includes(opts.provider)) return null
+  if (opts.provider !== undefined && opts.provider !== 'all' && !readersOf(opts.provider).some(id => replacedProviders().includes(id))) return null
   const force = opts.force === true
   const now = opts.now ?? Date.now()
   let state: SyncState = {}

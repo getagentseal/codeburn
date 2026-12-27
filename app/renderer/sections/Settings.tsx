@@ -7,7 +7,8 @@ import { cursorSyncLine } from '../components/CursorSyncLine'
 import { Dropdown } from '../components/Dropdown'
 import { Panel } from '../components/Panel'
 import { ProviderLogo } from '../components/ProviderLogo'
-import { BarNav } from '../components/TopBar'
+import { PageBar } from '../components/PageBar'
+import { useDesign } from '../next/design'
 import type { Section } from '../components/Sidebar'
 import { clearPolledMemo, usePolled } from '../hooks/usePolled'
 import { updateDownloadUrl, useUpdateStatus } from '../hooks/useUpdateStatus'
@@ -24,6 +25,7 @@ import { detectedProviders, PROVIDER_NAMES, QUOTA_PROVIDERS, readDisabledProvide
 import { REFRESH_OPTIONS, useRefreshCadence } from '../lib/refreshCadence'
 import { reportMemoKey } from '../lib/reportMemoKey'
 import { showToast } from '../lib/toast'
+import { applyTheme, type Theme } from '../lib/theme'
 import { trackEvent } from '../lib/track'
 import { ToastHost } from '../components/ToastHost'
 import { rateLimitedNote } from './Plans'
@@ -34,7 +36,6 @@ import { Icon } from '../components/icons'
 
 export type SettingsPane = 'general' | 'providers' | 'projects' | 'aliases' | 'pricing' | 'plans' | 'devices' | 'export' | 'privacy' | 'sharing' | 'menubar'
 type Pane = SettingsPane
-type Theme = 'system' | 'light' | 'dark'
 
 // Each label in its own language, System in the app's language. Stage 1 renders
 // English everywhere else; only these picker labels localize.
@@ -52,7 +53,7 @@ function languageOptions(): { value: LocaleChoice; label: string }[] {
 
 type PlanPreset = { id: Exclude<PlanId, 'custom' | 'none'>; label: string; provider: Exclude<PlanProvider, 'all' | 'codex'> }
 
-const PLAN_PRESETS: PlanPreset[] = [
+export const PLAN_PRESETS: PlanPreset[] = [
   { id: 'claude-pro', label: 'Claude Pro', provider: 'claude' },
   { id: 'claude-max', label: 'Claude Max 20x', provider: 'claude' },
   { id: 'claude-max-5x', label: 'Claude Max 5x', provider: 'claude' },
@@ -66,9 +67,9 @@ const PLAN_PRESETS: PlanPreset[] = [
 
 // Claude and Codex subscriptions are detected from the CLI login (see the
 // detected-subscriptions list), so only non-OAuth providers get a manual preset.
-const MANUAL_PLAN_PRESETS = PLAN_PRESETS.filter(preset => preset.provider !== 'claude')
+export const MANUAL_PLAN_PRESETS = PLAN_PRESETS.filter(preset => preset.provider !== 'claude')
 
-const CURRENCIES = [
+export const CURRENCIES = [
   'USD', 'EUR', 'GBP', 'JPY', 'CNY', 'CAD', 'AUD', 'CHF', 'HKD', 'SGD', 'INR', 'NZD', 'SEK', 'NOK', 'DKK',
   'KRW', 'BRL', 'MXN', 'ZAR', 'AED', 'SAR', 'TRY', 'PLN', 'THB', 'IDR', 'MYR', 'PHP', 'RUB', 'ILS', 'CZK',
 ]
@@ -150,6 +151,7 @@ function ConfirmButton({ label, prompt, onConfirm }: { label: string; prompt: st
 }
 
 export function Settings({ period, refreshToken = 0, userRefreshToken = 0, onNavigate, initialPane, claudeConfigs, claudeConfigSource = null, onConfigMutated, scope = 'local', onScopeChange, projectFiltered = false }: { period: Period; refreshToken?: number; userRefreshToken?: number; onNavigate?: (section: Section) => void; initialPane?: SettingsPane; claudeConfigs?: ClaudeConfigSelector; claudeConfigSource?: string | null; onConfigMutated?: () => void; scope?: Scope; onScopeChange?: (scope: string) => void; projectFiltered?: boolean }) {
+  const design = useDesign()
   const [pane, setPane] = useState<Pane>(initialPane ?? 'general')
   // The tray app's own two panes, Windows only, each shown only while its switch in the
   // sidebar corner is on: there is nothing to configure about a tray app that is not running,
@@ -169,7 +171,7 @@ export function Settings({ period, refreshToken = 0, userRefreshToken = 0, onNav
 
   return (
     <>
-      <div className="bar"><BarNav /><h1 className="t">{t('settings.title')}</h1></div>
+      <PageBar title={t('settings.title')} />
       <ToastHost />
       <div className={motionClass('body set-body', 'section-fade')}>
         <nav className="set-rail" aria-label={t('settings.rail.ariaLabel')}>
@@ -200,7 +202,7 @@ export function Settings({ period, refreshToken = 0, userRefreshToken = 0, onNav
           )}
         </main>
       </div>
-      <Hint items={[{ k: shortcutLabel('1-9'), label: t('settings.hint.navigate') }, { k: shortcutLabel(','), label: t('settings.hint.settings') }, { k: shortcutLabel('R'), label: t('settings.hint.refresh') }]} right={t('settings.hint.pairing')} />
+      {design === 'today' && <Hint items={[{ k: shortcutLabel('1-9'), label: t('settings.hint.navigate') }, { k: shortcutLabel(','), label: t('settings.hint.settings') }, { k: shortcutLabel('R'), label: t('settings.hint.refresh') }]} right={t('settings.hint.pairing')} />}
     </>
   )
 }
@@ -230,10 +232,7 @@ function GeneralPane({ period, refreshToken, claudeConfigs, claudeConfigSource, 
     ? t('settings.update.upToDate')
     : ''
 
-  useEffect(() => {
-    if (theme === 'system') document.documentElement.removeAttribute('data-theme')
-    else document.documentElement.setAttribute('data-theme', theme)
-  }, [theme])
+  useEffect(() => applyTheme(theme), [theme])
 
   // Store on change; a positive finite amount persists, anything else clears the
   // cap (so the banner turns off) and, when non-empty, flags a validation error.
@@ -315,7 +314,7 @@ function ProvidersPane({ refreshToken }: { refreshToken: number }) {
   const providers = detectedProviders(overview.data?.current)
   return <section className="set-p on">
     <div><h3 className="set-h">{t('settings.providers.heading')}</h3><p className="set-sub">{t('settings.providers.subtitle')}</p></div>
-    {overview.error ? <SettingsErrorText error={overview.error} /> : !overview.data ? <p className="set-cap">{t('settings.providers.loading')}</p> : providers.length === 0 ? <p className="set-cap">{t('settings.providers.empty')}</p> : providers.map(entry => <div className="card" key={entry.id}><div className="set-prov-head"><ProviderLogo provider={entry.id} /><span className="set-prov-name">{entry.label}</span><span className="set-status" title={entry.estimated && !entry.idle ? t('shared.usd.estimated') : undefined}><span className={entry.idle ? 'set-dot' : 'set-dot ok'} />{entry.idle ? t('settings.providers.idle') : t('settings.providers.detected', { cost: `${entry.estimated ? '~' : ''}${formatUsd(entry.cost)}` })}{entry.excludedFromTotal ? <span className="set-cap" title={t('settings.providers.notInTotalHint')}> · {t('settings.providers.notInTotal')}</span> : null}</span></div>{entry.id === 'cursor' && <CursorSyncRow status={overview.data?.cursorSync} />}</div>)}
+    {overview.error ? <SettingsErrorText error={overview.error} /> : !overview.data ? <p className="set-cap">{t('settings.providers.loading')}</p> : providers.length === 0 ? <p className="set-cap">{t('settings.providers.empty')}</p> : providers.map(entry => <div className="card" key={entry.id}><div className="set-prov-head"><ProviderLogo provider={entry.id} /><span className="set-prov-name">{entry.label}</span><span className="set-status" title={entry.estimated && !entry.idle ? t('shared.usd.estimated') : undefined}><span className={entry.idle ? 'set-dot' : 'set-dot ok'} />{entry.idle ? t('settings.providers.idle') : t('settings.providers.detected', { cost: `${entry.estimated ? '~' : ''}${formatUsd(entry.cost)}` })}{entry.excludedFromTotal ? <span className="set-cap" title={t('settings.providers.notInTotalHint')}> · {t('settings.providers.notInTotal')}</span> : null}</span></div>{entry.id === 'grok' && <CursorSyncRow status={overview.data?.cursorSync} />}</div>)}
   </section>
 }
 
@@ -522,7 +521,7 @@ function PricingPane({ refreshToken, onConfigMutated }: { refreshToken: number; 
   </section>
 }
 
-function planSummaries(status: StatusJson): JsonPlanSummary[] {
+export function planSummaries(status: StatusJson): JsonPlanSummary[] {
   if (status.plans) return Object.values(status.plans).filter((plan): plan is JsonPlanSummary => Boolean(plan))
   return status.plan ? [status.plan] : []
 }
@@ -541,6 +540,8 @@ function DetectedRow({ quota, enabled, onToggle, onReconnect }: { quota: QuotaPr
       ? <span className="r set-status"><span className="set-dot" />{rateLimitedNote(quota.provider)}</span>
       : quota.connection === 'terminalFailure'
       ? <span className="r set-status"><span className="set-dot" />{quota.footerLines[0] ?? t('settings.plans.quotaUnavailable')}</span>
+      : quota.connection !== 'connected' && !quota.primary
+      ? <span className="r set-status"><span className="set-dot" />{t('plans.quota.waitingOnCli')}</span>
       : <span className="r set-status"><span className="set-dot ok" />{quota.planLabel ?? t('settings.plans.connected')}</span>}
     <button type="button" role="switch" aria-checked={enabled} aria-label={t('settings.plans.liveQuotaAriaLabel', { provider: PROVIDER_NAMES[quota.provider] })} className={enabled ? 'switch on' : 'switch'} onClick={onToggle}><span className="switch-knob" /></button>
   </div>
@@ -627,7 +628,7 @@ function ExportPane({ period, refreshToken }: { period: Period; refreshToken: nu
   const [destination, setDestination] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
   // Ids, never the `current.providers` keys: that map is keyed on the lowercased
-  // display name, so "Cursor Agent" arrives as "cursor agent" and the main
+  // display name, so "Grok Build" arrives as "grok build" and the main
   // process rejects it as an invalid provider.
   const providers = detectedProviders(overview.data?.current)
 

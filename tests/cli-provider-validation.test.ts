@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -62,6 +63,25 @@ describe('codeburn --provider validation', () => {
     const res = runCli(['status', '--provider', 'claude', '--format', 'json'], home)
     expect(res.status).toBe(0)
     expect(res.stderr).not.toContain('unknown provider')
+  })
+
+  it('quota reads one provider, and names its own when it does not know one', async () => {
+    const home = await makeHome()
+    const wrong = runCli(['quota', '--provider', 'antigravty', '--format', 'json'], home)
+    expect(wrong.status).toBe(1)
+    expect(wrong.stderr).toContain('codeburn quota: unknown provider "antigravty". Valid values: all, claude,')
+    const one = runCli(['quota', '--provider', 'zai', '--format', 'json'], home)
+    expect(one.status).toBe(0)
+    expect(JSON.parse(one.stdout).providers.map((row: { id: string }) => row.id)).toEqual(['zai'])
+    // Reports take these two as one tool, but each has its own limits.
+    const cursor = runCli(['quota', '--provider', 'cursor', '--format', 'json'], home)
+    expect(JSON.parse(cursor.stdout).providers.map((row: { id: string }) => row.id)).toEqual(['cursor'])
+  })
+
+  it.skipIf(existsSync('/Applications/Grok Bot.app'))('says that Grok Bot is not installed rather than printing an empty table', async () => {
+    const res = runCli(['quota', '--provider', 'grokbot'], await makeHome())
+    expect(res.stdout).toBe('Grok Bot is not installed on this computer.\n')
+    expect(res.status).toBe(0)
   })
 
   it('accepts the "all" sentinel', async () => {

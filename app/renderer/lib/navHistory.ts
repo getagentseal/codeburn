@@ -1,5 +1,6 @@
 import type { Section } from '../components/Sidebar'
-import { filtersEqual, filtersToKey, type InvestigationFilters } from './investigation'
+import { filtersEqual, filtersToKey, normalizeFilters, type InvestigationFilters } from './investigation'
+import { toolOf } from './providers'
 import type { DateRange, Period } from './types'
 
 /**
@@ -28,7 +29,7 @@ export type NavHistory = {
 
 export const EMPTY_NAV_HISTORY: NavHistory = { past: [], future: [] }
 
-function sameState(a: NavState, b: NavState): boolean {
+export function sameState(a: NavState, b: NavState): boolean {
   return a.section === b.section
     && a.period === b.period
     && a.provider === b.provider
@@ -93,7 +94,18 @@ export function readPersistedNavState(): NavState | null {
     if (!raw) return null
     const parsed = JSON.parse(raw) as NavState | null
     if (!parsed || typeof parsed !== 'object' || typeof parsed.section !== 'string') return null
-    return { ...parsed, filters: { ...parsed.filters } }
+    const { providers, sessions } = parsed.filters ?? {}
+    return {
+      ...parsed,
+      provider: toolOf(parsed.provider),
+      sessionId: parsed.sessionId?.replace(/^cursor(-agent)?(?=\u0000)/, 'grok') ?? null,
+      // A dimension that is missing, as in a position another version saved, must not take the window down.
+      filters: normalizeFilters({
+        ...parsed.filters,
+        ...(providers && { providers: providers.map(toolOf) }),
+        ...(sessions && { sessions: sessions.map(session => ({ ...session, provider: toolOf(session.provider) })) }),
+      }),
+    }
   } catch { return null }
 }
 

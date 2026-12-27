@@ -309,7 +309,7 @@ struct MenubarSecondRowTests {
         // exhausted and Claude's 5-hour window is the busier of its two, while the
         // headline rule answers Monthly 9.5% and Weekly 5% and so reports a
         // machine that is nowhere near a limit.
-        let cursor = summary(.cursor, details: [
+        let cursor = summary(.grok, details: [
             QuotaSummary.Window(label: "API", percent: 1.0, resetsAt: nil),
             QuotaSummary.Window(label: "Monthly", percent: 0.095, resetsAt: nil),
         ])

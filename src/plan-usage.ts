@@ -3,6 +3,7 @@ import { readPlans, type Plan, type PlanMap } from './config.js'
 import { AI_CREDIT_USD, creditsToUsd, isFiniteNanoAiu, nanoAiuToCredits } from './copilot-aiu.js'
 import { parseAllSessions } from './parser.js'
 import { PLAN_PROVIDERS } from './plans.js'
+import { readersOf } from './tools.js'
 import type { DateRange, ParsedApiCall, ProjectSummary } from './types.js'
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000
@@ -119,23 +120,26 @@ export function copilotCreditSpend(projects: ProjectSummary[]): CopilotCreditSpe
   forEachPlanSession(projects, calls => {
     // A VS Code chat-session request's copilotCredits bills that request
     // alone, so a session that spans the Copilot Chat 0.69 upgrade keeps an
-    // estimate for its older requests. Agent-host figures bill the session.
-    const isChatRequest = (call: ParsedApiCall) => call.deduplicationKey.startsWith('copilot-chatsession:')
-    const chatRated = calls.filter(call => call.provider === 'copilot' && isChatRequest(call) && isFiniteNanoAiu(call.nanoAiu))
-    const chatUnrated = calls.filter(call => call.provider === 'copilot' && isChatRequest(call) && !isFiniteNanoAiu(call.nanoAiu))
-    for (const call of chatRated) nanoSum += call.nanoAiu!
-    for (const call of chatUnrated) estimatedUsd += call.costUSD
-    ratedCalls += behavioralCallCount(chatRated)
-    unratedCalls += behavioralCallCount(chatUnrated)
-    const copilot = calls.filter(call => call.provider === 'copilot' && !isChatRequest(call))
+    // estimate for its older requests. So does a CLI call's usage record. Other
+    // agent-host figures bill the session.
+    const hasRecords = calls.some(call => call.usageRecord)
+    const hasOwnBill = (call: ParsedApiCall) => call.usageRecord !== undefined || call.deduplicationKey.startsWith('copilot-chatsession:')
+    const ownRated = calls.filter(call => call.provider === 'copilot' && hasOwnBill(call) && isFiniteNanoAiu(call.nanoAiu))
+    const ownUnrated = calls.filter(call => call.provider === 'copilot' && hasOwnBill(call) && !isFiniteNanoAiu(call.nanoAiu))
+    for (const call of ownRated) nanoSum += call.nanoAiu!
+    for (const call of ownUnrated) estimatedUsd += call.costUSD
+    ratedCalls += behavioralCallCount(ownRated)
+    unratedCalls += behavioralCallCount(ownUnrated)
+    const copilot = calls.filter(call => call.provider === 'copilot' && !hasOwnBill(call))
     if (copilot.length === 0) return
     const primaryNano = copilot.filter(call => !call.supplementaryAccounting && isFiniteNanoAiu(call.nanoAiu))
     const suppNano = copilot.filter(call => call.supplementaryAccounting && isFiniteNanoAiu(call.nanoAiu))
     // Store rows are the bill whether paired (supplementary) or not. A rollup
     // is counted only when nothing behavioral carries nanoAiu, so a paired
-    // rollup cannot double the credits.
+    // rollup cannot double the credits. In a session with usage records, a
+    // rollup that is still served covers calls no other row does.
     const counted = primaryNano.length > 0
-      ? [...primaryNano, ...suppNano.filter(call => call.deduplicationKey.startsWith('copilot-store:'))]
+      ? [...primaryNano, ...suppNano.filter(call => hasRecords || call.deduplicationKey.startsWith('copilot-store:'))]
       : suppNano
     for (const call of counted) nanoSum += call.nanoAiu!
     const unrated = copilot.filter(call => !isFiniteNanoAiu(call.nanoAiu))
@@ -321,8 +325,13 @@ export async function getPlanUsage(plan: Plan, today = new Date()): Promise<Plan
     start: periodStart,
     end: today,
   }
+  return getPlanUsageFromProjects(plan, await parsePlanProjects(plan, range, today), today)
+}
+
+async function parsePlanProjects(plan: Plan, range: DateRange, today: Date): Promise<ProjectSummary[]> {
   const projects = await parseAllSessions(range, plan.provider)
-  return getPlanUsageFromProjects(plan, projects, today)
+  // Asking for grok reads everything Grok Build saved, but its plan pays only for the CLI's own use.
+  return readersOf(plan.provider).length > 1 ? getPlanScopedProjects(plan, projects, today) : projects
 }
 
 export async function getPlanUsageOrNull(today = new Date()): Promise<PlanUsage | null> {
@@ -347,8 +356,7 @@ export async function getPlanUsages(today = new Date()): Promise<PlanUsage[]> {
 
   if (plans.length === 1) {
     const plan = plans[0]!
-    const projects = await parseAllSessions(range, plan.provider)
-    return [getPlanUsageFromProjects(plan, projects, today)]
+    return [getPlanUsageFromProjects(plan, await parsePlanProjects(plan, range, today), today)]
   }
 
   const projects = await parseAllSessions(range, 'all')

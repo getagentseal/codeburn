@@ -198,4 +198,44 @@ final class QuotaPaceTests: XCTestCase {
         let readings = [reading(80, minutesAgo: 30, resetsAt: resetsAt), reading(100, minutesAgo: 0, resetsAt: resetsAt)]
         XCTAssertNil(QuotaPace.forecast(readings: readings, resetsAt: resetsAt, now: now))
     }
+
+    // MARK: Caption
+
+    private func caption(_ percent: Double, delta: Double?, _ forecast: QuotaPace.Forecast?, compact: Bool = false) -> String {
+        WindowProjection(
+            percent: percent, willOverflow: percent > 100, forecast: forecast,
+            source: .linear, deltaPercent: delta, compact: compact
+        ).caption
+    }
+
+    /// The weekly window of #2113: 24% used with 24.7% elapsed, 13% six hours ago.
+    func testCaptionNamesThePaceEachFigureComesFrom() throws {
+        let resetsAt = resets(afterElapsedFraction: 0.247, windowSeconds: week)
+        let average = try XCTUnwrap(QuotaPace.evaluate(usedPercent: 24, resetsAt: resetsAt, windowSeconds: week, now: now))
+        let recent = QuotaPace.forecast(
+            readings: [reading(13, minutesAgo: 360, resetsAt: resetsAt), reading(24, minutesAgo: 0, resetsAt: resetsAt)],
+            resetsAt: resetsAt, now: now
+        )
+        guard case .runsOut = recent else { return XCTFail("expected a run-out, got \(String(describing: recent))") }
+
+        let text = caption(average.projectedPercent, delta: average.deltaPercent, recent)
+        XCTAssertTrue(text.hasPrefix("On average: 97% at reset · at recent pace, 100% "), text)
+    }
+
+    func testCaptionNamesTheRecentPaceWhenItDisagrees() {
+        let hit = QuotaPace.Forecast.runsOut(at: Date().addingTimeInterval(3 * 24 * 3600))
+        XCTAssertTrue(caption(88, delta: -3, hit).hasPrefix("3% in reserve · at recent pace, 100% "))
+        XCTAssertTrue(caption(97, delta: nil, hit).hasPrefix("On average: 97% at reset · at recent pace, 100% "))
+        XCTAssertEqual(caption(118, delta: 12, .lastsUntilReset), "12% in deficit · at recent pace, lasts until reset")
+    }
+
+    func testCaptionKeepsItsWordingWhenThePacesAgree() {
+        XCTAssertEqual(caption(97, delta: -1, .lastsUntilReset), "On pace: 97% at reset · lasts until reset")
+        XCTAssertEqual(caption(97, delta: -1, nil), "On pace: 97% at reset")
+        XCTAssertEqual(caption(80, delta: -5, .lastsUntilReset), "5% in reserve · 80% at reset · lasts until reset")
+        let hit = QuotaPace.Forecast.runsOut(at: Date().addingTimeInterval(3600))
+        XCTAssertTrue(caption(130, delta: nil, hit).hasPrefix("On pace: 130% at reset · hits 100% "))
+        XCTAssertTrue(caption(118, delta: 12, hit).hasPrefix("12% in deficit · hits 100% "))
+        XCTAssertTrue(caption(97, delta: 0, hit, compact: true).hasPrefix("On pace · hits 100% "))
+    }
 }

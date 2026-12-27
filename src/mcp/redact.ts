@@ -103,12 +103,13 @@ export function redactProjectNames(payload: MenubarPayload, includeNames: boolea
         ? {
             pullRequests: {
               ...payload.current.pullRequests,
-              rows: payload.current.pullRequests.rows.map(row => ({
+              rows: payload.current.pullRequests.rows.map(({ title: _title, ...row }) => ({
                 ...row,
                 url: prPseudonym(row.url),
                 label: prPseudonym(row.url),
-                // Run descriptions are free prompt text (branch names, URLs).
-                runList: row.runList?.map(run => ({ ...run, description: null })),
+                // Run descriptions and session names are free prompt text (branch names, URLs), a run's
+                // `project` is a working directory.
+                runList: row.runList?.map(({ name: _name, project: _project, sessionId, ...run }) => ({ ...run, ...(sessionId ? { sessionId: sessionPseudonym(sessionId) } : {}), description: null })),
               })),
             },
           }

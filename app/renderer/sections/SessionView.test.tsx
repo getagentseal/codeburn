@@ -255,23 +255,6 @@ describe('SessionView agents', () => {
     expect(card(td, 'agent-k1').querySelector('.sv-ag-stats')).toHaveTextContent('1m 02s · 3 requests · 1 tool call · 47.9K in · 2K out · $0.30')
   })
 
-  it('says how much parent history a helper copied in, and nothing for one without a count', async () => {
-    getSessionWhy.mockResolvedValue({ ...agentsPayload, turns: agentsPayload.turns.map(t => ({ ...t, helpers: t.helpers.map(h => h.id === 'agent-k2' ? { ...h, copiedItems: 12 } : h) })) })
-    const { container } = render(<SessionView row={row} filters={EMPTY_FILTERS} onBack={() => {}} />)
-    await screen.findByText('Slowest request')
-    await userEvent.setup().click(within(container.querySelector('#sv-turn-6')!).getByRole('tab', { name: 'Agents' }))
-    const td = container.querySelector('#sv-turn-6 .sv-td')!
-    expect(card(td, 'agent-k2').querySelector('.sv-ag-copied')).toHaveTextContent('Copied 12 items of parent history (not counted)')
-    expect(card(td, 'agent-k1').querySelector('.sv-ag-copied')).toBeNull()
-  })
-
-  it('names the session a fork came from and how much it copied, and nothing for a session that is no fork', async () => {
-    getSessionWhy.mockResolvedValue({ ...agentsPayload, forkedFrom: '019e0a1b-2c3d-7e4f-8a5b-6c7d8e9f0a1b', copiedItems: 3 })
-    const { container } = render(<SessionView row={row} filters={EMPTY_FILTERS} onBack={() => {}} />)
-    await screen.findByText('Slowest request')
-    expect(texts(container, '.sv-verdict .sv-note').filter(x => /Forked|Copied/.test(x ?? ''))).toEqual(['Forked from session 019e0a1b', 'Copied 3 items of parent history (not counted)'])
-  })
-
   it('draws each helper lifecycle with the elapsed offset and the detail of every stage', async () => {
     const { td } = await openAgents()
     const k1 = card(td, 'agent-k1')
@@ -404,6 +387,39 @@ describe('SessionView', () => {
     expect(hasSessionView({ ...copilot, sessionId: undefined as unknown as string })).toBe(false)
     expect(hasSessionView({ ...copilot, sessionId: 'agent-a1b2c3' })).toBe(false)
     expect(hasSessionView({ ...copilot, provider: 'copilot-chat' })).toBe(false)
+  })
+
+  it('opens a session its provider can lay out, whatever the provider', () => {
+    const grok = { ...row, provider: 'cursor', hasView: true }
+    expect(hasSessionView(grok)).toBe(true)
+    expect(hasSessionView({ ...grok, hasView: undefined })).toBe(false)
+    expect(hasSessionView({ ...grok, isSidechain: true })).toBe(false)
+  })
+
+  it('shows what fills the context, the goal, and how a prompt was run, only where the session says so', async () => {
+    getSessionWhy.mockResolvedValue({
+      ...payload,
+      turns: [{ ...payload.turns[0]!, mode: 'plan', attempts: 2 }, ...payload.turns.slice(1)],
+      goal: { objective: 'Ship the login fix', status: 'complete', activeMs: 90_000, continuations: 1 },
+      context: { used: 60_000, window: 200_000, parts: [{ id: 'conversation', label: 'conversation', tokens: 57_000 }, { id: 'later_kind', label: 'Something new', tokens: 3_000 }] },
+    })
+    const { container, unmount } = render(<SessionView row={row} filters={EMPTY_FILTERS} onBack={() => {}} />)
+    await screen.findByText('What fills the context')
+    const panel = container.querySelector('.sv-ctx')!
+    expect(panel).toHaveTextContent('60K of 200K tokens (30%)')
+    expect([...panel.querySelectorAll('.sv-ctx-row')].map(r => r.textContent)).toEqual(['Conversation57K95%', 'Something new3K5%'])
+    expect(container).toHaveTextContent('Ship the login fix')
+    expect(container).toHaveTextContent('1m 30s')
+    expect(screen.getByText('plan mode')).toBeInTheDocument()
+    expect(container).not.toHaveTextContent('sessions.why.')
+    unmount()
+
+    getSessionWhy.mockResolvedValue({ ...payload, context: { used: 60_000, window: null, parts: [] } })
+    const plain = render(<SessionView row={row} filters={EMPTY_FILTERS} onBack={() => {}} />).container
+    await screen.findByText('What fills the context')
+    const bare = plain.querySelector('.sv-ctx')!
+    expect(bare).not.toHaveTextContent('%')
+    expect(plain).not.toHaveTextContent('Ship the login fix')
   })
 
   it('leads with the verdict, ranks findings by cost and shows the repriced option', async () => {

@@ -7,14 +7,16 @@
 
 import { existsSync } from 'node:fs'
 import os from 'node:os'
+import { join } from 'node:path'
 
-import { renderTable } from '../text-table.js'
+import { textWidth, wrap as wrapText } from '../terminal/draw/text.js'
+import { renderTable, tableWidth, terminalWidth, wrapLines, type TableColumn } from '../text-table.js'
 import { filterProjectsByClaudeConfigSource, parseAllSessions } from '../parser.js'
 import { getClaudeConfigDirs, type ClaudeConfigSource } from '../providers/claude.js'
 import { buildPeriodData } from '../usage-aggregator.js'
-import { currentClaudeMarker, readIdentityLog, recordClaudePlan } from '../claude-identity.js'
+import { readIdentityLog, recordClaudePlan } from '../claude-identity.js'
 import { readConfig } from '../config.js'
-import { accountLabel, accountName, claudeAccounts, cleanLabel, tilde } from './accounts.js'
+import { accountLabel, accountName, claudeAccounts, cleanLabel, signedInMarker, tilde } from './accounts.js'
 import { fetchAntigravityQuota } from './antigravity.js'
 import { fetchClaudeQuota } from './claude.js'
 import { fetchClinePassQuota } from './clinepass.js'
@@ -27,10 +29,11 @@ import { fetchGeminiQuota } from './gemini.js'
 import { fetchGrokQuota } from './grok.js'
 import { fetchGrokbotQuota, grokbotInstalled } from './grokbot.js'
 import { fetchKimiQuota } from './kimi.js'
-import { CLAUDE_ACCOUNT_KEY, MAX_READING_AGE_MS, loadLastReadings, saveLastReadings, toLastReading, type LastReading } from './last-reading.js'
+import { CLAUDE_ACCOUNT_KEY, MAX_READING_AGE_MS, loadLastReadings, lockLastReadings, saveLastReadings, toLastReading, type LastReading } from './last-reading.js'
 import { KEYCHAIN_TIMEOUT_MS, readKeychainPassword, type KeychainOutcome } from './security.js'
 import { footerHasStep, type ProviderName, type QuotaProvider } from './types.js'
 import type { DateRange } from '../types.js'
+import { wslHomes } from '../wsl.js'
 import { fetchZaiQuota } from './zai.js'
 import { fetchZcodeQuota } from './zcode.js'
 
@@ -112,7 +115,8 @@ export type ProviderReader = (signal: AbortSignal, readCursorKeychain: CursorKey
 
 const READERS: { id: ProviderName; name: string; read: ProviderReader }[] = [
   { id: 'claude', name: 'Claude', read: async signal => {
-    const configDir = (await getClaudeConfigDirs())[0]
+    const configDirs = await getClaudeConfigDirs()
+    const configDir = configDirs.find(dir => existsSync(dir)) ?? configDirs[0]
     return withClaudePlan(configDir, (await fetchClaudeQuota({ signal, allowKeychain: true, configDir })).quota)
   } },
   // No keychain for Codex: it would prefer the menubar's read-only cached token
@@ -122,15 +126,18 @@ const READERS: { id: ProviderName; name: string; read: ProviderReader }[] = [
   { id: 'copilot', name: 'GitHub Copilot', read: async signal => (await fetchCopilotQuota({ signal })).quota },
   { id: 'antigravity', name: 'Antigravity', read: () => fetchAntigravityQuota() },
   { id: 'kimi', name: 'Kimi', read: async signal => (await fetchKimiQuota({ signal })).quota },
-  { id: 'cursor', name: 'Cursor', read: async (signal, readCursorKeychain) => (await fetchCursorQuota({ signal, allowKeychain: true, readKeychain: readCursorKeychain })).quota },
+  { id: 'cursor', name: 'Grok Build', read: async (signal, readCursorKeychain) => (await fetchCursorQuota({ signal, allowKeychain: true, readKeychain: readCursorKeychain })).quota },
   { id: 'zai', name: 'Z.ai', read: async signal => (await fetchZaiQuota({ signal })).quota },
   { id: 'zcode', name: 'ZCode', read: async signal => (await fetchZcodeQuota({ signal })).quota },
-  { id: 'grok', name: 'Grok', read: async signal => (await fetchGrokQuota({ signal })).quota },
+  { id: 'grok', name: 'Grok Build CLI', read: async signal => (await fetchGrokQuota({ signal })).quota },
   { id: 'grokbot', name: 'Grok Bot', read: async (signal, readCursorKeychain) => (await fetchGrokbotQuota({ signal, allowKeychain: true, readKeychain: readCursorKeychain })).quota },
   { id: 'clinepass', name: 'ClinePass', read: async signal => (await fetchClinePassQuota({ signal })).quota },
   { id: 'devin', name: 'Devin', read: async () => (await fetchDevinQuota()).quota },
   { id: 'commandcode', name: 'Command Code', read: async signal => (await fetchCommandCodeQuota({ signal })).quota },
 ]
+
+/** What `codeburn quota --provider` takes. */
+export const QUOTA_PROVIDER_IDS: string[] = READERS.map(entry => entry.id)
 
 /** Grok Bot is an optional desktop app rather than a signed-in account. With
  *  the app absent its reader would still answer — with the Cursor allowance of
@@ -340,8 +347,9 @@ export async function collectQuota(options: {
   timeoutMs?: number
   /** 'list' (default): identity only, no per-directory reads or parse. 'full': read each
    *  directory's own windows and today. The Windows dock passes 'full' only while its
-   *  claudeProfiles preference is 'separate', so a combined rail costs nothing extra. */
-  claudeProfileDetail?: 'list' | 'full'
+   *  claudeProfiles preference is 'separate', so a combined rail costs nothing extra.
+   *  'none': no Claude folder is looked for, for a run that reads another provider alone. */
+  claudeProfileDetail?: 'none' | 'list' | 'full'
   /** Overridable so tests can pin the profile windows without credentials. */
   claudeProfileReader?: (source: ClaudeConfigSource, signal: AbortSignal) => Promise<QuotaProvider>
   /** Overridable so tests can answer today totals without a parse. */
@@ -355,12 +363,18 @@ export async function collectQuota(options: {
   const detail = options.claudeProfileDetail ?? 'list'
   // Profiles exist only when two or more config directories are really on disk; a missing
   // directory in CLAUDE_CONFIG_DIRS is not a profile.
-  const discovered = await claudeAccounts().catch(() => [])
+  const discovered = detail === 'none' ? [] : await claudeAccounts().catch(() => [])
   const sources = discovered.filter(source => existsSync(source.path))
   const profileSources = sources.length > 1 ? sources : []
-  // The claude row reads the first configured directory, so that directory's profile is
-  // the claude row itself.
-  const claudeRowSource = profileSources.find(source => source === discovered[0])
+  const firstSource = sources[0] ?? discovered[0]
+  // The claude row may come from a login inside WSL instead, and then stands for no directory.
+  const mayBeWslLogin = firstSource !== undefined && wslHomes().map(home => join(home, '.claude'))
+    .some(dir => dir !== firstSource.path && existsSync(join(dir, '.credentials.json')))
+  const rowSource = mayBeWslLogin ? undefined : firstSource
+  // The claude row reads the first directory on disk, so that directory's profile is the
+  // claude row itself.
+  const claudeRowSource = profileSources.find(source => source === rowSource)
+  const loginsBefore = new Map(await Promise.all(discovered.map(async ({ path }) => [path, await signedInMarker(path)] as const)))
   // Cursor and Grok Bot open the same Cursor session in one run: one keychain read, one prompt.
   let cursorKeychain: Promise<KeychainOutcome> | undefined
   const readCursorKeychain: CursorKeychainReader = (service, accounts) =>
@@ -374,7 +388,7 @@ export async function collectQuota(options: {
       if (quota === 'timeout') {
         return timedOutRow(entry.id, entry.name)
       }
-      return toCommandProvider(entry.id, entry.name, quota, entry.id === 'claude' ? discovered[0]?.path : undefined)
+      return toCommandProvider(entry.id, entry.name, quota, entry.id === 'claude' ? firstSource?.path : undefined)
     } finally {
       clearTimeout(timer)
     }
@@ -457,9 +471,12 @@ export async function collectQuota(options: {
       zaiRow.notes = [...(zaiRow.notes ?? []), 'A ZCode app login is also connected; it reads the same z.ai plan endpoint and is hidden as a duplicate.']
     }
   }
-  const remembered = options.remember
-    ? await rememberReadings(providers, claudeProfiles ?? [], discovered[0], profileSources.length > 0, options.now?.() ?? new Date()).catch(() => [])
-    : []
+  let remembered: RememberedAccount[] = []
+  if (options.remember) {
+    const lock = await lockLastReadings()
+    remembered = await rememberReadings(providers, claudeProfiles ?? [], rowSource, loginsBefore, profileSources.length > 0, options.now?.() ?? new Date(), lock !== null).catch(() => [])
+    await lock?.release()
+  }
   const report: QuotaReport = claudeProfiles === undefined ? { providers } : { providers, claudeProfiles }
   if (remembered.length > 0) report.claudeAccounts = remembered
   return report
@@ -467,7 +484,12 @@ export async function collectQuota(options: {
 
 /** What `codeburn quota` asks for. Each Claude folder's own login is read for the table only when a person
  *  runs it in a terminal; any other table run reads what origin/main read: the first folder alone. */
-export function quotaCommandOptions(opts: { json: boolean; claudeProfiles?: boolean; tty: boolean }): Parameters<typeof collectQuota>[0] {
+export function quotaCommandOptions(opts: { json: boolean; claudeProfiles?: boolean; tty: boolean; provider?: string }): Parameters<typeof collectQuota>[0] {
+  const { provider, ...rest } = opts
+  if (provider && provider !== 'all') {
+    const readers = availableReaders().filter(entry => entry.id === provider)
+    return { ...quotaCommandOptions(rest), readers, ...(provider === 'claude' ? {} : { claudeProfileDetail: 'none' as const }) }
+  }
   if (opts.json) return { claudeProfileDetail: opts.claudeProfiles ? 'full' : 'list', remember: true }
   return opts.tty
     ? { claudeProfileDetail: 'full', claudeToday: async () => new Map(), remember: true }
@@ -477,28 +499,33 @@ export function quotaCommandOptions(opts: { json: boolean; claudeProfiles?: bool
 const REWRITE_AFTER_MS = 10 * 60_000
 
 /** Provider rows are kept under the provider id. A Claude row is kept under the account Claude's
- *  settings file names for its folder now, or under the folder's source id when it names none, and
- *  a stored reading is only ever shown under the key it was stored for. */
+ *  settings file names for its folder now, or under the folder's source id when it names none or
+ *  another login came during the read, and a stored reading is only ever shown under the key it was
+ *  stored for. */
 async function rememberReadings(
   providers: QuotaCommandProvider[],
   profiles: ClaudeProfileReport[],
-  firstSource: ClaudeConfigSource | undefined,
+  rowSource: ClaudeConfigSource | undefined,
+  loginsBefore: Map<string, string | undefined>,
   severalFolders: boolean,
   now: Date,
+  canSave: boolean,
 ): Promise<RememberedAccount[]> {
   const [{ readings, writable }, config, log] = await Promise.all([loadLastReadings(), readConfig(), readIdentityLog().catch(() => null)])
   const claude: { row: QuotaCommandProvider | ClaudeProfileReport; sourceId: string; path: string }[] = [
-    ...providers.filter(row => row.id === 'claude' && firstSource)
-      .map(row => ({ row, sourceId: firstSource!.id, path: firstSource!.path })),
+    ...providers.filter(row => row.id === 'claude' && rowSource)
+      .map(row => ({ row, sourceId: rowSource!.id, path: rowSource!.path })),
     ...profiles.map(row => ({ row, sourceId: row.id, path: row.path })),
   ]
   // A folder that was not read this run says nothing about who is signed in there.
   const markers = new Map<string, string | undefined>()
   for (const { row, path } of claude) {
-    if (row.windows !== undefined && !markers.has(path)) markers.set(path, await currentClaudeMarker(path).catch(() => undefined))
+    if (row.windows === undefined || markers.has(path)) continue
+    const marker = await signedInMarker(path)
+    markers.set(path, marker === loginsBefore.get(path) ? marker : undefined)
   }
   const rows = [
-    ...providers.filter(row => row.id !== 'claude').map(row => ({ row, key: row.id as string })),
+    ...providers.filter(row => row.id !== 'claude' || !rowSource).map(row => ({ row, key: row.id as string })),
     ...claude.map(({ row, sourceId, path }) => {
       const marker = markers.get(path)
       return { row, marker, folder: marker ? sourceId : undefined, key: marker ? CLAUDE_ACCOUNT_KEY + marker : sourceId }
@@ -536,7 +563,7 @@ async function rememberReadings(
     }
   }
   // A cache folder that cannot be written loses only the new readings, not this run's account labels.
-  if (changed && writable) await saveLastReadings(readings).catch(() => {})
+  if (changed && writable && canSave) await saveLastReadings(readings).catch(() => {})
   if (claude.length === 0) return []
   const current = new Set([...markers.values()].filter((m): m is string => !!m))
   const everyFolderKnown = claude.every(({ row, path }) => row.windows !== undefined && markers.get(path))
@@ -588,8 +615,8 @@ export function hiddenAccountsNote(count: number): string {
   return note
 }
 
-function noteLines(note: string): string[] {
-  return WRAPPED_NOTES.has(note) ? wrap(note) : [note]
+function noteLines(note: string, room?: number): string[] {
+  return WRAPPED_NOTES.has(note) || room !== undefined ? wrap(note, room) : [note]
 }
 
 function ageLabel(at: Date, now: Date): string {
@@ -607,17 +634,9 @@ function resetLabel(iso: string | undefined): string {
 }
 
 /** Message lines short enough that one long message does not widen the whole column. */
-function wrap(text: string, width = 60): string[] {
-  const lines: string[] = []
-  for (const word of text.split(' ')) {
-    const last = lines.length - 1
-    if (last >= 0 && lines[last]!.length + 1 + word.length <= width) lines[last] += ` ${word}`
-    else lines.push(word)
-  }
-  return lines
-}
+const wrap = (text: string, room = 60): string[] => wrapText(text, room)
 
-type QuotaBlock = { id?: string; name: string; plan?: string; windows: QuotaCommandWindow[]; error?: string; state?: QuotaState; message?: string; notes?: string[]; lastReading?: LastReading }
+type QuotaBlock = { id?: string; name: string; plan?: string; available?: boolean; windows: QuotaCommandWindow[]; error?: string; state?: QuotaState; message?: string; notes?: string[]; lastReading?: LastReading }
 
 /** One row per account: the first live one, else the first. */
 function firstPerAccount<T extends { account?: ClaudeAccountRef; available?: boolean }>(rows: T[]): T[] {
@@ -630,9 +649,9 @@ function firstPerAccount<T extends { account?: ClaudeAccountRef; available?: boo
   return rows.filter(row => !row.account || chosen.get(row.account.id) === row)
 }
 
-export function renderQuotaTable(report: QuotaReport, opts: { color?: boolean; now?: Date } = {}): string {
+/** The table's rows. With `room`, no text in them is wider than that. */
+function quotaRows(report: QuotaReport, now: Date, room?: number): { rows: string[][]; noLogin: string[] } {
   const rows: string[][] = []
-  const now = opts.now ?? new Date()
   // Profiles carry windows only once each account was read; then they replace the single claude row.
   // The same account signed in through two folders is shown once.
   const accounts = firstPerAccount(report.claudeProfiles?.filter(profile => profile.windows !== undefined) ?? [])
@@ -655,7 +674,7 @@ export function renderQuotaTable(report: QuotaReport, opts: { color?: boolean; n
     if (last) {
       const at = new Date(last.at)
       const plan = provider.plan ?? last.plan
-      wrap(`Not live: ${provider.message ?? provider.error ?? 'Not connected.'}`)
+      wrap(`Not live: ${provider.message ?? provider.error ?? 'Not connected.'}`, room)
         .forEach((line, index) => rows.push([index === 0 ? (plan ? `${provider.name} (${plan})` : provider.name) : '', line, '', '']))
       rows.push(['', `As of ${at.toLocaleString()} (${ageLabel(at, now)}):`, '', ''])
       for (const window of last.windows) {
@@ -670,19 +689,34 @@ export function renderQuotaTable(report: QuotaReport, opts: { color?: boolean; n
       // Simply no login found prints what origin/main printed, and the footer names it. Antigravity's is agy's own answer.
       const quiet = provider.state === 'noLogin' && provider.id !== 'antigravity'
       if (quiet) noLogin.push(provider.name)
-      const lines = quiet ? ['Not connected'] : wrap(provider.message ?? provider.error ?? 'Not connected')
+      // An uncapped Codex workspace can report credits without a usage window.
+      const lines = (provider.notes ?? []).flatMap(note => noteLines(note, room))
+      const message = quiet ? undefined : provider.message ?? provider.error
+      if (message) lines.unshift(...wrap(message, room))
+      else if (!provider.available || lines.length === 0) lines.unshift('Not connected')
       lines.forEach((line, index) => rows.push([index === 0 ? title : '', line, '', '']))
-      // A provider with no readable window can still hold a fact worth saying.
-      for (const note of provider.notes ?? []) noteLines(note).forEach(line => rows.push(['', line, '', '']))
       continue
     }
     provider.windows.forEach((window, index) => {
       rows.push([index === 0 ? title : '', window.label, `${window.usedPct}%`, resetLabel(window.resetsAt)])
     })
-    for (const note of provider.notes ?? []) noteLines(note).forEach(line => rows.push(['', line, '', '']))
+    for (const note of provider.notes ?? []) noteLines(note, room).forEach(line => rows.push(['', line, '', '']))
   }
-  const columns = [{ header: 'Provider' }, { header: 'Window' }, { header: 'Used', right: true }, { header: 'Resets' }]
-  const table = renderTable(columns, rows, { color: opts.color })
+  return { rows, noLogin }
+}
+
+const LEAST_ROOM = 24
+const QUOTA_COLUMNS: TableColumn[] = [{ header: 'Provider', min: 12 }, { header: 'Window' }, { header: 'Used', right: true }, { header: 'Resets' }]
+
+export function renderQuotaTable(report: QuotaReport, opts: { color?: boolean; now?: Date; width?: number } = {}): string {
+  const { width = terminalWidth(), color, now = new Date() } = opts
+  let { rows, noLogin } = quotaRows(report, now)
+  const over = tableWidth(QUOTA_COLUMNS, rows) - width
+  if (over > 0) {
+    const texts = Math.max(...rows.map(row => textWidth(row[1]!)))
+    rows = quotaRows(report, now, Math.max(LEAST_ROOM, texts - over)).rows
+  }
+  const table = renderTable(QUOTA_COLUMNS, rows, { color, width })
   return noLogin.length === 0 ? table
-    : `${table}\nNo login found for ${noLogin.join(', ')}. Run codeburn quota --format json to see where CodeBurn looked.`
+    : `${table}\n${wrapLines(`No login found for ${noLogin.join(', ')}. Run codeburn quota --format json to see where CodeBurn looked.`, width)}`
 }
