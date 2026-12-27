@@ -1,0 +1,236 @@
+import type { Recap } from '../types.js'
+import { joined } from '../film/words.js'
+import { $, $$, choose, messageOf } from './dom.js'
+import { copyPicture, download, type Progress } from './save.js'
+import { howMade, lengthOnX, texts, type NetworkName } from './texts.js'
+
+type Kind = 'image' | 'video'
+interface Network {
+  name: string
+  limit?: number
+  /** Posts have a title. */
+  titled?: boolean
+  /** Wide pictures look lost there. */
+  tall?: boolean
+  /** The website takes neither a text nor a pasted picture, so the person chooses the saved file. */
+  byHand?: boolean
+  link: (title: string, text: string) => string
+}
+interface Options {
+  getFacts: () => Recap
+  fileName: string
+  getPicture: () => Promise<Blob>
+  getVideo: (onProgress: Progress) => Promise<Blob>
+  dropVideo: () => void
+  stopFilm: () => void
+  needsTall: () => void
+}
+
+const query = (values: Record<string, string>) => new URLSearchParams(values).toString().replaceAll('+', '%20')
+const NETWORKS: Record<NetworkName, Network> = {
+  x: { name: 'X', limit: 280, link: (_, text) => 'https://x.com/intent/tweet?' + query({ text }) },
+  instagram: { name: 'Instagram', limit: 2200, tall: true, byHand: true, link: () => 'https://www.instagram.com/' },
+  linkedin: { name: 'LinkedIn', link: (_, text) => 'https://www.linkedin.com/feed/?' + query({ shareActive: 'true', text }) },
+  reddit: { name: 'Reddit', titled: true, link: (title, text) => 'https://www.reddit.com/submit?' + query({ type: 'TEXT', title, text }) },
+}
+const FILES = {
+  image: { type: 'image/png', ending: '.png' },
+  video: { type: 'video/mp4', ending: '.mp4' },
+}
+const keys = (letter: string) => (/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl') + '\u00a0' + letter
+const PHONE = matchMedia('(pointer: coarse)').matches && !!navigator.canShare
+
+/** A small window at the left, so the next step on this page stays in sight. */
+function besideThePanel() {
+  const width = Math.min(640, screen.availWidth)
+  const height = Math.min(760, window.outerHeight - 120)
+  return `popup,width=${width},height=${height},left=${window.screenX + 40},top=${window.screenY + 100}`
+}
+async function copy(text: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    return false
+  }
+}
+export function createSharePanel({ getFacts, fileName, getPicture, getVideo, dropVideo, stopFilm, needsTall }: Options) {
+  const textField = $<HTMLTextAreaElement>('#text')
+  const titleField = $<HTMLTextAreaElement>('#title')
+  const how = $<HTMLInputElement>('#how')
+  const go = $<HTMLButtonElement>('#go')
+
+  let facts = getFacts()
+  let offers = texts(facts)
+  const chosen: Record<NetworkName, number> = { x: 0, instagram: 0, linkedin: 0, reddit: 0 }
+  const edited = new Map<string, [title: string, text: string]>()
+  let network: NetworkName = 'x'
+  let kind: Kind = 'image'
+  let file: Promise<Blob> | null = null // what will be posted; the button waits for it
+  let posting = false
+
+  const text = () => textField.value.trim()
+  const title = () => titleField.value.trim()
+  const offerNow = () => offers[network][chosen[network]]
+  const keyNow = () => [facts.language.locale, network, offerNow().name, facts.who?.key, how.checked].join()
+  const words = () => facts.language.page
+
+  function note(message: string, isNext = false) {
+    $('#note').textContent = message
+    $('#note').classList.toggle('next', isNext)
+  }
+  function measure() {
+    for (const field of [textField, titleField]) {
+      field.style.height = 'auto'
+      field.style.height = field.scrollHeight + 'px'
+    }
+    const { limit } = NETWORKS[network]
+    const left = (limit ?? 0) - (network === 'x' ? lengthOnX(text()) : [...text()].length)
+    $('#count').textContent = limit ? words().left(left) : ''
+    $('#count').classList.toggle('bad', !!limit && left < 0)
+  }
+  function label(busy = '') {
+    go.textContent = busy || (PHONE ? words().share : words().postOn(NETWORKS[network].name))
+    go.disabled = !!busy
+  }
+  function explain() {
+    const { name, byHand } = NETWORKS[network]
+    if (PHONE) note(words().onPhone(name))
+    else if (byHand) note(words().byHand[kind])
+    else if (kind === 'video') note(words().dragVideo(name))
+    else note(words().pasteImage(name, keys('V')))
+  }
+  function showText() {
+    const offer = offerNow()
+    const [head, body] = edited.get(keyNow()) ?? [offer.title ?? '', offer.text + (how.checked ? '\n\n' + howMade(facts, network) : '')]
+    titleField.hidden = !NETWORKS[network].titled
+    titleField.value = head
+    textField.value = body
+    measure()
+  }
+  function showNetwork() {
+    $('#names span').textContent = words().place(facts.language.posts.names[offerNow().name], offers[network].indexOf(offerNow()) + 1, offers[network].length)
+    choose('#nets', 'net', network)
+    showText()
+    if (!go.disabled) label()
+    explain()
+  }
+
+  /** Makes the file before the click: a browser opens its share window only right after one. */
+  async function prepareFile() {
+    const isVideo = kind === 'video'
+    let mine: Promise<Blob> | undefined
+    const isCurrent = () => mine === file
+    file = null
+    if (isVideo) {
+      label(words().making)
+      mine = getVideo(share => isCurrent() && label(`${words().making}, ${facts.language.percent(Math.round(share * 100))}`))
+    } else {
+      dropVideo()
+      label()
+      go.disabled = true
+      mine = getPicture()
+    }
+    file = mine
+    try {
+      await mine
+      if (isCurrent()) label()
+    } catch (problem) {
+      if (!isCurrent()) return
+      if (isVideo) chooseKind('image')
+      note(messageOf(problem, facts.language))
+    }
+  }
+  function chooseKind(next: Kind) {
+    kind = next
+    choose('#kind', 'kind', kind)
+    explain()
+    prepareFile()
+  }
+
+  /** Returns false if the phone cannot share this file. */
+  async function shareOnPhone(ready: Promise<Blob>, name: string, head: string, body: string) {
+    const parts: ShareData = { files: [new File([await ready], name, { type: FILES[kind].type })] }
+    if (!NETWORKS[network].byHand) parts.text = [head, body].filter(Boolean).join('\n\n')
+    if (!navigator.canShare(parts)) return false
+    const copying = copy(body)
+    await navigator.share(parts).catch(problem => {
+      if (problem.name !== 'AbortError') throw problem
+    })
+    if (!(await copying)) note(words().textNotCopied)
+    return true
+  }
+  async function post() {
+    if (!file) return
+    stopFilm()
+    const ready = file
+    const { link, byHand } = NETWORKS[network]
+    const [head, body] = [title(), text()]
+    const name = fileName + FILES[kind].ending
+    const made = kind
+    if (PHONE && (await shareOnPhone(ready, name, head, body))) return
+
+    const copied = byHand ? await copy(body) : kind === 'image' && (await copyPicture(ready))
+    if (byHand || !copied) download(await ready, name)
+    const saved = words().saved[made]
+    const opened = window.open(link(head, body), '_blank', besideThePanel())
+    if (opened) opened.opener = null
+    if (!opened) note(words().windowBlocked)
+    else if (byHand && !copied) note(joined(facts, [saved, words().textNotCopied]))
+    else if (byHand) note(joined(facts, [saved, words().nowByHand]), true)
+    else if (copied) note(words().nowPaste(keys('V')), true)
+    else note(joined(facts, [saved, words().nowDrag]), true)
+  }
+  async function copyText() {
+    const all = [NETWORKS[network].titled && title(), text()].filter(Boolean).join('\n\n')
+    if (await copy(all)) return note(words().textCopied)
+    textField.select()
+    note(words().textSelected(keys('C')))
+  }
+
+  for (const button of $$('#nets button')) {
+    button.onclick = () => {
+      network = button.dataset.net as NetworkName
+      if (NETWORKS[network].tall) needsTall()
+      showNetwork()
+    }
+  }
+  for (const button of $$('#names [data-step]')) {
+    button.onclick = () => {
+      const { length } = offers[network]
+      chosen[network] = (offers[network].indexOf(offerNow()) + Number(button.dataset.step) + length) % length
+      showNetwork()
+    }
+  }
+  for (const button of $$('#kind button')) button.onclick = () => chooseKind(button.dataset.kind as Kind)
+  for (const field of [textField, titleField]) {
+    field.oninput = () => {
+      edited.set(keyNow(), [title(), textField.value])
+      measure()
+    }
+  }
+  how.onchange = showText
+  go.onclick = async () => {
+    if (posting) return
+    posting = true
+    await post().catch(problem => note(messageOf(problem, facts.language)))
+    posting = false
+  }
+  $('#copy').onclick = copyText
+  showNetwork()
+
+  return {
+    note,
+    filmChanged: prepareFile,
+    wordsChanged() {
+      const before = offers
+      facts = getFacts()
+      offers = texts(facts)
+      for (const key of Object.keys(offers) as NetworkName[]) {
+        const { name } = before[key][chosen[key]]
+        chosen[key] = Math.max(0, offers[key].findIndex(offer => offer.name === name)) // the text about the title comes and goes
+      }
+      showNetwork()
+    },
+  }
+}

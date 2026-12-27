@@ -1,10 +1,10 @@
-//! What the tray says without being clicked: the flame's colour and the number beside it,
+//! What the tray says without being clicked: the dot on the flame and the number beside it,
 //! and the files this app keeps beside them under its own data directory.
 //!
 //! Two jobs, both ported from the macOS status item (CodeBurnApp.swift refreshStatusButton and
-//! Data/MenubarStatusCache.swift). The flame takes the worst connected provider's quota
-//! severity, or yellow when today's spend is over the daily budget, and stays untinted the
-//! rest of the time. The badge figure and the tooltip are written to disk on every refresh so
+//! Data/MenubarStatusCache.swift). A dot takes the colour of the worst connected provider's
+//! quota severity, or yellow when today's spend is over the daily budget, and is not there the
+//! rest of the time. The mac colours the whole flame; here the logo stays as it is. The badge figure and the tooltip are written to disk on every refresh so
 //! a relaunch shows the last known number instead of a blank tray for one CLI round trip.
 //!
 //! The `log` submodule is here because it writes to that same directory, next to status.json.
@@ -18,11 +18,11 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use tauri::image::Image;
 
-/// The tray logo, embedded so a tint can be applied without going back to disk.
+/// The tray logo, embedded so a dot can be drawn on it without going back to disk.
 const TRAY_PNG: &[u8] = include_bytes!("../icons/tray.png");
 
-/// The quota severity ladder from QuotaSummary.Severity. Normal keeps the untinted logo, so
-/// the tray only ever gains colour when there is something to say.
+/// The quota severity ladder from QuotaSummary.Severity. Normal has no dot, so one is
+/// only ever there when there is something to say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Severity {
     Normal,
@@ -43,7 +43,7 @@ impl Severity {
     }
 
     /// The mac's systemYellow / systemOrange / systemRed.
-    fn tint(self) -> Option<[u8; 3]> {
+    fn color(self) -> Option<[u8; 3]> {
         match self {
             Self::Normal => None,
             Self::Warning => Some([0xFF, 0xCC, 0x00]),
@@ -53,28 +53,28 @@ impl Severity {
     }
 }
 
-/// The tint the tray logo should carry. Severity wins; being over the daily budget only
-/// colours a flame that quota left alone, exactly as the mac orders the two.
-pub fn tint_for(severity: Severity, over_budget: bool) -> Option<[u8; 3]> {
+/// The dot the tray logo should carry. Severity wins; being over the daily budget only marks
+/// a flame that quota left alone, exactly as the mac orders the two.
+pub fn dot_for(severity: Severity, over_budget: bool) -> Option<[u8; 3]> {
     severity
-        .tint()
+        .color()
         .or(if over_budget { Some([0xFF, 0xCC, 0x00]) } else { None })
 }
 
-/// The logo recoloured in place: alpha is the shape, so only the colour channels move. An
-/// untinted request returns the artwork as shipped.
-pub fn tray_icon(tint: Option<[u8; 3]>) -> Result<Image<'static>> {
+/// The logo in its own colours, with a dot in its free corner while there is something to say.
+pub fn tray_icon(dot: Option<[u8; 3]>) -> Result<Image<'static>> {
     let image = Image::from_bytes(TRAY_PNG).context("failed to decode the tray icon")?;
     let (width, height) = (image.width(), image.height());
     let mut rgba = image.rgba().to_vec();
-    if let Some(color) = tint {
-        for pixel in rgba.chunks_exact_mut(4) {
-            if pixel[3] == 0 {
-                continue;
+    if let Some([red, green, blue]) = dot {
+        let unit = width as f32 / 32.0;
+        let (center_x, center_y, radius) = (26.0 * unit, 6.0 * unit, 5.5 * unit);
+        for (i, pixel) in rgba.chunks_exact_mut(4).enumerate() {
+            let (x, y) = ((i as u32 % width) as f32 + 0.5, (i as u32 / width) as f32 + 0.5);
+            let cover = (radius - (x - center_x).hypot(y - center_y) + 0.5).clamp(0.0, 1.0);
+            if cover > 0.0 {
+                pixel.copy_from_slice(&[red, green, blue, (cover * 255.0) as u8]);
             }
-            pixel[0] = color[0];
-            pixel[1] = color[1];
-            pixel[2] = color[2];
         }
     }
     Ok(Image::new_owned(rgba, width, height))
@@ -339,17 +339,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn severity_tints_only_once_there_is_something_to_say() {
-        assert_eq!(tint_for(Severity::Normal, false), None);
-        assert_eq!(tint_for(Severity::Warning, false), Some([0xFF, 0xCC, 0x00]));
-        assert_eq!(tint_for(Severity::Critical, false), Some([0xFF, 0x95, 0x00]));
-        assert_eq!(tint_for(Severity::Danger, false), Some([0xFF, 0x3B, 0x30]));
+    fn severity_shows_only_once_there_is_something_to_say() {
+        assert_eq!(dot_for(Severity::Normal, false), None);
+        assert_eq!(dot_for(Severity::Warning, false), Some([0xFF, 0xCC, 0x00]));
+        assert_eq!(dot_for(Severity::Critical, false), Some([0xFF, 0x95, 0x00]));
+        assert_eq!(dot_for(Severity::Danger, false), Some([0xFF, 0x3B, 0x30]));
     }
 
     #[test]
-    fn the_budget_only_colours_a_flame_quota_left_alone() {
-        assert_eq!(tint_for(Severity::Normal, true), Some([0xFF, 0xCC, 0x00]));
-        assert_eq!(tint_for(Severity::Danger, true), Some([0xFF, 0x3B, 0x30]));
+    fn the_budget_only_marks_a_flame_quota_left_alone() {
+        assert_eq!(dot_for(Severity::Normal, true), Some([0xFF, 0xCC, 0x00]));
+        assert_eq!(dot_for(Severity::Danger, true), Some([0xFF, 0x3B, 0x30]));
     }
 
     #[test]
@@ -386,20 +386,15 @@ mod tests {
     }
 
     #[test]
-    fn tinting_moves_colour_but_keeps_the_shape() {
+    fn the_logo_keeps_its_colours_beside_the_dot() {
         let plain = tray_icon(None).unwrap();
-        let tinted = tray_icon(Some([0xFF, 0x3B, 0x30])).unwrap();
-        assert_eq!(plain.width(), tinted.width());
-        assert_eq!(plain.rgba().len(), tinted.rgba().len());
-        let alpha = |image: &Image<'_>| image.rgba().iter().skip(3).step_by(4).map(|a| *a as u64).sum::<u64>();
-        assert_eq!(alpha(&plain), alpha(&tinted));
-        assert!(
-            tinted
-                .rgba()
-                .chunks_exact(4)
-                .filter(|p| p[3] > 0)
-                .all(|p| p[0] == 0xFF && p[1] == 0x3B && p[2] == 0x30),
-            "every visible pixel takes the tint"
-        );
+        let dotted = tray_icon(Some([0xFF, 0x3B, 0x30])).unwrap();
+        let of_dot = |p: &[u8]| p[..3] == [0xFF, 0x3B, 0x30];
+        let pixels = || plain.rgba().chunks_exact(4).zip(dotted.rgba().chunks_exact(4));
+        assert!(dotted.rgba().chunks_exact(4).any(|p| of_dot(p) && p[3] == 0xFF));
+        assert!(pixels().all(|(was, is)| was == is || of_dot(is)));
+        let logo = pixels().filter(|(was, _)| was[3] > 0).count();
+        let covered = pixels().filter(|(was, is)| was[3] > 0 && of_dot(is)).count();
+        assert!(covered * 20 < logo, "{covered} of {logo} pixels of the logo are under the dot");
     }
 }

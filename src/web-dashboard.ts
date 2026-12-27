@@ -81,13 +81,30 @@ const NOT_BUILT_PAGE =
   '<pre style="background:#141417;padding:12px 16px;border-radius:8px;color:#ff8c42">cd dash &amp;&amp; npm install &amp;&amp; npm run build</pre>' +
   '<p>The CLI keeps serving the live data API in the meantime.</p></body>'
 
-function openBrowser(url: string): void {
+export function openBrowser(url: string): void {
   const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'start ""' : 'xdg-open'
   try {
     exec(`${cmd} ${url}`)
   } catch {
     /* user can open it manually */
   }
+}
+
+/** Listens for this computer only, on a free port when `preferred` is taken. Returns the port. */
+export async function listenOnLoopback(server: Server, preferred: number): Promise<number> {
+  const port = await new Promise<number>((resolve, reject) => {
+    server.once('error', (err: NodeJS.ErrnoException) => {
+      if (err.code === 'EADDRINUSE') {
+        server.listen(0, '127.0.0.1', () => resolve((server.address() as AddressInfo).port))
+      } else {
+        reject(err)
+      }
+    })
+    server.listen(preferred, '127.0.0.1', () => resolve((server.address() as AddressInfo).port))
+  })
+  // Durable handler so a post-bind socket error never crashes the process.
+  server.on('error', () => {})
+  return port
 }
 
 export function injectDashboardBootstrap(html: string, payload: unknown): string {
@@ -447,18 +464,7 @@ export async function runWebDashboard(opts: {
     }
   })
 
-  const port = await new Promise<number>((resolve, reject) => {
-    server.once('error', (err: NodeJS.ErrnoException) => {
-      if (err.code === 'EADDRINUSE') {
-        server.listen(0, '127.0.0.1', () => resolve((server.address() as AddressInfo).port))
-      } else {
-        reject(err)
-      }
-    })
-    server.listen(opts.port, '127.0.0.1', () => resolve((server.address() as AddressInfo).port))
-  })
-  // Durable handler so a post-bind socket error never crashes the process.
-  server.on('error', () => {})
+  const port = await listenOnLoopback(server, opts.port)
 
   void Promise.resolve().then(() => getLocalPayload(opts.period, opts.provider, opts.from, opts.to)).catch(() => {})
 

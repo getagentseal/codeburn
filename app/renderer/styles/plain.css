@@ -145,6 +145,7 @@ body { overflow: hidden; background: var(--bg); color: var(--ink); }
 .hint { border-top: 0; }
 /* Subtle in-flight hairline at the top of the section body: shown while a
    provider/period switch refreshes behind instantly-served memoized data. */
+.notices { display: contents; }
 .switch-line { flex: 0 0 auto; height: 2px; background: transparent; }
 .switch-line.on { background: linear-gradient(90deg, transparent, var(--accent), transparent); background-size: 200% 100%; animation: switch-line-shimmer 1.1s linear infinite; }
 @keyframes switch-line-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
@@ -574,9 +575,9 @@ body { overflow: hidden; background: var(--bg); color: var(--ink); }
 .li .lx span { font-size: var(--fs-label); }
 .li .lx span + span { display: block; }
 .li .val { font-size: var(--fs-body); font-weight: var(--fw-body); }
-th { font-size: var(--fs-label); font-weight: var(--fw-body); padding: 0 var(--sp-3) var(--sp-2); }
-td { font-size: var(--fs-meta); padding: var(--sp-2) var(--sp-3); }
-td:first-child { font-size: var(--fs-body); font-weight: var(--fw-medium); }
+th:where(:not(.cb, .cb *)) { font-size: var(--fs-label); font-weight: var(--fw-body); padding: 0 var(--sp-3) var(--sp-2); }
+td:where(:not(.cb, .cb *)) { font-size: var(--fs-meta); padding: var(--sp-2) var(--sp-3); }
+td:first-child:where(:not(.cb, .cb *)) { font-size: var(--fs-body); font-weight: var(--fw-medium); }
 .btn { font-size: var(--fs-meta); font-weight: var(--fw-medium); }
 /* Clickable list rows (chevron rendered only when interactive). */
 .li-clickable { cursor: pointer; border-radius: 7px; }

@@ -6,11 +6,14 @@ import { reportMemoKey } from '../lib/reportMemoKey'
 import type { CliError, DateRange, Period, YieldJsonReport } from '../lib/types'
 
 // Yield asks git about every session and can take minutes, so it runs only when
-// the user asks for it, one scope at a time. Answers are held for this run of
-// the app only: never refreshed, prefetched or restored from disk.
+// the user asks for it, one scope after the other: the command line tool would
+// drop the first for the second. Answers are held for this run of the app only:
+// never refreshed, prefetched or restored from disk.
 const answers = new Map<string, { report: YieldJsonReport; at: number }>()
 const failures = new Map<string, CliError>()
-let current: { key: string } | null = null
+type Run = { key: string; ask: () => Promise<YieldJsonReport> }
+/** The first one runs, the others wait for it. */
+let runs: Run[] = []
 let version = 0
 const listeners = new Set<() => void>()
 
@@ -24,11 +27,15 @@ function subscribe(listener: () => void): () => void {
   return () => { listeners.delete(listener) }
 }
 
-export function stopYield(): void {
-  if (current === null) return
-  current = null
+/** Ends the check of one scope, or all of them. */
+export function stopYield(key?: string): void {
+  const running = runs[0], left = key === undefined ? [] : runs.filter(run => run.key !== key)
+  if (left.length === runs.length) return
+  runs = left
   changed()
+  if (runs[0] === running) return
   void codeburn.stopYield?.().catch(() => {})
+  start()
 }
 
 // A config change makes held answers wrong.
@@ -38,22 +45,28 @@ onPolledMemoClear(() => {
   stopYield()
 })
 
-function requestYield(key: string, period: Period, provider: string, range: DateRange | null): void {
-  if (current?.key === key) return
-  const run = { key }
-  current = run
-  failures.delete(key)
-  changed()
-  void (range ? codeburn.getYield(period, provider, range) : codeburn.getYield(period, provider))
+function start(): void {
+  const run = runs[0]
+  if (!run) return
+  void run.ask()
     .then(
-      report => { if (current === run) answers.set(key, { report, at: Date.now() }) },
-      error => { if (current === run) failures.set(key, normalizeCliError(error)) },
+      report => { if (runs[0] === run) answers.set(run.key, { report, at: Date.now() }) },
+      error => { if (runs[0] === run) failures.set(run.key, normalizeCliError(error)) },
     )
     .finally(() => {
-      if (current !== run) return
-      current = null
+      if (runs[0] !== run) return
+      runs = runs.slice(1)
       changed()
+      start()
     })
+}
+
+function requestYield(key: string, period: Period, provider: string, range: DateRange | null): void {
+  if (runs.some(run => run.key === key)) return
+  runs = [...runs, { key, ask: () => range ? codeburn.getYield(period, provider, range) : codeburn.getYield(period, provider) }]
+  failures.delete(key)
+  changed()
+  if (runs.length === 1) start()
 }
 
 export type YieldOnRequest = {
@@ -72,9 +85,9 @@ export function useYieldOnRequest(period: Period, provider: string, range: DateR
   return {
     report: answer?.report ?? null,
     at: answer?.at ?? null,
-    running: current?.key === key,
+    running: runs.some(run => run.key === key),
     error: failures.get(key) ?? null,
     request: () => requestYield(key, period, provider, range),
-    stop: stopYield,
+    stop: () => stopYield(key),
   }
 }

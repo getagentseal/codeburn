@@ -13,20 +13,25 @@ import { buildLiveSessions, collectLiveSessions } from './live-sessions.js'
 import { claude, getClaudeConfigDirs, getDesktopSessionsDirs } from './providers/claude.js'
 import { stat } from 'node:fs/promises'
 import { aggregateProjectsIntoDays, buildPeriodDataFromDays, dateKeyInTz } from './day-aggregator.js'
-import { aggregateModelEfficiency, buildRetryTax } from './model-efficiency.js'
+import { aggregateModelEfficiency, buildRetryTax, reworkByWork } from './model-efficiency.js'
+import { aggregateAudit } from './audit-report.js'
 import { aggregateModels } from './models-report.js'
 import { aggregateModelTaskTurns, sessionDurationMinutes } from './telemetry-snapshot.js'
 import { scanUserCorrections, medianTimeToFirstEditMs, aggregateFileChurn, computePricingCoverage } from './workflow-insights.js'
-import { buildPrAttribution, aggregateByBranch, foldedSessionRows } from './sessions-report.js'
+import { buildPrAttribution, aggregateByBranch, cleanSessionProjectLabel, foldedSessionRows, rowFinder } from './sessions-report.js'
 import { scanAndDetect } from './optimize.js'
 import { callBillableOutputTokens, costBasisShares, sessionBillableOutput, sessionBillableOutputTokens, inferSessionProvider, sessionTool } from './session-output.js'
 import { readersOf, toolOf } from './tools.js'
-import { getDateRange } from './cli-date.js'
+import { getDateRange, shiftDay } from './cli-date.js'
+import { heldHistory } from './held-history.js'
 import { activityStreak } from './streak.js'
 import { getDaysInRange, ensureCacheHydrated, loadDailyCache, withProviderRederived, daysInRange, currentTzKey, cachedProjectIdentities, projectDayIdentity, emptyCache, mergeDayEntries, addSliceInto, BACKFILL_DAYS, toDateString, type DailyCache, type DailyEntry, type ProjectDayStats, type ProviderDaySlice } from './daily-cache.js'
 import { buildGranularHistory, extendGranularHistory } from './granular-history.js'
 import { applyClaudeIdentities, identitySplit } from './claude-identity.js'
 import { spendProjectIdentity } from './spend-flow.js'
+import { nameRuns } from './session-name.js'
+import type { BreakdownReports } from './breakdown-block.js'
+import { apart, buildOverviewBlock, daysBefore, FIRST_POSSIBLE_DAY, rangeOfDays, type OverviewBlock, type OverviewPeriod } from './overview-block.js'
 import { folderNameOriginKey, isTemporaryProjectPath, linkedOriginKey, originRepoName, projectOriginKey, TEMPORARY_PROJECTS } from './git-origin.js'
 import { AGGREGATE_ONLY_PROVIDER, excludeAggregateOnlyProjects, excludesAggregateOnlyProviders } from './parser.js'
 
@@ -213,6 +218,7 @@ export function buildPeriodData(label: string, projects: ProjectSummary[]): Peri
       corrections: corrections.corrections,
       correctionRate: corrections.correctionRate,
       medianTimeToFirstEditMs: medianTimeToFirstEditMs(projects),
+      medianPromptToFirstEditMs: medianTimeToFirstEditMs(projects, true),
     },
     topReworkedFiles: aggregateFileChurn(projects),
     pricingCoverage: computePricingCoverage(costBearingCalls, unpricedCalls),
@@ -227,6 +233,8 @@ export function getDailyCacheConfigHash(): string {
 }
 
 async function hydrateCache(): Promise<DailyCache> {
+  const held = heldHistory()
+  if (held) return held.dailyCache()
   try {
     return await ensureCacheHydrated(
       // The cache writer seals whole days, gateway slice included: a past
@@ -262,6 +270,8 @@ async function hydrateCache(): Promise<DailyCache> {
 /// are re-derived in memory from its own parse over the backfill window, the
 /// same way, and nothing is written.
 export async function loadDailyCacheForProvider(provider: string): Promise<DailyCache> {
+  const held = heldHistory()
+  if (held) return held.dailyCache()
   let cache = await loadDailyCache()
   const pending = readersOf(provider).filter(id => cache.pendingRederive?.includes(id))
   const oldTz = cache.tzKey
@@ -308,7 +318,7 @@ export async function hydrateDailyCacheFromNormalizedProjects(projects: ProjectS
 /// carry a partial-data label — it has no second poll to converge with.
 export const SERVE_HYDRATION_ENV = 'CODEBURN_SERVE_HYDRATION'
 
-function hydrationStateFor(hydration: ReturnType<typeof sessionHydrationSnapshot> | undefined): HydrationState | undefined {
+function hydrationStateFor(hydration: ReturnType<typeof sessionHydrationSnapshot> | undefined, range: DateRange): HydrationState | undefined {
   if (process.env[SERVE_HYDRATION_ENV] !== '1' || !hydration) return undefined
   // Emitted only while incomplete: absence means complete (the rule one-shot
   // consumers already live by), and a warm serve payload stays byte-identical
@@ -318,6 +328,7 @@ function hydrationStateFor(hydration: ReturnType<typeof sessionHydrationSnapshot
     complete: hydration.complete,
     indexedFiles: hydration.indexedFiles,
     totalFiles: hydration.indexedFiles + hydration.pendingFiles,
+    ...(heldHistory()?.covers(range.start) ? { wholePeriod: true as const } : {}),
   }
 }
 
@@ -339,6 +350,13 @@ export type AggregateOpts = {
   /// Build `current.pullRequests`. Defaults to true; the desktop Overview poll
   /// passes `--no-pull-requests` and asks for the list only on its own page.
   pullRequests?: boolean
+  /// Build `overview`, everything the desktop Overview draws. Off by default:
+  /// it reads the period before this one as well. 'month' holds this month
+  /// against the same days of the last one, not against the days before it.
+  overview?: boolean | 'month'
+  /// With `overview`: also what is in every name of every split. The desktop
+  /// Breakdown page asks for it.
+  breakdown?: boolean
 }
 
 type ConfigOption = { id: string; label: string; path: string }
@@ -347,7 +365,7 @@ function buildSelector(byId: Map<string, ConfigOption>, selectedId?: string | nu
   const options = [...byId.values()].sort((a, b) => a.label.localeCompare(b.label))
   if (options.length <= 1) return undefined
   const validSelectedId = selectedId && options.some(option => option.id === selectedId) ? selectedId : null
-  return { selectedId: validSelectedId, options }
+  return { selectedId: validSelectedId, options, reports: true }
 }
 
 // Complete option list including configs with NO data in the period (so the
@@ -386,6 +404,13 @@ async function claudeConfigSelector(projects: ProjectSummary[], selectedId?: str
     }
   }
   return buildSelector(byId, selectedId)
+}
+
+/** The sessions of one Claude config, or null for an id that none has. Such an id limits nothing in `status` either. */
+export async function claudeConfigProjects(range: DateRange, sourceId: string): Promise<ProjectSummary[] | null> {
+  const projects = await parseAllSessions(range, 'claude')
+  const id = (await claudeConfigSelector(projects, sourceId))?.selectedId
+  return id ? filterProjectsByClaudeConfigSource(projects, id) : null
 }
 
 /// `d.models` keys by the raw provider id (day-aggregator), same as
@@ -464,6 +489,11 @@ function dayByTool(day: DailyEntry): DailyEntry {
 
 function slicesOf(day: DailyEntry, provider: string): ProviderDaySlice[] {
   return readersOf(provider).filter(id => Object.hasOwn(day.providers, id)).map(id => day.providers[id]!)
+}
+
+function costWithoutProject(day: DailyEntry, provider: string): number {
+  if (provider === 'all') return day.projects ? 0 : day.cost
+  return slicesOf(day, provider).reduce((sum, slice) => sum + (!day.projects || !slice.projects ? slice.cost : 0), 0)
 }
 
 /// Collapse a day to a single provider's slice, promoting the slice's totals to
@@ -953,7 +983,12 @@ export const HEADLINE_PERIODS = ['today', 'week', '30days', 'month', 'all', 'lif
 export type HeadlinePeriod = typeof HEADLINE_PERIODS[number]
 export type PeriodTotals = Partial<Record<HeadlinePeriod, { cost: number; calls: number; inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number }>>
 
-export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: AggregateOpts = {}): Promise<DurablePeriod> {
+export async function buildDurablePeriod(
+  periodInfo: PeriodInfo,
+  opts: AggregateOpts = {},
+  /// Another period's answer from the same moment, so a past period reads neither the cache nor today again.
+  held?: Pick<DurablePeriod, 'cache' | 'todayAllDays'>,
+): Promise<DurablePeriod> {
   const pf = opts.provider ?? 'all'
   const daysSelection = opts.daysSelection ?? null
   const seenProjects: ProjectFilterTarget[] = []
@@ -975,7 +1010,7 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
   // migrating cache; it loads the durable cache as-is (unless that provider is
   // pending re-derive or the zone changed) and overlays the selected
   // provider's surviving source data below.
-  const cache = pf === 'all' ? await hydrateCache() : await loadDailyCacheForProvider(pf)
+  const cache = held?.cache ?? (pf === 'all' ? await hydrateCache() : await loadDailyCacheForProvider(pf))
 
   // The unscoped path parses all providers. A provider-scoped path parses only
   // that provider and overlays its fresh slices onto the durable cache below.
@@ -1004,7 +1039,7 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
       // JSON daily turn count while the per-call cost/calls still bucket to today.
       todayAllDays = rangeEndStr >= todayStr
         ? aggregateProjectsIntoDays(filterProjectsByDays(raw, new Set([todayStr]))).filter(d => d.date === todayStr)
-        : aggregateProjectsIntoDays(fp(await parseAllSessions(todayRange, 'all', { includeAggregateOnly: true }))).filter(d => d.date === todayStr)
+        : (held?.todayAllDays ?? aggregateProjectsIntoDays(fp(await parseAllSessions(todayRange, 'all', { includeAggregateOnly: true })))).filter(d => d.date === todayStr)
     }
   } else {
     // Provider-filtered: one provider-scoped parse feeds both today's union
@@ -1032,14 +1067,10 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
   // since the headline then reads that provider's slice — a slice carried from a
   // cache generation that predates per-project splits. Both are stated back to
   // the caller (footnoted by the overview) instead of vanishing from the total.
-  const unattributableCost = (day: DailyEntry): number => {
-    if (pf === 'all') return day.projects ? 0 : day.cost
-    return slicesOf(day, pf).reduce((sum, slice) => sum + (!day.projects || !slice.projects ? slice.cost : 0), 0)
-  }
   let unattributedCostUSD = 0
   const sliceHistorical = hasProjectFilter
     ? (day: DailyEntry): DailyEntry => {
-        unattributedCostUSD += unattributableCost(day)
+        unattributedCostUSD += costWithoutProject(day, pf)
         return sliceDayToProject(day, matchesFilter)
       }
     : undefined
@@ -1146,6 +1177,26 @@ export async function buildDurablePeriod(periodInfo: PeriodInfo, opts: Aggregate
   if (!opts.identity) return durable
   const scoped = filterProjectsByIdentity(await applyClaudeIdentities(liveProjects, true), opts.identity)
   return { ...durable, data: buildPeriodData(periodInfo.label, scoped), days: aggregateProjectsIntoDays(scoped), sessionCountCacheDays: [], carriedCostUSD: 0, unattributedCostUSD: 0, excludedGateway: { costUSD: 0, calls: 0, tokens: 0 }, liveProjects: scoped, liveDays: undefined, periodTotals: undefined }
+}
+
+/// What each tool's work in the period cost, and which part of it is an estimate, as far as its sessions still
+/// exist. The gateway says it is not in the total, as in the menu bar answer.
+export function costByTool({ days, liveProjects }: Pick<DurablePeriod, 'days' | 'liveProjects'>, provider = 'all'): Record<string, { cost: number; calls: number; estimated: number; excludedFromTotal?: true }> {
+  const tools: ReturnType<typeof costByTool> = {}
+  for (const day of days) {
+    for (const [tool, slice] of Object.entries(day.providers)) {
+      const total = tools[tool] ??= { cost: 0, calls: 0, estimated: 0 }
+      total.cost += slice.cost
+      total.calls += slice.calls
+    }
+  }
+  for (const project of liveProjects) for (const session of project.sessions) for (const turn of session.turns) for (const call of turn.assistantCalls) {
+    const total = tools[toolOf(call.provider)]
+    if (total && call.isEstimated) total.estimated += call.estimatedCostUSD ?? call.costUSD
+  }
+  const gateway = tools[AGGREGATE_ONLY_PROVIDER]
+  if (gateway && excludesGatewayFromTotals(provider)) gateway.excludedFromTotal = true
+  return tools
 }
 
 type PayloadProject = NonNullable<PeriodData['projects']>[number]
@@ -1367,6 +1418,10 @@ export function buildPayloadProjects(
   cacheDays: DailyEntry[] | null,
   home: string,
   sessionCountCacheDays: DailyEntry[] | null = cacheDays,
+  /// Filled with the row each identity (or cached slug) ended up in.
+  placed?: Map<string, { key: string; name: string }>,
+  /// The row of the sessions list a session is in.
+  rowOf?: (session: SessionSummary) => number,
 ): PayloadProject[] {
   // Money still comes from the complete day set. Only rows actually eligible
   // for cache-only accounting can make the corresponding project count partial.
@@ -1641,7 +1696,7 @@ export function buildPayloadProjects(
   const repoNames = new Map<string, number>()
   for (const key of groups.keys()) if (!key.startsWith('\0')) repoNames.set(originRepoName(key), (repoNames.get(originRepoName(key)) ?? 0) + 1)
 
-  return [...groups].map(([key, members]) => {
+  const list = [...groups].map(([key, members]) => {
     members.sort((a, b) => b.cost - a.cost)
     const lead = members[0]!
     const repo = key.startsWith('\0') ? null : key
@@ -1659,7 +1714,7 @@ export function buildPayloadProjects(
     const sessions = members.reduce((sum, m) => sum + m.sessions, 0) - shared
     const sessionCountBasis = members.some(m => m.sessionCountBasis === 'partial') ? 'partial' as const : lead.sessionCountBasis
     const details = sessionDetailsOf(members.flatMap(m => m.acc.sessions))
-    return {
+    const row = {
       id: lead.acc.id,
       name: temporary ? TEMPORARY_NAME
         : repo ? (repoNames.get(originRepoName(repo))! > 1 ? repo.split('/').slice(-2).join('/') : originRepoName(repo))
@@ -1674,11 +1729,19 @@ export function buildPayloadProjects(
       calls: members.reduce((sum, m) => sum + m.calls, 0),
       sessions,
       sessionCountBasis,
+      ...(rowOf && members.some(m => m.acc.sessions.length) ? { listedSessions: new Set(members.flatMap(m => m.acc.sessions).map(rowOf)).size } : {}),
       // Capped: the temporary row can hold thousands, and this rides every poll.
       ...(members.length > 1 ? { checkouts: members.slice(0, MAX_CHECKOUTS).map(m => ({ id: m.acc.id, cost: m.cost, ...(byFolderName.has(m) ? { matchedByFolderName: true } : {}) })), checkoutCount: members.length } : {}),
       ...(details.length ? { sessionDetails: details } : {}),
     }
+    for (const m of members) placed?.set(m.acc.id, { key: row.path, name: row.name })
+    return row
   }).sort((a, b) => b.cost - a.cost)
+  for (const [slug, ids] of cacheIdentities) {
+    const row = !placed?.has(slug) && ids.size === 1 ? placed?.get([...ids][0]!) : undefined
+    if (row) placed!.set(slug, row)
+  }
+  return list
 }
 
 /**
@@ -1700,6 +1763,143 @@ export function advancePayloadClock(payload: MenubarPayload, timelineRange: Date
     })), now.getTime(), windowSeconds)
   }
   return payload
+}
+
+type Placed = Map<string, { key: string; name: string }>
+
+/// The project a folder belongs to, by the name the Overview shows for it.
+export function projectPlaces(projects: ProjectSummary[]): (project: Pick<ProjectSummary, 'project' | 'projectPath'>) => { key: string; name: string } | undefined {
+  const placed: Placed = new Map()
+  buildPayloadProjects(projects, null, homedir(), null, placed)
+  const names = apart(new Map([...placed.values()].map(row => [row.key, row.name])))
+  return ({ project, projectPath }) => {
+    const row = placed.get(spendProjectIdentity({ project, projectPath }).id) ?? placed.get(project)
+    return row && { key: row.key, name: names.get(row.key) ?? row.name }
+  }
+}
+
+/// The same name for text output, where each project needs one.
+export function projectNames(projects: ProjectSummary[]): (project: Pick<ProjectSummary, 'project' | 'projectPath'>) => string {
+  const placeOf = projectPlaces(projects)
+  return project => placeOf(project)?.name ?? cleanSessionProjectLabel(project.project)
+}
+
+/// The accounts of the filter when there are several folders of them, else the logins of the one there is.
+function accountsOf(projects: ProjectSummary[]): BreakdownReports['accountOf'] {
+  const sessions = projects.flatMap(project => project.sessions)
+  const source = ({ source: own }: SessionSummary) => own?.kind === 'claude-config' || own?.kind === 'claude-desktop' ? { key: own.id, name: own.label } : undefined
+  const login = ({ identity }: SessionSummary) => identity && { key: identity.hash, name: identity.label }
+  return [source, login].find(of => new Set(sessions.flatMap(session => of(session)?.key ?? [])).size > 1)
+}
+type OverviewRead = Omit<OverviewPeriod, 'dayProject' | 'liveProject'>
+
+/// The day before one that is still running, up to the same time of day. Null when its calls do not account for
+/// what that day cost: then nobody knows how much of it was spent by now.
+function untilNow(yesterday: OverviewRead, now: Date): OverviewRead | null {
+  const { range, projects, days } = yesterday
+  const calls = projects.flatMap(project => project.sessions).flatMap(session => session.turns).flatMap(turn => turn.assistantCalls)
+  const known = calls.reduce((a, call) => a + call.costUSD, 0), total = days.reduce((a, day) => a + day.cost, 0)
+  if (Math.abs(known - total) > Math.max(0.005, total / 100) || calls.some(call => call.provider === AGGREGATE_ONLY_PROVIDER)) return null
+  const end = new Date(range.start)
+  end.setHours(now.getHours(), now.getMinutes(), now.getSeconds(), now.getMilliseconds())
+  const part = { start: range.start, end }, left = filterProjectsByDateRange(projects, part)
+  return {
+    range: part, projects: left, days: daysInRange(aggregateProjectsIntoDays(left), part), sessions: uniquePeriodSessionCount(left, []).sessions,
+    until: `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`,
+  }
+}
+
+async function overviewBlock(o: {
+  period: OverviewRead
+  /// Where the project list beside it put each identity of this period.
+  placed: Placed
+  sessions: ReturnType<typeof foldedSessionRows>
+  today: string
+  thisMonth: boolean
+  now: Date
+  home: string
+  projectFilter: boolean
+  excludedTool: string | null
+  toolNames: ReadonlyMap<string, string>
+  firstDay: string | null
+  /// Every settled day there is, for the first use of a name. Null for one account: they don't say whose they were.
+  settled: DailyEntry[] | null
+  untraced: (range: DateRange) => Promise<ReadonlyMap<string, number>>
+  read: (range: DateRange) => Promise<OverviewRead>
+  breakdown?: BreakdownReports
+}): Promise<OverviewBlock> {
+  const from = toDateString(o.period.range.start), to = toDateString(o.period.range.end)
+  const earlier = daysBefore(from, to, o.thisMonth)
+  // Older days that are still being read are added once they are there. Nobody waits for them.
+  const isRead = ({ start }: DateRange): boolean => heldHistory()?.covers(start) ?? true
+  const lastWeek = rangeOfDays(shiftDay(to, -6), to)
+  const week = from === to && isRead(lastWeek) ? await o.read(lastWeek) : undefined
+  let before: OverviewRead | null = null
+  const range = earlier && rangeOfDays(earlier.from, earlier.to)
+  if (range && o.firstDay && o.firstDay <= earlier.from && isRead(range)) {
+    if (week) {
+      const projects = filterProjectsByDateRange(week.projects, range), days = week.days.filter(day => day.date === earlier.from)
+      before = { range, days, projects, sessions: uniquePeriodSessionCount(projects, days).sessions }
+    } else before = await o.read(range)
+    if (from === to && to === o.today) before = untilNow(before, o.now)
+  }
+  // An earlier period can hold more folders of a project, and so name or join it differently. What this period
+  // knows keeps the name it has in the project list.
+  const all: Placed = new Map(), renamed: Placed = new Map()
+  const reads = [o.period, before, week].filter((period): period is OverviewRead => Boolean(period))
+  buildPayloadProjects(reads.flatMap(period => period.projects), reads.flatMap(period => period.days), o.home, [], all)
+  for (const [id, row] of all) if (o.placed.has(id) && !renamed.has(row.key)) renamed.set(row.key, o.placed.get(id)!)
+  const names = apart(new Map([...o.placed.values(), ...[...all.values()].filter(row => !renamed.has(row.key))].map(row => [row.key, row.name])))
+  const idOf = (project: string, projectPath: string | undefined): string => spendProjectIdentity({ project, ...(projectPath ? { projectPath } : {}) }).id
+  const placeNow = (project: string, projectPath: string | undefined): { key: string; name: string } | undefined => o.placed.get(idOf(project, projectPath)) ?? o.placed.get(project)
+  const placeThen = (project: string, projectPath: string | undefined): { key: string; name: string } | undefined => {
+    const id = idOf(project, projectPath), row = all.get(id) ?? all.get(project)
+    return (projectPath && o.placed.get(id)) || (row && (renamed.get(row.key) ?? row))
+  }
+  // A day stored before it knew folders says only what the project was called. One folder of that name must be it.
+  const folders = new Map<string, Set<string>>()
+  const folderIs = (project: string, projectPath: string | undefined): void => { if (projectPath) folders.set(project, (folders.get(project) ?? new Set()).add(idOf(project, projectPath))) }
+  for (const { projects, days } of reads) {
+    for (const { project, projectPath } of projects) folderIs(project, projectPath)
+    for (const day of days) for (const [key, stats] of Object.entries(day.projects ?? {})) { const own = projectDayIdentity(key, stats); folderIs(own.project, own.projectPath) }
+  }
+  const folderOf = (key: string, stats: ProjectDayStats): string => {
+    const own = projectDayIdentity(key, stats), known = folders.get(own.project)
+    return !own.projectPath && known?.size === 1 ? [...known][0]! : idOf(own.project, own.projectPath)
+  }
+  const named = (period: OverviewRead, place: typeof placeNow): OverviewPeriod => {
+    const told = (project: string, projectPath: string | undefined): { key: string; name: string } | undefined => {
+      const row = place(project, projectPath)
+      return row && { key: row.key, name: names.get(row.key) ?? row.name }
+    }
+    return {
+      ...period,
+      dayProject: (key, stats) => { const own = projectDayIdentity(key, stats); return told(own.project, own.projectPath) },
+      liveProject: summary => told(summary.project, summary.projectPath),
+      dayFolder: folderOf,
+    }
+  }
+  const ever: Placed = new Map(), firstUse = { model: new Map<string, string>(), project: new Map<string, string>(), tool: new Map<string, string>(), work: new Map<string, string>() }
+  const everyDay = [...o.settled ?? [], ...o.period.days]
+  buildPayloadProjects([], everyDay, o.home, [], ever)
+  const used = (split: keyof typeof firstUse, id: string, day: string): void => { if (day < (firstUse[split].get(id) ?? '~')) firstUse[split].set(id, day) }
+  for (const day of everyDay) {
+    for (const [raw, m] of Object.entries(day.models)) if (m.calls || m.cost) used('model', modelRowKey(raw), day.date)
+    for (const [raw, slice] of Object.entries(day.providers)) if (slice.calls || slice.cost) used('tool', toolOf(raw), day.date)
+    for (const [raw, kind] of Object.entries(day.categories)) if (kind.turns || kind.cost) used('work', raw, day.date)
+    for (const [key, stats] of Object.entries(day.projects ?? {})) {
+      const own = projectDayIdentity(key, stats), id = idOf(own.project, own.projectPath)
+      for (const place of [placeNow(own.project, own.projectPath)?.key, ever.get(id)?.key, id]) if (place) used('project', place, day.date)
+    }
+  }
+  return buildOverviewBlock({
+    firstUse: o.settled && firstUse,
+    untraced: await o.untraced(rangeOfDays(earlier?.from ?? from, to)),
+    period: { ...named(o.period, placeNow), listedSessions: o.sessions.length },
+    before: before && { ...named(before, placeThen), listedSessions: foldedSessionRows(mergeProjectSplits(before.projects)).length }, ...(week ? { week: named(week, placeThen) } : {}), sessions: o.sessions,
+    firstDay: o.firstDay, projectFilter: o.projectFilter, excludedTool: o.excludedTool, toolNames: o.toolNames,
+    ...(o.breakdown ? { breakdown: o.breakdown } : {}),
+  })
 }
 
 /**
@@ -1768,7 +1968,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
     // rejects a contradictory non-Claude --provider). This also avoids parsing
     // every other provider's corpus on each scoped refresh.
     const rawProjects = fp(await parseAllSessions(periodInfo.range, 'claude'))
-    hydration = sessionHydrationSnapshot()
+    hydration = sessionHydrationSnapshot(periodInfo.range.start)
     const fullProjects = daysSelection ? filterProjectsByDays(rawProjects, daysSelection.days) : rawProjects
     claudeConfigs = await claudeConfigSelector(fullProjects, requestedClaudeConfigSourceId)
     const selectedSourceId = claudeConfigs?.selectedId ?? null
@@ -1794,7 +1994,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
       exclude: opts.exclude,
       daysSelection,
     })
-    hydration = sessionHydrationSnapshot()
+    hydration = sessionHydrationSnapshot(periodInfo.range.start)
     currentData = durable.data
     scanProjects = durable.liveProjects
     scanRange = durable.scanRange
@@ -1960,7 +2160,9 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   // (cache ?? live) otherwise. Days recorded before the projects rollup existed
   // have totals but no project split, so this list can sum to less than the
   // headline — an honest gap.
-  currentData.projects = buildPayloadProjects(scanProjects, cacheDaysForPeriod, home, sessionCountCacheDays)
+  const placedInPeriod: Placed = new Map()
+  const sessionRows = foldedSessionRows(mergeProjectSplits(scanProjects))
+  currentData.projects = buildPayloadProjects(scanProjects, cacheDaysForPeriod, home, sessionCountCacheDays, placedInPeriod, rowFinder(sessionRows))
 
   const effMap = aggregateModelEfficiency(scanProjects)
   currentData.modelEfficiency = [...effMap.entries()].map(([name, eff]) => ({
@@ -1969,9 +2171,10 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
     oneShotRate: eff.oneShotRate,
   }))
 
-  const retryTax = buildRetryTax(effMap.values())
+  const retryTax = { ...buildRetryTax(effMap.values()), byWork: reworkByWork(scanProjects) }
 
-  currentData.topSessions = foldedSessionRows(mergeProjectSplits(scanProjects)).map(row => ({
+  currentData.listedSessions = sessionRows.length
+  currentData.topSessions = sessionRows.map(row => ({
     project: friendlyProject(row.summary),
     cost: row.cost,
     savingsUSD: row.savingsUSD,
@@ -2003,7 +2206,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
         currentData.pullRequests = {
           // PRs are user-auditable spend records, so never collapse the tail into
           // an opaque "Other" bucket. The desktop list scrolls with the page.
-          rows: prRows,
+          rows: opts.overview ? nameRuns(prRows, sessionRows) : prRows,
           distinctCost: prTotals.cost,
           distinctSessions: prTotals.sessions,
           attributedCost: prTotals.attributedCost,
@@ -2155,6 +2358,47 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
     }
   })()
 
+  const overview = opts.overview && !daysSelection
+    ? await overviewBlock({
+      period: { range: periodInfo.range, days: cacheDaysForPeriod ?? daysInRange(aggregateProjectsIntoDays(scanProjects), periodInfo.range), projects: scanProjects, sessions: currentData.sessions },
+      placed: placedInPeriod,
+      sessions: sessionRows,
+      today: todayStr,
+      thisMonth: opts.overview === 'month',
+      now,
+      home,
+      projectFilter: (opts.project?.length ?? 0) > 0 || (opts.exclude?.length ?? 0) > 0,
+      excludedTool: isAllProviders && !effectivelyScoped && excludesGatewayFromTotals(pf) ? AGGREGATE_ONLY_PROVIDER : null,
+      toolNames: displayNameByName,
+      // Of the whole machine: a project that began last week was at zero before, not unknown.
+      // Not while the files are still being read: the days before them would look empty.
+      firstDay: hydration?.complete === false ? null : [...cache.days, ...dailyHistory].find(day => day.date >= FIRST_POSSIBLE_DAY && (day.cost > 0 || day.calls > 0))?.date ?? null,
+      settled: effectivelyScoped ? null : cache.days,
+      ...(opts.breakdown ? { breakdown: { models: modelRows, work: await aggregateModels(scanProjects, { byTask: true }), audit: await aggregateAudit(scanProjects), accountOf: accountsOf(scanProjects) } } : {}),
+      untraced: async range => {
+        const from = toDateString(range.start), to = toDateString(range.end)
+        if (!effectivelyScoped) {
+          return new Map((opts.project?.length ?? 0) + (opts.exclude?.length ?? 0) > 0 ? daysInRange(cache.days, range).map(day => [day.date, costWithoutProject(day, pf)]) : [])
+        }
+        // An account is known from session files alone. Where the stored day cost clearly more than all files of
+        // that day still say, some are gone, and nobody knows whose they were.
+        const left = new Map(aggregateProjectsIntoDays(await parseAllSessions(range, 'claude')).map(day => [day.date, day.cost]))
+        const stored = (await loadDailyCacheForProvider('claude')).days.filter(day => day.date >= from && day.date <= to)
+        return new Map(stored.map(day => [day.date, slicesOf(day, 'claude').reduce((sum, slice) => sum + slice.cost, 0)] as const)
+          .map(([date, cost]) => [date, cost - (left.get(date) ?? 0)] as const).filter(([date, lost]) => lost > (left.get(date) ?? 0) / 10))
+      },
+      read: effectivelyScoped
+        ? async range => {
+          const projects = filterProjectsByClaudeConfigSource(fp(await parseAllSessions(range, 'claude')), claudeConfigs!.selectedId!)
+          return { range, days: daysInRange(aggregateProjectsIntoDays(projects), range), projects, sessions: buildPeriodData('', projects).sessions }
+        }
+        : async range => {
+          const other = await buildDurablePeriod({ range, label: '' }, { provider: pf, project: opts.project, exclude: opts.exclude }, { cache, todayAllDays: todayAllDays ?? [] })
+          return { range, days: other.days, projects: other.liveProjects, sessions: other.data.sessions }
+        },
+    })
+    : undefined
+
   const optimize = opts.optimize === false ? null : await scanAndDetect(scanProjects, scanRange, opts.provider)
   const granularRange = opts.daysSelection?.range ?? scanRange
   const granularHistory = opts.timeline === false ? undefined : buildGranularHistory(scanProjects, granularRange)
@@ -2164,7 +2408,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   // instead, so the two are never conflated.
   const partialFirstPaint = hydration?.deferredForFirstPaint === true
   const stale = hydration?.complete === false && !partialFirstPaint ? true : undefined
-  const payload = buildMenubarPayload(currentData, providers, optimize, dailyHistory, retryTax, routingWaste, breakdowns, claudeConfigs, granularHistory, stale, hydrationStateFor(hydration))
+  const payload = buildMenubarPayload(currentData, providers, optimize, dailyHistory, retryTax, routingWaste, breakdowns, claudeConfigs, granularHistory, stale, hydrationStateFor(hydration, periodInfo.range))
   // Deliberately NOT derived from this payload's own history: that is narrowed
   // by the period, which made the same pill read a different number on every
   // tab. Emitted only from the all-provider path, whose cache and today set are
@@ -2172,6 +2416,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   // unrelated providers just to count days, so it omits the field and consumers
   // keep the last one they were given.
   if (durablePeriodTotals) payload.periodTotals = durablePeriodTotals
+  if (overview) payload.overview = overview
   if (isAllProviders) {
     payload.streak = activityStreak(
       [...getDaysInRange(cache, historyStartStr, yesterdayStr), ...(await getTodayAllDays()).filter(d => d.date === todayStr)],
@@ -2185,7 +2430,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
   // Add-only live-session block. Its own disk pass is independent of the
   // aggregation above, so a failure here must leave the rest of the payload
   // intact rather than blank the menubar.
-  const liveSessions = await collectLiveSessions().catch(() => null)
+  const liveSessions = await collectLiveSessions(makeProjectFilter(opts.project, opts.exclude)).catch(() => null)
   if (liveSessions) payload.liveSessions = liveSessions
   return payload
 }

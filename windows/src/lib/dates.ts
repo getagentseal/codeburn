@@ -2,11 +2,7 @@
 /// by local date, so "today" here must be the same local day or the trend chart and the
 /// hero disagree around midnight.
 
-const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
-const MONTH_NAMES = [
-  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-]
+import { localeTag } from './i18n'
 
 export const MS_PER_DAY = 86_400_000
 
@@ -37,19 +33,32 @@ export function startOfDay(d: Date): Date {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate())
 }
 
-export function prettyDate(ymd: string): string {
-  const dt = parseDateKey(ymd)
-  return `${DAY_NAMES[dt.getDay()]} ${MONTH_NAMES[dt.getMonth()]} ${dt.getDate()}`
+const formats = new Map<string, Intl.DateTimeFormat>()
+
+function formatted(date: Date, options: Intl.DateTimeFormatOptions): string {
+  const key = localeTag() + JSON.stringify(options)
+  const format = formats.get(key) ?? new Intl.DateTimeFormat(localeTag(), options)
+  formats.set(key, format)
+  return format.format(date)
 }
 
-export function monthDay(ymd: string): string {
-  const dt = parseDateKey(ymd)
-  return `${MONTH_NAMES[dt.getMonth()]} ${dt.getDate()}`
-}
+/// "Thu, Dec 24".
+export const prettyDate = (ymd: string): string =>
+  formatted(parseDateKey(ymd), { weekday: 'short', month: 'short', day: 'numeric' })
+/// "Dec 24".
+export const monthDay = (ymd: string): string => formatted(parseDateKey(ymd), { month: 'short', day: 'numeric' })
+/// "Dec".
+export const monthName = (ymd: string): string => formatted(parseDateKey(ymd), { month: 'short' })
+/// "December 2026".
+export const monthAndYear = (date: Date): string => formatted(date, { month: 'long', year: 'numeric' })
+/// Monday first.
+export const weekdayNames = (): string[] =>
+  [1, 2, 3, 4, 5, 6, 7].map(day => formatted(new Date(2024, 0, day), { weekday: 'short' }).slice(0, 2))
 
-export function shortDate(ymd: string): string {
-  const parts = ymd.split('-')
-  return `${parts[1]}/${parts[2]}`
+/// When something was read: the time, with the date unless it was today.
+export function readingTime(date: Date): string {
+  const isToday = formatDateKey(date) === todayKey()
+  return formatted(date, { hour: 'numeric', minute: '2-digit', ...(isToday ? {} : { month: 'short', day: 'numeric' }) })
 }
 
 export function firstOfMonth(d: Date): Date {
@@ -60,29 +69,16 @@ export function daysInMonth(d: Date): number {
   return new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()
 }
 
-export function dayOfMonth(d: Date): number {
-  return d.getDate()
-}
-
 export function previousMonthRange(d: Date): { first: string; last: string } {
   const first = new Date(d.getFullYear(), d.getMonth() - 1, 1)
   const last = new Date(d.getFullYear(), d.getMonth(), 0)
   return { first: formatDateKey(first), last: formatDateKey(last) }
 }
 
-/// "in 42m", "in 3h", "in 2d", or "now".
-export function relativeFuture(target: Date, now = new Date()): string {
-  const secs = (target.getTime() - now.getTime()) / 1000
-  if (secs <= 0) return 'now'
-  if (secs < 3600) return `in ${Math.ceil(secs / 60)}m`
-  if (secs < 86_400) return `in ${Math.ceil(secs / 3600)}h`
-  return `in ${Math.ceil(secs / 86_400)}d`
-}
-
 /// "15:40" when `target` falls today, "Tue 09:10" otherwise.
 export function clockLabel(target: Date, now = new Date()): string {
   const time = `${pad2(target.getHours())}:${pad2(target.getMinutes())}`
-  return startOfDay(target).getTime() === startOfDay(now).getTime() ? time : `${DAY_NAMES[target.getDay()]} ${time}`
+  return startOfDay(target).getTime() === startOfDay(now).getTime() ? time : `${formatted(target, { weekday: 'short' })} ${time}`
 }
 
 /// "just now", "2 min ago", "1 h ago".

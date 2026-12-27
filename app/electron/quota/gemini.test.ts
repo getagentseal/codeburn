@@ -103,6 +103,17 @@ describe('Gemini quota fetch', () => {
     expect(result.quota.connection).toBe('transientFailure')
   })
 
+  it('renews nothing on a read the app starts itself', async () => {
+    vi.stubEnv('GEMINI_OAUTH_CLIENT_ID', 'id')
+    vi.stubEnv('GEMINI_OAUTH_CLIENT_SECRET', 'secret')
+    const fetchMock = vi.fn(async (_url: string) => okJson({}))
+    const stale = JSON.stringify({ ...JSON.parse(credential), expiry_date: Date.now() - 1000 })
+    await fetchGeminiQuota({ fetch: fetchMock as unknown as typeof fetch, readFile: async () => stale, now: Date.now, background: true })
+    expect(fetchMock).toHaveBeenCalled()
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/token'))).toEqual([])
+    vi.unstubAllEnvs()
+  })
+
   it('treats a 401 with an unchanged token as a terminal, connectable login expiry', async () => {
     const fetchMock = vi.fn(async () => new Response('', { status: 401 }))
     const result = await fetchGeminiQuota({ fetch: fetchMock, readFile: vi.fn(async () => credential) })

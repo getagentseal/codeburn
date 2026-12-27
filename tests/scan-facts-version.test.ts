@@ -9,11 +9,11 @@ import { FACTS_VERSION } from '../src/scan-facts.js'
 // FACTS_VERSION and record the new digest here; old facts would otherwise keep
 // answering under the new rule.
 const RULES: Array<{ file: string; names: string[] }> = [
-  { file: 'src/compare-stats.ts', names: ['function scanFileCorrections', 'function extractText', 'const SELF_CORRECTION_PATTERNS'] },
+  { file: 'src/compare-stats.ts', names: ['function scanFileCorrections', 'function correctionNotes', 'function extractText', 'const SELF_CORRECTION_PATTERNS'] },
   {
     file: 'src/optimize.ts',
     names: [
-      'function scanFileRecord', 'function compactOptimizeInput', 'function commandNames', 'function toSessionOpener',
+      'function scanFileRecord', 'function recordNotes', 'function compactOptimizeInput', 'function commandNames', 'function toSessionOpener',
       'function normalizeOpener', 'function isMachineWrittenPrompt', 'function skipTimestampOf', 'type StoredScan',
       'function storeScan', 'function loadScan', 'const COMMAND_PATTERN', 'const OPTIMIZE_TEXT_CAP', 'const OPTIMIZE_FIELD_CAP',
       'const RECURRING_CONTEXT_MIN_CHARS', 'const RECURRING_CONTEXT_NORMALIZE_SLACK', 'const RECURRING_CONTEXT_PREVIEW_CHARS',
@@ -33,7 +33,7 @@ const DIGEST_BY_VERSION: Record<number, string> = {
   2: 'f668c0185a1b654b7743d0b7345058e999edb98124271942f48415b2155a8f8c',
   3: 'cef8fe1f6fe6686c824cbd2feaee78a4877e3da55399ccb4cd92704ac8eef4a4',
   4: '56ede88f85d216ba318d96d56f2116ff58bbf8f517bee5cca72be821099a7a23',
-  5: '4a6db3cf72e900acc2e3124949e2f6a30828814b6f73550652b77075e9b3bfe3',
+  5: '374f54c6b841ff0e6360d765568abf29161a3170ac18abc7e6e7b3a4d55900d1',
 }
 
 /// A top-level declaration, from its name to the column-0 bracket closing it,

@@ -17,7 +17,7 @@ const CROSSFADE_MS = 250
 type Phase = 'lit' | 'out' | 'done'
 type ProvStatus = 'pending' | 'active' | 'done'
 
-type Progress = {
+export type Progress = {
   /** Detected providers, in the order the CLI reports them. */
   order: string[]
   status: Record<string, ProvStatus>
@@ -30,9 +30,9 @@ type Progress = {
   cold: boolean
 }
 
-const EMPTY: Progress = { order: [], status: {}, claudeDone: 0, claudeTotal: 0, cold: false }
+export const EMPTY: Progress = { order: [], status: {}, claudeDone: 0, claudeTotal: 0, cold: false }
 
-function reduceProgress(state: Progress, event: ScanProgressEvent): Progress {
+export function reduceProgress(state: Progress, event: ScanProgressEvent): Progress {
   switch (event.kind) {
     case 'providers': {
       const status: Record<string, ProvStatus> = {}

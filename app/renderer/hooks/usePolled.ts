@@ -47,7 +47,7 @@ const MAX_SNAPSHOT_CHARS = 2_500_000
 // Do not synchronously compress arbitrarily large reports on the renderer main
 // thread. A payload above this raw JSON ceiling is still kept in the bounded
 // memory LRU; it simply is not eligible for best-effort restart persistence.
-const MAX_SNAPSHOT_SOURCE_CHARS = 300_000
+const MAX_SNAPSHOT_SOURCE_CHARS = 600_000
 const MAX_STORED_SNAPSHOTS = 72
 type MemoEntry = { value: unknown; at: number; durable?: boolean; sizeChars?: number }
 const memoStore = new Map<string, MemoEntry>()
@@ -483,7 +483,11 @@ export function usePolled<T>(
     }
     pending
       .then(result => {
-        if (epochRef.current !== epoch || memoEpoch !== loadMemoEpoch) return
+        if (epochRef.current !== epoch) return
+        // The memo was emptied while this was on its way, so it may answer for
+        // settings of before. Nobody else asks again: without this the page stays
+        // empty until the next poll, and for good under Manual.
+        if (memoEpoch !== loadMemoEpoch) { load(); return }
         setError(null)
         setErrorKey(null)
         // A finished answer is never given up for an unfinished one. The producer

@@ -32,13 +32,11 @@
 "Romanian Leu" = "루마니아 레우";
 "Russian Ruble" = "러시아 루블";
 "All" = "전체";
-"Plan" = "요금제";
 "Trend" = "추세";
 "Forecast" = "예측";
 "Calendar" = "캘린더";
 "Pulse" = "효율";
 "Stats" = "통계";
-"Optimize" = "최적화";
 "Today" = "오늘";
 "7D" = "7일";
 "30D" = "30일";
@@ -50,18 +48,12 @@
 "6 Months" = "6개월";
 "Lifetime" = "전체 기간";
 
-/* MARK: Scope toggle */
-"Local" = "로컬";
-"Combined" = "통합";
-
 /* MARK: Accent presets */
 "Ember" = "엠버";
 "Blue" = "파랑";
 "Purple" = "보라";
 "Pink" = "분홍";
 "Red" = "빨강";
-"Orange" = "주황";
-"Yellow" = "노랑";
 "Green" = "초록";
 "Graphite" = "그래파이트";
 
@@ -70,12 +62,12 @@
 "Session identities are unavailable across devices." = "세션 식별 정보는 기기 간에 공유되지 않습니다.";
 "Session count unavailable" = "세션 수 확인 불가";
 "At least 1 session" = "최소 1개 세션";
-"At least %lld sessions" = "최소 %lld개 세션";
+"At least %@ sessions" = "최소 %@개 세션";
 "1 session" = "1개 세션";
-"%lld sessions" = "%lld개 세션";
+"%@ sessions" = "%@개 세션";
 "Unavailable" = "확인 불가";
-"≥%lld sess" = "≥%lld개 세션";
-"%lld sess" = "%lld개 세션";
+"≥%@ sess" = "≥%@개 세션";
+"%@ sess" = "%@개 세션";
 
 /* MARK: Quota windows and reset countdowns */
 "Connect" = "연결";
@@ -216,22 +208,17 @@
 
 /* MARK: Popover chrome, header, footer and banners */
 "This total may be incomplete." = "이 합계는 정확하지 않을 수 있습니다.";
-"Claude config" = "Claude 설정";
 "No %1$@ data for %2$@" = "%2$@의 %1$@ 데이터 없음";
 "Couldn't load %@" = "%@을(를) 불러올 수 없음";
 "Retry" = "재시도";
-"Loading %@…" = "%@ 불러오는 중…";
 "Your AI Bill, Itemized" = "AI 사용 내역, 항목별로";
 "%1$@ over limit (%2$lld%%)" = "%1$@ 한도 초과 (%2$lld%%)";
 "resets in %@" = "%@ 후 초기화";
-"Change accent color" = "강조 색상 변경";
 "Copy update command to clipboard" = "업데이트 명령어를 클립보드에 복사";
 "Enjoying CodeBurn?" = "CodeBurn이 마음에 드시나요?";
 "If it has been helping you, a star on GitHub would mean a lot. It keeps the project free and open." = "도움이 되셨다면 GitHub에 스타를 남겨 주시면 큰 힘이 됩니다. 프로젝트가 무료로, 오픈 소스로 유지되는 데 도움이 됩니다.";
 "Not now" = "나중에";
 "Star on GitHub" = "GitHub에서 스타 누르기";
-"CSV (folder)" = "CSV (폴더)";
-"JSON" = "JSON";
 "Export" = "내보내기";
 "Full Report" = "전체 리포트";
 
@@ -239,8 +226,6 @@
 "%@ call" = "%@회 호출";
 "%@ calls" = "%@회 호출";
 "Daily budget of %@ exceeded" = "일일 예산 %@ 초과";
-"Combined unavailable · showing local" = "통합 데이터 없음 · 로컬 데이터 표시";
-"Combined · %@" = "통합 · %@";
 "Saved %@ with local models" = "로컬 모델로 %@ 절약";
 "%1$lld of %2$lld devices" = "%2$lld대 중 %1$lld대 기기";
 "%@ · local" = "%@ · 로컬";
@@ -254,14 +239,17 @@
 "%lld days" = "%lld일";
 
 /* MARK: Provider tab strip and quota popover */
-"Show previous providers" = "이전 제공업체 보기";
-"Show next providers" = "다음 제공업체 보기";
 "Loading…" = "불러오는 중…";
+"Reading…" = "읽는 중…";
+"Reading your sessions" = "세션을 읽는 중";
+"Reading older days" = "이전 날짜를 읽는 중";
+"%1$@ of %2$@" = "%2$@ 중 %1$@";
+"Today works meanwhile." = "그동안 오늘은 볼 수 있습니다.";
+"This happens only once. Next time CodeBurn opens in seconds." = "한 번만 진행됩니다. 다음부터 CodeBurn이 몇 초 만에 열립니다.";
 "Sign in with `codex` (ChatGPT mode) to track quota." = "할당량을 추적하려면 `codex`(ChatGPT 모드)로 로그인하세요.";
 "Sign in to Claude Code to track quota." = "할당량을 추적하려면 Claude Code에 로그인하세요.";
 "Sign in to track quota." = "할당량을 추적하려면 로그인하세요.";
 "%@ usage" = "%@ 사용량";
-"stale" = "오래됨";
 "retrying" = "재시도 중";
 
 /* MARK: Activity section */
@@ -272,13 +260,10 @@
 
 /* MARK: Models section */
 "Models" = "모델";
-"Saved" = "절약";
 "Calls" = "호출";
 "Tokens" = "토큰";
 "%@ in" = "입력 %@";
 "%@ out" = "출력 %@";
-"%1$@ in · %2$@ out · %3$@ cache read" = "입력 %1$@ · 출력 %2$@ · 캐시 읽기 %3$@";
-"%@%% cache hit" = "캐시 적중률 %@%%";
 "1 model unpriced, counted at $0 · %@ tokens" = "모델 1개 가격 미정, $0으로 계산 · %@ 토큰";
 "%1$lld models unpriced, counted at $0 · %2$@ tokens" = "모델 %1$lld개 가격 미정, $0으로 계산 · %2$@ 토큰";
 "~ estimated cost (priced from estimated tokens)" = "~ 추정 비용(추정 토큰 수로 산출)";
@@ -289,86 +274,25 @@
 /* MARK: Tooling section */
 "Tooling" = "도구";
 "Tools" = "도구";
-"Skills & Agents" = "스킬 & 에이전트";
-"MCP Servers" = "MCP 서버";
 
 /* MARK: Tips section */
-"Tips for you" = "맞춤 팁";
-"%lld signals" = "신호 %lld개";
-"Open Full Optimize" = "전체 최적화 열기";
-"Cache hit at %lld%% — most prompts reuse cache" = "캐시 적중률 %lld%% — 대부분의 프롬프트가 캐시를 재사용함";
-"%lld%% one-shot — edits landing first try" = "단번 성공률 %lld%% — 편집이 대부분 한 번에 성공함";
-"Spend down %lld%% vs last 7 days" = "지난 7일 대비 지출 %lld%% 감소";
-"%lld-day usage streak" = "%lld일 연속 사용";
-"Spend up %lld%% vs prior 7 days" = "이전 7일 대비 지출 %lld%% 증가";
-"Cache hit only %lld%% — paying for cold prompts" = "캐시 적중률 %lld%%에 불과 — 콜드 프롬프트 비용 발생 중";
-"%lld%% one-shot — lots of iteration" = "단번 성공률 %lld%% — 반복 수정이 많음";
 "On pace for %1$@ this month (+%2$lld%% vs last)" = "이번 달 예상 %1$@ (지난달 대비 +%2$lld%%)";
-"What's working" = "잘되고 있는 점";
-"What to improve" = "개선할 점";
-"Risks" = "위험 요소";
 
 /* MARK: Insight tabs (trend, calendar, forecast, pulse, stats, optimize, plan) */
 "Last %lld days" = "최근 %lld일";
-"%1$@%% vs prior %2$lldd" = "%1$@%% (이전 %2$lld일 대비)";
-"Avg/day" = "일평균";
 "Peak" = "최고치";
 "Yesterday" = "어제";
-"Total" = "합계";
 "%@ tokens" = "%@ 토큰";
-"%1$@ on %2$@" = "%1$@ (%2$@)";
-"Daily activity" = "일별 활동";
-"%lld active days" = "활동일 %lld일";
-"Peak day" = "최고치 일자";
-"Avg active" = "활동일 평균";
-"Streak" = "연속 기록";
 "%lldd" = "%lld일";
-"Mon" = "월";
-"Wed" = "수";
-"Fri" = "금";
-"Sun" = "일";
-"Daily detail" = "일별 상세";
-"Hover a day" = "날짜 위에 마우스를 올려보세요";
-"Future day" = "미래 날짜";
-"No tracked usage" = "추적된 사용량 없음";
 "%@: future day" = "%@: 미래 날짜";
 "%@: no tracked usage" = "%@: 추적된 사용량 없음";
 "%1$@: %2$@, %3$lld calls, %4$@ tokens" = "%1$@: %2$@, %3$lld회 호출, %4$@ 토큰";
-"Month-to-date" = "이번 달 누계";
 "On pace for" = "예상치";
-"Avg/day (this wk)" = "일평균 (이번 주)";
-"Last 7d" = "최근 7일";
-"no prior month" = "이전 달 데이터 없음";
-"%1$@%% vs last month (%2$@)" = "%1$@%% (지난달 %2$@ 대비)";
-"Cache hit" = "캐시 적중";
-"Cost / session" = "세션당 비용";
-"Cost/edit" = "편집당 비용";
-"%@/edit" = "%@/edit";
-"Save ~%1$@ / ~%2$@ tokens · 1 finding" = "약 %1$@ / 약 %2$@ 토큰 절약 가능 · 발견 사항 1건";
-"Save ~%1$@ / ~%2$@ tokens · %3$lld findings" = "약 %1$@ / 약 %2$@ 토큰 절약 가능 · 발견 사항 %3$lld건";
 "Favorite model" = "가장 많이 쓴 모델";
-"Active days (month)" = "활동일 (이번 달)";
 "Most active day" = "가장 활발한 날";
-"Peak day spend" = "최고치 일자 지출";
 "Sessions" = "세션";
-"Current streak" = "현재 연속 기록";
-"Longest streak" = "최장 연속 기록";
-"Tracked spend (last %lld days)" = "추적된 지출 (최근 %lld일)";
-"Costliest session" = "가장 비용이 큰 세션";
-"Retry tax" = "재시도 비용";
-"%1$lld retries across %2$lld retried edits" = "재시도한 편집 %2$lld건에서 재시도 %1$lld회";
-"%@ ret/edit" = "편집당 재시도 %@회";
-"Hides session details" = "세션 상세 정보 숨기기";
-"Shows session details" = "세션 상세 정보 표시";
 "Expanded" = "펼침";
 "Collapsed" = "접힘";
-"  %lld call" = "  %lld회 호출";
-"  %lld calls" = "  %lld회 호출";
-"Potential savings" = "절약 가능 금액";
-"%lld%% of spend" = "지출의 %lld%%";
-"could be optimized" = "최적화 가능";
-"Routing waste" = "라우팅 낭비";
-"vs %1$@ @ %2$@/edit" = "%1$@ 대비 (편집당 %2$@)";
 "Connect Claude subscription" = "Claude 구독 연결";
 "CodeBurn will read your Claude Code credentials once. macOS will ask permission. After that, the live quota bar shows next to the Claude tab and updates automatically." = "CodeBurn이 Claude Code 자격 증명을 한 번 읽습니다. macOS가 권한을 요청합니다. 이후 Claude 탭 옆에 실시간 할당량 막대가 표시되고 자동으로 업데이트됩니다.";
 "Reading Claude credentials..." = "Claude 자격 증명 읽는 중...";
@@ -378,11 +302,6 @@
 "Reconnect Claude" = "Claude 재연결";
 "Your Claude session has expired. Open Claude Code in your terminal and type `/login`, then click Reconnect." = "Claude 세션이 만료되었습니다. 터미널에서 Claude Code를 열고 `/login`을 입력한 다음 “재연결”을 클릭하세요.";
 "Resets %@" = "초기화: %@";
-"5-hour window" = "5시간 창";
-"7-day total" = "7일 합계";
-"7-day Opus" = "7일 Opus";
-"7-day Sonnet" = "7일 Sonnet";
-"7-day %@" = "7일 %@";
 "Try Again" = "다시 시도";
 "Couldn't load plan data" = "요금제 데이터를 불러올 수 없음";
 "Connect ChatGPT subscription" = "ChatGPT 구독 연결";
@@ -393,9 +312,6 @@
 "ChatGPT temporarily unreachable. Retrying." = "ChatGPT에 일시적으로 연결할 수 없습니다. 재시도 중입니다.";
 "Reconnect Codex" = "Codex 재연결";
 "Your ChatGPT session has expired. Run `codex login` in your terminal, then click Reconnect." = "ChatGPT 세션이 만료되었습니다. 터미널에서 `codex login`을 실행한 다음 “재연결”을 클릭하세요.";
-"%@ window" = "%@ 창";
-"Credits" = "크레딧";
-"Unlimited" = "무제한";
 "Limit resets" = "한도 초기화";
 "No Kimi Code credentials found" = "Kimi Code 자격 증명을 찾을 수 없음";
 "Sign in with the Kimi CLI first. Then click Try Again." = "먼저 Kimi CLI로 로그인한 다음 “다시 시도”를 클릭하세요.";
@@ -454,10 +370,6 @@
    provider's own label or the generic horizon, both left verbatim. */
 "Show %@ usage" = "%@ 사용량 표시";
 "none running" = "실행 중 없음";
-"Kimi Code" = "Kimi Code";
-"Gemini" = "Gemini";
-"Copilot" = "Copilot";
-"Antigravity" = "Antigravity";
 "1 running" = "1개 실행 중";
 "%lld running" = "%lld개 실행 중";
 "%@ left" = "%@ 남음";
@@ -496,6 +408,9 @@
 "Period" = "기간";
 "Scope" = "범위";
 "Accent" = "강조 색상";
+"Window" = "윈도우";
+"Solid" = "불투명";
+"Menu bar window" = "메뉴바 윈도우";
 "Usage Refresh" = "사용량 새로고침";
 "Update every" = "업데이트 주기";
 "How often the menubar figure re-reads your local session data. Auto refreshes every 30 seconds while you're plugged in and backs off on battery; Manual only refreshes when you open the popover or click Refresh Now." = "메뉴바 숫자가 로컬 세션 데이터를 다시 읽는 주기입니다. “자동”은 전원에 연결된 동안 30초마다 새로고침하며 배터리 사용 시 느려지고, “수동”은 팝오버를 열거나 “지금 새로고침”을 클릭할 때만 새로고침합니다.";
@@ -766,3 +681,147 @@
 "Choose the Claude config folder of the account, for example `~/.claude-work`." = "계정의 Claude 설정 폴더를 선택하세요(예: `~/.claude-work`).";
 "The usage reports read an added folder too." = "추가한 폴더는 사용량 보고서에도 포함됩니다.";
 "Update the CodeBurn CLI to add and name accounts." = "계정을 추가하고 이름을 지정하려면 CodeBurn CLI를 업데이트하세요.";
+
+/* MARK: Popover: header, total, notices and footer */
+"This Mac" = "이 Mac";
+"All devices" = "모든 기기";
+"All accounts" = "모든 계정";
+"Which usage to count" = "집계할 사용량";
+"Not available" = "사용할 수 없음";
+"Choose days" = "날짜 선택";
+"Copy" = "복사";
+"Refresh" = "새로 고침";
+"Tables (CSV)" = "표 (CSV)";
+"One file (JSON)" = "파일 하나 (JSON)";
+"Show previous tools" = "이전 도구 보기";
+"Show next tools" = "다음 도구 보기";
+"No tool found on this Mac yet" = "이 Mac에서 아직 도구를 찾지 못했습니다";
+"CodeBurn reads what your AI tools save on this Mac. Use one of them once and it appears here." = "CodeBurn은 AI 도구가 이 Mac에 저장한 내용을 읽습니다. 하나를 한 번 사용하면 여기에 나타납니다.";
+"Look again" = "다시 찾기";
+"Nothing to show for %@" = "%@에 표시할 내용이 없습니다";
+"Nothing used yet today" = "오늘은 아직 사용하지 않았습니다";
+"No data for %@" = "%@의 데이터 없음";
+"Details appear with the first call." = "첫 호출이 있으면 자세한 내용이 나타납니다.";
+"Show the last 7 days" = "최근 7일 보기";
+
+/* MARK: Popover: section icons and arranging */
+"Sections" = "섹션";
+"Limits" = "한도";
+"Savings" = "절약";
+"Pulls" = "PR";
+"Arrange sections" = "섹션 정렬";
+"Drag a line, or choose it and press the arrow keys. Sections with a pin are always open, in this order." = "줄을 드래그하거나 선택한 뒤 화살표 키를 누르세요. 고정한 섹션은 이 순서대로 항상 열려 있습니다.";
+"Icons" = "아이콘";
+"Hidden" = "숨김";
+"Every section is hidden." = "모든 섹션이 숨겨져 있습니다.";
+"nothing to show now" = "지금은 표시할 내용 없음";
+"Keep open" = "항상 열기";
+"Stop keeping it open" = "항상 열기 해제";
+"Keep %@ open" = "%@ 항상 열기";
+"%@ stays open" = "%@: 항상 열림";
+"%@ no longer stays open" = "%@: 항상 열기 해제됨";
+"Hide %@" = "%@ 숨기기";
+"Show %@" = "%@ 보이기";
+"%@ hidden" = "%@ 숨김";
+"%@ is back" = "%@ 다시 표시됨";
+"%1$@, place %2$lld of %3$lld" = "%1$@, %3$lld개 중 %2$lld번째";
+"%1$@, %2$@, place %3$lld of %4$lld" = "%1$@, %2$@, %4$lld개 중 %3$lld번째";
+"Arrow keys move it, Delete hides it." = "화살표 키로 옮기고 Delete로 숨깁니다.";
+"Original order" = "원래 순서";
+
+/* MARK: Popover: color panel */
+"Color" = "색상";
+"Your own" = "직접 선택";
+"Strength and brightness" = "채도와 밝기";
+"Hue" = "색조";
+"Color code" = "색상 코드";
+"In light" = "라이트";
+"In dark" = "다크";
+"Adjusted, so it stays easy to read. The samples show the result." = "읽기 쉽도록 조정했습니다. 견본에 결과가 표시됩니다.";
+
+/* MARK: Popover: limits */
+"Weekly" = "주간";
+"Daily" = "일간";
+"%@ does not report any limits." = "%@은(는) 한도를 제공하지 않습니다.";
+"No limits reported." = "보고된 한도가 없습니다.";
+"The mark on a bar is an even pace. Times are until the reset." = "막대의 표시는 고른 속도입니다. 시간은 초기화까지 남은 시간입니다.";
+"The mark on a bar is an even pace. Times are when it resets." = "막대의 표시는 고른 속도입니다. 시각은 초기화되는 때입니다.";
+"Used or left" = "사용량 또는 남은 양";
+"Time left or time of day" = "남은 시간 또는 시각";
+"Full in %@ at this pace" = "이 속도라면 %@ 후 가득 참";
+"Credits remaining · %@" = "남은 크레딧 · %@";
+"Credits · Unlimited" = "크레딧 · 무제한";
+
+/* MARK: Popover: trend, calendar and forecast */
+"Average" = "평균";
+"per day" = "하루";
+"per week" = "한 주";
+"per active day" = "활동일당";
+"%1$@ vs the %2$lld days before" = "%1$@ (이전 %2$lld일 대비)";
+"Last %lld weeks" = "최근 %lld주";
+"%1$@ to %2$@" = "%1$@부터 %2$@";
+"Week of %@" = "%@ 주";
+"no usage" = "사용 없음";
+"Active days" = "활동일";
+"of %lld" = "%lld일 중";
+"by %@" = "%@까지";
+"So far" = "지금까지";
+"Month to date" = "이번 달 누계";
+"Last 7 days" = "최근 7일";
+"Last month" = "지난달";
+"so far" = "지금까지";
+"on pace" = "예상";
+"last month" = "지난달";
+
+/* MARK: Popover: pulse, stats, activity, models and tooling */
+"Read from cache" = "캐시에서 읽음";
+"Right first time" = "한 번에 성공";
+"Cost per session" = "세션당 비용";
+"Cost per edit, best" = "편집당 비용, 최저";
+"Cost per edit, worst" = "편집당 비용, 최고";
+"not known" = "알 수 없음";
+"nothing yet" = "아직 없음";
+"Active days this month" = "이번 달 활동일";
+"%1$lld of %2$lld" = "%2$lld일 중 %1$lld일";
+"Cost on that day" = "그날의 비용";
+"Tracked spend" = "추적된 지출";
+"Projects" = "프로젝트";
+"Most expensive session" = "가장 비싼 세션";
+"%1$@ in · %2$@ out · %3$@ cache" = "입력 %1$@ · 출력 %2$@ · 캐시 %3$@";
+"Pull requests are counted for all tools together." = "풀 리퀘스트는 모든 도구를 합쳐서 집계됩니다.";
+"See-through" = "반투명";
+"Others" = "기타";
+"%1$@ in · %2$@ out" = "입력 %1$@ · 출력 %2$@";
+"%1$@ in · %2$@ out · %3$@%% read from cache" = "입력 %1$@ · 출력 %2$@ · 캐시에서 %3$@%%";
+"%@ saved by running locally" = "로컬 실행으로 %@ 절약";
+"Skills and agents" = "스킬과 에이전트";
+"MCP servers" = "MCP 서버";
+"1 use" = "1회 사용";
+"%@ uses" = "%@회 사용";
+
+/* MARK: Popover: savings */
+"Possible savings" = "절약 가능 금액";
+"the sections below count this Mac only" = "아래 항목은 이 Mac만 집계합니다";
+"%@ of spend" = "지출의 %@";
+"Retries: %1$lld · edits retried: %2$lld" = "재시도: %1$lld · 재시도한 편집: %2$lld";
+"No limits connected yet." = "아직 연결된 한도가 없습니다.";
+"Reset since it was last read." = "마지막으로 읽은 뒤 초기화되었습니다.";
+"Couldn't refresh. These figures are from %@." = "새로 고치지 못했습니다. %@ 기준 수치입니다.";
+"Other devices can't be reached. Showing this Mac." = "다른 기기에 연결할 수 없습니다. 이 Mac을 표시합니다.";
+"about %@ tokens" = "약 %@ 토큰";
+"Also seen, not counted above" = "그 밖의 항목, 위 금액에 미포함";
+"Seen in this period" = "이 기간에 발견됨";
+"Paid twice for retries" = "재시도로 두 번 지불";
+"%@ retries per edit" = "편집당 재시도 %@회";
+"A cheaper model would do" = "더 저렴한 모델로 충분";
+"compared with %1$@ at %2$@ per edit" = "편집당 %2$@인 %1$@ 대비";
+"%@ per edit" = "편집당 %@";
+"Worth a look" = "살펴볼 점";
+"Going well" = "잘되고 있는 점";
+"All findings" = "모든 분석 결과";
+"%lld%% of what was sent came from cache" = "보낸 내용의 %lld%%가 캐시에서 옴";
+"Only %lld%% of what was sent came from cache" = "보낸 내용의 %lld%%만 캐시에서 옴";
+"%lld%% of edits were right the first time" = "편집의 %lld%%가 한 번에 성공";
+"Only %lld%% of edits were right the first time" = "편집의 %lld%%만 한 번에 성공";
+"Spend down %lld%% vs the 7 days before" = "이전 7일 대비 지출 %lld%% 감소";
+"Spend up %lld%% vs the 7 days before" = "이전 7일 대비 지출 %lld%% 증가";

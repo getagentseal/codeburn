@@ -93,11 +93,6 @@ final class AppStore {
     private(set) var menubarScope: MenubarScope = MenubarScope.savedMenubarScope() {
         didSet { menubarScope.persistAsMenubarDefault() }
     }
-    var selectedInsight: InsightMode = .trend
-    var accentPreset: AccentPreset = ThemeState.shared.preset {
-        didSet { ThemeState.shared.preset = accentPreset }
-    }
-    var showingAccentPicker: Bool = false
     var currency: String = "USD"
     @ObservationIgnored private var currencyTask: Task<Void, Never>?
 
@@ -193,7 +188,9 @@ final class AppStore {
     private var lastErrorByKey: [PayloadCacheKey: String] = [:]
     var subscription: SubscriptionUsage?
     var subscriptionError: String?
-    var subscriptionLoadState: SubscriptionLoadState = ClaudeCredentialStore.isBootstrapCompleted ? .dormant : .notBootstrapped
+    var subscriptionLoadState: SubscriptionLoadState = ClaudeCredentialStore.isBootstrapCompleted ? .dormant : .notBootstrapped {
+        didSet { keepSettledLimits(.claude, oldValue, subscriptionLoadState) }
+    }
     var capacityEstimates: [String: CapacityEstimate] = [:]
     @ObservationIgnored var earlyQuotaResetMonitor = EarlyQuotaResetMonitor()
     @ObservationIgnored var quotaCrossingMonitor = QuotaCrossingMonitor()
@@ -205,21 +202,27 @@ final class AppStore {
     var codexError: String?
     var codexLoadState: SubscriptionLoadState = (
         CodexCredentialStore.isBootstrapCompleted || CodexCredentialStore.hasCredentialSource
-    ) ? .dormant : .notBootstrapped
+    ) ? .dormant : .notBootstrapped {
+        didSet { keepSettledLimits(.codex, oldValue, codexLoadState) }
+    }
 
     var kimiUsage: KimiUsage?
     var kimiError: String?
     // No keychain dance for Kimi — "connected" just means the CLI's
     // credential file exists, so we start dormant and auto-activate on the
     // first refresh tick.
-    var kimiLoadState: SubscriptionLoadState = KimiSubscriptionService.hasCredential ? .dormant : .notBootstrapped
+    var kimiLoadState: SubscriptionLoadState = KimiSubscriptionService.hasCredential ? .dormant : .notBootstrapped {
+        didSet { keepSettledLimits(.kimiCode, oldValue, kimiLoadState) }
+    }
 
     var geminiUsage: GeminiUsage?
     var geminiError: String?
     // Same file-based activation as Kimi — reading ~/.gemini/oauth_creds.json
     // is prompt-free, so we start dormant and auto-activate on the first
     // refresh tick.
-    var geminiLoadState: SubscriptionLoadState = GeminiSubscriptionService.hasCredential ? .dormant : .notBootstrapped
+    var geminiLoadState: SubscriptionLoadState = GeminiSubscriptionService.hasCredential ? .dormant : .notBootstrapped {
+        didSet { keepSettledLimits(.gemini, oldValue, geminiLoadState) }
+    }
 
     var copilotUsage: CopilotUsage?
     var copilotError: String?
@@ -227,14 +230,30 @@ final class AppStore {
     // Copilot discovery never raises a keychain prompt, so we start dormant and
     // auto-activate on the first refresh tick unless the user explicitly
     // disconnected. That opt-out is persisted and applied in `init`.
-    var copilotLoadState: SubscriptionLoadState = .notBootstrapped
+    var copilotLoadState: SubscriptionLoadState = .notBootstrapped {
+        didSet { keepSettledLimits(.copilot, oldValue, copilotLoadState) }
+    }
 
     var antigravityUsage: AntigravityUsage?
     var antigravityError: String?
     // No credential file at all — quota comes from probing the Antigravity
     // app's local language server, which is prompt-free, so we start dormant
     // and auto-activate (probe) on the first refresh tick.
-    var antigravityLoadState: SubscriptionLoadState = .dormant
+    var antigravityLoadState: SubscriptionLoadState = .dormant {
+        didSet { keepSettledLimits(.antigravity, oldValue, antigravityLoadState) }
+    }
+
+    /// What was known about a tool's limits before the read that is running now.
+    private(set) var settledLimitsStates: [ProviderFilter: SubscriptionLoadState] = [:]
+
+    private func keepSettledLimits(_ tool: ProviderFilter, _ old: SubscriptionLoadState, _ new: SubscriptionLoadState) {
+        let isReading = new == .loading || new == .bootstrapping
+        if isReading, ![.loading, .bootstrapping, .dormant, .notBootstrapped].contains(old) {
+            settledLimitsStates[tool] = old
+        } else if !isReading, settledLimitsStates[tool] != nil {
+            settledLimitsStates[tool] = nil
+        }
+    }
 
     /// Runtime state for providers that do not use one of the original native
     /// bespoke CodeBurn adapter. Keys are stable provider IDs from
@@ -341,7 +360,8 @@ final class AppStore {
     static let dayFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd"
-        formatter.timeZone = .current
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .autoupdatingCurrent
         return formatter
     }()
 
@@ -538,6 +558,12 @@ final class AppStore {
             || (effectiveSelectedScope == .combined && consistentCachedPayload(for: localCurrentKey) != nil)
     }
 
+    /// When the figures on show were read.
+    var figuresReadAt: Date? {
+        let key = consistentCachedPayload(for: currentKey) == nil ? localCurrentKey : currentKey
+        return cache[key]?.fetchedAt
+    }
+
     var hasStaleLoading: Bool {
         let now = Date()
         return loadingStartedAtByKey.values.contains {
@@ -582,6 +608,11 @@ final class AppStore {
             return providerPayloadContradictsAll(cached.payload, for: key)
         } || hasStaleLoading
     }
+
+    /// One tool or one Claude account, not everything on this Mac.
+    var countsOneSource: Bool { selectedProvider != .all || selectedClaudeConfigSourceId != nil }
+
+    var isReadingForFirstTime: Bool { !hasCachedData && lastError == nil && reading.amount != nil }
 
     /// True if any cached payload reports at least one provider. Used to keep the
     /// AgentTabStrip visible across period/provider switches even when the current
@@ -775,6 +806,8 @@ final class AppStore {
         if provider != .all && provider != .claude {
             selectedClaudeConfigSourceId = nil
         }
+        // Other devices only tell their total over all tools.
+        if provider != .all { selectedScope = .local }
         startInteractiveSelectionRefresh()
     }
 
@@ -931,10 +964,12 @@ final class AppStore {
     }
 
     private let loadingWatchdogSeconds: TimeInterval = 60
+    @ObservationIgnored var reading = SessionReading.shared
 
     @discardableResult
     func clearStaleLoadingIfNeeded() -> Bool {
         let now = Date()
+        guard !reading.isAlive(at: now) else { return false }
         let staleLoading = loadingStartedAtByKey.filter {
             now.timeIntervalSince($0.value) > loadingWatchdogSeconds
         }
@@ -1285,7 +1320,8 @@ final class AppStore {
         }
         let inFlightToken = claimInFlight(key)
         attemptedKeys.insert(key)
-        lastErrorByKey[key] = nil
+        // Older figures stay marked as such until there are newer ones.
+        if cache[key] == nil { lastErrorByKey[key] = nil }
         let didShowLoading = showLoading || cache[key] == nil
         if didShowLoading {
             beginLoading(for: key)
@@ -1556,6 +1592,9 @@ final class AppStore {
     }
 
     func bootstrapSubscription() async {
+        // A background read that is still running must not write over this one.
+        claudeRefreshInFlightRequest = nil
+        claudeRefreshRestoreState = nil
         subscriptionLoadState = .bootstrapping
         do {
             let usage = try await ClaudeSubscriptionService.bootstrap()
@@ -1677,6 +1716,8 @@ final class AppStore {
     // MARK: - Codex
 
     func bootstrapCodex() async {
+        codexRefreshInFlightRequest = nil
+        codexRefreshRestoreState = nil
         codexLoadState = .bootstrapping
         do {
             let usage = try await CodexSubscriptionService.bootstrap()
@@ -1809,6 +1850,7 @@ final class AppStore {
     func bootstrapKimi() async {
         // Capture the generation before the await so a disconnect that lands
         // mid-fetch cannot be resurrected into .loaded when the fetch returns.
+        kimiRefreshGen &+= 1
         let gen = kimiRefreshGen
         kimiLoadState = .bootstrapping
         do {
@@ -1892,6 +1934,7 @@ final class AppStore {
     func bootstrapGemini() async {
         // Capture the generation before the await so a disconnect that lands
         // mid-fetch cannot be resurrected into .loaded when the fetch returns.
+        geminiRefreshGen &+= 1
         let gen = geminiRefreshGen
         geminiLoadState = .bootstrapping
         do {
@@ -1983,6 +2026,7 @@ final class AppStore {
         }
         // Capture the generation before the await so a disconnect that lands
         // mid-fetch cannot be resurrected into .loaded when the fetch returns.
+        copilotRefreshGen &+= 1
         let gen = copilotRefreshGen
         copilotLoadState = .bootstrapping
         do {
@@ -2083,6 +2127,7 @@ final class AppStore {
     func bootstrapAntigravity(userInitiated: Bool) async {
         // Capture the generation before the await so a disconnect that lands
         // mid-fetch cannot be resurrected into .loaded when the fetch returns.
+        antigravityRefreshGen &+= 1
         let gen = antigravityRefreshGen
         antigravityLoadState = .bootstrapping
         do {
@@ -2313,7 +2358,7 @@ final class AppStore {
     var aggregateQuotaStatus: AggregateQuotaStatus {
         var order: [String] = []
         var byProvider: [String: [QuotaWarning.Candidate]] = [:]
-        for window in quotaWindows {
+        for window in quotaWindows where !QuotaSummary.hasReset(window.resetsAt, since: window.observedAt) {
             if byProvider[window.providerName] == nil { order.append(window.providerName) }
             byProvider[window.providerName, default: []].append(
                 .init(label: window.label, percent: window.percent, resetsAt: window.resetsAt)
@@ -2334,13 +2379,39 @@ final class AppStore {
     }
 
     func quotaSummary(for filter: ProviderFilter) -> QuotaSummary? {
+        quotaSummary(for: filter, state: nil)
+    }
+
+    /// The same, but while the limits are being read again it stays what it was
+    /// before. A tool that cannot be read would otherwise come and go in an open
+    /// window with every refresh. And a read that failed does not say it is loading.
+    func settledQuotaSummary(for filter: ProviderFilter) -> QuotaSummary? {
+        let state = settledLimitsStates[filter] ?? limitsLoadState(filter)
+        var summary = quotaSummary(for: filter, state: state)
+        if state == .failed, summary?.connection == .loading { summary?.connection = .transientFailure }
+        return summary
+    }
+
+    func limitsLoadState(_ filter: ProviderFilter) -> SubscriptionLoadState {
         switch filter {
-        case .claude: return claudeQuotaSummary(filter: filter)
-        case .codex:  return codexQuotaSummary(filter: filter)
-        case .kimiCode: return kimiQuotaSummary(filter: filter)
-        case .gemini:  return geminiQuotaSummary(filter: filter)
-        case .copilot: return copilotQuotaSummary(filter: filter)
-        case .antigravity: return antigravityQuotaSummary(filter: filter)
+        case .claude: subscriptionLoadState
+        case .codex: codexLoadState
+        case .kimiCode: kimiLoadState
+        case .gemini: geminiLoadState
+        case .copilot: copilotLoadState
+        case .antigravity: antigravityLoadState
+        default: .notBootstrapped
+        }
+    }
+
+    private func quotaSummary(for filter: ProviderFilter, state: SubscriptionLoadState?) -> QuotaSummary? {
+        switch filter {
+        case .claude: return claudeQuotaSummary(filter: filter, state: state)
+        case .codex:  return codexQuotaSummary(filter: filter, state: state)
+        case .kimiCode: return kimiQuotaSummary(filter: filter, state: state)
+        case .gemini:  return geminiQuotaSummary(filter: filter, state: state)
+        case .copilot: return copilotQuotaSummary(filter: filter, state: state)
+        case .antigravity: return antigravityQuotaSummary(filter: filter, state: state)
         default:      return nil
         }
     }
@@ -2739,14 +2810,15 @@ final class AppStore {
         }
     }
 
-    private func claudeQuotaSummary(filter: ProviderFilter) -> QuotaSummary? {
-        if case .notBootstrapped = subscriptionLoadState { return nil }
-        if case .bootstrapping = subscriptionLoadState { return nil }
-        if case .noCredentials = subscriptionLoadState { return nil }
+    private func claudeQuotaSummary(filter: ProviderFilter, state: SubscriptionLoadState?) -> QuotaSummary? {
+        let state = state ?? subscriptionLoadState
+        if case .notBootstrapped = state { return nil }
+        if case .bootstrapping = state { return nil }
+        if case .noCredentials = state { return nil }
         let usageIsFresh = QuotaSummary.isFresh(fetchedAt: subscription?.fetchedAt)
 
         let connection: QuotaSummary.Connection = {
-            switch subscriptionLoadState {
+            switch state {
             case .notBootstrapped, .dormant, .bootstrapping, .noCredentials: return .disconnected
             case .loading: return subscription == nil ? .loading : .stale
             case .loaded: return usageIsFresh ? .connected : .stale
@@ -2803,14 +2875,15 @@ final class AppStore {
         return QuotaSummary(providerFilter: filter, connection: connection, primary: primary, details: details, planLabel: plan, footerLines: [])
     }
 
-    private func codexQuotaSummary(filter: ProviderFilter, includeZeroAdditionalLimits: Bool = false) -> QuotaSummary? {
-        if case .notBootstrapped = codexLoadState { return nil }
-        if case .bootstrapping = codexLoadState { return nil }
-        if case .noCredentials = codexLoadState { return nil }
+    private func codexQuotaSummary(filter: ProviderFilter, includeZeroAdditionalLimits: Bool = false, state: SubscriptionLoadState? = nil) -> QuotaSummary? {
+        let state = state ?? codexLoadState
+        if case .notBootstrapped = state { return nil }
+        if case .bootstrapping = state { return nil }
+        if case .noCredentials = state { return nil }
         let usageIsFresh = QuotaSummary.isFresh(fetchedAt: codexUsage?.fetchedAt)
 
         let connection: QuotaSummary.Connection = {
-            switch codexLoadState {
+            switch state {
             case .notBootstrapped, .dormant, .bootstrapping, .noCredentials: return .disconnected
             case .loading: return codexUsage == nil ? .loading : .stale
             case .loaded: return usageIsFresh ? .connected : .stale
@@ -2898,10 +2971,10 @@ final class AppStore {
             if !inCredits { formatter.currencyCode = "USD" }
             let fallback = inCredits ? "\(Int(balance.rounded()))" : "$\(balance)"
             let formatted = formatter.string(from: NSNumber(value: balance)) ?? fallback
-            footerLines.append("Credits remaining · \(formatted)")
+            footerLines.append(L("Credits remaining · %@", formatted))
         }
         if codexUsage?.creditLimit == nil, codexUsage?.creditsUnlimited == true {
-            footerLines.append("Credits · Unlimited")
+            footerLines.append(L("Credits · Unlimited"))
         }
         // Limit-reset credits, banked ones included. Same sentence the Plan tab
         // and `codeburn quota` print; omitted entirely when the account holds none.
@@ -2912,13 +2985,14 @@ final class AppStore {
         return QuotaSummary(providerFilter: filter, connection: connection, primary: primary, details: details, planLabel: plan, footerLines: footerLines)
     }
 
-    private func kimiQuotaSummary(filter: ProviderFilter) -> QuotaSummary? {
-        if case .notBootstrapped = kimiLoadState { return nil }
-        if case .bootstrapping = kimiLoadState { return nil }
-        if case .noCredentials = kimiLoadState { return nil }
+    private func kimiQuotaSummary(filter: ProviderFilter, state: SubscriptionLoadState?) -> QuotaSummary? {
+        let state = state ?? kimiLoadState
+        if case .notBootstrapped = state { return nil }
+        if case .bootstrapping = state { return nil }
+        if case .noCredentials = state { return nil }
 
         let connection: QuotaSummary.Connection = {
-            switch kimiLoadState {
+            switch state {
             case .notBootstrapped, .dormant, .bootstrapping, .noCredentials: return .disconnected
             case .loading: return kimiUsage == nil ? .loading : .stale
             case .loaded: return .connected
@@ -2949,13 +3023,14 @@ final class AppStore {
         return QuotaSummary(providerFilter: filter, connection: connection, primary: primary, details: details, planLabel: kimiUsage?.plan ?? "Kimi Code", footerLines: [])
     }
 
-    private func geminiQuotaSummary(filter: ProviderFilter) -> QuotaSummary? {
-        if case .notBootstrapped = geminiLoadState { return nil }
-        if case .bootstrapping = geminiLoadState { return nil }
-        if case .noCredentials = geminiLoadState { return nil }
+    private func geminiQuotaSummary(filter: ProviderFilter, state: SubscriptionLoadState?) -> QuotaSummary? {
+        let state = state ?? geminiLoadState
+        if case .notBootstrapped = state { return nil }
+        if case .bootstrapping = state { return nil }
+        if case .noCredentials = state { return nil }
 
         let connection: QuotaSummary.Connection = {
-            switch geminiLoadState {
+            switch state {
             case .notBootstrapped, .dormant, .bootstrapping, .noCredentials: return .disconnected
             case .loading: return geminiUsage == nil ? .loading : .stale
             case .loaded: return .connected
@@ -2982,13 +3057,14 @@ final class AppStore {
         return QuotaSummary(providerFilter: filter, connection: connection, primary: primary, details: details, planLabel: geminiUsage?.plan ?? "Gemini", footerLines: [])
     }
 
-    private func copilotQuotaSummary(filter: ProviderFilter) -> QuotaSummary? {
-        if case .notBootstrapped = copilotLoadState { return nil }
-        if case .bootstrapping = copilotLoadState { return nil }
-        if case .noCredentials = copilotLoadState { return nil }
+    private func copilotQuotaSummary(filter: ProviderFilter, state: SubscriptionLoadState?) -> QuotaSummary? {
+        let state = state ?? copilotLoadState
+        if case .notBootstrapped = state { return nil }
+        if case .bootstrapping = state { return nil }
+        if case .noCredentials = state { return nil }
 
         let connection: QuotaSummary.Connection = {
-            switch copilotLoadState {
+            switch state {
             case .notBootstrapped, .dormant, .bootstrapping, .noCredentials: return .disconnected
             case .loading: return copilotUsage == nil ? .loading : .stale
             case .loaded: return .connected
@@ -3015,13 +3091,14 @@ final class AppStore {
         return QuotaSummary(providerFilter: filter, connection: connection, primary: primary, details: details, planLabel: copilotUsage?.plan ?? "Copilot", footerLines: [])
     }
 
-    private func antigravityQuotaSummary(filter: ProviderFilter) -> QuotaSummary? {
-        if case .notBootstrapped = antigravityLoadState { return nil }
-        if case .bootstrapping = antigravityLoadState { return nil }
-        if case .noCredentials = antigravityLoadState { return nil }
+    private func antigravityQuotaSummary(filter: ProviderFilter, state: SubscriptionLoadState?) -> QuotaSummary? {
+        let state = state ?? antigravityLoadState
+        if case .notBootstrapped = state { return nil }
+        if case .bootstrapping = state { return nil }
+        if case .noCredentials = state { return nil }
 
         let connection: QuotaSummary.Connection = {
-            switch antigravityLoadState {
+            switch state {
             case .notBootstrapped, .dormant, .bootstrapping, .noCredentials: return .disconnected
             case .loading: return antigravityUsage == nil ? .loading : .stale
             case .loaded: return .connected
@@ -3175,6 +3252,7 @@ final class AppStore {
     private func effectiveTokensInLast7Days(history: [DailyHistoryEntry], asOf now: Date) -> Double {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"
+        f.locale = Locale(identifier: "en_US_POSIX")
         f.timeZone = .current
         let cutoff = f.string(from: now.addingTimeInterval(-7 * 86400))
         return history
@@ -3361,30 +3439,6 @@ enum DisplayMetric: String {
     case cost, tokens, totalTokens, credits, iconOnly
 }
 
-enum InsightMode: String, CaseIterable, Identifiable {
-    case plan = "Plan"
-    case trend = "Trend"
-    case forecast = "Forecast"
-    case calendar = "Calendar"
-    case pulse = "Pulse"
-    case stats = "Stats"
-    case optimize = "Optimize"
-    var id: String { rawValue }
-
-    /// Tab label. `rawValue` stays the persisted identity.
-    var displayLabel: String {
-        switch self {
-        case .plan: L("Plan")
-        case .trend: L("Trend")
-        case .forecast: L("Forecast")
-        case .calendar: L("Calendar")
-        case .pulse: L("Pulse")
-        case .stats: L("Stats")
-        case .optimize: L("Optimize")
-        }
-    }
-}
-
 enum Period: String, CaseIterable, Identifiable {
     // Compact labels: six segments plus the calendar button share one narrow
     // popover row, so the longer names ("6 Months", "Lifetime") wrapped.
@@ -3519,6 +3573,18 @@ private let thousandsFormatter: NumberFormatter = {
         return "\(state.symbol)\(Int((self * state.rate).rounded()))"
     }
 
+    /// For lists and narrow places: no cents from 1,000 on, millions from a
+    /// million on.
+    func asShortCurrency() -> String {
+        let state = CurrencyState.shared
+        let converted = self * state.rate
+        let size = abs(converted)
+        if size >= 999_999_995 { return String(format: "\(state.symbol)%.2fB", converted / 1_000_000_000) }
+        if size >= 999_999.5 { return String(format: "\(state.symbol)%.2fM", converted / 1_000_000) }
+        if size >= 999.995 { return state.symbol + Int(converted.rounded()).asThousandsSeparated() }
+        return String(format: "\(state.symbol)%.2f", converted)
+    }
+
     func asCompactTokens() -> String {
         let n = self
         if n >= 1_000_000_000 { return String(format: "%.1fB", n / 1_000_000_000) }
@@ -3537,5 +3603,10 @@ private let thousandsFormatter: NumberFormatter = {
 extension Int {
     func asThousandsSeparated() -> String {
         thousandsFormatter.string(from: NSNumber(value: self)) ?? "\(self)"
+    }
+
+    /// Every digit below a million, "15.5M" from there on.
+    func asShortCount() -> String {
+        self < 1_000_000 ? asThousandsSeparated() : compactTokenCount(self)
     }
 }
