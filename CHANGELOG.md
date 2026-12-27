@@ -26,6 +26,7 @@
 ### Changed
 - **The first read of a large Claude history takes about half the time and less of the computer.** Prompts and tool results are passed over instead of taken apart, a session's subagent files are read once instead of twice, and small sessions no longer wait for the largest one. Reading takes at most half of the cores, however many the computer has.
 - **Codex turns, edits and helpers count the way Codex records them.** A turn is one task and no longer every message, notices Codex adds are not prompts, only starting a helper counts as one, and commands inside a script show as what they are. Tokens and calls stay the same.
+- **The price list that comes with CodeBurn is fresh.** It is used when the newest one cannot be loaded. Claude Opus 5.6 and Sonnet 5.6 had no price in it and showed $0 then.
 
 ### Fixed
 - **Saved days keep their usage when the old logs are gone.** When an update counts a tool in a new way, days whose logs were deleted could vanish or shrink once: Copilot days older than 90 days, and days of Codex and other tools when a file of a much older version was still there. After a change of the time zone, calls are no longer counted twice when a tool's files could not be read at that moment.
