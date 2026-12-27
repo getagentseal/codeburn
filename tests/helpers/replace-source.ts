@@ -1,4 +1,4 @@
-import { cp, rename, stat } from 'node:fs/promises'
+import { cp, rename, rm, stat } from 'node:fs/promises'
 
 /**
  * Puts a new file in the place of `path`. The new one exists beside the old one before it takes its
@@ -8,12 +8,15 @@ import { cp, rename, stat } from 'node:fs/promises'
  */
 export async function replaceSource(path: string, write: (next: string) => Promise<unknown>): Promise<void> {
   const old = await stat(path).catch(() => null)
+  const spares: string[] = []
   let next = `${path}.next`
   await write(next)
   while ((await stat(next)).ino === old?.ino) {
     const copy = `${next}.next`
     await cp(next, copy, { preserveTimestamps: true })
+    spares.push(next)
     next = copy
   }
   await rename(next, path)
+  for (const spare of spares) await rm(spare)
 }

@@ -13,7 +13,9 @@ import { GOODBYE, joinSharedReader, readerPlace, sharedAddress, type SharedAddre
 const START_MS = 15_000
 const LOOK_AGAIN_MS = 20
 /// Node alone stops at 4 GB, on a small computer at 2, and the whole history of a very busy person needs more.
-const MOST_MEMORY = `--max-old-space-size=${Math.floor(totalmem() / 2 / 1024 ** 2)}`
+/// A container has less than its computer, and a limit that somebody set stays.
+const MOST_MEMORY = /max.old.space/.test(process.env['NODE_OPTIONS'] ?? '') ? []
+  : [`--max-old-space-size=${Math.floor(Math.min(totalmem(), process.constrainedMemory() || Infinity) / 2 / 1024 ** 2)}`]
 
 /// `--start` starts the reader and ends. Windows ends an app together with everything that was started from it, but it
 /// follows the way down only through programs that still run.
@@ -24,7 +26,7 @@ type Start = { state: 'running' | 'ended' | 'failed' }
 /// The same program with the same settings. It outlives this one, so it belongs to no window and to no folder.
 function startReader(name: string, how = process.platform === 'win32' ? START : SHARED): Start {
   const { CODEBURN_SERVE_PROGRESSIVE: _, ...env } = process.env
-  const reader = spawn(process.execPath, [MOST_MEMORY, ...process.execArgv, process.argv[1]!, 'serve', how, name], {
+  const reader = spawn(process.execPath, [...MOST_MEMORY, ...process.execArgv, process.argv[1]!, 'serve', how, name], {
     stdio: 'ignore', detached: true, windowsHide: true, cwd: readerPlace(),
     // Texts are the same whoever started it.
     env: { ...env, LC_ALL: 'en_US.UTF-8' },
