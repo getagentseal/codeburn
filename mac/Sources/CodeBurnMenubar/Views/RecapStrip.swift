@@ -17,53 +17,24 @@ struct RecapStrip: View {
     @State private var hasFailed = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(year.map { L("Your %@ is ready", String($0)) } ?? L("Your recap is ready"))
-                .font(.system(size: 15, weight: .semibold))
-                .accessibilityAddTraits(.isHeader)
-            Text(hasFailed ? L("It didn't open. Try again.") : year == nil ? L("A short film of your last 30 days") : L("A short film of your year"))
-                .font(.system(size: 12))
-                .foregroundStyle(hasFailed ? PopoverColor.bad : PopoverColor.sub)
-            Spacer(minLength: 8)
-            Button(action: play) {
-                HStack(spacing: 6) {
-                    Image(systemName: "play.fill").font(.system(size: 9))
-                    Text(isOpening ? L("Opening…") : L("Replay recap"))
-                }
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(PopoverColor.tile)
-                .padding(.horizontal, 11)
-                .frame(height: 28)
-                .background(RoundedRectangle(cornerRadius: 7).fill(PopoverColor.ink))
-            }
-            .buttonStyle(.plain)
-            .disabled(isOpening)
-        }
-        .foregroundStyle(PopoverColor.ink)
-        .lineLimit(1)
-        .minimumScaleFactor(0.8)
-        .frame(maxWidth: 160, maxHeight: .infinity, alignment: .topLeading)
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: 112)
-        .overlay(alignment: .topTrailing) {
-            card("city").rotationEffect(.degrees(-7)).offset(x: -96, y: 38)
-            card("posters").rotationEffect(.degrees(5)).offset(x: -38, y: 28)
-        }
-        .overlay(alignment: .topTrailing) {
-            Button {
+        OfferStrip(
+            title: year.map { L("Your %@ is ready", String($0)) } ?? L("Your recap is ready"),
+            note: hasFailed ? L("It didn't open. Try again.") : year == nil ? L("A short film of your last 30 days") : L("A short film of your year"),
+            isFault: hasFailed,
+            button: isOpening ? L("Opening…") : L("Replay recap"), icon: "play.fill", isBusy: isOpening,
+            act: play,
+            close: {
                 if !isOpening { Self.count("closed") }
                 offer = .done
-            } label: {
-                Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
             }
-            .buttonStyle(SquareButtonStyle(size: 24))
-            .help(L("Close"))
-            .accessibilityLabel(L("Close"))
-            .padding(6)
+        ) {
+            ZStack(alignment: .topTrailing) {
+                card("city").rotationEffect(.degrees(-7)).offset(x: -96, y: 38)
+                card("posters").rotationEffect(.degrees(5)).offset(x: -38, y: 28)
+            }
         }
-        .clipped()
-        .overlay(alignment: .top) { Rectangle().fill(PopoverColor.rule).frame(height: 1) }
+        .lineLimit(1)
+        .frame(height: 112)
         .onAppear {
             guard offer == .new else { return }
             offer = .shown

@@ -54,7 +54,8 @@ import { HistoryContext, ViewBar } from './next/frame/Bar'
 import { isPeriodOpen, ReadContext, useReading } from './next/history'
 import { pageName, Sidebar as NextSidebar } from './next/frame/Sidebar'
 import { Notices } from './next/notices/Notices'
-import { RecapOffer } from './next/recap/RecapOffer'
+import { Offer } from './next/offer/Offer'
+import { useNews } from './next/offer/useNews'
 import { Crash, RetryContext } from './next/notices/Trouble'
 import { OptimizePage } from './next/optimize/Optimize'
 import type { Ways } from './next/overview/open'
@@ -353,6 +354,7 @@ function initialNavState(): NavState {
 
 function AppMain({ transientProject, onTransientProject }: { transientProject: TransientProject | null; onTransientProject: (project: TransientProject | null) => void }) {
   const next = useDesign() === 'next'
+  const news = useNews()
   const read = useReading(), isHeld = read !== null
   useAccentColors(next)
   useEffect(() => next ? installReel() : undefined, [next])
@@ -1101,10 +1103,10 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
         hasError={overview.error != null && !overviewCold}
         first={{ slow: overviewCold, tools: visibleProviderEntries.map(entry => toolOf(entry.id)), onRetry: userRefresh }}
       />
-      {next && <RecapOffer recap={overview.data?.recap} />}
+      {next && <Offer payload={overview.data} news={news} />}
       <div className="ct" aria-busy={refreshing}>
         <div className={`${next ? 'cb ' : ''}${refreshing ? 'switch-line on' : 'switch-line'}`} aria-hidden="true" />
-        {next ? <Notices overview={overview} provider={provider} section={section} from={refreshed.lastSuccessAt ?? refreshed.savedAt} ready={ready} onRetry={userRefresh} onNavigate={navigate} /> : (
+        {next ? <Notices overview={overview} news={news} provider={provider} section={section} from={refreshed.lastSuccessAt ?? refreshed.savedAt} ready={ready} onRetry={userRefresh} onNavigate={navigate} /> : (
           <div className="notices">
             <UpdateBanner />
             <IndexingBanner payload={overview.degraded ?? overview.data ?? null} />

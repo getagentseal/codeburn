@@ -12,6 +12,7 @@ import { codeburn } from '../../lib/ipc'
 import { localDateKey } from '../../lib/period'
 import type { CliError, CompanionComponent, CompanionStep, CompanionUpdateStatus, HistoryState, MenubarPayload, UpdateStatus } from '../../lib/types'
 import type { Section } from '../../pages'
+import type { Message } from '../offer/useNews'
 import { readingOf, useRead } from '../history'
 import { pastText, percentText } from '../text'
 
@@ -29,12 +30,15 @@ export type Notice = {
   command?: string
   acts?: Act[]
   close?: () => void
+  /** It is on screen. */
+  shown?: () => void
   /** Stands in its place when it ends by itself, so the page doesn't jump back. */
   over?: string
 }
 
 export type NoticesProps = {
   overview: Polled<MenubarPayload>
+  news: Message | null
   provider: string
   section: Section
   /** When the numbers on the page were read. */
@@ -46,7 +50,7 @@ export type NoticesProps = {
 }
 
 /** The notices, the most important first, and whether the numbers on screen are complete and current. */
-export function useNotices({ overview, provider, section, from, ready, onRetry, onNavigate }: NoticesProps): { list: Notice[]; whole: boolean } {
+export function useNotices({ overview, news, provider, section, from, ready, onRetry, onNavigate }: NoticesProps): { list: Notice[]; whole: boolean } {
   const [, closed] = useState(0)
   const history = useRead()
   const close = (keep: () => void) => () => { keep(); closed(count => count + 1) }
@@ -69,6 +73,8 @@ export function useNotices({ overview, provider, section, from, ready, onRetry, 
   // One without anything to do ends by itself, and closing it would hide how it ended.
   if (newer?.acts) newer.close = close(() => writeDismissed(DISMISS_KEY, update!.tag!))
   const behind = companionNotice(companions, close)
+  // With a picture it is a card of its own (Offer).
+  const told = news && !news.image ? newsNotice(news) : null
   const star: Notice | null = ready && starNudgeDue() ? {
     id: 'star',
     text: [t('next.notice.star')],
@@ -78,7 +84,7 @@ export function useNotices({ overview, provider, section, from, ready, onRetry, 
 
   // What the numbers are worth comes first, then what is wrong, then what can wait.
   const rest = [budget, newer, behind].filter(notice => notice !== null)
-  const list = [last, reading, ...rest.filter(notice => notice.alert), ...rest.filter(notice => !notice.alert), star].filter(notice => notice !== null)
+  const list = [last, reading, ...rest.filter(notice => notice.alert), ...rest.filter(notice => !notice.alert), told, star].filter(notice => notice !== null)
   return { list, whole: !!overview.data && !failed && !reading && payload?.hydration?.complete !== false }
 }
 
@@ -161,6 +167,9 @@ export function updateNotice(status: UpdateStatus): Notice | null {
   }
   return tag ? { id: 'update', text: [t('next.notice.update.download', { version })], acts: [{ label: t('shell.action.download'), run: () => { void codeburn.openExternal(updateDownloadUrl(tag)) }, outside: true }] } : null
 }
+
+const newsNotice = ({ id, title, text, button, shown, open, close }: Message): Notice =>
+  ({ id: `news-${id}`, text: text ? [title, text] : [title], acts: [{ label: button, run: open, outside: true }], shown, close })
 
 const COMPONENTS: CompanionComponent[] = ['cli', 'menubar']
 

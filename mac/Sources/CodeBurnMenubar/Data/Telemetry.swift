@@ -246,7 +246,7 @@ final class Telemetry {
     static let eventNames: Set<String> = [
         "app_open", "app_close", "popover_open", "settings_open", "update_click",
         "glance_open", "dock_enabled", "dock_disabled", "dock_provider_switch",
-        "dock_drag_end", "usage_snapshot", "update_result", "recap",
+        "dock_drag_end", "usage_snapshot", "update_result", "recap", "news",
     ]
 
     static let maxQueue = 200
@@ -299,6 +299,13 @@ final class Telemetry {
     private var canTrack: Bool {
         consent.canTrack(requiresExplicitDecision: requiresExplicitDecision)
     }
+
+    /// Whether this build may talk to our server now, by what was last decided in either app.
+    func mayAsk() -> Bool {
+        reresolve()
+        return maySend && canTrack
+    }
+
     /// Memory only, unlike the Windows tray's file-backed queue: a run that
     /// dies, or whose quit flush does not land inside its timeout, loses that
     /// session's events and that day's `usage_snapshot` with them.

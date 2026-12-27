@@ -1547,6 +1547,10 @@ export type ScanProgressEvent =
   | { kind: 'keepalive' }
   | { kind: 'done' }
 
+/** A message for everyone, by language (app/electron/news.ts). */
+type NewsWords = { en: string; [language: string]: string }
+export type News = { id: string; title: NewsWords; text?: NewsWords; button: NewsWords; url: string; image?: string }
+
 /** Update-availability status from the main process (app/electron/updates.ts). */
 export type UpdateStatus = {
   currentVersion: string
@@ -1806,6 +1810,7 @@ export interface CodeburnBridge {
   telemetryTrack(name: string, props?: Record<string, unknown>): Promise<boolean>
   /** Starts `codeburn recap` and gives the address of its page. */
   startRecap?(): Promise<string>
+  getNews?(): Promise<News | null>
   openExternal(url: string): Promise<void>
   /** The bundled tray app and Capacity Dock (Windows). Optional so a preload that
    *  predates them degrades to "not supported" rather than throwing. */

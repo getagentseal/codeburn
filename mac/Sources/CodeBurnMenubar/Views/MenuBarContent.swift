@@ -14,6 +14,8 @@ struct MenuBarContent: View {
     @State private var settled = Settled()
     @State private var heights: [Part: CGFloat] = [:]
     @AppStorage(RecapOffer.key) private var recapOffer = RecapOffer.new
+    @AppStorage(News.closedKey) private var closedNews = ""
+    @State private var heard = News.heard
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private enum Part: Hashable {
@@ -49,6 +51,8 @@ struct MenuBarContent: View {
                 CappedColumn(limit: maxHeight) {
                     Header(arrange: arrange)
                     Notices(open: open, choose: choose)
+                    let told = heard.flatMap { $0.news.isIn(closedNews) ? nil : $0 }
+                    if let told, told.picture == nil { NewsView(news: told.news, picture: nil) }
                     if showAgentTabs {
                         AgentTabStrip()
                     }
@@ -65,9 +69,13 @@ struct MenuBarContent: View {
                     .layoutValue(key: CappedColumn.Scrolls.self, value: true)
                     VStack(spacing: 0) {
                         let recap = recapOffer == .done ? nil : store.recap
-                        if let recap { RecapStrip(year: recap.year) }
+                        if let recap {
+                            RecapStrip(year: recap.year)
+                        } else if let told, told.picture != nil {
+                            NewsView(news: told.news, picture: told.picture)
+                        }
                         FooterBar()
-                        if recap == nil { StarBanner() }
+                        if recap == nil, told?.picture == nil { StarBanner() }
                     }
                 }
             }
@@ -82,6 +90,7 @@ struct MenuBarContent: View {
             if let visited, layout.pinned.contains(visited) || !layout.shown.contains(visited) { self.visited = nil }
         }
         .task(id: isWaiting) { await recoverFromStuckLoading() }
+        .task { heard = await News.latest() }
     }
 
     @ViewBuilder
