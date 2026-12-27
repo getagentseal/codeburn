@@ -17,9 +17,9 @@ writeFileSync(script, `
 `)
 afterAll(() => rmSync(folder, { recursive: true, force: true }))
 
-function start(settings: Record<string, string> = {}) {
+function start(settings: Record<string, string> = {}, options: string[] = []) {
   const { NODE_OPTIONS: _, ...env } = process.env
-  const { stdout, stderr, status } = spawnSync(process.execPath, ['--import', 'tsx', script, 'recap', 'a b'], { encoding: 'utf8', env: { ...env, ...settings } })
+  const { stdout, stderr, status } = spawnSync(process.execPath, [...options, '--import', 'tsx', script, 'recap', 'a b'], { encoding: 'utf8', env: { ...env, ...settings } })
   return { ...JSON.parse(stdout) as { limit: number; args: string[]; flags: string[] }, stderr, status }
 }
 
@@ -30,8 +30,12 @@ describe('useMostMemory', () => {
     expect({ args, stderr, status }).toEqual({ args: ['recap', 'a b'], stderr: '', status: 3 })
   })
 
-  it.each(['--max-old-space-size=700', '--max-heap-size=700', '--max_old_space_size=700'])('keeps a limit that somebody set: %s', option => {
+  it.each(['--max-old-space-size=700', '--max_old_space_size=700'])('keeps a limit that somebody set for every Node: %s', option => {
     expect(start({ NODE_OPTIONS: option })).toMatchObject({ args: ['recap', 'a b'], flags: [] })
+  })
+
+  it.each(['--max-old-space-size=700', '--max-heap-size=700'])('keeps a limit that somebody set for this start: %s', option => {
+    expect(start({}, [option])).toMatchObject({ args: ['recap', 'a b'], flags: [option] })
   })
 
   it('does not start the desktop app again', () => {
