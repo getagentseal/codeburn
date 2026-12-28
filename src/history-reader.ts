@@ -10,8 +10,9 @@ import type { DailyCache } from './daily-cache.js'
 import { type HeldHistory, type HistoryState, letQuestionsIn, waitForReader } from './held-history.js'
 import { withParseWorkers } from './parse-workers.js'
 import {
-  clearSessionCache, cutOut, filterProjectsByCall, isCompleteSessionSnapshotAvailable, isSessionHydrationComplete, onScanProgress, parseAllSessions, type ScanProgressEvent, takeSessionNotes, withColdFirstPaintFloor,
+  clearSessionCache, cutOut, filterProjectsByCall, isCompleteSessionSnapshotAvailable, isSessionHydrationComplete, onScanProgress, parseAllSessions, takeSessionNotes, withColdFirstPaintFloor,
 } from './parser.js'
+import { ReadingMeter } from './reading-meter.js'
 import { sessionNotes } from './session-notes.js'
 import { readersOf } from './tools.js'
 import type { DateRange, ProjectSummary } from './types.js'
@@ -54,26 +55,6 @@ function signatureOf(projects: ProjectSummary[]): string {
   return createHash('sha1').update(sessions.sort().join('\n')).digest('hex')
 }
 
-/// How many bytes of the session files are read, over all tools.
-export class ReadingMeter {
-  private readonly tools = new Map<string, { done: number; total: number }>()
-
-  hear(event: ScanProgressEvent): void {
-    if (event.kind === 'providers') {
-      this.tools.clear()
-      for (const [tool, total] of Object.entries(event.bytes ?? {})) this.tools.set(tool, { done: 0, total })
-    } else if (event.kind === 'tick' && event.bytes) this.tools.set(event.provider, event.bytes)
-    else if (event.kind === 'provider' && event.state !== 'start') {
-      const tool = this.tools.get(event.provider)
-      if (tool) this.tools.set(event.provider, { done: tool.total, total: tool.total })
-    }
-  }
-
-  get bytes(): { done: number; total: number } {
-    return [...this.tools.values()].reduce((sum, { done, total }) => ({ done: sum.done + done, total: sum.total + total }), { done: 0, total: 0 })
-  }
-}
-
 export class HistoryReader implements HeldHistory {
   private held: Held | null = null
   private version = 0
@@ -104,7 +85,7 @@ export class HistoryReader implements HeldHistory {
   get state(): HistoryState {
     const { held, part, version, isCold } = this, isShown = part !== null && (isCold || !held)
     return {
-      from: held?.range.start.getTime() ?? null, version, reading: isShown ? { from: rangeOf(part).start.getTime(), ...this.meter.bytes } : null, isFirstTime: isCold,
+      from: held?.range.start.getTime() ?? null, version, reading: isShown ? { from: rangeOf(part).start.getTime(), ...this.meter.reading } : null, isFirstTime: isCold,
       ...(isCold && this.isAfterUpdate && { isAfterUpdate: true as const }),
       ...(this.failure && { hasFailed: true as const }),
     }
@@ -146,7 +127,11 @@ export class HistoryReader implements HeldHistory {
   async start(): Promise<void> {
     this.tell()
     takeSessionNotes(sessionNotes)
-    onScanProgress(event => { this.meter.hear(event); this.tellSoon() })
+    onScanProgress(event => {
+      this.meter.hear(event)
+      // A tool that holds everything up is known by then.
+      this.tellSoon(event.kind === 'provider' && event.state === 'start')
+    })
     try {
       // Shown at once, while the files are looked through for what is new.
       for (const part of ['today', 'week', 'month'] as const) {
@@ -273,7 +258,9 @@ export class HistoryReader implements HeldHistory {
     if (!this.isClosed) this.told(this.state)
   }
 
-  private tellSoon(): void {
-    if (this.isCold || !this.held) this.report ??= setTimeout(() => this.tell(), REPORT_MS)
+  private tellSoon(isUrgent: boolean): void {
+    if (!this.isCold && this.held) return
+    if (isUrgent) this.tell()
+    else this.report ??= setTimeout(() => this.tell(), REPORT_MS)
   }
 }

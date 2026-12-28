@@ -5,13 +5,13 @@
 // never a correctness gate.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { existsSync, readFileSync } from 'fs'
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'fs'
 import { mkdir, mkdtemp, rm, unlink, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 
-import { clearSessionCache, parseAllSessions } from '../src/parser.js'
-import { beginColdHydration, exitAfterCacheCleanup, sessionCacheDir } from '../src/session-cache.js'
+import { clearSessionCache, onScanProgress, parseAllSessions, type ScanProgressEvent } from '../src/parser.js'
+import { beginColdHydration, exitAfterCacheCleanup, loadCache, markCacheDirty, saveCache, sessionCacheDir, type SharedReading } from '../src/session-cache.js'
 import { readCacheOnDisk, writeCacheOnDisk } from './fixtures/session-cache-io.js'
 
 let tmpHome: string
@@ -163,6 +163,120 @@ describe('parseAllSessions hydration lock', () => {
     expect(totalOutput(result)).toBe(50)
     // No leftover lock: the takeover acquired it and released it in the finally.
     expect(existsSync(lockPath())).toBe(false)
+  })
+
+  it('tells the ones that wait how far it is and which tool it is on', async () => {
+    await writeClaudeSession(50)
+    const shared: unknown[] = []
+    // The listener hears an event before the lock does, so it sees what the one before said.
+    onScanProgress(event => { if (event.kind !== 'keepalive') shared.push(JSON.parse(readFileSync(lockPath(), 'utf-8')).reading) })
+    try { await parseAllSessions(undefined, 'claude') } finally { onScanProgress(null) }
+    expect(shared[0]).toEqual({ done: 0, total: 0 })
+    expect(shared).toContainEqual({ done: 0, total: 0, tool: 'claude' })
+    expect(existsSync(lockPath())).toBe(false)
+    expect(existsSync(`${lockPath()}.tmp`)).toBe(false)
+  })
+
+  it('gives the ones that wait a sign of life while it saves', async () => {
+    await writeClaudeSession(50)
+    await parseAllSessions(undefined, 'claude')
+    const cache = await loadCache()
+    const lock = await beginColdHydration(true), told = () => JSON.parse(readFileSync(lockPath(), 'utf-8'))
+    lock.share({ done: 9, total: 9 }, true)
+    const before = told(), later = Date.now() + 5_000
+    vi.spyOn(Date, 'now').mockReturnValue(later)
+    markCacheDirty(cache, 'claude')
+    await saveCache(cache)
+    expect(told()).toEqual({ ...before, at: later })
+    await lock.release()
+  })
+
+  const share = (reading: SharedReading): void => writeFileSync(lockPath(), JSON.stringify({ pid: LIVE_FOREIGN_PID, at: Date.now(), reading }))
+
+  it('passes on how far the other process is while it waits', async () => {
+    await writeClaudeSession(50)
+    share({ done: 0, total: 0 })
+    const heard: ScanProgressEvent[] = [], hears = async (count: number) => { while (heard.length < count) await delay(20) }
+    onScanProgress(event => { heard.push(event) })
+    try {
+      const waiting = parseAllSessions(undefined, 'claude')
+      await hears(2)
+      share({ done: 30, total: 90, tool: 'codex' })
+      await hears(5)
+      share({ done: 60, total: 90, tool: 'codex' })
+      await hears(7)
+      expect(heard.slice(2)).toEqual([
+        { kind: 'providers', providers: [], cold: true, bytes: { all: 90 }, isElsewhere: true },
+        { kind: 'tick', provider: 'all', done: 0, total: 0, bytes: { done: 30, total: 90 } },
+        { kind: 'provider', provider: 'codex', state: 'start' },
+        { kind: 'tick', provider: 'all', done: 0, total: 0, bytes: { done: 60, total: 90 } },
+        { kind: 'provider', provider: 'codex', state: 'start' },
+      ])
+      // Between two tools it is on none.
+      share({ done: 90, total: 90 })
+      await hears(9)
+      expect(heard.slice(7)).toEqual([
+        { kind: 'tick', provider: 'all', done: 0, total: 0, bytes: { done: 90, total: 90 } },
+        { kind: 'provider', provider: 'codex', state: 'done' },
+      ])
+      await unlink(lockPath())
+      expect(totalOutput(await waiting)).toBe(50)
+    } finally { onScanProgress(null) }
+  })
+
+  it('waits as long as the other process moves on, and takes over when it stands still', async () => {
+    share({ done: 1, total: 9 })
+    const news: Array<SharedReading | null> = []
+    // Moves on more often than it may stand still, each time right after a look, so that none falls into the write.
+    const handle = await beginColdHydration(true, reading => {
+      news.push(reading)
+      if (reading && reading.done < 6) share({ done: reading.done + 1, total: 9 })
+    }, 3)
+    // Whoever takes over goes on from what the other one has saved.
+    expect(news).toEqual([...[1, 2, 3, 4, 5, 6].map(done => ({ done, total: 9 })), null])
+    expect(handle.waited).toBe(true)
+    expect(JSON.parse(readFileSync(lockPath(), 'utf-8')).pid).toBe(process.pid)
+    expect(await handle.maySave()).toBe(true)
+    await handle.release()
+    expect(existsSync(lockPath())).toBe(false)
+  })
+
+  it('leaves the lock and the saved sessions alone once another process took over, or is done with it', async () => {
+    await writeClaudeSession(50)
+    const others = JSON.stringify({ pid: LIVE_FOREIGN_PID, at: 1, reading: { done: 1, total: 9 } })
+    for (const lock of [others, null]) {
+      clearSessionCache()
+      onScanProgress(event => {
+        if (event.kind !== 'provider' || event.state !== 'start') return
+        if (lock) writeFileSync(lockPath(), lock)
+        else unlinkSync(lockPath())
+      })
+      try { expect(totalOutput(await parseAllSessions(undefined, 'claude'))).toBe(50) } finally { onScanProgress(null) }
+      expect(existsSync(lockPath()) ? readFileSync(lockPath(), 'utf-8') : null).toBe(lock)
+      expect(Object.keys((await loadCache()).providers)).toEqual([])
+      await rm(lockPath(), { force: true })
+    }
+  })
+
+  it('keeps the lock until the last reading of this process is over', async () => {
+    const [one, two] = [await beginColdHydration(true), await beginColdHydration(true)]
+    await one.release()
+    expect(await two.maySave()).toBe(true)
+    await two.release()
+    expect(existsSync(lockPath())).toBe(false)
+  })
+
+  it('does not take a lock that can not be read for a moment', async () => {
+    await writeFile(lockPath(), '')
+    const turn = beginColdHydration(true, undefined, 4)
+    await delay(100)
+    share({ done: 1, total: 9 })
+    await delay(400)
+    expect(JSON.parse(readFileSync(lockPath(), 'utf-8')).pid).toBe(LIVE_FOREIGN_PID)
+    // Nor does it wait for ever for one that stays like that.
+    await writeFile(lockPath(), '')
+    expect((await turn).waited).toBe(true)
+    expect(JSON.parse(readFileSync(lockPath(), 'utf-8')).pid).toBe(process.pid)
   })
 
   it('leaves no lock when the program exits the moment it is created', async () => {

@@ -36,14 +36,17 @@ import {
   type CachedTurn,
   type CachedUsage,
   type FileFingerprint,
+  type HydrationHandle,
   type ProviderSection,
   type SessionCache,
+  type SharedReading,
   beginColdHydration,
   cacheEntriesInLoadOrder,
   cacheHiddenFingerprint,
   cacheHiddenPaths,
   cacheStubs,
   cleanupOrphanedTempFiles,
+  clearLoadCacheMemo,
   computeEnvFingerprint,
   DURABLE_PROVIDER_NAMES,
   DURABLE_SOURCE_DAYS,
@@ -71,10 +74,12 @@ import {
   reconcileFile,
   saveCache,
   sessionCacheDir,
+  shareAgain,
   sourcePathStatCandidates,
 } from './session-cache.js'
 import { acquireCacheRefreshLock, type RefreshLockHandle, type RefreshLockOutcome } from './cache-refresh-lock.js'
 import { heldHistory, letQuestionsIn } from './held-history.js'
+import { ReadingMeter } from './reading-meter.js'
 import type { FileVersion } from './scan-facts.js'
 import { linkStartedSessions } from './started-by.js'
 import { classifyWslCachePath, isWslUncPath, refreshWslHomes, wslMode } from './wsl.js'
@@ -3100,6 +3105,7 @@ async function scanProjectDirs(
 
   for (const { filePath, dirName, source } of allFiles) {
     await letQuestionsIn()
+    shareAgain()
     const cachedFile = section.files[filePath]
     if (!cachedFile || cachedFile.turns.length === 0) continue
 
@@ -4359,7 +4365,8 @@ export type ScanProgressEvent =
   // still emits `providers`/`tick`, so consumers must gate any "indexing" UI on
   // this flag, not on the mere presence of tick work.
   // `bytes`: what is still to be read of each tool, as far as it is known before its turn.
-  | { kind: 'providers'; providers: string[]; cold?: boolean; bytes?: Record<string, number> }
+  // `isElsewhere`: another process reads, and this one waits for it.
+  | { kind: 'providers'; providers: string[]; cold?: boolean; bytes?: Record<string, number>; isElsewhere?: boolean }
   | { kind: 'provider'; provider: string; state: 'start' | 'done' | 'skipped'; files?: number }
   | { kind: 'tick'; provider: string; done: number; total: number; bytes?: { done: number; total: number } }
   // Carries no information beyond "this parse is still alive". Consumers that
@@ -4371,8 +4378,37 @@ let scanProgressListener: ((event: ScanProgressEvent) => void) | null = null
 /// Tells this process itself how far a parse is, beside the lines its parent reads.
 export function onScanProgress(listener: typeof scanProgressListener): void { scanProgressListener = listener }
 
+/// Tells the processes that wait for this one to read the history.
+let tellWaiting: ((event: ScanProgressEvent) => void) | null = null
+
+function sharedWith(hydration: HydrationHandle): typeof tellWaiting {
+  const meter = new ReadingMeter()
+  return event => {
+    if (event.kind === 'keepalive') return
+    meter.hear(event)
+    // Which tool it is on is always told, because that one can hold everything up.
+    hydration.share(meter.reading, event.kind !== 'tick')
+  }
+}
+
+/// Passes on how far another process is as if it was this one, so everybody who shows a reading shows that one too.
+function passOn(): (reading: SharedReading | null) => void {
+  const provider = 'all'
+  let last: Partial<SharedReading> = {}
+  return reading => {
+    if (!reading) return emitScanProgress({ kind: 'providers', providers: [], cold: true, bytes: {} })
+    const { done, total, tool } = reading
+    if (total !== last.total) emitScanProgress({ kind: 'providers', providers: [], cold: true, bytes: { [provider]: total }, isElsewhere: true })
+    emitScanProgress({ kind: 'tick', provider, done: 0, total: 0, bytes: { done, total } })
+    if (last.tool && last.tool !== tool) emitScanProgress({ kind: 'provider', provider: last.tool, state: 'done' })
+    if (tool) emitScanProgress({ kind: 'provider', provider: tool, state: 'start' })
+    last = reading
+  }
+}
+
 export function emitScanProgress(event: ScanProgressEvent): void {
   scanProgressListener?.(event)
+  tellWaiting?.(event)
   if (process.env['CODEBURN_PROGRESS'] !== '1') return
   lastProgressAt = Date.now()
   try { process.stderr.write(`${PROGRESS_LINE_PREFIX}${JSON.stringify(event)}\n`) } catch { /* stderr closed */ }
@@ -4887,6 +4923,7 @@ export async function parseProviderSources(
           const parser = provider.createSessionParser(source, parserDedup, dateRange)
           providerCalls = []
           for await (const call of parser.parse()) {
+            shareAgain()
             providerCalls.push(call)
           }
           incomplete = parser.incomplete?.() ?? false
@@ -5652,6 +5689,7 @@ export async function parseProviderSources(
   for (const key of copiedKeys) seenKeys.add(key)
 
   for (const source of servedSources) {
+    shareAgain()
     const cachedFile = section.files[source.path]
     if (!cachedFile) {
       // Out of range: it adds nothing but the keys a full entry would claim here.
@@ -5967,6 +6005,7 @@ export async function parseProviderSources(
   // distinct abs identities.
   const projectMap = new Map<string, { project: string; projectPath?: string; sessions: SessionSummary[] }>()
   for (const [key, { project, projectPath, workingDirectory, turns, prLinks, title, lineage, forkedFrom, agentName, agentStartedAt, source, retainedSince }] of sessionMap) {
+    shareAgain()
     const sessionId = key.split(':')[1] ?? key
     const assembledTurns = providerName === 'copilot'
       ? foldCopilotSupplementaryTurns(sessionId, turns, copilotRecon?.supplementaryStoreKeys)
@@ -7888,12 +7927,14 @@ async function parseAllSessionsInCacheScope(dateRange?: DateRange, providerFilte
   // now-warm cache instead of double-parsing. Never a correctness gate: on any
   // doubt it proceeds unlocked.
   const hydrate = async (cache: SessionCache): Promise<ProjectSummary[]> => {
-    const hydration = await beginColdHydration(true)
+    const hydration = await beginColdHydration(true, passOn())
     if (hydration.waited) cache = await loadCache(loadScope, true)
     const isCold = !isCacheComplete(cache, providerFilter, rangeStartMs)
+    const tell = tellWaiting = sharedWith(hydration)
     try {
-      return await runParse(key, cache, dateRange, providerFilter, { isCold, burstSig, parseStartedAt })
+      return await runParse(key, cache, dateRange, providerFilter, { isCold, maySave: hydration.maySave, burstSig, parseStartedAt })
     } finally {
+      if (tellWaiting === tell) tellWaiting = null
       await hydration.release()
     }
   }
@@ -7967,6 +8008,8 @@ type RunParseOptions = {
   readOnly?: boolean
   snapshotOnly?: boolean
   refreshLock?: RefreshLockHandle
+  /// Of a first reading. A save that comes too late is left out, and this run still answers from what it read.
+  maySave?: HydrationHandle['maySave']
   burstSig: string
   parseStartedAt: number
 }
@@ -8057,7 +8100,7 @@ async function runParseInner(
     if (savesWanted.length === 0 && filesSinceSave < PROGRESS_SAVE_FILE_INTERVAL && Date.now() - lastSaveAt < PROGRESS_SAVE_MAX_INTERVAL_MS) return
     filesSinceSave = 0
     lastSaveAt = Date.now()
-    try { await saveCache(diskCache) } catch { /* best-effort partial save */ }
+    try { await saveCache(diskCache, options.maySave) } catch { /* best-effort partial save */ }
     savedParse()
   }
 
@@ -8230,8 +8273,10 @@ async function runParseInner(
     } else try {
       pendingShardPublish = null
       lastShardPublishAt = Date.now()
-      const published = await saveCache(diskCache, refreshLock?.verifyStillOwner)
-      if (!published) throw new RefreshFenceLostError()
+      const published = await saveCache(diskCache, refreshLock?.verifyStillOwner ?? options.maySave)
+      if (!published && refreshLock) throw new RefreshFenceLostError()
+      // What the process that took over saves is the one to go on from.
+      if (!published) clearLoadCacheMemo()
     } catch (err) {
       if (err instanceof RefreshFenceLostError) throw err
       if (refreshLock) throw new RefreshPublicationUnavailableError()

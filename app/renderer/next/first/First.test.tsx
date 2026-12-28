@@ -92,6 +92,23 @@ describe('the reading', () => {
     expect(screen.queryByRole('progressbar')).toBeNull()
   })
 
+  it('says that another app reads, and which tool takes long', async () => {
+    const reading = { from: 0, done: 1e9, total: 4e9, tool: 'codex' }
+    const tree = (history: Partial<HistoryState>) => <ReadContext.Provider value={{ from: null, version: 0, isFirstTime: true, reading, ...history }}><First ready={false} slow={false} tools={[]} onRetry={() => {}} over={false} onOver={() => {}} /></ReadContext.Provider>
+    const view = render(tree({ reading: { ...reading, isElsewhere: true } }))
+    await settle()
+    expect(cover()!.querySelector('h2')).toHaveTextContent('Another CodeBurn app is reading your sessions…')
+    expect(far()).toEqual(['1 GB of 4 GB'])
+
+    view.rerender(tree({ isStuck: true }))
+    expect(cover()!.querySelector('h2')).toHaveTextContent('Reading your sessions…')
+    expect(screen.getByRole('status')).toHaveTextContent('Still reading Codex. This is taking longer than usual.')
+    view.rerender(tree({ isStuck: true, reading: { from: 0, done: 0, total: 0 } }))
+    expect(screen.getByRole('status')).toHaveTextContent(/^This is taking longer than usual\.$/)
+    view.rerender(tree({}))
+    expect(cover()).not.toHaveTextContent('longer than usual')
+  })
+
   it('is gone the moment there is something to show, and never comes back', async () => {
     const { onOver, again } = await show()
     expect(document.querySelector('.win')).toHaveAttribute('inert')

@@ -63,16 +63,21 @@ export function First({ ready, slow, tools, onRetry, over, onOver }: FirstProps)
   return createPortal(<Reading progress={progress} slow={late} onRetry={onRetry} />, document.body)
 }
 
-type FirstReading = { title: string; share: number | null; said: string[] }
+type FirstReading = { title: string; share: number | null; said: string[]; hint?: string }
 
 /** How far the first reading is. Later ones look at a few changed files, and are over before it could be read. */
 function firstReading(history: HistoryState | null, progress: Progress): FirstReading | null {
   if (!history) return progress.cold ? byTool(progress) : null
   if (!history.isFirstTime) return null
-  const title = t('next.first.read.any'), reading = readingOf(history)
   // The older days are read next, and say nothing about the ones this waits for.
-  if (history.from !== null) return { title, share: 1, said: [] }
-  return { title, share: reading?.share ?? 0, said: reading ? [t('next.first.read.size', { done: reading.done, total: reading.total })] : [] }
+  if (history.from !== null) return { title: t('next.first.read.any'), share: 1, said: [] }
+  const { isElsewhere, tool } = history.reading ?? {}, reading = readingOf(history)
+  return {
+    title: t(isElsewhere ? 'next.first.read.elsewhere' : 'next.first.read.any'),
+    share: reading?.share ?? 0,
+    said: reading ? [t('next.first.read.size', { done: reading.done, total: reading.total })] : [],
+    ...(history.isStuck && { hint: tool ? t('next.first.read.still', { tool: providerLabel(tool) }) : t('next.first.read.long') }),
+  }
 }
 
 /** What a tool says that can't tell how much there is to read. */
@@ -101,7 +106,7 @@ function Reading({ progress, slow, onRetry }: { progress: Progress; slow: boolea
   useAlone(box, true)
   return (
     <div ref={box} className="cb cb-first-cover reading" tabIndex={-1}>
-      <p className="sr-only" role="status">{t(slow ? 'next.first.read.slow' : 'next.first.read.any')}</p>
+      <p className="sr-only" role="status">{slow ? t('next.first.read.slow') : first?.hint ?? t('next.first.read.any')}</p>
       <div className="cb-first">
         <FlameGlow size={FLAME} ground={isDark() ? 'dark' : 'light'} className="cb-first-flame" />
         <h2 aria-hidden="true">{first?.title ?? t('next.first.read.any')}</h2>
@@ -113,7 +118,7 @@ function Reading({ progress, slow, onRetry }: { progress: Progress; slow: boolea
         )}
         {slow
           ? <><p className="cb-hint">{t('next.first.read.slow')}</p><button type="button" className="cb-button plain" onClick={onRetry}>{t('next.first.read.look')}</button></>
-          : first && <p className="cb-hint">{t('next.first.read.once')}</p>}
+          : first && <p className="cb-hint">{first.hint ?? t('next.first.read.once')}</p>}
       </div>
     </div>
   )

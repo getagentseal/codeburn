@@ -8,6 +8,8 @@
 
 ### Fixed
 - **"All computers" in the desktop app shows the history of all of them.** The chart over time, the days below it, the calendar and the month's forecast knew only this computer, so on a new one the past looked empty. The chart now shows what each computer used, and still splits this one by model, project, tool, branch and kind of work. Thanks @bounty1342.
+- **The first start no longer looks stuck when two CodeBurn apps open together.** Only one of them reads the history, and the other showed an empty bar until it was done. Now every app shows how far the other one is, and the desktop app and the terminal say that another app is reading. When the other one stands still for a minute, it takes over and goes on from what is saved.
+- **The desktop app names the tool that takes long.** After two minutes without progress on the first start it says which tool it is still reading.
 
 ## 0.10.1 - 2026-12-27
 

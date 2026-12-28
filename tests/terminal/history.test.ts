@@ -43,6 +43,14 @@ describe('the first start', () => {
     }
   })
 
+  it('says that another app reads them', () => {
+    const data = { ...emptyData(), history: first({ reading: { ...first().reading!, isElsewhere: true } }) }
+    for (const [width, height] of [[160, 50], [80, 24], [44, 30], [80, 9]] as const) {
+      expect(text({}, data, width, height), `${width} by ${height}`).toMatch(/Another CodeBurn app is reading +25%/)
+    }
+    expect(text({}, data)).toContain('This one opens as soon as it is done.')
+  })
+
   it('is never full before the figures are there, and stands still while they are added up', () => {
     expect(loadingOf(at(), { ...emptyData(), history: first({ reading: { from: MONTH, done: 8 * GB, total: 8 * GB } }) })?.share).toBe(0.99)
     expect(loadingOf(at(), { ...emptyData(), history: older })).toMatchObject({ title: 'Adding it up...', share: 1 })
