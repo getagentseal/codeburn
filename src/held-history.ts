@@ -24,8 +24,9 @@ export type HistoryState = {
   /// Another number whenever what is held has changed.
   version: number
   /// What is being read from the session files right now: from when on, and how many bytes of it are done.
-  /// Null while it only looks for what is new.
-  reading: { from: number; done: number; total: number } | null
+  /// Null while it only looks for what is new. `tool` is the one it is on, and with `isElsewhere` another CodeBurn reads
+  /// while this one waits.
+  reading: { from: number; done: number; total: number; tool?: string; isElsewhere?: true } | null
   /// Nothing was saved from an earlier time, so this is the long first reading.
   isFirstTime: boolean
   /// Another version has read the sessions before, so only this version does it for the first time.

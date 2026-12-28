@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { beginOf, isRead } from './history'
+import { beginOf, isRead, markStuck, type HistoryState } from './history'
 
 const NOW = new Date(2026, 11, 22, 18), day = (year: number, month: number, date: number) => new Date(year, month - 1, date).getTime()
 
@@ -25,5 +25,50 @@ describe('from when on a question needs the sessions', () => {
     expect(isRead(['status', '--period', 'lifetime'], { ...history, from: day(1970, 1, 1) })).toBe(true)
     // Nobody waits for a reading that failed.
     expect(isRead(['status', '--period', 'lifetime'], { ...history, hasFailed: true })).toBe(true)
+  })
+})
+
+describe('a first reading that says nothing new', () => {
+  afterEach(() => { vi.useRealTimers() })
+
+  const reading = { from: 0, done: 5, total: 9, tool: 'cursor' }
+  const first: HistoryState = { from: null, version: 0, reading, isFirstTime: true }
+  /** Looks every half a second, like the window. */
+  function looks() {
+    vi.useFakeTimers()
+    const onStuck = vi.fn(), marked = markStuck(onStuck)
+    const look = (history: HistoryState | null, seconds: number) => {
+      let last = marked(history)
+      for (let i = 0; i < seconds * 2; i++) { vi.advanceTimersByTime(500); last = marked(history) }
+      return last
+    }
+    return { onStuck, marked, look }
+  }
+
+  it('is marked after two minutes, until it moves on', () => {
+    const { onStuck, look } = looks()
+    expect(look(first, 119)).toEqual(first)
+    expect(onStuck).not.toHaveBeenCalled()
+    expect(look(first, 2)).toEqual({ ...first, isStuck: true })
+    expect(onStuck).toHaveBeenLastCalledWith('cursor', 'parse')
+    expect(look({ ...first, reading: { ...reading, done: 6 } }, 60)).not.toHaveProperty('isStuck')
+  })
+
+  it('tells how far it is when it is on no tool', () => {
+    const { onStuck, look } = looks()
+    look({ ...first, reading: { from: 0, done: 0, total: 0 } }, 121)
+    expect(onStuck).toHaveBeenLastCalledWith('all', 'locate')
+    look({ ...first, reading: { from: 0, done: 9, total: 9 } }, 121)
+    expect(onStuck).toHaveBeenLastCalledWith('all', 'add')
+  })
+
+  it('does not count while the computer sleeps, nor once everything was read before', () => {
+    const { onStuck, marked, look } = looks()
+    look(first, 60)
+    vi.advanceTimersByTime(8 * 3_600_000)
+    expect(marked(first)).toEqual(first)
+    look({ ...first, isFirstTime: false }, 300)
+    look(null, 300)
+    expect(onStuck).not.toHaveBeenCalled()
   })
 })

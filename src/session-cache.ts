@@ -1,5 +1,5 @@
 import { copyFile, link, readFile, stat, open, rename, unlink, readdir, mkdir, rm, type FileHandle } from 'fs/promises'
-import { constants, existsSync, readFileSync, unlinkSync, writeFileSync } from 'fs'
+import { constants, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs'
 import { createHash, randomBytes } from 'crypto'
 import { basename, dirname, join, relative } from 'path'
 import { StringDecoder } from 'string_decoder'
@@ -2841,6 +2841,7 @@ async function saveProvider(dir: string, state: CacheState, cache: SessionCache,
       if (span) spansOf.set(path, span)
       else lost.add(path)
     }
+    shareAgain()
     await yieldToEventLoop()
   }
   const finalRows = new Map<string, IndexRow>()
@@ -3401,13 +3402,25 @@ export async function cleanupOrphanedTempFiles(): Promise<void> {
 // uncertainty we proceed with the parse, so it can never wedge a cold start.
 
 const LOCK_FRESH_MS = 15 * 60_000
+/// For a holder that does not say how far it is.
 const LOCK_WAIT_MAX_MS = 10 * 60_000
 const LOCK_POLL_MS = 250
+/// A minute without news from a holder that does. Looks and not time, because a computer sleeps too.
+const MOST_STILL_LOOKS = 60_000 / LOCK_POLL_MS
 
-type LockRecord = { pid: number; at: number }
-export type HydrationHandle = { waited: boolean; release: () => Promise<void> }
+/// How far the holder is with the session files, for the ones that wait: in bytes, and the tool it is on.
+export type SharedReading = { done: number; total: number; tool?: string }
+/// `at` is when it last moved on. Without `reading` it is from a version that does not say.
+type LockRecord = { pid: number; at: number; reading?: SharedReading }
+export type HydrationHandle = {
+  waited: boolean
+  share: (reading: SharedReading, isUrgent?: boolean) => void
+  /// False once another process took over, also when that one is done: what it saved must stay.
+  maySave: () => Promise<boolean>
+  release: () => Promise<void>
+}
 
-const NOOP_HANDLE: HydrationHandle = { waited: false, release: async () => {} }
+const NOOP_HANDLE: HydrationHandle = { waited: false, share: () => {}, maySave: async () => true, release: async () => {} }
 
 function lockPath(): string {
   return `${sessionCacheDir()}.hydrating.lock`
@@ -3426,10 +3439,15 @@ function pidLooksAlive(pid: number): boolean {
 async function readLockRecord(): Promise<LockRecord | null> {
   try {
     const parsed = JSON.parse(await readFile(lockPath(), 'utf-8')) as Partial<LockRecord>
-    if (typeof parsed?.pid === 'number' && typeof parsed?.at === 'number') return { pid: parsed.pid, at: parsed.at }
+    if (typeof parsed?.pid === 'number' && typeof parsed?.at === 'number') return { pid: parsed.pid, at: parsed.at, reading: parsed.reading }
     return null
   } catch { return null }
 }
+
+/// Windows refuses to read it in the moment it is being replaced.
+const readLockRecordTwice = async (): Promise<LockRecord | null> => await readLockRecord() ?? await sleep(LOCK_POLL_MS).then(readLockRecord)
+
+const ourLock = (reading: SharedReading): string => JSON.stringify({ pid: process.pid, at: Date.now(), reading } satisfies LockRecord)
 
 async function writeOurLock(): Promise<boolean> {
   try {
@@ -3437,7 +3455,7 @@ async function writeOurLock(): Promise<boolean> {
     if (!existsSync(dir)) await mkdir(dir, { recursive: true })
     // Synchronous, so no exit can land between creating the lock and naming its
     // owner: removeOurLockSync would leave such a lock behind.
-    writeFileSync(lockPath(), JSON.stringify({ pid: process.pid, at: Date.now() }), { flag: 'wx', mode: 0o600 })
+    writeFileSync(lockPath(), ourLock({ done: 0, total: 0 }), { flag: 'wx', mode: 0o600 })
     return true
   } catch { return false }
 }
@@ -3449,14 +3467,40 @@ async function removeOurLock(): Promise<void> {
   } catch { /* best-effort; a leaked lock is reclaimed as stale next cold start */ }
 }
 
+const isOurLockSync = (): boolean => (JSON.parse(readFileSync(lockPath(), 'utf-8')) as Partial<LockRecord>)?.pid === process.pid
+
 // Synchronous variant for the signal path: a handler can't await, so read + unlink
 // synchronously. Only unlinks a lock we actually own.
 function removeOurLockSync(): void {
   try {
-    const parsed = JSON.parse(readFileSync(lockPath(), 'utf-8')) as Partial<LockRecord>
-    if (parsed?.pid === process.pid) unlinkSync(lockPath())
+    if (isOurLockSync()) unlinkSync(lockPath())
   } catch { /* best-effort; nothing to clean or already gone */ }
 }
+
+const SHARE_MS = 1_000
+let lastShared: SharedReading = { done: 0, total: 0 }
+let sharedAt = 0
+
+// Synchronous too, so it can't bring back a lock that is released meanwhile. Replaced
+// in one step, because a waiter may read it at any time.
+function shareReading(reading: SharedReading, isUrgent = false): void {
+  lastShared = reading
+  if (!isUrgent && Date.now() - sharedAt < SHARE_MS) return
+  sharedAt = Date.now()
+  const next = `${lockPath()}.tmp`
+  try {
+    if (!isOurLockSync()) return
+    writeFileSync(next, ourLock(reading), { mode: 0o600 })
+    renameSync(next, lockPath())
+  } catch {
+    // Best-effort; the next one says more.
+    try { unlinkSync(next) } catch { /* not written */ }
+  }
+}
+
+/// A sign of life for the ones that wait, from long work that no file read tells of. Only between
+/// two steps of it: one that hangs must look like it.
+export function shareAgain(): void { shareReading(lastShared) }
 
 /** Terminate an interactive CLI or a resident reader after synchronously releasing both cache-lock
  * families it can own. The process cannot wait for background parsing to drain,
@@ -3483,7 +3527,26 @@ function armSignalCleanup(): void {
   }
 }
 
-const releaseHandle: HydrationHandle = { waited: false, release: removeOurLock }
+/// Two readings of this process share the lock, and the last one removes it.
+let holders = 0
+const releaseHandle: HydrationHandle = {
+  waited: false,
+  share: shareReading,
+  maySave: async () => (await readLockRecordTwice())?.pid === process.pid,
+  release: async () => { if (--holders === 0) await removeOurLock() },
+}
+
+function hold(): HydrationHandle {
+  holders++
+  armSignalCleanup()
+  return releaseHandle
+}
+
+/// In place of a holder that is gone or stands still.
+async function takeOver(): Promise<HydrationHandle> {
+  try { await unlink(lockPath()) } catch { /* another process may have; fine */ }
+  return await writeOurLock() ? hold() : NOOP_HANDLE
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => { setTimeout(resolve, ms) })
@@ -3493,46 +3556,52 @@ function sleep(ms: number): Promise<void> {
  * Coordinate a cold hydration. Pass `isCold = true` only when the on-disk cache
  * is empty (a genuine full parse is imminent). Returns a handle:
  *  - `waited: true`  → another live process was hydrating; we waited for it to
- *    finish (or timed out). The caller should RELOAD the cache and let its normal
- *    reconcile serve the now-warm entries instead of re-parsing. `release` is a
- *    no-op (we never held the lock).
+ *    finish (or it died, stood still or timed out). The caller should RELOAD the
+ *    cache and let its normal reconcile serve the entries saved by then instead of
+ *    re-parsing. `release` is a no-op unless we took the lock over.
  *  - `waited: false` with a real `release` → we hold the lock; hydrate, then call
  *    `release()` in a finally.
  *  - `waited: false` with a no-op `release` → proceed with the parse unlocked
  *    (not cold, or the lock state was uncertain).
+ * While it waits, `onNews` hears how far the holder is, and null when this process goes on
+ * in its place. `share` tells that to others.
  */
-export async function beginColdHydration(isCold: boolean): Promise<HydrationHandle> {
+export async function beginColdHydration(isCold: boolean, onNews?: (reading: SharedReading | null) => void, mostStillLooks = MOST_STILL_LOOKS): Promise<HydrationHandle> {
   if (!isCold) return NOOP_HANDLE
   try {
-    if (await writeOurLock()) { armSignalCleanup(); return releaseHandle }
-    const existing = await readLockRecord()
+    if (await writeOurLock()) return hold()
+    const existing = await readLockRecordTwice()
     const fresh = existing !== null && Date.now() - existing.at < LOCK_FRESH_MS
     if (existing && fresh && pidLooksAlive(existing.pid)) {
       // Another live process owns a fresh lock: wait for it to release, go stale,
-      // or die. A CLEAN release means the cache is warm — reload it. Going stale or
-      // dying (e.g. a SIGKILLed cold scan) means the holder left partial data AND a
-      // leftover lock file: take over — clean the stale lock and re-acquire — so we
-      // re-parse under our own lock and remove the leftover on release, instead of
-      // leaving it for the next cold start to reclaim.
+      // die or stand still. A CLEAN release means the cache is warm — reload it. Going
+      // stale, dying (e.g. a SIGKILLed cold scan) or standing still means the holder
+      // left partial data AND a leftover lock file: take over — clean the stale lock and
+      // re-acquire — so we go on under our own lock and remove the leftover on release,
+      // instead of leaving it for the next cold start to reclaim.
       const deadline = Date.now() + LOCK_WAIT_MAX_MS
-      let takeover = false
-      while (Date.now() < deadline) {
+      let last = '', stillLooks = 0
+      for (;;) {
         await sleep(LOCK_POLL_MS)
         const cur = await readLockRecord()
-        if (!cur) break
-        if (Date.now() - cur.at >= LOCK_FRESH_MS) { takeover = true; break }
-        if (!pidLooksAlive(cur.pid)) { takeover = true; break }
+        if (!cur && !existsSync(lockPath())) return { ...NOOP_HANDLE, waited: true }
+        if (cur && !pidLooksAlive(cur.pid)) break
+        if (cur && !cur.reading) {
+          if (Date.now() - cur.at >= LOCK_FRESH_MS) break
+          if (Date.now() >= deadline) return { ...NOOP_HANDLE, waited: true }
+          continue
+        }
+        const said = cur ? JSON.stringify(cur) : last
+        stillLooks = said === last ? stillLooks + 1 : 0
+        last = said
+        if (stillLooks >= mostStillLooks) break
+        if (cur?.reading && stillLooks === 0) onNews?.(cur.reading)
       }
-      if (takeover) {
-        try { await unlink(lockPath()) } catch { /* another process may have; fine */ }
-        if (await writeOurLock()) { armSignalCleanup(); return releaseHandle }
-      }
-      return { waited: true, release: async () => {} }
+      onNews?.(null)
+      return { ...await takeOver(), waited: true }
     }
-    // Stale, dead-pid, or unreadable lock: replace it and take over.
-    try { await unlink(lockPath()) } catch { /* another process may have; fine */ }
-    if (await writeOurLock()) return releaseHandle
-    return NOOP_HANDLE
+    // Stale, dead-pid, or unreadable lock.
+    return await takeOver()
   } catch {
     return NOOP_HANDLE
   }
