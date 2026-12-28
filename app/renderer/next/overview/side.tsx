@@ -165,7 +165,7 @@ const COURSE_HEIGHT = 104
 const COURSE_TOP = 96
 
 export function MonthCard({ daily, read, firstDay, period, refreshToken, enabled, whole, plans }: {
-  daily: DailyHistoryEntry[]
+  daily: Array<Pick<DailyHistoryEntry, 'date' | 'cost' | 'calls'> & Partial<DailyHistoryEntry>>
   /** When these days were read. The ones since then are not known yet, and no zero. */
   read: string
   firstDay: string | null
@@ -184,7 +184,7 @@ export function MonthCard({ daily, read, firstDay, period, refreshToken, enabled
   const known = whole ? status.data?.month?.tools : undefined
   const money = useCostText(), guess = known && isEstimatedCost(status.data!.month.cost, Object.values(known).reduce((sum, tool) => sum + (tool.excludedFromTotal ? 0 : tool.estimated ?? 0), 0))
   // Models on this computer cost nothing, which is not the same as an unknown price.
-  const used = daily.filter(day => day.date.startsWith(course.month) && day.calls > 0), free = used.some(day => day.savingsUSD > 0)
+  const used = daily.filter(day => day.date.startsWith(course.month) && day.calls > 0), free = used.some(day => (day.savingsUSD ?? 0) > 0)
   const lastMonth = shiftName(course.month)
   const max = Math.max(course.end, course.before?.at(-1) ?? 0, 0.01)
   const x = (day: number) => day / (course.days - 1) * 300
@@ -237,7 +237,7 @@ export function ComputersCard({ usage }: { usage: CombinedUsage }) {
   const total = usage.combined.cost
   const rows = [...usage.perDevice].sort((a, b) => Number(!!a.error) - Number(!!b.error) || b.cost - a.cost)
   return (
-    <Card title={t('next.over.computers.title')} hint={t('next.over.computers.hint')}>
+    <Card title={t('next.over.computers.title')} hint={t(usage.chart ? 'next.over.computers.hint' : 'next.over.computers.alone')}>
       <div className="cb-list fold" style={{ '--cols': 'minmax(0, 1.4fr) minmax(60px, 1fr) max-content max-content', '--fold': 'minmax(0, 1fr) max-content', '--pic': '1 / -2' }}>
         {rows.map(device => (
           <div key={device.id} className="cb-row">

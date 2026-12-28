@@ -10,7 +10,7 @@ import { dayOf, lastDayOf, rangeText, shiftDays, shiftMonths } from './dates'
 const STEPS: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }
 
 /** Two months whose days show how much was used. Two clicks choose a range. */
-export function DateMenu({ value, daily, onSelect }: { value: DateRange | null; daily: DailyHistoryEntry[]; onSelect: (range: DateRange) => void }) {
+export function DateMenu({ value, daily, onSelect }: { value: DateRange | null; daily: Array<Pick<DailyHistoryEntry, 'date' | 'cost'>>; onSelect: (range: DateRange) => void }) {
   const read = useRead(), isOpen = (day: string) => isDayOpen(read, day)
   const today = localDateKey(new Date())
   const [first, setFirst] = useState<string | null>(null)

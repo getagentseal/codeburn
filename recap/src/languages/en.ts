@@ -17,6 +17,7 @@ export const page = {
   language: 'Language',
   tab: 'Your recap',
   heading: (year: number | null) => (year ? `Your ${year} with AI` : 'Your 30 days with AI'),
+  away: (names: string[]) => `No answer from ${and(names)}, so some days are missing here.`,
   wait: {
     title: 'Making your recap',
     why: 'CodeBurn reads your AI sessions on this computer. The first time takes longer, because everything has to be read once.',

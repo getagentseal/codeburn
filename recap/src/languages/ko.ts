@@ -21,6 +21,7 @@ export const ko: Language = {
     language: '언어',
     tab: '나의 코딩 결산',
     heading: year => (year ? `AI와 함께한 ${year}년` : 'AI와 함께한 30일'),
+    away: names => `${and(names)}에서 응답이 없어 일부 날짜가 빠져 있습니다.`,
     wait: {
       title: '코딩 결산을 만드는 중',
       why: 'CodeBurn이 이 컴퓨터에 있는 AI 세션을 읽고 있습니다. 처음에는 전부 한 번 읽어야 해서 더 오래 걸립니다.',

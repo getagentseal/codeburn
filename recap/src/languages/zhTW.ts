@@ -19,6 +19,7 @@ export const zhTW: Language = {
     language: '語言',
     tab: '你的回顧',
     heading: year => (year ? `你的${year}，與AI同行` : '你的30天，與AI同行'),
+    away: names => `${and(names)}沒有回應，因此缺少部分日期。`,
     wait: {
       title: '正在製作你的回顧',
       why: 'CodeBurn正在讀取這台電腦上的AI工作階段。第一次需要更久，因為所有內容都要讀過一遍。',

@@ -146,7 +146,7 @@ export type ProviderCost = {
 }
 import { findingUSD, totalSavingsUSD, type OptimizeResult } from './optimize.js'
 import { getCurrency } from './currency.js'
-import type { OverviewBlock } from './overview-block.js'
+import type { OverviewAmount, OverviewBlock, OverviewSplit } from './overview-block.js'
 import type { GranularHistory } from './granular-history.js'
 import { getShortModelName, modelRowKey } from './models.js'
 import type { ReworkRow } from './model-efficiency.js'
@@ -228,8 +228,19 @@ export type DeviceSummary = {
   estimatedCostUSD?: number
 }
 
+/// The daily chart of all computers. Its rows are the computers; the other splits are known only of this one.
+export type JointChart = Pick<OverviewBlock, 'bucket' | 'buckets' | 'firstDay' | 'unplaced' | 'estimated'> & {
+  total: OverviewAmount
+  split: OverviewSplit
+  /// Every day anything was used on, oldest first, whatever the period.
+  daily: Array<{ date: string; cost: number; calls: number }>
+}
+
 export type CombinedUsage = {
   perDevice: DeviceSummary[]
+  /// Only beside an `overview`, and with more than one computer. So is the recap of all of them, when there is one to offer.
+  chart?: JointChart
+  recap?: MenubarPayload['recap']
   combined: {
     cost: number
     calls: number

@@ -15,7 +15,7 @@ import type { Filters } from './FilterMenu'
 import { Segments } from './Segments'
 import { Sidebar } from './Sidebar'
 
-const mocks = vi.hoisted(() => ({ getUnfilteredProjects: vi.fn(), getProjectFilter: vi.fn(), companionStatus: vi.fn(async () => ({ supported: false })), openExternal: vi.fn() }))
+const mocks = vi.hoisted(() => ({ getUnfilteredProjects: vi.fn(), getProjectFilter: vi.fn(), companionStatus: vi.fn(async () => ({ supported: false })), openExternal: vi.fn(), startRecap: vi.fn(async (_scope?: string) => 'http://127.0.0.1:4748') }))
 vi.mock('../../lib/ipc', async orig => ({ ...await orig<typeof import('../../lib/ipc')>(), codeburn: mocks }))
 
 const stored = new Map<string, string>()
@@ -460,6 +460,17 @@ describe('the sidebar', () => {
     const brand = container.querySelector('.cb-brand')!
     expect(brand.textContent).toBe('CodeBurn')
     expect(brand.querySelector('img')!.getAttribute('src')).toMatch(/flame/)
+  })
+
+  it('plays the recap again, whenever there is one', async () => {
+    const { rerender } = show()
+    expect(screen.queryByRole('button', { name: 'Play my recap' })).toBeNull()
+    rerender(<Sidebar active="models" onNavigate={vi.fn()} recap={{ year: 2026, scope: 'combined' }} refreshed={{ lastSuccessAt: null, savedAt: null, refreshing: false }} onRefresh={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Play my recap' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Your 2026 with AI is ready' })).getByRole('button', { name: 'Play my recap' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(mocks.startRecap).toHaveBeenCalledWith('combined')
+    expect(screen.getByRole('button', { name: 'Play my recap' })).not.toBeNull()
   })
 
   it('says how old the numbers are and refreshes them', () => {

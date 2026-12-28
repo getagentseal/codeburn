@@ -19,7 +19,7 @@ const steps = () => bridge['telemetryTrack']!.mock.calls.map(([name, props]) => 
 const press = (name: string) => act(async () => { fireEvent.click(screen.getByRole('button', { name })) })
 type Recap = { year: number | null } | null
 const read = (recap: Recap, complete = true) => ({ recap: recap ?? undefined, hydration: { complete } }) as unknown as MenubarPayload
-function App({ payload }: { payload: MenubarPayload | null }) { return <Offer payload={payload} news={useNews()} /> }
+function App({ payload, scope }: { payload: MenubarPayload | null; scope?: 'combined' }) { return <Offer payload={payload} scope={scope} news={useNews()} /> }
 const start = (recap: Recap = { year: 2026 }) => { cleanup(); countLaunch(); return render(<App payload={read(recap)} />) }
 
 beforeEach(() => {
@@ -55,6 +55,15 @@ describe('the offer of the recap', () => {
     about.remove()
     rerender(<App payload={read({ year: 2026 })} />)
     expect(document.querySelector('.cb-offer')).not.toBeNull()
+  })
+
+  it('makes the one of all computers when they are chosen', async () => {
+    // This computer alone has no history to look back on.
+    start(); start(null)
+    const joint = { ...read(null), combined: { recap: { year: 2026 } } } as unknown as MenubarPayload
+    cleanup(); countLaunch(); render(<App payload={joint} scope="combined" />)
+    await press('Play my recap')
+    expect(bridge['startRecap']).toHaveBeenCalledWith('combined')
   })
 
   it('is not there where no recap can be started', () => {

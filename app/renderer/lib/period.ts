@@ -101,14 +101,14 @@ function zeroEntry(date: string): DailyHistoryEntry {
  * zero-filled so the chart axis reflects true calendar spacing. Keys are local
  * YYYY-MM-DD (localDateKey / the CLI's dateKey), so lookups always match.
  */
-export function contiguousDailyWindow(daily: DailyHistoryEntry[], fromKey: string, toKey: string): DailyHistoryEntry[] {
+export function contiguousDailyWindow<Day extends { date: string }>(daily: Day[], fromKey: string, toKey: string): Array<Day | DailyHistoryEntry> {
   if (fromKey > toKey) return []
   const byDate = new Map(daily.map(d => [d.date, d]))
   const [fy, fm, fd] = fromKey.split('-').map(Number)
   const [ty, tm, td] = toKey.split('-').map(Number)
   const cursor = new Date(fy, fm - 1, fd)
   const end = new Date(ty, tm - 1, td)
-  const out: DailyHistoryEntry[] = []
+  const out: Array<Day | DailyHistoryEntry> = []
   while (cursor <= end) {
     const key = localDateKey(cursor)
     out.push(byDate.get(key) ?? zeroEntry(key))

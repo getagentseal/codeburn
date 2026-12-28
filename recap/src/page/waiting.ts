@@ -39,8 +39,8 @@ function end([title, why]: string[]) {
   $('#wait').classList.add('over')
 }
 
-/** Shows how far the command is until it has the recap. Null when there is nothing to show; the page says why. */
-export async function waitForRecap(language: Language): Promise<RecapData | null> {
+/** Shows how far the command is until it has the recap. That is null when there is nothing to show; the page says why. */
+export async function waitForRecap(language: Language): Promise<{ recap: RecapData | null; away?: string[] }> {
   const show = createBar(language)
   const { wait } = language.page
   document.title = language.page.tab
@@ -56,10 +56,10 @@ export async function waitForRecap(language: Language): Promise<RecapData | null
       show(state.reading)
     } else {
       if (state.recap) $('#wait').hidden = true
-      else end(wait.empty)
-      return state.recap
+      else end(state.away ? [wait.empty[0]!, language.page.away(state.away)] : wait.empty)
+      return state
     }
   }
   end(wait.stopped)
-  return null
+  return { recap: null }
 }

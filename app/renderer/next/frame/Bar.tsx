@@ -55,7 +55,7 @@ export function ViewBar({ title, alone, sub, dated, readAt, period, onPeriod, ra
   onPeriod: (period: Period) => void
   range: DateRange | null
   onRange: (range: DateRange) => void
-  daily: DailyHistoryEntry[]
+  daily: Array<Pick<DailyHistoryEntry, 'date' | 'cost'>>
   filters: Filters
   /** What a click on another page limited this one to. */
   chosen?: Chip[]

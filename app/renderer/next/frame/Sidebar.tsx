@@ -8,6 +8,7 @@ import { useRefreshedLabel, type Refreshed } from '../../lib/refreshed'
 import { isShown, PAGES, pageOf, type Section } from '../../pages'
 import { Icon, type IconName } from '../icons'
 import { About } from '../notices/About'
+import { finishRecapOffer, RecapCard } from '../recap/RecapCard'
 import { asOfText } from '../text'
 
 /** What happened, what to do about it, the app itself. */
@@ -28,14 +29,17 @@ export const pageName = (id: Section) => t(id === 'today' ? 'next.period.today' 
 
 const KEYS = new Map(PAGES.map(page => [page.id, page.key]))
 
-export function Sidebar({ active, onNavigate, refreshed, onRefresh }: {
+export function Sidebar({ active, onNavigate, recap, refreshed, onRefresh }: {
   active: Section
   onNavigate: (section: Section) => void
+  /** Not there while there is too little to look back on. */
+  recap?: { year: number | null; scope?: 'combined' }
   refreshed: Refreshed
   onRefresh: () => void
 }) {
   const [narrow, setNarrow] = useSidebarCollapsed()
   const [about, setAbout] = useState(false)
+  const [film, setFilm] = useState(false)
   const fold = narrow ? t('shell.sidebar.expand') : t('shell.sidebar.collapse')
   return (
     <>
@@ -58,6 +62,12 @@ export function Sidebar({ active, onNavigate, refreshed, onRefresh }: {
             <span className="cb-cut">{pageName(id)}</span>
           </button>
         )))}
+        {recap && (
+          <button type="button" className="cb-page quiet" aria-label={t('next.recap.play')} title={t('next.recap.play')} onClick={() => setFilm(true)}>
+            <Icon name="play" />
+            <span className="cb-cut">{t('next.recap.play')}</span>
+          </button>
+        )}
         <button type="button" className="cb-page quiet" aria-label={t('shell.sidebar.about')} title={t('shell.sidebar.about')} onClick={() => setAbout(true)}>
           <Icon name="info" />
           <span className="cb-cut">{t('shell.sidebar.about')} {displayVersion()}</span>
@@ -65,6 +75,7 @@ export function Sidebar({ active, onNavigate, refreshed, onRefresh }: {
         <RefreshButton refreshed={refreshed} onRefresh={onRefresh} />
       </nav>
       {about && <About onClose={() => setAbout(false)} />}
+      {recap && film && <RecapCard {...recap} onDone={() => { finishRecapOffer(); setFilm(false) }} />}
     </>
   )
 }

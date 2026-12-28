@@ -2,7 +2,8 @@ export const RECAP_PERIODS = ['year', '30days'] as const
 export type RecapPeriod = typeof RECAP_PERIODS[number]
 
 /** What the page asks for until it has the recap. `null`: no work with AI in that time. */
-export type RecapState = { recap: RecapData | null } | { reading: RecapReading }
+/** `away` names the paired computers whose days are missing because they did not send them. */
+export type RecapState = { recap: RecapData | null; away?: string[] } | { reading: RecapReading }
 
 /** How far the history is read, in bytes. `total` is 0 while nobody knows, and when everything was read before. */
 export interface RecapReading {

@@ -1,6 +1,6 @@
 import { estimatedPortion, isEstimatedCost } from '../../lib/format'
 import { localDateKey } from '../../lib/period'
-import type { CombinedUsage, DailyHistoryEntry, DateRange, OverviewAmount, OverviewBlock, OverviewSplit, OverviewTotals, MenubarPayload, Period, YieldJsonReport } from '../../lib/types'
+import type { CombinedUsage, DailyHistoryEntry, DateRange, JointChart, OverviewAmount, OverviewBlock, OverviewSplit, OverviewTotals, MenubarPayload, Period, YieldJsonReport } from '../../lib/types'
 import { dayOf, lastDayOf, shiftDays, shiftMonths } from '../frame/dates'
 import { kindOfWork } from '../names'
 import { ahead, changeText } from '../text'
@@ -145,6 +145,10 @@ export function columnsOf(block: OverviewBlock, by: SplitBy, measure: Measure, p
   const used = columns.filter(column => column.sum > 0).map(column => Number(column.at))
   return columns.filter(column => Number(column.at) >= Math.min(8, ...used) && Number(column.at) <= Math.max(18, ...used))
 }
+
+/** What the chart of all computers is drawn from: the computers stand where the models do. */
+export const jointBlock = (block: OverviewBlock, { bucket, buckets, firstDay, unplaced, estimated, total, split }: JointChart): OverviewBlock =>
+  ({ ...block, bucket, buckets, firstDay, unplaced, estimated, total: { ...block.total, cost: total.cost, tokens: total.tokens ?? 0 }, splits: { ...block.splits, model: split } })
 
 export function peakOf(columns: Column[]): { column: Column; alone: boolean } | null {
   const used = columns.filter(column => column.sum > 0)
@@ -357,7 +361,7 @@ const FEWEST_PACE_DAYS = 3
 const MISS = 1 / 3
 
 /** Where this month ends if its remaining days cost the average of the last seven. */
-export function monthCourse(daily: DailyHistoryEntry[], firstDay: string | null, now: Date): MonthCourse {
+export function monthCourse(daily: Array<Pick<DailyHistoryEntry, 'date' | 'cost'>>, firstDay: string | null, now: Date): MonthCourse {
   const today = localDateKey(now), month = today.slice(0, 7), before = shiftMonths(month, -1)
   const costs = new Map(daily.map(day => [day.date, day.cost]))
   const running = (of: string, until: string) => {

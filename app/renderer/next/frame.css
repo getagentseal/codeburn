@@ -15,7 +15,7 @@
 :root[data-platform='darwin'] .cb-brand { order: 1; flex-basis: 100%; }
 :root[data-platform='darwin'] .next-sidebar.narrow .cb-brand { justify-content: center; }
 .next-sidebar .cb-page { flex: none; }
-.next-sidebar .next-refresh { margin-top: 0; }
+.next-sidebar .quiet ~ .quiet { margin-top: 0; }
 .next-sidebar .next-refresh .cb-cut::first-letter { text-transform: uppercase; }
 
 .next-title { display: flex; align-items: center; gap: var(--space-10); }

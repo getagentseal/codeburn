@@ -21,6 +21,7 @@ export const ja: Language = {
     language: '言語',
     tab: 'あなたの振り返り',
     heading: year => (year ? `AIと過ごしたあなたの${year}年` : 'AIと過ごしたあなたの30日間'),
+    away: names => `${and(names)}から応答がなかったため、一部の日が含まれていません。`,
     wait: {
       title: '振り返りを作成中',
       why: 'CodeBurnがこのコンピューターにあるAIセッションを読み込んでいます。初回はすべてを一度読むため、時間がかかります。',
