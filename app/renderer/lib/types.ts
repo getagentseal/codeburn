@@ -1809,7 +1809,7 @@ export interface CodeburnBridge {
   completeOnboarding(enabled: boolean): Promise<TelemetryStatus | null>
   telemetryTrack(name: string, props?: Record<string, unknown>): Promise<boolean>
   /** Starts `codeburn recap` and gives the address of its page. */
-  startRecap?(): Promise<string>
+  startRecap?(scope?: Scope): Promise<string>
   getNews?(): Promise<News | null>
   openExternal(url: string): Promise<void>
   /** The bundled tray app and Capacity Dock (Windows). Optional so a preload that

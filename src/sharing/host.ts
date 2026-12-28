@@ -5,7 +5,7 @@ import { sanitizeForSharing } from './sanitize.js'
 import type { DiscoveredDevice } from './discovery.js'
 import type { UsageQuery } from './share-server.js'
 import { getSharingDir, loadRemotes, saveRemotes, type RemoteDevice } from './store.js'
-import type { CombinedUsage, DeviceSummary, MenubarPayload } from '../menubar-json.js'
+import type { CombinedUsage, DailyHistoryEntry, DeviceSummary, MenubarPayload } from '../menubar-json.js'
 import { formatCost } from '../currency.js'
 import { startProgressKeepalive, stopProgressKeepalive } from '../parser.js'
 import { formatTokens } from '../format.js'
@@ -20,7 +20,7 @@ export type { CombinedUsage, DeviceSummary } from '../menubar-json.js'
 // so we fall back to summing that (scoped by `window` when provided).
 type DevicePayload = {
   current?: { cost?: number; estimatedCostUSD?: number; calls?: number; sessions?: number; listedSessions?: number; inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number }
-  history?: { daily?: Array<{ date?: string; cacheReadTokens?: number; cacheWriteTokens?: number }> }
+  history?: { daily?: Array<Partial<DailyHistoryEntry>> }
 }
 
 type SummaryWindow = {

@@ -1,4 +1,5 @@
 import { toDateString, type DailyEntry } from './daily-cache.js'
+import type { DeviceUsage } from './sharing/host.js'
 import { behavioralCallWeight } from './behavioral-weight.js'
 import { BASH_TOOLS } from './classifier.js'
 import { getShortModelName, isPublicModelName, modelRowKey, withoutRoute } from './models.js'
@@ -51,8 +52,60 @@ export function recapRange(period: RecapPeriod, now = new Date()): DateRange {
 const dayNumber = (date: string) => Date.parse(date) / DAY_MS
 const spanOf = (dates: string[]) => dayNumber(dates.at(-1)!) - dayNumber(dates[0]!) + 1
 
+type ActiveDay = Pick<DailyEntry, 'date' | 'calls'>
+type RecapDay = Pick<DailyEntry, 'date' | 'calls' | 'providers' | 'editTurns' | 'oneShotTurns'> & {
+  models: Record<string, { calls: number }>
+}
+
+// Daily peer history is a rolling window, even for custom queries. Restrict it
+// before deciding whether the year is long enough. Never use session details.
+export function peerRecapDays(devices: DeviceUsage[], range: DateRange): RecapDay[] {
+  const from = toDateString(range.start), to = toDateString(range.end)
+  const days: RecapDay[] = []
+  for (const device of devices) {
+    const daily = device.payload?.history?.daily
+    if (device.local || device.error !== undefined || !Array.isArray(daily)) continue
+    for (const row of daily) {
+      const date = row?.date, calls = row?.calls
+      if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || date < from || date > to) continue
+      if (typeof calls !== 'number' || !Number.isSafeInteger(calls) || calls <= 0) continue
+      // Peers send at most five model rows. Keep the unassigned calls in Others.
+      const counts = new Map<string, number>()
+      let left = calls
+      for (const model of Array.isArray(row.topModels) ? row.topModels : []) {
+        if (typeof model?.name !== 'string' || !Number.isSafeInteger(model.calls) || model.calls <= 0) continue
+        const n = Math.min(left, model.calls)
+        add(counts, publicModel(model.name), n)
+        left -= n
+        if (!left) break
+      }
+      if (left) add(counts, OTHERS, left)
+      days.push({ date, calls, models: Object.fromEntries([...counts].map(([key, n]) => [key, { calls: n }])), providers: {}, editTurns: 0, oneShotTurns: 0 })
+    }
+  }
+  return days
+}
+
+// A combined film uses only facts available across machines. Do not present
+// the local computer's providers, edit rates or sessions as team-wide facts.
+export function mergeRecapDays(local: DailyEntry[], peers: RecapDay[]): RecapDay[] {
+  const merged = new Map<string, RecapDay>()
+  for (const day of [...local, ...peers]) {
+    const sum: RecapDay = merged.get(day.date) ?? {
+      date: day.date, calls: 0, models: Object.create(null), providers: {}, editTurns: 0, oneShotTurns: 0,
+    }
+    sum.calls += day.calls
+    for (const [name, { calls }] of Object.entries(day.models)) {
+      const model = sum.models[name] ??= { calls: 0 }
+      model.calls += calls
+    }
+    merged.set(day.date, sum)
+  }
+  return [...merged.values()].sort((a, b) => a.date.localeCompare(b.date))
+}
+
 /// Every date from the first to the last day with work. A history shorter than a month is shown as the last 30 days.
-function recapDates(days: DailyEntry[], period: RecapPeriod, now: Date): string[] {
+function recapDates(days: ActiveDay[], period: RecapPeriod, now: Date): string[] {
   const active = days.filter(day => day.calls > 0).map(day => day.date).sort()
   const year = active.filter(date => date.startsWith(`${yearOf(now)}-`))
   const month = toDateString(daysBefore(now, MONTH - 1))
@@ -63,7 +116,7 @@ function recapDates(days: DailyEntry[], period: RecapPeriod, now: Date): string[
 }
 
 /// The recap there is to offer: the one of `year`, or of the last 30 days (`null`). Nothing where there is too little to look back on.
-export function recapOffer(days: DailyEntry[], now = new Date()): { year: number | null } | undefined {
+export function recapOffer(days: ActiveDay[], now = new Date()): { year: number | null } | undefined {
   const { length } = recapDates(days, 'year', now)
   return length < WEEK ? undefined : { year: length > MONTH ? yearOf(now) : null }
 }
@@ -74,7 +127,7 @@ function publicModel(name: string): string {
   return isPublicModelName(model) ? model : OTHERS
 }
 
-function modelsOf(day: DailyEntry | undefined): Map<string, number> {
+function modelsOf(day: RecapDay | undefined): Map<string, number> {
   const models = new Map<string, number>()
   for (const [name, { calls }] of Object.entries(day?.models ?? {})) if (calls > 0) add(models, publicModel(name), calls)
   return models
@@ -255,14 +308,14 @@ function weeksOf(dates: string[], models: Map<string, number>[]): RecapData['wee
 
 /// The first day from which no tool's work is missing. Before it, months cannot be compared. A tool that was only
 /// tried shows nothing about that, so undefined when there are no others.
-function completeFrom(days: DailyEntry[]): string | undefined {
+function completeFrom(days: RecapDay[]): string | undefined {
   const used = FORGETFUL.map(id => days.filter(({ providers }) => (providers[id]?.calls ?? 0) > 0).map(({ date }) => date).sort()).filter(dates => dates.length > 0)
   if (used.length === 0) return ''
   const starts = used.map(dates => dates.find((_, i) => i + ENOUGH <= dates.length && spanOf(dates.slice(i, i + ENOUGH)) <= MONTH))
   return starts.filter(start => start !== undefined).sort().at(-1)
 }
 
-function toolsOf(days: DailyEntry[]): RecapData['facts']['tools'] {
+function toolsOf(days: RecapDay[]): RecapData['facts']['tools'] {
   const used = new Map<string, number>()
   const main: Record<string, string> = {}
   const from = completeFrom(days)
@@ -280,7 +333,7 @@ function toolsOf(days: DailyEntry[]): RecapData['facts']['tools'] {
  * which outlive the session files; the rest can only be counted in sessions that still exist.
  * Null when there was no usage.
  */
-export function buildRecap(days: DailyEntry[], projects: ProjectSummary[], period: RecapPeriod, now = new Date()): RecapData | null {
+export function buildRecap(days: RecapDay[], projects: ProjectSummary[], period: RecapPeriod, now = new Date()): RecapData | null {
   const dates = recapDates(days, period, now)
   if (dates.length === 0) return null
   const inRecap = new Set(dates)

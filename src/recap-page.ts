@@ -9,7 +9,10 @@ import { ReadingMeter } from './history-reader.js'
 import { loadPricing } from './models.js'
 import { onScanProgress, setInteractiveScanUI, type ScanProgressEvent } from './parser.js'
 import { providerDisplayName } from './providers/index.js'
-import { buildRecap, recapRange } from './recap.js'
+import { hostname } from 'node:os'
+import { toDateString } from './daily-cache.js'
+import { pullDevices } from './sharing/host.js'
+import { buildRecap, mergeRecapDays, peerRecapDays, recapRange } from './recap.js'
 import type { RecapPeriod, RecapReading, RecapState } from './recap-types.js'
 import { releaseResidentMemos } from './serve.js'
 import { toolOf } from './tools.js'
@@ -56,7 +59,7 @@ export class RecapProgress {
 }
 
 /// Opens the page at once and reads the history behind it. The server keeps the process running afterwards.
-export async function runRecap(opts: { period: RecapPeriod; port: number; open: boolean }): Promise<number> {
+export async function runRecap(opts: { scope?: 'local' | 'combined'; period: RecapPeriod; port: number; open: boolean }): Promise<number> {
   const path = findPage()
   if (!path) {
     process.stderr.write('codeburn recap: the page is not built. Run: npm run build:recap\n')
@@ -72,9 +75,19 @@ export async function runRecap(opts: { period: RecapPeriod; port: number; open: 
   setInteractiveScanUI() // the page shows how far it is
   onScanProgress(event => progress.hear(event))
   await loadPricing()
-  const { days, liveProjects } = await buildDurablePeriod({ range: recapRange(opts.period), label: 'Recap' })
+  const now = new Date(), range = recapRange(opts.period, now)
+  const { days, liveProjects } = await buildDurablePeriod({ range, label: 'Recap' })
   onScanProgress(null)
-  const recap = buildRecap(days, liveProjects, opts.period)
+  const devices = opts.scope === 'combined'
+    ? await pullDevices(async () => ({}), { from: toDateString(range.start), to: toDateString(range.end) }, hostname())
+    : []
+  const peers = peerRecapDays(devices, range)
+  if (devices.some(device => !device.local && (device.error || !device.payload?.history?.daily))) {
+    process.stderr.write('codeburn recap: some devices could not provide daily history. The recap is partial.\n')
+  }
+  const recap = peers.length
+    ? buildRecap(mergeRecapDays(days, peers), [], opts.period, now)
+    : buildRecap(days, liveProjects, opts.period, now)
   state = () => ({ recap })
   process.stdout.write(recap ? '  Ready.\n' : '  No AI coding in the last 30 days, so there is nothing to look back on yet.\n  Run codeburn doctor to see which tools CodeBurn finds.\n')
   await releaseResidentMemos() // a long history takes gigabytes, and the page may stay open for hours

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { toDateString, type DailyEntry } from '../src/daily-cache.js'
 import { setModelAliases, setPriceOverrides } from '../src/models.js'
-import { buildRecap, recapOffer, recapRange } from '../src/recap.js'
+import { buildRecap, mergeRecapDays, peerRecapDays, recapOffer, recapRange } from '../src/recap.js'
 import { createRecapServer, RecapProgress } from '../src/recap-page.js'
 import type { ParsedApiCall, ProjectSummary, SessionSummary } from '../src/types.js'
 
@@ -40,6 +40,35 @@ const project = (...sessions: SessionSummary[]): ProjectSummary[] =>
   [{ project: 'secret-client', projectPath: '/work/secret-client', sessions }] as unknown as ProjectSummary[]
 const helper = (id: string, parent: string, times: Date[]) => session(id, [turn('do it', times)], { isSidechain: true, parentSessionId: parent })
 const facts = (projects: ProjectSummary[]) => buildRecap(lastDays(30), projects, 'year', NOW)!
+
+describe('paired recap', () => {
+  const peer = {
+    id: 'b', name: 'other', local: false, payload: { history: { daily: [
+      { date: '2025-12-01', calls: 99 },
+      { date: '2026-04-02', calls: 1 },
+      { date: '2026-12-20', calls: 3, topModels: [{ name: 'private-deployment', calls: 2, cost: 1, savingsUSD: 0, inputTokens: 2, outputTokens: 3 }] },
+    ] } },
+  }
+
+  it('chooses the period after merging remote-only days and overlaps without mutating local data', () => {
+    const local = [day('2026-12-20', { 'Opus 5.5': 2 })]
+    const peers = peerRecapDays([peer, { ...peer, local: true }, { ...peer, error: 'offline' }], recapRange('year', NOW))
+    const days = mergeRecapDays(local, peers)
+    expect(days.map(d => [d.date, d.calls])).toEqual([['2026-04-02', 1], ['2026-12-20', 5]])
+    expect(local[0]!.calls).toBe(2)
+    expect(recapOffer(days, NOW)).toEqual({ year: 2026 })
+    const recap = buildRecap(days, [], 'year', NOW)!
+    expect(recap.facts).toMatchObject({ span: 263, days: 2, peak: -1, edits: 0 })
+    expect(JSON.stringify(recap)).not.toContain('private-deployment')
+    expect(recap.weeks.flatMap(([, counts]) => Object.values(counts)).reduce((a, b) => a + b, 0)).toBe(6)
+  })
+
+  it('honors the rolling range and tolerates missing history', () => {
+    const peers = peerRecapDays([peer, { ...peer, payload: {} }], recapRange('30days', NOW))
+    expect(peers.map(d => d.date)).toEqual(['2026-12-20'])
+    expect(buildRecap(mergeRecapDays([], peers), [], '30days', NOW)?.facts.days).toBe(1)
+  })
+})
 
 describe('the days of a recap', () => {
   it('are offered from a week on, as the year or the last 30 days', () => {

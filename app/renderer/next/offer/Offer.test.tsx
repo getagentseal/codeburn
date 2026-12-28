@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { countLaunch } from '../../components/StarNudge'
 import { LOCALES, setCurrentLocale } from '../../i18n'
 import type { MenubarPayload, News } from '../../lib/types'
+import { ReplayRecap } from '../recap/RecapCard'
 import { Offer } from './Offer'
 import { useNews } from './useNews'
 
@@ -61,6 +62,25 @@ describe('the offer of the recap', () => {
     delete bridge['startRecap']
     start(); start()
     expect(card()).toBeNull()
+  })
+
+  it('can replay after dismissal without resetting the launch offer', async () => {
+    start(); start()
+    await press('Dismiss')
+    render(<ReplayRecap year={2026} combined={true} />)
+    await press('Play my recap')
+    expect(card()).not.toBeNull()
+    await press('Dismiss')
+    start()
+    expect(card()).toBeNull()
+  })
+
+  it('passes the combined scope when the overview includes paired usage', async () => {
+    start()
+    const { rerender } = start()
+    rerender(<App payload={{ ...read({ year: 2026 }), combined: {} } as MenubarPayload} />)
+    await press('Play my recap')
+    expect(bridge['startRecap']).toHaveBeenCalledWith('combined')
   })
 
   it('plays the chosen style, and is over then', async () => {

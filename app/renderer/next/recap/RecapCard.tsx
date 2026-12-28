@@ -23,8 +23,18 @@ const picture = (style: Style) => files[`./films/${style}.jpg`]
 export const isRecapOfferDue = (): boolean => !!codeburn.startRecap && readDismissed(OFFER_KEY) !== 'done'
 export const finishRecapOffer = (): void => writeDismissed(OFFER_KEY, 'done')
 
+// Dismissing the launch offer must not make the recap inaccessible.
+export function ReplayRecap({ year, combined }: { year: number | null; combined: boolean }) {
+  const [open, setOpen] = useState(false)
+  if (!codeburn.startRecap) return null
+  return <>
+    <button type="button" className="cb-button" onClick={() => setOpen(true)}>{t('next.recap.play')}</button>
+    {open && <RecapCard year={year} combined={combined} onDone={() => setOpen(false)} />}
+  </>
+}
+
 /** A film of the year, in seven styles to choose from. */
-export function RecapCard({ year, onDone }: { year: number | null; onDone: () => void }) {
+export function RecapCard({ year, onDone, combined }: { combined?: boolean; year: number | null; onDone: () => void }) {
   const [style, setStyle] = useState<Style>('posters')
   const [state, setState] = useState<'offered' | 'opening' | 'failed'>('offered')
   const isStill = reducedMotion()
@@ -39,11 +49,12 @@ export function RecapCard({ year, onDone }: { year: number | null; onDone: () =>
     onDone()
   }
 
+  const command = combined ? 'npx codeburn recap --scope combined' : 'npx codeburn recap'
   const play = async () => {
     trackEvent('recap', { step: 'clicked' })
     setState('opening')
     try {
-      await codeburn.openExternal(`${await codeburn.startRecap!()}/?style=${style}`)
+      await codeburn.openExternal(`${await codeburn.startRecap!(combined ? 'combined' : 'local')}/?style=${style}`)
       onDone()
     } catch {
       setState('failed')
@@ -55,7 +66,7 @@ export function RecapCard({ year, onDone }: { year: number | null; onDone: () =>
       media={<video key={style} src={isStill ? `${film(style)}#t=8` : film(style)} poster={picture(style)} autoPlay={!isStill} muted playsInline aria-hidden="true" />}
       title={year === null ? t('next.recap.title.month') : t('next.recap.title.year', { year })}
       note={state === 'failed'
-        ? <p role="alert">{t('next.recap.failed')} <code>npx codeburn recap</code> <Copy label={t('next.sess.copy.short')} text={() => 'npx codeburn recap'} look="link" /></p>
+        ? <p role="alert">{t('next.recap.failed')} <code>{command}</code> <Copy label={t('next.sess.copy.short')} text={() => command} look="link" /></p>
         : <p className="cb-sub">{t('next.recap.hint')}</p>}
       button={(
         <button type="button" className="cb-button" disabled={state === 'opening'} onClick={play}>

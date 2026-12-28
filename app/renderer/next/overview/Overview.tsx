@@ -13,6 +13,7 @@ import { useCheck, type Check } from '../check'
 import { CheckButton } from '../Checked'
 import { tokenKinds } from '../kinds'
 import { ahead, asOfText, helpersText, monthName, nothingText, pastText, percentText, useCostText, whenText } from '../text'
+import { ReplayRecap } from '../recap/RecapCard'
 import { ChartCard } from './ChartCard'
 import { FigureList, type Figure } from '../Figures'
 import { Card, Ghost, GhostLines, Page } from './Card'
@@ -114,6 +115,7 @@ export function OverviewPage({ period, provider, range, overview, whole, headlin
         {nothing
           ? <p className="cb-lead">{nothingText(data, range, filtered)}</p>
           : <Figures data={data} block={block} compared={compared} cost={cost} when={whenText(period, range, known)} combined={combined} check={combined || configSource ? null : outcome} asks={!wanted('flow')} />}
+        {data.recap && !filtered && !arranging && <ReplayRecap year={data.recap.year} combined={!!combined} />}
       </header>
       {coming || reading
         ? <>{combined && <ComputersCard usage={combined} />}<Ghosts /></>

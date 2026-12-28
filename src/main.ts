@@ -1518,6 +1518,15 @@ program
             : { period: opts.period }
           const localGetUsage = async (): Promise<typeof payload> => payload
           const results = await pullDevices(localGetUsage, query, hostname(), {})
+          if (results.length > 1 && payload.hydration?.complete !== false) {
+            const { peerRecapDays, recapOffer, recapRange } = await import('./recap.js')
+            const now = new Date()
+            const remote = peerRecapDays(results, recapRange('year', now))
+            if (remote.length && payload.recap?.year == null) {
+              const offer = recapOffer([...payload.history.daily, ...remote], now)
+              if (offer) payload.recap = offer
+            }
+          }
           payload.combined = summarizeDeviceUsage(results, {
             start: toDateString(periodInfo.range.start),
             end: toDateString(periodInfo.range.end),
@@ -3268,6 +3277,7 @@ program
   .command('recap')
   .description('Your year or your last 30 days with AI as a card, a short film and a ready-made post')
   .option('-p, --period <period>', `What it covers: ${RECAP_PERIODS.join(', ')} (a year needs more than a month of history)`, 'year')
+  .addOption(new Option('--scope <scope>', 'Include activity from paired devices').choices(['local', 'combined']).default('local'))
   .option('--port <number>', 'Port to listen on (falls back to a free port if taken)', parseInteger, 4748)
   .option('--no-open', 'Do not open the browser automatically')
   .action(async (opts) => {

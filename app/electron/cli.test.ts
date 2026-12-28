@@ -2510,6 +2510,13 @@ describe('startRecap', () => {
     await ended
   })
 
+  it('forwards combined scope only when selected', async () => {
+    fakeBin('recap.js', "console.log('http://127.0.0.1:4321')")
+    await startRecap(() => {}, 'combined')
+    const call = vi.mocked(spawn).mock.calls.at(-1)!
+    expect([...call[1]].join(' ')).toContain('recap --no-open --scope combined')
+  })
+
   it('ends the page before when it is started again', async () => {
     fakeBin('recap.js', "process.stdout.write('http://127.0.0.1:4321\\n'); setInterval(() => {}, 1000)")
     await startRecap(() => {})

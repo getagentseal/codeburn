@@ -26,7 +26,7 @@ export function Offer({ payload, news }: { payload: MenubarPayload | null; news:
   if (!isUp.current && document.querySelector('[aria-modal=true]')) return null
   isUp.current = true
 
-  if (recap) return <RecapCard year={recap.year} onDone={finish(finishRecapOffer)} />
+  if (recap) return <RecapCard combined={!!payload?.combined} year={recap.year} onDone={finish(finishRecapOffer)} />
   return <MessageCard message={news!} onOpen={finish(news!.open)} onClose={finish(news!.close)} />
 }
 
