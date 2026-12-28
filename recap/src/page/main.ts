@@ -55,6 +55,7 @@ async function start() {
   $('#flame').setAttribute('d', FLAME)
   const data: RecapData | null = JSON.parse($('#data').textContent!) ?? (await waitForRecap(language()))
   if (!data) return
+  $('#combined').hidden = !data.combined
   const { tools, model } = data.facts
   const shown = [...tools.top.map(([id]) => id), makerOf(model) ?? '']
   const [logos] = await Promise.all([loadLogos(shown), ...LETTERS.map(letter => document.fonts.load('800 100px G', letter))])

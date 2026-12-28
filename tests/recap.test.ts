@@ -58,7 +58,7 @@ describe('paired recap', () => {
     expect(local[0]!.calls).toBe(2)
     expect(recapOffer(days, NOW)).toEqual({ year: 2026 })
     const recap = buildRecap(days, [], 'year', NOW)!
-    expect(recap.facts).toMatchObject({ span: 263, days: 2, peak: -1, edits: 0 })
+    expect(recap.facts).toMatchObject({ span: 263, days: 2, peak: -1, edits: 4, tools: { n: 1 } })
     expect(JSON.stringify(recap)).not.toContain('private-deployment')
     expect(recap.weeks.flatMap(([, counts]) => Object.values(counts)).reduce((a, b) => a + b, 0)).toBe(6)
   })

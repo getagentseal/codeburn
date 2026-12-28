@@ -18,6 +18,7 @@ export const ko: Language = {
   stop: '.',
   comma: ', ',
   page: {
+    combined: '일수와 모델 호출에는 연결된 컴퓨터가 포함됩니다. 나머지는 이 컴퓨터의 정보입니다.',
     language: '언어',
     tab: '나의 코딩 결산',
     heading: year => (year ? `AI와 함께한 ${year}년` : 'AI와 함께한 30일'),

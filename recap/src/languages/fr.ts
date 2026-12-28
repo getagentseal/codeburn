@@ -20,6 +20,7 @@ export const fr: Language = {
   stop: '.',
   comma: ', ',
   page: {
+    combined: 'Les jours et les appels par modèle incluent les ordinateurs connectés. Les autres vignettes concernent cet ordinateur uniquement.',
     language: 'Langue',
     tab: 'Votre récap',
     heading: year => (year ? `Votre année ${year} avec l’IA` : 'Vos 30 jours avec l’IA'),

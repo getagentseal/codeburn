@@ -20,6 +20,7 @@ export const es: Language = {
   stop: '.',
   comma: ', ',
   page: {
+    combined: 'Los días y las llamadas por modelo incluyen los equipos conectados. El resto corresponde a este equipo.',
     language: 'Idioma',
     tab: 'Tu resumen',
     heading: year => (year ? `Tu ${year} con IA` : 'Tus 30 días con IA'),

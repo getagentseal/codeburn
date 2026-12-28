@@ -21,6 +21,7 @@ export const de: Language = {
   stop: '.',
   comma: ', ',
   page: {
+    combined: 'Tage und Modellaufrufe umfassen verbundene Computer. Weitere Highlights stammen von diesem Computer.',
     language: 'Sprache',
     tab: 'Dein Rückblick',
     heading: year => (year ? `Dein ${year} mit KI` : 'Deine 30 Tage mit KI'),

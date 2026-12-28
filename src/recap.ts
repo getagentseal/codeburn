@@ -86,13 +86,12 @@ export function peerRecapDays(devices: DeviceUsage[], range: DateRange): RecapDa
   return days
 }
 
-// A combined film uses only facts available across machines. Do not present
-// the local computer's providers, edit rates or sessions as team-wide facts.
+// Local days come first. Peer days contribute calls and models only.
 export function mergeRecapDays(local: DailyEntry[], peers: RecapDay[]): RecapDay[] {
   const merged = new Map<string, RecapDay>()
   for (const day of [...local, ...peers]) {
     const sum: RecapDay = merged.get(day.date) ?? {
-      date: day.date, calls: 0, models: Object.create(null), providers: {}, editTurns: 0, oneShotTurns: 0,
+      date: day.date, calls: 0, models: Object.create(null), providers: day.providers, editTurns: day.editTurns, oneShotTurns: day.oneShotTurns,
     }
     sum.calls += day.calls
     for (const [name, { calls }] of Object.entries(day.models)) {

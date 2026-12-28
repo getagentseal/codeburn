@@ -85,9 +85,8 @@ export async function runRecap(opts: { scope?: 'local' | 'combined'; period: Rec
   if (devices.some(device => !device.local && (device.error || !device.payload?.history?.daily))) {
     process.stderr.write('codeburn recap: some devices could not provide daily history. The recap is partial.\n')
   }
-  const recap = peers.length
-    ? buildRecap(mergeRecapDays(days, peers), [], opts.period, now)
-    : buildRecap(days, liveProjects, opts.period, now)
+  const recap = buildRecap(peers.length ? mergeRecapDays(days, peers) : days, liveProjects, opts.period, now)
+  if (recap && peers.length) recap.combined = true
   state = () => ({ recap })
   process.stdout.write(recap ? '  Ready.\n' : '  No AI coding in the last 30 days, so there is nothing to look back on yet.\n  Run codeburn doctor to see which tools CodeBurn finds.\n')
   await releaseResidentMemos() // a long history takes gigabytes, and the page may stay open for hours

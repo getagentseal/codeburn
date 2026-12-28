@@ -14,6 +14,7 @@ const time = (year: number | null) => (year ? `in ${year}` : 'in the last 30 day
 const mine = (year: number | null) => (year ? `My ${year} with AI` : 'My last 30 days with AI')
 
 export const page = {
+  combined: 'Days and model calls include connected computers. Other highlights come from this computer.',
   language: 'Language',
   tab: 'Your recap',
   heading: (year: number | null) => (year ? `Your ${year} with AI` : 'Your 30 days with AI'),

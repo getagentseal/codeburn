@@ -13,6 +13,7 @@ export interface RecapReading {
 
 /** What the page is filled with. Totals only: no project names, session titles or prompts. Dates are YYYY-MM-DD. */
 export interface RecapData {
+  combined?: boolean
   /** One entry per calendar day, also for days without work. */
   days: [date: string, steps: number, mainModel: string][]
   /** Steps per model for each week, or for several weeks together, oldest first. Small models can be put together as `Others`. */

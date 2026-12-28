@@ -18,6 +18,7 @@ export const ja: Language = {
   stop: '。',
   comma: '、',
   page: {
+    combined: '日数とモデルの呼び出しには接続先も含まれます。その他はこのコンピューターのみです。',
     language: '言語',
     tab: 'あなたの振り返り',
     heading: year => (year ? `AIと過ごしたあなたの${year}年` : 'AIと過ごしたあなたの30日間'),

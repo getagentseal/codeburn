@@ -18,6 +18,7 @@ export const zh: Language = {
   stop: '。',
   comma: '，',
   page: {
+    combined: '天数和模型调用包括已连接的电脑。其他统计仅来自本机。',
     language: '语言',
     tab: '你的回顾',
     heading: year => (year ? `你的${year}，与AI同行` : '你的30天，与AI同行'),
