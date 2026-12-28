@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process'
 import type { Socket } from 'node:net'
 import { setTimeout as sleep } from 'node:timers/promises'
 
+import { MOST_MEMORY } from './most-memory.js'
 import { GOODBYE, joinSharedReader, readerPlace, sharedAddress, type SharedAddress, SILENT_MS } from './shared-reader.js'
 
 /// A slow computer needs seconds to load CodeBurn.
@@ -21,7 +22,7 @@ type Start = { state: 'running' | 'ended' | 'failed' }
 /// The same program with the same settings. It outlives this one, so it belongs to no window and to no folder.
 function startReader(name: string, how = process.platform === 'win32' ? START : SHARED): Start {
   const { CODEBURN_SERVE_PROGRESSIVE: _, ...env } = process.env
-  const reader = spawn(process.execPath, [...process.execArgv, process.argv[1]!, 'serve', how, name], {
+  const reader = spawn(process.execPath, [...MOST_MEMORY, ...process.execArgv, process.argv[1]!, 'serve', how, name], {
     stdio: 'ignore', detached: true, windowsHide: true, cwd: readerPlace(),
     // Texts are the same whoever started it.
     env: { ...env, LC_ALL: 'en_US.UTF-8' },

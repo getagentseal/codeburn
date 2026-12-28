@@ -728,11 +728,11 @@ let recap: ChildProcess | null = null
 
 /** Start `codeburn recap` and give the address of its page, which fills while the history is read. The process
  *  stays for as long as somebody may look at the page, and takes no slot from the reads of the app. */
-export function startRecap(onBuilt: () => void): Promise<string> {
+export function startRecap(onBuilt: () => void, scope?: 'combined'): Promise<string> {
   const target = resolveTarget()
   if (!target) return Promise.reject(new CliError('not-found', 'codeburn CLI not found', notFoundStage()))
   if (shuttingDown) return Promise.reject(new CliError('nonzero', 'codeburn is shutting down'))
-  const spec = spawnSpecFor(target, ['recap', '--no-open'])
+  const spec = spawnSpecFor(target, ['recap', '--no-open', ...(scope ? ['--scope', scope] : [])])
   return new Promise((resolve, reject) => {
     const child = spawn(spec.bin, spec.args, { stdio: ['ignore', 'pipe', 'pipe'], ...spawnOptionsFor(spec) })
     activeChildren.add(child)
@@ -988,7 +988,8 @@ class ServeClient {
       waiter.clear()
       if (msg.ok && typeof msg.output === 'string') {
         if (waiter.warmsServe) this.warmed = true
-        this.deaths = 0
+        // An answer from the newest days does not show that the child survives the whole history.
+        if (!this.history || isRead(['--period', 'lifetime'], this.history)) this.deaths = 0
         try { waiter.resolve(JSON.parse(msg.output)) }
         catch { waiter.reject(new CliError('bad-json', 'codeburn produced output that was not valid JSON')) }
       } else {

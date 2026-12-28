@@ -397,6 +397,58 @@ describe('the chart', () => {
   })
 })
 
+describe('the chart of all computers', () => {
+  const chart = {
+    bucket: 'day', buckets: sampleBlock().buckets, firstDay: '2026-04-02', total: { cost: 180, tokens: 1_800_000 },
+    split: { rows: [{ name: 'Desk', key: 'local', cost: 100, tokens: 1_000_000 }, { name: 'MacBook', key: 'b', cost: 80, tokens: 800_000 }], cells: [[1, 0, 50, 500_000], [3, 0, 50, 500_000], [3, 1, 20, 200_000], [6, 1, 60, 600_000]] },
+    daily: [{ date: '2026-04-02', cost: 9, calls: 1 }, { date: '2026-12-16', cost: 50, calls: 4 }, { date: '2026-12-18', cost: 70, calls: 7 }, { date: '2026-12-21', cost: 60, calls: 3 }],
+  }
+  const all = (over: object = {}) => { const data = joint({}, { error: undefined, cost: 80, sessions: 3 }); return { ...data, combined: { ...data.combined!, chart: { ...chart, ...over } } } as MenubarPayload }
+  const marks = (of: HTMLElement, where: string) => [...of.querySelectorAll(`${where} [data-mark]`)].map(mark => mark.getAttribute('aria-label')!)
+
+  it('shows what every computer used on a day, also on a day without this one', async () => {
+    await show(all(), { scope: 'combined' })
+    const shown = card(/^Friday cost the most, \$70\.00/)
+    expect([...shown.querySelectorAll('.cb-legend .cb-cut')].map(name => name.textContent)).toEqual(['Desk', 'MacBook'])
+    expect(marks(shown, '.cb-columns')).toContain('Monday, December 21, $60.00')
+    // The strip begins with the oldest day of any computer, not of this one.
+    expect(marks(shown, '.cb-strip')[0]).toBe('Thursday, April 2, $9.00')
+    expect(card(/^By computer/).textContent).toContain('The chart over time and the month count all of them')
+  })
+
+  it('counts every computer in the month too', async () => {
+    await show(all(), { scope: 'combined' })
+    expect(card(/December$/).textContent).toContain('$180.00 so far')
+  })
+
+  it('says of every other split that it is about this computer', async () => {
+    await show(all(), { scope: 'combined' })
+    const shown = card(/^Friday cost the most/)
+    fireEvent.click(within(shown).getByRole('button', { name: 'Tool' }))
+    expect(card(/^Wednesday cost the most, \$50\.00/).textContent).toContain('This computer')
+    fireEvent.click(within(shown).getByRole('button', { name: 'Computer' }))
+    expect(card(/^Friday cost the most/).textContent).not.toContain('This computer')
+  })
+
+  it('names what another computer did not send', async () => {
+    await show(all({ unplaced: { cost: 12, tokens: 0 } }), { scope: 'combined' })
+    expect(card(/cost the most|Cost/).textContent).toContain("$12.00 is from days another computer didn't send")
+  })
+
+  it('does not call a day unused that another computer used for free', async () => {
+    const day = sampleBlock().total.to, hours = { bucket: 'hour', buckets: Array.from({ length: 24 }, (_, hour) => hour), split: { rows: [], cells: [] }, total: { cost: 0 } }
+    await show(all({ ...hours, daily: [{ date: day, cost: 0, calls: 10 }] }), { scope: 'combined' })
+    expect(card(/^Nothing here has a known price/)).not.toBeNull()
+  })
+
+  it('stays about this computer with an older command line tool, and says so', async () => {
+    await show(joint({}, { error: undefined, cost: 80, sessions: 3 }), { scope: 'combined' })
+    const shown = card(/^Wednesday cost the most, \$50\.00/)
+    expect(within(shown).queryByRole('button', { name: 'Computer' })).toBeNull()
+    expect(card(/^By computer/).textContent).not.toContain('daily chart')
+  })
+})
+
 describe('the sessions', () => {
   it('have the names they have everywhere', async () => {
     await show(samplePayload(sampleBlock()))

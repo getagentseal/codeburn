@@ -1210,6 +1210,42 @@ describe('the new design', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
+  it('keeps the recap at hand while a tool is chosen, as it is about all of them', async () => {
+    const payload = samplePayload(sampleBlock())
+    mocks.getOverview.mockImplementation(async (_period: string, provider: string) => provider === 'all' ? { ...payload, recap: { year: 2026 } } : payload)
+    Object.assign(mocks, { startRecap: vi.fn() })
+    render(<App />)
+    await screen.findByRole('button', { name: 'Play my recap' })
+    fireEvent.click(screen.getByRole('button', { name: 'Tools' }))
+    fireEvent.click(await screen.findByRole('radio', { name: /Codex/ }))
+    await waitFor(() => expect(mocks.getOverview.mock.lastCall![1]).not.toBe('all'))
+    await waitFor(() => expect(document.querySelector('[aria-busy=true]')).toBeNull())
+    expect(screen.getByRole('button', { name: 'Play my recap' })).toBeInTheDocument()
+    delete (mocks as { startRecap?: unknown }).startRecap
+  })
+
+  it('marks the days of every computer in the calendar, and only its own where a page is about this one', async () => {
+    const block = sampleBlock(), today = dateKey(new Date()), local = samplePayload(block)
+    const elsewhere = dateKey(new Date(new Date().getFullYear(), new Date().getMonth(), new Date().getDate() - 1))
+    const combined = {
+      perDevice: [], combined: { cost: 9, calls: 2, sessions: 2, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, totalTokens: 0, deviceCount: 2, reachableCount: 2 },
+      chart: { bucket: block.bucket, buckets: block.buckets, firstDay: elsewhere, total: { cost: 9 }, split: { rows: [], cells: [] }, daily: [{ date: elsewhere, cost: 9, calls: 2 }] },
+    }
+    mocks.getOverview.mockResolvedValue({ ...local, history: { ...local.history, daily: [{ ...overviewPayload().history.daily[0]!, date: today, cost: 5 }] }, combined })
+    localStorage.setItem('codeburn.scope', 'combined')
+    render(<App />)
+    const marked = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Choose date range' }))
+      const days = [...document.querySelectorAll<HTMLElement>('[data-day]:has(s)')].map(day => day.dataset.day)
+      fireEvent.click(screen.getByRole('button', { name: 'Choose date range' }))
+      return days
+    }
+    await screen.findByRole('heading', { level: 1, name: 'Overview' })
+    await waitFor(() => expect(marked()).toEqual([elsewhere]))
+    fireEvent.keyDown(document, { key: '2', metaKey: true })
+    await waitFor(() => expect(marked()).toEqual([today]))
+  })
+
   it('lets the cards of the Overview be arranged there and only there, until one goes elsewhere', async () => {
     mocks.getOverview.mockResolvedValue(samplePayload(sampleBlock()))
     render(<App />)

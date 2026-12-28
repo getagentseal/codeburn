@@ -1,3 +1,7 @@
+<p align="center">
+  <a href="#see-it"><img src="https://raw.githubusercontent.com/getagentseal/codeburn/main/assets/readme/recap-banner.webp" alt="Your year with AI, as a short film. Ready to post, nothing is uploaded. Run npx codeburn recap" /></a>
+</p>
+
 <table align="center">
   <tr>
     <td align="center" valign="middle">

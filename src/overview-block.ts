@@ -186,7 +186,7 @@ const amount = (sum: Sum, tokens: boolean): OverviewAmount => ({ cost: round(sum
 /// Temporary folders are made for one task and there can be thousands: they are one folder.
 export const folderOf = (project: { key: string } | undefined, folder: string): string => project?.key === TEMPORARY_PROJECTS ? TEMPORARY_PROJECTS : folder
 export const workLabel = (raw: string): string => CATEGORY_LABELS[raw as TaskCategory] ?? raw
-const dayTokens = (d: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number }): number =>
+export const dayTokens = (d: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number }): number =>
   (d.inputTokens ?? 0) + (d.outputTokens ?? 0) + (d.cacheReadTokens ?? 0) + (d.cacheWriteTokens ?? 0)
 
 export const rangeOfDays = (from: string, to: string): DateRange => parseDateRangeFlags(from, to)!
@@ -621,18 +621,23 @@ function sessionsOf(input: OverviewInput, one: boolean): OverviewBlock['sessions
   return { ...(course ? { course } : {}), ...(startedBy.length ? { startedBy } : {}), count: rows.length, cost: round(cost), calls: rows.reduce((a, row) => a + row.calls, 0), half, helpers: rows.reduce((a, row) => a + (row.subagents?.length ?? 0), 0), tools, projects, models, folders, list }
 }
 
+/// The columns of a chart over a period: the hours of a single day, days, or weeks from Monday. A long period starts on `first`, where the data does.
+export function columnsBetween(from: string, to: string, first: string): Pick<OverviewBlock, 'bucket' | 'buckets'> & { bucketOf: (day: string) => number } {
+  const start = dayCount(from, to) > LONGEST_COMPARED && first > from ? first : from
+  const count = dayCount(start, to)
+  if (count === 1) return { bucket: 'hour', buckets: Array.from({ length: 24 }, (_, i) => i), bucketOf: () => 0 }
+  if (count <= WEEKS_ABOVE_DAYS) return { bucket: 'day', buckets: Array.from({ length: count }, (_, i) => shiftDay(start, i)), bucketOf: day => Math.max(0, dayCount(start, day) - 1) }
+  const monday = shiftDay(start, -weekday(start)), weekOf = (day: string): number => Math.floor((dayCount(monday, day) - 1) / 7)
+  return { bucket: 'week', buckets: Array.from({ length: weekOf(to) + 1 }, (_, i) => shiftDay(monday, i * 7)), bucketOf: day => Math.max(0, weekOf(day)) }
+}
+
 export function buildOverviewBlock(input: OverviewInput): OverviewBlock {
   const { period, before } = input
   const from = toDateString(period.range.start), to = toDateString(period.range.end)
   // "Lifetime" starts in 1970; its chart starts where the data does.
   const first = period.days.find(day => day.date >= FIRST_POSSIBLE_DAY)?.date ?? shiftDay(to, 1 - EACH_DAY_UP_TO)
-  const start = dayCount(from, to) > LONGEST_COMPARED && first > from ? first : from
-  const count = dayCount(start, to), one = count === 1, week = count > WEEKS_ABOVE_DAYS
-  const monday = shiftDay(start, -weekday(start))
-  const buckets: Array<string | number> = one ? Array.from({ length: 24 }, (_, i) => i)
-    : week ? Array.from({ length: Math.floor((dayCount(monday, to) - 1) / 7) + 1 }, (_, i) => shiftDay(monday, i * 7))
-      : Array.from({ length: count }, (_, i) => shiftDay(start, i))
-  const bucketOf = one ? (): number => 0 : (day: string): number => Math.max(0, week ? Math.floor((dayCount(monday, day) - 1) / 7) : dayCount(start, day) - 1)
+  const { bucket, buckets, bucketOf } = columnsBetween(from, to, first)
+  const one = bucket === 'hour', week = bucket === 'week'
   const live = input.projectFilter ? aggregateProjectsIntoDays(period.projects) : []
   const everyCall = callsOf(period, input.breakdown?.accountOf), calls = callsWithin(everyCall, period, input)
   const splits = splitUp(period, calls, live, input, bucketOf, one ? 1 : buckets.length)
@@ -677,7 +682,7 @@ export function buildOverviewBlock(input: OverviewInput): OverviewBlock {
   const placed = one ? byHour(calls, splits) : null
   const tokens = !input.projectFilter
   const block: OverviewBlock = {
-    bucket: one ? 'hour' : week ? 'week' : 'day',
+    bucket,
     buckets,
     firstDay: input.firstDay,
     total, before: earlier, ...(recent ? { recent } : {}),

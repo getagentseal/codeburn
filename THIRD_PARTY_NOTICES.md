@@ -161,7 +161,20 @@ The Capacity Dock's provider usage tracking — the set of provider endpoints an
 
 ## Recap page
 
-The recap page (`recap/`) bundles the following packages into one HTML file.
+The recap page (`recap/`) bundles the following music and packages into one HTML file.
+
+### Music
+
+All tracks are dedicated to the public domain under CC0 1.0
+(https://creativecommons.org/publicdomain/zero/1.0/). They were shortened and
+their loudness was adjusted. Thank you to the artists:
+
+- Funky House, Of Far Different Nature: https://opengameart.org/content/funky-house
+- Hella Bumps, cynicmusic: https://opengameart.org/content/hella-bumps-menu-music
+- Party Sector, Joth: https://opengameart.org/content/party-sector
+- Funked Up, Joth: https://opengameart.org/content/funked-up
+- Midnight Cruiser, Zane Little Music: https://opengameart.org/content/midnight-cruiser
+- Wednesday Night Funk Fusion, Zane Little Music: https://opengameart.org/content/wednesday-night-funk-fusion
 
 ### three.js
 

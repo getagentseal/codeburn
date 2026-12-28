@@ -20,7 +20,10 @@ export type { CombinedUsage, DeviceSummary } from '../menubar-json.js'
 // so we fall back to summing that (scoped by `window` when provided).
 type DevicePayload = {
   current?: { cost?: number; estimatedCostUSD?: number; calls?: number; sessions?: number; listedSessions?: number; inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number }
-  history?: { daily?: Array<{ date?: string; cacheReadTokens?: number; cacheWriteTokens?: number }> }
+  history?: {
+    daily?: Array<{ date?: string; cost?: number; calls?: number; inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number; topModels?: Array<{ name: string; calls: number }> }>
+    timeline?: { points?: Array<{ timestamp: string; cost: number }> }
+  }
 }
 
 type SummaryWindow = {

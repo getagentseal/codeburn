@@ -2,8 +2,23 @@
 
 ## Unreleased
 
+### Added
+- **`codeburn recap --scope combined` counts the work on every paired computer.** With "All computers" chosen, the desktop app's recap does the same. Other computers send only their days and models, so tools, edits and hours are left out unless nearly all of the work was on this one. A computer that doesn't answer is named.
+- **The recap stays at hand in the desktop app.** "Play my recap" is at the foot of the side bar, also after the card was closed. Thanks @bounty1342.
+
 ### Fixed
+- **"All computers" in the desktop app shows the history of all of them.** The chart over time, the days below it, the calendar and the month's forecast knew only this computer, so on a new one the past looked empty. The chart now shows what each computer used, and still splits this one by model, project, tool, branch and kind of work. Thanks @bounty1342.
 - **Qwen models with several price tiers are priced at the tier each prompt falls in.** Alibaba charges more per token as the prompt grows, in up to four steps, but CodeBurn kept only the first and the last, and Qwen Code usage was always priced at the first. A 60k-token `qwen3-coder-plus` prompt now costs $1.80 per million input tokens instead of $1, and a 200k one $3. Past Qwen Code costs can rise. Other tools that run Qwen or Doubao models keep the first tier. Closes #2015.
+
+## 0.10.1 - 2026-12-27
+
+The command line and the desktop app. The menu bar, the Windows tray and the VS Code extension stay at the version they have.
+
+### Added
+- **The recap has music.** Six songs to choose from, cut to the film: Funky House, Hella Bumps, Party Sector, Midnight Cruiser, Funked Up and Wednesday Night. Each film has one that fits, and you can also choose "No music". All songs are in the public domain (CC0), so you can post your video anywhere. Thanks to Of Far Different Nature, cynicmusic, Joth and Zane Little Music.
+
+### Fixed
+- **`codeburn recap` finishes on a very long history.** It stopped with "JavaScript heap out of memory" when a year needed more than the 4 GB Node allows. In the terminal and from the Mac menu bar it may now use up to half of the computer's memory.
 
 ## 0.10.0 - 2026-12-27
 
@@ -51,7 +66,7 @@ Upgrade note: the first start after updating reads your session history once mor
 - **The Windows tray window and the Capacity Dock stay off the taskbar**, and closing a taskbar button can no longer remove the dock. Thanks @Brandin.
 - **`codeburn yield` finds work again that was reverted and shipped a second time.** When main had moved before the same branch was squashed again, the sessions of that branch read as reverted though main has their work. They now read as productive.
 - **`codeburn yield` starts no program that a repository's git config names.** In a repository with a submodule, git started the file watcher set in `core.fsmonitor`, and with `diff.submodule=diff` the diff program of the submodule. Both are switched off for its calls.
-- **Changing a setting on Windows no longer fails now and then.** Windows does not let a file be replaced while another program reads it, so a change could be lost when the settings were read at the same moment. CodeBurn now tries again.
+- **Changing a setting on Windows no longer fails now and then.** Windows does not let a file be replaced while another program reads it, so a change could be lost when the settings were read at the same moment. CodeBurn now tries again. The same goes for the last reading of your plan limits.
 - **`--to` without `--from` works for a date more than 6 months ago.** It stopped with "--from must not be after --to (got undefined > ...)". The range now covers the 6 months up to the date you give, instead of starting 6 months before today.
 - **A paired device with a large history no longer shows "peer timed out".** It had 15 seconds to answer and now has 60; `CODEBURN_PEER_TIMEOUT_MS` changes the limit. Thanks @NginxL and @ibarsi.
 - **Paired devices no longer receive the names and paths of your Claude folders.** `codeburn share` could send each folder's name and full path along with the totals. They are now removed before sending, and again on receipt when the other device runs an older version.

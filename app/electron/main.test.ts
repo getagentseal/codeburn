@@ -377,9 +377,18 @@ describe('createBridgeHandlers (IPC wiring)', () => {
 })
 
 it('starts a recap, and counts the ones that were built', async () => {
-  const track = vi.fn(), startRecap = vi.fn(async (onBuilt: () => void) => { onBuilt(); return 'http://127.0.0.1:4321' })
+  const track = vi.fn(), startRecap = vi.fn(async (onBuilt: () => void, _scope?: 'combined') => { onBuilt(); return 'http://127.0.0.1:4321' })
   const handlers = createBridgeHandlers({ spawnCli: vi.fn(), spawnCliAction: vi.fn(), resolveCodeburnPath: () => null, getQuota: vi.fn(async () => []), telemetry: { track }, startRecap } as unknown as Parameters<typeof createBridgeHandlers>[0])
   await expect(handlers['codeburn:startRecap']!()).resolves.toEqual({ ok: true, value: 'http://127.0.0.1:4321' })
+  await handlers['codeburn:startRecap']!('combined')
+  await handlers['codeburn:startRecap']!('--port')
+  expect(startRecap.mock.calls.map(([, scope]) => scope)).toEqual([undefined, 'combined', undefined])
+  // An older command line tool knows only this computer.
+  startRecap.mockRejectedValueOnce(new Error("error: unknown option '--scope'"))
+  await expect(handlers['codeburn:startRecap']!('combined')).resolves.toMatchObject({ ok: true })
+  expect(startRecap.mock.calls.slice(3).map(([, scope]) => scope)).toEqual(['combined', undefined])
+  startRecap.mockRejectedValueOnce(new Error('No space left'))
+  await expect(handlers['codeburn:startRecap']!('combined')).resolves.toMatchObject({ ok: false })
   expect(track).toHaveBeenCalledWith('recap', { step: 'built' })
 })
 

@@ -18,6 +18,7 @@ Run `codeburn` for the dashboard, or use a subcommand below. Most commands also 
 | `codeburn report --format json` | Full dashboard data as JSON, printed to stdout |
 | `codeburn recap` | Your year with AI as a card, a short film and a ready-made post, in the browser. Nothing is uploaded, and no project, session title or prompt is in it |
 | `codeburn recap -p 30days` | The same for the last 30 days (also what you get while your history is shorter than a month) |
+| `codeburn recap --scope combined` | The same with the work of every paired computer that answers. They send their days and models, so what only this computer knows, like tools and hours, is left out unless nearly all of the work was here |
 | `codeburn report --refresh 60` | Auto-refresh every 60s (the minimum and default; `--refresh 0` disables) |
 
 **Status & export**

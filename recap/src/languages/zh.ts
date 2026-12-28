@@ -21,6 +21,7 @@ export const zh: Language = {
     language: '语言',
     tab: '你的回顾',
     heading: year => (year ? `你的${year}，与AI同行` : '你的30天，与AI同行'),
+    away: names => `${and(names)}没有响应，因此缺少部分日期。`,
     wait: {
       title: '正在制作你的回顾',
       why: 'CodeBurn正在读取这台电脑上的AI会话。第一次需要更长时间，因为所有内容都要读一遍。',
@@ -44,7 +45,6 @@ export const zh: Language = {
     yourTitle: '你的称号',
     noTitle: '不要称号',
     music: '音乐',
-    tunes: { house: '明亮浩室', deep: '低沉电音', strings: '快速弦乐', snaps: '响指与铜管' },
     noMusic: '不要音乐',
     share: '分享',
     shareOn: '分享到',

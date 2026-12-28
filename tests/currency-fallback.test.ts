@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm, writeFile } from 'fs/promises'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -60,6 +60,8 @@ describe('FX fallback with no fresh rate', () => {
       expect(fetch).toHaveBeenCalledWith('https://api.frankfurter.dev/v2/rate/USD/RUB', expect.any(Object))
       expect(getCurrency()).toEqual({ code: 'RUB', rate: 82.2, symbol: '₽' })
       expect(formatCost(2)).toBe('₽164.40')
+      // The rate is saved in the background: wait for it, or it lands in the next test's folder.
+      await vi.waitFor(async () => expect(JSON.parse(await readFile(join(dir, 'cache', 'exchange-rate.json'), 'utf-8'))).toMatchObject({ code: 'RUB', rate: 82.2 }))
     })
 
     it('shows USD when the RUB rate is invalid and no cached rate exists', async () => {

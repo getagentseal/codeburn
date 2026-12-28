@@ -38,6 +38,7 @@ import { homedir, hostname } from 'os'
 import { assertShareHost } from './sharing/share-host.js'
 import { runShareServer } from './sharing/share-run.js'
 import { addRemote, linkRemote, pullDevices, renderDevices, summarizeDeviceUsage } from './sharing/host.js'
+import { jointChart } from './sharing/joint.js'
 import { browse } from './sharing/discovery.js'
 import { promptChoice } from './sharing/prompt.js'
 import { loadOrCreateIdentity } from './sharing/identity.js'
@@ -60,6 +61,8 @@ import {
   uninstallAntigravityStatusLineHook,
 } from './antigravity-statusline.js'
 import { getProjectLinksConfigHash, knownOriginKeys, originRepoName, projectLinkFolder } from './git-origin.js'
+import { useMostMemory } from './most-memory.js'
+import { recapOffer } from './recap.js'
 import { RECAP_PERIODS } from './recap-types.js'
 import { clearPlan, readConfig, readPlan, readPlans, saveConfig, savePlan, getConfigFilePath, gatewayIncludedInTotals, type CodeburnConfig, type Plan, type PlanId, type PlanProvider } from './config.js'
 import { clampResetDay, copilotCreditsNote, getPlanUsageOrNull, getPlanUsages, type PlanUsage } from './plan-usage.js'
@@ -619,6 +622,8 @@ const program = new Command()
   .option('--exact-project', 'A --project/--exclude path matches that folder only, not every checkout of its repository')
 
 program.hook('preAction', async (thisCommand, actionCommand) => {
+  // It reads a year in this very process.
+  if (actionCommand.name() === 'recap') useMostMemory()
   const provider = actionCommand.opts<{ provider?: string }>().provider
   // A plan is one subscription and has its own limits, and Cursor's and Grok's are still two.
   if (provider !== undefined && !['plan', 'quota'].includes(actionCommand.name())) actionCommand.setOptionValue('provider', toolOf(provider))
@@ -1519,6 +1524,11 @@ program
             start: toDateString(periodInfo.range.start),
             end: toDateString(periodInfo.range.end),
           })
+          if (payload.overview && results.length > 1) {
+            const chart = payload.combined.chart = jointChart(results, payload.overview)
+            // The days here reach back a year, but this computer may know more of its own.
+            if (payload.hydration?.complete !== false) payload.combined.recap = payload.recap?.year ? payload.recap : recapOffer(chart.daily) ?? payload.recap
+          }
           if (opts.combinedDetails) {
             payload.combinedDevices = results.map((device) => {
               // The local result references `payload` itself. Strip the
@@ -3265,6 +3275,7 @@ program
   .command('recap')
   .description('Your year or your last 30 days with AI as a card, a short film and a ready-made post')
   .option('-p, --period <period>', `What it covers: ${RECAP_PERIODS.join(', ')} (a year needs more than a month of history)`, 'year')
+  .option('--scope <scope>', 'Whose work it counts: local, or combined with every paired computer', 'local')
   .option('--port <number>', 'Port to listen on (falls back to a free port if taken)', parseInteger, 4748)
   .option('--no-open', 'Do not open the browser automatically')
   .action(async (opts) => {
@@ -3272,6 +3283,7 @@ program
       process.stderr.write(`codeburn recap: unknown period "${opts.period}". Valid values: ${RECAP_PERIODS.join(', ')}.\n`)
       process.exit(1)
     }
+    assertScope(opts.scope, ['local', 'combined'], 'recap')
     const { runRecap } = await import('./recap-page.js')
     await syncCursor('all', true)
     process.exitCode = await runRecap(opts)

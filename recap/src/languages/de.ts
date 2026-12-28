@@ -24,6 +24,7 @@ export const de: Language = {
     language: 'Sprache',
     tab: 'Dein Rückblick',
     heading: year => (year ? `Dein ${year} mit KI` : 'Deine 30 Tage mit KI'),
+    away: names => `Keine Antwort von ${and(names)}, deshalb fehlen hier Tage.`,
     wait: {
       title: 'Dein Rückblick entsteht',
       why: 'CodeBurn liest deine KI-Sessions auf diesem Computer. Beim ersten Mal dauert es länger, weil alles einmal gelesen werden muss.',
@@ -47,7 +48,6 @@ export const de: Language = {
     yourTitle: 'Dein Titel',
     noTitle: 'Kein Titel',
     music: 'Musik',
-    tunes: { house: 'Sonniger House', deep: 'Deep Electro', strings: 'Schnelle Streicher', snaps: 'Schnipsen und Bläser' },
     noMusic: 'Keine Musik',
     share: 'Teilen',
     shareOn: 'Teilen auf',

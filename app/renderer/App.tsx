@@ -1037,6 +1037,11 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   const filtered = provider !== 'all' || claudeConfigSource !== null || transientProject !== null
   const nothing = nothingText(overview.data, customRange, filtered)
   const allComputers = requestedScope === 'combined' && !projectFiltered && !transientProject
+  // The film is about everything, so what is read with a filter or only in part doesn't say which one there is. Neither does Today, of all computers.
+  const recap = useRef<MenubarPayload['recap']>(undefined)
+  if (overview.data && overview.data.hydration?.complete !== false && provider === 'all' && !projectFiltered && !transientProject && !claudeConfigSource && !(onToday && allComputers && recap.current)) {
+    recap.current = overview.data.combined?.recap ?? overview.data.recap
+  }
   const covers = coversOf(section, { computers: allComputers, account: claudeConfigSource !== null, limited: reportAccount !== null })
   const providerOptions = [
     { value: 'all', label: t('shell.provider.all') },
@@ -1095,7 +1100,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     <RetryContext.Provider value={userRefresh}>
     <Window next={next}>
       {next
-        ? <NextSidebar active={section} onNavigate={navigate} refreshed={refreshed} onRefresh={userRefresh} />
+        ? <NextSidebar active={section} onNavigate={navigate} recap={codeburn.startRecap && recap.current && { ...recap.current, scope: allComputers ? 'combined' : undefined }} refreshed={refreshed} onRefresh={userRefresh} />
         : <Sidebar active={section} onNavigate={navigate} status={<StatusLine polled={overview} snapshot={headlineSnapshot} />} />}
       <ToastHost />
       <SplashThenNudge
@@ -1103,7 +1108,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
         hasError={overview.error != null && !overviewCold}
         first={{ slow: overviewCold, tools: visibleProviderEntries.map(entry => toolOf(entry.id)), onRetry: userRefresh }}
       />
-      {next && <Offer payload={overview.data} news={news} />}
+      {next && <Offer payload={overview.data} scope={allComputers ? 'combined' : undefined} news={news} />}
       <div className="ct" aria-busy={refreshing}>
         <div className={`${next ? 'cb ' : ''}${refreshing ? 'switch-line on' : 'switch-line'}`} aria-hidden="true" />
         {next ? <Notices overview={overview} news={news} provider={provider} section={section} from={refreshed.lastSuccessAt ?? refreshed.savedAt} ready={ready} onRetry={userRefresh} onNavigate={navigate} /> : (
@@ -1140,7 +1145,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
                 dated={page.dated === true}
                 readAt={refreshed.lastSuccessAt ?? refreshed.savedAt}
                 sub={onToday ? sinceText(overview.data) : undefined}
-                daily={scope === 'combined' ? [] : overview.data?.history.daily ?? []}
+                daily={(scope === 'combined' && page.computers ? overview.data?.combined?.chart?.daily : overview.data?.history.daily) ?? []}
                 filters={{
                   provider, providerOptions, onProvider: onProviderSelect,
                   ...(page.account ? { accounts: knownAccounts.current, account: claudeConfigSource, onAccount: onConfigSelect, accountInPart: page.account === 'part' } : {}),

@@ -23,6 +23,7 @@ export const es: Language = {
     language: 'Idioma',
     tab: 'Tu resumen',
     heading: year => (year ? `Tu ${year} con IA` : 'Tus 30 días con IA'),
+    away: names => `Sin respuesta de ${and(names)}, así que aquí faltan días.`,
     wait: {
       title: 'Preparando tu resumen',
       why: 'CodeBurn lee tus sesiones de IA en este equipo. La primera vez tarda más, porque hay que leerlo todo una vez.',
@@ -46,7 +47,6 @@ export const es: Language = {
     yourTitle: 'Tu título',
     noTitle: 'Sin título',
     music: 'Música',
-    tunes: { house: 'House alegre', deep: 'Electrónica profunda', strings: 'Cuerdas rápidas', snaps: 'Chasquidos y metales' },
     noMusic: 'Sin música',
     share: 'Compartir',
     shareOn: 'Compartir en',

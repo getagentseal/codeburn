@@ -434,7 +434,7 @@ export type Deps = {
   stopYield?: (check?: 'yield' | 'lines') => void
   resolveCodeburnPath: () => string | null
   /** Start `codeburn recap` and give the address of its page. */
-  startRecap?: (onBuilt: () => void) => Promise<string>
+  startRecap?: (onBuilt: () => void, scope?: 'combined') => Promise<string>
   /** The message for everyone, if there is one (news.ts). */
   getNews?: () => Promise<News | null>
   /** How far back the resident child has read; absent where none runs. */
@@ -760,8 +760,11 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
       catch (error) { return { ok: false, error: { kind: 'nonzero', message: sanitizeError(error) } } }
     },
     'codeburn:getNews': async () => ({ ok: true, value: await deps.getNews?.() ?? null }),
-    'codeburn:startRecap': async () => {
-      try { return { ok: true, value: await deps.startRecap!(() => telemetry?.track('recap', { step: 'built' })) } }
+    'codeburn:startRecap': async (scope?: unknown) => {
+      const start = (scope?: 'combined') => deps.startRecap!(() => telemetry?.track('recap', { step: 'built' }), scope)
+      // A command line tool installed on its own can be older than this app, and knows only this computer then.
+      const startAll = () => start('combined').catch(error => { if (String(error?.message).includes("unknown option '--scope'")) return start(); throw error })
+      try { return { ok: true, value: await (scope === 'combined' ? startAll() : start()) } }
       catch (error) { return { ok: false, error: toEnvelopeError(error) } }
     },
     'codeburn:watchLimits': async (disabled: unknown) => {

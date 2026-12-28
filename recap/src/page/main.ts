@@ -7,7 +7,7 @@ import { LANGUAGES, languageOf, type LanguageName } from '../languages/index.js'
 import { TUNES } from '../sound/tunes.js'
 import { $, choose, messageOf, speak } from './dom.js'
 import { loadLogos } from './logos.js'
-import { music, tunes } from './music.js'
+import { music } from './music.js'
 import { createPlayer } from './player.js'
 import { copyPicture, download, pictureFile } from './save.js'
 import { createSharePanel } from './share.js'
@@ -53,7 +53,8 @@ async function start() {
   const words = () => language().page
   speak(language())
   $('#flame').setAttribute('d', FLAME)
-  const data: RecapData | null = JSON.parse($('#data').textContent!) ?? (await waitForRecap(language()))
+  const ready: RecapData | null = JSON.parse($('#data').textContent!)
+  const { recap: data, away } = ready ? { recap: ready } : await waitForRecap(language())
   if (!data) return
   const { tools, model } = data.facts
   const shown = [...tools.top.map(([id]) => id), makerOf(model) ?? '']
@@ -66,7 +67,7 @@ async function start() {
   let style = wished<StyleName>('style', STYLES) ?? 'posters'
   let format = FORMATS[wished<FormatName>('size', FORMATS) ?? (isPhone ? 'story' : 'wide')]
   let tune: TuneName | null = null // null: the tune that belongs to the style
-  let silent = !tunes.length
+  let silent = false
 
   const tuneNow = () => tune ?? STYLES[style].tune
   let times = timesOf(style, facts, TUNES[tuneNow()].bpm)
@@ -156,6 +157,8 @@ async function start() {
     }
     speak(language())
     $('header h1').textContent = document.title = words().heading(facts.whole)
+    $('#away').hidden = !away
+    $('#away').textContent = words().away(away ?? [])
   }
   function chooseFormat(next: FormatName) {
     const was = player.isPlaying()
@@ -212,9 +215,8 @@ async function start() {
       }
     }
   }
-  for (const key of tunes) addButton('#tunes', [said(`tunes.${key}`)], () => chooseTune(key)).dataset.tune = key
+  for (const key of Object.keys(TUNES) as TuneName[]) addButton('#tunes', [TUNES[key].title], () => chooseTune(key)).dataset.tune = key
   addButton('#tunes', [said('noMusic')], () => chooseTune('off')).dataset.tune = 'off'
-  $('#music').hidden = !tunes.length
 
   $('#play').onclick = $('#cv').onclick = player.toggle
   $('#bar').onclick = event => {
