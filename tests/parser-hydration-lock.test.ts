@@ -191,19 +191,19 @@ describe('parseAllSessions hydration lock', () => {
     await lock.release()
   })
 
-  const share = (reading: SharedReading, pid = LIVE_FOREIGN_PID): Promise<void> => writeFile(lockPath(), JSON.stringify({ pid, at: Date.now(), reading }))
+  const share = (reading: SharedReading): void => writeFileSync(lockPath(), JSON.stringify({ pid: LIVE_FOREIGN_PID, at: Date.now(), reading }))
 
   it('passes on how far the other process is while it waits', async () => {
     await writeClaudeSession(50)
-    await share({ done: 0, total: 0 })
+    share({ done: 0, total: 0 })
     const heard: ScanProgressEvent[] = [], hears = async (count: number) => { while (heard.length < count) await delay(20) }
     onScanProgress(event => { heard.push(event) })
     try {
       const waiting = parseAllSessions(undefined, 'claude')
       await hears(2)
-      await share({ done: 30, total: 90, tool: 'codex' })
+      share({ done: 30, total: 90, tool: 'codex' })
       await hears(5)
-      await share({ done: 60, total: 90, tool: 'codex' })
+      share({ done: 60, total: 90, tool: 'codex' })
       await hears(7)
       expect(heard.slice(2)).toEqual([
         { kind: 'providers', providers: [], cold: true, bytes: { all: 90 }, isElsewhere: true },
@@ -213,7 +213,7 @@ describe('parseAllSessions hydration lock', () => {
         { kind: 'provider', provider: 'codex', state: 'start' },
       ])
       // Between two tools it is on none.
-      await share({ done: 90, total: 90 })
+      share({ done: 90, total: 90 })
       await hears(9)
       expect(heard.slice(7)).toEqual([
         { kind: 'tick', provider: 'all', done: 0, total: 0, bytes: { done: 90, total: 90 } },
@@ -225,18 +225,15 @@ describe('parseAllSessions hydration lock', () => {
   })
 
   it('waits as long as the other process moves on, and takes over when it stands still', async () => {
-    await share({ done: 0, total: 9 })
-    let isOver = false
+    share({ done: 1, total: 9 })
     const news: Array<SharedReading | null> = []
-    const turn = beginColdHydration(true, reading => { news.push(reading) }, 3).then(handle => { isOver = true; return handle })
-    for (let done = 1; done < 9; done++) {
-      await delay(250)
-      await share({ done, total: 9 })
-    }
-    expect(isOver).toBe(false)
+    // Moves on more often than it may stand still, each time right after a look, so that none falls into the write.
+    const handle = await beginColdHydration(true, reading => {
+      news.push(reading)
+      if (reading && reading.done < 6) share({ done: reading.done + 1, total: 9 })
+    }, 3)
     // Whoever takes over goes on from what the other one has saved.
-    const handle = await turn
-    expect(news.slice(-2)).toEqual([{ done: 8, total: 9 }, null])
+    expect(news).toEqual([...[1, 2, 3, 4, 5, 6].map(done => ({ done, total: 9 })), null])
     expect(handle.waited).toBe(true)
     expect(JSON.parse(readFileSync(lockPath(), 'utf-8')).pid).toBe(process.pid)
     expect(await handle.maySave()).toBe(true)
@@ -273,7 +270,7 @@ describe('parseAllSessions hydration lock', () => {
     await writeFile(lockPath(), '')
     const turn = beginColdHydration(true, undefined, 4)
     await delay(100)
-    await share({ done: 1, total: 9 })
+    share({ done: 1, total: 9 })
     await delay(400)
     expect(JSON.parse(readFileSync(lockPath(), 'utf-8')).pid).toBe(LIVE_FOREIGN_PID)
     // Nor does it wait for ever for one that stays like that.
