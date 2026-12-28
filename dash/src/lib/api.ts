@@ -1,3 +1,4 @@
+export type SyncSummary={aligned?:boolean;daily?:Omit<DailyEntry,"topModels">[][];inputTokens:number;outputTokens:number;cacheWriteTokens:number;cacheReadTokens:number;calls:number;tokens:number;cost:number;sessions:number;linkedCalls:number;actions:number;oldest:number;coverage:string[]}
 export type Period = 'today' | 'week' | '30days' | 'month' | 'all' | 'lifetime'
 
 export type ModelDay = {
@@ -102,7 +103,7 @@ export type DeviceUsage = {
 
 declare global {
   interface Window {
-    __CODEBURN_BOOTSTRAP__?: { devices: DeviceUsage[] }
+    __CODEBURN_BOOTSTRAP__?: { devices: DeviceUsage[]; synced?:SyncSummary }
   }
 }
 
@@ -210,11 +211,11 @@ function normalizePayload(p?: Payload): Payload | undefined {
   }
 }
 
-export async function fetchDevices(period: Period, provider: string): Promise<{ devices: DeviceUsage[] }> {
+export async function fetchDevices(period: Period, provider: string): Promise<{ devices: DeviceUsage[]; synced?:SyncSummary }> {
   const res = await fetch(`/api/devices?period=${encodeURIComponent(period)}&provider=${encodeURIComponent(provider)}`)
   if (!res.ok) throw new Error(`Request failed (${res.status})`)
-  const data = (await res.json()) as { devices: DeviceUsage[] }
-  return { devices: (data.devices ?? []).map((d) => ({ ...d, payload: normalizePayload(d.payload) })) }
+  const data = (await res.json()) as { devices: DeviceUsage[]; synced?:SyncSummary }
+  return { synced:data.synced, devices: (data.devices ?? []).map((d) => ({ ...d, payload: normalizePayload(d.payload) })) }
 }
 
 // Keys map 1:1 to the CLI's --period values (src/cli-date.ts). Period windows

@@ -41,6 +41,10 @@ export async function runShareServer(opts: { port: number; host: string; pair: b
     identity,
     peers,
     getUsage,
+    sync: async (id, token, body) => {
+      const { serveSync } = await import('./sync.js')
+      return serveSync(dir, id, token, body, async (keys,quick) => (await import('./sync-source.js')).collect(keys,false,quick))
+    },
     onPaired: () => {
       void savePeers(peers.list(), dir)
     },
@@ -80,7 +84,23 @@ export async function runShareServer(opts: { port: number; host: string; pair: b
   }
   process.stdout.write(`\n  ${peers.list().length} paired device(s). Press Ctrl+C to stop.\n\n`)
 
-  if (!opts.always) {
+  if (opts.always) {
+    // A headless source may have no desktop app to refresh monthly reports.
+    let scanning = false
+    const refresh = async () => {
+      if (scanning) return
+      scanning = true
+      try {
+        await (await import('./background.js')).maintain(dir)
+      } catch {
+        process.stderr.write('CodeBurn: unable to refresh shared monthly reports. Retrying in one hour.\n')
+      } finally {
+        scanning = false
+      }
+    }
+    setTimeout(refresh, 45000).unref()
+    setInterval(refresh, 3600000).unref()
+  } else {
     let last = Date.now()
     server.server.on('request', () => {
       last = Date.now()

@@ -1,3 +1,4 @@
+import type { DeviceUsage } from './sharing/host.js'
 import { toDateString, type DailyEntry } from './daily-cache.js'
 import { behavioralCallWeight } from './behavioral-weight.js'
 import { BASH_TOOLS } from './classifier.js'
@@ -57,6 +58,109 @@ type WorkDay = { date: string; calls: number }
 
 /// A day of another computer. It names only the models used most.
 export type OtherDay = WorkDay & { topModels: Array<{ name: string; calls: number }> }
+type RecapDay = Pick<DailyEntry, 'date' | 'calls' | 'providers' | 'editTurns' | 'oneShotTurns'> & {
+  remoteStories?:{id:string;story:import('./sharing/sync-types.js').Story}[]
+  remoteMerges?:string[]
+  remoteHelpers?:[string,number][]
+  remoteCommands?: number
+  remoteHours?: number[]
+  models: Record<string, { calls: number }>
+}
+
+// Daily peer history is a rolling window, even for custom queries. Restrict it
+// before deciding whether the year is long enough. Never use session details.
+export function peerRecapDays(devices: DeviceUsage[], range: DateRange): RecapDay[] {
+  const from = toDateString(range.start), to = toDateString(range.end)
+  const days: RecapDay[] = []
+  for (const device of devices) {
+    const daily = device.payload?.history?.daily
+    if (device.local || device.error !== undefined || !Array.isArray(daily)) continue
+    for (const row of daily) {
+      const date = row?.date, calls = row?.calls
+      if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || date < from || date > to) continue
+      if (typeof calls !== 'number' || !Number.isSafeInteger(calls) || calls <= 0) continue
+      // Peers send at most five model rows. Keep the unassigned calls in Others.
+      const counts = new Map<string, number>()
+      let left = calls
+      for (const model of Array.isArray(row.topModels) ? row.topModels : []) {
+        if (typeof model?.name !== 'string' || !Number.isSafeInteger(model.calls) || model.calls <= 0) continue
+        const n = Math.min(left, model.calls)
+        add(counts, publicModel(model.name), n)
+        left -= n
+        if (!left) break
+      }
+      if (left) add(counts, OTHERS, left)
+      days.push({ date, calls, models: Object.fromEntries([...counts].map(([key, n]) => [key, { calls: n }])), providers: {}, editTurns: 0, oneShotTurns: 0 })
+    }
+  }
+  return days
+}
+
+// Attach only opt-in rollups to live daily figures. Do not send session summaries to the recap page.
+export function syncedRecapDays(device: DeviceUsage, range: DateRange, snapshot?: import('./sharing/sync-types.js').Snapshot): RecapDay[] {
+  const days = peerRecapDays([device],range)
+  if (!snapshot) return days
+  const byDate = new Map(snapshot.days.map(d=>[d.date,d]))
+  const merges=new Map<string,Set<string>>()
+  for(const day of snapshot.days)for(const r of day.rows)if(r.kind==='pulls'&&r.delivery?.mergedAt){
+    const date=toDateString(new Date(r.delivery.mergedAt))
+    const names=merges.get(date)??new Set<string>();names.add(r.name);merges.set(date,names)
+  }
+  for(const d of days) {
+    d.remoteMerges=[...merges.get(d.date)??[]]
+    const rows = byDate.get(d.date)?.rows
+    if(!rows) continue
+    if(snapshot.categories.includes('stories'))d.remoteStories=rows.flatMap(r=>r.story?[{id:r.name,story:r.story}]:[])
+    if(snapshot.categories.includes('actions'))d.remoteHelpers=rows.flatMap(r=>r.story?[]:r.helpers??[])
+    if(snapshot.categories.includes('actions'))d.remoteCommands=rows.reduce((n,r)=>n+(r.kind==='actions'&&r.name.startsWith('command · ')&&BASH_TOOLS.has(r.name.slice(10))?r.calls:0),0)
+    const models = rows.filter(r=>r.kind==='models')
+    if(models.length && models.reduce((total,m)=>total+m.calls,0)===d.calls) {
+      const counts=new Map<string,number>()
+      for(const row of models) add(counts,publicModel(row.name),row.calls)
+      d.models=Object.fromEntries([...counts].map(([key,calls])=>[key,{calls}]))
+    }
+    d.providers=Object.fromEntries(rows.filter(r=>r.kind==='tools').map(r=>[r.name,{calls:r.calls,cost:r.cost,savingsUSD:r.savingsUSD}]))
+    if(snapshot.categories.includes('hours')){
+      d.remoteHours=Array(24).fill(0)
+      for(const r of rows)if(r.kind==='hours')d.remoteHours![Number(r.name)]+=r.calls
+    }
+    d.editTurns=rows.find(r=>r.kind==='results'&&r.name==='edits')?.calls??0
+    d.oneShotTurns=rows.find(r=>r.kind==='results'&&r.name==='one-shot')?.calls??0
+  }
+  return days
+}
+
+export function mergeRecapDays(local: DailyEntry[], peers: RecapDay[]): RecapDay[] {
+  const merged = new Map<string, RecapDay>()
+  for (const day of [...local, ...peers]) {
+    const sum: RecapDay = merged.get(day.date) ?? {
+      date: day.date, calls: 0, models: Object.create(null), providers: Object.create(null), editTurns: 0, oneShotTurns: 0,
+    }
+    if('remoteStories' in day&&day.remoteStories)(sum.remoteStories??=[]).push(...day.remoteStories)
+    if('remoteHelpers' in day&&day.remoteHelpers)(sum.remoteHelpers??=[]).push(...day.remoteHelpers)
+    if('remoteMerges' in day&&day.remoteMerges)(sum.remoteMerges??=[]).push(...day.remoteMerges)
+    if('remoteCommands' in day)sum.remoteCommands=(sum.remoteCommands??0)+(day.remoteCommands??0)
+    if('remoteHours' in day&&day.remoteHours){
+      const hours=sum.remoteHours??=Array(24).fill(0)
+      day.remoteHours.forEach((value,i)=>hours[i]+=value)
+    }
+    sum.editTurns += day.editTurns ?? 0
+    sum.oneShotTurns += day.oneShotTurns ?? 0
+    for (const [id, stats] of Object.entries(day.providers ?? {})) {
+      const value = sum.providers[id] ??= {calls:0,cost:0,savingsUSD:0}
+      value.calls += stats.calls
+      value.cost += stats.cost
+      value.savingsUSD += stats.savingsUSD
+    }
+    sum.calls += day.calls
+    for (const [name, { calls }] of Object.entries(day.models)) {
+      const model = sum.models[name] ??= { calls: 0 }
+      model.calls += calls
+    }
+    merged.set(day.date, sum)
+  }
+  return [...merged.values()].sort((a, b) => a.date.localeCompare(b.date))
+}
 
 /// Every date from the first to the last day with work. A history shorter than a month is shown as the last 30 days.
 function recapDates(days: WorkDay[], period: RecapPeriod, now: Date): string[] {
@@ -82,7 +186,7 @@ function publicModel(name: string): string {
   return isPublicModelName(model) ? model : OTHERS
 }
 
-function modelsOf(day: DailyEntry | undefined): Map<string, number> {
+function modelsOf(day: RecapDay | undefined): Map<string, number> {
   const models = new Map<string, number>()
   for (const [name, { calls }] of Object.entries(day?.models ?? {})) if (calls > 0) add(models, publicModel(name), calls)
   return models
@@ -92,7 +196,11 @@ function modelsOf(day: DailyEntry | undefined): Map<string, number> {
 const familyOf = (model: string) => /^[a-z]{2,}(?= |-?v?\d)/i.exec(model)?.[0] ?? model
 
 type Step = { at: number; model: string }
-type Prompt = { at: number; text: string }
+type Prompt = { at: number; text?: string; word?:boolean; repeat?:boolean }
+export function recapPrompt(turn:import('./types.js').ClassifiedTurn){
+ const text=turn.userMessage?.trim()
+ return text&&!turn.projectContinuation&&!SYSTEM_PROMPT.test(text)&&!CONTINUED.test(text)?{text,word:ONE_WORD.test(text)}:undefined
+}
 type Conversation = { parent?: string; helper: boolean; steps: Step[]; prompts: Prompt[] }
 
 const isHelper = (session: SessionSummary) =>
@@ -181,8 +289,8 @@ function longestWord(conversations: Map<string, Conversation>): RecapData['facts
   let best: RecapData['facts']['word']
   for (const person of conversations.values()) {
     if (person.helper) continue
-    person.prompts.forEach(({ at, text }, i) => {
-      if (!ONE_WORD.test(text)) return
+    person.prompts.forEach(({ at, text, word }, i) => {
+      if (!(word??ONE_WORD.test(text??''))) return
       const end = at + FOLLOWED_MS
       const next = Math.min(person.prompts[i + 1]?.at ?? end, end)
       const started = (helpersOf.get(person) ?? []).filter(({ steps }) => steps[0]!.at >= at && steps[0]!.at < next)
@@ -213,7 +321,7 @@ function bossOf(conversations: Conversation[], since: number): RecapData['facts'
       continue
     }
     // Some tools repeat the prompt with every step, and a session with few prompts is often a script.
-    const typed = prompts.filter(({ at, text }, i) => at >= since && text !== prompts[i - 1]?.text)
+    const typed = prompts.filter(({ at, text, repeat }, i) => at >= since && (repeat===undefined?text !== prompts[i - 1]?.text:!repeat))
     if (typed.length < CONVERSATION) continue
     let i = 0
     for (const { at } of typed) {
@@ -263,14 +371,14 @@ function weeksOf(dates: string[], models: Map<string, number>[]): RecapData['wee
 
 /// The first day from which no tool's work is missing. Before it, months cannot be compared. A tool that was only
 /// tried shows nothing about that, so undefined when there are no others.
-function completeFrom(days: DailyEntry[]): string | undefined {
+function completeFrom(days: RecapDay[]): string | undefined {
   const used = FORGETFUL.map(id => days.filter(({ providers }) => (providers[id]?.calls ?? 0) > 0).map(({ date }) => date).sort()).filter(dates => dates.length > 0)
   if (used.length === 0) return ''
   const starts = used.map(dates => dates.find((_, i) => i + ENOUGH <= dates.length && spanOf(dates.slice(i, i + ENOUGH)) <= MONTH))
   return starts.filter(start => start !== undefined).sort().at(-1)
 }
 
-function toolsOf(days: DailyEntry[]): RecapData['facts']['tools'] {
+function toolsOf(days: RecapDay[]): RecapData['facts']['tools'] {
   const used = new Map<string, number>()
   const main: Record<string, string> = {}
   const from = completeFrom(days)
@@ -290,7 +398,7 @@ function toolsOf(days: DailyEntry[]): RecapData['facts']['tools'] {
  * out unless nearly all of the work was here. The most helpers at once and the longest word are records either way.
  * Null when there was no usage.
  */
-export function buildRecap(days: DailyEntry[], projects: ProjectSummary[], period: RecapPeriod, now = new Date(), others: OtherDay[] = []): RecapData | null {
+export function buildRecap(days: RecapDay[], projects: ProjectSummary[], period: RecapPeriod, now = new Date(), others: OtherDay[] = []): RecapData | null {
   const dates = recapDates([...days, ...others], period, now)
   if (dates.length === 0) return null
   const inRecap = new Set(dates)
@@ -319,14 +427,47 @@ export function buildRecap(days: DailyEntry[], projects: ProjectSummary[], perio
   const model = ranked(totals)[0]?.[0] ?? ''
 
   const { conversations, hours, hoursOfDay, commands } = readSessions(projects, inRecap)
+  for(const [date,day] of entries)day.remoteHours?.forEach((value,i)=>{
+    if(!value)return
+    hours[i]+=value
+    const seen=hoursOfDay.get(date)??new Set<number>()
+    seen.add(i);hoursOfDay.set(date,seen)
+  })
+  const storyOf=(key:string,parent?:string)=>{
+    let story=conversations.get(key)
+    if(!story)conversations.set(key,story={helper:!!parent,parent,steps:[],prompts:[]})
+    return story
+  }
+  for(const day of entries.values())for(const {id,story} of day.remoteStories??[]){
+    for(const [at,word,repeat] of story.prompts)storyOf(id).prompts.push({at,word,repeat})
+    for(const [at,model,helper] of story.steps){
+      const target=helper?storyOf(id+'/'+helper,id):storyOf(id)
+      target.steps.push({at,model:publicModel(model)})
+    }
+  }
+  for(const c of conversations.values()){
+    c.steps.sort((a,b)=>a.at-b.at)
+    c.prompts.sort((a,b)=>a.at-b.at)
+  }
   const everyone = [...conversations.values()]
-  const helpers = mostHelpers(everyone.filter(({ helper }) => helper))
+  const remoteHelpers=new Map<string,Conversation>()
+  for(const day of entries.values())for(const [id,at] of day.remoteHelpers??[]){
+    const helper:Conversation=remoteHelpers.get(id)??{helper:true,steps:[],prompts:[]}
+    helper.steps.push({at,model:OTHERS});remoteHelpers.set(id,helper)
+  }
+  for(const h of remoteHelpers.values())h.steps.sort((a,b)=>a.at-b.at)
+  const helpers = mostHelpers([...everyone.filter(({ helper }) => helper),...remoteHelpers.values()])
   const word = longestWord(conversations)
 
   const merged = new Map<string, number>()
-  for (const { mergedAt } of buildPrAttribution(mergeProjectSplits(projects)).rows) {
+  const knownPRs=new Set<string>()
+  for (const { mergedAt,url } of buildPrAttribution(mergeProjectSplits(projects)).rows) {
     const date = mergedAt && toDateString(new Date(mergedAt))
-    if (date && inRecap.has(date)) add(merged, date)
+    if (date && inRecap.has(date)) {add(merged, date);knownPRs.add(url)}
+  }
+  for(const [date,day] of entries)for(const name of day.remoteMerges??[]){
+    const url='https://github.com/'+name.replace('#','/pull/')
+    if(!knownPRs.has(url)){add(merged,date);knownPRs.add(url)}
   }
   if (!isHere) {
     hours.fill(0)
@@ -352,7 +493,7 @@ export function buildRecap(days: DailyEntry[], projects: ProjectSummary[], perio
       helpers: helpers.n,
       merged: sum(merged.values()),
       bestMerge: bestMerge ? { date: bestMerge[0], n: bestMerge[1] } : null,
-      commands: isHere ? commands : 0,
+      commands: isHere ? commands + [...entries.values()].reduce((n,d)=>n+(d.remoteCommands??0),0) : 0,
       round: roundDays.length,
       weekend: sum(steps.filter((_, i) => isWeekend(dates[i]!))) / total,
       oneWord: word?.steps ?? 0,

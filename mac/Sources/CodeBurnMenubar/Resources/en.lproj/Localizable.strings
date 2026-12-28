@@ -840,3 +840,5 @@
 "Only %lld%% of edits were right the first time" = "Only %lld%% of edits were right the first time";
 "Spend down %lld%% vs the 7 days before" = "Spend down %lld%% vs the 7 days before";
 "Spend up %lld%% vs the 7 days before" = "Spend up %lld%% vs the 7 days before";
+
+"Synced incl. cache" = "Synced incl. cache";

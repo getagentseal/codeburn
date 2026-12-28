@@ -1,3 +1,4 @@
+import { SyncStream } from './sync-stream'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { accessSync, constants, existsSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir, platform } from 'node:os'
@@ -638,6 +639,7 @@ function runCli(spec: SpawnSpec, cmdLabel: string, timeoutMs: number, onStderr?:
   return new Promise<unknown>((resolve, reject) => {
     const child = spawn(spec.bin, spec.args, { stdio: ['ignore', 'pipe', 'pipe'], ...spawnOptionsFor(spec) })
     activeChildren.add(child)
+    const stream = cmdLabel === 'device-sync report stream' ? new SyncStream() : undefined
     let stdout = ''
     let stderr = ''
     let total = 0
@@ -692,7 +694,17 @@ function runCli(spec: SpawnSpec, cmdLabel: string, timeoutMs: number, onStderr?:
     // pipe reads would otherwise become two U+FFFD.
     child.stdout.setEncoding('utf8')
     child.stderr.setEncoding('utf8')
-    child.stdout.on('data', (chunk: string) => { stdout += chunk; bump(Buffer.byteLength(chunk)) })
+    child.stdout.on('data', (chunk: string) => {
+      if (settled) return
+      if (!stream) { stdout += chunk; bump(Buffer.byteLength(chunk)); return }
+      armIdle()
+      try { stream.push(chunk) } catch {
+        finish(() => {
+          killGracefully(child)
+          reject(new CliError('bad-json', 'Invalid sync stream. Update the paired CodeBurn CLI.'))
+        })
+      }
+    })
     child.stderr.on('data', (chunk: string) => {
       stderr += chunk
       bump(Buffer.byteLength(chunk))
@@ -712,7 +724,7 @@ function runCli(spec: SpawnSpec, cmdLabel: string, timeoutMs: number, onStderr?:
           return
         }
         try {
-          resolve(JSON.parse(stdout))
+          resolve(stream ? stream.finish() : JSON.parse(stdout))
         } catch {
           reject(new CliError('bad-json', 'codeburn produced output that was not valid JSON'))
         }
@@ -1403,7 +1415,7 @@ export function spawnCli(
 
   const flight = runScheduledCli(
     spec,
-    args[0] ?? '',
+    args[0] === 'device-sync' && args[1] === 'report' && args[3] === 'stream' ? 'device-sync report stream' : args[0] ?? '',
     opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     priority,
     opts.onStderr,

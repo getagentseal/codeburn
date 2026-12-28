@@ -7,10 +7,11 @@ import { fileFacts, type FactsPass, type FactsResume } from './scan-facts.js'
 import { behavioralCallWeight, isBehavioralCall } from './behavioral-weight.js'
 import { modelRowKey } from './models.js'
 import { callBillableOutputTokens, transcriptName } from './session-output.js'
-import { sessionCacheHitPercent } from './sessions-report.js'
+import {computeComparison,pickWinner} from './compare-metrics.js'
+export {computeComparison}
 import type { ComparePrompts } from './compare-prompts.js'
 
-const PLANNING_TOOLS = new Set(['TaskCreate', 'TaskUpdate', 'TodoWrite', 'EnterPlanMode', 'ExitPlanMode'])
+export const PLANNING_TOOLS = new Set(['TaskCreate', 'TaskUpdate', 'TodoWrite', 'EnterPlanMode', 'ExitPlanMode'])
 
 /// The turn's primary model: the model of its FIRST BEHAVIORAL call. Undefined
 /// when the turn has none — accounting-only turns carry no behavioral evidence,
@@ -135,88 +136,6 @@ export type CompareJsonReport = {
   categories: CategoryComparison[]
   workingStyle: WorkingStyleRow[]
   prompts?: ComparePrompts
-}
-
-type MetricDef = {
-  section: string
-  label: string
-  formatFn: ComparisonRow['formatFn']
-  higherIsBetter: boolean
-  compute: (s: ModelStats) => number | null
-}
-
-const METRICS: MetricDef[] = [
-  {
-    section: 'Performance',
-    label: 'One-shot rate',
-    formatFn: 'percent',
-    higherIsBetter: true,
-    compute: s => s.editTurns > 0 ? (s.oneShotTurns / s.editTurns) * 100 : null,
-  },
-  {
-    section: 'Performance',
-    label: 'Retry rate',
-    formatFn: 'decimal',
-    higherIsBetter: false,
-    compute: s => s.editTurns > 0 ? s.retries / s.editTurns : null,
-  },
-  {
-    section: 'Performance',
-    label: 'Self-correction',
-    formatFn: 'percent',
-    higherIsBetter: false,
-    compute: s => s.totalTurns > 0 ? (s.selfCorrections / s.totalTurns) * 100 : null,
-  },
-  {
-    section: 'Efficiency',
-    label: 'Cost / call',
-    formatFn: 'cost',
-    higherIsBetter: false,
-    compute: s => s.calls > 0 ? s.cost / s.calls : null,
-  },
-  {
-    section: 'Efficiency',
-    label: 'Cost / edit',
-    formatFn: 'cost',
-    higherIsBetter: false,
-    compute: s => s.editTurns > 0 ? s.editCost / s.editTurns : null,
-  },
-  {
-    section: 'Efficiency',
-    label: 'Output tok / call',
-    formatFn: 'number',
-    higherIsBetter: false,
-    compute: s => s.calls > 0 ? Math.round(s.outputTokens / s.calls) : null,
-  },
-  {
-    section: 'Efficiency',
-    label: 'Cache hit rate',
-    formatFn: 'percent',
-    higherIsBetter: true,
-    compute: s => sessionCacheHitPercent(s.inputTokens, s.cacheReadTokens, s.cacheWriteTokens),
-  },
-]
-
-function pickWinner(valueA: number | null, valueB: number | null, higherIsBetter: boolean): ComparisonRow['winner'] {
-  if (valueA === null || valueB === null) return 'none'
-  if (valueA === valueB) return 'tie'
-  if (higherIsBetter) return valueA > valueB ? 'a' : 'b'
-  return valueA < valueB ? 'a' : 'b'
-}
-
-export function computeComparison(a: ModelStats, b: ModelStats): ComparisonRow[] {
-  return METRICS.map(m => {
-    const valueA = m.compute(a)
-    const valueB = m.compute(b)
-    return {
-      section: m.section,
-      label: m.label,
-      valueA,
-      valueB,
-      formatFn: m.formatFn,
-      winner: pickWinner(valueA, valueB, m.higherIsBetter),
-    }
-  })
 }
 
 export function computeCategoryComparison(projects: ProjectSummary[], modelA: string, modelB: string): CategoryComparison[] {
@@ -389,7 +308,7 @@ export function projectSessionIds(projects: readonly ProjectSummary[]): Set<stri
 /// The name the corrections of a file are stored under.
 export const CORRECTIONS = 'corrections'
 
-type CorrectionHit = [model: string, ts: string, atMs: number | null]
+export type CorrectionHit = [model: string, ts: string, atMs: number | null]
 
 /// One transcript's self-corrections, whatever the period: each message that
 /// matched, keyed the way the scan dedupes (model and raw timestamp) and carrying
@@ -424,7 +343,7 @@ export function correctionNotes(known: readonly CorrectionHit[] = []): { hits: C
   return { hits, add }
 }
 
-async function scanFileCorrections(file: string, resume?: FactsResume<CorrectionHit[]>): Promise<FactsPass<CorrectionHit[]>> {
+export async function scanFileCorrections(file: string, resume?: FactsResume<CorrectionHit[]>): Promise<FactsPass<CorrectionHit[]>> {
   const notes = correctionNotes(resume?.facts)
   const tracker = { lastCompleteLineOffset: resume?.fromOffset ?? 0 }
   // Streamed: a whole-file string read throws past V8's ~512 MiB string limit.

@@ -33,6 +33,8 @@ import type { WorkUnitResolution } from './work-units.js'
 ///              prLinks instead: every segment carries that whole set with
 ///              `approx: true`, mirroring the by-PR even-split fallback.
 export type ContributionSegment = {
+  cacheReadTokens?: number
+  cacheWriteTokens?: number
   day: string
   category: string | null
   branch: string | null
@@ -137,6 +139,8 @@ export function buildSessionContributions(session: SessionSummary, helperPrs?: s
         }
         segments.push(segment)
       }
+      if (call.usage.cacheReadInputTokens) segment.cacheReadTokens=(segment.cacheReadTokens??0)+call.usage.cacheReadInputTokens
+      if (call.usage.cacheCreationInputTokens) segment.cacheWriteTokens=(segment.cacheWriteTokens??0)+call.usage.cacheCreationInputTokens
       segment.cost += cost
       segment.calls += calls
       segment.savingsUSD += savings

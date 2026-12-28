@@ -9,7 +9,9 @@ import { ReadingMeter } from './history-reader.js'
 import { loadPricing } from './models.js'
 import { onScanProgress, setInteractiveScanUI, type ScanProgressEvent } from './parser.js'
 import { providerDisplayName } from './providers/index.js'
-import { buildRecap, recapRange, type OtherDay } from './recap.js'
+import { hostname } from 'node:os'
+import { toDateString } from './daily-cache.js'
+import { buildRecap, mergeRecapDays, syncedRecapDays, recapRange } from './recap.js'
 import type { RecapPeriod, RecapReading, RecapState } from './recap-types.js'
 import { releaseResidentMemos } from './serve.js'
 import { pullDevices } from './sharing/host.js'
@@ -57,15 +59,6 @@ export class RecapProgress {
   }
 }
 
-/// The days of the paired computers, and who did not answer. They send all their days whatever is asked for, so it is what they have at hand.
-async function daysElsewhere(): Promise<{ others: OtherDay[]; away: string[] }> {
-  const devices = (await pullDevices(async () => ({}), { period: 'today' }, '')).filter(device => !device.local)
-  return {
-    others: devices.flatMap(daysOf),
-    away: devices.filter(device => !device.payload?.history?.daily).map(device => device.name),
-  }
-}
-
 /// Opens the page at once and reads the history behind it. The server keeps the process running afterwards.
 export async function runRecap(opts: { period: RecapPeriod; scope: 'local' | 'combined'; port: number; open: boolean }): Promise<number> {
   const path = findPage()
@@ -84,10 +77,48 @@ export async function runRecap(opts: { period: RecapPeriod; scope: 'local' | 'co
   onScanProgress(event => progress.hear(event))
   await loadPricing()
   // First, because reading a long history can hold everything up for longer than an answer may take.
-  const { others, away } = opts.scope === 'combined' ? await daysElsewhere() : { others: [], away: [] }
-  const { days, liveProjects } = await buildDurablePeriod({ range: recapRange(opts.period), label: 'Recap' })
+  const now = new Date(), range = recapRange(opts.period, now)
+  const { days, liveProjects } = await buildDurablePeriod({ range, label: 'Recap' })
   onScanProgress(null)
-  const recap = buildRecap(days, liveProjects, opts.period, new Date(), others)
+  const devices = opts.scope === 'combined'
+    ? await pullDevices(async () => ({}), { from: toDateString(range.start), to: toDateString(range.end) }, hostname()).then(rows => rows.filter(d => !d.local))
+    : []
+  const { getSharingDir, loadRemotes } = await import('./sharing/store.js')
+  const { cached } = await import('./sharing/sync.js')
+  const remotes = devices.length ? await loadRemotes() : []
+  const snapshots: import('./sharing/sync-types.js').Report[] = []
+  for (const device of devices) {
+    const remote = remotes.find(r => r.fingerprint === device.id)
+    const snapshot = remote && await cached(getSharingDir(), remote).catch(() => undefined)
+    if (snapshot) snapshots.push({ ...snapshot, id: device.id, name: device.name, local: false })
+  }
+  if (snapshots.some(p => p.categories.includes('sessions'))) {
+    const { projectDays } = await import('./sharing/sync-source.js')
+    snapshots.unshift({ id: 'local', name: 'local', local: true, saved: Date.now(), categories: ['sessions'], days: projectDays(days, liveProjects, ['sessions']) })
+  }
+  const { viewReports } = await import('./sharing/sync-view.js')
+  const unique = viewReports(snapshots)
+  const peers = devices.flatMap(device => {
+    const snapshot = unique.find(p => p.id === device.id)
+    const original = snapshots.find(p => p.id === device.id)
+    if (!device.payload?.history?.daily || !snapshot || !original || device.local) return syncedRecapDays(device, range, snapshot)
+    const calls = new Map(snapshot.days.map(d => [d.date, d.rows.find(r => r.kind === 'usage')?.calls]))
+    const prior = new Map(original.days.map(d => [d.date, d.rows.find(r => r.kind === 'usage')?.calls]))
+    const daily = device.payload.history.daily.map(d => {
+      if (!d.date || d.calls == null) return d
+      const count = calls.get(d.date) ?? 0
+      return prior.get(d.date) === d.calls && count < d.calls ? { ...d, calls: count, topModels: [] } : d
+    })
+    return syncedRecapDays({ ...device, payload: { ...device.payload, history: { ...device.payload.history, daily } } }, range, snapshot)
+  })
+  if (devices.some(device => !device.local && (device.error || !device.payload?.history?.daily))) {
+    process.stderr.write('codeburn recap: some devices could not provide daily history. The recap is partial.\n')
+  }
+  const enriched = snapshots.filter(p => !p.local)
+  const recap = enriched.length
+    ? buildRecap(mergeRecapDays(days, peers), liveProjects, opts.period, now)
+    : buildRecap(days, liveProjects, opts.period, now, devices.flatMap(daysOf))
+  const away = devices.filter(device => !device.payload?.history?.daily).map(device => device.name)
   for (const name of away) process.stdout.write(`  No answer from ${name}, so its days are missing.\n`)
   state = () => ({ recap, ...(away.length > 0 ? { away } : {}) })
   if (recap) process.stdout.write('  Ready.\n')

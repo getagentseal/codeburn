@@ -40,7 +40,7 @@ export function dailyBudgetUse(payload: MenubarPayload | null, provider: string)
   if (closed === todayKey) return null
 
   // Today's entry may be absent when there has been no activity yet: that's 0 used.
-  const entry = payload.history.daily.find(day => day.date === todayKey)
+  const entry = (payload.combined?.daily ?? payload.history.daily).find(day => day.date === todayKey)
   const used = budget.kind === 'usd'
     ? entry?.cost ?? 0
     : entry ? entry.inputTokens + entry.outputTokens : 0

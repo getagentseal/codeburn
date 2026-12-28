@@ -1,3 +1,5 @@
+import {samples} from '../sync/observations'
+import {useRemote,datesOf} from '../sync/native'
 import { useMemo } from 'react'
 
 import { cliErrorDisplay } from '../../components/CliErrorPanel'
@@ -77,19 +79,22 @@ export function Alike(props: AlikeProps) {
 
 function Groups({ pair, names, period, provider, account, range, refreshToken, sessions, toolName, ways }: AlikeProps) {
   const [project, setProject] = useKept('alike.project', ''), [category, setCategory] = useKept('alike.work', ''), [size, setSize] = useKept<Size | ''>('alike.size', '')
-  const facets = usePolled<CohortFacets>(
+  const reports=useRemote(),dates=datesOf(period,range)
+  const shared=useMemo(()=>samples(reports,dates,pair),[reports,dates.from,dates.to,pair.a,pair.b])
+  const localFacets = usePolled<CohortFacets>(
     () => codeburn.getCompareCohortModels(period, provider, range ?? undefined, false, account),
     [period, provider, account, range?.from, range?.to, refreshToken],
-    { memoKey: reportMemoKey('cohortmodels-v2', period, provider, range, account ?? '') },
+    { enabled: !shared, memoKey: reportMemoKey('cohortmodels-v2', period, provider, range, account ?? '') },
   )
   // A project that is gone in these days would find nothing, and nobody could see why.
+  const facets=shared?{data:shared.facets,error:null}:localFacets
   const where = facets.data?.projects.some(({ id }) => id === project) ? project : ''
   const report = usePolled<CohortComparisonReport>(
     () => codeburn.getCompareCohort(period, provider, pair.a, pair.b, range ?? undefined, where ? [where] : undefined, category || undefined, false, account),
     [period, provider, account, pair.a, pair.b, range?.from, range?.to, where, category, refreshToken],
-    { memoKey: reportMemoKey('cohort-v2', period, provider, range, JSON.stringify([pair.a, pair.b, where, category, account])) },
+    { enabled: !shared, memoKey: reportMemoKey('cohort-v2', period, provider, range, JSON.stringify([pair.a, pair.b, where, category, account])) },
   )
-  const { data } = report, error = report.error ?? facets.error
+  const data=shared?shared.cohort(where,category):report.data, error=shared?null:report.error??facets.error
   const sizes = useMemo(() => data && sizesOf([...data.modelA.observations, ...data.modelB.observations]), [data])
   const places = useMemo(() => placeNames((facets.data?.projects ?? []).map(({ id }) => id), shortenProjectPath), [facets.data])
   const only = sizes && size ? size : ''

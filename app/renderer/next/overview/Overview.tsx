@@ -1,3 +1,5 @@
+import {useRemote} from '../sync/native'
+import {useMerged} from '../sync/reports'
 import { useEffect, useState, type ReactNode } from 'react'
 
 import { CliErrorPanel } from '../../components/CliErrorPanel'
@@ -46,7 +48,8 @@ export type OverviewProps = {
 }
 
 export function OverviewPage({ period, provider, range, overview, whole, headline, scope, configSource, project, ready, refreshToken, ways, arranging, onArranging }: OverviewProps) {
-  const { data, error } = overview
+  const { error } = overview
+  const data = useMerged(overview.data,period,range)
   // A timeout is no permission to start more work. It holds until other numbers arrive: the next try clears the
   // error while the old ones are still here.
   const [timedOut, setTimedOut] = useState<{ data: MenubarPayload | null } | null>(null)
@@ -149,6 +152,8 @@ export function Figures({ data, block, compared, cost, when, combined: computers
   few?: true
 }) {
   const { current } = data, money = useCostText()
+  const reports=useRemote()
+  const covers=(key:'sessions'|'results')=>!!reports.length&&!!computers?.perDevice.some(d=>!d.local)&&computers.perDevice.every(d=>d.local||reports.some(p=>p.id===d.id&&p.categories.includes(key)))
   const combined = computers?.combined
   const total = block?.total ?? {
     sessions: current.sessions, calls: current.calls, cost: current.cost, inputTokens: current.inputTokens, outputTokens: current.outputTokens, cacheReadTokens: current.cacheReadTokens, cacheWriteTokens: current.cacheWriteTokens,
@@ -173,10 +178,10 @@ export function Figures({ data, block, compared, cost, when, combined: computers
   const cached = (side: Side | undefined) => { const percent = side ? sessionCacheHitPercent(side.inputTokens, side.cacheReadTokens, side.cacheWriteTokens) : null; return percent === null ? null : percent / 100 }
   const clean = (side: Side | undefined) => side && side.editTurns > 0 ? side.oneShotTurns / side.editTurns : null
   // An older command line tool counts the sessions of helpers as well, and says so in the tip.
-  const listed = block?.total.listedSessions, sessions = combined ? 0 : listed ?? total.sessions ?? current.sessions
+  const listed = block?.total.listedSessions, sessions = combined && !covers("sessions") ? 0 : listed ?? total.sessions ?? current.sessions
   const calls = combined?.calls ?? total.calls
   const tokens = combined?.totalTokens ?? total.tokens
-  const own = combined ? { inputTokens: combined.inputTokens, cacheReadTokens: combined.cacheReadTokens, cacheWriteTokens: combined.cacheCreateTokens, outputTokens: combined.outputTokens, editTurns: 0, oneShotTurns: 0 } : total
+  const own = combined ? { inputTokens: combined.inputTokens, cacheReadTokens: combined.cacheReadTokens, cacheWriteTokens: combined.cacheCreateTokens, outputTokens: combined.outputTokens, editTurns: total.editTurns, oneShotTurns: total.oneShotTurns } : total
   const partial = !combined && !block?.total.everySession && !sessionCountIsExact(current.sessionCountBasis)
   const each = (n: number, text: (n: number) => string) => sessions > 0 ? t(partial ? 'next.over.figures.eachAtMost' : 'next.over.figures.each', { amount: text(n / sessions) }) : ''
   const rework = combined ? 0 : current.retryTax?.totalUSD ?? 0
@@ -233,12 +238,12 @@ export function Figures({ data, block, compared, cost, when, combined: computers
   const figures: Figure[] = [
     ...costFigure(),
     // The same session can be on two computers, so nobody knows how many there are.
-    ...(combined ? [] : [{ name: t('next.over.figures.sessions'), ...sessionsText, ...(more ? { more } : {}) }]),
+    ...(combined && !covers("sessions") ? [] : [{ name: t('next.over.figures.sessions'), ...sessionsText, ...(more ? { more } : {}) }]),
     ...topFigure(),
     ...(rest ? [{ name: t('next.over.figures.calls'), value: whole(calls), note: from(calls, before?.calls, whole) || each(calls, n => whole(Math.round(n))) }] : []),
     ...(rest || few ? [{ name: t('next.over.tokens'), value: formatCompact(tokens), note: from(tokens, before?.tokens, formatCompact) || each(tokens, formatCompact), lines: kinds }] : []),
     ...(rest ? [{ name: t('next.over.figures.cached'), value: cachedText, ...(cache === null ? { words: true as const } : {}), note: points(cache, cached(before)) }] : []),
-    ...(combined || few ? [] : [{ name: t('next.over.figures.clean'), value: edits === null ? t('next.over.figures.none') : percentText(edits), ...(edits === null ? { words: true as const } : {}), note: rework >= 0.005 ? t('next.over.figures.rework', { amount: money(rework) }) : points(edits, clean(before)) }]),
+    ...((combined && !covers("results")) || few ? [] : [{ name: t('next.over.figures.clean'), value: edits === null ? t('next.over.figures.none') : percentText(edits), ...(edits === null ? { words: true as const } : {}), note: rework >= 0.005 ? t('next.over.figures.rework', { amount: money(rework) }) : points(edits, clean(before)) }]),
     ...commitsFigure(),
   ]
   return <FigureList figures={figures} lead={!few && cost > 0} />

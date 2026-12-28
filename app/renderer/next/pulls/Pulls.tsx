@@ -1,3 +1,4 @@
+import {useMerged} from '../sync/reports'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { CliErrorPanel } from '../../components/CliErrorPanel'
@@ -34,7 +35,8 @@ export type PullsProps = {
 }
 
 export function PullsPage({ overview, period, provider, range, account, onAccount, covers, nothing, ways }: PullsProps) {
-  const { data, error } = overview
+  const { error } = overview
+  const data = useMerged(overview.data,period,range)
   const [chosen, setChosen] = useKept<{ url: string; from?: 'chart' } | null>('pull', null)
 
   const page = useRef<HTMLDivElement>(null), cleared = useRef(false), narrowed = provider !== 'all' || !!account

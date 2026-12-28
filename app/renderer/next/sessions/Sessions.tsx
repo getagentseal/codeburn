@@ -1,3 +1,4 @@
+import { useRemote, mergeSessions, datesOf } from '../sync/native'
 import { useCallback, useDeferredValue, useLayoutEffect, useMemo, type ReactNode } from 'react'
 
 import { CliErrorPanel } from '../../components/CliErrorPanel'
@@ -74,7 +75,8 @@ export function SessionsPage({ period, provider, account: limit, range, refreshT
   )
   const { data, error } = chosen ? split : plain
   // What Claude Code writes in place of an answer is no model.
-  const rows = useMemo(() => ((data ?? []) as SessionDrillRow[]).map(row => row.models.includes('<synthetic>') ? { ...row, models: row.models.filter(model => model !== '<synthetic>') } : row), [data])
+  const reports = useRemote()
+  const rows = useMemo(() => mergeSessions((data ?? []) as SessionDrillRow[], reports, datesOf(period,chosen?days:range)).map(row => row.models.includes('<synthetic>') ? { ...row, models: row.models.filter(model => model !== '<synthetic>') } : row), [data, reports, period, chosen, days, range])
 
   const labels = tools.map(tool => `${tool.id}\0${tool.label}`).join('\n')
   const toolName = useCallback((id: string) => tools.find(tool => tool.id === id)?.label ?? providerLabel(id), [labels])
@@ -104,7 +106,7 @@ export function SessionsPage({ period, provider, account: limit, range, refreshT
 
   const openSession = useCallback((row: SessionRow) => onOpen(keyOf(row)), [keyOf, onOpen])
 
-  if (!data) {
+  if (!data && !rows.length) {
     if (error) return <CliErrorPanel error={error} subject={t('common.subject.sessions')} />
     return <Page><Ghost label={t('next.over.loading')} /></Page>
   }
@@ -115,7 +117,7 @@ export function SessionsPage({ period, provider, account: limit, range, refreshT
         ? <SessionPage key={keyOf(openRow)} row={openRow} rows={rows} filters={filters} toolName={toolName} workName={workName} work={work} results={results} unpriced={unpriced} period={period} provider={provider} limit={limit} range={days} onBack={() => onOpen(null)} onOpen={onOpen} />
         : (
           <SessionList
-            entries={listed} covers={covers} period={period} range={range} group={group} onGroup={setGroup} sort={sort} onSort={column => onSort(sortText(sort, column))}
+            entries={listed} covers={reports.some(p=>!p.local&&p.categories.includes('sessions'))?null:covers} period={period} range={range} group={group} onGroup={setGroup} sort={sort} onSort={column => onSort(sortText(sort, column))}
             visible={visible} onVisible={onVisible} toolName={toolName} unpriced={unpriced} error={error}
             total={chosen || words.trim() || only || account ? null : total}
             part={chosen ? { full: listed.reduce((sum, entry) => sum + entry.row.cost, 0), unsplit: picked.unattributable } : null}

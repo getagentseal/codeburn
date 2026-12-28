@@ -833,3 +833,5 @@
 "Only %lld%% of edits were right the first time" = "一発で成功した編集は%lld%%のみ";
 "Spend down %lld%% vs the 7 days before" = "支出が前の7日間より%lld%%減少";
 "Spend up %lld%% vs the 7 days before" = "支出が前の7日間より%lld%%増加";
+
+"Synced incl. cache" = "同期済み（キャッシュを含む）";

@@ -4,6 +4,23 @@ import Testing
 
 @Suite("MenubarPayload combined")
 struct MenubarPayloadCombinedTests {
+    @Test("decodes the saved device summary separately")
+    func savedSummary() throws {
+        var root = try #require(JSONSerialization.jsonObject(with: combinedPayloadJSON()) as? [String: Any])
+        var combined = try #require(root["combined"] as? [String: Any])
+        combined["synced"] = ["calls": 17, "tokens": 999, "sessions": 2, "linkedCalls": 15, "cost": 2.4, "oldest": 12345]
+        root["combined"] = combined
+        let payload = try JSONDecoder().decode(MenubarPayload.self, from: JSONSerialization.data(withJSONObject: root))
+        #expect(payload.combined?.synced?.tokens == 999)
+        #expect(HeroTotals(payload: payload, activeScope: .combined).calls == 7)
+        combined["synced"] = ["aligned": true, "inputTokens": 12, "outputTokens": 15, "calls": 5, "tokens": 999,
+                              "sessions": 2, "linkedCalls": 4, "cost": 2.4, "oldest": 12345] as [String: Any]
+        root["combined"] = combined
+        let live = try JSONDecoder().decode(MenubarPayload.self, from: JSONSerialization.data(withJSONObject: root))
+        #expect(HeroTotals(payload: live, activeScope: .combined).calls == 5)
+        #expect(payload.combined?.combined.calls == 7)
+    }
+
     @Test("decodes combined block")
     func decodesCombinedBlock() throws {
         let json = combinedPayloadJSON()

@@ -1,3 +1,7 @@
+import { History } from '../sync/History'
+import {datesOf,useRemote} from '../sync/native'
+import {say} from '../sync/labels'
+import {formatMoney as syncMoney} from '../../lib/format'
 import { useMemo, type ReactNode } from 'react'
 
 import { cliErrorDisplay, CliErrorPanel } from '../../components/CliErrorPanel'
@@ -45,6 +49,11 @@ export type OptimizeProps = {
 export type SessionWays = { listed: Listed; nameOf: (row: SessionDrillRow) => string; open: (row: SessionDrillRow) => void; reading: boolean; unnamed: string }
 
 export function OptimizePage({ period, provider, range, overview, refreshToken, ready, account, covers, nothing, ways }: OptimizeProps) {
+  const dates=datesOf(period,range)
+  const reports = useRemote()
+  const trends = <History reports={reports} kind="archive" findingName={findingName} />
+  const shared=reports.filter(p=>!p.local&&p.categories.includes('optimize')).flatMap(p=>p.days.filter(d=>d.date>=dates.from&&d.date<=dates.to).flatMap(d=>d.rows.filter(r=>r.kind==='optimize').map(r=><p key={p.id+d.date+r.name}>{p.name} · {d.date} · {r.name} · {syncMoney(r.savingsUSD)}</p>)))
+  const remoteFindings=shared.length>0&&<Card title={say('Shared savings estimates','Économies estimées sur les autres appareils')} hint={say('Actions apply locally only','Les actions s’appliquent uniquement sur ce Mac')}>{shared}</Card>
   const { data } = overview
   const found = usePolled<OptimizeJsonReport>(
     () => codeburn.getOptimizeReport(period, provider, range ?? undefined, false, account),
@@ -77,6 +86,8 @@ export function OptimizePage({ period, provider, range, overview, refreshToken, 
     const reading = data.hydration?.complete === false
     return (
       <Page>
+        {trends}
+        {remoteFindings}
         <header><p className="cb-lead">{nothing}</p>{covers}</header>
         {!reading && !!fixes?.length && fixesCard}
       </Page>
@@ -92,9 +103,11 @@ export function OptimizePage({ period, provider, range, overview, refreshToken, 
         {list.error && !list.data && <p className="cb-hint" role="status">{t('next.optimize.names.failed', { reason: cliErrorDisplay(list.error).message })}</p>}
         {stale && <Stale error={stale} />}
       </header>
+      {trends}
       {report ? <Findings report={report} sessions={sessions} />
         : found.error ? <Card title={t('next.optimize.finds.failed')} hint={cliErrorDisplay(found.error).message} action={<Again onAgain={found.refresh} />} />
           : <Ghost label={t('next.optimize.finds.loading')} />}
+      {remoteFindings}
       <Shipped key={reportMemoKey('yield', period, provider, range)} check={check} block={data.overview} sessions={sessions} lifetime={period === 'lifetime' && !range}>
         <>
           {current.retryTax.totalUSD >= 0.005 && <ReworkCard current={current} ways={ways} />}

@@ -241,12 +241,12 @@ export function ComputersCard({ usage }: { usage: CombinedUsage }) {
       <div className="cb-list fold" style={{ '--cols': 'minmax(0, 1.4fr) minmax(60px, 1fr) max-content max-content', '--fold': 'minmax(0, 1fr) max-content', '--pic': '1 / -2' }}>
         {rows.map(device => (
           <div key={device.id} className="cb-row">
-            <span className="cb-named"><b className="cb-cut">{device.name}</b>{device.local && <span className="cb-tag">{t('next.filter.thisComputer')}</span>}</span>
+            <span className="cb-named"><b className="cb-cut">{device.name}</b>{device.cachedAt && <span className="cb-tag">↺ {new Date(device.cachedAt).toLocaleString()}</span>}{device.local && <span className="cb-tag">{t('next.filter.thisComputer')}</span>}</span>
             {device.error
               ? <span className="cb-sub" style={{ gridColumn: '2 / -1' }}>{t('next.over.computers.away')}</span>
               : <>
                   <span className="cb-meter pic" aria-hidden="true"><i style={{ '--v': `${total > 0 ? device.cost / total * 100 : 0}%` }} /></span>
-                  <span className="cb-sub under">{formatCount(device.listedSessions ?? device.sessions, 'session')}</span>
+                  <span className="cb-sub under">{device.cachedAt ? '—' : formatCount(device.listedSessions ?? device.sessions, 'session')}</span>
                   <b className="r">{costText(device.cost, isEstimatedCost(device.cost, device.estimatedCostUSD))}</b>
                 </>}
           </div>

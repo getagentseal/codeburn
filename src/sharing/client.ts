@@ -1,3 +1,4 @@
+import { gunzipSync } from 'node:zlib'
 import { request } from 'https'
 import type { TLSSocket } from 'tls'
 
@@ -31,7 +32,7 @@ export type PeerEndpoint = {
   expectedFingerprint?: string
 }
 
-export type Response = { status: number; serverFingerprint: string; json: unknown }
+export type Response = { status: number; bytes?: number; serverFingerprint: string; json: unknown }
 
 // One request to a peer. Self-signed certs are accepted at the TLS layer
 // (rejectUnauthorized:false) but the peer is authenticated by pinning its cert
@@ -79,7 +80,13 @@ function call(
           chunks.push(chunk)
         })
         res.on('error', reject)
-        res.on('end', () => resolve({ status: res.statusCode ?? 0, serverFingerprint, json: safeJson(Buffer.concat(chunks).toString('utf-8')) }))
+        res.on('end', () => {
+          try {
+            const wire = Buffer.concat(chunks)
+            const data = res.headers['content-encoding'] === 'gzip' ? gunzipSync(wire, { maxOutputLength: MAX_RESPONSE_BYTES }) : wire
+            resolve({ status: res.statusCode ?? 0, serverFingerprint, bytes: received, json: safeJson(data.toString('utf-8')) })
+          } catch (error) { reject(error) }
+        })
       },
     )
     req.on('error', reject)
@@ -133,4 +140,8 @@ function safeJson(s: string): unknown {
   } catch {
     return null
   }
+}
+
+export function fetchSync(ep: PeerEndpoint, token:string, body:unknown): Promise<Response> {
+  return call(ep,'POST','/api/sync/v1',{'accept-encoding':'gzip',authorization:'Bearer '+token,'content-type':'application/json'},JSON.stringify(body),120000)
 }

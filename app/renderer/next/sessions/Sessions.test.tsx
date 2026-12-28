@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { RemoteData } from '../sync/native'
+import { numbers, type Report } from '../../../../src/sharing/sync-types'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useMemo, useRef, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -318,3 +320,14 @@ describe('opening', () => {
   })
 })
 
+
+it('opens an imported session from the native list even without local activity', async () => {
+  mocks.getSessions.mockResolvedValue([])
+  const peer: Report = { id: 'm1', name: 'Desk', categories: ['sessions'], saved: 1, local: false,
+    days: [{ date: '2026-12-21', rows: [{ kind: 'sessions', name: 'a'.repeat(64), start: at(21), end: at(21,10), ...numbers({calls:17,cost:9}) }] }] }
+  render(<RemoteData.Provider value={[peer]}><Host /></RemoteData.Provider>)
+  const link = await screen.findByText('Desk · Session · aaaaaaaa')
+  fireEvent.click(link)
+  await screen.findByText('Message sharing is off.')
+  expect(mocks.getSessionWhy).not.toHaveBeenCalled()
+})

@@ -378,7 +378,7 @@ export function DeviceUsageChart({ devices, unit = 'cost' }: { devices: DeviceUs
       const row: Record<string, number | string> = { period: date }
       named.forEach((d) => {
         const e = dailyOf(d).find((x) => x.date === date)
-        row[keyOf(d)] = e ? (unit === 'tokens' ? e.inputTokens + e.outputTokens : e.cost) : 0
+        row[keyOf(d)] = e ? (unit === 'tokens' ? e.inputTokens + e.outputTokens + (e.cacheReadTokens??0) + (e.cacheWriteTokens??0) : e.cost) : 0
       })
       return row
     })

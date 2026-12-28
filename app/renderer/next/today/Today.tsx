@@ -1,3 +1,4 @@
+import {useMerged} from '../sync/reports'
 import { Fragment, useEffect, useState, type ReactNode } from 'react'
 
 import { CliErrorPanel } from '../../components/CliErrorPanel'
@@ -43,7 +44,8 @@ export function TodayPage({ provider, overview, configSource, project, computers
   picked: { on: string; shown: Shown } | null
   onPicked: (picked: { on: string; shown: Shown }) => void
 }) {
-  const { data, error } = overview
+  const { error } = overview
+  const data = useMerged(overview.data,'today')
   const today = localDateKey(new Date()), yesterday = shiftDays(today, -1)
   const generated = Date.parse(data?.generated ?? ''), seconds = data?.liveSessions?.windowSeconds ?? 0
   useAgainAt(generated + seconds * 1000, dayOf(shiftDays(today, 1)).getTime())
@@ -70,13 +72,14 @@ export function TodayPage({ provider, overview, configSource, project, computers
   const range = { from: yesterday, to: yesterday }
   const pastKey = memoKey(provider, 'today', range, configSource)
   const pastPolled = usePolled<MenubarPayload>(() => codeburn.getOverview('today', provider, range, configSource ?? undefined, undefined, undefined, false, true), [pastKey, refreshToken], { enabled: ready && before, memoKey: pastKey, cadence: SLOW })
-  const past = pastPolled.dataKey === pastKey ? pastPolled.data : null
+  const past = useMerged(pastPolled.dataKey === pastKey ? pastPolled.data : null,'today',range)
 
   // One pull request can have sessions of several tools and accounts.
   const whole = provider === 'all' && !configSource
   const pullsKey = pullRequestsMemoKey(memoKey('all', '30days', null, null))
   const pullsPolled = usePolled<MenubarPayload>(() => codeburn.getOverview('30days', 'all', undefined, undefined, true, undefined, true, true), [pullsKey, refreshToken], { enabled: ready && !coming && whole && (!before || !!past || !!pastPolled.error), memoKey: pullsKey, cadence: SLOW })
-  const pulls = pullsPolled.dataKey === pullsKey ? pullsPolled.data?.current.pullRequests?.rows ?? (pullsPolled.data ? [] : null) : null
+  const recentPulls = useMerged(pullsPolled.dataKey === pullsKey ? pullsPolled.data : null,'30days')
+  const pulls = recentPulls ? recentPulls.current.pullRequests?.rows ?? [] : null
 
   const plans = usePlanLooks(new Set(Object.keys(data?.current.providers ?? {})), refreshToken)
   const outcomes = { today: useCheck('today', provider), yesterday: useCheck('today', provider, range) }

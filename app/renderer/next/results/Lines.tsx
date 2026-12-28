@@ -1,3 +1,5 @@
+import { History } from '../sync/History'
+import { useRemote } from '../sync/native'
 import { useRef, useState, type ReactNode } from 'react'
 
 import { cliErrorDisplay } from '../../components/CliErrorPanel'
@@ -16,8 +18,13 @@ import { counted, countTicks, whole } from './words'
 
 /** Of the lines that sessions committed, how many main still has. */
 export function LinesCard(check: LinesCheck) {
+  const reports = useRemote()
+  return <History reports={reports} kind="git" local={action => <LocalLines check={check} action={action} />} />
+}
+
+function LocalLines({check,action}: {check:LinesCheck;action?:ReactNode}) {
   const { report, at, old, looking, running, error, request, stop } = check
-  if (looking && !running) return <Ghost label={t('next.over.loading')} />
+  if (looking && !running && !action) return <Ghost label={t('next.over.loading')} />
   const strata = report && strataOf(report)
   const asks = running
     ? running.share === null ? t('next.results.lines.finding') : t('next.results.lines.reading', { share: percentText(running.share) })
@@ -27,13 +34,13 @@ export function LinesCard(check: LinesCheck) {
 
   if (!report) {
     const button = <button type="button" className="cb-button plain" onClick={running ? stop : request}>{t(running ? 'next.over.result.stop' : error ? 'next.over.result.again' : 'next.results.lines.check')}</button>
-    return <Card className="cb-results-ask" title={t('next.results.lines.ask')} hint={t('next.results.lines.why')} action={button}>{status}{meter}</Card>
+    return <Card className="cb-results-ask" title={t('next.results.lines.ask')} hint={t('next.results.lines.why')} action={action ?? button}>{action && button}{status}{meter}</Card>
   }
   const since = <><li className="cb-sub">{asOfText(at)}</li>{old && <li className="cb-sub">{t('next.results.lines.since')}</li>}<li><CheckButton check={check} /></li></>
   if (!strata) {
     const none = noneOf(report)
     return (
-      <Card title={t(`next.results.lines.${none}`)} hint={t('next.results.lines.covers')}>
+      <Card action={action} title={t(`next.results.lines.${none}`)} hint={t('next.results.lines.covers')}>
         <ul className="cb-legend">{since}</ul>
         {status}{meter}
         <Terms report={report} />
@@ -42,7 +49,7 @@ export function LinesCard(check: LinesCheck) {
   }
   const one = strata.layers.length === 1 ? strata.layers[0]! : null, most = one ? null : mostChanged(strata, Date.now()), name = t('next.results.lines.title')
   return (
-    <Card
+    <Card action={action}
       title={one ? t('next.results.lines.one', { month: monthName(one.month) }) : most ? t('next.results.lines.most', { month: monthName(most.month), share: percentText(most.left / most.added) }) : name}
       hint={one ? t('next.results.lines.one.hint') : sentences([!!most && name, t('next.results.lines.hint')])}
     >

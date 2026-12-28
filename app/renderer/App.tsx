@@ -1,3 +1,8 @@
+import { ExportScope, type ExportWindow } from './next/sync/SyncExport'
+import {viewReports} from '../../src/sharing/sync-view'
+import { RemoteData } from './next/sync/native'
+import { SyncSlot } from './next/overview/Card'
+import { SyncPanel, useSynced } from './next/sync/SyncPanel'
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { isColdHydrating } from './components/CliErrorPanel'
@@ -394,7 +399,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   const [projectFiltered, setProjectFiltered] = useState(initialProjectFiltered)
   // Combined reports unfiltered paired-device usage, so a project filter would
   // come back inside the aggregate. The filter wins, from the first poll.
-  const scope: Scope = projectFiltered || transientProject || onToday ? 'local' : requestedScope
+  const scope: Scope = projectFiltered || transientProject || onToday || (next && provider!=='all') ? 'local' : requestedScope
   // Rolls the shell once per local calendar day: the overview memo keys bake in
   // a today/month boundary, so midnight must produce a re-render — but ticking
   // a wall clock every second would re-render the whole tree for a label one
@@ -434,13 +439,12 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     setHistory(before => before.past.length > 0 && sameState(before.past.at(-1)!, next) ? { ...before, past: before.past.slice(0, -1) } : before)
   }, [])
 
-  // A tool is a view of this computer and, unless it is Claude, of no account:
-  // the CLI rejects the pairs.
+  // The new UI can scope remote session contributions alongside local provider reports.
   const dropScopesFor = useCallback((tool: string) => {
     if (tool === 'all') return
-    if (requestedScope === 'combined') { setScopeState('local'); persistScope('local') }
+    if ((!next || !codeburn.deviceSync) && requestedScope === 'combined') { setScopeState('local'); persistScope('local') }
     if (claudeConfigSource && tool !== 'claude') { setClaudeConfigSource(null); persistConfigSource(null) }
-  }, [requestedScope, claudeConfigSource])
+  }, [next, requestedScope, claudeConfigSource])
 
   const restore = useCallback((result: ReturnType<typeof backState>) => {
     if (!result) return
@@ -572,7 +576,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   // by the period picker, so it can never move a period the user chose.
   const autoPeriod = useRef(savedPeriod() === null)
   useEffect(() => {
-    const sessions = overview.data?.current.sessions
+    const sessions = overview.data?.combined?.combined.calls ?? overview.data?.current.sessions
     if (onToday || !autoPeriod.current || sessions === undefined) return
     autoPeriod.current = false
     if (period === 'today' && sessions === 0) commitNav({ period: 'week', visibleCount: INITIAL_VISIBLE })
@@ -951,8 +955,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
 
   // Symmetric direction: picking a non-Claude provider while a config is
   // scoped would hit the same CLI rejection, so drop the config scope. A
-  // specific provider filter is a device-specific view, so it also drops
-  // combined scope back to local (combined reports unfiltered usage).
+  // provider filter is applied separately to remote session contributions.
   const onProviderSelect = (value: string) => {
     dropScopesFor(value)
     commitNav({ provider: value })
@@ -1016,13 +1019,13 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   // so switching to it resets the provider filter and Claude-config scope (which
   // the CLI would otherwise reject), mirroring the menubar's setMenubarScope.
   const onScopeChange = (value: string) => {
-    const next: Scope = value === 'combined' ? 'combined' : 'local'
-    if (next === 'combined') {
+    const targetScope: Scope = value === 'combined' ? 'combined' : 'local'
+    if (targetScope === 'combined') {
       if (provider !== 'all') commitNav({ provider: 'all' })
       if (claudeConfigSource) { setClaudeConfigSource(null); persistConfigSource(null) }
     }
-    setScopeState(next)
-    persistScope(next)
+    setScopeState(targetScope)
+    persistScope(targetScope)
   }
 
   const claudeConfigs = overview.data?.claudeConfigs
@@ -1042,10 +1045,16 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   if (overview.data && overview.data.hydration?.complete !== false && provider === 'all' && !projectFiltered && !transientProject && !claudeConfigSource && !(onToday && allComputers && recap.current)) {
     recap.current = overview.data.combined?.recap ?? overview.data.recap
   }
-  const covers = coversOf(section, { computers: allComputers, account: claudeConfigSource !== null, limited: reportAccount !== null })
+  const synced = useSynced(next && ready && allComputers && !claudeConfigSource && section !== 'settings',refreshToken)
+  const reports = useMemo(()=>provider==='all'?synced.reports:viewReports(synced.reports,provider),[synced.reports,provider])
+  const exportWindow = useRef<ExportWindow | null>(null)
+  const sync={...synced,reports}
+  const remoteTools = new Set(synced.reports.flatMap(p=>p.local?[]:p.days.flatMap(d=>d.rows.filter(r=>r.kind==='tools').map(r=>r.name))))
+  const covers = coversOf(section, { computers: allComputers && (filtered || !sync.reports.some(r=>!r.local&&r.categories.includes(section==='sessions'?'sessions':section==='pullRequests'?'pulls':section==='results'?'tools':'usage'))), account: claudeConfigSource !== null, limited: reportAccount !== null })
   const providerOptions = [
     { value: 'all', label: t('shell.provider.all') },
-    ...visibleProviderEntries.map(entry => ({ value: entry.id, label: entry.label, muted: entry.idle })),
+    ...visibleProviderEntries.map(entry => ({ value: entry.id, label: entry.label, muted: entry.idle && !remoteTools.has(entry.id) })),
+    ...[...remoteTools].filter(id=>/^[a-z0-9_-]+$/i.test(id)&&id!=='all'&&!visibleProviderEntries.some(p=>p.id===id)).map(value=>({value,label:providerLabel(value),muted:false})),
   ]
   const activeProviderLabel = selectedProviderEntry?.label ?? providerLabel(provider)
   const activeConfigLabel = claudeConfigSource
@@ -1119,13 +1128,17 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
           </div>
         )}
         <Place on={next} nav={nav} filter={section === 'settings' ? '' : [transientProject?.path, claudeConfigSource, allComputers].join('|')}>
+        <RemoteData.Provider value={next && allComputers && !claudeConfigSource && section!=='settings'?sync.reports:[]}>
+        <SyncSlot.Provider value={next && allComputers && section !== 'settings' ? (comparison,children) => <SyncPanel exportWindow={exportWindow} comparison={comparison} key={section} state={sync} section={section} period={period} range={customRange}>{children}</SyncPanel> : null}>
         <ErrorBoundary key={section} fallback={next ? (error, stack) => <Crash page={pageName(section)} error={error} stack={stack} /> : undefined}>
         {section === 'plans' ? (
           <PlansView period={period} refreshToken={refreshToken} userRefreshToken={userRefreshToken} onNavigate={navigate} onConfigMutated={onConfigMutated} ready={ready} />
         ) : section === 'results' ? (
           <ResultsPage period={period} refreshToken={refreshToken} ready={ready} filtered={projectFiltered} onNavigate={navigate} />
         ) : section === 'settings' ? (
+          <ExportScope.Provider value={allComputers ? exportWindow.current : null}>
           <SettingsView period={period} refreshToken={refreshToken} userRefreshToken={userRefreshToken} onNavigate={navigate} initialPane={settingsPane} claudeConfigs={claudeConfigs} claudeConfigSource={claudeConfigSource} onConfigMutated={onConfigMutated} scope={scope} onScopeChange={onScopeChange} projectFiltered={projectFiltered} />
+          </ExportScope.Provider>
         ) : section === 'plugins' ? (
           <PluginsView onNavigate={navigate} />
         ) : (
@@ -1217,7 +1230,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
               ) : section === 'models' ? (
                 <Models period={period} provider={provider} range={customRange} refreshToken={refreshToken} onNavigate={navigate} onInvestigate={investigate} ready={ready} />
               ) : (section === 'compare' || section === 'periods') && next ? (
-                <ComparePage view={section} period={period} provider={provider} account={reportAccount} covers={covers} nothing={nothing} filtered={filtered} range={customRange} refreshToken={refreshToken} ready={reportsReady} daily={scope === 'combined' ? [] : overview.data?.history.daily ?? []} toolName={toolName} workName={workName} onInspect={inspectSessions} ways={ways} />
+                <ComparePage view={section} period={period} provider={provider} account={reportAccount} covers={covers} nothing={nothing} filtered={filtered} range={customRange} refreshToken={refreshToken} ready={reportsReady} daily={(scope === 'combined' ? overview.data?.combined?.daily : overview.data?.history.daily) ?? []} toolName={toolName} workName={workName} onInspect={inspectSessions} ways={ways} />
               ) : section === 'compare' ? (
                 <Compare period={period} provider={provider} range={customRange} refreshToken={refreshToken} ready={ready} onInvestigate={investigate} />
               ) : section === 'periods' ? (
@@ -1229,6 +1242,8 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
           </>
         )}
         </ErrorBoundary>
+        </SyncSlot.Provider>
+        </RemoteData.Provider>
         </Place>
         {section !== 'settings' && !next && (
           <Hint
@@ -1271,7 +1286,7 @@ function StatusLine({ polled, snapshot }: { polled: ReturnType<typeof usePolled<
   if (polled.data) {
     return (
       <>
-        {polled.data.current.label} <b>{formatUsd(polled.data.current.cost)}</b>
+        {polled.data.current.label} <b>{formatUsd(polled.data.combined?.combined.cost ?? polled.data.current.cost)}</b>
       </>
     )
   }

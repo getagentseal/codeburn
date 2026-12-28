@@ -314,23 +314,26 @@ function DeviceView({ payload, isRemote, unit }: { payload?: Payload; isRemote: 
 
 // The "All devices" view: combined totals plus a per-device breakdown. Devices
 // are summed for display only; nothing is merged on the server.
-function CombinedView({ devices, unit }: { devices: DeviceUsage[]; unit: Unit }) {
+function CombinedView({ devices, unit,synced }: { devices: DeviceUsage[]; unit: Unit; synced?:import('./lib/api').SyncSummary }) {
   const rows = devices.map((d) => {
     const c = d.payload?.current
     return {
       name: d.name,
       local: d.local,
       cost: n(c?.cost),
-      tokens: n(c?.inputTokens) + n(c?.outputTokens),
+      tokens: n(c?.inputTokens) + n(c?.outputTokens)+n(c?.cacheReadTokens)+n(c?.cacheWriteTokens),
       calls: n(c?.calls),
       sessions: n(c?.sessions),
       error: d.error,
     }
   })
-  const total = rows.reduce(
+  const rawTotal = rows.reduce(
     (a, r) => ({ cost: a.cost + r.cost, tokens: a.tokens + r.tokens, calls: a.calls + r.calls, sessions: a.sessions + r.sessions }),
     { cost: 0, tokens: 0, calls: 0, sessions: 0 },
   )
+  const saved = synced?.aligned && synced.daily?.length===devices.length ? synced : undefined
+  const total = saved ?? rawTotal
+  const chartDevices = saved ? devices.map((device,i)=>({...device,payload:device.payload?{...device.payload,history:{...device.payload.history,daily:saved.daily![i].map(d=>({...d,topModels:[]}))}}:device.payload})) : devices
   const reachable = devices.filter((d) => d.payload).length
 
   const providers = new Map<string, number>()
@@ -353,6 +356,12 @@ function CombinedView({ devices, unit }: { devices: DeviceUsage[]; unit: Unit })
     for (const [k, v] of Object.entries(c.providers)) providers.set(k, (providers.get(k) ?? 0) + v)
     for (const m of c.topModels) models.set(m.name, (models.get(m.name) ?? 0) + m.cost)
     for (const a of c.topActivities) activities.set(a.name, (activities.get(a.name) ?? 0) + a.cost)
+  }
+  if(saved){
+    inTok=saved.inputTokens
+    outTok=saved.outputTokens
+    cacheRead=saved.cacheReadTokens
+    cacheWrite=saved.cacheWriteTokens
   }
   const toolBars: BarItem[] = [...providers.entries()]
     .filter(([, v]) => v > 0)
@@ -379,8 +388,9 @@ function CombinedView({ devices, unit }: { devices: DeviceUsage[]; unit: Unit })
             </div>
           </div>
         </div>
+        {synced&&!saved&&<p className="px-5 pt-2 text-xs text-tertiary-foreground">Synced · {new Date(synced.oldest).toLocaleString()} · {usd(synced.cost)} · {fmtNum(synced.calls)} calls · {fmtTokens(synced.tokens)} tokens incl. cache{synced.coverage.includes('sessions')?' · '+fmtNum(synced.sessions)+' linked sessions':''}</p>}
         <div className="mt-3 h-64 px-2 pb-2">
-          <DeviceUsageChart devices={devices} unit={unit} />
+          <DeviceUsageChart devices={chartDevices} unit={unit} />
         </div>
       </Card>
 
@@ -388,7 +398,7 @@ function CombinedView({ devices, unit }: { devices: DeviceUsage[]; unit: Unit })
         <MetricCard label="Total cost" value={usd(total.cost)} accent />
         <MetricCard label="Tokens" value={fmtTokens(total.tokens)} sub={`in ${fmtTokens(inTok)} / out ${fmtTokens(outTok)}`} />
         <MetricCard label="Calls" value={fmtNum(total.calls)} />
-        <MetricCard label="Sessions" value={fmtNum(total.sessions)} />
+        <MetricCard label={saved?"Linked sessions":"Sessions"} value={fmtNum(total.sessions)} />
         <MetricCard label="Cache write" value={fmtTokens(cacheWrite)} />
         <MetricCard label="Cache read" value={fmtTokens(cacheRead)} />
         <MetricCard label="Devices" value={String(reachable)} />
@@ -821,7 +831,7 @@ export function App() {
             {page === 'context' ? (
               <ContextExplorer />
             ) : showCombined ? (
-              <CombinedView devices={devices} unit={unit} />
+              <CombinedView devices={devices} unit={unit} synced={data?.synced} />
             ) : (
               <DeviceView payload={primary?.payload} isRemote={!!viewing && !viewing.local} unit={unit} />
             )}

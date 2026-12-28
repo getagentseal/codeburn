@@ -1,10 +1,15 @@
+import type { DateRange } from '../../lib/types'
+import { createContext, useContext } from 'react'
 import type { ReactNode, Ref } from 'react'
 
 import { TipLayer } from '../charts/Tip'
 import { Guess } from '../text'
 
-export function Page({ children, ref, guess = false }: { children: ReactNode; ref?: Ref<HTMLDivElement>; /** The cost it is about holds estimates. */ guess?: boolean }) {
-  return <Guess value={guess}><div ref={ref} className="cb cb-content"><div className="cb-board">{children}</div><TipLayer /></div></Guess>
+type Comparison = {before:DateRange;now:DateRange}
+export const SyncSlot = createContext<((comparison: Comparison|undefined, children:ReactNode) => ReactNode) | null>(null)
+
+export function Page({ children, ref, guess = false, comparison }: { comparison?: Comparison; children: ReactNode; ref?: Ref<HTMLDivElement>; /** The cost it is about holds estimates. */ guess?: boolean }) {
+  return <Guess value={guess}><div ref={ref} className="cb cb-content"><div className="cb-board">{useContext(SyncSlot)?.(comparison,children)??children}</div><TipLayer /></div></Guess>
 }
 
 export function Card({ title, hint, action, wide, className, children }: {

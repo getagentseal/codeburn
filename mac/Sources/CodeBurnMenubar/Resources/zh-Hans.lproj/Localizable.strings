@@ -831,3 +831,5 @@
 "Only %lld%% of edits were right the first time" = "仅有 %lld%% 的编辑一次成功";
 "Spend down %lld%% vs the 7 days before" = "支出较前 7 天下降 %lld%%";
 "Spend up %lld%% vs the 7 days before" = "支出较前 7 天上升 %lld%%";
+
+"Synced incl. cache" = "已同步（含缓存）";

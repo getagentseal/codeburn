@@ -1,0 +1,86 @@
+.cb-sync {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 10px 0;
+}
+.cb-sync select:not(.cb-select),
+.cb-sync input:not(.cb-field) {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  max-width: 100%;
+  padding: 5px 8px;
+}
+.cb-syncbar {
+  color: var(--sub);
+  font-size: 13px;
+  min-width: 0;
+}
+.cb-syncrow,
+.cb-syncactions,
+.cb-syncstate,
+.cb-syncinfo label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.cb-syncstate {
+  flex: 1 1 240px;
+  flex-wrap: nowrap;
+  color: var(--sub);
+  text-align: left;
+  min-height: var(--control-height);
+  padding: 0 4px;
+  border-radius: var(--radius-control);
+}
+.cb-syncstate strong {
+  font-weight: 500;
+  color: var(--ink);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  min-width: 64px;
+}
+.cb-syncstate > span {
+  flex-shrink: 0;
+}
+.cb-syncstate .cb-icon,
+.cb-syncactions .cb-icon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+.cb-syncbar .cb-button {
+  font-size: 13px;
+  padding-inline: 10px;
+}
+.cb-syncinfo {
+  background: var(--tile);
+  border: 1px solid var(--edge);
+  border-radius: var(--radius-control);
+  padding: 12px 14px;
+  overflow-wrap: anywhere;
+}
+.cb-syncinfo {
+  margin-top: 8px;
+}
+.cb-syncinfo p {
+  margin: 8px 0 0;
+}
+@container cb-page (max-width: 390px) {
+  .cb-syncstate {
+    flex-wrap: wrap;
+  }
+  .cb-syncbar .cb-button {
+    padding-inline: 7px;
+  }
+  .cb-syncactions .cb-icon {
+    display: none;
+  }
+}

@@ -833,3 +833,5 @@
 "Only %lld%% of edits were right the first time" = "편집의 %lld%%만 한 번에 성공";
 "Spend down %lld%% vs the 7 days before" = "이전 7일 대비 지출 %lld%% 감소";
 "Spend up %lld%% vs the 7 days before" = "이전 7일 대비 지출 %lld%% 증가";
+
+"Synced incl. cache" = "동기화됨(캐시 포함)";
