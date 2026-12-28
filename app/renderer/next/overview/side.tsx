@@ -237,7 +237,7 @@ export function ComputersCard({ usage }: { usage: CombinedUsage }) {
   const total = usage.combined.cost
   const rows = [...usage.perDevice].sort((a, b) => Number(!!a.error) - Number(!!b.error) || b.cost - a.cost)
   return (
-    <Card title={t('next.over.computers.title')} hint={t('next.over.computers.hint')}>
+    <Card title={t('next.over.computers.title')} hint={t(usage.daily ? 'next.over.computers.daily' : 'next.over.computers.hint')}>
       <div className="cb-list fold" style={{ '--cols': 'minmax(0, 1.4fr) minmax(60px, 1fr) max-content max-content', '--fold': 'minmax(0, 1fr) max-content', '--pic': '1 / -2' }}>
         {rows.map(device => (
           <div key={device.id} className="cb-row">

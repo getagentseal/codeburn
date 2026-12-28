@@ -436,8 +436,15 @@ describe('a chart that gets other numbers', () => {
 
   it('includes remote-only days on the combined strip and restores the local strip', async () => {
     const data = joint({ reachableCount: 2 }, { cost: 80 })
-    data.combined!.daily = [{ ...data.history.daily[0]!, date: '2026-04-02', cost: 12 }, ...data.history.daily]
-    const view = await show(data, { scope: 'combined' })
+    data.combined!.daily = [{ ...data.history.daily[0]!, date: '2026-04-02', cost: 12, inputTokens: 100, outputTokens: 10, cacheReadTokens: 10, cacheWriteTokens: 3 }, ...data.history.daily]
+    const view = await show(data, { scope: 'combined', period: 'lifetime' })
+    const bar = () => document.querySelector('.cb-columns [data-mark][aria-label*="April 2, $12.00"]')
+    expect(bar()).not.toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Tokens' }))
+    expect(document.querySelector('.cb-columns [data-mark][aria-label*="April 2,"]')?.getAttribute('aria-label')).toContain('123')
+    fireEvent.click(screen.getByRole('button', { name: 'Cost' }))
+    view.again({ period: 'week', scope: 'combined' })
+    expect(bar()).toBeNull()
     const remote = () => document.querySelector('.cb-strip button[aria-label*="April 2,"]')
     fireEvent.click(remote()!)
     expect(ways.day).toHaveBeenCalledWith('2026-04-02')

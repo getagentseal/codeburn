@@ -4,7 +4,7 @@ import { t } from '../../i18n'
 import { formatCompact, isEstimatedCost, moneyTicks } from '../../lib/format'
 import { tightTicks } from '../../lib/chartAxis'
 import { contiguousDailyWindow, localDateKey } from '../../lib/period'
-import type { DailyHistoryEntry, OverviewBlock } from '../../lib/types'
+import type { DailyHistoryEntry, DateRange, OverviewBlock } from '../../lib/types'
 import { Columns, type ColumnMark } from '../charts/Columns'
 import { Strip } from '../charts/Strip'
 import { shiftDays } from '../frame/dates'
@@ -17,6 +17,7 @@ import { wayTo, type Ways } from './open'
 import { averageOf, colorsOf, columnsOf, hasTokens, mostlyKnown, partsOf, peakOf, SPLITS, type Column, type Measure, type Part, type SplitBy } from './story'
 
 const STRIP_DAYS = 366
+const tokens = (day: DailyHistoryEntry) => (day.inputTokens ?? 0) + (day.outputTokens ?? 0) + (day.cacheReadTokens ?? 0) + (day.cacheWriteTokens ?? 0)
 
 // What was looked at last, for as long as the app runs.
 let last: { by: SplitBy; measure: Measure } = { by: 'model', measure: 'cost' }
@@ -25,12 +26,12 @@ export const nameOf = (part: Pick<Part, 'name'>) => part.name === null ? t('next
 
 const upper = (text: string) => text.charAt(0).toLocaleUpperCase() + text.slice(1)
 
-export function ChartCard({ block, whole, daily, allComputers, read, ways }: {
+export function ChartCard({ block, whole, daily, sharedRange, read, ways }: {
   block: OverviewBlock
   /** The same days without the tool filter, for the colors. */
   whole?: OverviewBlock
   daily: DailyHistoryEntry[]
-  allComputers?: boolean
+  sharedRange?: DateRange
   /** When the numbers were read. The days since then are not known yet. */
   read: string
   ways: Ways
@@ -51,8 +52,40 @@ export function ChartCard({ block, whole, daily, allComputers, read, ways }: {
   const columns = useMemo(() => columnsOf(block, by, measure, parts), [block, by, measure, parts])
   const strip = useMemo(() => {
     const until = localDateKey(new Date(read)), from = daily.reduce((first, day) => day.date < first ? day.date : first, until), oldest = shiftDays(until, 1 - STRIP_DAYS)
-    return from < until ? contiguousDailyWindow(daily, from > oldest ? from : oldest, until).map(day => ({ day: day.date, cost: day.cost, used: day.cost > 0 || day.calls > 0 || (!!allComputers && day.inputTokens + day.outputTokens + day.cacheReadTokens + day.cacheWriteTokens > 0) })) : null
-  }, [daily, read, allComputers])
+    return from < until ? contiguousDailyWindow(daily, from > oldest ? from : oldest, until).map(day => ({ day: day.date, cost: day.cost, used: day.cost > 0 || day.calls > 0 || (!!sharedRange && tokens(day) > 0) })) : null
+  }, [daily, read, sharedRange])
+
+  // The splits belong to this computer. Only the daily series spans devices.
+  if (sharedRange) {
+    const { from, to } = sharedRange
+    const first = daily[0]?.date
+    const rows = first ? contiguousDailyWindow(daily, first > from ? first : from, to) : []
+    const hasCost = rows.some(day => day.cost > 0)
+    const hasCount = rows.some(day => tokens(day) > 0)
+    const unit = hasCount && (!hasCost || shown.measure === 'tokens') ? 'tokens' : 'cost'
+    const marks = rows.map((day): ColumnMark => {
+      const sum = unit === 'cost' ? day.cost : tokens(day)
+      const name = longDay(day.date), amount = unit === 'cost' ? money(sum) : formatCompact(sum)
+      return {
+        key: day.date, values: [sum], sum, amount, tick: columnTick(day.date, rows.length <= 8),
+        label: name + ', ' + amount, now: day.date === today, tip: () => ({ name, amount }),
+        onOpen: rows.length > 1 && (day.calls || day.cost || tokens(day)) ? () => ways.day(day.date) : undefined,
+      }
+    })
+    const top = Math.max(0, ...marks.map(mark => mark.sum))
+    const ticks = unit === 'cost' ? moneyTicks(top) : tightTicks(top).map(at => ({ at, text: formatCompact(at) }))
+    const label = t(`next.over.chart.per.${unit}.day`)
+    return (
+      <Card title={t('next.filter.allComputers')} hint={label}
+        action={hasCost && hasCount && <Segments look="small" label={t('next.over.chart.measure')} value={unit}
+          onChange={(measure: Measure) => choose({ measure })}
+          options={[{ value: 'cost', label: t('next.over.cost') }, { value: 'tokens', label: t('next.over.tokens') }]} />}>
+        {top > 0 ? <Columns label={label} columns={marks} colors={[{ color: 'var(--accent)' }]} ticks={ticks} average={null} from="end" />
+          : <p className="cb-sub">{t('next.over.chart.none')}</p>}
+        {strip && <Strip days={strip} from={from} to={to} onOpen={ways.day} />}
+      </Card>
+    )
+  }
 
   const live = parts.parts.map((part, i) => ({ part, i })).filter(({ i }) => columns.some(column => column.values[i] > 0))
   const peak = peakOf(columns)
@@ -114,7 +147,7 @@ export function ChartCard({ block, whole, daily, allComputers, read, ways }: {
         {average !== null && <li className="cb-sub"><i className="cb-stroke dashed" />{t('next.over.chart.average', { amount: amount(average) })}</li>}
       </ul>
       {block.unplaced && block.unplaced.cost >= 0.005 && <p className="cb-hint">{t('next.over.chart.unplaced', { amount: money(block.unplaced.cost) })}</p>}
-      {strip && allComputers && <p className="cb-sub">{t('next.filter.allComputers')}</p>}
+      {strip && sharedRange && <p className="cb-sub">{t('next.filter.sharedRange')}</p>}
       {strip && <Strip days={strip} from={block.total.from} to={block.total.to} onOpen={ways.day} />}
     </Card>
   )
