@@ -103,6 +103,9 @@ export type CoverageBlock = {
   unpricedModelsB: Array<{ model: string; calls: number }>
   pricingCoverageA: number | null
   pricingCoverageB: number | null
+  /// False when either period has more than 10% unpriced calls (matching the
+  /// desktop Compare page), warning callers that cost deltas can mislead.
+  costComparable: boolean
 }
 
 export type AggregateDayRow = {
@@ -190,6 +193,14 @@ export type SessionDiffRow = {
 }
 
 const EPSILON = 1e-9
+/// Past this share of calls without a price, missing prices could turn a cost
+/// difference around. Matches the desktop Compare page's `TOO_MUCH`.
+const MAX_UNPRICED_SHARE = 0.1
+
+function isCostComparable(coverageA: number | null, coverageB: number | null): boolean {
+  const minPriced = 1 - MAX_UNPRICED_SHARE
+  return (coverageA === null || coverageA >= minPriced) && (coverageB === null || coverageB >= minPriced)
+}
 
 function localDateKey(date: Date): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
@@ -567,6 +578,7 @@ export function buildPeriodDiffReport(args: {
       unpricedModelsB: sideB.unpriced,
       pricingCoverageA: sideA.pricingCoverage,
       pricingCoverageB: sideB.pricingCoverage,
+      costComparable: isCostComparable(sideA.pricingCoverage, sideB.pricingCoverage),
     },
     history: args.history ?? emptyHistoryBasis(),
     ...(args.firstDay ? { firstDay: args.firstDay } : {}),

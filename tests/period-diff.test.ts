@@ -500,3 +500,42 @@ describe('lenses from the single calls', () => {
     expect(firstKnownDay({ days: [day('2026-02-04', 1)], complete: false }, projectsA)).toBeUndefined()
   })
 })
+
+describe('buildPeriodDiffReport — costComparable', () => {
+  const withTokens = (sessionId: string, modelCosts: Record<string, { costUSD: number; calls: number; tokens?: number }>): ProjectSummary => {
+    const sess = makeSession({ sessionId, costUSD: 0, calls: 0, modelCosts })
+    for (const [model, d] of Object.entries(modelCosts)) {
+      sess.modelBreakdown[model]!.tokens.inputTokens = d.tokens ?? 100
+    }
+    return makeProject('/work/p', [sess])
+  }
+
+  it('flags costComparable false once either period exceeds 10% unpriced calls, matching the 90% boundary', () => {
+    const fullyPriced = [withTokens('a', { 'priced-model': { costUSD: 10, calls: 10 } })]
+    const atBoundary = [withTokens('b', { 'priced-model': { costUSD: 9, calls: 9 }, 'example-new-model': { costUSD: 0, calls: 1 } })]
+    const belowBoundary = [withTokens('c', { 'priced-model': { costUSD: 89, calls: 89 }, 'example-new-model': { costUSD: 0, calls: 11 } })]
+    const allUnpriced = [withTokens('d', { 'example-new-model': { costUSD: 0, calls: 5 } })]
+
+    const full = buildPeriodDiffReport({ provider: 'all', rangeA: RANGE_A, rangeB: RANGE_B, projectsA: fullyPriced, projectsB: fullyPriced })
+    expect(full.coverage.costComparable).toBe(true)
+
+    const empty = buildPeriodDiffReport({ provider: 'all', rangeA: RANGE_A, rangeB: RANGE_B, projectsA: [], projectsB: fullyPriced })
+    expect(empty.coverage.pricingCoverageA).toBe(1)
+    expect(empty.coverage.costComparable).toBe(true)
+
+    const edge = buildPeriodDiffReport({ provider: 'all', rangeA: RANGE_A, rangeB: RANGE_B, projectsA: fullyPriced, projectsB: atBoundary })
+    expect(edge.coverage.pricingCoverageB).toBeCloseTo(0.9, 10)
+    expect(edge.coverage.costComparable).toBe(true)
+
+    const over = buildPeriodDiffReport({ provider: 'all', rangeA: RANGE_A, rangeB: RANGE_B, projectsA: fullyPriced, projectsB: belowBoundary })
+    expect(over.coverage.pricingCoverageB).toBeCloseTo(0.89, 10)
+    expect(over.coverage.costComparable).toBe(false)
+
+    const reversed = buildPeriodDiffReport({ provider: 'all', rangeA: RANGE_A, rangeB: RANGE_B, projectsA: belowBoundary, projectsB: fullyPriced })
+    expect(reversed.coverage.costComparable).toBe(false)
+
+    const none = buildPeriodDiffReport({ provider: 'all', rangeA: RANGE_A, rangeB: RANGE_B, projectsA: [], projectsB: allUnpriced })
+    expect(none.coverage.pricingCoverageB).toBe(0)
+    expect(none.coverage.costComparable).toBe(false)
+  })
+})
