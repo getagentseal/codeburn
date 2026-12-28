@@ -37,7 +37,7 @@ import { runWebDashboard } from './web-dashboard.js'
 import { homedir, hostname } from 'os'
 import { assertShareHost } from './sharing/share-host.js'
 import { runShareServer } from './sharing/share-run.js'
-import { addRemote, linkRemote, pullDevices, renderDevices, summarizeDeviceUsage } from './sharing/host.js'
+import { addRemote, combinedDaily, linkRemote, pullDevices, renderDevices, summarizeDeviceUsage } from './sharing/host.js'
 import { browse } from './sharing/discovery.js'
 import { promptChoice } from './sharing/prompt.js'
 import { loadOrCreateIdentity } from './sharing/identity.js'
@@ -1522,6 +1522,9 @@ program
             start: toDateString(periodInfo.range.start),
             end: toDateString(periodInfo.range.end),
           })
+          if (payload.combined.combined.reachableCount > 1) {
+            payload.combined.daily = combinedDaily(results)
+          }
           if (opts.combinedDetails) {
             payload.combinedDevices = results.map((device) => {
               // The local result references `payload` itself. Strip the

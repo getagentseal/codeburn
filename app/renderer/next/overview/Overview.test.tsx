@@ -434,6 +434,17 @@ describe('a chart that gets other numbers', () => {
     expect(tip()).toBe('')
   })
 
+  it('includes remote-only days on the combined strip and restores the local strip', async () => {
+    const data = joint({ reachableCount: 2 }, { cost: 80 })
+    data.combined!.daily = [{ ...data.history.daily[0]!, date: '2026-04-02', cost: 12 }, ...data.history.daily]
+    const view = await show(data, { scope: 'combined' })
+    const remote = () => document.querySelector('.cb-strip button[aria-label*="April 2,"]')
+    fireEvent.click(remote()!)
+    expect(ways.day).toHaveBeenCalledWith('2026-04-02')
+    view.again({ scope: 'local' })
+    expect(remote()).toBeNull()
+  })
+
   it('opens only days something was used on, priced or not', async () => {
     const block = sampleBlock(), data = samplePayload(block)
     block.splits.model.cells.push([2, 0, 0, 5000])

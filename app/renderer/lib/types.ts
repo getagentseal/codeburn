@@ -134,6 +134,8 @@ export type DeviceSummary = {
 }
 
 export type CombinedUsage = {
+  /** Overview calendar across reachable devices. Independent of the selected totals window. */
+  daily?: DailyHistoryEntry[]
   perDevice: DeviceSummary[]
   combined: {
     cost: number

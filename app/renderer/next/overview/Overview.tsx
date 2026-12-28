@@ -94,7 +94,7 @@ export function OverviewPage({ period, provider, range, overview, whole, headlin
   const cards: Array<{ id: CardId; card: ReactNode }> = []
   const put = (id: CardId, card: ReactNode) => { if (card) cards.push({ id, card }) }
   put('computers', combined && <ComputersCard usage={combined} />)
-  put('chart', !nothing && (block ? <ChartCard key={provider} block={block} whole={whole} daily={data.history.daily} read={data.generated} ways={ways} /> : !error && <Card title={t('next.over.old.title')} hint={t('next.over.old.hint')} />))
+  put('chart', !nothing && (block ? <ChartCard key={provider} block={block} whole={whole} daily={combined?.daily ?? data.history.daily} allComputers={!!combined?.daily} read={data.generated} ways={ways} /> : !error && <Card title={t('next.over.old.title')} hint={t('next.over.old.hint')} />))
   put('plans', plans === null ? <Ghost label={t('next.over.plans.loading')} /> : plans.length > 0 && <PlansCard plans={plans} ways={ways} />)
   if (!nothing || !filtered) {
     put('savings', <SavingsCard snapshot={savings} localSavings={data.current.localModelSavings?.totalUSD ?? 0} refreshToken={refreshToken} enabled={enabled} ways={ways} />)

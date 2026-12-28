@@ -1140,7 +1140,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
                 dated={page.dated === true}
                 readAt={refreshed.lastSuccessAt ?? refreshed.savedAt}
                 sub={onToday ? sinceText(overview.data) : undefined}
-                daily={scope === 'combined' ? [] : overview.data?.history.daily ?? []}
+                daily={(scope === 'combined' ? overview.data?.combined?.daily : overview.data?.history.daily) ?? []}
                 filters={{
                   provider, providerOptions, onProvider: onProviderSelect,
                   ...(page.account ? { accounts: knownAccounts.current, account: claudeConfigSource, onAccount: onConfigSelect, accountInPart: page.account === 'part' } : {}),

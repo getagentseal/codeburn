@@ -640,6 +640,7 @@ describe('buildMenubarPayload', () => {
         reachableCount: 1,
       },
     }
+    combined.daily = []
     payload.combined = combined
 
     expect(payload.combined).toEqual(combined)

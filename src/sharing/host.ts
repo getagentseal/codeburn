@@ -5,7 +5,7 @@ import { sanitizeForSharing } from './sanitize.js'
 import type { DiscoveredDevice } from './discovery.js'
 import type { UsageQuery } from './share-server.js'
 import { getSharingDir, loadRemotes, saveRemotes, type RemoteDevice } from './store.js'
-import type { CombinedUsage, DeviceSummary, MenubarPayload } from '../menubar-json.js'
+import type { CombinedUsage, DailyHistoryEntry, DeviceSummary, MenubarPayload } from '../menubar-json.js'
 import { formatCost } from '../currency.js'
 import { startProgressKeepalive, stopProgressKeepalive } from '../parser.js'
 import { formatTokens } from '../format.js'
@@ -20,7 +20,7 @@ export type { CombinedUsage, DeviceSummary } from '../menubar-json.js'
 // so we fall back to summing that (scoped by `window` when provided).
 type DevicePayload = {
   current?: { cost?: number; estimatedCostUSD?: number; calls?: number; sessions?: number; listedSessions?: number; inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number }
-  history?: { daily?: Array<{ date?: string; cacheReadTokens?: number; cacheWriteTokens?: number }> }
+  history?: { daily?: Array<Partial<DailyHistoryEntry>> }
 }
 
 type SummaryWindow = {
@@ -90,6 +90,30 @@ function summarizeOneDevice(d: DeviceUsage, window?: SummaryWindow): DeviceSumma
     ...(cur?.listedSessions === undefined ? {} : { listedSessions: cur.listedSessions }),
     ...(cur?.estimatedCostUSD ? { estimatedCostUSD: cur.estimatedCostUSD } : {}),
   }
+}
+
+// Keep the full calendar even for a one-day query. Model rankings are truncated
+// per peer, so only aggregate additive fields and leave the local breakdown intact.
+export function combinedDaily(results: DeviceUsage[]): DailyHistoryEntry[] {
+  const days = new Map<string, DailyHistoryEntry>()
+  for (const device of results) {
+    const daily = device.payload?.history?.daily
+    if (device.error !== undefined || !Array.isArray(daily)) continue
+    for (const day of daily) {
+      const date = day?.date
+      if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) continue
+      const sum: DailyHistoryEntry = days.get(date) ?? {
+        date, cost: 0, calls: 0, savingsUSD: 0, inputTokens: 0, outputTokens: 0,
+        cacheReadTokens: 0, cacheWriteTokens: 0, topModels: [],
+      }
+      for (const key of ['cost', 'calls', 'savingsUSD', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'] as const) {
+        const value = day[key]
+        if (typeof value === 'number' && Number.isFinite(value)) sum[key] += value
+      }
+      days.set(date, sum)
+    }
+  }
+  return [...days.values()].sort((a, b) => a.date.localeCompare(b.date))
 }
 
 export function summarizeDeviceUsage(results: DeviceUsage[], window?: SummaryWindow): CombinedUsage {

@@ -25,11 +25,12 @@ export const nameOf = (part: Pick<Part, 'name'>) => part.name === null ? t('next
 
 const upper = (text: string) => text.charAt(0).toLocaleUpperCase() + text.slice(1)
 
-export function ChartCard({ block, whole, daily, read, ways }: {
+export function ChartCard({ block, whole, daily, allComputers, read, ways }: {
   block: OverviewBlock
   /** The same days without the tool filter, for the colors. */
   whole?: OverviewBlock
   daily: DailyHistoryEntry[]
+  allComputers?: boolean
   /** When the numbers were read. The days since then are not known yet. */
   read: string
   ways: Ways
@@ -50,8 +51,8 @@ export function ChartCard({ block, whole, daily, read, ways }: {
   const columns = useMemo(() => columnsOf(block, by, measure, parts), [block, by, measure, parts])
   const strip = useMemo(() => {
     const until = localDateKey(new Date(read)), from = daily.reduce((first, day) => day.date < first ? day.date : first, until), oldest = shiftDays(until, 1 - STRIP_DAYS)
-    return from < until ? contiguousDailyWindow(daily, from > oldest ? from : oldest, until).map(day => ({ day: day.date, cost: day.cost, used: day.cost > 0 || day.calls > 0 })) : null
-  }, [daily, read])
+    return from < until ? contiguousDailyWindow(daily, from > oldest ? from : oldest, until).map(day => ({ day: day.date, cost: day.cost, used: day.cost > 0 || day.calls > 0 || (!!allComputers && day.inputTokens + day.outputTokens + day.cacheReadTokens + day.cacheWriteTokens > 0) })) : null
+  }, [daily, read, allComputers])
 
   const live = parts.parts.map((part, i) => ({ part, i })).filter(({ i }) => columns.some(column => column.values[i] > 0))
   const peak = peakOf(columns)
@@ -113,6 +114,7 @@ export function ChartCard({ block, whole, daily, read, ways }: {
         {average !== null && <li className="cb-sub"><i className="cb-stroke dashed" />{t('next.over.chart.average', { amount: amount(average) })}</li>}
       </ul>
       {block.unplaced && block.unplaced.cost >= 0.005 && <p className="cb-hint">{t('next.over.chart.unplaced', { amount: money(block.unplaced.cost) })}</p>}
+      {strip && allComputers && <p className="cb-sub">{t('next.filter.allComputers')}</p>}
       {strip && <Strip days={strip} from={block.total.from} to={block.total.to} onOpen={ways.day} />}
     </Card>
   )

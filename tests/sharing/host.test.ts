@@ -4,7 +4,7 @@ import { join } from 'path'
 import { tmpdir } from 'os'
 
 import stripAnsi from 'strip-ansi'
-import { addRemote, pullDevices, renderDevices, summarizeDeviceUsage, type DeviceUsage } from '../../src/sharing/host.js'
+import { addRemote, combinedDaily, pullDevices, renderDevices, summarizeDeviceUsage, type DeviceUsage } from '../../src/sharing/host.js'
 
 const clientMock = vi.hoisted(() => ({
   hello: vi.fn(),
@@ -278,5 +278,21 @@ describe('host device flow', () => {
       expect(text).toContain('277.5M')
       expect(Math.max(...stripAnsi(text).split('\n').map(line => line.length))).toBeLessThanOrEqual(width)
     }
+  })
+})
+
+describe('combined calendar', () => {
+  it('keeps remote-only dates, merges overlaps once and skips unreachable peers', () => {
+    const local = [{ date: '2026-12-20', cost: 1, calls: 2 }]
+    const remote = [{ date: '2026-04-02', inputTokens: 9 }, { date: '2026-12-20', cost: 4, calls: 3 }]
+    const devices = [local, remote, remote].map((daily, i) => ({
+      id: String(i), name: String(i), local: i === 0, payload: { history: { daily } },
+      ...(i === 2 ? { error: 'offline' } : {}),
+    }))
+    expect(combinedDaily(devices)).toMatchObject([
+      { date: '2026-04-02', calls: 0, inputTokens: 9 },
+      { date: '2026-12-20', calls: 5, cost: 5 },
+    ])
+    expect(local[0]?.calls).toBe(2)
   })
 })
