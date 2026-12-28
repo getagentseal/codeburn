@@ -94,11 +94,11 @@ export function OverviewPage({ period, provider, range, overview, whole, headlin
   const cards: Array<{ id: CardId; card: ReactNode }> = []
   const put = (id: CardId, card: ReactNode) => { if (card) cards.push({ id, card }) }
   put('computers', combined && <ComputersCard usage={combined} />)
-  put('chart', !nothing && (block ? <ChartCard key={provider} block={block} whole={whole} daily={data.history.daily} read={data.generated} ways={ways} /> : !error && <Card title={t('next.over.old.title')} hint={t('next.over.old.hint')} />))
+  put('chart', !nothing && (block ? <ChartCard key={provider} block={block} joint={combined?.chart} whole={whole} daily={data.history.daily} read={data.generated} ways={ways} /> : !error && <Card title={t('next.over.old.title')} hint={t('next.over.old.hint')} />))
   put('plans', plans === null ? <Ghost label={t('next.over.plans.loading')} /> : plans.length > 0 && <PlansCard plans={plans} ways={ways} />)
   if (!nothing || !filtered) {
     put('savings', <SavingsCard snapshot={savings} localSavings={data.current.localModelSavings?.totalUSD ?? 0} refreshToken={refreshToken} enabled={enabled} ways={ways} />)
-    put('month', <MonthCard daily={data.history.daily} read={data.generated} firstDay={known ?? data.history.daily[0]?.date ?? null} period={period} refreshToken={refreshToken} enabled={enabled} whole={!filtered && !combined} plans={wanted('plans') && Array.isArray(plans) ? plans : null} />)
+    put('month', <MonthCard daily={combined?.chart?.daily ?? data.history.daily} read={data.generated} firstDay={combined?.chart?.firstDay ?? known ?? data.history.daily[0]?.date ?? null} period={period} refreshToken={refreshToken} enabled={enabled} whole={!filtered && !combined} plans={wanted('plans') && Array.isArray(plans) ? plans : null} />)
   }
   if (block && !nothing && block.total.cost > 0) {
     put('changes', compared && changesOf(block, compared, dims.slice(0, 2)).length > 0 && <Changes block={block} compared={compared} than={thanText(compared.than)} dims={dims.slice(0, 2)} ways={ways} />)

@@ -133,8 +133,19 @@ export type DeviceSummary = {
   estimatedCostUSD?: number
 }
 
+// The daily chart of all computers. Its rows are the computers; the other splits are known only of this one.
+export type JointChart = Pick<OverviewBlock, 'bucket' | 'buckets' | 'firstDay' | 'unplaced' | 'estimated'> & {
+  total: OverviewAmount
+  split: OverviewSplit
+  // Every day anything was used on, oldest first, whatever the period.
+  daily: Array<Pick<DailyHistoryEntry, 'date' | 'cost' | 'calls'>>
+}
+
 export type CombinedUsage = {
   perDevice: DeviceSummary[]
+  // Only beside an `overview`, and with more than one computer. An older command line tool doesn't send them.
+  chart?: JointChart
+  recap?: MenubarPayload['recap']
   combined: {
     cost: number
     calls: number
@@ -1809,7 +1820,7 @@ export interface CodeburnBridge {
   completeOnboarding(enabled: boolean): Promise<TelemetryStatus | null>
   telemetryTrack(name: string, props?: Record<string, unknown>): Promise<boolean>
   /** Starts `codeburn recap` and gives the address of its page. */
-  startRecap?(): Promise<string>
+  startRecap?(scope?: 'combined'): Promise<string>
   getNews?(): Promise<News | null>
   openExternal(url: string): Promise<void>
   /** The bundled tray app and Capacity Dock (Windows). Optional so a preload that

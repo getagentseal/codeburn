@@ -2515,8 +2515,10 @@ describe('startRecap', () => {
     await startRecap(() => {})
     const first = vi.mocked(spawn).mock.results.at(-1)!.value as ChildProcess
     const ended = new Promise(resolve => first.once('close', resolve))
-    await startRecap(() => {})
+    await startRecap(() => {}, 'combined')
     await ended
+    const call = vi.mocked(spawn).mock.calls.at(-1)!
+    expect([call[0], ...call[1]].join(' ')).toContain('recap --no-open --scope combined')
   })
 
   it('passes on why it did not open', async () => {

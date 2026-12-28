@@ -90,6 +90,7 @@ textarea { display: block; width: 100%; font: inherit; color: inherit; backgroun
 #go { display: block; width: 100%; font-size: 15px; font-weight: 600; background: var(--ink); color: #fff; border-radius: 10px; padding: 12px; margin-top: 10px }
 #go:hover { background: var(--hover) }
 #go:disabled { background: var(--soft); cursor: default; transition: background .15s .3s } /* a picture is ready sooner than that */
+#away { font-size: 13px; color: var(--soft); margin-top: 14px }
 #note { font-size: 13px; color: var(--soft); margin-top: 10px }
 #note.next { font-size: 19px; line-height: 1.3; font-weight: 650; letter-spacing: -.015em; color: var(--ink); margin-top: 14px }
 

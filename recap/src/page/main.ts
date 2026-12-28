@@ -53,7 +53,8 @@ async function start() {
   const words = () => language().page
   speak(language())
   $('#flame').setAttribute('d', FLAME)
-  const data: RecapData | null = JSON.parse($('#data').textContent!) ?? (await waitForRecap(language()))
+  const ready: RecapData | null = JSON.parse($('#data').textContent!)
+  const { recap: data, away } = ready ? { recap: ready } : await waitForRecap(language())
   if (!data) return
   const { tools, model } = data.facts
   const shown = [...tools.top.map(([id]) => id), makerOf(model) ?? '']
@@ -156,6 +157,8 @@ async function start() {
     }
     speak(language())
     $('header h1').textContent = document.title = words().heading(facts.whole)
+    $('#away').hidden = !away
+    $('#away').textContent = words().away(away ?? [])
   }
   function chooseFormat(next: FormatName) {
     const was = player.isPlaying()

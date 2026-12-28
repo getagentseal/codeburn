@@ -213,6 +213,42 @@ describe('what happened in the sessions', () => {
   })
 })
 
+describe('the work of other computers', () => {
+  const elsewhere = (date: string, calls: number, topModels = [{ name: 'Opus 5.5', calls }]) => ({ date, calls, topModels })
+
+  it('makes a year of it when only the other computer has worked that long', () => {
+    const old = Array.from({ length: 200 }, (_, i) => elsewhere(daysAgo(202 - i), 20))
+    expect(buildRecap(lastDays(3), [], 'year', NOW)!.facts).toMatchObject({ span: 3, days: 3 })
+    const { facts, days } = buildRecap(lastDays(3), [], 'year', NOW, old)!
+    expect(facts).toMatchObject({ span: 203, days: 203, streak: 203, model: 'Opus 5.5', modelDays: 203 })
+    expect([days[0], days.at(-1)]).toEqual([[daysAgo(202), 20, 'Opus 5.5'], [daysAgo(0), 10, 'Opus 5.5']])
+  })
+
+  it('adds up a day of several computers, with the steps whose model nobody named', () => {
+    const { days, weeks } = buildRecap([day(daysAgo(0))], [], 'year', NOW, [elsewhere(daysAgo(0), 30, [{ name: 'GPT-5.5', calls: 12 }, { name: 'secret-deployment', calls: 3 }]), { date: daysAgo(0), calls: 5, topModels: [] }])!
+    expect(days).toEqual([[daysAgo(0), 45, 'Others']])
+    expect(weeks).toEqual([[daysAgo(0), { 'Opus 5.5': 10, 'GPT-5.5': 12, Others: 23 }]])
+  })
+
+  it('counts the steps a computer says it took, whatever its models add up to', () => {
+    expect(buildRecap([day(daysAgo(0))], [], 'year', NOW, [elsewhere(daysAgo(1), 1, [{ name: 'Opus 5.5', calls: 4 }])])!.days.map(([, steps]) => steps)).toEqual([1, 10])
+  })
+
+  it('leaves out a day that has only begun where the other computer is', () => {
+    expect(buildRecap([day(daysAgo(29))], [], '30days', NOW, [elsewhere(daysAgo(-1), 5)])!.facts).toMatchObject({ span: 1, days: 1 })
+  })
+
+  it('leaves out what only this computer knows, unless nearly all of the work was here', () => {
+    const work = project(session('a', [turn('go', [at(20, 9), at(20, 10)], { tools: ['Bash'] })]), helper('b', 'a', [at(20, 9)]))
+    const alone = buildRecap(lastDays(30), work, 'year', NOW)!
+    expect(buildRecap(lastDays(30), work, 'year', NOW, [elsewhere(daysAgo(1), 30)])!.facts).toMatchObject({ tools: alone.facts.tools, edits: 120, commands: 2, peak: 9 })
+    const shared = buildRecap(lastDays(30), work, 'year', NOW, [elsewhere(daysAgo(1), 40)])!
+    expect(shared.facts).toMatchObject({ tools: { n: 0, top: [], main: {} }, edits: 0, firstTime: 0, commands: 0, peak: -1, round: 0, merged: 0, bestMerge: null, helpers: 1, oneWord: alone.facts.oneWord })
+    expect(shared.facts.boss).toBeUndefined()
+    expect([shared.hours.some(Boolean), shared.merges, shared.roundDays]).toEqual([false, [], []])
+  })
+})
+
 describe('the page', () => {
   let server: Server | undefined
   afterEach(() => server?.close())

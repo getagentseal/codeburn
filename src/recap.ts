@@ -21,6 +21,8 @@ const POINTS = 12
 const OTHERS = 'Others'
 /// A helper that is silent for longer than this counts as finished.
 const HELPER_PAUSE_MS = 10 * 60_000
+/// So much of the work has to be from this computer before what only it knows describes the person.
+const NEARLY_ALL = 0.9
 /// How long steps are still credited to the prompt before them.
 const FOLLOWED_MS = 12 * 60 * 60_000
 /// Fewer prompts than this are not a conversation.
@@ -51,9 +53,15 @@ export function recapRange(period: RecapPeriod, now = new Date()): DateRange {
 const dayNumber = (date: string) => Date.parse(date) / DAY_MS
 const spanOf = (dates: string[]) => dayNumber(dates.at(-1)!) - dayNumber(dates[0]!) + 1
 
+type WorkDay = { date: string; calls: number }
+
+/// A day of another computer. It names only the models used most.
+export type OtherDay = WorkDay & { topModels: Array<{ name: string; calls: number }> }
+
 /// Every date from the first to the last day with work. A history shorter than a month is shown as the last 30 days.
-function recapDates(days: DailyEntry[], period: RecapPeriod, now: Date): string[] {
-  const active = days.filter(day => day.calls > 0).map(day => day.date).sort()
+function recapDates(days: WorkDay[], period: RecapPeriod, now: Date): string[] {
+  const today = toDateString(now) // where another computer is, it can be tomorrow
+  const active = days.filter(day => day.calls > 0 && day.date <= today).map(day => day.date).sort()
   const year = active.filter(date => date.startsWith(`${yearOf(now)}-`))
   const month = toDateString(daysBefore(now, MONTH - 1))
   const dates = period === 'year' && year.length > 0 && spanOf(year) > MONTH ? year : active.filter(date => date >= month)
@@ -63,7 +71,7 @@ function recapDates(days: DailyEntry[], period: RecapPeriod, now: Date): string[
 }
 
 /// The recap there is to offer: the one of `year`, or of the last 30 days (`null`). Nothing where there is too little to look back on.
-export function recapOffer(days: DailyEntry[], now = new Date()): { year: number | null } | undefined {
+export function recapOffer(days: WorkDay[], now = new Date()): { year: number | null } | undefined {
   const { length } = recapDates(days, 'year', now)
   return length < WEEK ? undefined : { year: length > MONTH ? yearOf(now) : null }
 }
@@ -278,16 +286,28 @@ function toolsOf(days: DailyEntry[]): RecapData['facts']['tools'] {
 /**
  * Everything the recap page shows about one person. Days, models, tools and edits come from the saved daily totals,
  * which outlive the session files; the rest can only be counted in sessions that still exist.
+ * `others` are the days of other computers. Tools, edits, hours and merges are not known of them, so those are left
+ * out unless nearly all of the work was here. The most helpers at once and the longest word are records either way.
  * Null when there was no usage.
  */
-export function buildRecap(days: DailyEntry[], projects: ProjectSummary[], period: RecapPeriod, now = new Date()): RecapData | null {
-  const dates = recapDates(days, period, now)
+export function buildRecap(days: DailyEntry[], projects: ProjectSummary[], period: RecapPeriod, now = new Date(), others: OtherDay[] = []): RecapData | null {
+  const dates = recapDates([...days, ...others], period, now)
   if (dates.length === 0) return null
   const inRecap = new Set(dates)
   const entries = new Map(days.filter(day => inRecap.has(day.date)).map(day => [day.date, day]))
   const steps = dates.map(date => entries.get(date)?.calls ?? 0)
   const models = dates.map(date => modelsOf(entries.get(date)))
+  for (const { date, calls, topModels } of others) {
+    const day = dates.indexOf(date)
+    if (day < 0) continue
+    steps[day]! += calls
+    for (const { name, calls } of topModels) add(models[day]!, publicModel(name), calls)
+    const unnamed = calls - sum(topModels.map(model => model.calls))
+    if (unnamed > 0) add(models[day]!, OTHERS, unnamed)
+  }
   const total = sum(steps)
+  const isHere = sum([...entries.values()].map(day => day.calls)) >= total * NEARLY_ALL
+  const known = isHere ? [...entries.values()] : []
   const last = dates.at(-1)!
 
   const lastOff = steps.lastIndexOf(0)
@@ -301,7 +321,6 @@ export function buildRecap(days: DailyEntry[], projects: ProjectSummary[], perio
   const { conversations, hours, hoursOfDay, commands } = readSessions(projects, inRecap)
   const everyone = [...conversations.values()]
   const helpers = mostHelpers(everyone.filter(({ helper }) => helper))
-  const roundDays = [...hoursOfDay].filter(([, seen]) => seen.size === 24).map(([date]) => date).sort()
   const word = longestWord(conversations)
 
   const merged = new Map<string, number>()
@@ -309,6 +328,12 @@ export function buildRecap(days: DailyEntry[], projects: ProjectSummary[], perio
     const date = mergedAt && toDateString(new Date(mergedAt))
     if (date && inRecap.has(date)) add(merged, date)
   }
+  if (!isHere) {
+    hours.fill(0)
+    hoursOfDay.clear()
+    merged.clear()
+  }
+  const roundDays = [...hoursOfDay].filter(([, seen]) => seen.size === 24).map(([date]) => date).sort()
   const [bestMerge] = ranked(merged)
   const isWeekend = (date: string) => [0, 6].includes(new Date(date).getUTCDay())
 
@@ -327,18 +352,18 @@ export function buildRecap(days: DailyEntry[], projects: ProjectSummary[], perio
       helpers: helpers.n,
       merged: sum(merged.values()),
       bestMerge: bestMerge ? { date: bestMerge[0], n: bestMerge[1] } : null,
-      commands,
+      commands: isHere ? commands : 0,
       round: roundDays.length,
       weekend: sum(steps.filter((_, i) => isWeekend(dates[i]!))) / total,
       oneWord: word?.steps ?? 0,
       ...(word ? { word } : {}),
-      tools: toolsOf([...entries.values()]),
+      tools: toolsOf(known),
       peak: hours.some(Boolean) ? hours.indexOf(Math.max(...hours)) : -1,
-      edits: sum([...entries.values()].map(day => day.editTurns)),
-      firstTime: sum([...entries.values()].map(day => day.oneShotTurns)),
+      edits: sum(known.map(day => day.editTurns)),
+      firstTime: sum(known.map(day => day.oneShotTurns)),
       model,
       modelDays: models.filter(day => day.has(model)).length,
-      boss: bossOf(everyone, daysBefore(new Date(`${last}T00:00`), MONTH - 1).getTime()),
+      boss: isHere ? bossOf(everyone, daysBefore(new Date(`${last}T00:00`), MONTH - 1).getTime()) : undefined,
       ...(isCurrent && lastOff >= 0 && streak >= 7 ? { lastOff: dates[lastOff]! } : {}),
     },
   }
