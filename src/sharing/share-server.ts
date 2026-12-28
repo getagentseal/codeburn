@@ -1,3 +1,5 @@
+import { gzip } from 'node:zlib'
+import { promisify } from 'node:util'
 import { createServer, type Server } from 'https'
 import type { IncomingMessage, ServerResponse } from 'http'
 import type { TLSSocket } from 'tls'
@@ -16,6 +18,7 @@ export type ShareServerOptions = {
   identity: Identity
   peers: PeerStore
   getUsage: (query: UsageQuery) => Promise<unknown>
+  sync?: (id:string, token:string, body:unknown) => Promise<unknown>
   // Called after a successful pairing so the caller can persist the peer list.
   onPaired?: () => void
   // Enables the interactive approve flow (POST /api/peer/pair-request): return
@@ -163,12 +166,27 @@ export class ShareServer {
       return
     }
 
-    if (url.pathname === '/api/usage' && req.method === 'GET') {
+    const syncing = url.pathname === '/api/sync/v1' && req.method === 'POST'
+    if (syncing || (url.pathname === '/api/usage' && req.method === 'GET')) {
       const clientFp = this.clientFingerprint(req)
       const token = (req.headers['authorization'] ?? '').replace(/^Bearer\s+/i, '')
       if (!clientFp || !token || !this.opts.peers.authorize(token, clientFp)) {
         json(401, { error: 'unauthorized' })
         return
+      }
+      if (syncing) {
+        if (!this.opts.sync) return json(404, { error: 'Sync unavailable' })
+        try {
+          const result = await this.opts.sync(clientFp, token, safeJson(await readBody(req)))
+          if (!this.opts.peers.authorize(token, clientFp)) return json(401, { error: 'Unauthorized' })
+          if (req.headers['accept-encoding'] === 'gzip') {
+            const wire = await promisify(gzip)(JSON.stringify(result), { level: 3 })
+            res.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'gzip' })
+            res.end(wire)
+            return
+          }
+          return json(200, result)
+        } catch { return json(503, { error: 'Sync unavailable' }) }
       }
       const payload = await this.opts.getUsage({
         period: url.searchParams.get('period') ?? undefined,

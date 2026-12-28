@@ -1,0 +1,28 @@
+.cb-monthly .cb-columns.grouped .cb-column > div {
+  flex-direction: row;
+  align-items: end;
+  width: 72%;
+  max-width: 52px;
+  gap: 5%;
+}
+.cb-monthly .cb-columns.grouped .cb-column > div i {
+  flex: 1 1 0;
+  border: none;
+  border-radius: var(--radius-bar) var(--radius-bar) 0 0;
+}
+.cb-month-focus {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  border-top: 1px solid var(--rule);
+  margin-top: 16px;
+  padding-top: 14px;
+  gap: 10px 24px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.cb-month-focus h3 {
+  grid-column: 1/-1;
+}
+.cb-month-focus p {
+  margin-top: 4px;
+}

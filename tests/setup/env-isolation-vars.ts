@@ -21,6 +21,7 @@ export const REDIRECTED = [
 ] as const
 
 export const CLEARED = [
+  'CODEBURN_SHARING_DIR',
   // Provider session-discovery dirs
   'AMP_DATA_DIR',
   'CLAUDE_CONFIG_DIR',

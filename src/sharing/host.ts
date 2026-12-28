@@ -1,3 +1,4 @@
+import type { DailyHistoryEntry } from '../menubar-json.js'
 import { hello, pair, pairRequest, fetchUsage } from './client.js'
 import { loadOrCreateIdentity } from './identity.js'
 import { pairingCode } from './pairing.js'
@@ -21,7 +22,7 @@ export type { CombinedUsage, DeviceSummary } from '../menubar-json.js'
 type DevicePayload = {
   current?: { cost?: number; estimatedCostUSD?: number; calls?: number; sessions?: number; listedSessions?: number; inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number }
   history?: {
-    daily?: Array<{ date?: string; cost?: number; calls?: number; inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number; topModels?: Array<{ name: string; calls: number }> }>
+    daily?: Array<{ date?: string; cost?: number; savingsUSD?: number; calls?: number; inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number; topModels?: Array<{ name: string; calls: number }> }>
     timeline?: { points?: Array<{ timestamp: string; cost: number }> }
   }
 }
@@ -32,6 +33,7 @@ type SummaryWindow = {
 }
 
 export type DeviceUsage = {
+  cachedAt?: number
   id: string // stable unique id (cert fingerprint for remotes, 'local' for this device)
   name: string
   local: boolean
@@ -82,6 +84,7 @@ function summarizeOneDevice(d: DeviceUsage, window?: SummaryWindow): DeviceSumma
     id: d.id,
     name: d.name,
     local: d.local,
+    ...(d.cachedAt ? {cachedAt:d.cachedAt} : {}),
     cost: num(cur?.cost),
     calls: num(cur?.calls),
     sessions: num(cur?.sessions),
@@ -93,6 +96,28 @@ function summarizeOneDevice(d: DeviceUsage, window?: SummaryWindow): DeviceSumma
     ...(cur?.listedSessions === undefined ? {} : { listedSessions: cur.listedSessions }),
     ...(cur?.estimatedCostUSD ? { estimatedCostUSD: cur.estimatedCostUSD } : {}),
   }
+}
+
+export function combinedDaily(results: DeviceUsage[]): DailyHistoryEntry[] {
+  const days = new Map<string, DailyHistoryEntry>()
+  for (const device of results) {
+    const daily = device.payload?.history?.daily
+    if (device.error !== undefined || !Array.isArray(daily)) continue
+    for (const day of daily) {
+      const date = day?.date
+      if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) continue
+      const sum: DailyHistoryEntry = days.get(date) ?? {
+        date, cost: 0, calls: 0, savingsUSD: 0, inputTokens: 0, outputTokens: 0,
+        cacheReadTokens: 0, cacheWriteTokens: 0, topModels: [],
+      }
+      for (const key of ['cost', 'calls', 'savingsUSD', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'] as const) {
+        const value = day[key]
+        if (typeof value === 'number' && Number.isFinite(value)) sum[key] += value
+      }
+      days.set(date, sum)
+    }
+  }
+  return [...days.values()].sort((a, b) => a.date.localeCompare(b.date))
 }
 
 export function summarizeDeviceUsage(results: DeviceUsage[], window?: SummaryWindow): CombinedUsage {
@@ -203,9 +228,33 @@ export async function pullDevices(
         // Re-sanitize on receipt: do not trust the sender to have stripped its
         // own project names/sessions (it may run an older build). Belt and
         // suspenders alongside the sender-side sanitize.
-        if (res.status === 200) return { id: r.fingerprint, name: r.name, local: false, payload: sanitizeForSharing(res.json as MenubarPayload) }
+        if (res.status === 200) {
+          const payload = sanitizeForSharing(res.json as MenubarPayload)
+          // Extend a rolling history backwards, without counting overlapping dates twice.
+          if (payload.history?.daily?.length) {
+            const { offlineUsage } = await import('./sync.js')
+            const stored = await offlineUsage(dir, r, query).catch(() => undefined)
+            const first = payload.history.daily[0]!.date
+            const past = stored?.payload.history.daily.filter(day => day.date < first)
+            if (past?.length) payload.history.daily = [...past, ...payload.history.daily]
+          }
+          if (!payload.history?.daily?.length && !payload.current?.calls && !payload.current?.cost) {
+            const {offlineUsage}=await import('./sync.js')
+            const stored=await offlineUsage(dir,r,query).catch(()=>undefined)
+            if(stored)return {id:r.fingerprint,name:r.name,local:false,...stored}
+          }
+          return { id: r.fingerprint, name: r.name, local: false, payload }
+        }
+        if (res.status>=500) throw new Error('HTTP '+res.status)
+        if (res.status===401 || res.status===403) {
+          const {unpairSync}=await import('./sync.js')
+          await unpairSync(dir,r.fingerprint)
+        }
         return { id: r.fingerprint, name: r.name, local: false, error: res.status === 401 ? 'not authorized (re-pair?)' : `HTTP ${res.status}` }
       } catch (e) {
+        const {offlineUsage}=await import('./sync.js')
+        const snapshot=await offlineUsage(dir,r,query).catch(()=>undefined)
+        if(snapshot) return {id:r.fingerprint,name:r.name,local:false,...snapshot}
         return { id: r.fingerprint, name: r.name, local: false, error: e instanceof Error ? e.message : String(e) }
       }
     }),

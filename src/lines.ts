@@ -60,7 +60,7 @@ export function linesRange(now = new Date()): DateRange {
   return { start: new Date(now.getFullYear(), now.getMonth() - MONTHS + 1, 1), end: new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999) }
 }
 
-export async function computeLines(range: DateRange, provider = 'all', include: string[] = [], exclude: string[] = [], now = new Date(), readingMs = READING_MS): Promise<LinesReport> {
+export async function computeLines(range: DateRange, provider = 'all', include: string[] = [], exclude: string[] = [], now = new Date(), readingMs = READING_MS, onVerdict?: Parameters<typeof computeYield>[5], onCommit?: (month: string, sha: string) => void): Promise<LinesReport> {
   // A line belongs to the commit that had it first, and that can be older than the days asked for.
   // So the same commits are looked at whatever is asked, and only the answer is cut to those days.
   const year = linesRange(now)
@@ -70,7 +70,7 @@ export async function computeLines(range: DateRange, provider = 'all', include: 
   const isProject = makeProjectFilter(include, exclude), readers = readersOf(provider)
   // Everything is found and handed over whatever is asked, so that the parts add up to the whole.
   const isWanted = (whom: Whom) => (provider === 'all' || readers.includes(whom.provider)) && isProject(whom)
-  const { entries, unnamed, seen } = await creditsOf(whole)
+  const { entries, unnamed, seen } = await creditsOf(whole, onVerdict)
   await reportUnmatchedProjectPatterns(seen, include, exclude, () => cachedProjectIdentitiesForRange(whole))
   const known = new Map(strongest(entries, ({ sha }) => sha).map(entry => [entry.sha, entry]))
 
@@ -151,6 +151,7 @@ export async function computeLines(range: DateRange, provider = 'all', include: 
     if (added === 0) continue
     const date = new Date(at)
     const month = report.months[(date.getFullYear() - first.getFullYear()) * 12 + date.getMonth() - first.getMonth()]!
+    if (!counted.has(version)) onCommit?.(month.month, sha)
     for (const count of [report, month, report.byEvidence[known.get(sha)!.route]]) {
       if (!counted.has(version)) count.commits++
       count.added += added
@@ -209,13 +210,16 @@ function projectsOf(places: readonly Project[]): Project[] {
 }
 
 /** The commits sessions are credited with, those that earlier runs found among them; the sessions whose commits can't be named, each with its helpers; and every project there is. */
-async function creditsOf(whole: DateRange): Promise<{ entries: Known[]; unnamed: Member[][]; seen: Whom[] }> {
+async function creditsOf(whole: DateRange, onVerdict?: Parameters<typeof computeYield>[5]): Promise<{ entries: Known[]; unnamed: Member[][]; seen: Whom[] }> {
   const found: Known[] = []
   const families = new Map<string, Member[]>()
   const whom = (session: SessionSummary, projectPath: string): Whom => ({ provider: inferSessionProvider(session), project: session.project, projectPath })
   await computeYield(whole, 'all', [], [], ({ commit, route, repo, session, projectPath }) => found.push({
     sha: commit.sha, repo, at: commit.timestamp.getTime(), route, ...whom(session, projectPath), session: session.sessionId, parts: [],
-  }), (family, verdict, session, projectPath) => families.set(family, [...(families.get(family) ?? []), { verdict, session, ...whom(session, projectPath) }]))
+  }), (family, verdict, session, projectPath) => {
+    onVerdict?.(family, verdict, session, projectPath)
+    families.set(family, [...(families.get(family) ?? []), { verdict, session, ...whom(session, projectPath) }])
+  })
   // Tools delete old sessions, and git what no branch has. What an earlier run found still holds.
   const saved = readCredits()
   const parts = new Map(saved.map(({ sha, parts }) => [sha, parts]))

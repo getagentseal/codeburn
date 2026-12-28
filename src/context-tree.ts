@@ -536,6 +536,13 @@ function newestFirst(refs: Array<SessionRef | null>): SessionRef[] {
   return refs.filter((r): r is SessionRef => r !== null).sort((a, b) => b.mtimeMs - a.mtimeMs)
 }
 
+export async function listSyncSessions(): Promise<SessionRef[]> {
+  const refs: SessionRef[] = []
+  const files = await listSessionFiles()
+  for (let i=0;i<files.length;i+=48) refs.push(...newestFirst(await Promise.all(files.slice(i,i+48).map(statRef))))
+  return newestFirst(refs)
+}
+
 export async function listRecentSessions(limit = 15): Promise<SessionRef[]> {
   const files = await listSessionFiles()
   return Promise.all(newestFirst(await Promise.all(files.map(statRef))).slice(0, limit).map(withProject))

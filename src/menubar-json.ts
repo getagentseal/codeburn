@@ -210,6 +210,7 @@ export type LocalModelSavings = {
 }
 
 export type DeviceSummary = {
+  cachedAt?: number
   id: string
   name: string
   local: boolean
@@ -237,8 +238,10 @@ export type JointChart = Pick<OverviewBlock, 'bucket' | 'buckets' | 'firstDay' |
 }
 
 export type CombinedUsage = {
+  synced?: Awaited<ReturnType<typeof import('./sharing/overview.js').savedSummary>>
   perDevice: DeviceSummary[]
   /// Only beside an `overview`, and with more than one computer. So is the recap of all of them, when there is one to offer.
+  daily?: DailyHistoryEntry[]
   chart?: JointChart
   recap?: MenubarPayload['recap']
   combined: {

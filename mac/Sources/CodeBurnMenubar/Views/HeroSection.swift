@@ -92,7 +92,9 @@ struct HeroSection: View {
 
     private var heroText: String {
         if store.displayMetric == .tokens || store.displayMetric == .totalTokens {
-            let total = Double(totals.totalTokens)
+            let synced = combinedUsage?.synced
+            let inclusive = synced?.aligned == true ? synced?.tokens : combinedUsage?.combined.totalTokens
+            let total = Double(store.displayMetric == .totalTokens ? inclusive ?? totals.totalTokens : totals.totalTokens)
             if total >= 1_000_000_000 { return String(format: "%.2fB tok", total / 1_000_000_000) }
             if total >= 1_000_000 { return String(format: "%.1fM tok", total / 1_000_000) }
             if total >= 1_000 { return String(format: "%.0fK tok", total / 1_000) }
@@ -247,6 +249,12 @@ struct HeroTotals: Equatable {
     }
 
     init(payload: MenubarPayload, activeScope: MenubarScope) {
+        if activeScope == .combined, let saved = payload.combined?.synced, saved.aligned == true,
+           let input = saved.inputTokens, let output = saved.outputTokens {
+            self.init(cost: saved.cost, calls: saved.calls, sessions: saved.sessions, inputTokens: input,
+                      outputTokens: output, totalTokens: input + output)
+            return
+        }
         if activeScope == .combined, let combined = payload.combined?.combined {
             // Keep the numeric wire sum for compatibility. Combined-scope UI
             // must not present it as a unique or lower-bound count.
@@ -321,11 +329,14 @@ private struct DeviceRows: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if let synced = usage.synced {
+                SourceRow(icon: .device, name: L("Synced incl. cache") + " · " + Date(timeIntervalSince1970: synced.oldest / 1000).formatted(date: .numeric, time: .shortened), note: synced.tokens.asShortTokens(), value: synced.cost.asShortCurrency())
+            }
             ForEach(usage.perDevice, id: \.id) { device in
                 SourceRow(
                     icon: .device,
                     name: device.local ? L("%@ · local", device.name) : device.name,
-                    note: device.error == nil ? (device.inputTokens + device.outputTokens).asShortTokens() : nil,
+                    note: device.error == nil ? device.totalTokens.asShortTokens() : nil,
                     value: device.error == nil ? device.cost.asShortCurrency() : nil
                 )
             }

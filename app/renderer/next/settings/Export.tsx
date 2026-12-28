@@ -1,3 +1,5 @@
+import { SyncExport } from '../sync/SyncExport'
+import { say } from '../sync/labels'
 import { useState } from 'react'
 
 import { usePolled } from '../../hooks/usePolled'
@@ -39,7 +41,9 @@ export function ExportPart({ period, refreshToken }: { period: Period; refreshTo
   }
 
   return (
+    <>
     <Card title={t('next.settings.export.title')} hint={t('next.settings.export.hint')}>
+      {codeburn.deviceSync && <p className="cb-hint">{say('This export uses local data.', 'Cet export utilise les données locales.')}</p>}
       <Row name={t('settings.export.formatLabel')} hint={t(`next.settings.export.${format}`)}>
         <Segments label={t('settings.export.formatLabel')} options={[{ value: 'csv' as Format, label: 'CSV' }, { value: 'json' as Format, label: 'JSON' }]} value={format} onChange={setFormat} />
       </Row>
@@ -57,5 +61,7 @@ export function ExportPart({ period, refreshToken }: { period: Period; refreshTo
       </div>
       <Failure failed={change.failed} />
     </Card>
+    {codeburn.deviceSync && <SyncExport period={period} refreshToken={refreshToken} />}
+    </>
   )
 }

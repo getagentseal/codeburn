@@ -962,6 +962,24 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
       ...projectArgs(),
       ...rangeArgs(vRange(range)), ...configSourceArgs(vConfigSource(configSource)),
     ], 3),
+    'codeburn:deviceSync': async (...args) => {
+      const answer = await run((action: string, id = 'all', choice?: string) => {
+      if (!['status', 'report', 'pull', 'refresh', 'quick', 'send', 'receive', 'clear', 'pause', 'resume','messages'].includes(action)) throw new CliError('bad-args', 'Invalid sync action')
+      const all = id === 'all' && ['status', 'report', 'pull', 'refresh', 'quick'].includes(action)
+      if (!all && (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id))) throw new CliError('bad-args', 'Invalid computer')
+      if(action==='messages'){
+        if(typeof choice!=='string'||!/^[a-f0-9]{64}(?::[0-9]{1,12})?$/.test(choice))throw new CliError('bad-args','Invalid session')
+        return ['device-sync',action,id,choice]
+      }
+      if (action === 'send' || action === 'receive') {
+        if (typeof choice !== 'string' || !/^[a-z,]{1,256}$/.test(choice)) throw new CliError('bad-args', 'Invalid categories')
+        return ['device-sync', action, id, choice]
+      }
+      if (action === 'report') return ['device-sync', action, id, 'stream']
+      return ['device-sync', action, id]
+    }, undefined, { onStderr: makeProgressReader(event => { if ((event as { provider?: string }).provider === 'device-sync') emitProgress(event) }) })(...args)
+      return answer
+    },
     'codeburn:getDevices': run((period: string) => ['devices', '--format', 'json', '--period', vPeriod(period)]),
     'codeburn:getDevicesScan': run(() => ['devices', 'scan', '--format', 'json']),
     'codeburn:getShareStatus': run(() => ['share', 'status', '--format', 'json']),

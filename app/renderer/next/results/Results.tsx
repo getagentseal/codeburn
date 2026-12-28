@@ -1,3 +1,5 @@
+import { useRemote } from '../sync/native'
+import { say } from '../sync/labels'
 import { cliErrorDisplay } from '../../components/CliErrorPanel'
 import { usePolled } from '../../hooks/usePolled'
 import { t } from '../../i18n'
@@ -30,6 +32,7 @@ export type ResultsProps = { period: Period; refreshToken?: number; ready?: bool
 export function ResultsPage({ period, refreshToken = 0, ready = true, filtered = false, onNavigate }: ResultsProps) {
   const { data, error, refresh } = useResults(refreshToken, ready)
   const lines = useLinesCheck()
+  const combined = useRemote().some(p => !p.local && p.categories.includes('git') && p.days.some(d => d.rows.some(r => r.kind==='git' && r.analysis)))
   // The same reads as on the Plans page, so that both say the same.
   const amounts = usePolled<StatusJson>(() => codeburn.getPlans(period), [period, refreshToken], { enabled: ready, memoKey: reportMemoKey('plans', period) })
   const status = amounts.data
@@ -42,12 +45,12 @@ export function ResultsPage({ period, refreshToken = 0, ready = true, filtered =
   const why = looks === 'failed' ? t('next.results.plans.unread') : !status ? t('next.plans.money.failed') : t(!worth.length ? 'next.results.plans.without' : worth.some(row => row.missing === 'price') ? 'next.results.plans.priceless' : 'next.results.plans.idle')
   const pulls = data?.pullRequests ?? null, merged = mergedOf(pulls && addsUp(pulls) ? pulls.rows : [], now)
   const reading = data?.hydration?.complete === false
-  const figures = figuresOf(lines, merged.months, did, now)
-  const nothing = data && !data.used && !reading
+  const figures = figuresOf(lines, merged.months, did, now, combined)
+  const nothing = !combined && data && !data.used && !reading
 
   return (
     <>
-      <Bar title={t('next.results.name')} sub={t(filtered ? 'next.results.covers.filtered' : 'next.results.covers')} />
+      <Bar title={t('next.results.name')} sub={combined ? say('Git activity across computers', 'Activité Git sur les ordinateurs') : t(filtered ? 'next.results.covers.filtered' : 'next.results.covers')} />
       <div className={motionClass('body', 'section-fade')}>
         <Page>
           {nothing ? <header><p className="cb-lead">{t('next.over.nothing.ever')}</p></header> : <>
@@ -67,11 +70,11 @@ export function ResultsPage({ period, refreshToken = 0, ready = true, filtered =
   )
 }
 
-function figuresOf({ report, at }: LinesCheck, months: Merged[], did: Did | null, now: number): Figure[] {
+function figuresOf({ report, at }: LinesCheck, months: Merged[], did: Did | null, now: number, combined: boolean): Figure[] {
   const figures: Figure[] = [], month = monthOf(now)
   if (report?.added) {
     const { added, present } = report
-    figures.push({ name: t('next.results.figures.lines'), value: percentText(present / added), note: t('next.results.figures.lines.note', { left: whole(present), all: whole(added), when: asOfText(at) }) })
+    figures.push({ name: t('next.results.figures.lines') + (combined ? ' · ' + say('This computer','Cet ordinateur') : ''), value: percentText(present / added), note: t('next.results.figures.lines.note', { left: whole(present), all: whole(added), when: asOfText(at) }) })
   }
   const last = months.findLast(one => one.cost !== null), here = months.at(-1), before = months.at(-2)
   if (last) figures.push({ name: t('next.results.figures.cost'), value: moneyText(last.cost!, last.guess), note: t('next.results.figures.cost.note', { month: monthName(last.month) }) })

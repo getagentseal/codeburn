@@ -90,7 +90,15 @@ function topsOf(sessions: SessionSummary[]): (helper: SessionSummary) => string 
   return topOf
 }
 
+type Measure = (session: SessionSummary, turn: ClassifiedTurn, lead: string, cost: number | null, estimated: number) => void
+export function measurePrompts(projects: ProjectSummary[], visit: Measure) {
+  collectPrompts(projects, '', '', visit)
+}
+
 export function comparePrompts(projects: ProjectSummary[], modelA: string, modelB: string): ComparePrompts {
+  return collectPrompts(projects, modelA, modelB)
+}
+function collectPrompts(projects: ProjectSummary[], modelA: string, modelB: string, visit?: Measure): ComparePrompts {
   const kinds = { a: new Map<string, Held>(), b: new Map<string, Held>() }
   const sessions = { a: [] as PromptSession[], b: [] as PromptSession[] }
   const merged = mergeProjectSplits(projects), all = merged.flatMap(project => project.sessions), promptOf = startsOf(all)
@@ -109,7 +117,7 @@ export function comparePrompts(projects: ProjectSummary[], modelA: string, model
     for (const [i, turn] of session.turns.entries()) {
       if (!isBehavioralTurn(turn)) continue
       const lead = turn.assistantCalls.find(call => call.model !== '<synthetic>')?.model
-      const side = lead === modelA ? 'a' : lead === modelB ? 'b' : null
+      const side = visit || lead === modelA ? 'a' : lead === modelB ? 'b' : null
       if (!side || !lead) continue
       compared.add(idOf(session))
       let held = kinds[side].get(turn.category)
@@ -118,10 +126,12 @@ export function comparePrompts(projects: ProjectSummary[], modelA: string, model
       // The rest of a prompt that went on in another folder.
       for (let next = i + 1; session.turns[next]?.projectContinuation && session.turns[next]!.timestamp === turn.timestamp; next++) calls.push(...session.turns[next]!.assistantCalls)
       const cost = calls.reduce((sum, call) => sum + call.costUSD, 0)
-      if (calls.some(hasNoPrice) || (!(cost > 0) && !isExpectedFreeModel(lead))) { held.unpriced++; continue }
+      const estimated = calls.reduce((sum, call) => sum + (call.isEstimated ? call.estimatedCostUSD ?? call.costUSD : 0), 0)
+      const unknown = calls.some(hasNoPrice) || (!(cost > 0) && !isExpectedFreeModel(lead))
+      if (visit) { visit(session, turn, lead, unknown ? null : cost, estimated); continue }
+      if (unknown) { held.unpriced++; continue }
       const row = rows[side] ??= { sessionId: session.sessionId, provider: sessionTool(session), project: session.project || project.project, place: spendProjectIdentity(project).label, startedAt: session.firstTimestamp, prompts: 0, cost: 0, estimated: 0 }
       row.prompts++
-      const estimated = calls.reduce((sum, call) => sum + (call.isEstimated ? call.estimatedCostUSD ?? call.costUSD : 0), 0)
       row.cost += cost
       row.estimated += estimated
       held.estimated += estimated

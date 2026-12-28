@@ -37,7 +37,7 @@ import { runWebDashboard } from './web-dashboard.js'
 import { homedir, hostname } from 'os'
 import { assertShareHost } from './sharing/share-host.js'
 import { runShareServer } from './sharing/share-run.js'
-import { addRemote, linkRemote, pullDevices, renderDevices, summarizeDeviceUsage } from './sharing/host.js'
+import { addRemote, combinedDaily, linkRemote, pullDevices, renderDevices, summarizeDeviceUsage } from './sharing/host.js'
 import { jointChart } from './sharing/joint.js'
 import { browse } from './sharing/discovery.js'
 import { promptChoice } from './sharing/prompt.js'
@@ -1046,6 +1046,59 @@ program
   })
 
 program
+  .command('device-sync [action] [id] [categories] [account]')
+  .description('Paired usage sync: status, send/receive <fingerprint> <essential|advanced|complete|off|comma-separated categories>, quick [fingerprint] (statistics), pull [fingerprint] (full history), pause/resume <fingerprint>, report, summary [period], analyze [git|archive|all], watch, background, maintain, export [provider] [project] [account], messages <fingerprint> <session key>, clear <fingerprint>')
+  .action(async (action = 'status', id = 'all', categories = '', account?:string) => {
+    const { syncCommand, readText } = await import('./sharing/sync.js')
+    if (action === 'messages') {
+      const [key, page] = categories.split(':')
+      console.log(JSON.stringify(await readText(getSharingDir(), id, key, page === undefined ? undefined : Number(page))))
+      return
+    }
+    if (action === 'analyze') {
+      if(!['all','archive','git'].includes(id))throw Error('Use git, archive or all')
+      const {analyze}=await import('./sharing/analysis.js')
+      const done=[]
+      for(const kind of ['archive','git'] as const)if(id==='all'||id===kind)done.push(await analyze(kind))
+      console.log(JSON.stringify(done))
+      return
+    }
+    if(action==='watch'){
+      const {watch}=await import('./sharing/background.js')
+      await watch()
+      return
+    }
+    if(action==='background'||action==='maintain'){
+      const jobs=await import('./sharing/background.js')
+      console.log(JSON.stringify(await jobs[action as 'background'|'maintain']()))
+      return
+    }
+    if(action==='summary'){
+      const {savedSummary}=await import('./sharing/overview.js')
+      const {range}=getDateRange(id==='all'?'lifetime':id)
+      console.log(JSON.stringify(await savedSummary({from:toDateString(range.start),to:toDateString(range.end)},categories||'all')??null))
+      return
+    }
+    if (action === 'export') {
+      const { exportReports } = await import('./sharing/sync-view.js')
+      const reports = await syncCommand('report', 'all', '') as import('./sharing/sync-types.js').Report[]
+      console.log(JSON.stringify(exportReports(reports, id, categories==='all'?undefined:categories || undefined,account)))
+      return
+    }
+    const data = await syncCommand(action, id, categories)
+    if (action === 'report' && categories === 'stream') {
+      const { streamReports } = await import('./sharing/stream.js')
+      await streamReports(data as import('./sharing/sync-types.js').Report[], process.stdout)
+      return
+    }
+    const payload = JSON.stringify(data)
+    if (action === 'report' && categories === 'packed') {
+      const { gzipSync } = await import('node:zlib')
+      console.log(JSON.stringify({ gzip: gzipSync(payload, { level: 3 }).toString('base64') }))
+    } else console.log(payload)
+  })
+
+program
   .command('devices [action] [target]')
   .description('Combined usage across your devices. Actions: scan | add (find nearby & pair) | add <host> --pin <pin> (manual) | rm <name>. Supports --format json for read-only output and scan.')
   .option('--pin <pin>', 'Pairing PIN shown on the device you are adding')
@@ -1121,6 +1174,8 @@ program
       const remotes = await loadRemotes()
       const next = remotes.filter((r) => r.name !== target && `${r.host}:${r.port}` !== target)
       await saveRemotes(next)
+      const { unpairSync } = await import('./sharing/sync.js')
+      for (const removed of remotes.filter(r => !next.includes(r))) await unpairSync(getSharingDir(), removed.fingerprint)
       console.log(`\n  Removed ${remotes.length - next.length} device(s).\n`)
       return
     }
@@ -1524,6 +1579,11 @@ program
             start: toDateString(periodInfo.range.start),
             end: toDateString(periodInfo.range.end),
           })
+          if(results.length>1){
+            const saved=await import('./sharing/overview.js').then(m=>m.savedSummary({from:toDateString(periodInfo.range.start),to:toDateString(periodInfo.range.end)},'all',undefined,results)).catch(()=>undefined)
+            if(saved)payload.combined.synced=saved
+          }
+          if (payload.combined.combined.reachableCount > 1) payload.combined.daily = combinedDaily(results)
           if (payload.overview && results.length > 1) {
             const chart = payload.combined.chart = jointChart(results, payload.overview)
             // The days here reach back a year, but this computer may know more of its own.

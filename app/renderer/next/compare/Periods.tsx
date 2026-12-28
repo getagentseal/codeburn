@@ -1,3 +1,5 @@
+import {useRemote} from '../sync/native'
+import {periodsOf,periodSessions} from '../sync/reports'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { cliErrorDisplay, CliErrorPanel } from '../../components/CliErrorPanel'
@@ -56,11 +58,13 @@ export function PeriodsView({ tabs, provider, account, refreshToken, ready, dail
     [before.from, before.to, now.from, now.to, provider, account, refreshToken],
     { enabled: ready, memoKey },
   )
-  const { data, error } = report
+  const { error } = report
+  const peers=useRemote()
+  const data=report.data&&periodsOf(report.data,peers)
   const bar = <div className="cb-compare-bar">{tabs}<Days choice={choice} daily={daily} onChange={setChoice} /></div>
 
   if (!data) return (
-    <Page>
+    <Page comparison={{before,now}}>
       <header>{bar}</header>
       {error ? <CliErrorPanel error={error} subject={t('compare.periodCompare.subject')} /> : <><Ghost label={t('next.over.loading')} /><Ghost wide="three" label={t('next.over.loading')} /><Ghost wide="three" label={t('next.over.loading')} /></>}
     </Page>
@@ -68,12 +72,12 @@ export function PeriodsView({ tabs, provider, account, refreshToken, ready, dail
   const basis = basisOf(data, localDateKey(new Date(report.lastSuccessAt ?? polledMemoSavedAt(memoKey) ?? Date.now()))), used = data.totals.A.calls + data.totals.B.calls > 0 || data.totals.A.cost + data.totals.B.cost > 0
   const failed = error && <Stale error={error} />
   if (!used) return (
-    <Page>
+    <Page comparison={{before,now}}>
       <header>{bar}<p className="cb-lead">{t(filtered ? 'next.compare.neither.filtered' : 'next.compare.neither')}</p>{covers}<Notes basis={basis} firstDay={data.firstDay} />{failed}</header>
     </Page>
   )
   return (
-    <Page>
+    <Page comparison={{before,now}}>
       <header>{bar}<Figures report={data} basis={basis} />{covers}<Notes basis={basis} firstDay={data.firstDay} />{failed}</header>
       <Reasons report={data} basis={basis} />
       <div className="cb-halves">
@@ -387,7 +391,8 @@ function Sessions({ by, row, name, basis, unpriced, provider, account, refreshTo
     { memoKey: reportMemoKey('periodcomparesessions-v2', 'week', provider, before, JSON.stringify([now.from, now.to, by, row.key, account])) },
   )
   const { data, error } = report
-  const list = [...data?.listed ?? data?.sessions ?? []].sort((x, y) => Math.max(y.costA, y.costB) - Math.max(x.costA, x.costB))
+  const synced=periodSessions(useRemote(),before,now,by,row.key)
+  const list = [...data?.listed ?? data?.sessions ?? [],...synced].sort((x, y) => Math.max(y.costA, y.costB) - Math.max(x.costA, x.costB))
   const counts = { was: list.filter(session => session.callsA > 0).length, is: list.filter(session => session.callsB > 0).length }
   const open = (half: Half) => onInspect(half.range, filtersFor(by, row))
   const amount = (session: typeof list[number], side: 'A' | 'B') => session[`cost${side}`] > 0 ? amountText(session[`cost${side}`], isEstimatedCost(session[`cost${side}`], session[`estimated${side}`]))

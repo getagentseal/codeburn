@@ -1,3 +1,4 @@
+import { SharedConversation } from '../sync/Conversation'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { cliErrorDisplay } from '../../components/CliErrorPanel'
@@ -89,7 +90,7 @@ function startView(reasons: Reason[]): View {
 
 export function SessionPage(props: SessionPageProps) {
   const { rows, toolName, workName, results, period, provider, range, onBack, onOpen } = props
-  const can = hasSessionView(props.row)
+  const can = !props.row.synced && hasSessionView(props.row)
   const row = useParts(props.row, period, provider, props.limit, range)
   const { why, error, reading, again } = useSteps(props.row, can)
   const steps = why && why.turns.length > 0 ? why : null
@@ -145,7 +146,11 @@ export function SessionPage(props: SessionPageProps) {
         <PromptChart why={steps} flagged={flagged} turn={view.turn} replaying={replay.on} onTurn={choose} />
         <Prompts why={steps} reasons={byTurn} view={view} onView={change} onTurn={choose} replaying={replay.on} box={box} jump={jump} />
       </>}
-      {(!can || (why && !steps)) && <Card title={t('next.sess.noSteps')} hint={t(can ? 'next.sess.noSteps.none' : row.isSidechain ? 'next.sess.noSteps.helper' : 'next.sess.noSteps.tool', { tool: toolName(row.provider) })} />}
+      {row.synced?.actions?.length ? <section><h3>{localeTag().startsWith('fr')?'Actions des outils':'Tool actions'}</h3>
+        <ul>{row.synced.actions.map(a=><li key={a.group+':'+a.name}>{a.group} · {a.name} × {a.count.toLocaleString(localeTag())}{a.cost>0?' · '+formatMoney(a.cost):''}</li>)}</ul>
+      </section> : null}
+      {row.synced && <SharedConversation key={row.synced.id+row.synced.key} source={row.synced} />}
+      {!row.synced && (!can || (why && !steps)) && <Card title={t('next.sess.noSteps')} hint={t(can ? 'next.sess.noSteps.none' : row.isSidechain ? 'next.sess.noSteps.helper' : 'next.sess.noSteps.tool', { tool: toolName(row.provider) })} />}
       <div className="cb-halves">
         <div>{room && <Room why={why} toolName={toolName(row.provider)} />}{pulls && <Pulls row={row} why={why} />}</div>
         <div><Facts row={row} rows={rows} why={why} results={results} workName={workName} onOpen={id => { const parents = rows.filter(one => one.sessionId === id), parent = parents.find(one => one.account === row.account) ?? parents[0]; if (parent) onOpen(sessionRowKey(parent)) }} /></div>

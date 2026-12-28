@@ -298,7 +298,12 @@ export async function runWebDashboard(opts: {
           return
         }
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-        res.end(JSON.stringify({ devices: results }))
+        const {range}=periodInfoFromQuery({period,from,to},opts.period)
+        const synced=results.length>1?await import('./sharing/overview.js').then(async m=>{
+          const {toDateString}=await import('./daily-cache.js')
+          return m.savedSummary({from:toDateString(range.start),to:toDateString(range.end)},provider,undefined,results)
+        }).catch(()=>undefined):undefined
+        res.end(JSON.stringify({ devices: results,synced }))
         return
       }
 

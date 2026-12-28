@@ -64,6 +64,10 @@ export class ShareController {
       identity,
       peers: this.peers,
       getUsage: this.getUsage,
+      sync: async (id, token, body) => {
+        const { serveSync } = await import('./sync.js')
+        return serveSync(this.dir, id, token, body, async (keys,quick) => (await import('./sync-source.js')).collect(keys,false,quick))
+      },
       onPaired: () => {
         if (this.peers) void savePeers(this.peers.list(), this.dir)
       },

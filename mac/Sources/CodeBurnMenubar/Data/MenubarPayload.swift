@@ -194,7 +194,20 @@ struct ClaudeConfigOption: Codable, Identifiable, Hashable, Sendable {
     let path: String
 }
 
+struct SavedUsage: Codable, Sendable {
+    let aligned: Bool?
+    let inputTokens: Int?
+    let outputTokens: Int?
+    let calls: Int
+    let tokens: Int
+    let sessions: Int
+    let linkedCalls: Int
+    let cost: Double
+    let oldest: Double
+}
+
 struct CombinedUsage: Codable, Sendable {
+    var synced: SavedUsage? = nil
     let perDevice: [CombinedDeviceUsage]
     let combined: CombinedUsageTotals
 }

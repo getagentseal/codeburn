@@ -70,6 +70,8 @@ const bridge = {
     ipcRenderer.on('codeburn:power', listener)
     return () => { ipcRenderer.removeListener('codeburn:power', listener) }
   },
+  syncMessages: (id: string, key: string, page = 0) => invoke('codeburn:deviceSync', 'messages', id, key + ':' + page),
+  deviceSync: (action:string,id?:string,choice?:string) => invoke('codeburn:deviceSync',action,id,choice),
   getDevices: (period: string) => invoke('codeburn:getDevices', period),
   getDevicesScan: () => invoke('codeburn:getDevicesScan'),
   getShareStatus: () => invoke('codeburn:getShareStatus'),

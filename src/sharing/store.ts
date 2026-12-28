@@ -17,7 +17,7 @@ export type RemoteDevice = {
 
 // Sharing state lives next to the main config file.
 export function getSharingDir(): string {
-  return join(dirname(getConfigFilePath()), 'sharing')
+  return process.env.CODEBURN_SHARING_DIR || join(dirname(getConfigFilePath()), 'sharing')
 }
 
 async function readJson<T>(path: string, fallback: T): Promise<T> {

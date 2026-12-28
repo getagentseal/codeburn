@@ -1,3 +1,7 @@
+import {hasObservations} from '../../../../src/sharing/sync-types'
+import {datesOf,useRemote} from '../sync/native'
+import {modelsOf,comparisonOf} from '../sync/reports'
+import {say} from '../sync/labels'
 import { useEffect, useMemo, useRef, type ReactNode } from 'react'
 
 import { CliErrorPanel } from '../../components/CliErrorPanel'
@@ -34,12 +38,18 @@ export function ModelsView({ tabs, period, provider, account, range, refreshToke
     { enabled: ready, memoKey: reportMemoKey('comparemodels', period, provider, range, account ?? '') },
   )
   const [chosen, setChosen] = useKept('pair', readPair)
-  const list = models.data ?? [], pair = pairOf(list, chosen)
-  const report = usePolled<CompareJsonReport>(
+  const peers=useRemote()
+  const list = modelsOf(models.data??[],peers,datesOf(period,range)), pair = pairOf(list, chosen)
+  const measured=peers.some(p=>!p.local&&hasObservations(p.categories))
+  const localPair = !!pair && [pair.a,pair.b].every(id=>models.data?.some(m=>m.model===id))
+  const local = usePolled<CompareJsonReport>(
     () => codeburn.getCompare(period, provider, pair!.a, pair!.b, range ?? undefined, account),
     [period, provider, account, pair?.a, pair?.b, range?.from, range?.to, refreshToken],
-    { enabled: ready && !!pair, memoKey: reportMemoKey('compare-v2', period, provider, range, `${pair?.a}|${pair?.b}|${account ?? ''}`) },
+    { enabled: ready && localPair, memoKey: reportMemoKey('compare-v2', period, provider, range, `${pair?.a}|${pair?.b}|${account ?? ''}`) },
   )
+  const report=pair&&peers.length&&(!localPair||local.data)
+    ? {...local,data:comparisonOf(localPair?local.data:null,list.find(m=>m.model===pair.a)!,list.find(m=>m.model===pair.b)!,peers,datesOf(period,range))}
+    :local
   // One event for each pair that was on screen.
   const told = useRef('')
   useEffect(() => {
@@ -78,6 +88,7 @@ export function ModelsView({ tabs, period, provider, account, range, refreshToke
     <Page>
       <header>
         {bar}
+        {peers.length>0&&<p className="cb-hint">{measured?say('Distributions use available measured prompts. Cohorts cover single-model edits with linked sessions.','Les distributions portent sur les prompts mesurés. Les cohortes couvrent les modifications liées à une session et à un seul modèle.'):say('Quality includes shared turns where available. Prompt distributions and matched cohorts use local logs.','La qualité inclut les échanges partagés disponibles. Les distributions par prompt et les cohortes utilisent les journaux locaux.')}</p>}
         <Figures report={report.data} names={names} workName={workName} />
         {covers}
         {error && <Stale error={error} />}
@@ -87,7 +98,7 @@ export function ModelsView({ tabs, period, provider, account, range, refreshToke
         <Measures report={report.data} names={names} />
       </div>
       {report.data.prompts && <Behind prompts={report.data.prompts} names={names} toolName={toolName} ways={ways} />}
-      <Alike key={`${pair.a}\0${pair.b}`} pair={pair} names={names} period={period} provider={provider} account={account} range={range} refreshToken={refreshToken} sessions={report.data.prompts?.sessions} toolName={toolName} ways={ways} />
+      {(localPair||measured) && <Alike key={`${pair.a}\0${pair.b}`} pair={pair} names={names} period={period} provider={provider} account={account} range={range} refreshToken={refreshToken} sessions={report.data.prompts?.sessions} toolName={toolName} ways={ways} />}
       <All report={report.data} names={names} />
     </Page>
   )

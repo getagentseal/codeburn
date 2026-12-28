@@ -72,7 +72,7 @@ export function Grid({ ticks }: { ticks: Tick[] }) {
   )
 }
 
-export function Columns({ label, columns, colors, ticks, average, from, area }: {
+export function Columns({ label, columns, colors, ticks, average, from, area, grouped }: {
   label: string
   /** Where names start when there is no room for all. */
   from: 'start' | 'end'
@@ -82,6 +82,7 @@ export function Columns({ label, columns, colors, ticks, average, from, area }: 
   average: number | null
   /** One line with everything under it filled, in place of columns: for something that is carried on, not added up. */
   area?: boolean
+  grouped?: boolean
 }) {
   const row = useRef<HTMLDivElement>(null)
   useMarks(row)
@@ -95,14 +96,14 @@ export function Columns({ label, columns, colors, ticks, average, from, area }: 
     <div className="cb-chart" style={{ '--axis': `${axisWidth(ticks)}px` }}>
       <Grid ticks={ticks} />
       {area && <Area values={columns.map(column => column.unknown ? null : column.sum / top)} color={colors[0]!.color} />}
-      <div ref={row} className={fits ? 'cb-columns fits' : 'cb-columns'} role="group" aria-label={label} onKeyDown={event => walkMarks(event)}>
+      <div ref={row} className={(fits ? 'cb-columns fits' : 'cb-columns') + (grouped ? ' grouped' : '')} role="group" aria-label={label} onKeyDown={event => walkMarks(event)}>
         {columns.map((column, i) => (
           <button
             key={column.key} type="button" data-mark className={column.pale ? 'cb-column pale' : 'cb-column'} aria-pressed={column.on} tabIndex={i ? -1 : 0} aria-label={column.label} aria-current={column.now ? 'date' : undefined}
             aria-disabled={column.onOpen ? undefined : true} onClick={column.onOpen} style={{ '--t': `${column.sum / top} * var(--h, var(--chart-height))` }} {...tipOn(column.tip)}
           >
             <span>{(from === 'start' ? i : columns.length - 1 - i) % step ? '' : column.tick}</span>
-            <div>{column.flag && <s />}{!area && column.values.map((value, j) => value > 0 && <i key={j} className={colors[j].hatched ? 'cb-hatch' : undefined} style={{ '--v': `${value / top * 100}%`, '--c': colors[j].color }} />)}</div>
+            <div>{column.flag && <s />}{!area && column.values.map((value, j) => (grouped || value > 0) && <i key={j} className={colors[j].hatched ? 'cb-hatch' : undefined} style={{ '--v': `${value / top * 100}%`, '--c': colors[j].color }} />)}</div>
             {amounts && column.sum > 0 && <em aria-hidden="true">{column.amount}</em>}
           </button>
         ))}

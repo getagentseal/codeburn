@@ -65,6 +65,12 @@ describe('one reader for every open app', () => {
     expect(callsIn(await menubar.ask(3, TODAY))).toBe(2)
   }, 60_000)
 
+  it('keeps separate sharing profiles on separate readers', async () => {
+    const one = new App({ ...HOLDING, CODEBURN_SHARING_DIR: join(made.home, 'sharing-a') })
+    const other = new App({ ...HOLDING, CODEBURN_SHARING_DIR: join(made.home, 'sharing-b') })
+    expect(await one.reader()).not.toBe(await other.reader())
+  }, 60_000)
+
   it('is another one with other settings', async () => {
     const elsewhere = join(made.home, 'elsewhere')
     const [one, other] = [new App(HOLDING), new App({ ...HOLDING, CLAUDE_CONFIG_DIR: elsewhere })]

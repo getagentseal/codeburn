@@ -833,3 +833,5 @@
 "Only %lld%% of edits were right the first time" = "Seulement %lld%% des modifs bonnes du premier coup";
 "Spend down %lld%% vs the 7 days before" = "Dépense en baisse de %lld%% par rapport aux 7 jours précédents";
 "Spend up %lld%% vs the 7 days before" = "Dépense en hausse de %lld%% par rapport aux 7 jours précédents";
+
+"Synced incl. cache" = "Synchronisé, cache inclus";

@@ -1,3 +1,4 @@
+import {useMerged} from '../sync/reports'
 import { useEffect, useState, type ReactNode } from 'react'
 
 import { CliErrorPanel } from '../../components/CliErrorPanel'
@@ -57,7 +58,7 @@ export function BreakdownPage({ view, period, provider, range, overview, configS
   useEffect(() => { if (own.error) setFailed({ key, error: own.error }) }, [own.error])
   const error = failed?.key === key && !full ? failed.error : null
   // Everything on the page is from one moment: the frame's own numbers stand in only until the full answer is here.
-  const data = full ?? overview.data
+  const data = useMerged(full ?? overview.data,period,range)
 
   if (!data) return overview.error ? <CliErrorPanel error={overview.error} subject={t('common.subject.usage')} /> : <Page><header><GhostLines count={2} /></header><Ghosts /></Page>
 

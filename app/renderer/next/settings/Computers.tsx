@@ -1,3 +1,4 @@
+import { SyncSettings } from '../sync/SyncSettings'
 import { useState } from 'react'
 
 import { usePolled } from '../../hooks/usePolled'
@@ -74,6 +75,7 @@ export function ComputersPart({ period, refreshToken, scope, onScopeChange, proj
         {(paired.length > 0 || scope === 'combined') && <ScopeRow scope={scope} onScopeChange={onScopeChange} projectFiltered={projectFiltered} />}
         {devices.data && devices.data.combined.reachableCount > 1 && <p className="cb-hint cb-below">{t('next.settings.paired.sum', { devices: formatCount(devices.data.combined.reachableCount, 'device'), cost: costText(devices.data.combined.cost, isEstimatedCost(devices.data.combined.cost, devices.data.perDevice.reduce((sum, device) => sum + (device.estimatedCostUSD ?? 0), 0))) })}</p>}
       </Card>
+      <SyncSettings refresh={again} />
     </>
   )
 }

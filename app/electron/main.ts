@@ -361,6 +361,18 @@ function bootstrap(): void {
     const servePidFile = path.join(app.getPath('userData'), 'serve.pid')
     reapOrphanServe(servePidFile)
     startServe(servePidFile)
+    // Keep consented snapshots fresh even when the renderer is hidden or asleep.
+    const running = new Set<string>()
+    const scheduled = (job:'refresh'|'background'|'maintain') => {
+      if (running.has(job)) return
+      running.add(job)
+      void spawnCli(['device-sync', job], { timeoutMs: job==='refresh'?240000:1800000 })
+        .catch(()=>undefined).finally(()=>running.delete(job))
+    }
+    const first=setTimeout(()=>{scheduled('refresh');scheduled('background');scheduled('maintain')},45000)
+    const syncTimer=setInterval(()=>{scheduled('refresh');scheduled('background')},300000)
+    const scans=setInterval(()=>scheduled('maintain'),3600000)
+    app.on('will-quit',()=>{clearTimeout(first);clearInterval(syncTimer);clearInterval(scans)})
     // Consent-gated anonymous telemetry (desktop only). Nothing transmits until
     // the onboarding consent screen is completed and the toggle is on; EU/EEA/
     // UK/CH installs default the toggle off. Dev builds never send.

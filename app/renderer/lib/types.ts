@@ -115,6 +115,7 @@ export type LocalModelSavings = {
 }
 
 export type DeviceSummary = {
+  cachedAt?: number
   id: string
   name: string
   local: boolean
@@ -144,6 +145,7 @@ export type JointChart = Pick<OverviewBlock, 'bucket' | 'buckets' | 'firstDay' |
 export type CombinedUsage = {
   perDevice: DeviceSummary[]
   // Only beside an `overview`, and with more than one computer. An older command line tool doesn't send them.
+  daily?: DailyHistoryEntry[]
   chart?: JointChart
   recap?: MenubarPayload['recap']
   combined: {
@@ -261,6 +263,7 @@ export type OverviewTotals = {
 // [id, tool, project (-1 when unknown), model (-1 when unknown), start in minutes since 1970, cost, prompts, 1 when the cost is estimated, folder, title of the costliest ones]
 export type OverviewSession = [string, number, number, number, number, number, number, 0 | 1, number, string?]
 export type OverviewBlock = {
+  sharedHours?: Array<{cost:number;tokens:number}>
   bucket: 'hour' | 'day' | 'week'
   // First day of each bucket, or the hour of the day (0 to 23).
   buckets: Array<string | number>
@@ -965,6 +968,7 @@ export type ActReportJson = {
 
 // ————— src/sessions-report.ts —————
 export type SessionRow = {
+  synced?: { id:string; name:string; key:string; text:boolean; actions?:import('../../../src/sharing/sync-types').Action[] }
   sessionId: string
   // Captured human title (src/sessions-report.ts). Empty string when the
   // transcript produced none; optional so older CLIs that predate the field
@@ -1553,7 +1557,7 @@ export type HistoryState = {
 export type ScanProgressEvent =
   | { kind: 'providers'; providers: string[]; cold?: boolean }
   | { kind: 'provider'; provider: string; state: 'start' | 'done' | 'skipped'; files?: number }
-  | { kind: 'tick'; provider: string; done: number; total: number }
+  | { kind: 'tick'; provider: string; done: number; total: number; bytes?: number }
   /** Proof of life during a silent parse phase; carries nothing else. */
   | { kind: 'keepalive' }
   | { kind: 'done' }
@@ -1784,6 +1788,8 @@ export interface CodeburnBridge {
   powerStatus?(): Promise<boolean>
   /** Subscribe to power-source changes; returns an unsubscribe fn. */
   onPowerStatus?(cb: (onBattery: boolean) => void): () => void
+  syncMessages?(id:string,key:string,page?:number):Promise<import('../../../src/sharing/sync-types').Conversation>
+  deviceSync?(action:string,id?:string,choice?:string):Promise<import('../../../src/sharing/sync-types').Connection[] | import('../../../src/sharing/sync-types').Report[]>
   getDevices(period: Period): Promise<CombinedUsage>
   getDevicesScan(): Promise<DeviceScanResult>
   getShareStatus(): Promise<ShareStatus>
