@@ -187,6 +187,7 @@
 /* MARK: Status-item menu, tooltip and update alerts */
 "%@ credits" = "%@ クレジット";
 "CodeBurn %1$@ · %2$lld of %3$lld devices reporting" = "CodeBurn %1$@ · %2$lld/%3$lld台のデバイスが報告中";
+"Open CodeBurn Desktop" = "CodeBurn Desktopを開く";
 "Settings…" = "設定…";
 "Capacity Dock Settings…" = "容量ドック設定…";
 "Refresh Now" = "今すぐ更新";

@@ -188,6 +188,7 @@
 /* MARK: Status-item menu, tooltip and update alerts */
 "%@ credits" = "%@ 点数";
 "CodeBurn %1$@ · %2$lld of %3$lld devices reporting" = "CodeBurn %1$@ · %2$lld/%3$lld 台设备已上报";
+"Open CodeBurn Desktop" = "打开 CodeBurn Desktop";
 "Settings…" = "设置…";
 "Capacity Dock Settings…" = "容量 Dock 设置…";
 "Refresh Now" = "立即刷新";

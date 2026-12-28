@@ -1795,6 +1795,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         updateItem.target = self
         menu.addItem(updateItem)
 
+        if let desktopURL = DesktopApp.installedURL() {
+            let desktopItem = NSMenuItem(title: L("Open CodeBurn Desktop"), action: #selector(openDesktopApp), keyEquivalent: "")
+            desktopItem.target = self
+            desktopItem.representedObject = desktopURL
+            desktopItem.image = NSImage(systemSymbolName: "macwindow", accessibilityDescription: nil)
+            menu.addItem(desktopItem)
+        }
+
         let aboutItem = NSMenuItem(title: L("About CodeBurn"), action: #selector(openAbout), keyEquivalent: "")
         aboutItem.target = self
         menu.addItem(aboutItem)
@@ -1846,6 +1854,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     }
 
     private var settingsWindowController: NSWindowController?
+
+    @objc private func openDesktopApp(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+            if let error { NSLog("CodeBurn: could not open Desktop: %@", error.localizedDescription) }
+        }
+    }
 
     @objc private func openAbout() {
         store.settingsTab = "about"
