@@ -554,7 +554,7 @@ The other events are name-only:
 | `section_view` | Which section you opened (`overview`, `spend`, …) |
 | `cold_start` | Milliseconds to the first painted overview, and whether it timed out |
 | `cli_error` | Error kind, the command name, how long it ran as a range (`<1s` to `120s+`), the exit code or signal, a reason label (`lock-busy`, `oom`, `eacces`, `enoent`, `network`, `parse`, `shutdown`, `serve`, `other`) picked on your machine from the error text, which is never sent, and the provider when the read was for one provider. Capped at 20 per kind per day |
-| `provider_read_fail` | A provider whose data could not be read: its name, the stage (`locate` or `parse`) and the error kind (`eacces`, `busy`, `enoent`, `malformed`, `error`). Once a day per provider, stage and kind |
+| `provider_read_fail` | A provider whose data could not be read: its name, the stage (`locate` or `parse`) and the error kind (`eacces`, `busy`, `enoent`, `malformed`, `error`). Also when the first reading stands still for two minutes: the provider it is on (`all` between two), the stage (or `add` once every file is read) and `slow`. Once a day per provider, stage and kind |
 | `update_result` | How a one-click update went: the version before and after, and `ok`, `download_fail`, `verify_fail` or `install_fail`. Also sent by the macOS menu bar app and the Windows tray |
 | `recap` | How far the one-time offer of the recap got: `shown`, `clicked`, `closed` or `built`. Nothing from the recap itself. Also sent by the macOS menu bar app |
 | `news` | The id of a message we sent to everyone and what became of it: `shown`, `clicked` or `closed`. Also sent by the macOS menu bar app |

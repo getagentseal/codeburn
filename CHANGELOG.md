@@ -8,6 +8,8 @@
 
 ### Fixed
 - **"All computers" in the desktop app shows the history of all of them.** The chart over time, the days below it, the calendar and the month's forecast knew only this computer, so on a new one the past looked empty. The chart now shows what each computer used, and still splits this one by model, project, tool, branch and kind of work. Thanks @bounty1342.
+- **The first start no longer looks stuck when two CodeBurn apps open together.** Only one of them reads the history, and the other showed an empty bar until it was done. Now every app shows how far the other one is, and the desktop app and the terminal say that another app is reading. When the other one stands still for a minute, it takes over and goes on from what is saved.
+- **The desktop app names the tool that takes long.** After two minutes without progress on the first start it says which tool it is still reading.
 - **Qwen models with several price tiers are priced at the tier each prompt falls in.** Alibaba charges more per token as the prompt grows, in up to four steps, but CodeBurn kept only the first and the last, and Qwen Code usage was always priced at the first. A 60k-token `qwen3-coder-plus` prompt now costs $1.80 per million input tokens instead of $1, and a 200k one $3. Past Qwen Code costs can rise. Other tools that run Qwen or Doubao models keep the first tier. Closes #2015.
 
 ## 0.10.1 - 2026-12-27

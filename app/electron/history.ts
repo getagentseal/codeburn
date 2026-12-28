@@ -5,12 +5,15 @@ export type HistoryState = {
   from: number | null
   /** Another number whenever what is held has changed. */
   version: number
-  /** What is being read from the session files, and how many bytes of it are done. Null while it only looks for what is new. */
-  reading: { from: number; done: number; total: number } | null
+  /** What is being read from the session files, and how many bytes of it are done. Null while it only looks for what is new.
+   *  `tool` is the one it is on, and with `isElsewhere` another CodeBurn reads while this one waits. */
+  reading: { from: number; done: number; total: number; tool?: string; isElsewhere?: true } | null
   /** Nothing was saved from an earlier start, so this is the long first reading. */
   isFirstTime: boolean
   /** The last reading failed: a question about days that are missing gets the reason, it does not wait for them. */
   hasFailed?: true
+  /** Added by the app: the first reading has said nothing new for a while. */
+  isStuck?: true
 }
 
 /** From when on a question needs the sessions, in milliseconds. Null for the
@@ -28,4 +31,22 @@ export function beginOf(args: readonly string[], now = new Date()): number | nul
 export const isRead = (args: readonly string[], history: HistoryState): boolean => {
   const begin = beginOf(args)
   return begin === null || history.hasFailed === true || (history.from !== null && begin >= history.from)
+}
+
+const STUCK_MS = 2 * 60_000
+/** Longer between two looks: the computer slept, or nobody looked at the window. */
+const LONGEST_LOOK_MS = 10_000
+
+/** Marks a first reading that says nothing new for two minutes, and tells `onStuck` which tool it is on and how far that is. */
+export function markStuck(onStuck: (tool: string, stage: 'locate' | 'parse' | 'add') => void): (history: HistoryState | null) => HistoryState | null {
+  let last = '', lookedAt = 0, stillMs = 0
+  return history => {
+    const reading = history?.isFirstTime ? history.reading : null, said = JSON.stringify(reading), now = Date.now()
+    stillMs = reading && said === last ? stillMs + Math.min(now - lookedAt, LONGEST_LOOK_MS) : 0
+    last = said
+    lookedAt = now
+    if (!history || !reading || stillMs < STUCK_MS) return history
+    onStuck(reading.tool ?? 'all', reading.tool ? 'parse' : reading.done > 0 ? 'add' : 'locate')
+    return { ...history, isStuck: true }
+  }
 }

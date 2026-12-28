@@ -5,7 +5,7 @@ import path from 'node:path'
 
 import { CliError, DESKTOP_COLD_TIMEOUT_MS, PROGRESS_LINE_PREFIX, Superseded, type ActionResult, type SpawnPriority } from './cli'
 import type { CompanionUpdateStatus } from './companion-update'
-import type { HistoryState } from './history'
+import { markStuck, type HistoryState } from './history'
 import type { CompanionStatus, MenubarCompanion } from './menubar'
 import { NO_MAC_MENUBAR, type MacMenubar } from './mac-menubar'
 import { readOptimizeSnapshot, sameLocalDay, writeOptimizeSnapshot, type OptimizeBlock, type OptimizeSnapshot } from './optimize-store'
@@ -398,6 +398,7 @@ function toEnvelopeError(err: unknown): { kind: string; message: string; stage?:
   return { kind: 'nonzero', message: sanitizeError(err instanceof Error ? err.message : String(err)) }
 }
 
+const PROVIDER_ID = /^[a-z0-9-]{1,40}$/
 const PROVIDER_ISSUE_KINDS = new Set(['eacces', 'busy', 'enoent', 'malformed', 'error'])
 
 /**
@@ -554,7 +555,7 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
     if (Array.isArray(issues)) {
       for (const issue of issues.slice(0, 50)) {
         const { provider, stage, kind } = (issue ?? {}) as Record<string, unknown>
-        if (typeof provider !== 'string' || !/^[a-z0-9-]{1,40}$/.test(provider)) continue
+        if (typeof provider !== 'string' || !PROVIDER_ID.test(provider)) continue
         if (stage !== 'locate' && stage !== 'parse') continue
         if (typeof kind !== 'string' || !PROVIDER_ISSUE_KINDS.has(kind)) continue
         telemetry?.track('provider_read_fail', { provider, stage, kind })
@@ -562,6 +563,7 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
     }
     return payload
   }
+  const marked = markStuck((provider, stage) => { if (PROVIDER_ID.test(provider)) telemetry?.track('provider_read_fail', { provider, stage, kind: 'slow' }) })
   // Flips true after the first overview fetch succeeds. Until then, every
   // overview fetch runs cold (long timeout + progress streaming); the shared
   // spawnCli coalescing means concurrent same-arg re-polls join one child.
@@ -754,7 +756,7 @@ export function createBridgeHandlers(deps: Deps): Record<string, Handler> {
   }
 
   return {
-    'codeburn:getHistory': async () => ({ ok: true, value: deps.historyState?.() ?? null }),
+    'codeburn:getHistory': async () => ({ ok: true, value: marked(deps.historyState?.() ?? null) }),
     'codeburn:getQuota': async (force?: boolean, disabled?: string[]) => {
       try { return { ok: true, value: await deps.getQuota({ force: Boolean(force), disabled }) } }
       catch (error) { return { ok: false, error: { kind: 'nonzero', message: sanitizeError(error) } } }

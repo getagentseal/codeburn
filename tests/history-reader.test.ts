@@ -7,7 +7,8 @@ import { createInterface } from 'node:readline'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import type { HistoryState } from '../src/held-history.js'
-import { rangeOf, ReadingMeter } from '../src/history-reader.js'
+import { rangeOf } from '../src/history-reader.js'
+import { ReadingMeter } from '../src/reading-meter.js'
 import { getDateRange } from '../src/cli-date.js'
 
 const DAY = 86_400_000
@@ -28,6 +29,20 @@ describe('how much is read', () => {
     // The next part begins anew.
     meter.hear({ kind: 'providers', providers: ['claude'] })
     expect(meter.bytes).toEqual({ done: 0, total: 0 })
+  })
+
+  it('knows which tool it is on, and whether another process reads', () => {
+    const meter = new ReadingMeter()
+    meter.hear({ kind: 'providers', providers: [], bytes: { all: 9 }, isElsewhere: true })
+    meter.hear({ kind: 'provider', provider: 'codex', state: 'start' })
+    meter.hear({ kind: 'tick', provider: 'all', done: 0, total: 0, bytes: { done: 4, total: 9 } })
+    expect(meter.reading).toEqual({ done: 4, total: 9, tool: 'codex', isElsewhere: true })
+    meter.hear({ kind: 'providers', providers: ['codex'], bytes: { codex: 9 } })
+    expect(meter.reading).toEqual({ done: 0, total: 9 })
+    meter.hear({ kind: 'provider', provider: 'codex', state: 'start' })
+    expect(meter.reading.tool).toBe('codex')
+    meter.hear({ kind: 'provider', provider: 'codex', state: 'done' })
+    expect(meter.reading).toEqual({ done: 9, total: 9 })
   })
 
   it('starts with a part that holds the last 30 days and all of this month', () => {
