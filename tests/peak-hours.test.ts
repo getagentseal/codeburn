@@ -42,6 +42,40 @@ describe('isDeepSeekPeak', () => {
     expect(isDeepSeekPeak(at('2026-09-25T02:00:00Z'))).toBe(false)
     expect(isDeepSeekPeak(at('2026-10-01T08:00:00Z'))).toBe(false)
   })
+
+  it('is off-peak on the 2027 days off and peak again right after them', () => {
+    // Every weekday inside an announced 2027 break.
+    for (const day of [
+      '2027-01-01',
+      '2027-02-05', '2027-02-08', '2027-02-09', '2027-02-10', '2027-02-11', '2027-02-12',
+      '2027-04-05',
+      '2027-05-03', '2027-05-04', '2027-05-05',
+      '2027-06-09',
+      '2027-09-15',
+      '2027-10-01', '2027-10-04', '2027-10-05', '2027-10-06', '2027-10-07',
+    ]) {
+      expect(isDeepSeekPeak(at(`${day}T02:00:00Z`)), day).toBe(false)
+      expect(isDeepSeekPeak(at(`${day}T08:00:00Z`)), day).toBe(false)
+    }
+    // The last working weekday before and the first one after each break.
+    for (const day of [
+      '2027-01-04',
+      '2027-02-04', '2027-02-15',
+      '2027-04-02', '2027-04-06',
+      '2027-04-30', '2027-05-06',
+      '2027-06-08', '2027-06-10',
+      '2027-09-14', '2027-09-16',
+      '2027-09-30', '2027-10-08',
+    ]) {
+      expect(isDeepSeekPeak(at(`${day}T02:00:00Z`)), day).toBe(true)
+    }
+  })
+
+  it('stays off-peak on weekends worked in exchange for a 2027 break', () => {
+    for (const day of ['2027-01-31', '2027-02-14', '2027-05-08', '2027-09-26', '2027-10-09']) {
+      expect(isDeepSeekPeak(at(`${day}T02:00:00Z`)), day).toBe(false)
+    }
+  })
 })
 
 describe('isZaiPeak', () => {
@@ -80,7 +114,7 @@ describe('deepSeekHolidayCoverageYears', () => {
   })
 
   it('does not project future years', () => {
-    expect(deepSeekHolidayCoverageYears().has(2027)).toBe(false)
+    expect(deepSeekHolidayCoverageYears().has(2028)).toBe(false)
   })
 })
 
