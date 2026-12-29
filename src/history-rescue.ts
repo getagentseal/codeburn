@@ -211,10 +211,20 @@ export const STRONGER_RULE_TOOLS: ReadonlySet<string> = new Set(['antigravity', 
 function startOf(items: Iterable<Mark>, timed: boolean): string | undefined {
   let start: string | undefined
   for (const item of items) {
-    const mark = `${timed ? item.timestamp ?? '' : ''}\0${item.userMessage ?? ''}`
+    const mark = markOf(item, timed)
     if (start === undefined || mark < start) start = mark
   }
   return start
+}
+
+const markOf = (item: Mark, timed: boolean): string => `${timed ? item.timestamp ?? '' : ''}\0${item.userMessage ?? ''}`
+
+/// The view with no more prompts than the rule needs, for a caller that holds very many of them.
+export function smallView(tool: string, { calls, starts }: ConversationView): ConversationView {
+  const timed = STRONGER_RULE_TOOLS.has(tool)
+  const start = startOf(starts, timed)
+  const first = starts.find(item => markOf(item, timed) === start)
+  return { calls, starts: first ? [{ timestamp: first.timestamp, userMessage: first.userMessage }] : [] }
 }
 
 function sameCall(a: CallView, b: CallView): boolean {

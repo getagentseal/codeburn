@@ -10,7 +10,7 @@ import { promisify } from 'util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { flushCodexCache, evictCachedCodexResults, writeCachedCodexResults, codexCacheFileName, withCodexCacheDirectory, clearCodexMemCaches } from '../src/codex-cache.js'
-import { continues, rescueEntries, rescueFiles, rescueRoot, setRescueBatchCap, setStripWholeLimit, STRONGER_RULE_TOOLS, stripRescuedText } from '../src/history-rescue.js'
+import { continues, rescueEntries, rescueFiles, rescueRoot, setRescueBatchCap, setStripWholeLimit, smallView, STRONGER_RULE_TOOLS, stripRescuedText } from '../src/history-rescue.js'
 import { clearSessionCache, parseAllSessions } from '../src/parser.js'
 import { antigravityCacheFileName, createAntigravityProvider, flushAntigravityCache } from '../src/providers/antigravity.js'
 import type { ParsedProviderCall, SessionSource } from '../src/providers/types.js'
@@ -824,6 +824,28 @@ describe('the stronger continuation rule', () => {
       await parseAllSessions(undefined, 'claude')
     }
     expect(existsSync(rescueRoot(cacheDir))).toBe(false)
+  })
+
+  it('decides the same from the small view that a catch-up holds', () => {
+    const call = (key: string, minute: number, output = 5) => ({ key, model: 'm', timestamp: `2026-07-18T12:0${minute}:00.000Z`, tokens: [10, output] })
+    const turn = (minute: number, userMessage: string) => ({ timestamp: `2026-07-18T12:0${minute}:00.000Z`, userMessage, calls: ['the whole turn'] })
+    // Listed in no order: the earliest one is the start.
+    const before = { calls: [call('a', 1), call('b', 2)], starts: [turn(2, 'more'), turn(1, 'open')] }
+    const after = {
+      grown: { calls: [...before.calls, call('c', 3)], starts: [...before.starts, turn(3, 'last')] },
+      'other prompt': { calls: before.calls, starts: [turn(1, 'another'), turn(2, 'more')] },
+      'other time': { calls: before.calls, starts: [turn(0, 'open')] },
+      'other figures': { calls: [call('a', 1, 99), call('b', 2)], starts: before.starts },
+      'lost a call': { calls: [call('b', 2)], starts: before.starts },
+      empty: { calls: [], starts: [] },
+    }
+    for (const tool of ['claude', 'droid']) {
+      const small = smallView(tool, before)
+      expect(small.starts).toEqual([tool === 'claude' ? { timestamp: '2026-07-18T12:01:00.000Z', userMessage: 'open' } : { timestamp: '2026-07-18T12:02:00.000Z', userMessage: 'more' }])
+      const decide = (view: typeof before) => Object.entries(after).map(([name, next]) => [name, continues(tool, view, next)])
+      expect(decide(small as typeof before)).toEqual(decide(before))
+    }
+    expect(smallView('claude', { calls: [], starts: [] })).toEqual({ calls: [], starts: [] })
   })
 
   it('treats malformed input as no continuation instead of throwing', () => {
