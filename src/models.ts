@@ -223,14 +223,14 @@ export const TIERED_PRICING_PROVIDERS: ReadonlySet<string> = new Set(['codex', '
 // grok-4.6 predates the data plumbing and stays hardcoded. Each tier rate the
 // source published replaces its base rate; omitted slots keep the base.
 export function tieredCostsFor(model: string, baseCosts: ModelCosts, promptTokens: number, provider?: string): ModelCosts {
-  if (exactPriceOverrideFor(model)) return baseCosts
-  if (resolveCanonicalModelId(settingsIdOf(model)) === 'grok-4.6' && promptTokens >= GROK_4_6_PROMPT_TOKEN_THRESHOLD) {
-    return GROK_4_6_HIGH_PROMPT_COSTS
+  // Only resolve model aliases and overrides when the prompt can reach a higher tier.
+  if (promptTokens >= GROK_4_6_PROMPT_TOKEN_THRESHOLD && resolveCanonicalModelId(settingsIdOf(model)) === 'grok-4.6') {
+    return exactPriceOverrideFor(model) ? baseCosts : GROK_4_6_HIGH_PROMPT_COSTS
   }
   const tier = provider !== undefined && TIERED_PRICING_PROVIDERS.has(provider)
     ? baseCosts.longContextTier
     : undefined
-  if (tier && promptTokens > tier.thresholdTokens) {
+  if (tier && promptTokens > tier.thresholdTokens && !exactPriceOverrideFor(model)) {
     return {
       ...baseCosts,
       inputCostPerToken: tier.inputCostPerToken,
