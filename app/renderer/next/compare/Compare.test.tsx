@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { clearPolledMemo } from '../../hooks/usePolled'
+import { __resetPolledMemo, clearPolledMemo } from '../../hooks/usePolled'
 import { setCurrentLocale } from '../../i18n'
 import { setActiveCurrency } from '../../lib/format'
 import type { CohortComparisonReport, CohortObservation, CompareJsonReport, ModelStats, PeriodDiffReport } from '../../lib/types'
@@ -235,6 +235,20 @@ describe('two models', () => {
     expect(figures()).toEqual([])
     expect(screen.getByRole('button', { name: 'Two periods' })).toBeTruthy()
   })
+  it.each([['while the app stayed open', () => {}], ['before the app was started again', __resetPolledMemo]])('shows what it had from another day %s, but asks only about models these days have', async (_, between) => {
+    await models(compareSample(), { period: 'week' })
+    cleanup()
+    between()
+    vi.setSystemTime(new Date(2026, 11, 26, 9, 0))
+    let answer = (_list: ModelStats[]) => {}
+    mocks.getCompareModels.mockReturnValue(new Promise<ModelStats[]>(done => { answer = done }))
+    mocks.getCompare.mockClear()
+    render(<ComparePage {...props({ period: 'week' })} />)
+    expect(figure('Work they share')![0]).toBe('97%')
+    expect(mocks.getCompare).not.toHaveBeenCalled()
+    answer([modelOf('Opus'), modelOf('Haiku')])
+    await waitFor(() => expect(mocks.getCompare.mock.calls).toEqual([['week', 'all', 'claude-opus', 'claude-haiku', undefined, null]]))
+  })
   it('waits until the app can ask', () => {
     render(<ComparePage {...props({ ready: false })} />)
     expect(document.querySelectorAll('.cb-ghost').length).toBe(3)
@@ -298,6 +312,21 @@ describe('edits that are alike', () => {
     expect(own.querySelector('h3')!.textContent).toBe('Too few sessions to say which costs less: 3 sessions and 6 sessions')
     fireEvent.click(own.querySelector('.cb-list .cb-row')!)
     expect(sessions.mock.calls[0]![1]).toBe('claude\0/work/app\0a0')
+  })
+  it('is read once the list from another day is replaced', async () => {
+    await models()
+    cleanup()
+    vi.setSystemTime(new Date(2026, 11, 23, 9, 0))
+    let answer = (_list: ModelStats[]) => {}
+    mocks.getCompareModels.mockReturnValue(new Promise<ModelStats[]>(done => { answer = done }))
+    mocks.getCompareCohortModels.mockResolvedValue({ kind: 'cohort-facets', models: [], projects: [], categories: [] })
+    mocks.getCompareCohort.mockResolvedValue(cohort())
+    render(<ComparePage {...props()} />)
+    press('More detail', card('Compare only edits that are alike'))
+    await waitFor(() => expect(mocks.getCompareCohortModels).toHaveBeenCalled())
+    expect(mocks.getCompareCohort).not.toHaveBeenCalled()
+    answer([modelOf('Opus'), modelOf('Sonnet', { calls: 400, cost: 50 })])
+    await waitFor(() => expect(mocks.getCompareCohort).toHaveBeenCalledTimes(1))
   })
   it('says when no edit matches', async () => { expect((await open({ ...cohort(), modelA: side('Opus', [], null, 0), modelB: side('Sonnet', [], null, 0) })).textContent).toContain('No edits match.') })
 })
