@@ -4276,10 +4276,12 @@ function plural(n: number, word: string): string {
 export function detectFastModeBackground(projects: ProjectSummary[]): WasteFinding | null {
   let calls = 0
   let premiumUSD = 0
+  const sessions: WasteFinding['sessions'] = []
   const models = new Set<string>()
   for (const project of projects) {
     for (const session of project.sessions) {
       if (session.isSidechain !== true) continue
+      let usd = 0
       for (const turn of session.turns) {
         for (const call of turn.assistantCalls) {
           if (call.speed !== 'fast' || call.supplementaryAccounting) continue
@@ -4287,9 +4289,11 @@ export function detectFastModeBackground(projects: ProjectSummary[]): WasteFindi
           if (premium <= 0) continue
           calls++
           premiumUSD += premium
+          usd += premium
           models.add(getShortModelName(call.model))
         }
       }
+      if (usd > 0) sessions.push({ project: project.project, sessionId: session.sessionId, usd })
     }
   }
   if (premiumUSD < PREMIUM_MIN_USD) return null
@@ -4302,6 +4306,7 @@ export function detectFastModeBackground(projects: ProjectSummary[]): WasteFindi
     // Standard speed bills the same tokens at a lower rate: dollars saved, no tokens.
     tokensSaved: 0,
     savingsUSD: premiumUSD,
+    sessions,
     fix: {
       type: 'paste',
       destination: 'manual',
@@ -4633,6 +4638,9 @@ export async function scanAndDetect(
     scanCoversClaude ? detect : () => null
   const unusedMcp = scanCoversClaude ? detectUnusedMcp(toolCalls, projects, projectCwds, mcpCoverage, pricing) : null
   const unusedMcpServers = new Set(unusedMcp?.apply?.kind === 'mcp-remove' ? unusedMcp.apply.servers.map(mcpNamespace) : [])
+  // A reported reload already includes the one-hour premium on the same write.
+  const oneHourReloads = new Set<ParsedApiCall>()
+  const reload = detectCacheExpiryReload(projects, oneHourReloads)
   const syncDetectors: Array<() => WasteFinding | null> = [
     claudeOnly(() => detectCacheBloat(apiCalls, projects, dateRange, pricing)),
     claudeOnly(() => detectLowReadEditRatio(toolCalls)),
@@ -4653,8 +4661,8 @@ export async function scanAndDetect(
     () => detectLowCacheHitSessions(behavioralProjects),
     () => detectFastModeBackground(projects),
     () => detectLongContextPremium(projects),
-    () => detectOneHourCacheUnused(projects),
-    () => detectCacheExpiryReload(projects),
+    () => detectOneHourCacheUnused(projects, reload ? oneHourReloads : undefined),
+    () => reload,
     claudeOnly(() => detectBloatedClaudeMd(projectCwds)),
     claudeOnly(() => detectBashBloat(projectCwds)),
     claudeOnly(() => detectRecurringContext(openers)),

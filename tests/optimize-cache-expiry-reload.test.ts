@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 
 import { detectCacheExpiryReload } from '../src/optimize-cache-expiry-reload.js'
+import { detectOneHourCacheUnused } from '../src/optimize-one-hour-cache.js'
 import type { ParsedApiCall, ProjectSummary } from '../src/types.js'
 
 const START = Date.parse('2026-05-01T10:00:00Z')
@@ -160,6 +161,31 @@ describe('detectCacheExpiryReload', () => {
       call(20 * MIN, 500_000, { model: 'codeburn-test-unpriced-model' }),
     ]
     expect(detectCacheExpiryReload([project(calls)])).toBeNull()
+  })
+
+  it('prices reloads and independent premiums at the full prompt tier', () => {
+    const writes = (gap: number, count: number, readTokens: number) =>
+      project(Array.from({ length: count }, (_, i) => call(i * gap, 90_000, {
+        model: 'claude-haiku-5-5', oneHour: 90_000, readTokens,
+      })))
+
+    // With 10 input tokens, 9,990 reads reach the 100k threshold exactly.
+    expect(detectCacheExpiryReload([writes(90 * MIN, 21, 9_990)])).toBeNull()
+    // Above it, 20 full writes at $1/M and 50 premiums at $0.375/M.
+    expect(detectCacheExpiryReload([writes(90 * MIN, 21, 20_000)])?.savingsUSD).toBeCloseTo(1.8, 10)
+    expect(detectOneHourCacheUnused([writes(2 * MIN, 50, 20_000)])?.savingsUSD).toBeCloseTo(1.6875, 10)
+  })
+
+  it('uses the five-minute boundary for a read before any visible write', () => {
+    const read = call(0, 0, { readTokens: 30_000 })
+    const atExpiry = call(5 * MIN, 300_000)
+    expect(detectCacheExpiryReload([project([read, atExpiry])])).toBeNull()
+
+    const afterExpiry = call(5 * MIN + 1, 300_000)
+    const invalid = { ...call(4 * MIN, 0), timestamp: 'invalid' }
+    const finding = detectCacheExpiryReload([project([afterExpiry, invalid, read])])
+    expect(finding?.tokensSaved).toBe(300_000)
+    expect(finding?.savingsUSD).toBeCloseTo(1.125, 10)
   })
 
   it('does not trigger on a cold-start call when no prior cache existed', () => {

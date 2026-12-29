@@ -1012,6 +1012,74 @@ function projectWithReliabilityTurns(turns: LowWorthTurn[], project = 'app'): Pr
   ], project)
 }
 
+describe('cache write savings', () => {
+  async function scanWrites(minutes: number[]) {
+    const turns = minutes.map((minute, i) => reliabilityTurn(i, {
+      call: {
+        timestamp: new Date(Date.UTC(2026, 4, 1, 10, minute)).toISOString(),
+        model: 'claude-sonnet-4-6',
+        usage: { ...reliabilityCall().usage, cacheCreationInputTokens: 100_000 },
+        cacheCreationOneHourTokens: 100_000,
+      },
+    }))
+    const { findings } = await scanAndDetect([projectWithReliabilityTurns(turns)])
+    return {
+      unused: findings.find(f => f.id === 'one-hour-cache-unused'),
+      reload: findings.find(f => f.id === 'cache-expiry-reload'),
+    }
+  }
+
+  it('charges each expired write once and keeps unrelated premiums in the same session', async () => {
+    const { unused, reload } = await scanWrites([0, 2, 4, 6, 8, 98, 188, 278, 368])
+    expect(reload?.tokensSaved).toBe(400_000)
+    expect(reload?.savingsUSD).toBeCloseTo(2.4, 10)
+    expect(unused?.tokensSaved).toBe(500_000)
+    expect(unused?.savingsUSD).toBeCloseTo(1.125, 10)
+    expect(unused?.explanation).toContain('56% of one-hour write tokens')
+  })
+
+  it.each([
+    { model: 'claude-haiku-5-5', count: 20, gap: 90, fast: false, unit: 0.120255 },
+    { model: 'claude-haiku-5-5', count: 30, gap: 2, fast: false, unit: 0.120255 },
+    { model: 'claude-opus-5-5', count: 4, gap: 90, fast: true, unit: 1.00408 },
+  ])('caps overlapping savings for $count $model writes at their session cost', async ({ model, count, gap, fast, unit }) => {
+    const tokens = fast ? 100_000 : 120_000
+    const turns = Array.from({ length: count }, (_, i) => reliabilityTurn(i, {
+      call: {
+        model, speed: fast ? 'fast' : 'standard', costUSD: unit,
+        timestamp: new Date(Date.UTC(2026, 10, 10, 9, gap * i)).toISOString(),
+        usage: { ...reliabilityCall().usage, inputTokens: 10, outputTokens: 100, cacheCreationInputTokens: tokens },
+        cacheCreationOneHourTokens: fast ? 0 : tokens,
+      },
+    }))
+    const cost = unit * count
+    // A second session leaves room under a project-wide cap.
+    const project = projectWithLowWorthSessions([
+      lowWorthSession(cost, 0, { turns, apiCalls: count, isSidechain: fast }),
+      lowWorthSession(20, 1),
+    ])
+    const result = await scanAndDetect([project])
+    const ids = ['cache-expiry-reload', 'one-hour-cache-unused', 'long-context-premium', 'fast-mode-background']
+    const findings = result.findings.filter(f => ids.includes(f.id))
+    expect(findings).toHaveLength(2)
+    expect(findings.reduce((sum, f) => sum + f.savingsUSD!, 0)).toBeGreaterThan(cost)
+    const report = buildOptimizeJsonReport([project], 'fixture', { ...result, findings })
+    expect(report.summary.potentialSavingsCostUSD).toBeCloseTo(cost, 8)
+  })
+
+  it('keeps the premium when reloads fall below the reporting threshold', async () => {
+    const { unused, reload } = await scanWrites([0, 2, 4, 6, 96])
+    expect(reload).toBeUndefined()
+    expect(unused?.savingsUSD).toBeCloseTo(1.125, 10)
+  })
+
+  it('applies the premium threshold after excluding reported reloads', async () => {
+    const { unused, reload } = await scanWrites([0, 2, 4, 6, 96, 186])
+    expect(reload?.savingsUSD).toBeCloseTo(1.2, 10)
+    expect(unused).toBeUndefined()
+  })
+})
+
 describe('detectCapabilityReliability', () => {
   it('flags retry-heavy skills from actual Skill call metadata', () => {
     const turns = Array.from({ length: 5 }, (_, i) => reliabilityTurn(i, {

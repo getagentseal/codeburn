@@ -162,7 +162,7 @@ configuration-overhead finding keep counting them.
 
 - Wasted bash output (uncapped `BASH_MAX_OUTPUT_LENGTH`, trailing noise)
 - An `autoCompactWindow` at or below the idle compaction threshold (`CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS`, default 200K), which stops idle compaction from ever running (`idle-compaction-blocked`)
-- Cache-expiry reloads where a pause longer than the prompt cache lifetime (5 min, or 1 h for one-hour writes) forced the next request to re-write more than 20K tokens as cache creation (`cache-expiry-reload`), priced on the write alone as an upper bound on what `/compact` before the break would save
+- Cache-expiry reloads where a pause longer than the prompt cache lifetime (5 min, or 1 h for one-hour writes) forced the next request to re-write more than 20K tokens as cache creation (`cache-expiry-reload`), priced on the write alone as an upper bound on what `/compact` before the break would save. When this finding appears, the one-hour cache estimate excludes the premiums on those writes. The combined estimate for cache writes, long context and fast mode is capped at each session's known cost
 - Cache creation overhead and junk directory reads
 - Context-heavy sessions where effective input/cache tokens swamp output
 - Possibly low-worth expensive sessions with no edit turns or repeated retries
