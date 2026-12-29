@@ -47,6 +47,7 @@ import {
   cacheStubs,
   cleanupOrphanedTempFiles,
   clearLoadCacheMemo,
+  changedAlone,
   computeEnvFingerprint,
   DURABLE_PROVIDER_NAMES,
   DURABLE_SOURCE_DAYS,
@@ -2582,6 +2583,8 @@ async function scanProjectDirs(
   onFileParsed?: () => Promise<void>,
   readOnly = false,
   preservedSourcePaths: string[] = [],
+  /// Called once every file is read, before the report is made of them.
+  onAllRead?: () => Promise<void>,
   // Files that were read before the session they copied: all are read once more, in order.
   early = new Set<string>(),
 ): Promise<ProjectSummary[]> {
@@ -2824,7 +2827,9 @@ async function scanProjectDirs(
   // A saved owner can turn out to be the fork: its original was put off when it was read, or was deleted and is back.
   const inOrder = new Set(changedFiles.flatMap(file => file.append ? [] : [file.filePath]))
   const tooEarly = new Set<string>()
-  const replaced = new Map(await loadCacheHiddenFiles(diskCache, 'claude', changedFiles.map(file => file.filePath)))
+  // No more of it than is asked below: the whole old file next to the new one is too much when very many are read again.
+  const before = (file: CachedFile) => ({ keys: keysOf(file), copyOrigin: file.copyOrigin as string[] | undefined })
+  const replaced = new Map(Array.from(await loadCacheHiddenFiles(diskCache, 'claude', changedFiles.map(file => file.filePath)), ([path, file]) => [path, before(file)]))
   const leaveTo = async (filePath: string, from: Set<string>): Promise<void> => {
     const file = section.files[filePath]!
     const saved = [...from].filter(path => !inOrder.has(path) && allDiscoveredFiles.has(path))
@@ -2836,7 +2841,7 @@ async function scanProjectDirs(
       file.fingerprint = { ...file.fingerprint, sizeBytes: -1 }
       delete file.lastCompleteLineOffset
     }
-    const origins = new Set([...replaced.get(filePath)?.copyOrigin as string[] | undefined ?? [], ...forks.length > 0 ? [] : from])
+    const origins = new Set([...replaced.get(filePath)?.copyOrigin ?? [], ...forks.length > 0 ? [] : from])
     if (origins.size > 0) file.copyOrigin = [...origins]
   }
 
@@ -2871,7 +2876,7 @@ async function scanProjectDirs(
     for (const { filePath, info, append } of changedFiles) {
       filesParsedFromSource++
       const prior = section.files[filePath]
-      if (prior) replaced.set(filePath, prior)
+      if (prior) replaced.set(filePath, before(prior))
       // Marked here, not after the re-parse: an unreadable file `continue`s out
       // below, and the deletion would otherwise live only in memory.
       // One that is read again only leaves messages to the file they belong to.
@@ -3089,12 +3094,13 @@ async function scanProjectDirs(
     }
   }
   // A session can also have lost messages without being deleted: rewritten, or not readable any more.
-  const cut = [...replaced].filter(([path, prior]) => !section.files[path] || keysOf(prior).some(key => !owners.has(key) && !isBackgroundKey(key))).map(([path]) => path)
+  const cut = [...replaced].filter(([path, prior]) => !section.files[path] || prior.keys.some(key => !owners.has(key) && !isBackgroundKey(key))).map(([path]) => path)
   for (const fork of await forksOf(new Set(cut))) tooEarly.add(fork)
   // It saves nothing in between: a run that ends there would leave a message with both.
   if ([...tooEarly].some(path => !early.has(path))) {
-    return scanProjectDirs(dirs, diskCache, dateRange, undefined, readOnly, preservedSourcePaths, new Set([...early, ...tooEarly]))
+    return scanProjectDirs(dirs, diskCache, dateRange, undefined, readOnly, preservedSourcePaths, onAllRead, new Set([...early, ...tooEarly]))
   }
+  await onAllRead?.()
 
   const projectMap = new Map<string, { project: string; projectPath: string; sessions: SessionSummary[]; anchors: SessionSummary[]; dirNames: Set<string> }>()
 
@@ -8104,6 +8110,25 @@ async function runParseInner(
     savedParse()
   }
 
+  // In a catch-up the report takes about as much memory again as what was read for it. A run that ends there, out of
+  // memory, must not leave the next one with the same work. Where this can't be saved, the save at the end has it.
+  let savedEarly = false
+  const holdsBack = (): boolean => shardPublishCoalescing && !isCold && !hasDirtyDurableProvider(diskCache)
+    && Date.now() - lastShardPublishAt < SHARD_PUBLISH_COALESCE_MS
+  const maySave = refreshLock?.verifyStillOwner ?? options.maySave
+  const saveClaudeFirst = async (): Promise<void> => {
+    const isAlone = (): Promise<boolean> => changedAlone(diskCache, 'claude')
+    // Read anew after a change of settings, Claude has no mark of its own until the end, and would pass for complete
+    // with the rest even if older files were left out.
+    const passesForComplete = diskCache.complete === true && !diskCache.providers['claude']?.complete
+    if (readOnly || passesForComplete || holdsBack() || !await isAlone()) return
+    try { savedEarly = await saveCache(diskCache, async () => (!maySave || await maySave()) && await isAlone()) } catch { /* the save at the end tries again */ }
+    if (!savedEarly) return
+    pendingShardPublish = null
+    lastShardPublishAt = Date.now()
+    savedParse()
+  }
+
   emitScanProgress({
     kind: 'providers', cold: isCold, providers: [...(claudeSources.length > 0 ? ['claude'] : []), ...providerGroups.keys()],
     bytes: await unreadBytes(providerGroups, diskCache, dateRange?.start.getTime() ?? 0),
@@ -8129,6 +8154,7 @@ async function runParseInner(
   let claudeProjects: ProjectSummary[] = []
   if (claudeInScope) {
     try {
+      let ledgers: Promise<ProjectSummary[]> = Promise.resolve([])
       claudeProjects = await scanProjectDirs(
         claudeDirs,
         diskCache,
@@ -8136,19 +8162,23 @@ async function runParseInner(
         saveProgress,
         readOnly,
         claudeLedgerSources.map(source => source.path),
+        async () => {
+          if (claudeLedgerSources.length > 0) {
+            ledgers = parseProviderSources(
+              'claude',
+              claudeLedgerSources,
+              seenKeys,
+              diskCache,
+              dateRange,
+              undefined,
+              readOnly,
+            )
+          }
+          // An error is thrown below, where the sessions are not lost with it.
+          if (await ledgers.then(() => true, () => false)) await saveClaudeFirst()
+        },
       )
-      if (claudeLedgerSources.length > 0) {
-        const ledgerProjects = await parseProviderSources(
-          'claude',
-          claudeLedgerSources,
-          seenKeys,
-          diskCache,
-          dateRange,
-          saveProgress,
-          readOnly,
-        )
-        claudeProjects.push(...deduplicateClaudeDesktopLedger(oneCopyPerClaudeLedgerRow(ledgerProjects, claudeLedgerSources), claudeProjects))
-      }
+      claudeProjects.push(...deduplicateClaudeDesktopLedger(oneCopyPerClaudeLedgerRow(await ledgers, claudeLedgerSources), claudeProjects))
       if (claudeSources.length > 0) emitScanProgress({ kind: 'provider', provider: 'claude', state: 'done', files: claudeSources.length })
       clearProviderIssue('claude', 'parse', 'eacces')
     } catch (err) {
@@ -8262,9 +8292,7 @@ async function runParseInner(
     // the provider prunes its own files, so its window is published on the poll
     // that parsed it — exactly as it was before coalescing existed. Holding it
     // would put the spend one `kill -9` away from being gone for good.
-    if (shardPublishCoalescing && !completenessChanged && !isCold
-      && !hasDirtyDurableProvider(diskCache)
-      && Date.now() - lastShardPublishAt < SHARD_PUBLISH_COALESCE_MS) {
+    if (!savedEarly && !completenessChanged && holdsBack()) {
       // Held, not lost: the entries stay in this cache object — the one the
       // next load memo hands back, dirty flags and all — until a later refresh
       // publishes them under its own fence, or the shutdown flush does.
@@ -8273,7 +8301,7 @@ async function runParseInner(
     } else try {
       pendingShardPublish = null
       lastShardPublishAt = Date.now()
-      const published = await saveCache(diskCache, refreshLock?.verifyStillOwner ?? options.maySave)
+      const published = await saveCache(diskCache, maySave)
       if (!published && refreshLock) throw new RefreshFenceLostError()
       // What the process that took over saves is the one to go on from.
       if (!published) clearLoadCacheMemo()
