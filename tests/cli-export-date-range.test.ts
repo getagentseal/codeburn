@@ -93,4 +93,30 @@ describe('codeburn export custom date range', () => {
       await rm(home, { recursive: true, force: true })
     }
   })
+  it('labels --to alone with the actual bounded range, not all history', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codeburn-cli-export-to-only-'))
+    try {
+      const projectDir = join(home, '.claude', 'projects', 'app')
+      await mkdir(projectDir, { recursive: true })
+      for (const [id, day] of [['outside', '2025-10-05'], ['boundary', '2025-10-06'], ['inside', '2026-04-10']]) {
+        await writeFile(join(projectDir, `${id}.jsonl`), [
+          userLine(id, `${day}T09:00:00Z`),
+          assistantLine(id, `${day}T09:01:00Z`, `msg-${id}`),
+        ].join('\n'))
+      }
+      const outputPath = join(home, 'export.json')
+      const result = runCli(['export', '--format', 'json', '--to', '2026-04-10', '--provider', 'claude', '--output', outputPath], home)
+      expect(result.status).toBe(0)
+      const exported = JSON.parse(await readFile(outputPath, 'utf-8')) as {
+        summary: Array<{ period: string; sessions: number }>
+        sessions: Array<{ sessionId: string }>
+      }
+      expect(exported.sessions.map(s => s.sessionId).sort()).toEqual(['boundary', 'inside'])
+      expect(exported.summary[0]?.period).toBe('2025-10-06 to 2026-04-10')
+      expect(result.stdout).toContain('Exported (2025-10-06 to 2026-04-10)')
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
 })
