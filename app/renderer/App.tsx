@@ -5,7 +5,7 @@ import { EmptyNote } from './components/EmptyState'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { Hint } from './components/Hint'
 import { Panel } from './components/Panel'
-import { Sidebar, type Section } from './components/Sidebar'
+import { Sidebar } from './components/Sidebar'
 import { ToastHost } from './components/ToastHost'
 import { SplashThenNudge } from './components/StarNudge'
 import { UpdateBanner } from './components/UpdateBanner'
@@ -13,8 +13,8 @@ import { rangeLabel, TopBar } from './components/TopBar'
 import { Window } from './components/Window'
 import { stopYield } from './hooks/useYieldOnRequest'
 import { clearPolledMemo, hasPolledMemo, pausePolledPersistence, polledMemoSavedAt, polledMemoTimestamp, primePolledMemo, readPolledMemo, usePolled, usePolledInFlight } from './hooks/usePolled'
-import { readDailyBudget } from './lib/budget'
-import { asOfLabel, formatCompact, formatUsd, setActiveCurrency, shortenProjectPath } from './lib/format'
+import { closeDailyBudget, dailyBudgetUse } from './lib/budget'
+import { formatCompact, formatUsd, setActiveCurrency, shortenProjectPath } from './lib/format'
 import {
   EMPTY_FILTERS,
   filtersActive,
@@ -30,6 +30,7 @@ import {
   persistNavState,
   pushState,
   readPersistedNavState,
+  sameState,
   type NavHistory,
   type NavState,
 } from './lib/navHistory'
@@ -40,10 +41,40 @@ import { showToast } from './lib/toast'
 import { effectiveLocale, isLocaleChoice, LocaleContext, setCurrentLocale, t, type Locale, type LocaleChoice } from './i18n'
 import { trackEvent } from './lib/track'
 import { isIdeHost, isMacPlatform, isModifierChord, shortcutLabel } from './lib/platform'
-import { localDateKey, PERIOD_LABELS } from './lib/period'
+import { localDateKey, PERIOD_LABELS, periodWindowStart } from './lib/period'
 import { generationAt } from './lib/generation'
-import { detectedProviders as detectedProviderList, providerLabel, readDisabledProviders, type DetectedProvider } from './lib/providers'
+import { applyTheme } from './lib/theme'
+import { detectedProviders as detectedProviderList, providerLabel, readDisabledProviders, toolOf, type DetectedProvider } from './lib/providers'
+import { useRefreshedLabel, type Refreshed } from './lib/refreshed'
+import { readDesign, useAccentColors, useDesign } from './next/design'
+import { BreakdownPage } from './next/breakdown/Breakdown'
+import { ComparePage } from './next/compare/Compare'
+import { coversOf } from './next/Covers'
+import { HistoryContext, ViewBar } from './next/frame/Bar'
+import { isPeriodOpen, ReadContext, useReading } from './next/history'
+import { pageName, Sidebar as NextSidebar } from './next/frame/Sidebar'
+import { Notices } from './next/notices/Notices'
+import { Offer } from './next/offer/Offer'
+import { useNews } from './next/offer/useNews'
+import { Crash, RetryContext } from './next/notices/Trouble'
+import { OptimizePage } from './next/optimize/Optimize'
+import type { Ways } from './next/overview/open'
+import { OverviewPage } from './next/overview/Overview'
+import { PlansPage } from './next/plans/Plans'
+import { PluginsPage } from './next/plugins/Plugins'
+import { PullsPage } from './next/pulls/Pulls'
+import { chosenChips } from './next/sessions/chips'
+import { SessionsPage } from './next/sessions/Sessions'
+import { SettingsPage } from './next/settings/Settings'
+import { nothingText } from './next/text'
+import { TodayPage } from './next/today/Today'
+import { sinceText } from './next/today/rules'
+import { ResultsPage } from './next/results/Results'
+import { installReel } from './next/reel'
+import { kindOfWork } from './next/names'
+import { Place } from './next/place'
 import { reportMemoKey } from './lib/reportMemoKey'
+import { earlyLoads, isPage, isShown, pageForKey, pageLoads, type Section, pageOf } from './pages'
 import { persistRefreshValue, readRefreshValue, resolveCadenceMs, useOnBattery, RefreshCadenceContext, type RefreshCadence } from './lib/refreshCadence'
 import { OverviewContent, type InvestigateRequest } from './sections/Overview'
 import { OptimizeContent } from './sections/Optimize'
@@ -61,6 +92,8 @@ import { Icon } from './components/icons'
 import { IdeScopePicker } from './components/IdeScopePicker'
 import { ProjectScopePicker, type TransientProject } from './components/ProjectScopePicker'
 import { projectVisible } from './lib/projectMatch'
+
+export { refreshedLabel } from './lib/refreshed'
 
 // Bucket raw dollar amounts before they leave the machine: telemetry carries
 // coarse ranges, never exact spend.
@@ -142,24 +175,6 @@ export function usageSnapshotProps(payload: MenubarPayload, modelCategories?: Ma
   }
 }
 
-// A function, not a module-level constant: it must re-read t() on every call so
-// a language switch (which remounts the app subtree, not the module) is reflected.
-function sectionTitles(): Record<Section, string> {
-  return {
-    overview: t('shell.nav.overview'),
-    sessions: t('shell.nav.sessions'),
-    pullRequests: t('shell.nav.pullRequests'),
-    spend: t('shell.nav.spend'),
-    optimize: t('shell.nav.optimize'),
-    models: t('shell.nav.models'),
-    compare: t('shell.nav.compare'),
-    periods: t('shell.nav.periods'),
-    plans: t('shell.nav.plans'),
-    settings: t('shell.nav.settings'),
-    plugins: t('shell.nav.plugins'),
-  }
-}
-
 const STANDARD_PERIODS: Period[] = ['today', 'week', '30days', 'month', 'all', 'lifetime']
 
 // Instant-switch memo key for an overview result. Shared by the overview poll
@@ -184,28 +199,17 @@ export function selectedReportMemoKeys(
   range: DateRange | null,
   activeOverviewKey: string,
   disabledProviders: Iterable<string> = readDisabledProviders(),
+  account: string | null = null,
 ): string[] {
-  if (section === 'overview') return [activeOverviewKey]
-  if (section === 'pullRequests') return [pullRequestsMemoKey(activeOverviewKey)]
-  if (section === 'sessions') return [reportMemoKey('sessions', period, provider, range)]
-  if (section === 'spend') return [activeOverviewKey, reportMemoKey('spendflow', period, provider, range)]
-  if (section === 'optimize') return [
-    activeOverviewKey,
-    reportMemoKey('optimize', period, provider, range),
-  ]
-  if (section === 'models') return [reportMemoKey('models', period, provider, range, 'false')]
-  if (section === 'compare') return [reportMemoKey('comparemodels', period, provider, range)]
-  if (section === 'plans') return [
-    `quota|${[...disabledProviders].sort().join(',')}`,
-    reportMemoKey('plans', period),
-  ]
-  return []
+  return pageLoads(section, { period, provider, range, account, overviewKey: activeOverviewKey, disabledProviders }).map(load => load.key)
 }
 
 // Prefetch pacing: wait a short idle after the first paint, then warm one
 // provider at a time at low priority so the background scan never competes with
 // the interaction the user is actually having.
 const PREFETCH_START_DELAY_MS = 1500
+/** The times a tool that holds its history has first (src/history-reader.ts). */
+const NEAR_PERIODS: Period[] = ['30days', 'week', 'month', 'today']
 // A warm spawn takes seconds, so a 400ms stagger let the loop fire the whole set
 // almost at once; pace it wide enough that each warm genuinely trails the last.
 const PREFETCH_STAGGER_MS = 2000
@@ -260,19 +264,6 @@ function persistProjectFiltered(active: boolean): void {
   try { globalThis.localStorage?.setItem('codeburn.projectFiltered', active ? '1' : '0') } catch { /* storage can be unavailable */ }
 }
 
-export function refreshedLabel(lastSuccessAt: number | null, loading: boolean, now: number): string {
-  if (loading && lastSuccessAt === null) return t('shell.refreshedAt.refreshing')
-  if (lastSuccessAt === null) return t('shell.refreshedAt.notYet')
-  const seconds = Math.max(0, Math.floor((now - lastSuccessAt) / 1000))
-  if (seconds < 1) return t('shell.refreshedAt.justNow')
-  if (seconds < 60) return t('shell.refreshedAt.seconds', { count: seconds })
-  const minutes = Math.floor(seconds / 60)
-  if (minutes < 60) return t('shell.refreshedAt.minutes', { count: minutes })
-  const hours = Math.floor(minutes / 60)
-  if (hours < 24) return t('shell.refreshedAt.hours', { count: hours })
-  return t('shell.refreshedAt.days', { count: Math.floor(hours / 24) })
-}
-
 /** Provides the app-wide refresh cadence (read persisted at boot, applied live)
  *  so every usePolled below reads it as its default interval. */
 export function App() {
@@ -298,7 +289,9 @@ export function App() {
   return (
     <RefreshCadenceContext.Provider value={cadence}>
       <LocaleProvider>
-        <AppMain transientProject={transientProject} onTransientProject={setTransientProject} />
+        <ErrorBoundary>
+          <AppMain transientProject={transientProject} onTransientProject={setTransientProject} />
+        </ErrorBoundary>
       </LocaleProvider>
     </RefreshCadenceContext.Provider>
   )
@@ -337,20 +330,18 @@ function LocaleProvider({ children }: { children: ReactNode }) {
   return <LocaleContext.Provider value={value}><Fragment key={locale}>{children}</Fragment></LocaleContext.Provider>
 }
 
-const NAV_SECTIONS = new Set<string>(['overview', 'sessions', 'pullRequests', 'spend', 'optimize', 'models', 'compare', 'plans', 'settings', 'plugins'])
-
 /** Boot position: the best-effort restart snapshot when it is still valid
  *  (section and period re-validated; a stale drawer revalidates itself once
  *  the destination data lands), else the plain defaults. */
 function initialNavState(): NavState {
   const restored = readPersistedNavState()
   if (restored
-    && NAV_SECTIONS.has(restored.section)
+    && isPage(restored.section)
     && isPeriod(restored.period)) {
     return { ...restored, range: restored.range ?? null, filters: restored.filters ?? EMPTY_FILTERS }
   }
   return {
-    section: 'overview',
+    section: readDesign() === 'next' ? 'today' : 'overview',
     period: initialPeriod(),
     provider: 'all',
     range: null,
@@ -362,6 +353,11 @@ function initialNavState(): NavState {
 }
 
 function AppMain({ transientProject, onTransientProject }: { transientProject: TransientProject | null; onTransientProject: (project: TransientProject | null) => void }) {
+  const next = useDesign() === 'next'
+  const news = useNews()
+  const read = useReading(), isHeld = read !== null
+  useAccentColors(next)
+  useEffect(() => next ? installReel() : undefined, [next])
   const [nav, setNav] = useState<NavState>(initialNavState)
   const [history, setHistory] = useState<NavHistory>(EMPTY_NAV_HISTORY)
   // Mirrors for synchronous reads inside callbacks (commit/back/forward must
@@ -371,8 +367,18 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   const historyRef = useRef(history)
   historyRef.current = history
 
-  const { section, period, provider, filters, sessionId: openSessionId } = nav
-  const customRange = nav.range
+  const { provider, filters, sessionId: openSessionId } = nav
+  // The old design has neither Today nor Results: a position there opens the Overview.
+  const section = isShown(nav.section, next) ? nav.section : 'overview'
+  // It shows today whatever days are chosen, and leaves that choice to the other pages.
+  const onToday = section === 'today'
+  const period = onToday ? 'today' : nav.period
+  const customRange = onToday ? null : nav.range
+  const [query, setQuery] = useState('')
+  useEffect(() => { if (section !== 'sessions') setQuery('') }, [section])
+  const [pickedDay, setPickedDay] = useState<Parameters<typeof TodayPage>[0]['picked']>(null)
+  const [arranging, setArranging] = useState(false)
+  useEffect(() => { if (section !== 'overview') setArranging(false) }, [section])
   const [settingsPane, setSettingsPane] = useState<SettingsPane>('general')
   const [providerCatalog, setProviderCatalog] = useState<{
     key: string | null
@@ -388,7 +394,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   const [projectFiltered, setProjectFiltered] = useState(initialProjectFiltered)
   // Combined reports unfiltered paired-device usage, so a project filter would
   // come back inside the aggregate. The filter wins, from the first poll.
-  const scope: Scope = projectFiltered || transientProject ? 'local' : requestedScope
+  const scope: Scope = projectFiltered || transientProject || onToday ? 'local' : requestedScope
   // Rolls the shell once per local calendar day: the overview memo keys bake in
   // a today/month boundary, so midnight must produce a re-render — but ticking
   // a wall clock every second would re-render the whole tree for a label one
@@ -420,28 +426,43 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     setHistory(currentHistory => pushState(currentHistory, current, next))
   }, [])
 
-  const goBack = useCallback(() => {
-    const result = backState(historyRef.current, navRef.current)
-    if (!result) return
-    historyRef.current = result.history
-    setHistory(result.history)
-    navRef.current = result.state
-    setNav(result.state)
+  // Nobody chose to leave it: an entry of its own would bring Back here again and again.
+  const dropSession = useCallback(() => {
+    const next = { ...navRef.current, sessionId: null }
+    navRef.current = next
+    setNav(next)
+    setHistory(before => before.past.length > 0 && sameState(before.past.at(-1)!, next) ? { ...before, past: before.past.slice(0, -1) } : before)
   }, [])
 
-  const goForward = useCallback(() => {
-    const result = forwardState(historyRef.current, navRef.current)
+  // A tool is a view of this computer and, unless it is Claude, of no account:
+  // the CLI rejects the pairs.
+  const dropScopesFor = useCallback((tool: string) => {
+    if (tool === 'all') return
+    if (requestedScope === 'combined') { setScopeState('local'); persistScope('local') }
+    if (claudeConfigSource && tool !== 'claude') { setClaudeConfigSource(null); persistConfigSource(null) }
+  }, [requestedScope, claudeConfigSource])
+
+  const restore = useCallback((result: ReturnType<typeof backState>) => {
     if (!result) return
     historyRef.current = result.history
     setHistory(result.history)
     navRef.current = result.state
     setNav(result.state)
-  }, [])
+    // The history holds the tool, but neither the computers nor the account.
+    dropScopesFor(result.state.provider)
+  }, [dropScopesFor])
+
+  const goBack = useCallback(() => restore(backState(historyRef.current, navRef.current)), [restore])
+  const goForward = useCallback(() => restore(forwardState(historyRef.current, navRef.current)), [restore])
+
+  const canBack = history.past.length > 0
+  const canForward = history.future.length > 0
+  const navHistory = useMemo(() => ({ canBack, canForward, onBack: goBack, onForward: goForward }), [canBack, canForward, goBack, goForward])
 
   // Best-effort restart restore of the app position (section, selection,
   // drawer): the snapshot revalidates lazily — the Sessions drawer closes
   // itself when its session is no longer in the reloaded population.
-  useEffect(() => { persistNavState(nav) }, [nav])
+  useEffect(() => { persistNavState(section === nav.section ? nav : { ...nav, section }) }, [nav, section])
 
   /** A drill-through entry from any report: navigate to Sessions with the
    *  selection applied (and the drawer pre-opened for a session entry). While
@@ -472,7 +493,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   useLayoutEffect(() => {
     void codeburn.setSelection?.(period, provider, rangeFrom && rangeTo ? { from: rangeFrom, to: rangeTo } : undefined).catch(() => {})
   }, [period, provider, rangeFrom, rangeTo])
-  useEffect(() => stopYield, [period, provider, rangeFrom, rangeTo])
+  useEffect(() => next ? undefined : stopYield, [next, period, provider, rangeFrom, rangeTo])
   const activeOverviewKey = overviewMemoKey(provider, period, customRange, claudeConfigSource, scope, new Date())
   // Provider membership is period/range-specific. Keep the catalog tied to the
   // exact unscoped local overview that produced it so a scoped view cannot leak
@@ -483,7 +504,9 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   const withPullRequests = section === 'pullRequests'
   const overviewPollKey = withPullRequests ? pullRequestsMemoKey(activeOverviewKey) : activeOverviewKey
   const polledOverview = usePolled<MenubarPayload>(
-    () => withPullRequests
+    () => next
+      ? codeburn.getOverview(period, scope === 'combined' ? 'all' : provider, customRange ?? undefined, scope === 'combined' ? undefined : claudeConfigSource ?? undefined, undefined, scope === 'combined' ? 'combined' : undefined, withPullRequests, true)
+      : withPullRequests
       ? codeburn.getOverview(period, scope === 'combined' ? 'all' : provider, customRange ?? undefined, scope === 'combined' ? undefined : claudeConfigSource, undefined, scope === 'combined' ? 'combined' : undefined, true)
       : scope === 'combined'
       ? codeburn.getOverview(period, 'all', customRange ?? undefined, undefined, undefined, 'combined')
@@ -492,7 +515,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
       : customRange
       ? codeburn.getOverview(period, provider, customRange)
       : codeburn.getOverview(period, provider),
-    [period, provider, customRange?.from, customRange?.to, claudeConfigSource, scope],
+    [period, provider, customRange?.from, customRange?.to, claudeConfigSource, scope, next],
     { memoKey: overviewPollKey },
   )
   // Until the list arrives, the shell keeps showing this selection's lean
@@ -550,10 +573,10 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   const autoPeriod = useRef(savedPeriod() === null)
   useEffect(() => {
     const sessions = overview.data?.current.sessions
-    if (!autoPeriod.current || sessions === undefined) return
+    if (onToday || !autoPeriod.current || sessions === undefined) return
     autoPeriod.current = false
     if (period === 'today' && sessions === 0) commitNav({ period: 'week', visibleCount: INITIAL_VISIBLE })
-  }, [overview.data, period])
+  }, [overview.data, period, onToday])
 
   const overviewCold = isColdHydrating(overview.error)
   const [ready, setReady] = useState(false)
@@ -565,8 +588,9 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   // first launch, silently complete onboarding with the default (on); users
   // change it in Settings. Bridge
   // calls stay typeof-guarded so an older preload degrades to no tracking.
+  // The new design does it when its first start is over (next/first).
   useEffect(() => {
-    if (typeof codeburn.telemetryStatus !== 'function') return
+    if (next || typeof codeburn.telemetryStatus !== 'function') return
     codeburn.telemetryStatus()
       .then(status => {
         if (status && !status.onboarded && typeof codeburn.completeOnboarding === 'function') {
@@ -575,6 +599,8 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
       })
       .catch(() => { /* telemetry unavailable */ })
   }, [])
+
+  useEffect(() => { void codeburn.watchLimits?.(readDisabledProviders()).catch(() => {}) }, [])
 
   // Once-per-day anonymous usage aggregate, only from the canonical view
   // (all providers, standard period, no config scope) so buckets are stable.
@@ -614,11 +640,9 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   useEffect(() => {
     let saved: string | null = null
     try { saved = globalThis.localStorage?.getItem('codeburn.theme') ?? null } catch { /* storage can be unavailable */ }
-    if (saved === 'light' || saved === 'dark') document.documentElement.setAttribute('data-theme', saved)
     // An explicit "system" choice still follows the OS; only a fresh install with no choice at
     // all defaults to light rather than to the OS setting.
-    else if (saved === 'system') document.documentElement.removeAttribute('data-theme')
-    else document.documentElement.setAttribute('data-theme', 'light')
+    applyTheme(saved === 'dark' || saved === 'system' ? saved : 'light')
   }, [])
 
   useEffect(() => {
@@ -665,7 +689,9 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   // provider, then that same period for the other detected providers. Only the
   // selected period: sweeping all six horizons cost ~18 CPU-seconds a minute for
   // five minutes and 2.8 GB peak on a real corpus, to pre-answer switches most
-  // users never make. A period the user does select takes the ordinary on-demand
+  // users never make. A tool that holds its history in memory answers the near
+  // ones for a second or two each, so they come first, once. Any other period
+  // the user does select takes the ordinary on-demand
   // path (usePolled shows its loading state). The CLI's own read-cache +
   // in-flight coalescing keep it from double-spawning against a live user fetch;
   // hasPolledMemo skips any result already warm (including one warmed by a real
@@ -709,34 +735,39 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
         }
       }
     }
+    /** Answers whether it had to be asked for. */
+    const warmView = async (of: Period, targetProvider: string): Promise<boolean> => {
+      const key = overviewMemoKey(targetProvider, of, null, null)
+      const isWarm = () => cancelled || warmedKeys.current.has(key) || hasPolledMemo(key)
+      if (isWarm()) return false
+      await holdWhileBusyOrHidden()
+      if (isWarm()) return false
+      try {
+        const configGeneration = configGenerationRef.current
+        const value = next
+          ? await codeburn.getOverview(of, targetProvider, undefined, undefined, true, undefined, false, true)
+          : await codeburn.getOverview(of, targetProvider, undefined, undefined, true)
+        // A result is kept, and the key marked warm, only when it is usable:
+        // computed under the current config and fully hydrated. A rejection or
+        // a partial parse marks nothing, so a later pass retries that key.
+        if (configGeneration === configGenerationRef.current
+          && value.hydration?.complete !== false) {
+          primePolledMemo(key, value)
+          writeOverviewHeadline(key, value)
+          warmedKeys.current.add(key)
+        }
+      } catch { /* a real switch will retry and surface the error */ }
+      return true
+    }
     const warm = async () => {
-      const targetPeriod = period
+      if (isHeld) for (const near of NEAR_PERIODS) await warmView(near, provider)
+
       // The selected period's first-click reports. (Its overview needs no warm:
       // the visible poll's own result is already under that exact memo key.) The
       // queue is deliberately serial. Results use the exact section memo keys,
       // then persist through usePolled so tomorrow's launch paints them before
-      // revalidation. Compare and Optimize are left out: each runs up to a minute
-      // in the one FIFO serve child, so a click on any section queued behind it,
-      // and their small payloads persist, so a revisit paints from the snapshot.
-      const reportTargets: Array<{ key: string; load: () => Promise<unknown> }> = [
-        {
-          key: reportMemoKey('sessions', targetPeriod, provider),
-          load: () => codeburn.getSessions(targetPeriod, provider, undefined, true),
-        },
-        {
-          key: reportMemoKey('spendflow', targetPeriod, provider),
-          load: () => codeburn.getSpendFlow(targetPeriod, provider, undefined, true),
-        },
-        {
-          key: reportMemoKey('models', targetPeriod, provider, null, 'false'),
-          load: () => codeburn.getModels(targetPeriod, provider, false, undefined, true),
-        },
-        {
-          key: reportMemoKey('plans', targetPeriod),
-          load: () => codeburn.getPlans(targetPeriod, true),
-        },
-      ]
-      for (const target of reportTargets) {
+      // revalidation.
+      for (const target of earlyLoads(period, provider)) {
         if (cancelled) break
         if (hasPolledMemo(target.key)) continue
         await holdWhileBusyOrHidden()
@@ -747,7 +778,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
         if (hasPolledMemo(target.key)) continue
         try {
           const configGeneration = configGenerationRef.current
-          const value = await target.load()
+          const value = await target.early()
           // Deliberately NOT gated on `cancelled`: the memo key names its own
           // period and provider, so a result that lands after this effect was
           // torn down is still the right answer for its own key. Only a config
@@ -762,25 +793,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
       // detected provider only after the higher-value report queue.
       for (const targetProvider of warmProviderIds ? warmProviderIds.split('\u0000') : []) {
         if (cancelled) break
-        if (targetProvider === provider) continue
-        const key = overviewMemoKey(targetProvider, period, null, null)
-        if (warmedKeys.current.has(key) || hasPolledMemo(key)) continue
-        await holdWhileBusyOrHidden()
-        if (cancelled) break
-        if (warmedKeys.current.has(key) || hasPolledMemo(key)) continue
-        try {
-          const configGeneration = configGenerationRef.current
-          const value = await codeburn.getOverview(period, targetProvider, undefined, undefined, true)
-          // A result is kept, and the key marked warm, only when it is usable:
-          // computed under the current config and fully hydrated. A rejection or
-          // a partial parse marks nothing, so a later pass retries that key.
-          if (configGeneration === configGenerationRef.current
-            && value.hydration?.complete !== false) {
-            primePolledMemo(key, value)
-            writeOverviewHeadline(key, value)
-            warmedKeys.current.add(key)
-          }
-        } catch { /* a real provider switch will retry and surface the error */ }
+        if (targetProvider === provider || !await warmView(period, targetProvider)) continue
         if (!cancelled) await new Promise(resolve => setTimeout(resolve, PREFETCH_STAGGER_MS))
       }
     }
@@ -789,7 +802,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     // `overview.data == null` (a boolean) gates on first-resolution without
     // re-running every poll; the data content itself is intentionally not a dep.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, period, provider, warmProviderIds, customRange, claudeConfigSource, scope, snapshotRevision, overview.data == null, transientProject])
+  }, [ready, period, provider, warmProviderIds, customRange, claudeConfigSource, scope, snapshotRevision, overview.data == null, transientProject, next, isHeld])
 
   const refreshVisible = useCallback(() => {
     refreshOverview()
@@ -799,6 +812,21 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     setUserRefreshToken(token => token + 1)
     refreshVisible()
   }, [refreshVisible])
+  // The first reading starts with the newest days, so a time that reaches back
+  // further is not shown before it is over. Nobody chose this: no entry of its own.
+  const isShut = next && !isPeriodOpen(read, period, customRange)
+  useEffect(() => {
+    if (!isShut) return
+    commitNav({ period: '30days', range: null, visibleCount: INITIAL_VISIBLE })
+  }, [isShut, commitNav])
+  // More is read than the numbers on the page were made from: older days to compare with, or what is new since the last start.
+  const readVersion = useRef(0)
+  useEffect(() => {
+    if (!read || read.from === null) return
+    // The first look can come after the second version, and the numbers before it.
+    if (read.version !== Math.max(readVersion.current, 1)) refreshVisible()
+    readVersion.current = read.version
+  }, [read, refreshVisible])
   // A refresh that arrives with a navigation runs after the new section has
   // mounted, so a quota view it opens sees the bump and forces once.
   const [refreshAfterNav, setRefreshAfterNav] = useState(false)
@@ -832,25 +860,24 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     }).catch(err => showToast(normalizeCliError(err).message, 'error'))
   }, [onConfigMutated, onTransientProject])
 
-  const navigate = useCallback((next: Section, pane: SettingsPane = 'general') => {
+  const navigate = useCallback((to: Section, pane: SettingsPane = 'general') => {
     setSettingsPane(pane)
-    commitNav({ section: next })
-    trackEvent('section_view', { section: next })
-  }, [commitNav])
+    // "Sessions" in the new sidebar is the list, also while one of them is open.
+    commitNav({ section: to, ...(next && to === 'sessions' ? { sessionId: null } : {}) })
+    // The receiving side has never been told of a page with this name.
+    if (to !== 'today' && to !== 'results') trackEvent('section_view', { section: to })
+  }, [commitNav, next])
 
   /** Compare periods' contribution drill-down: the same Sessions destination
    *  every other drill-through lands on, scoped to the clicked side's range
    *  and filtered to the contribution's own key. Not a union: the range moves,
    *  so any previous selection no longer describes this population. */
-  const inspectContribution = useCallback((range: DateRange, dimension: 'project' | 'model', key: string) => {
-    commitNav({
-      section: 'sessions',
-      range,
-      filters: dimension === 'project' ? projectFilters(key) : modelFilters([key]),
-      sessionId: null,
-      visibleCount: INITIAL_VISIBLE,
-    })
+  const inspectSessions = useCallback((range: DateRange, filters: InvestigationFilters, sessionId?: string) => {
+    commitNav({ section: 'sessions', range, filters, sessionId: sessionId ?? null, visibleCount: INITIAL_VISIBLE })
   }, [commitNav])
+  const inspectContribution = useCallback((range: DateRange, dimension: 'project' | 'model', key: string) => {
+    inspectSessions(range, dimension === 'project' ? projectFilters(key) : modelFilters([key]))
+  }, [inspectSessions])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -881,16 +908,8 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
       }
       if (!isModifierChord(event)) return
       const key = event.key.toLowerCase()
-      if (key === '1') navigate('overview')
-      else if (key === '2') navigate('sessions')
-      else if (key === '3') navigate('pullRequests')
-      else if (key === '4') navigate('spend')
-      else if (key === '5') navigate('optimize')
-      else if (key === '6') navigate('models')
-      else if (key === '7') navigate('compare')
-      else if (key === '9') navigate('periods')
-      else if (key === '8') navigate('plans')
-      else if (key === ',') navigate('settings')
+      const page = pageForKey(key, next)
+      if (page) navigate(page)
       else if (key === 'r') userRefresh()
       else return
       event.preventDefault()
@@ -898,12 +917,12 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
 
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [userRefresh, navigate, goBack, goForward])
+  }, [userRefresh, navigate, goBack, goForward, next])
 
   useEffect(() => codeburn.onIdeCommand?.(command => {
     if (command.refresh) setRefreshAfterNav(true)
     const patch: Partial<NavState> = {}
-    if (command.section && NAV_SECTIONS.has(command.section)) patch.section = command.section as Section
+    if (command.section && isPage(command.section)) patch.section = command.section
     if (command.period && isPeriod(command.period)) {
       autoPeriod.current = false
       Object.assign(patch, { period: command.period, range: null, visibleCount: INITIAL_VISIBLE })
@@ -925,7 +944,7 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   const onConfigSelect = (id: string) => {
     const next = id || null
     if (next && provider !== 'all' && provider !== 'claude') commitNav({ provider: 'all' })
-    if (next && scope === 'combined') { setScopeState('local'); persistScope('local') }
+    if (next && requestedScope === 'combined') { setScopeState('local'); persistScope('local') }
     setClaudeConfigSource(next)
     persistConfigSource(next)
   }
@@ -935,13 +954,31 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   // specific provider filter is a device-specific view, so it also drops
   // combined scope back to local (combined reports unfiltered usage).
   const onProviderSelect = (value: string) => {
-    if (value !== 'all' && scope === 'combined') { setScopeState('local'); persistScope('local') }
-    if (claudeConfigSource && value !== 'all' && value !== 'claude') {
-      setClaudeConfigSource(null)
-      persistConfigSource(null)
-    }
+    dropScopesFor(value)
     commitNav({ provider: value })
   }
+
+  const ways: Ways = {
+    // A click there is about what it says. Filters left over from an earlier one would narrow it unseen.
+    sessions: (filters, sessionId) => commitNav({ section: 'sessions', filters, sessionId: sessionId ?? null, visibleCount: INITIAL_VISIBLE }),
+    day: day => commitNav({ range: { from: day, to: day } }),
+    tool: onProviderSelect,
+    account: onConfigSelect,
+    ...(codeburn.setTransientProject ? { project: selectProject } : {}),
+    go: navigate,
+  }
+
+  // The days chosen elsewhere stay, unless this one isn't among them.
+  const openOnDay = (day: string, filters: InvestigationFilters, sessionId: string) => {
+    const among = nav.range ? nav.range.from <= day && day <= nav.range.to : periodWindowStart(nav.period) <= day
+    commitNav({ section: 'sessions', filters, sessionId, visibleCount: INITIAL_VISIBLE, ...(among ? {} : { range: { from: day, to: day } }) })
+  }
+
+  const onFilters = (chosen: InvestigationFilters) => commitNav({ filters: chosen, visibleCount: INITIAL_VISIBLE })
+  // What somebody looks for is in the list, not in the session that is open.
+  const onSearch = (text: string) => { setQuery(text); if (openSessionId !== null) commitNav({ sessionId: null }) }
+  const toolName = (id: string) => visibleProviderEntries.find(entry => entry.id === id)?.label ?? providerLabel(id)
+  const workName = (key: string) => kindOfWork(overview.data?.overview?.splits.work.rows.find(row => (row.key ?? row.name) === key)?.name ?? key)
 
   // Re-read on config invalidation (another window can save the pane too), on a
   // manual refresh, and on every overview poll. The main process honours a hand
@@ -989,6 +1026,23 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   }
 
   const claudeConfigs = overview.data?.claudeConfigs
+  // The report that names the accounts is the one a new choice replaces.
+  const knownAccounts = useRef(claudeConfigs)
+  if (overview.data && scope === 'local') knownAccounts.current = claudeConfigs
+  const page = pageOf(section)
+  // An older tool can't limit the reports beside the overview to one account.
+  const reportAccount = next && knownAccounts.current?.reports ? claudeConfigSource : null
+  // Whether it can is not known before its first answer.
+  const reportsReady = ready && (!claudeConfigSource || overview.data !== null || overview.error !== null)
+  const filtered = provider !== 'all' || claudeConfigSource !== null || transientProject !== null
+  const nothing = nothingText(overview.data, customRange, filtered)
+  const allComputers = requestedScope === 'combined' && !projectFiltered && !transientProject
+  // The film is about everything, so what is read with a filter or only in part doesn't say which one there is. Neither does Today, of all computers.
+  const recap = useRef<MenubarPayload['recap']>(undefined)
+  if (overview.data && overview.data.hydration?.complete !== false && provider === 'all' && !projectFiltered && !transientProject && !claudeConfigSource && !(onToday && allComputers && recap.current)) {
+    recap.current = overview.data.combined?.recap ?? overview.data.recap
+  }
+  const covers = coversOf(section, { computers: allComputers, account: claudeConfigSource !== null, limited: reportAccount !== null })
   const providerOptions = [
     { value: 'all', label: t('shell.provider.all') },
     ...visibleProviderEntries.map(entry => ({ value: entry.id, label: entry.label, muted: entry.idle })),
@@ -1003,7 +1057,12 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
     ? `${customRange ? rangeLabel(customRange) : PERIOD_LABELS[period]} · ${t('shell.scope.combined')}`
     : `${customRange ? rangeLabel(customRange) : PERIOD_LABELS[period]} · ${activeProviderLabel}${activeConfigLabel ? ` · ${activeConfigLabel}` : ''}${transientProject ? ` · ${transientProject.label ?? shortenProjectPath(transientProject.path, 2)}` : ''}`
   const refreshing = usePolledInFlight() || overview.switching || (!!headlineSnapshot && overview.loading)
-  const selectedReportKeys = selectedReportMemoKeys(section, period, provider, customRange, activeOverviewKey)
+  const pageReportKeys = selectedReportMemoKeys(section, period, provider, customRange, activeOverviewKey, undefined, reportAccount)
+  // The new sidebar always says how old the numbers are, also on Settings and Plugins, which have none.
+  // Its Breakdown has a report of its own, and stands on the overview's numbers until that one is here.
+  const breakdownKey = reportMemoKey('breakdown', period, provider, customRange, claudeConfigSource ?? '')
+  const ownReportKeys = section !== 'spend' && section !== 'models' ? pageReportKeys : polledMemoTimestamp(breakdownKey) != null ? [breakdownKey] : []
+  const selectedReportKeys = !next ? pageReportKeys : ownReportKeys.length > 0 ? ownReportKeys : [activeOverviewKey]
   const selectedReportTimestamps = selectedReportKeys.map(polledMemoTimestamp)
   const reportLastSuccessAt = selectedReportKeys.length > 0 && selectedReportTimestamps.every((value): value is number => value != null)
     ? Math.min(...selectedReportTimestamps)
@@ -1032,30 +1091,73 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
   const selectedLastSuccessAt = generationClock != null && (reportLastSuccessAt == null || generationClock > reportLastSuccessAt)
     ? generationClock
     : reportLastSuccessAt
+  const [PlansView, SettingsView, PluginsView] = next ? [PlansPage, SettingsPage, PluginsPage] : [Plans, Settings, PluginsSection]
+  const refreshed: Refreshed = { lastSuccessAt: selectedLastSuccessAt, savedAt: selectedSavedAt, refreshing }
 
   return (
-    <Window>
-      <Sidebar active={section} onNavigate={navigate} status={<StatusLine polled={overview} snapshot={headlineSnapshot} />} />
+    <ReadContext.Provider value={read}>
+    <HistoryContext.Provider value={navHistory}>
+    <RetryContext.Provider value={userRefresh}>
+    <Window next={next}>
+      {next
+        ? <NextSidebar active={section} onNavigate={navigate} recap={codeburn.startRecap && recap.current && { ...recap.current, scope: allComputers ? 'combined' : undefined }} refreshed={refreshed} onRefresh={userRefresh} />
+        : <Sidebar active={section} onNavigate={navigate} status={<StatusLine polled={overview} snapshot={headlineSnapshot} />} />}
       <ToastHost />
-      <SplashThenNudge hasData={overview.data != null || headlineSnapshot != null} hasError={overview.error != null && !overviewCold} />
+      <SplashThenNudge
+        hasData={overview.data != null || headlineSnapshot != null}
+        hasError={overview.error != null && !overviewCold}
+        first={{ slow: overviewCold, tools: visibleProviderEntries.map(entry => toolOf(entry.id)), onRetry: userRefresh }}
+      />
+      {next && <Offer payload={overview.data} scope={allComputers ? 'combined' : undefined} news={news} />}
       <div className="ct" aria-busy={refreshing}>
-        <div className={refreshing ? 'switch-line on' : 'switch-line'} aria-hidden="true" />
-        <UpdateBanner />
-        <IndexingBanner payload={overview.degraded ?? overview.data ?? null} />
-        <DailyBudgetBanner payload={overview.data ?? null} provider={provider} />
-        <ErrorBoundary key={section}>
+        <div className={`${next ? 'cb ' : ''}${refreshing ? 'switch-line on' : 'switch-line'}`} aria-hidden="true" />
+        {next ? <Notices overview={overview} news={news} provider={provider} section={section} from={refreshed.lastSuccessAt ?? refreshed.savedAt} ready={ready} onRetry={userRefresh} onNavigate={navigate} /> : (
+          <div className="notices">
+            <UpdateBanner />
+            <IndexingBanner payload={overview.degraded ?? overview.data ?? null} />
+            <DailyBudgetBanner payload={overview.data ?? null} provider={provider} />
+          </div>
+        )}
+        <Place on={next} nav={nav} filter={section === 'settings' ? '' : [transientProject?.path, claudeConfigSource, allComputers].join('|')}>
+        <ErrorBoundary key={section} fallback={next ? (error, stack) => <Crash page={pageName(section)} error={error} stack={stack} /> : undefined}>
         {section === 'plans' ? (
-          <Plans period={period} refreshToken={refreshToken} userRefreshToken={userRefreshToken} onNavigate={navigate} ready={ready} />
+          <PlansView period={period} refreshToken={refreshToken} userRefreshToken={userRefreshToken} onNavigate={navigate} onConfigMutated={onConfigMutated} ready={ready} />
+        ) : section === 'results' ? (
+          <ResultsPage period={period} refreshToken={refreshToken} ready={ready} filtered={projectFiltered} onNavigate={navigate} />
         ) : section === 'settings' ? (
-          <Settings period={period} refreshToken={refreshToken} userRefreshToken={userRefreshToken} onNavigate={navigate} initialPane={settingsPane} claudeConfigs={claudeConfigs} claudeConfigSource={claudeConfigSource} onConfigMutated={onConfigMutated} scope={scope} onScopeChange={onScopeChange} projectFiltered={projectFiltered} />
+          <SettingsView period={period} refreshToken={refreshToken} userRefreshToken={userRefreshToken} onNavigate={navigate} initialPane={settingsPane} claudeConfigs={claudeConfigs} claudeConfigSource={claudeConfigSource} onConfigMutated={onConfigMutated} scope={scope} onScopeChange={onScopeChange} projectFiltered={projectFiltered} />
         ) : section === 'plugins' ? (
-          <PluginsSection onNavigate={navigate} />
+          <PluginsView onNavigate={navigate} />
         ) : (
           <>
-            <TopBar
-              title={sectionTitles()[section]}
-              canBack={history.past.length > 0}
-              canForward={history.future.length > 0}
+            {next ? (
+              <ViewBar
+                title={section === 'sessions' && openSessionId !== null ? t('next.sess.one') : pageName(section)}
+                {...(section === 'sessions' ? {
+                  alone: openSessionId === null ? undefined : t('next.sess.one.sub'),
+                  chosen: chosenChips(filters, onFilters, toolName, workName), onClear: () => onFilters(EMPTY_FILTERS),
+                  search: { label: t('next.sess.search'), value: query, onChange: onSearch },
+                } : section === 'overview' ? { arrange: { on: arranging, onChange: setArranging } } : {})}
+                period={period}
+                onPeriod={onPeriodChange}
+                range={customRange}
+                onRange={range => commitNav({ range, visibleCount: INITIAL_VISIBLE })}
+                dated={page.dated === true}
+                readAt={refreshed.lastSuccessAt ?? refreshed.savedAt}
+                sub={onToday ? sinceText(overview.data) : undefined}
+                daily={(scope === 'combined' && page.computers ? overview.data?.combined?.chart?.daily : overview.data?.history.daily) ?? []}
+                filters={{
+                  provider, providerOptions, onProvider: onProviderSelect,
+                  ...(page.account ? { accounts: knownAccounts.current, account: claudeConfigSource, onAccount: onConfigSelect, accountInPart: page.account === 'part' } : {}),
+                  project: transientProject, onProject: codeburn.setTransientProject && !codeburn.ideScope ? selectProject : undefined,
+                  scope: allComputers ? 'combined' : 'local', scopeLocked: projectFiltered || transientProject !== null, onScope: onScopeChange, scopeElsewhere: !page.computers,
+                  host: codeburn.ideScope?.label ? <IdeScopePicker scope={codeburn.ideScope} /> : undefined,
+                }}
+              />
+            ) : <TopBar
+              title={t(`shell.nav.${section}`)}
+              canBack={canBack}
+              canForward={canForward}
               onBack={goBack}
               onForward={goForward}
               scope={scopeCaption}
@@ -1073,64 +1175,83 @@ function AppMain({ transientProject, onTransientProject }: { transientProject: T
               projectScope={codeburn.ideScope
                 ? <IdeScopePicker scope={codeburn.ideScope} />
                 : codeburn.setTransientProject ? <ProjectScopePicker value={transientProject} onSelect={selectProject} /> : undefined}
-            />
+            />}
             {/* A project switch remounts the section, so no panel keeps the last project's rows. */}
             <div key={transientProject?.path ?? ''} className={motionClass('body', 'section-fade')}>
-              {section === 'overview' ? (
+              {onToday ? (
+                <TodayPage
+                  provider={provider} overview={overview} configSource={claudeConfigSource} project={!!transientProject} computers={requestedScope === 'combined'} ready={ready} refreshToken={refreshToken}
+                  memoKey={overviewMemoKey} toolName={toolName} onSession={openOnDay} onPulls={() => commitNav({ section: 'pullRequests', period: '30days', range: null })} ways={ways} picked={pickedDay} onPicked={setPickedDay}
+                />
+              ) : section === 'overview' && next ? (
+                <OverviewPage
+                  period={period} provider={provider} range={customRange} overview={overview} headline={headlineSnapshot} scope={scope} configSource={claudeConfigSource} project={!!transientProject} ready={ready} refreshToken={refreshToken} arranging={arranging} onArranging={setArranging}
+                  whole={provider === 'all' ? undefined : readPolledMemo<MenubarPayload>(allProviderOverviewKey)?.overview} ways={ways}
+                />
+              ) : section === 'overview' ? (
                 <OverviewContent period={period} provider={provider} range={customRange} overview={overview} onNavigate={navigate} onInvestigate={investigate} ready={ready} scope={scope} configSource={claudeConfigSource} refreshToken={refreshToken} headlineSnapshot={headlineSnapshot} />
+              ) : section === 'sessions' && next ? (
+                <SessionsPage
+                  period={period} provider={provider} account={reportAccount} covers={covers} range={customRange} refreshToken={refreshToken} ready={reportsReady} filters={filters} onFilters={onFilters} query={query} onQuery={setQuery}
+                  open={openSessionId} onOpen={key => commitNav({ sessionId: key })} onGone={dropSession} sort={nav.sort} onSort={sort => commitNav({ sort, visibleCount: INITIAL_VISIBLE })} visible={nav.visibleCount} onVisible={count => commitNav({ visibleCount: count })}
+                  tools={visibleProviderEntries} workName={workName} unpriced={(overview.data?.current.unpricedModels ?? []).map(model => model.model)} total={scope === 'local' && claudeConfigSource === reportAccount ? overview.data?.overview?.total.cost ?? null : null} nothing={nothing}
+                />
               ) : section === 'sessions' ? (
                 // A new sort or a changed selection reorders the whole list, so
                 // the pagination depth resets IN THE SAME commit — one history
                 // entry, and the depth a Back/Forward restores stays whatever it
                 // was when that position was committed.
                 <Sessions period={period} provider={provider} range={customRange} refreshToken={refreshToken} detectedProviders={visibleProviderEntries} onProviderChange={onProviderSelect} ready={ready} filters={filters} onFiltersChange={next => commitNav({ filters: next, visibleCount: INITIAL_VISIBLE })} openSessionId={openSessionId} onSessionOpen={key => commitNav({ sessionId: key })} onSessionClose={() => commitNav({ sessionId: null })} sort={nav.sort as SessionSort} onSortChange={value => commitNav({ sort: value, visibleCount: INITIAL_VISIBLE })} visibleCount={nav.visibleCount} onVisibleCountChange={value => commitNav({ visibleCount: value })} />
+              ) : section === 'pullRequests' && next ? (
+                <PullsPage covers={covers} nothing={nothing} overview={polledOverview} period={period} provider={provider} range={customRange} account={claudeConfigSource} onAccount={onConfigSelect} ways={ways} />
               ) : section === 'pullRequests' ? (
                 <PullRequestsContent overview={polledOverview} period={period} provider={provider} range={customRange} onInvestigate={investigate} />
+              ) : (section === 'spend' || section === 'models') && next ? (
+                <BreakdownPage covers={covers} view={section} period={period} provider={provider} range={customRange} overview={overview} configSource={claudeConfigSource} project={!!transientProject} refreshToken={refreshToken} ready={ready} ways={ways} />
               ) : section === 'spend' ? (
                 <SpendContent period={period} provider={provider} range={customRange} overview={overview} refreshToken={refreshToken} ready={ready} onInvestigate={investigate} />
+              ) : section === 'optimize' && next ? (
+                <OptimizePage period={period} provider={provider} range={customRange} overview={overview} refreshToken={refreshToken} ready={reportsReady} account={reportAccount} covers={covers} nothing={nothing} ways={ways} />
               ) : section === 'optimize' ? (
                 <OptimizeContent period={period} provider={provider} range={customRange} overview={overview} refreshToken={refreshToken} ready={ready} configSource={claudeConfigSource} scope={scope} />
               ) : section === 'models' ? (
                 <Models period={period} provider={provider} range={customRange} refreshToken={refreshToken} onNavigate={navigate} onInvestigate={investigate} ready={ready} />
+              ) : (section === 'compare' || section === 'periods') && next ? (
+                <ComparePage view={section} period={period} provider={provider} account={reportAccount} covers={covers} nothing={nothing} filtered={filtered} range={customRange} refreshToken={refreshToken} ready={reportsReady} daily={scope === 'combined' ? [] : overview.data?.history.daily ?? []} toolName={toolName} workName={workName} onInspect={inspectSessions} ways={ways} />
               ) : section === 'compare' ? (
                 <Compare period={period} provider={provider} range={customRange} refreshToken={refreshToken} ready={ready} onInvestigate={investigate} />
               ) : section === 'periods' ? (
                 <PeriodCompare provider={provider} refreshToken={refreshToken} ready={ready} onInspectContribution={inspectContribution} />
               ) : (
-                <SectionPlaceholder title={sectionTitles()[section]} />
+                <SectionPlaceholder title={t(`shell.nav.${section}`)} />
               )}
             </div>
           </>
         )}
         </ErrorBoundary>
-        {section !== 'settings' && (
+        </Place>
+        {section !== 'settings' && !next && (
           <Hint
             items={isIdeHost() ? [] : [
               { k: shortcutLabel('1-9'), label: t('shell.hint.navigate') },
               { k: shortcutLabel(','), label: t('shell.nav.settings') },
               { k: shortcutLabel('R'), label: t('shell.action.refresh') },
             ]}
-            right={<RefreshedAt lastSuccessAt={selectedLastSuccessAt} savedAt={selectedSavedAt} refreshing={refreshing} />}
+            right={<RefreshedAt {...refreshed} />}
           />
         )}
       </div>
     </Window>
+    </RetryContext.Provider>
+    </HistoryContext.Provider>
+    </ReadContext.Provider>
   )
 }
 
-/** The footer's "refreshed Ns ago" note. The only part of the shell that needs
- *  a 1-second tick, so the tick lives here: a clock in AppMain would reconcile
- *  the whole tree — sidebar, hero, chart, heatmap, tables — 60 times a minute
- *  for a label one row wide. Props re-renders (a new lastSuccessAt) still land
- *  immediately; the interval only repaints elapsed time. The RefreshMark it
- *  renders keeps the fixed icon and screen-reader state main's footer added. */
-function RefreshedAt({ lastSuccessAt, savedAt, refreshing }: { lastSuccessAt: number | null; savedAt: number | null; refreshing: boolean }) {
-  const [, setTick] = useState(0)
-  useEffect(() => {
-    const id = window.setInterval(() => setTick(tick => tick + 1), 1000)
-    return () => window.clearInterval(id)
-  }, [])
-  return <RefreshMark refreshing={refreshing} label={asOfLabel(savedAt) ?? refreshedLabel(lastSuccessAt, refreshing, Date.now())} />
+/** The footer's "refreshed Ns ago" note. The RefreshMark it renders keeps the
+ *  fixed icon and screen-reader state main's footer added. */
+function RefreshedAt(refreshed: Refreshed) {
+  return <RefreshMark refreshing={refreshed.refreshing} label={useRefreshedLabel(refreshed)} />
 }
 
 /** Footer refresh state. The icon is always in the DOM at a fixed 12px so the
@@ -1193,26 +1314,9 @@ function IndexingBanner({ payload }: { payload: MenubarPayload | null }) {
  * warns at >=80% / alerts at >=100% of the configured cap. Dismissible per day. */
 function DailyBudgetBanner({ payload, provider }: { payload: MenubarPayload | null; provider: string }) {
   const [, bumpDismiss] = useState(0)
-  const budget = readDailyBudget()
-  if (!budget || !payload) return null
-
-  // Token totals in history.daily are zeroed under a specific-provider filter
-  // (only cost is per-provider), so a token cap can only be evaluated honestly on
-  // the all-providers view; otherwise we'd compare usage against a false zero.
-  if (budget.kind === 'tokens' && provider !== 'all') return null
-
-  const todayKey = localDateKey(new Date())
-  let dismissed: string | null = null
-  try { dismissed = globalThis.localStorage?.getItem('codeburn.dailyBudget.dismissed') ?? null } catch { /* storage can be unavailable */ }
-  if (dismissed === todayKey) return null
-
-  // Today's entry may be absent when there has been no activity yet: that's 0 used.
-  const entry = payload.history.daily.find(day => day.date === todayKey)
-  const used = budget.kind === 'usd'
-    ? entry?.cost ?? 0
-    : entry ? entry.inputTokens + entry.outputTokens : 0
-  const percent = (used / budget.value) * 100
-  if (percent < 80) return null
+  const use = dailyBudgetUse(payload, provider)
+  if (!use) return null
+  const { budget, used, percent } = use
 
   const exceeded = percent >= 100
   const spent = budget.kind === 'usd' ? formatUsd(used) : formatCompact(used)
@@ -1222,7 +1326,7 @@ function DailyBudgetBanner({ payload, provider }: { payload: MenubarPayload | nu
     : t('shell.budget.warning', { percent: Math.floor(percent) })
 
   const dismiss = () => {
-    try { globalThis.localStorage?.setItem('codeburn.dailyBudget.dismissed', todayKey) } catch { /* storage can be unavailable */ }
+    closeDailyBudget()
     bumpDismiss(tick => tick + 1)
   }
 

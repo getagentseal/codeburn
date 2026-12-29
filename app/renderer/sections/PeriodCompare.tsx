@@ -28,9 +28,9 @@ type View = 'raw' | 'perDay' | 'per100Calls'
 
 type Persisted = { preset: 'last7' | 'custom'; rangeA: DateRange; rangeB: DateRange; lens: Lens; view: View }
 
-const STORAGE_KEY = 'codeburn.periodCompare.v1'
+export const STORAGE_KEY = 'codeburn.periodCompare.v1'
 
-function readPersisted(): Persisted | null {
+export function readPersisted(): Persisted | null {
   try {
     const raw = globalThis.localStorage?.getItem(STORAGE_KEY)
     if (!raw) return null
@@ -46,7 +46,7 @@ function readPersisted(): Persisted | null {
   } catch { return null }
 }
 
-function persist(state: Persisted): void {
+export function persist(state: Persisted): void {
   try { globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(state)) } catch { /* storage can be unavailable */ }
 }
 
@@ -62,6 +62,11 @@ export function defaultSevenRanges(now = new Date()): { rangeA: DateRange; range
     rangeB: { from: key(-7), to: key(-1) },
     rangeA: { from: key(-14), to: key(-8) },
   }
+}
+
+/** Without `ranges` the ones the page opens with. */
+export function periodCompareMemoKey(provider: string, ranges: { rangeA: DateRange; rangeB: DateRange } = readPersisted() ?? defaultSevenRanges()): string {
+  return reportMemoKey('periodcompare-v2', 'week', provider, ranges.rangeA, `${ranges.rangeB.from}..${ranges.rangeB.to}`)
 }
 
 function localKey(d: Date): string {
@@ -227,7 +232,7 @@ export function PeriodCompare({
   const report = usePolled<PeriodDiffReport>(
     () => codeburn.getPeriodCompare(rangeA, rangeB, provider),
     [rangeA.from, rangeA.to, rangeB.from, rangeB.to, provider, refreshToken],
-    { enabled: ready, memoKey: reportMemoKey('periodcompare-v2', 'week', provider, rangeA, `${rangeB.from}..${rangeB.to}`) },
+    { enabled: ready, memoKey: periodCompareMemoKey(provider, { rangeA, rangeB }) },
   )
 
   // One event per distinct (lens, view) actually put on screen, not per

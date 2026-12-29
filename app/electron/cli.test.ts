@@ -11,7 +11,7 @@ vi.mock('node:child_process', async importOriginal => {
   return { ...actual, spawn: vi.fn(actual.spawn) }
 })
 
-import { spawnCli, spawnCliAction, spawnEnvFor, spawnSpecFor, startServe, stopYield, killAll, serveUsage, shutdownAll, CliError, Superseded, cmdShimArgs, escapeForCmd, nodeManagerDirs, notFoundStage, reapOrphanServe, resolveCodeburnPath, resolveTarget } from './cli'
+import { historyState, spawnCli, spawnCliAction, spawnEnvFor, spawnSpecFor, startRecap, startServe, stopYield, killAll, serveUsage, shutdownAll, CliError, Superseded, cmdShimArgs, escapeForCmd, nodeManagerDirs, notFoundStage, reapOrphanServe, resolveCodeburnPath, resolveTarget } from './cli'
 import { createBridgeHandlers } from './bridge-handlers'
 
 let dir: string
@@ -1410,6 +1410,35 @@ describe('resident serve single-flight', { timeout: 30_000 }, () => {
     expect(readMaybe(oneShotsFile)).toBe('oooo')
   })
 
+  it('stops restarting a resident that answers from the newest days and dies on the older ones', async () => {
+    const startsFile = join(dir, 'serve-starts')
+    fakeBin(
+      'dies-on-the-whole-history.js',
+      `const fs = require('node:fs'); const readline = require('node:readline');
+       if (process.argv[2] === 'serve') {
+         fs.appendFileSync(${JSON.stringify(startsFile)}, 's');
+         const say = frame => process.stdout.write(JSON.stringify(frame) + '\\n');
+         say({ history: { from: new Date().setHours(0, 0, 0, 0), version: 1, reading: null, isFirstTime: false } });
+         readline.createInterface({ input: process.stdin }).once('line', line => {
+           say({ id: JSON.parse(line).id, ok: true, output: JSON.stringify({ via: 'serve' }) });
+           setTimeout(() => process.exit(1), 20);
+         });
+       } else {
+         process.stdout.write(JSON.stringify({ via: 'spawn' }));
+       }`,
+    )
+    startServe()
+
+    const answers: unknown[] = []
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      answers.push(await spawnCli(['status', '--attempt', String(attempt)], { timeoutMs: 5_000 }))
+      await new Promise(resolve => setTimeout(resolve, 200))
+    }
+    expect(readMaybe(startsFile)).toBe('sss')
+    expect(answers.slice(0, 3)).toEqual([{ via: 'serve' }, { via: 'serve' }, { via: 'serve' }])
+    expect(answers.slice(3)).toEqual([{ via: 'spawn' }, { via: 'spawn' }])
+  })
+
   it('keeps restarting a resident that answers between watchdog kills', async () => {
     const startsFile = join(dir, 'serve-starts')
     fakeBin(
@@ -1851,6 +1880,20 @@ describe('resident serve lanes', { timeout: 30_000 }, () => {
     expect(await first).toBe(await second)
   })
 
+  it('asks what is on screen first, and what was left in the end', async () => {
+    const resident = fakeLaneResident()
+    let onScreen = 'week'
+    const { running } = await occupied(resident)
+    const ask = (period: string) => { const madeFor = onScreen = period; return spawnCli(['compare', '--period', period], { timeoutMs: 5_000, stale: () => onScreen !== madeFor }) }
+    const all = [ask('week'), ask('30days'), ask('month')]
+
+    resident.release('running')
+    await running
+
+    for (const answer of await Promise.all(all)) expect(answer).toMatchObject({ via: 'serve' })
+    expect(resident.sent().slice(-3)).toEqual(['compare --period month', 'compare --period week', 'compare --period 30days'])
+  })
+
   it('keeps a shared waiting read while any of its background callers is still on screen', async () => {
     const resident = fakeLaneResident()
     let onScreen = 'S1'
@@ -2057,6 +2100,71 @@ describe('resident serve lanes', { timeout: 30_000 }, () => {
   })
 })
 
+describe('questions about days that are still being read', { timeout: 30_000 }, () => {
+  /** Says how far it has read before anything else, and has read everything after a question with `--finish`. */
+  function fakeReader(isOld = false): { sent: () => string[] } {
+    const sentFile = join(dir, 'sent')
+    fakeBin(
+      'reader.js',
+      `const fs = require('node:fs');
+       const args = process.argv.slice(2), say = value => process.stdout.write(JSON.stringify(value) + '\\n');
+       if (args[0] !== 'serve') { say({ via: 'spawn' }); process.exit(0); }
+       const history = (from, version) => say({ history: { from, version, reading: null, isFirstTime: true } });
+       if (!${isOld}) history(null, 0);
+       say({ ready: true });
+       require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+         const request = JSON.parse(line);
+         fs.appendFileSync(${JSON.stringify(sentFile)}, request.args.join(' ') + '\\n');
+         if (request.args.includes('--leave')) process.exit(1);
+         if (request.args.includes('--finish')) history(new Date(1970, 0, 1).getTime(), 1);
+         say({ id: request.id, ok: true, output: JSON.stringify({ via: 'serve' }) });
+       });`,
+    )
+    return { sent: () => readMaybe(sentFile).split('\n').filter(Boolean) }
+  }
+
+  it('wait for them, and hold up nothing asked later', async () => {
+    const reader = fakeReader()
+    startServe()
+    const older = spawnCli(['status', '--period', 'lifetime'], { timeoutMs: 5_000 })
+    await expect(spawnCli(['status', '--period', 'today'], { timeoutMs: 5_000 })).resolves.toEqual({ via: 'serve' })
+    expect(historyState()).toMatchObject({ from: null, version: 0, isFirstTime: true })
+    await spawnCli(['models', '--finish'], { timeoutMs: 5_000 })
+
+    await expect(older).resolves.toEqual({ via: 'serve' })
+    expect(reader.sent()).toEqual(['status --period today', 'models --finish', 'status --period lifetime'])
+    expect(historyState()?.version).toBe(1)
+  })
+
+  it('are asked at once where the tool says nothing about its history', async () => {
+    fakeReader(true)
+    startServe()
+    await expect(spawnCli(['status', '--period', 'lifetime'], { timeoutMs: 5_000 })).resolves.toEqual({ via: 'serve' })
+    expect(historyState()).toBeNull()
+  })
+
+  it('are answered by a process of their own when the reader has ended', async () => {
+    fakeReader()
+    startServe()
+    const older = spawnCli(['status', '--period', 'lifetime'], { timeoutMs: 5_000 })
+    await spawnCli(['models', '--leave'], { timeoutMs: 5_000 }).catch(() => {})
+    await expect(older).resolves.toEqual({ via: 'spawn' })
+  })
+
+  it('are answered as well when the reader is retired because nobody looks', async () => {
+    const before = process.env.CODEBURN_SERVE_IDLE_MS
+    process.env.CODEBURN_SERVE_IDLE_MS = '300'
+    try {
+      fakeReader()
+      startServe()
+      await expect(spawnCli(['status', '--period', 'lifetime'], { timeoutMs: 5_000 })).resolves.toEqual({ via: 'spawn' })
+    } finally {
+      if (before === undefined) delete process.env.CODEBURN_SERVE_IDLE_MS
+      else process.env.CODEBURN_SERVE_IDLE_MS = before
+    }
+  })
+})
+
 describe('yield runs as its own process', { timeout: 30_000 }, () => {
   /** serve answers at once; a one-shot `yield` records its pid and hangs with
    *  `--hang`, or answers. */
@@ -2074,7 +2182,7 @@ describe('yield runs as its own process', { timeout: 30_000 }, () => {
            fs.appendFileSync(${JSON.stringify(sentFile)}, request.args.join(' ') + '\\n');
            process.stdout.write(JSON.stringify({ id: request.id, ok: true, output: JSON.stringify({ via: 'serve', args: request.args }) }) + '\\n');
          });
-       } else if (args[0] === 'yield') {
+       } else if (args[0] === 'yield' || args[0] === 'lines') {
          fs.appendFileSync(${JSON.stringify(pidsFile)}, process.pid + '\\n');
          if (args.includes('--hang')) setInterval(() => {}, 1000);
          else process.stdout.write(JSON.stringify({ via: 'spawn', args }));
@@ -2114,6 +2222,23 @@ describe('yield runs as its own process', { timeout: 30_000 }, () => {
     stopYield()
     await expect(second).rejects.toBeInstanceOf(Superseded)
     await waitFor(() => !alive(cli.pids()[1]!))
+  })
+
+  posixOnly('runs lines the same way, and neither check ends the other', async () => {
+    const cli = fakeYieldCli()
+    startServe()
+    const lines = spawnCli(['lines', '--hang'], { timeoutMs: 5_000 })
+    lines.catch(() => {})
+    await waitFor(() => cli.pids().length === 1)
+    const running = spawnCli(['yield', '--hang'], { timeoutMs: 5_000 })
+    await waitFor(() => cli.pids().length === 2)
+    stopYield()
+    await expect(running).rejects.toBeInstanceOf(Superseded)
+    expect(alive(cli.pids()[0]!)).toBe(true)
+    stopYield('lines')
+    await expect(lines).rejects.toBeInstanceOf(Superseded)
+    await waitFor(() => !alive(cli.pids()[0]!))
+    expect(cli.sent().filter(line => line.startsWith('lines'))).toEqual([])
   })
 
   it('gives yield the cold silence window, whatever timeout the caller passed', async () => {
@@ -2363,6 +2488,42 @@ describe('spawnCliAction', () => {
   it('returns stderr and ok:false on a non-zero exit', async () => {
     fakeBin('action-fail.js', 'process.stderr.write("invalid alias"); process.exit(3)')
     await expect(spawnCliAction(['model-alias', 'a', 'b'])).resolves.toEqual({ ok: false, stdout: '', stderr: 'invalid alias', code: 3 })
+  })
+})
+
+describe('startRecap', () => {
+  it('gives the address at once, says when the recap is built, and ends with the app', async () => {
+    fakeBin('recap.js', `
+      process.stdout.write('\\n  Your recap opens in the browser: http://127.0.0.1:43')
+      setTimeout(() => process.stdout.write('21\\n'), 50)
+      setTimeout(() => process.stdout.write('  Ready.\\n'), 150)
+      setInterval(() => {}, 1000)`)
+    const onBuilt = vi.fn()
+    await expect(startRecap(onBuilt)).resolves.toBe('http://127.0.0.1:4321')
+    expect(onBuilt).not.toHaveBeenCalled()
+    await waitFor(() => onBuilt.mock.calls.length === 1)
+    const call = vi.mocked(spawn).mock.calls.at(-1)!
+    expect([call[0], ...call[1]].join(' ')).toContain('recap --no-open')
+    const child = vi.mocked(spawn).mock.results.at(-1)!.value as ChildProcess
+    const ended = new Promise(resolve => child.once('close', resolve))
+    killAll()
+    await ended
+  })
+
+  it('ends the page before when it is started again', async () => {
+    fakeBin('recap.js', "process.stdout.write('http://127.0.0.1:4321\\n'); setInterval(() => {}, 1000)")
+    await startRecap(() => {})
+    const first = vi.mocked(spawn).mock.results.at(-1)!.value as ChildProcess
+    const ended = new Promise(resolve => first.once('close', resolve))
+    await startRecap(() => {}, 'combined')
+    await ended
+    const call = vi.mocked(spawn).mock.calls.at(-1)!
+    expect([call[0], ...call[1]].join(' ')).toContain('recap --no-open --scope combined')
+  })
+
+  it('passes on why it did not open', async () => {
+    fakeBin('recap-fails.js', 'process.stderr.write("unknown command recap"); process.exit(1)')
+    await expect(startRecap(() => {})).rejects.toMatchObject({ kind: 'nonzero', message: 'unknown command recap' })
   })
 })
 

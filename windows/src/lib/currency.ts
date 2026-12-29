@@ -40,19 +40,13 @@ export const CURRENCY_NAMES: Record<string, string> = {
   RUB: 'Russian Ruble',
 }
 
-const SUB_CENT = 0.005
-
-/// Wider format with thousands separators. Used for the hero value.
+/// With thousands separators.
 export function formatCurrency(usdAmount: number, currency: CurrencyState): string {
   const converted = usdAmount * currency.rate
   const parts = converted.toFixed(2).split('.')
   const whole = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',')
   return `${currency.symbol}${whole}.${parts[1]}`
 }
-
-/// Compact form (no thousands separators) used in dense tables where the monospace font
-/// already gives visual grouping.
-export const ESTIMATED_COST_LEGEND = '~ estimated cost (priced from estimated tokens)'
 
 /// Same rule as the CLI (src/format.ts isEstimatedCost): `~` once the estimated
 /// portion is at least 1% of the figure, unless `shown` reads as zero.
@@ -61,24 +55,34 @@ export function isEstimatedCost(cost: number, estimatedCostUSD: number | undefin
   return estimated > 0 && estimated >= cost * 0.01 && /[1-9]/.test(shown)
 }
 
+/// Without grouping.
 export function formatCompactCurrency(usdAmount: number, currency: CurrencyState): string {
+  return `${currency.symbol}${(usdAmount * currency.rate).toFixed(2)}`
+}
+
+/// For rows and tabs: no cents from 1,000 on, millions from a million on.
+export function formatShortCurrency(usdAmount: number, currency: CurrencyState): string {
   const converted = usdAmount * currency.rate
+  const size = Math.abs(converted)
+  if (size >= 999_999_995) return `${currency.symbol}${(converted / 1_000_000_000).toFixed(2)}B`
+  if (size >= 999_999.5) return `${currency.symbol}${(converted / 1_000_000).toFixed(2)}M`
+  if (size >= 999.995) return `${currency.symbol}${formatCount(Math.round(converted))}`
   return `${currency.symbol}${converted.toFixed(2)}`
 }
 
-/// For savings and other tiny amounts: never print a misleading "$0.00".
-export function formatSmallCurrency(usdAmount: number, currency: CurrencyState): string {
-  const converted = usdAmount * currency.rate
-  if (converted > 0 && converted < SUB_CENT) return `<${currency.symbol}0.01`
-  return formatCompactCurrency(usdAmount, currency)
-}
-
-/// Token compaction shared by every surface (the mac app rounds K to whole numbers).
-export function formatTokens(n: number): string {
+/// "15.5M", "980K", "742".
+export function formatTokens(n: number, thousandsDigits = 0): string {
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
-  if (n >= 1_000) return `${(n / 1_000).toFixed(0)}K`
+  if (n >= 1_000) return `${(n / 1_000).toFixed(thousandsDigits)}K`
   return `${Math.round(n)}`
 }
+
+/// "1,204".
+export const formatCount = (n: number): string => n.toLocaleString('en-US')
+
+/// Every digit below a million, "15.5M" from there on.
+export const formatShortCount = (n: number): string => (n < 1_000_000 ? formatCount(n) : formatTokens(n))
 
 const BADGE_THOUSAND = 1_000
 const BADGE_MILLION = 1_000_000
@@ -97,8 +101,4 @@ export function trayBadgeText(usdAmount: number, currency: CurrencyState): strin
   if (v < 9_950) return `${(v / BADGE_THOUSAND).toFixed(1)}K`
   if (v < 999_500) return `${Math.round(v / BADGE_THOUSAND)}K`
   return `${(v / BADGE_MILLION).toFixed(1)}M`
-}
-
-export function plural(n: number, singular: string, pluralForm = `${singular}s`): string {
-  return `${n} ${n === 1 ? singular : pluralForm}`
 }

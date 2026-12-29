@@ -94,7 +94,7 @@ async function startHydratingDashboard(): Promise<RunningDashboard> {
     '--import', 'tsx',
     '--import', ttyPreload,
     join(process.cwd(), 'src', 'cli.ts'),
-    'report', '--period', 'today', '--refresh', '0',
+    'report', '--classic', '--period', 'today', '--refresh', '0',
   ], {
     cwd: process.cwd(),
     stdio: ['pipe', 'pipe', 'pipe'],

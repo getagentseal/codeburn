@@ -1,39 +1,24 @@
 # Drill-through: from aggregates to the sessions behind them
 
-CodeBurn Desktop can open any aggregate — a day in the Overview chart, an
-expensive session, a project, a model, a task category, a pull request — as a
-session list that explains exactly what composes it, without losing your
-place.
+CodeBurn Desktop can open what a chart is made of (a project, a branch, a work
+folder, a model, a kind of work, a pull request) as a session list that explains
+exactly what composes it, without losing your place.
 
 ## Using it
 
-- **Click a day bar** in Overview's Daily spend chart. Sessions opens with a
-  `Day` chip and shows the sessions that were active that day — including
-  sessions started earlier that were still working on it, within the source's
-  day granularity.
-- **Click a session** in Overview's "Most expensive sessions" to land on the
-  sessions list with the drawer already open on that exact session (matched by
-  provider + id, so a duplicate id or title under another provider never
-  opens the wrong one).
-- **Click a model name** (Overview's models table or the Models report), a
-  **task category** (Overview's Top activities or the Models by-task rows), a
-  **project** (Spend → By project → expand → "View sessions"), or a **pull
-  request** (Pull requests → expand → "View sessions").
-- While an investigation is active, clicking another aggregate **adds** to it:
-  same-dimension values union (two days, two models), different dimensions
-  intersect (day AND category).
+- **Click a day** in the Overview's chart to look at that day alone.
+- **Click a name** on Breakdown and choose *See its sessions*. A **pull
+  request** opens its sessions from Pull requests.
+- **Click a session** in any list to open its page, matched by provider + id, so
+  a duplicate id or title under another provider never opens the wrong one.
+- While you look at a selection, choosing something else **adds** to it: values
+  of one kind union (two models), different kinds intersect (branch AND model).
 
 ## Reading the numbers
 
-The destination's summary always separates two figures:
-
-- **in selection** — the spend the listed sessions contribute to the pressed
-  value. A session that spent $100 overall but only $20 in the selected
-  category contributes $20 to the selection sum.
-- **full cost of these sessions** — the whole cost of the listed sessions,
-  labeled separately so the two can never be confused. Rows show their
-  contribution first (`$20 of $100`), and the side drawer shows both next to
-  each other.
+The cost of the list counts only what you chose: a session that spent $100
+overall but only $20 on the selected model adds $20. The page also says what
+these sessions cost in full, so the two can never be confused.
 
 Pull requests keep the by-PR report's attribution semantics: turns split
 across a multi-PR set contribute their share to each, so PR rows are not an
@@ -42,8 +27,8 @@ labeled "Not tied to a specific PR". When older transcripts cannot be
 attributed per turn, the rows carry the by-PR report's `~` even-split marker.
 
 Sessions that cannot be attributed to the selection (no per-turn detail
-survived for them) are excluded and counted in the summary ("N sessions could
-not be attributed") instead of being silently dropped or zero-valued.
+survived for them) are left out, and the page says how many, instead of being
+silently dropped or zero-valued.
 The same disclosure applies to ambiguous session identities and old cached
 reports without per-model usage when a model filter is active.
 
@@ -52,21 +37,13 @@ both days. Model filters use the model's actual calls and tokens, independently
 of its cost; free models retain their usage. Supplementary accounting retains
 cost and tokens without adding requests.
 
-## Drawer, history, and focus
+## Session page, history, and focus
 
-- Clicking a session row opens the side drawer: metadata, full totals next to
-  the in-selection figures, and the per-model / per-category / per-branch /
-  per-day / per-PR breakdowns. PR URLs open outside the app. `Escape` closes
-  the drawer and focus returns to the row that opened it.
-- The top bar's ‹ / › (or `⌘[` / `⌘]` on macOS, `Alt+←` / `Alt+→` elsewhere)
-  walk the in-app history: filters, sort, list depth, and the open drawer are
-  all restored, and Back returns you to the exact chart you left.
-- A data refresh keeps the drawer open while its session still exists in the
-  refreshed population; if the session is gone (or the provider/project scope
-  changed), the drawer closes rather than showing a session that no longer
-  reconciles.
-- Reloading the app restores the last position (section, selection, drawer);
-  the restored drawer revalidates against the fresh report.
+- A session opens as a page of its own: its prompts with their steps, models,
+  time and cost, and the reasons for what it cost. PR URLs open outside the app.
+- The ‹ / › buttons (or `⌘[` / `⌘]` on macOS, `Alt+←` / `Alt+→` elsewhere)
+  walk the in-app history, and Back returns you to where you were.
+- Reloading the app restores the last position.
 
 ## Data path
 
@@ -78,3 +55,8 @@ category, git branch, model costs and usage, and active PR set) and canonical id
 (`projectId`, `provider`, `sessionId`). Transcripts never cross the IPC
 boundary; the report is fetched only while a selection is active, and every
 chip combination is computed client-side over the full fetched population.
+With `--id <id>` it answers with that one session.
+
+Session rows name what they can be found by: `branches`, `place` (the project
+as the Overview names it) and `opening` (the first prompt somebody typed,
+secrets hidden) for a session without a title.

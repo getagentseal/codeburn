@@ -513,6 +513,7 @@ describe('grok provider - unified log', () => {
     await mkdir(join(tmpDir, 'logs'), { recursive: true })
     await writeFile(join(tmpDir, 'logs', 'unified.jsonl'), [
       logLine('AuthManager::new', undefined, '2026-07-28T09:59:59.000Z', { result: 'ok' }),
+      'null',
       ...lines,
     ].join('\n') + '\n')
   }
@@ -580,7 +581,7 @@ describe('grok provider - unified log', () => {
     expect(c).toHaveLength(1)
     expect(c[0]!.deduplicationKey).not.toContain('unified')
     expect(calls.filter(c => c.sessionId === SID_B)).toHaveLength(1)
-    expect(calls.find(c => c.sessionId === SID_B)!.project).toBe('grok')
+    expect(calls.find(c => c.sessionId === SID_B)!.project).toBe('No folder')
   })
 
   it('prices the long-context tier per request, not on the session total', async () => {

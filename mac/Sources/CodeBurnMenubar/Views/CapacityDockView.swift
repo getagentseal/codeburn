@@ -1109,6 +1109,7 @@ struct CapacityDockDetailView: View {
                 Image(nsImage: image)
                     .resizable()
                     .scaledToFit()
+                    .foregroundStyle(Color.capacityDockText)
                     // Matches the 17pt title's cap height plus a little, so the
                     // mark reads as its equal rather than as a bullet.
                     .frame(width: 18 * s, height: 18 * s)

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { correlateCrossProviderPrSessions, extractPrUrlsFromText } from '../src/parser.js'
+import { correlateCrossProviderPrSessions, cutOut, extractPrUrlsFromText } from '../src/parser.js'
 import type { ClassifiedTurn, ParsedApiCall, ProjectSummary, SessionSummary } from '../src/types.js'
 
 const A = 'https://github.com/getagentseal/codeburn/pull/790'
@@ -129,5 +129,68 @@ describe('working-directory correlation is time-bounded (eywa#160 regression)', 
     const between = session({ id: 'mid', provider: 'codex', timestamp: '2026-07-12T12:00:00Z', message: 'work in between the two linked sessions', cwd: '/repo/eywa' })
     correlateCrossProviderPrSessions([project([early, late, between])])
     expect(between.prLinks).toEqual([A])
+  })
+})
+
+describe('a period cut out of a wider read', () => {
+  const cwd = '/repo/eywa', july = { start: new Date('2026-07-01T00:00:00Z'), end: new Date('2026-07-31T23:59:59Z') }
+  const inMay = () => session({ id: 'may', provider: 'claude', timestamp: '2026-05-04T10:00:00Z', message: 'open', refs: [B], cwd })
+  const inJuly = () => [
+    session({ id: 'opened', provider: 'claude', timestamp: '2026-07-11T10:00:00Z', message: 'open', refs: [A], cwd }),
+    session({ id: 'beside', provider: 'codex', timestamp: '2026-07-11T11:00:00Z', message: 'short', cwd }),
+  ]
+  const links = (projects: ProjectSummary[]) => projects.flatMap(p => p.sessions).map(s => [s.sessionId, s.prLinks, s.prAttributionSource, s.prRefsAtRangeStart, s.turns.map(t => t.prRefs)])
+
+  it('decides by its own sessions, like a read of that period alone', () => {
+    const whole = [project([inMay(), ...inJuly()])], alone = [project(inJuly())]
+    correlateCrossProviderPrSessions(whole)
+    correlateCrossProviderPrSessions(alone)
+    const before = links(whole), july1 = links(cutOut(whole, july))
+    expect(july1).toEqual(links(alone))
+    expect(july1[1]).toEqual(['beside', [A], 'working-directory', undefined, [[A]]])
+    // What is held stays as it was read.
+    expect(links(whole)).toEqual(before)
+    expect(before[2]).toEqual(['beside', undefined, undefined, undefined, [undefined]])
+  })
+
+  it('takes back a pull request that only a session before it proved', () => {
+    const night = { start: new Date('2026-07-12T00:00:00Z'), end: july.end }
+    const whole = [project([
+      session({ id: 'opened', provider: 'claude', timestamp: '2026-07-11T22:00:00Z', message: 'open', refs: [A], cwd }),
+      session({ id: 'after', provider: 'codex', timestamp: '2026-07-12T01:00:00Z', message: 'short', cwd }),
+    ])]
+    correlateCrossProviderPrSessions(whole)
+    expect(links(whole)[1]![1]).toEqual([A])
+    expect(links(cutOut(whole, night))).toEqual([['after', undefined, undefined, undefined, [undefined]]])
+    expect(links(whole)[1]![1]).toEqual([A])
+  })
+
+  it('counts a pull request that was only mentioned in the days that mention it', () => {
+    const mentioned = { ...session({ id: 'asked', provider: 'claude', timestamp: '2026-07-10T10:00:00Z', message: 'look at it', refs: [A], cwd }), prAttributionSource: 'explicit-reference' as const }
+    mentioned.turns.push(turn('claude', '2026-07-11T10:00:00Z', 'go on'))
+    const beside = session({ id: 'beside', provider: 'codex', timestamp: '2026-07-11T11:00:00Z', message: 'short', cwd })
+    const day = { start: new Date('2026-07-11T00:00:00Z'), end: july.end }
+    expect(links(cutOut([project([mentioned, beside])], day))).toEqual([
+      ['asked', undefined, undefined, [A], [undefined]],
+      ['beside', undefined, undefined, undefined, [undefined]],
+    ])
+  })
+
+  it('keeps the pull request a session came with into the read', () => {
+    const resumed = { ...session({ id: 'resumed', provider: 'claude', timestamp: '2026-07-11T23:00:00Z', message: 'short', cwd }), prRefsAtRangeStart: [B] }
+    resumed.turns.push(turn('claude', '2026-07-12T10:00:00Z', 'go on'))
+    const whole = [project([inJuly()[0]!, resumed])], day = { start: new Date('2026-07-12T00:00:00Z'), end: july.end }
+    whole[0]!.sessions[0]!.lastTimestamp = '2026-07-11T22:00:00Z'
+    correlateCrossProviderPrSessions(whole)
+    expect(whole[0]!.sessions[1]!.prLinks).toEqual([A])
+    expect(links(cutOut(whole, day))).toEqual([['resumed', undefined, undefined, [B], [undefined]]])
+  })
+
+  it('leaves out what only another tool proved', () => {
+    const whole = [project(inJuly())]
+    correlateCrossProviderPrSessions(whole)
+    expect(whole[0]!.sessions[1]!.prLinks).toEqual([A])
+    expect(links(cutOut([project([whole[0]!.sessions[1]!])]))).toEqual([['beside', undefined, undefined, undefined, [undefined]]])
+    expect(whole[0]!.sessions[1]!.prLinks).toEqual([A])
   })
 })

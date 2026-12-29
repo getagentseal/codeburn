@@ -8,12 +8,12 @@
     "url": "https://github.com/getagentseal/codeburn",
     "source": "github"
   },
-  "version": "0.9.29",
+  "version": "0.10.1",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "codeburn",
-      "version": "0.9.29",
+      "version": "0.10.1",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"

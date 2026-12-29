@@ -43,7 +43,7 @@ export function Note({ children }: { children: ReactNode }) {
 
 type Option<T> = { id: T; label: string; disabled?: boolean }
 
-/// A native select rather than the popover's DropMenu: this is a resizable window with real
+/// A native select rather than the popover's own menu: this is a resizable window with real
 /// window chrome, so the platform control is the honest one and it comes with keyboard
 /// handling for free.
 export function Select<T extends string | number>({

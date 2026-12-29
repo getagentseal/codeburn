@@ -8,7 +8,7 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -22,6 +22,9 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: ${{ matrix.node-version }}
+          # The runner's stored copy can be weeks old: 26.15.0 sometimes hangs in
+          # process.exit(), 26.15.1 does not (nodejs/node#67596).
+          check-latest: true
           cache: npm
       - run: npm ci
       - name: Typecheck
@@ -100,6 +103,29 @@ jobs:
           node-version: 22.15.0
           cache: npm
           cache-dependency-path: app/package-lock.json
+      - run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Test suite
+        run: npm test
+      - name: Build
+        run: npm run build
+
+  recap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    defaults:
+      run:
+        working-directory: recap
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.15.0
+          cache: npm
+          cache-dependency-path: recap/package-lock.json
       - run: npm ci
       - name: Typecheck
         run: npm run typecheck

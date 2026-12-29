@@ -12,8 +12,8 @@ enum MenubarScope: String, CaseIterable, Identifiable, Sendable {
     /// for `id`; only this is translated.
     var displayLabel: String {
         switch self {
-        case .local: L("Local")
-        case .combined: L("Combined")
+        case .local: L("This Mac")
+        case .combined: L("All devices")
         }
     }
 

@@ -141,9 +141,7 @@ describe('cursor provider — per-project breakdown (#196)', () => {
     const projects = sources.map(s => s.project).sort()
     expect(projects).toContain('-Users-me-work-app')
     expect(projects).toContain('-Users-me-personal-app')
-    // Orphan source is labeled 'cursor' so a user with no workspaces
-    // sees the same project name as before the breakdown change.
-    expect(projects).toContain('cursor')
+    expect(projects).toContain('No folder')
   })
 
   it('picks up workspaces and chats created after an earlier discovery in the same process', async () => {
@@ -170,7 +168,7 @@ describe('cursor provider — per-project breakdown (#196)', () => {
     }
     expect(byProject.get('-Users-me-alpha')).toEqual(new Set(['composer-alpha', 'composer-alpha-2']))
     expect(byProject.get('-Users-me-beta')).toEqual(new Set(['composer-beta']))
-    expect(byProject.get('cursor')).toEqual(new Set())
+    expect(byProject.get('No folder')).toEqual(new Set())
   })
 
   it('rebuilds the workspace map only when workspace storage changed', async () => {
@@ -236,7 +234,7 @@ describe('cursor provider — per-project breakdown (#196)', () => {
 
     const provider = createCursorProvider(dbPath)
     const sources = await provider.discoverSessions()
-    const orphanSource = sources.find(s => s.project === 'cursor')!
+    const orphanSource = sources.find(s => s.project === 'No folder')!
 
     const orphanCalls = await collect(provider.createSessionParser(orphanSource, new Set()))
     const ids = new Set(orphanCalls.map(c => c.sessionId))
@@ -270,7 +268,7 @@ describe('cursor provider — per-project breakdown (#196)', () => {
     expect(totalCost).toBeGreaterThan(0)
   })
 
-  it('emits a single `cursor` source (legacy-equivalent) when no workspace mapping exists', async () => {
+  it('emits a single source without a folder when no workspace mapping exists', async () => {
     if (!isSqliteAvailable()) return
 
     // No createWorkspaceDir calls -> workspaceStorage exists but is empty.
@@ -279,7 +277,7 @@ describe('cursor provider — per-project breakdown (#196)', () => {
     const provider = createCursorProvider(dbPath)
     const sources = await provider.discoverSessions()
     expect(sources).toHaveLength(1)
-    expect(sources[0]!.project).toBe('cursor')
+    expect(sources[0]!.project).toBe('No folder')
 
     const calls = await collect(provider.createSessionParser(sources[0]!, new Set()))
     // All composers fall through to the orphan/catch-all source, matching
@@ -304,11 +302,26 @@ describe('cursor provider — per-project breakdown (#196)', () => {
     const provider = createCursorProvider(dbPath)
     const sources = await provider.discoverSessions()
     // Multi-root produces no workspace mapping; only the orphan source
-    // (labeled 'cursor') remains, and it captures the multi-root composer.
+    // remains, and it captures the multi-root composer.
     const projects = sources.map(s => s.project)
-    expect(projects).toEqual(['cursor'])
+    expect(projects).toEqual(['No folder'])
     const calls = await collect(provider.createSessionParser(sources[0]!, new Set()))
     expect(calls.map(c => c.sessionId)).toEqual(['composer-multi'])
+  })
+
+  it('names each call after its folder, with the dashes that are in the name', async () => {
+    if (!isSqliteAvailable()) return
+    const dbPath = createGlobalDb(['composer-web', 'composer-loose'])
+    createWorkspaceDir('hash-web', 'file:///Users/me/my%20work/harbor-web', ['composer-web'])
+
+    const provider = createCursorProvider(dbPath), folders: Record<string, unknown> = {}
+    for (const source of await provider.discoverSessions()) {
+      for (const call of await collect(provider.createSessionParser(source, new Set()))) folders[call.sessionId] = [call.project, call.projectPath]
+    }
+    expect(folders).toEqual({
+      'composer-web': ['-Users-me-my work-harbor-web', '/Users/me/my work/harbor-web'],
+      'composer-loose': ['No folder', undefined],
+    })
   })
 
   it('sanitizes vscode-remote URIs into a slug', async () => {
@@ -323,7 +336,7 @@ describe('cursor provider — per-project breakdown (#196)', () => {
 
     const provider = createCursorProvider(dbPath)
     const sources = await provider.discoverSessions()
-    const project = sources.find(s => s.project !== 'cursor')!.project
+    const project = sources.find(s => s.project !== 'No folder')!.project
     // file:// would yield "-Users-me-proj"; remote URIs get the scheme rewritten.
     expect(project).toMatch(/wsl-Ubuntu/)
     expect(project).toContain('home')

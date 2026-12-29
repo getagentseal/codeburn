@@ -1,7 +1,10 @@
 import type { BillingMode } from '../models.js'
 import type { CachedFile } from '../session-cache.js'
 import type { SessionWhy } from '../session-why.js'
-import type { CallFailure, DateRange, SessionSummary, ToolCall, ToolStep } from '../types.js'
+import type { CallFailure, DateRange, LimitHit, SessionSummary, ToolCall, ToolStep } from '../types.js'
+
+/// The project of a session whose tool recorded no folder for it.
+export const NO_FOLDER = 'No folder'
 
 export type SessionSource = {
   path: string
@@ -113,7 +116,8 @@ export type ParsedProviderCall = {
   // previous leg. Omitted when the leg contains no compaction.
   compactedAt?: string
   // Copilot CLI: the stamp of every successful compaction the journal records,
-  // on the session's first journal call only.
+  // on the session's first journal call only. Codex: each compaction's stamp,
+  // on the call after it (else the last call of its task).
   compactions?: string[]
   // Copilot CLI: when the prompt this call takes was sent (its user.message
   // stamp), on the prompt's first call only.
@@ -124,7 +128,8 @@ export type ParsedProviderCall = {
   // prompt's stamp). Serve time groups events into calls and calls into turns.
   apiCallId?: string
   interactionKey?: string
-  // Copilot CLI helper calls: an opaque id of the helper run that made the call.
+  // Copilot CLI and Codex helper calls: an opaque id of the helper run that
+  // made the call.
   helperRun?: string
   // Copilot CLI: the session.usage_record this call's usage comes from, named
   // alike in every session that holds a copy of it.
@@ -132,6 +137,23 @@ export type ParsedProviderCall = {
   // Copilot CLI: a shutdown rollup of a run without usage records, in a session
   // that had them before.
   olderRun?: true
+  // Codex: on a task's first call, how long the task ran and how long its
+  // first token took, as recorded.
+  taskMs?: number
+  firstTokenMs?: number
+  // Codex: rate-limit records that said a limit was reached, on the call
+  // they followed (stored, never priced).
+  limitHits?: LimitHit[]
+  // Codex: the client that wrote the rollout (its `originator`).
+  client?: string
+  // Codex: the title the rollout gives its own session (a guardian or helper
+  // label, or a cut of an exec run's first prompt), on its first call. It
+  // becomes the session's title and is never stored on a cached call.
+  sessionTitle?: string
+  // Codex fork or helper rollouts: the number of parent lines copied in, never their text.
+  copiedItems?: number
+  // Codex: a reviewer's (guardian's) response, in its own rollout or its parent's.
+  reviewer?: boolean
   // Copilot session-store billing metadata. total_nano_aiu is the request's
   // charged AI-credit amount in nano-AIU (1e9 nano-AIU = 1 credit = $0.01);
   // plan math sums finite nanoAiu. request_multiplier stays capture-only

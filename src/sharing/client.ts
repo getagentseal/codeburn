@@ -14,6 +14,9 @@ const CONNECT_TIMEOUT_MS = 3000
 // A device with a large history can need longer than the other requests' 15
 // seconds to add up its usage.
 const DEFAULT_USAGE_TIMEOUT_MS = 60_000
+// A large history answers in under 1 MB. Without a limit, a peer that never stops
+// sending crashes this process.
+export const MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
 export function usageTimeoutMs(raw: string | undefined): number {
   const parsed = Number(raw)
@@ -65,11 +68,18 @@ function call(
           reject(new Error('server fingerprint mismatch'))
           return
         }
-        let data = ''
-        res.on('data', (chunk) => {
-          data += chunk
+        const chunks: Buffer[] = []
+        let received = 0
+        res.on('data', (chunk: Buffer) => {
+          received += chunk.length
+          if (received > MAX_RESPONSE_BYTES) {
+            res.destroy(new Error('peer sent too much data'))
+            return
+          }
+          chunks.push(chunk)
         })
-        res.on('end', () => resolve({ status: res.statusCode ?? 0, serverFingerprint, json: safeJson(data) }))
+        res.on('error', reject)
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, serverFingerprint, json: safeJson(Buffer.concat(chunks).toString('utf-8')) }))
       },
     )
     req.on('error', reject)

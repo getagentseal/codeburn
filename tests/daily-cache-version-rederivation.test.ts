@@ -775,6 +775,36 @@ describe('Claude background usage re-derives from a v112 cache (v113)', () => {
   })
 })
 
+describe('a message a fork copied moves to the project it was written in, from a v113 cache (v114)', () => {
+  const date = toDateString(new Date(Date.now() - 20 * 24 * 60 * 60 * 1000))
+  const claudeDay = (calls: number, cost: number, project: string): DailyEntry => {
+    const entry = day(date, cost)
+    const projects = { [project]: { cost, calls, savingsUSD: 0, sessions: 1 } }
+    return { ...entry, calls, projects, providers: { claude: { ...entry.providers['grok']!, calls, projects } } }
+  }
+  const rederived = async (fresh: DailyEntry) => {
+    await writeFile(join(cacheRoot, 'daily-cache.v113.json'), JSON.stringify({
+      version: 113,
+      savingsConfigHash: 'cfg',
+      tzKey: currentTzKey(),
+      lastComputedDate: toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000)),
+      days: [claudeDay(3, 9, 'app')],
+      complete: true,
+      watermarkTrusted: true,
+    }))
+    const hydrated = await ensureCacheHydrated(async () => [], () => [fresh], 'cfg', () => true)
+    return Object.entries(hydrated.days.find(entry => entry.date === date)?.projects ?? {}).map(([name, { cost }]) => [name, cost])
+  }
+
+  it('while its transcripts are there', async () => {
+    expect(await rederived(claudeDay(3, 9, 'lib'))).toEqual([['lib', 9]])
+  })
+
+  it('but not once they are partly gone', async () => {
+    expect(await rederived(claudeDay(1, 3, 'lib'))).toEqual([['app', 9]])
+  })
+})
+
 describe('Grok Build\'s new stores re-derive from a v104 cache (v105)', () => {
   const writeV104 = (days: DailyEntry[]) => writeFile(join(cacheRoot, 'daily-cache.v104.json'), JSON.stringify({
     version: 104,
@@ -824,5 +854,116 @@ describe('a refreshed price list re-derives from a v102 cache (v103)', () => {
     await writeV102([day(date, 3)])
     const hydrated = await ensureCacheHydrated(async () => [], () => [], 'cfg', () => true)
     expect(hydrated.days.find(entry => entry.date === date)?.cost).toBe(3)
+  })
+})
+
+describe('Codex turns and tools re-derive from a v103 cache (v104)', () => {
+  const codexDay = (date: string, calls: number, turns: number): DailyEntry => {
+    const base = day(date, 1)
+    const categories = { coding: { turns, cost: 1, savingsUSD: 0, editTurns: turns, oneShotTurns: 0 } }
+    return { ...base, calls, categories, providers: { codex: { ...base.providers.grok!, calls, categories } }, models: {} }
+  }
+  const writeV103 = async (days: DailyEntry[]) => writeFile(join(cacheRoot, 'daily-cache.v103.json'), JSON.stringify({
+    version: 103,
+    savingsConfigHash: 'cfg',
+    tzKey: currentTzKey(),
+    lastComputedDate: toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000)),
+    days,
+    complete: true,
+    watermarkTrusted: true,
+  }))
+
+  it('re-derives a settled day a v103 build counted, with the same calls and fewer turns', async () => {
+    const date = toDateString(new Date(Date.now() - 20 * 24 * 60 * 60 * 1000))
+    await writeV103([codexDay(date, 4, 4)])
+    const hydrated = await ensureCacheHydrated(async () => [], () => [codexDay(date, 4, 3)], 'cfg', () => true)
+    expect(hydrated.days.find(entry => entry.date === date)?.providers.codex?.categories?.['coding']?.turns).toBe(3)
+  })
+
+  it('keeps every call of a settled day whose rollouts are gone', async () => {
+    const date = toDateString(new Date(Date.now() - 20 * 24 * 60 * 60 * 1000))
+    await writeV103([codexDay(date, 5, 5)])
+    const hydrated = await ensureCacheHydrated(async () => [], () => [codexDay(date, 3, 3)], 'cfg', () => true)
+    expect(hydrated.days.find(entry => entry.date === date)?.providers.codex?.calls).toBe(5)
+    expect(hydrated.pendingRederive).toBeUndefined()
+  })
+})
+
+describe('Codex web search prices re-derive from a v104 cache (v105)', () => {
+  const codexDay = (date: string, calls: number, cost: number): DailyEntry => {
+    const base = day(date, cost)
+    return { ...base, calls, providers: { codex: { ...base.providers.grok!, calls, cost } }, models: {} }
+  }
+  const writeV104 = async (days: DailyEntry[]) => writeFile(join(cacheRoot, 'daily-cache.v104.json'), JSON.stringify({
+    version: 104,
+    savingsConfigHash: 'cfg',
+    tzKey: currentTzKey(),
+    lastComputedDate: toDateString(new Date(Date.now() - 24 * 60 * 60 * 1000)),
+    days,
+    complete: true,
+    watermarkTrusted: true,
+  }))
+
+  it('re-derives a settled day a v104 build priced, with the same calls and the searches priced', async () => {
+    const date = toDateString(new Date(Date.now() - 20 * 24 * 60 * 60 * 1000))
+    await writeV104([codexDay(date, 4, 1)])
+    const hydrated = await ensureCacheHydrated(async () => [], () => [codexDay(date, 4, 1.03)], 'cfg', () => true)
+    expect(hydrated.days.find(entry => entry.date === date)?.providers.codex?.cost).toBe(1.03)
+  })
+
+  it('keeps the cost of a settled day whose rollouts are gone', async () => {
+    const date = toDateString(new Date(Date.now() - 20 * 24 * 60 * 60 * 1000))
+    await writeV104([codexDay(date, 5, 2)])
+    const hydrated = await ensureCacheHydrated(async () => [], () => [codexDay(date, 3, 1)], 'cfg', () => true)
+    expect(hydrated.days.find(entry => entry.date === date)?.providers.codex?.cost).toBe(2)
+    expect(hydrated.pendingRederive).toBeUndefined()
+  })
+})
+
+describe('a re-derivation takes no usage away with a deleted log', () => {
+  const daysAgo = (n: number) => toDateString(new Date(Date.now() - n * 24 * 60 * 60 * 1000))
+  const entry = (date: string, provider: string, calls: number, cost = calls): DailyEntry => ({
+    ...day(date, cost), calls, models: {}, providers: { [provider]: { ...day(date, cost).providers.grok!, calls } },
+  })
+  const seedFile = (version: number, days: DailyEntry[], lastComputedDate = daysAgo(1)) => writeFile(join(cacheRoot, `daily-cache.v${version}.json`), JSON.stringify({
+    version, savingsConfigHash: 'cfg', tzKey: currentTzKey(), lastComputedDate, days, complete: true, watermarkTrusted: true,
+  }))
+  const hydrated = async (fresh: DailyEntry[]) => Object.fromEntries((await ensureCacheHydrated(async () => [], () => fresh, 'cfg', () => true)).days.map(d => [d.date, [d.calls, d.cost]]))
+
+  it('keeps a copilot day from before the 90 days a deleted session is known for', async () => {
+    await seedFile(103, [entry(daysAgo(200), 'copilot', 2), entry(daysAgo(150), 'copilot', 4), entry(daysAgo(120), 'copilot', 5), entry(daysAgo(100), 'copilot', 5), entry(daysAgo(20), 'copilot', 5)])
+    expect(await hydrated([entry(daysAgo(200), 'copilot', 2), entry(daysAgo(120), 'copilot', 3), entry(daysAgo(100), 'copilot', 3, 9), entry(daysAgo(20), 'copilot', 3)])).toEqual({
+      [daysAgo(200)]: [2, 2],
+      // Every log of it is gone.
+      [daysAgo(150)]: [4, 4],
+      // One of its logs is gone.
+      [daysAgo(120)]: [5, 5],
+      // Fewer calls that cost more are the new way of counting, and so is less on a day that is known in full.
+      [daysAgo(100)]: [3, 9],
+      [daysAgo(20)]: [3, 3],
+    })
+  })
+
+  it('does not begin again for a tool because an older file is still there', async () => {
+    const days = [entry(daysAgo(40), 'codex', 2), entry(daysAgo(30), 'codex', 4), entry(daysAgo(20), 'codex', 5)]
+    await seedFile(103, days)
+    // Its extra day was dropped by the re-derivation the newer file has behind it.
+    await seedFile(75, [entry(daysAgo(60), 'codex', 7), ...days, entry(daysAgo(25), 'codex', 1)])
+    expect(await hydrated([days[0]!, entry(daysAgo(20), 'codex', 3)])).toEqual({
+      [daysAgo(60)]: [7, 7], [daysAgo(40)]: [2, 2], [daysAgo(30)]: [4, 4], [daysAgo(20)]: [5, 5],
+    })
+  })
+
+  it.each([['before', 160], ['before and after', 1]])('takes over the days an older version saved when the newer one was used %s', async (_, lastUsed) => {
+    await seedFile(103, [entry(daysAgo(160), 'copilot', 2)], daysAgo(lastUsed))
+    await seedFile(102, [entry(daysAgo(160), 'copilot', 2), entry(daysAgo(120), 'copilot', 3)], daysAgo(120))
+    expect(await hydrated([])).toEqual({ [daysAgo(160)]: [2, 2], [daysAgo(120)]: [3, 3] })
+  })
+
+  it('does not count a Cursor chat again from a file that had it under another tool', async () => {
+    const chat = entry(daysAgo(20), 'cursor', 2)
+    await seedFile(103, [chat])
+    await seedFile(72, [entry(daysAgo(20), 'cursor-agent', 2)])
+    expect(await hydrated([chat])).toEqual({ [daysAgo(20)]: [2, 2] })
   })
 })

@@ -184,7 +184,7 @@ async function credentialsFromFile(dir: string, name: typeof CREDENTIAL_FILES[nu
   }
 }
 
-function windowOf(label: string, snapshot: unknown): QuotaWindow | null {
+function windowOf(label: string, snapshot: unknown, resetsAt: string | null): QuotaWindow | null {
   if (!snapshot || typeof snapshot !== 'object') return null
   const row = snapshot as Record<string, unknown>
   // The API reports percent REMAINING (0..100); windows render percent USED.
@@ -195,7 +195,7 @@ function windowOf(label: string, snapshot: unknown): QuotaWindow | null {
   // would render as 100% used; unlimited windows have no meaningful percent.
   if (row.entitlement === 0 || row.unlimited === true) return null
   // Round away float dust from the 1-remaining subtraction (1-0.7 !== 0.3).
-  return { label, percent: Number((1 - remaining).toFixed(6)), resetsAt: null }
+  return { label, percent: Number((1 - remaining).toFixed(6)), resetsAt }
 }
 
 function planLabel(value: unknown): string | null {
@@ -213,8 +213,11 @@ export function decodeCopilotUsage(body: unknown, apiHost: string = COPILOT_DEFA
   // Field names have shipped both camelCase and snake_case; read each alias
   // rather than trusting one spelling.
   const snapshots = data.quota_snapshots ?? data.quotaSnapshots
-  const premium = windowOf('Premium requests', snapshots?.premium_interactions ?? snapshots?.premiumInteractions)
-  const chat = windowOf('Chat', snapshots?.chat)
+  // One date for all of the account's allowances; without a time it means midnight UTC.
+  const resets = Date.parse(String(data.quota_reset_date_utc ?? data.quota_reset_date ?? data.quotaResetDate ?? ''))
+  const resetsAt = Number.isNaN(resets) ? null : new Date(resets).toISOString()
+  const premium = windowOf('Premium requests', snapshots?.premium_interactions ?? snapshots?.premiumInteractions, resetsAt)
+  const chat = windowOf('Chat', snapshots?.chat, resetsAt)
   const details = [premium, chat].filter((row): row is QuotaWindow => row !== null)
   return {
     provider: 'copilot', connection: 'connected', primary: premium ?? chat,

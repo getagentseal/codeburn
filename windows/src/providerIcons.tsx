@@ -214,3 +214,43 @@ export function ProviderGlyph({ id, size }: { id: string; size: number }) {
     </svg>
   )
 }
+
+/// The brand colours, from ProviderFilter.color in mac/.../Views/AgentTabStrip.swift, by the
+/// CLI's provider id.
+const PROVIDER_COLORS: Record<string, string> = {
+  all: '#C9521D',
+  claude: '#C9521D',
+  cline: '#238A7E',
+  codewhale: '#38BDF8',
+  'command-code': '#10B981',
+  codex: '#4A7D5C',
+  cursor: '#3F6B8C',
+  'cursor-agent': '#4EC9B0',
+  copilot: '#6D8FA6',
+  devin: '#25A08D',
+  droid: '#7C3AED',
+  gemini: '#4485F4',
+  'ibm-bob': '#0F62FE',
+  'kilo-code': '#009688',
+  kiro: '#4A9EC4',
+  kimi: '#A4C639',
+  kimicode: '#A3E635',
+  'lingtai-tui': '#22A7A0',
+  openclaw: '#DA7056',
+  openclaude: '#C2416B',
+  opencode: '#5B835B',
+  pi: '#B26B3D',
+  qwen: '#615EEB',
+  omp: '#8B5CB0',
+  amp: '#3A3A3C',
+  crush: '#E06C9F',
+  antigravity: '#FF7A45',
+  goose: '#B78D52',
+  grok: '#8E8E93',
+  hermes: '#C7523E',
+  zcode: '#526ED6',
+}
+
+export function providerColor(id: string): string {
+  return PROVIDER_COLORS[id] ?? 'var(--label-3)'
+}

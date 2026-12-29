@@ -25,6 +25,21 @@ import { onboarding } from './catalogs/onboarding'
 import { shell } from './catalogs/shell'
 import { shared } from './catalogs/shared'
 import { ide } from './catalogs/ide'
+import { next } from './catalogs/next'
+import { nextOverview } from './catalogs/nextOverview'
+import { nextSessions } from './catalogs/nextSessions'
+import { nextBreakdown } from './catalogs/nextBreakdown'
+import { nextPulls } from './catalogs/nextPulls'
+import { nextOptimize } from './catalogs/nextOptimize'
+import { nextCompare } from './catalogs/nextCompare'
+import { nextPlans } from './catalogs/nextPlans'
+import { nextSettings } from './catalogs/nextSettings'
+import { nextPlugins } from './catalogs/nextPlugins'
+import { nextToday } from './catalogs/nextToday'
+import { nextFirst } from './catalogs/nextFirst'
+import { nextNames } from './catalogs/nextNames'
+import { nextResults } from './catalogs/nextResults'
+import { nextRecap } from './catalogs/nextRecap'
 
 const SECTIONS: SectionCatalog[] = [
   common,
@@ -42,6 +57,21 @@ const SECTIONS: SectionCatalog[] = [
   shell,
   shared,
   ide,
+  next,
+  nextOverview,
+  nextSessions,
+  nextBreakdown,
+  nextPulls,
+  nextOptimize,
+  nextCompare,
+  nextPlans,
+  nextSettings,
+  nextPlugins,
+  nextToday,
+  nextFirst,
+  nextNames,
+  nextResults,
+  nextRecap,
 ]
 
 function merge(pick: (s: SectionCatalog) => Record<string, string>): Record<string, string> {

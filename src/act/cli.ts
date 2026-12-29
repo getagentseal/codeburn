@@ -1,12 +1,9 @@
 import type { Command } from 'commander'
+import { localMinute } from '../format.js'
 import { renderTable } from '../text-table.js'
 import { defaultActionsDir, readRecords, shortId } from './journal.js'
 import { DriftError, undoAction } from './undo.js'
 import { buildActReportJson, computeActReport, renderActReport } from './report.js'
-
-function formatWhen(at: string): string {
-  return at.replace('T', ' ').slice(0, 16)
-}
 
 export function registerActCommands(program: Command): void {
   const act = program
@@ -28,7 +25,7 @@ export function registerActCommands(program: Command): void {
           console.log('No actions recorded yet.')
           return
         }
-        const rows = records.map(r => [shortId(r.id), formatWhen(r.at), r.description, r.status])
+        const rows = records.map(r => [shortId(r.id), localMinute(r.at), r.description, r.status])
         console.log(renderTable(
           [{ header: 'ID' }, { header: 'When' }, { header: 'Description' }, { header: 'Status' }],
           rows,
@@ -76,7 +73,7 @@ export function registerActCommands(program: Command): void {
         const chalk = (await import('chalk')).default
 
         const projects = filterProjectsByName(await parseAllSessions(), [project])
-        const p = projects[0]
+        const p = projects.find(({ projectPath }) => projectPath === project) ?? projects[0]
         if (!p) {
           console.error(`Project "${project}" not found in session history.`)
           process.exitCode = 1

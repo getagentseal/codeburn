@@ -4,7 +4,9 @@ import { dirname, join } from 'path'
 import { tmpdir } from 'os'
 
 import { aggregateProjectsIntoDays } from '../src/day-aggregator.js'
+import { isBackgroundKey } from '../src/claude-background.js'
 import { calculateCost, loadPricing, setLocalModelSavings } from '../src/models.js'
+import { ParseWorkerPool, type ClaudeWorkerParse } from '../src/parse-workers.js'
 import { clearSessionCache, filterProjectsByDays, parseAllSessions } from '../src/parser.js'
 import { buildSessionWhy, renderSessionWhyText } from '../src/session-why.js'
 import { aggregateSessions } from '../src/sessions-report.js'
@@ -214,6 +216,24 @@ describe('Claude background calls', () => {
     await write([reply('s1', '2026-12-01T10:00:03.000Z', HAIKU, sub, { isSidechain: true })], agentFile())
     expect(background(await parse())).toBeCloseTo(priced(HAIKU, { in: 1000 }), 10)
   })
+
+  it('takes the subagent calls from the threads that parsed them, without reading a file twice', async () => {
+    const session = join(projectDir, `${SID}.jsonl`)
+    const sub = { in: 700, out: 80, read: 9000 }
+    await write([...oneReply, saved({ [OPUS]: FIRST, [HAIKU]: { ...sub, in: 1700 } })])
+    await write([reply('s1', '2026-12-01T10:00:03.000Z', HAIKU, sub, { isSidechain: true })], agentFile())
+    const pool = new ParseWorkerPool(1)
+    try {
+      await pool.submit({ kind: 'claude', filePath: agentFile() })
+      await writeFile(agentFile(), '')
+      const result = await pool.submit<ClaudeWorkerParse>({ kind: 'claude', filePath: session })
+      if (!result.ok || !result.parsed) throw new Error('expected a parsed session')
+      const hidden = result.parsed.turns.flatMap(turn => turn.calls).filter(call => isBackgroundKey(call.deduplicationKey))
+      expect(hidden.map(call => [call.model, call.usage.inputTokens])).toEqual([[HAIKU, 1000]])
+    } finally {
+      await pool.close()
+    }
+  }, 60_000)
 
   it('subtracts a message two subagent files repeat only once', async () => {
     const sub = reply('s1', '2026-12-01T10:00:03.000Z', HAIKU, { in: 700 }, { isSidechain: true })

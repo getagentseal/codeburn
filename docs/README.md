@@ -5,7 +5,7 @@ One line per file in this directory, recursively.
 ## docs/
 
 - [architecture.md](architecture.md) — A map of the codebase.
-- [by-branch.md](by-branch.md) — The Spend view in CodeBurn Desktop has a By branch panel: pick a project and see where its AI spend went, per git branch, with the recorded worktrees and the individual sessions behind each branch.
+- [by-branch.md](by-branch.md) — The Breakdown page in CodeBurn Desktop splits the cost by branch, and `codeburn spend` gives the same in full, with the recorded worktrees and the sessions behind each branch.
 - [cli.md](cli.md) — Every CodeBurn command and keyboard shortcut, plus the report-focused flags for filtering, JSON output, and diagnosing detection.
 - [compare-cohorts.md](compare-cohorts.md) — The classic Compare view answers "how do these two models differ across my whole history?" by aggregating everything each model ever did.
 - [compare-periods.md](compare-periods.md) — Compare two date ranges side by side and see exactly what drove the change in usage and cost.
@@ -14,6 +14,7 @@ One line per file in this directory, recursively.
 - [export.md](export.md) — `codeburn export` writes usage to CSV files or one JSON file: options, output names, which period each section covers, every field, and the format versions.
 - [guard.md](guard.md) — Opt-in Claude Code hooks that watch session cost while you work: soft cap, hard cap, checkpoint nudge, session openers.
 - [how-it-works.md](how-it-works.md) — Pricing, task categories, breakdowns, one-shot rate, per-tool data locations and parsing, and how to read the dashboard.
+- [lines.md](lines.md): `codeburn lines` counts how many of the lines your sessions committed are still on main, by month.
 - [mcp.md](mcp.md) — `codeburn mcp` runs a local MCP server over stdio so an AI agent can ask about your usage and savings mid-conversation.
 - [menubar.md](menubar.md) — The macOS menu bar app, Windows tray app (with WSL discovery), and Linux GNOME Shell extension.
 - [optimize.md](optimize.md) — `codeburn optimize` scans your Claude Code sessions and your `~/.claude/` setup, reports what is costing tokens without earning them, and grades the setup A to F.

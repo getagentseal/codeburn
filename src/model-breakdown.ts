@@ -41,3 +41,8 @@ export function aggregateModelTotals(projects: ProjectSummary[]): Record<string,
   }
   return modelTotals
 }
+
+/// Generated tokens a second while the agent waited for the model, tools left out. Null for a tool that does not say.
+export function tokensPerSecond(totals: Pick<ModelTotals, 'activeDurationMs' | 'activeGeneratedTokens'> | undefined): number | null {
+  return totals && totals.activeDurationMs > 0 && totals.activeGeneratedTokens > 0 ? Math.round(totals.activeGeneratedTokens / totals.activeDurationMs * 10_000) / 10 : null
+}

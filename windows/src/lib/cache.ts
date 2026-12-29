@@ -3,8 +3,8 @@
 /// background refresh is due. The key is the whole selection, as PayloadCacheKey is on the
 /// mac: two selections that would send different arguments to the CLI are different entries.
 
-import type { Period } from '../components/PeriodTabs'
-import type { Scope } from '../components/ScopeControl'
+import { todayKey } from './dates'
+import type { Period, Scope } from './period'
 
 export type Selection = {
   period: Period
@@ -26,24 +26,34 @@ export function sameSelection(a: Selection, b: Selection): boolean {
 interface CacheEntry<T> {
   data: T
   ts: number
+  day: string
 }
+
+/// One read of a selection.
+export type Flight = { readonly started: number; readonly day: string }
 
 export class PayloadCache<T> {
   private store = new Map<string, CacheEntry<T>>()
-  private flights = new Map<string, number>()
+  private flights = new Map<string, Flight>()
+
+  /// Every period ends with today, so at midnight all entries are over.
+  private entry(selection: Selection): CacheEntry<T> | undefined {
+    const entry = this.store.get(selectionKey(selection))
+    return entry?.day === todayKey() ? entry : undefined
+  }
 
   get(selection: Selection): T | null {
-    return this.store.get(selectionKey(selection))?.data ?? null
+    return this.entry(selection)?.data ?? null
   }
 
   /// Milliseconds since the entry was stored, or Infinity when absent.
   age(selection: Selection): number {
-    const entry = this.store.get(selectionKey(selection))
+    const entry = this.entry(selection)
     return entry ? Date.now() - entry.ts : Number.POSITIVE_INFINITY
   }
 
   set(selection: Selection, data: T): void {
-    this.store.set(selectionKey(selection), { data, ts: Date.now() })
+    this.store.set(selectionKey(selection), { data, ts: Date.now(), day: todayKey() })
   }
 
   isInFlight(selection: Selection): boolean {
@@ -53,12 +63,19 @@ export class PayloadCache<T> {
   /// Milliseconds since the in-flight fetch started, or 0 when there is none. Stuck-load
   /// recovery uses this to tell an orphaned entry from a fetch that is simply slow.
   flightAge(selection: Selection): number {
-    const started = this.flights.get(selectionKey(selection))
-    return started === undefined ? 0 : Date.now() - started
+    const flight = this.flights.get(selectionKey(selection))
+    return flight ? Date.now() - flight.started : 0
   }
 
-  markInFlight(selection: Selection): void {
-    this.flights.set(selectionKey(selection), Date.now())
+  begin(selection: Selection): Flight {
+    const flight = { started: Date.now(), day: todayKey() }
+    this.flights.set(selectionKey(selection), flight)
+    return flight
+  }
+
+  /// False when a newer read took the place of this one.
+  isLatest(selection: Selection, flight: Flight): boolean {
+    return this.flights.get(selectionKey(selection)) === flight
   }
 
   clearInFlight(selection: Selection): void {

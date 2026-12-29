@@ -234,7 +234,14 @@ export type ParsedApiCall = {
 /// `chars`: the size in bytes a file read recorded (Copilot CLI: the length of
 /// any step's result); `cause`: why the step
 /// failed or stopped, one of TOOL_STEP_CAUSES, with the exit code it recorded.
-export type ToolStep = { at?: number; ms?: number; chars?: number; exitCode?: number; cause?: ToolStepCause }
+export type ToolStep = {
+  at?: number; ms?: number; chars?: number; exitCode?: number; cause?: ToolStepCause
+  /// Codex edits: lines the step added and removed, and the files it created.
+  added?: number; removed?: number; newFiles?: number
+}
+/// Codex: a rate-limit record that said a limit was reached: when, the window
+/// (minutes) that reached 100%, or the reason Codex named.
+export type LimitHit = { at: string; window?: number; reached?: string }
 export const TOOL_STEP_CAUSES = ['non-zero exit', 'timed out', 'step error', 'canceled', 'interrupted', 'denied', 'failure'] as const
 export type ToolStepCause = typeof TOOL_STEP_CAUSES[number]
 export const CALL_FAILURES = ['quota', 'unavailable', 'API error'] as const
@@ -288,6 +295,8 @@ export type ClassifiedTurn = ParsedTurn & {
   /// holds the turn's first call carries the turn's weight; this one only cost
   /// (it reads as no edits and no retries).
   projectContinuation?: boolean
+  /// When a turn that was cut to a period or a filter began: its `timestamp` is then that of the first call left.
+  promptedAt?: string
 }
 
 export type SessionSourceMetadata = {
@@ -355,8 +364,8 @@ export type SessionSummary = {
   /// OMP nested-agent session-header timestamp.
   agentStartedAt?: string
   /// Claude Code only: for a sidechain (subagent) transcript, the id of the
-  /// session that spawned it (the transcript's internal `sessionId`, which is the
-  /// parent, cross-checked against the owning directory). Lets by-PR attribution
+  /// session that spawned it (the one whose folder holds the transcript, else the
+  /// transcript's internal `sessionId`). Lets by-PR attribution
   /// fold this session's spend into the parent turn that launched it. Undefined
   /// for ordinary (non-sidechain) sessions.
   parentSessionId?: string
@@ -406,9 +415,14 @@ export type SessionSummary = {
   /// reference made before the window into its later, in-range, ref-less turns.
   /// Absent when no PR was referenced before the range (or no range filter).
   prRefsAtRangeStart?: string[]
+  /// What the PRs opened or renamed in this session were called, by URL. From the full transcript, like `everHadBranch`.
+  prTitles?: Record<string, string>
   /// Human title from the transcript or the optional Codex session index.
   /// Codex names are refreshed at report time, independently of usage caches.
   title?: string
+  /// First prompt somebody typed, from the full transcript, so a session is called the same in every period.
+  /// Only without a `title`.
+  openingPrompt?: string
   /// True when the session observed a git branch on ANY turn of its FULL
   /// (pre-date-filter) transcript. Set before turns are sliced to a range so the
   /// by-branch report can still tell a branch-bearing Claude session (whose
@@ -440,6 +454,11 @@ export type SessionSummary = {
   /// the source of truth for by-PR subagent folding and are kept populated
   /// independently of this field.
   lineage?: SessionLineage
+  /// The session whose shell command started this one, in another tool or the same. See started-by.ts.
+  startedBy?: string
+  /// Codex: the session a user fork was made from. A link only: the fork is a
+  /// session of its own and is never folded into that one.
+  forkedFrom?: string
   retained?: { since: string }
   /// Claude only, set when sessions are read and the identity log holds two
   /// or more accounts: the account active when the session started.
