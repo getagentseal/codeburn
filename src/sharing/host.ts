@@ -189,7 +189,10 @@ export async function pullDevices(
 ): Promise<DeviceUsage[]> {
   const dir = opts.dir ?? getSharingDir()
   const identity = await loadOrCreateIdentity(dir)
-  const remotes = await loadRemotes(dir)
+  const remotes = await loadRemotes(dir).catch((e: unknown): RemoteDevice[] => {
+    process.stderr.write(`codeburn: cannot read the paired computers (${e instanceof Error ? e.message : String(e)}); only this one is counted\n`)
+    return []
+  })
 
   const local: DeviceUsage = { id: 'local', name: localName, local: true, payload: await localGetUsage(query) }
   // Pull every remote concurrently and isolate failures, so one slow or

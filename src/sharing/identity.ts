@@ -1,10 +1,11 @@
 import * as selfsigned from 'selfsigned'
 import { X509Certificate } from 'crypto'
-import { readFile, writeFile, mkdir } from 'fs/promises'
+import { readFile, mkdir } from 'fs/promises'
 import { existsSync } from 'fs'
 import { join } from 'path'
 import { hostname } from 'os'
 
+import { writeWhole } from '../fs-utils.js'
 import { certFingerprint } from './pairing.js'
 
 // A device's stable identity: a self-signed TLS keypair whose certificate
@@ -50,9 +51,9 @@ export async function loadOrCreateIdentity(dir: string, name?: string): Promise<
   const id = await generateIdentity(name)
   await mkdir(dir, { recursive: true })
   await Promise.all([
-    writeFile(keyPath, id.key, { mode: 0o600 }),
-    writeFile(certPath, id.cert),
-    writeFile(namePath, id.name),
+    writeWhole(keyPath, id.key),
+    writeWhole(certPath, id.cert),
+    writeWhole(namePath, id.name),
   ])
   return id
 }
