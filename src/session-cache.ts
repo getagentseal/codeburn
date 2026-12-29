@@ -360,7 +360,7 @@ export const DURABLE_SOURCE_DAYS = 90
 // kilo-code decide whether a repeated turn hides the session totals from the
 // usage of the copy already cached, which a stub's bare keys do not carry. grok
 // drops a log's copy of a turn by the time its usage record began.
-const FULL_LOAD_PROVIDER_NAMES: ReadonlySet<string> = new Set(['hermes', 'quickdesk', 'antigravity', 'devin', 'gemini', 'opencode', 'kilo-code', 'grok'])
+const FULL_LOAD_PROVIDER_NAMES: ReadonlySet<string> = new Set(['hermes', 'quickdesk', 'antigravity', 'devin', 'gemini', 'opencode', 'kilo-code', 'grok', 'qwenpaw'])
 
 // Estimated-cost surfacing (#639): providers that set `costIsEstimated` carry a
 // `-est-cost` suffix (or a new entry) so their already-cached sessions reparse
@@ -744,6 +744,12 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // were billed again as fresh input.
   // output-thoughts-v1: thoughts already inside candidates are not added again.
   qwen: 'cached-prompt-v1-output-thoughts-v1-multiline-bash-v1-shell-words-v1',
+  // source-dedup-cache-v5: scope QwenPaw local-runner model ids strictly under
+  // `qwenpaw-local/` (`qwenpaw-local/ollama/<model>`,
+  // `qwenpaw-local/lmstudio/<model>`, `qwenpaw-local/<model>`) so local rows
+  // price at $0 without touching global `ollama/` or `lmstudio/` semantics,
+  // while passing Ollama `:cloud` models through to standard `:cloud` pricing.
+  qwenpaw: 'source-dedup-cache-v5',
   opencode: 'session-model-v1-archived-subtree-v1-billing-routes-v2-v2-legacy-union-v1-unknown-usage-v1-vertex-fallback-cost-v1-multiline-bash-v1-session-part-v1-part-totals-v1-seen-usage-v1-rollup-not-a-call-v1-code-mode-mcp-v1',
   // snapshot-db-v1: sessions.db estimates are replaced on re-parse, so an
   // estimate superseded by metrics no longer stays cached beside them.

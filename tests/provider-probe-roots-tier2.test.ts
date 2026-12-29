@@ -1,11 +1,12 @@
 import { afterEach, describe, it, expect } from 'vitest'
-import { isAbsolute, join } from 'path'
+import { isAbsolute, join, resolve } from 'path'
 import { homedir } from 'os'
 
 import { createClineProvider, getClineDataPath } from '../src/providers/cline.js'
 import { createKiloCodeProvider } from '../src/providers/kilo-code.js'
 import { createAmpProvider } from '../src/providers/amp.js'
 import { createCommandCodeProvider } from '../src/providers/command-code.js'
+import { createQwenPawProvider } from '../src/providers/qwenpaw.js'
 import { createGrokProvider } from '../src/providers/grok.js'
 import { createPiProvider, createOmpProvider } from '../src/providers/pi.js'
 import { createKimiProvider } from '../src/providers/kimi.js'
@@ -104,6 +105,16 @@ describe('probeRoots mirrors discovery resolution (Tier 2, batch 1)', () => {
     ])
     expect(await createCommandCodeProvider().probeRoots!()).toEqual([
       { path: join(homedir(), '.commandcode', 'projects'), label: 'projects' },
+    ])
+  })
+
+  it('qwenpaw reports exactly its resolved token usage paths', async () => {
+    expect(await createQwenPawProvider('/tmp/qp-a').probeRoots!()).toEqual([
+      { path: resolve('/tmp/qp-a', 'token_usage.json'), label: 'token usage' },
+    ])
+    expect(await createQwenPawProvider().probeRoots!()).toEqual([
+      { path: resolve(homedir(), '.qwenpaw', 'token_usage.json'), label: 'token usage' },
+      { path: resolve(homedir(), '.copaw', 'token_usage.json'), label: 'token usage' },
     ])
   })
 

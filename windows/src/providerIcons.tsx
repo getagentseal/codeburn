@@ -241,6 +241,7 @@ const PROVIDER_COLORS: Record<string, string> = {
   opencode: '#5B835B',
   pi: '#B26B3D',
   qwen: '#615EEB',
+  qwenpaw: '#7C6EF6',
   omp: '#8B5CB0',
   amp: '#3A3A3C',
   crush: '#E06C9F',

@@ -152,6 +152,76 @@ struct UsageDataChangeGuardTests {
         }
     }
 
+    @Test("QwenPaw watches default roots, working-dir overrides, and custom usage filenames")
+    func qwenPawUsageFileIsWatched() throws {
+        let home = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("CodeBurnMenubarTests.\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let qwenpawFile = home.appendingPathComponent(".qwenpaw/token_usage.json")
+        let copawFile = home.appendingPathComponent(".copaw/token_usage.json")
+        let copawOverrideFile = home.appendingPathComponent("legacy-copaw/token_usage.json")
+        let overrideFile = home.appendingPathComponent("custom-qp/nested/usage.json")
+        let absFile = home.appendingPathComponent("shared-usage.json")
+        let tildeFile = home.appendingPathComponent("tilde-usage.json")
+        for file in [qwenpawFile, copawFile, copawOverrideFile, overrideFile, absFile, tildeFile] {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("{}".utf8).write(to: file)
+        }
+        let baseEnv = ["CLAUDE_CONFIG_DIR": home.path]
+
+        let defaults = UsageDataChangeGuard.snapshot(environment: baseEnv, homeDirectory: home.path)
+        #expect(defaults.modificationDates[qwenpawFile.path] != nil)
+        #expect(defaults.modificationDates[copawFile.path] != nil)
+        #expect(defaults.modificationDates[overrideFile.path] == nil)
+
+        // Blank QWENPAW_WORKING_DIR falls back to COPAW_WORKING_DIR.
+        let withBlankPrimary = UsageDataChangeGuard.snapshot(
+            environment: baseEnv.merging([
+                "QWENPAW_WORKING_DIR": "   ",
+                "COPAW_WORKING_DIR": "~/legacy-copaw",
+            ]) { _, new in new },
+            homeDirectory: home.path
+        )
+        #expect(withBlankPrimary.modificationDates[copawOverrideFile.path] != nil)
+        #expect(withBlankPrimary.modificationDates[qwenpawFile.path] == nil)
+
+        // Relative QWENPAW_TOKEN_USAGE_FILE resolves under the working dir.
+        let withRelative = UsageDataChangeGuard.snapshot(
+            environment: baseEnv.merging([
+                "QWENPAW_WORKING_DIR": "~/custom-qp",
+                "QWENPAW_TOKEN_USAGE_FILE": "nested/usage.json",
+            ]) { _, new in new },
+            homeDirectory: home.path
+        )
+        #expect(withRelative.modificationDates[overrideFile.path] != nil)
+        #expect(withRelative.modificationDates[qwenpawFile.path] == nil)
+
+        // Absolute and tilde-expanded QWENPAW_TOKEN_USAGE_FILE replace the working dir.
+        let withAbsFile = UsageDataChangeGuard.snapshot(
+            environment: baseEnv.merging(["QWENPAW_TOKEN_USAGE_FILE": absFile.path]) { _, new in new },
+            homeDirectory: home.path
+        )
+        #expect(withAbsFile.modificationDates[absFile.path] != nil)
+        #expect(withAbsFile.modificationDates[qwenpawFile.path] == nil)
+
+        let withTildeFile = UsageDataChangeGuard.snapshot(
+            environment: baseEnv.merging(["QWENPAW_TOKEN_USAGE_FILE": "~/tilde-usage.json"]) { _, new in new },
+            homeDirectory: home.path
+        )
+        #expect(withTildeFile.modificationDates[tildeFile.path] != nil)
+        #expect(withTildeFile.modificationDates[qwenpawFile.path] == nil)
+
+        // Atomic `.tmp` -> `token_usage.json` replacement updates the watched stamp.
+        let beforeReplace = UsageDataChangeGuard.snapshot(environment: baseEnv, homeDirectory: home.path)
+        let tmpFile = qwenpawFile.deletingLastPathComponent().appendingPathComponent("token_usage.tmp")
+        try Data("{\"2026-12-29\":{}}".utf8).write(to: tmpFile)
+        let futureDate = Date().addingTimeInterval(5)
+        try FileManager.default.setAttributes([.modificationDate: futureDate], ofItemAtPath: tmpFile.path)
+        _ = try FileManager.default.replaceItemAt(qwenpawFile, withItemAt: tmpFile)
+        let afterReplace = UsageDataChangeGuard.snapshot(environment: baseEnv, homeDirectory: home.path)
+        #expect(afterReplace != beforeReplace)
+    }
+
     private func makeSnapshot(_ seconds: TimeInterval) -> UsageDataSnapshot {
         UsageDataSnapshot(modificationDates: ["provider-root": Date(timeIntervalSince1970: seconds)])
     }

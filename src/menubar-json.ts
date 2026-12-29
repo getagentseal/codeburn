@@ -37,6 +37,7 @@ export type PeriodData = {
   categories: Array<{ name: string; cost: number; savingsUSD: number; turns: number; editTurns: number; oneShotTurns: number; rawCategory?: string }>
   models: Array<{
     name: string
+    provider?: string
     cost: number
     savingsUSD: number
     calls: number
@@ -682,7 +683,7 @@ function buildTopModels(models: PeriodData['models']): MenubarPayload['current']
   }>()
   for (const m of models) {
     if (m.name === SYNTHETIC_MODEL_NAME) continue
-    const name = modelRowKey(m.name)
+    const name = modelRowKey(m.name, undefined, m.provider)
     const acc = merged.get(name) ?? { cost: 0, calls: 0, savingsUSD: 0, estimatedCostUSD: 0, counts: {}, unknown: new Set<ModelCountKey>() }
     acc.cost += m.cost
     acc.calls += m.calls

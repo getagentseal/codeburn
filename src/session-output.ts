@@ -17,7 +17,7 @@ type CallLike = {
 /** Same key the parser uses for non-Devin `modelBreakdown` buckets. */
 export function modelBreakdownKey(call: { provider?: string; model?: string; route?: string }): string | undefined {
   if (!call.model) return undefined
-  return call.provider === 'devin' ? call.model : modelRowKey(call.model, call.route)
+  return call.provider === 'devin' ? call.model : modelRowKey(call.model, call.route, call.provider)
 }
 
 /**

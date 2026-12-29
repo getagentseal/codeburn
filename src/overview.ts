@@ -160,7 +160,7 @@ export function renderOverview(
   let inTok = 0, outTok = 0, cacheR = 0, cacheW = 0
   let cursorLocalEstimateUSD = 0
   const byProvider = new Map<string, { cost: number; tokens: number }>()
-  const byModel = new Map<string, { cost: number; calls: number; tokens: number; estimatedCost: number }>()
+  const byModel = new Map<string, { cost: number; calls: number; tokens: number; estimatedCost: number; providers: Set<string> }>()
   const byCat = new Map<string, { cost: number; turns: number }>()
   const byTool = new Map<string, number>()
   const byDay = new Map<string, { cost: number; tokens: number; providers: Set<string> }>()
@@ -190,19 +190,22 @@ export function renderOverview(
       outTok += sessionBillableOutputTokens(s)
       cacheR += s.totalCacheReadTokens
       cacheW += s.totalCacheWriteTokens
+      const sessionProvider = s.turns?.[0]?.assistantCalls?.[0]?.provider ?? ''
       for (const [m, d] of Object.entries(s.modelBreakdown)) {
-        const e = byModel.get(m) ?? { cost: 0, calls: 0, tokens: 0, estimatedCost: 0 }
+        const e = byModel.get(m) ?? { cost: 0, calls: 0, tokens: 0, estimatedCost: 0, providers: new Set<string>() }
         e.cost += d.costUSD
         e.calls += d.calls
         e.estimatedCost += d.estimatedCostUSD ?? 0
         e.tokens += d.tokens.inputTokens + d.tokens.cacheReadInputTokens + d.tokens.cacheCreationInputTokens
+        e.providers.add(sessionProvider)
         byModel.set(m, e)
       }
       // Output must be billed per call while provider identity is still known.
       // Join on the same key as parser modelBreakdown (getShortModelName), not raw call.model.
       for (const [m, output] of Object.entries(sessionModelBillableOutputTokens(s))) {
-        const e = byModel.get(m) ?? { cost: 0, calls: 0, tokens: 0, estimatedCost: 0 }
+        const e = byModel.get(m) ?? { cost: 0, calls: 0, tokens: 0, estimatedCost: 0, providers: new Set<string>() }
         e.tokens += output
+        e.providers.add(sessionProvider)
         byModel.set(m, e)
       }
       for (const [cat, d] of Object.entries(s.categoryBreakdown)) {
@@ -278,8 +281,19 @@ export function renderOverview(
   }
   out.push(kv('Cache hit', cacheHit === null ? '-' : `${cacheHit.toFixed(1)}%`))
   if (savings > 0) out.push(kv('Savings', formatCost(savings) + c.dim(' (local models)')))
+  const singleModelProvider = (providers: ReadonlySet<string>): string | undefined => {
+    if (providers.size !== 1) return undefined
+    const [only] = providers
+    return only || undefined
+  }
   const unpriced = findUnpricedModels(
-    [...byModel.entries()].map(([model, d]) => ({ model, calls: d.calls, cost: d.cost, tokens: d.tokens })),
+    [...byModel.entries()].map(([model, d]) => ({
+      model,
+      calls: d.calls,
+      cost: d.cost,
+      tokens: d.tokens,
+      provider: singleModelProvider(d.providers),
+    })),
   )
   if (unpriced.length > 0) {
     const shown = unpriced.slice(0, 3)
@@ -351,7 +365,7 @@ export function renderOverview(
     out.push(heading('Top models'))
     out.push(renderTable(c,
       [{ header: 'Model' }, { header: 'Cost', right: true }, { header: 'Calls', right: true }, { header: 'Tokens', right: true }],
-      modelRows.map(([m, v]) => [modelRowKey(m), markEstimated(formatCost(v.cost), isEstimatedCost(v.cost, v.estimatedCost, formatCost(v.cost))), formatCount(v.calls), formatTokens(v.tokens)]),
+      modelRows.map(([m, v]) => [modelRowKey(m, undefined, singleModelProvider(v.providers)), markEstimated(formatCost(v.cost), isEstimatedCost(v.cost, v.estimatedCost, formatCost(v.cost))), formatCount(v.calls), formatTokens(v.tokens)]),
     ))
     if (modelRows.some(([, v]) => isEstimatedCost(v.cost, v.estimatedCost, formatCost(v.cost)))) {
       out.push('  ' + c.dim(ESTIMATED_COST_LEGEND))
@@ -421,7 +435,7 @@ export function renderOverview(
   }
 
   const topTool = providerRows[0]?.[0]
-  const topModel = modelRows[0] ? modelRowKey(modelRows[0][0]) : ''
+  const topModel = modelRows[0] ? modelRowKey(modelRows[0][0], undefined, singleModelProvider(modelRows[0][1].providers)) : ''
   const mostly = topTool ? `, mostly ${topTool}${topModel ? ` / ${topModel}` : ''}` : ''
   out.push(c.dim('Bottom line: ') + `${opts.label} totals ${formatCost(cost)} across ${formatTokens(totalTokens)} tokens${mostly}.`)
 

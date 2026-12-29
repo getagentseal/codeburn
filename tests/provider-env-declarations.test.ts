@@ -58,6 +58,7 @@ const FILE_PROVIDERS: Record<string, string[]> = {
   'mistral-vibe.ts': ['mistral-vibe'],
   'mux.ts': ['mux'],
   'qwen.ts': ['qwen'],
+  'qwenpaw.ts': ['qwenpaw'],
   'ibm-bob.ts': ['ibm-bob'],
   'quickdesk.ts': ['quickdesk'],
   'kimicode.ts': ['kimicode'],

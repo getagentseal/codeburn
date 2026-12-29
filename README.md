@@ -170,7 +170,7 @@ That registers a local MCP server over stdio. Your agent can then answer "where 
 
 It reads the same files on disk that the CLI reads. The server answers from that local data and makes no network call of its own, and project names are pseudonymized unless the agent asks for them.
 
-## Works with 40 tools
+## Works with 41 tools
 
 CodeBurn detects the tools you already use. There is nothing to configure and no folder to point it at. If a tool is installed and has sessions on disk, it shows up. Each logo links to that tool's page.
 
@@ -210,7 +210,7 @@ CodeBurn detects the tools you already use. There is nothing to configure and no
 </p>
 
 <details>
-<summary><strong>All 40 tools</strong></summary>
+<summary><strong>All 41 tools</strong></summary>
 
 Each page lists where that tool keeps its data, the format it uses, and the quirks CodeBurn works around.
 
@@ -219,7 +219,7 @@ Each page lists where that tool keeps its data, the format it uses, and the quir
 [Devin](docs/providers/devin.md) &middot; [Droid](docs/providers/droid.md) &middot; [Forge](docs/providers/forge.md) &middot; [Gemini CLI](docs/providers/gemini.md) &middot; [Goose](docs/providers/goose.md) &middot; [Grok Bot](docs/providers/grokbot.md) &middot;
 [Grok Build](docs/providers/grok.md) (formerly Cursor) &middot; [Hermes Agent](docs/providers/hermes.md) &middot; [IBM Bob](docs/providers/ibm-bob.md) &middot; [KiloCode](docs/providers/kilo-code.md) &middot; [Kimi](docs/providers/kimi.md) &middot; [Kimi Code](docs/providers/kimicode.md) &middot;
 [Kiro](docs/providers/kiro.md) &middot; [LingTai TUI](docs/providers/lingtai-tui.md) &middot; [Mistral Vibe](docs/providers/mistral-vibe.md) &middot; [Mux](docs/providers/mux.md) &middot; [OMP](docs/providers/omp.md) &middot; [Open Design](docs/providers/open-design.md) &middot;
-[OpenClaude](docs/providers/openclaude.md) &middot; [OpenClaw](docs/providers/openclaw.md) &middot; [OpenCode](docs/providers/opencode.md) &middot; [Pi](docs/providers/pi.md) &middot; [Qwen](docs/providers/qwen.md) &middot; [Quick Desktop](docs/providers/quickdesk.md) &middot;
+[OpenClaude](docs/providers/openclaude.md) &middot; [OpenClaw](docs/providers/openclaw.md) &middot; [OpenCode](docs/providers/opencode.md) &middot; [Pi](docs/providers/pi.md) &middot; [Qwen](docs/providers/qwen.md) &middot; [QwenPaw](docs/providers/qwenpaw.md) &middot; [Quick Desktop](docs/providers/quickdesk.md) &middot;
 [Warp](docs/providers/warp.md) &middot; [ZCode](docs/providers/zcode.md) &middot; [Zed](docs/providers/zed.md) &middot; [Zerostack](docs/providers/zerostack.md)
 
 CodeBurn also reads the [Vercel AI Gateway](docs/providers/vercel-gateway.md) reporting API, which is a gateway rather than a tool, so its spend is shown on its own row and left out of your totals by default.
@@ -285,7 +285,7 @@ MIT licensed. Development happens in this repo.
   </tr>
 </table>
 
-<p align="center"><sub>Keeping 40 integrations working takes constant time. The tools underneath change often, and each change means a config path to follow or a stored format to relearn. Sponsorship pays for that work.</sub></p>
+<p align="center"><sub>Keeping 41 integrations working takes constant time. The tools underneath change often, and each change means a config path to follow or a stored format to relearn. Sponsorship pays for that work.</sub></p>
 
 <p align="center">
   <a href="https://github.com/sponsors/iamtoruk"><img src="https://img.shields.io/badge/Sponsor_CodeBurn-%E2%99%A5-F97316?style=for-the-badge&logo=github&labelColor=1a1a1a" alt="Sponsor CodeBurn" /></a>

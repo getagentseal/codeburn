@@ -916,6 +916,7 @@ function ModelBreakdown({ projects, pw, bw }: { projects: ProjectSummary[]; pw: 
     calls: d.calls,
     cost: d.costUSD,
     tokens: d.freshInput + d.cacheRead + d.cacheWrite,
+    provider: d.provider,
   })))
 
   return (
@@ -1184,21 +1185,28 @@ export type WorkflowPanelData = {
 /// cost-bearing/unpriced tally so the dashboard figure matches the report.
 /// Returns null when there are no cost-bearing calls (nothing to price).
 function workflowCoverage(projects: ProjectSummary[]): number | null {
-  const totals: Record<string, { calls: number; cost: number; tokens: number }> = {}
+  const totals: Record<string, { calls: number; cost: number; tokens: number; providers: Set<string> }> = {}
   for (const project of projects) {
     for (const session of project.sessions) {
+      const sessionProvider = session.turns?.[0]?.assistantCalls?.[0]?.provider ?? ''
       for (const [model, d] of Object.entries(session.modelBreakdown)) {
-        const t = totals[model] ?? { calls: 0, cost: 0, tokens: 0 }
+        const t = totals[model] ?? { calls: 0, cost: 0, tokens: 0, providers: new Set<string>() }
         t.calls += d.calls
         t.cost += d.costUSD
         t.tokens += d.tokens.inputTokens + d.tokens.cacheReadInputTokens + d.tokens.cacheCreationInputTokens
+        t.providers.add(sessionProvider)
         totals[model] = t
       }
     }
   }
-  const costBearing = Object.entries(totals).reduce((s, [model, d]) => s + (model === '<synthetic>' || isExpectedFreeModel(model) ? 0 : d.calls), 0)
+  const singleProvider = (providers: ReadonlySet<string>): string | undefined => {
+    if (providers.size !== 1) return undefined
+    const [only] = providers
+    return only || undefined
+  }
+  const costBearing = Object.entries(totals).reduce((s, [model, d]) => s + (model === '<synthetic>' || isExpectedFreeModel(model, singleProvider(d.providers)) ? 0 : d.calls), 0)
   if (costBearing <= 0) return null
-  const unpricedCalls = findUnpricedModels(Object.entries(totals).map(([model, d]) => ({ model, calls: d.calls, cost: d.cost, tokens: d.tokens }))).reduce((s, m) => s + m.calls, 0)
+  const unpricedCalls = findUnpricedModels(Object.entries(totals).map(([model, d]) => ({ model, calls: d.calls, cost: d.cost, tokens: d.tokens, provider: singleProvider(d.providers) }))).reduce((s, m) => s + m.calls, 0)
   return computePricingCoverage(costBearing, unpricedCalls)
 }
 

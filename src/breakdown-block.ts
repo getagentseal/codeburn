@@ -284,7 +284,7 @@ function modelsOf({ models, audit }: BreakdownReports, excludedTool: string | nu
       tool: row.provider, toolName: row.providerDisplayName, name: row.modelDisplayName, calls: row.calls,
       input: row.inputTokens, output: row.outputTokens, cacheWrite: row.cacheWriteTokens, cacheRead: row.cacheReadTokens,
       cost: round(row.costUSD), estimated: round(row.estimatedCostUSD), saved: round(row.savingsUSD),
-      ...(findUnpricedModels(row.rawModels.map(model => ({ model, calls: row.calls, cost: row.costUSD, tokens: row.totalTokens }))).length ? { unpriced: true } : {}),
+      ...(findUnpricedModels(row.rawModels.map(model => ({ model, calls: row.calls, cost: row.costUSD, tokens: row.totalTokens, provider: row.provider }))).length ? { unpriced: true } : {}),
       ...(own.length ? { thinking: sum(entry => entry.raw.reasoningTokens) } : {}),
       ...(row.costUSD > 0 && own.length && own.every(entry => entry.rates) ? { parts: [sum(e => e.cost.input), sum(e => e.cost.cacheWrite), sum(e => e.cost.cacheRead), sum(e => e.cost.output), sum(e => e.cost.webSearch)].map(round) as BreakdownModel['parts'] } : {}),
     }

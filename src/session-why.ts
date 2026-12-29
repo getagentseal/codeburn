@@ -3,7 +3,7 @@ import { basename, join } from 'path'
 
 import { isBackgroundKey } from './claude-background.js'
 import { readSessionLines } from './fs-utils.js'
-import { calculateCost, discountFactors, getShortModelName, NO_DISCOUNT } from './models.js'
+import { calculateCost, discountFactors, getShortModelName, NO_DISCOUNT, pricingModelAt, tierPromptTokensOf } from './models.js'
 import {
   claudeBackgroundCalls,
   collectSessionMeta,
@@ -294,16 +294,18 @@ const ZERO_PARTS: WhyParts = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0,
 // Tokens priced on a call's behalf take that call's long-context tier, which
 // its whole prompt decides, so the parts priced one at a time add up to its cost.
 export function priceFor(c: ParsedApiCall, input: number, output: number, cacheWrite: number, cacheRead: number, webSearch = 0, oneHour = 0, model = c.model): number {
-  const safe = (n: number | undefined) => (n !== undefined && Number.isFinite(n) && n > 0 ? n : 0)
   // A background call sums many requests, so it is priced without a tier.
-  const prompt = isBackgroundKey(c.deduplicationKey) ? 0 : safe(c.usage.inputTokens) + safe(c.usage.cacheReadInputTokens) + Math.max(safe(c.usage.cacheCreationInputTokens), safe(c.cacheCreationOneHourTokens))
-  return calculateCost(model, input, output, cacheWrite, cacheRead, webSearch, c.speed, oneHour, c.provider, false, prompt)
+  // An aggregate call (requestCount > 1) picks its tier from average prompt size per request.
+  const prompt = isBackgroundKey(c.deduplicationKey)
+    ? 0
+    : tierPromptTokensOf(c.usage.inputTokens, c.usage.cacheCreationInputTokens, c.usage.cacheReadInputTokens, c.cacheCreationOneHourTokens ?? 0, c.requestCount)
+  return calculateCost(pricingModelAt(model, c.timestamp), input, output, cacheWrite, cacheRead, webSearch, c.speed, oneHour, c.provider, false, prompt)
 }
 
 export function partsOf(c: ParsedApiCall): WhyParts {
   if (c.costUSD === 0) return { ...ZERO_PARTS }
   const u = c.usage
-  const d = c.listCostUSD === undefined ? NO_DISCOUNT : discountFactors(c.model, c.provider)
+  const d = c.listCostUSD === undefined ? NO_DISCOUNT : discountFactors(pricingModelAt(c.model, c.timestamp), c.provider)
   return {
     input: priceFor(c, u.inputTokens, 0, 0, 0) * d.input,
     output: priceFor(c, 0, u.outputTokens, 0, 0) * d.output,
@@ -522,7 +524,7 @@ async function readHelpers(sessionFile: string, spawnLinks: Record<string, strin
       toolUseId,
       description: typeof meta.description === 'string' ? redactField(meta.description) : '',
       agentType: typeof meta.agentType === 'string' ? meta.agentType : '',
-      models: [...new Set(read.calls.map(c => getShortModelName(c.model)))],
+      models: [...new Set(read.calls.map(c => getShortModelName(c.model, c.provider)))],
       calls: read.calls.length,
       cost: costOf(read.calls),
       nested: false,
@@ -704,7 +706,7 @@ export async function buildSessionWhy(filePath: string): Promise<SessionWhy> {
       const u = call.usage
       const cachedPct = sessionCacheHitPercent(u.inputTokens, u.cacheReadInputTokens, u.cacheCreationInputTokens)
       const modelStep: WhyStep = {
-        kind: 'model', start: sentAt - start, end: lastTs - start, model: getShortModelName(call.model), cost: call.costUSD,
+        kind: 'model', start: sentAt - start, end: lastTs - start, model: getShortModelName(call.model, call.provider), cost: call.costUSD,
         ...(call.costBasis && call.costBasis !== 'calculated' ? { basis: call.costBasis } : {}), parts: partsOf(call), startedBy,
         tokens: { input: u.inputTokens, output: u.outputTokens, cacheRead: u.cacheReadInputTokens, cacheWrite: u.cacheCreationInputTokens },
         cachedPct: cachedPct === null ? null : Math.round(cachedPct * 10) / 10, toolCalls: toolUses.length,
@@ -748,7 +750,7 @@ export async function buildSessionWhy(filePath: string): Promise<SessionWhy> {
     const { parts, tokens } = sumParts(pt.assistantCalls)
     return {
       i: ti + 1, ts: new Date(start).toISOString(), prompt: promptOf(pt.userMessage, read.systemTs.has(pt.timestamp)), cost: costOf(pt.assistantCalls), parts, tokens,
-      calls: pt.assistantCalls.length, models: [...new Set(pt.assistantCalls.map(c => getShortModelName(c.model)))],
+      calls: pt.assistantCalls.length, models: [...new Set(pt.assistantCalls.map(c => getShortModelName(c.model, c.provider)))],
       helperCost: 0, helpers: [], wallMs: wall || end - start, steps,
       compactions: read.compactions.filter(c => c >= start && c < nextStart).map(c => new Date(c).toISOString()),
     }
@@ -833,7 +835,7 @@ export async function buildSessionWhy(filePath: string): Promise<SessionWhy> {
   const findings = buildFindings({ read, turns, helpers, turnOfHelper, allCalls, stepResult, total, helperCost, median: med })
 
   const byModel = new Map<string, number>()
-  for (const c of billed) byModel.set(getShortModelName(c.model), (byModel.get(getShortModelName(c.model)) ?? 0) + c.costUSD)
+  for (const c of billed) byModel.set(getShortModelName(c.model, c.provider), (byModel.get(getShortModelName(c.model, c.provider)) ?? 0) + c.costUSD)
   const { parts, tokens } = sumParts(billed)
   return {
     sessionId: basename(filePath, '.jsonl'),
@@ -974,7 +976,7 @@ export function buildFindings({ read, turns, helpers, turnOfHelper, allCalls, st
     if (models.size !== 1 || !/fable|opus|mythos/i.test(model) || calls.length < R.coordinationMinCalls) continue
     const toolCalls = allCalls.filter(c => c.turn === t.i && c.toolUse).length
     if (toolCalls / calls.length < R.coordinationToolShare) continue
-    out.push({ id: '', kind: 'coordination', turn: t.i, usd: t.cost, share: share(t.cost), calls: calls.length, toolCalls, model: getShortModelName(model), parts: t.parts, alt: repriced(calls) })
+    out.push({ id: '', kind: 'coordination', turn: t.i, usd: t.cost, share: share(t.cost), calls: calls.length, toolCalls, model: getShortModelName(model, calls[0]?.provider), parts: t.parts, alt: repriced(calls) })
   }
 
   // Re-reading the context dominates the session.

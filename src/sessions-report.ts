@@ -272,9 +272,9 @@ export function underStarter<T extends SessionRow>(rows: T[]): Array<{ row: T; s
 
 export const UNDER = '  \u21b3 '
 
-export function sessionModelLabel(models: string[]): string {
+export function sessionModelLabel(models: string[], provider?: string): string {
   const visible = models.filter(model => model !== '<synthetic>')
-  return (visible.length > 0 ? visible : models).map(m => modelRowKey(m)).join(', ') || 'Unknown'
+  return (visible.length > 0 ? visible : models).map(m => modelRowKey(m, undefined, provider)).join(', ') || 'Unknown'
 }
 
 function cellValue(row: SessionRow, key: SessionColumnKey): string {
@@ -287,7 +287,7 @@ function cellValue(row: SessionRow, key: SessionColumnKey): string {
     case 'project': return sessionProjectLabel(row)
     case 'provider': return row.provider
     case 'models': {
-      const models = sessionModelLabel(row.models)
+      const models = sessionModelLabel(row.models, row.provider)
       if (!row.effort) return models
       // The grid is already width-fought; the recorded effort rides the
       // Models cell instead of costing a column.

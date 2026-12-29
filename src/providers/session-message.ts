@@ -186,7 +186,7 @@ export function buildAssistantCall(opts: {
     0,
   )
 
-  const fallbackCostUSD = recordedCostFallback(model, costUSD, data.cost)
+  const fallbackCostUSD = recordedCostFallback(model, costUSD, data.cost, opts.providerName)
   if (fallbackCostUSD) costUSD = fallbackCostUSD
 
   return {
