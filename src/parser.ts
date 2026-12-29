@@ -7160,6 +7160,20 @@ export function filterProjectsByCall(projects: ProjectSummary[], keep: (call: Pa
 
 const CLAUDE_LEDGER_MATCH_WINDOW_MS = 30 * 1000
 
+type ClaudeLedgerUsage = Pick<
+  TokenUsage,
+  'inputTokens' | 'outputTokens' | 'cacheCreationInputTokens' | 'cacheReadInputTokens' | 'webSearchRequests'
+>
+
+type ClaudeLedgerTurnAggregate = {
+  base: string
+  route?: string
+  usage: ClaudeLedgerUsage
+  calls: ParsedApiCall[]
+  latestTimestamp: number
+  turnLatestTimestamp: number
+}
+
 function claudeLedgerModelIdentity(model: string): { base: string; route?: string } {
   const routed = getModelRoute(model)
   return {
@@ -7168,27 +7182,30 @@ function claudeLedgerModelIdentity(model: string): { base: string; route?: strin
   }
 }
 
-function claudeLedgerCallMatchesTranscript(ledgerCall: ParsedApiCall, transcriptCall: ParsedApiCall): boolean {
-  const ledgerModel = claudeLedgerModelIdentity(ledgerCall.model)
-  const transcriptModel = claudeLedgerModelIdentity(transcriptCall.model)
-  if (ledgerModel.base !== transcriptModel.base) return false
+function claudeLedgerRoutesCompatible(ledgerRoute: string | undefined, transcriptRoute: string | undefined): boolean {
   // Matching normalizes only the Bedrock wrapper. Pricing still receives each
   // call's raw model id. A bare transcript model can be paired with the routed
   // ledger id; when both sides carry an explicit route, keep different
   // geographic SKUs separate.
-  if (ledgerModel.route && transcriptModel.route && ledgerModel.route !== transcriptModel.route) return false
+  return !(ledgerRoute && transcriptRoute && ledgerRoute !== transcriptRoute)
+}
 
-  const ledgerUsage = ledgerCall.usage
-  const transcriptUsage = transcriptCall.usage
-  if (
-    ledgerUsage.inputTokens !== transcriptUsage.inputTokens ||
-    ledgerUsage.outputTokens !== transcriptUsage.outputTokens ||
-    ledgerUsage.cacheCreationInputTokens !== transcriptUsage.cacheCreationInputTokens ||
-    ledgerUsage.cacheReadInputTokens !== transcriptUsage.cacheReadInputTokens ||
-    ledgerUsage.webSearchRequests !== transcriptUsage.webSearchRequests
-  ) {
-    return false
-  }
+function claudeLedgerUsageMatches(a: ClaudeLedgerUsage, b: ClaudeLedgerUsage): boolean {
+  return (
+    a.inputTokens === b.inputTokens &&
+    a.outputTokens === b.outputTokens &&
+    a.cacheCreationInputTokens === b.cacheCreationInputTokens &&
+    a.cacheReadInputTokens === b.cacheReadInputTokens &&
+    a.webSearchRequests === b.webSearchRequests
+  )
+}
+
+function claudeLedgerCallMatchesTranscript(ledgerCall: ParsedApiCall, transcriptCall: ParsedApiCall): boolean {
+  const ledgerModel = claudeLedgerModelIdentity(ledgerCall.model)
+  const transcriptModel = claudeLedgerModelIdentity(transcriptCall.model)
+  if (ledgerModel.base !== transcriptModel.base) return false
+  if (!claudeLedgerRoutesCompatible(ledgerModel.route, transcriptModel.route)) return false
+  if (!claudeLedgerUsageMatches(ledgerCall.usage, transcriptCall.usage)) return false
 
   const ledgerTimestamp = Date.parse(ledgerCall.timestamp)
   const transcriptTimestamp = Date.parse(transcriptCall.timestamp)
@@ -7196,9 +7213,12 @@ function claudeLedgerCallMatchesTranscript(ledgerCall: ParsedApiCall, transcript
   return Math.abs(ledgerTimestamp - transcriptTimestamp) <= CLAUDE_LEDGER_MATCH_WINDOW_MS
 }
 
+function claudeLedgerUsageKeyFrom(base: string, u: ClaudeLedgerUsage): string {
+  return `${base}|${u.inputTokens}|${u.outputTokens}|${u.cacheCreationInputTokens}|${u.cacheReadInputTokens}|${u.webSearchRequests}`
+}
+
 function claudeLedgerUsageKey(call: ParsedApiCall): string {
-  const u = call.usage
-  return `${claudeLedgerModelIdentity(call.model).base}|${u.inputTokens}|${u.outputTokens}|${u.cacheCreationInputTokens}|${u.cacheReadInputTokens}|${u.webSearchRequests}`
+  return claudeLedgerUsageKeyFrom(claudeLedgerModelIdentity(call.model).base, call.usage)
 }
 
 const CLAUDE_LEDGER_KEY_PREFIX = 'claude-cowork-ledger:'
@@ -7286,11 +7306,12 @@ function inDesktopRootOrder(sources: SessionSource[]): SessionSource[] {
 }
 
 /// Claude Desktop 3p writes a usage-ledger record alongside a Claude
-/// transcript. The two records have different keys, so the normal parser
-/// deduplication cannot see that they are the same request. Keep the
-/// transcript call, which carries the project, tools and turn classification,
-/// and drop a ledger call only on a one-to-one token/model/timestamp match.
-/// A ledger call whose transcript was deleted stays counted.
+/// transcript. Keep the transcript call(s) (which carry project, tools, and
+/// turn classification) and drop a ledger call on either a 1:1 per-call match
+/// or a turn-level aggregate match against the summed unmatched transcript
+/// calls for a model/route in a multi-call turn (`surface: "code"`,
+/// `origin: "turn"` writes one aggregated row per turn). A ledger call whose
+/// transcript was deleted stays counted.
 function deduplicateClaudeDesktopLedger(
   ledgerProjects: ProjectSummary[],
   transcriptProjects: ProjectSummary[],
@@ -7312,22 +7333,106 @@ function deduplicateClaudeDesktopLedger(
   if (transcriptCalls.size === 0) return ledgerProjects
 
   const matched = new Set<ParsedApiCall>()
-  return filterProjectsByCall(ledgerProjects, ledgerCall => {
-    let best: ParsedApiCall | undefined
-    let bestDistance = Number.POSITIVE_INFINITY
-    for (const transcriptCall of transcriptCalls.get(claudeLedgerUsageKey(ledgerCall)) ?? []) {
-      if (matched.has(transcriptCall)) continue
-      if (!claudeLedgerCallMatchesTranscript(ledgerCall, transcriptCall)) continue
-      const distance = Math.abs(Date.parse(ledgerCall.timestamp) - Date.parse(transcriptCall.timestamp))
-      if (distance < bestDistance) {
-        best = transcriptCall
-        bestDistance = distance
+  const droppedLedgerCalls = new Set<ParsedApiCall>()
+  const unmatchedLedgerCalls: ParsedApiCall[] = []
+
+  // Pass 1: 1:1 per-call matching.
+  for (const project of ledgerProjects) {
+    for (const session of project.sessions) {
+      for (const turn of session.turns) {
+        for (const ledgerCall of turn.assistantCalls) {
+          let best: ParsedApiCall | undefined
+          let bestDistance = Number.POSITIVE_INFINITY
+          for (const transcriptCall of transcriptCalls.get(claudeLedgerUsageKey(ledgerCall)) ?? []) {
+            if (matched.has(transcriptCall) || !claudeLedgerCallMatchesTranscript(ledgerCall, transcriptCall)) continue
+            const distance = Math.abs(Date.parse(ledgerCall.timestamp) - Date.parse(transcriptCall.timestamp))
+            if (distance < bestDistance) { best = transcriptCall; bestDistance = distance }
+          }
+          if (best) { matched.add(best); droppedLedgerCalls.add(ledgerCall) }
+          else unmatchedLedgerCalls.push(ledgerCall)
+        }
       }
     }
-    if (!best) return true
-    matched.add(best)
-    return false
-  })
+  }
+
+  // Pass 2: turn-level aggregate matching for multi-call turns.
+  if (unmatchedLedgerCalls.length > 0) {
+    const turnAggregates = new Map<string, ClaudeLedgerTurnAggregate[]>()
+    for (const project of transcriptProjects) {
+      for (const session of project.sessions) {
+        for (const turn of session.turns) {
+          let turnLatestTimestamp = Number.NEGATIVE_INFINITY
+          const groups = new Map<string, Omit<ClaudeLedgerTurnAggregate, 'turnLatestTimestamp'>>()
+          for (const call of turn.assistantCalls) {
+            if (call.supplementaryAccounting) continue
+            const ts = Date.parse(call.timestamp)
+            if (Number.isFinite(ts) && ts > turnLatestTimestamp) turnLatestTimestamp = ts
+            if (matched.has(call)) continue
+            const identity = claudeLedgerModelIdentity(call.model)
+            const groupKey = `${identity.base}\0${identity.route ?? ''}`
+            let group = groups.get(groupKey)
+            if (!group) {
+              group = {
+                base: identity.base,
+                ...(identity.route ? { route: identity.route } : {}),
+                usage: { inputTokens: 0, outputTokens: 0, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, webSearchRequests: 0 },
+                calls: [],
+                latestTimestamp: Number.NEGATIVE_INFINITY,
+              }
+              groups.set(groupKey, group)
+            }
+            group.calls.push(call)
+            group.usage.inputTokens += call.usage.inputTokens
+            group.usage.outputTokens += call.usage.outputTokens
+            group.usage.cacheCreationInputTokens += call.usage.cacheCreationInputTokens
+            group.usage.cacheReadInputTokens += call.usage.cacheReadInputTokens
+            group.usage.webSearchRequests += call.usage.webSearchRequests
+            if (Number.isFinite(ts) && ts > group.latestTimestamp) group.latestTimestamp = ts
+          }
+          for (const group of groups.values()) {
+            if (!Number.isFinite(group.latestTimestamp)) continue
+            if (group.calls.length < 2 && !(turnLatestTimestamp > group.latestTimestamp)) continue
+            const key = claudeLedgerUsageKeyFrom(group.base, group.usage)
+            const bucket = turnAggregates.get(key)
+            const aggregate: ClaudeLedgerTurnAggregate = { ...group, turnLatestTimestamp }
+            if (bucket) bucket.push(aggregate)
+            else turnAggregates.set(key, [aggregate])
+          }
+        }
+      }
+    }
+
+    if (turnAggregates.size > 0) {
+      const matchedGroups = new Set<ClaudeLedgerTurnAggregate>()
+      for (const ledgerCall of unmatchedLedgerCalls) {
+        const ledgerTimestamp = Date.parse(ledgerCall.timestamp)
+        if (!Number.isFinite(ledgerTimestamp)) continue
+        const ledgerModel = claudeLedgerModelIdentity(ledgerCall.model)
+        let best: ClaudeLedgerTurnAggregate | undefined
+        let bestDistance = Number.POSITIVE_INFINITY
+        for (const candidate of turnAggregates.get(claudeLedgerUsageKey(ledgerCall)) ?? []) {
+          if (matchedGroups.has(candidate) || candidate.base !== ledgerModel.base) continue
+          if (!claudeLedgerRoutesCompatible(ledgerModel.route, candidate.route)) continue
+          if (!claudeLedgerUsageMatches(ledgerCall.usage, candidate.usage)) continue
+          const turnDistance = Number.isFinite(candidate.turnLatestTimestamp)
+            ? Math.abs(ledgerTimestamp - candidate.turnLatestTimestamp)
+            : Number.POSITIVE_INFINITY
+          const distance = Math.min(Math.abs(ledgerTimestamp - candidate.latestTimestamp), turnDistance)
+          if (distance <= CLAUDE_LEDGER_MATCH_WINDOW_MS && distance < bestDistance) {
+            best = candidate
+            bestDistance = distance
+          }
+        }
+        if (!best) continue
+        matchedGroups.add(best)
+        for (const call of best.calls) matched.add(call)
+        droppedLedgerCalls.add(ledgerCall)
+      }
+    }
+  }
+
+  if (droppedLedgerCalls.size === 0) return ledgerProjects
+  return filterProjectsByCall(ledgerProjects, ledgerCall => !droppedLedgerCalls.has(ledgerCall))
 }
 
 export function filterProjectsByDateRange(projects: ProjectSummary[], dateRange: DateRange): ProjectSummary[] {

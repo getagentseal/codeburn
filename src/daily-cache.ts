@@ -578,7 +578,13 @@ import type { DateRange, ProjectSummary } from './types.js'
 // is needed.
 // v120: include agent-prefixed Cursor transcripts missed on sealed days.
 // Existing store and IDE copies still count once.
-export const DAILY_CACHE_VERSION = 120
+// v121: deduplicate multi-call Claude Desktop usage-ledger turn rows against
+// summed transcript turn calls. Recent days are re-derived with one count per
+// turn; older saved days are left as they are. Calls fall, but claude gets no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry: Claude Code deletes old
+// transcripts, so a day re-derived regardless could fall to the few still on
+// disk.
+export const DAILY_CACHE_VERSION = 121
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
