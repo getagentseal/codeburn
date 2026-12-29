@@ -6,7 +6,7 @@ import { dirname, join } from 'path'
 import { getCodeburnCacheDir } from './cache-dir.js'
 import { readConfig } from './config.js'
 import { cursorImportPath, importCursorCsvText, loadCursorImport, replacedProviders, type CoverageRange, type CursorImportSummary } from './cursor-import.js'
-import { invalidateProviderDays, toDateString } from './daily-cache.js'
+import { invalidateProviderDays, requireSavedDays, toDateString } from './daily-cache.js'
 import { cursorAccessTokenFromDatabase, cursorDatabasePath, cursorLockedMessage, cursorSessionCookie, cursorTokenClaims, isCursorSafeStorageToken, unwrapCursorStoredToken } from './quota/cursor.js'
 import { readKeychainPassword, sanitizeError } from './quota/security.js'
 import { readersOf } from './tools.js'
@@ -265,6 +265,7 @@ export async function maybeSyncCursor(opts: { force?: boolean; now?: number; fet
     if (!res.ok) throw new Error(`Cursor returned HTTP ${res.status} for the usage export`)
     const text = await res.text()
     const apply = async () => {
+      await requireSavedDays()
       const imported = await importCursorCsvText(text, now, { from, to: now, source: 'sync', account })
       if (imported?.changed) await invalidate([{ start: new Date(from).toISOString(), end: new Date(now).toISOString() }])
       return imported

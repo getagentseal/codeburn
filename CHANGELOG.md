@@ -10,6 +10,9 @@
 - **"All computers" in the desktop app shows the history of all of them.** The chart over time, the days below it, the calendar and the month's forecast knew only this computer, so on a new one the past looked empty. The chart now shows what each computer used, and still splits this one by model, project, tool, branch and kind of work. Thanks @bounty1342.
 - **The first start no longer looks stuck when two CodeBurn apps open together.** Only one of them reads the history, and the other showed an empty bar until it was done. Now every app shows how far the other one is, and the desktop app and the terminal say that another app is reading. When the other one stands still for a minute, it takes over and goes on from what is saved.
 - **The desktop app names the tool that takes long.** After two minutes without progress on the first start it says which tool it is still reading.
+- **Saved days are no longer lost after one bad run.** CodeBurn keeps the days whose logs your tools have deleted. When another program held that file for a moment, or the computer's date was wrong for one run, it was written anew without them. Now CodeBurn waits for the file and never replaces one it can't read, and days that seem to lie ahead are kept until their date has passed. After a run with the date ahead, new days are saved again as well.
+- **A full disk no longer hides older days.** When the days could not be saved, that report showed only what the logs still had. It now shows everything and says that saving failed.
+- **Paired computers stay paired when saving the list is cut off**, and a list that can't be read is not replaced by a new one.
 
 ## 0.10.1 - 2026-12-27
 

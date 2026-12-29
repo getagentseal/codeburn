@@ -1,11 +1,11 @@
-import { randomBytes } from 'crypto'
 import { existsSync } from 'fs'
-import { link, mkdir, open, readdir, readFile, rename, stat, unlink } from 'fs/promises'
+import { link, mkdir, readdir, rename, stat } from 'fs/promises'
 import { join } from 'path'
 
 import { getCodeburnCacheDir, RETIRED_PROVIDER_NAMES } from './cache-dir.js'
 import { sweepSupersededCacheFiles } from './cache-sweep.js'
 import { coverageFor, coversLocalDay, loadCursorImport } from './cursor-import.js'
+import { readWhole, writeWhole } from './fs-utils.js'
 import { projectOriginKey } from './git-origin.js'
 import type { ProjectFilterTarget } from './parser.js'
 import { DURABLE_PROVIDER_NAMES, DURABLE_SOURCE_DAYS } from './session-cache.js'
@@ -760,6 +760,9 @@ export type DailyCache = {
   tzKey?: string
   lastComputedDate: string | null
   days: DailyEntry[]
+  /// Days dated today or later when the file was read (see `setAsideAhead`).
+  /// In the file they are among `days`.
+  ahead?: DailyEntry[]
   /// True only once the full backfill window has been hydrated from a COMPLETE
   /// session parse. A cache that was finalized against a partial (interrupted)
   /// session hydration — the "chart is empty for the first ~20 days" bug — reads
@@ -1024,6 +1027,21 @@ function pendingRederiveFor(fromVersion: number, parsed: unknown): string[] | un
   return pending.size > 0 ? [...pending] : undefined
 }
 
+/// Days dated today or later are not served: today is counted live. They are
+/// set aside, not dropped. A clock that is behind for one run makes saved days
+/// look like that, and for many of them the logs are gone; once their date has
+/// passed they are served again, and derived again where the logs still exist.
+/// The watermark never stays past yesterday either: after one run with the
+/// clock ahead no new day would be saved until that date. That run also took
+/// its own day for a whole one. Unless that is today, it can be the newest one
+/// saved, so that is derived again.
+function setAsideAhead(cache: DailyCache, now: Date): DailyCache {
+  const today = toDateString(now), yesterday = toDateString(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1))
+  const days = cache.days.filter(d => d.date < today), ahead = cache.days.filter(d => d.date >= today)
+  const lastComputedDate = cache.lastComputedDate !== null && cache.lastComputedDate > yesterday ? days.at(ahead.length > 0 ? -1 : -2)?.date ?? null : cache.lastComputedDate
+  return { ...cache, lastComputedDate, days, ...(ahead.length > 0 ? { ahead } : {}) }
+}
+
 function migratedFrom(parsed: { version: number; lastComputedDate: string | null; savingsConfigHash?: string; tzKey?: string; days: Record<string, unknown>[]; complete?: boolean; watermarkTrusted?: boolean }): DailyCache {
   const pendingRederive = pendingRederiveFor(parsed.version, parsed)
   return {
@@ -1044,23 +1062,42 @@ function migratedFrom(parsed: { version: number; lastComputedDate: string | null
   }
 }
 
-export async function loadDailyCache(retried = false): Promise<DailyCache> {
+export async function loadDailyCache(): Promise<DailyCache> {
+  return (await openDailyCache(new Date(), false)).cache
+}
+
+/// `mayReplace` is false when the file is there but cannot be read right now.
+/// It may hold days that exist nowhere else, so what is worked out without it
+/// must not take its place.
+async function openDailyCache(now: Date, isForSaving: boolean, retried = false): Promise<{ cache: DailyCache; mayReplace: boolean }> {
   const path = getCachePath()
-  if (existsSync(path)) {
+  let text: string | undefined
+  try {
+    text = await readWhole(path)
+  } catch (err) {
+    const { code, message } = err as NodeJS.ErrnoException
+    // No right to read it, as after a run with sudo, does not pass by itself.
+    // Under another name it is kept, and the next version that may read it
+    // takes its days in.
+    const isMoved = isForSaving && code === 'EACCES' && await rename(path, `${path}.${now.getTime()}.unreadable`).then(() => true, () => false)
+    process.stderr.write(`codeburn: cannot read the saved days (${message}); older days may be missing${isMoved ? `. The file is kept next to it as ${DAILY_CACHE_FILENAME}.${now.getTime()}.unreadable` : ' this time'}\n`)
+    if (!isMoved) return { cache: await adoptOlderDailyCaches(now, false) ?? emptyCache(), mayReplace: false }
+  }
+  if (text !== undefined) {
     try {
-      const parsed: unknown = JSON.parse(await readFile(path, 'utf-8'))
+      const parsed: unknown = JSON.parse(text)
       if (isMigratableCache(parsed)) {
-        const migrated = migratedFrom(parsed)
+        const migrated = setAsideAhead(migratedFrom(parsed), now)
         if (parsed.version < DAILY_CACHE_VERSION) await saveDailyCache(migrated).catch(() => {})
-        return migrated
+        return { cache: migrated, mayReplace: true }
       }
     } catch {
       // fall through to adoption — a corrupt current file must not cost history
       // that older cache files still hold.
     }
-    return adoptOlderDailyCaches(false)
   }
-  return adoptOlderDailyCaches(!retried)
+  const adopted = await adoptOlderDailyCaches(now, text === undefined && !retried)
+  return adopted ? { cache: adopted, mayReplace: true } : openDailyCache(now, isForSaving, true)
 }
 
 type AdoptableCache = { version: number; lastComputedDate?: string | null; savingsConfigHash?: string; tzKey?: string; days: Record<string, unknown>[]; complete?: boolean }
@@ -1080,7 +1117,8 @@ function isAdoptableCache(parsed: unknown): parsed is AdoptableCache {
 /// slices it alone still has, marked `carried`. This is what makes a schema
 /// bump lossless: the new version starts from the union of everything every
 /// previous version ever recorded, then re-derives what sources still support.
-async function adoptOlderDailyCaches(saveIfAbsent: boolean): Promise<DailyCache> {
+/// Null when another process created the current file meanwhile.
+async function adoptOlderDailyCaches(now: Date, saveIfAbsent: boolean): Promise<DailyCache | null> {
   const dir = getCodeburnCacheDir()
   let names: string[] = []
   try {
@@ -1097,7 +1135,7 @@ async function adoptOlderDailyCaches(saveIfAbsent: boolean): Promise<DailyCache>
     // .tmp. A truncated half-write fails JSON.parse below and is skipped.
     const path = join(dir, name)
     try {
-      const parsed: unknown = JSON.parse(await readFile(path, 'utf-8'))
+      const parsed: unknown = JSON.parse(await readWhole(path) ?? '')
       if (!isAdoptableCache(parsed)) continue
       candidates.push({ parsed, mtimeMs: (await stat(path)).mtimeMs })
     } catch {
@@ -1146,26 +1184,14 @@ async function adoptOlderDailyCaches(saveIfAbsent: boolean): Promise<DailyCache>
     } else for (const provider of owed) pending.add(provider)
     days = mergeDayEntries(days, older, true)
   }
+  const yesterdayStr = toDateString(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1))
   // loadDailyCache has standalone readers, so the adopted result must already
   // satisfy the cache's own invariants: no today/future entries (they would be
   // served frozen instead of recomputed live) and nothing past retention.
-  const now = new Date()
-  const todayStr = toDateString(now)
-  const yesterdayStr = toDateString(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1))
-  days = stampOrigins(applyRetention(days.filter(d => d.date < todayStr), yesterdayStr))
-  // A trusted base can carry lastComputedDate >= today (clock skew wrote a
-  // frozen today entry that the purge above just removed). Left as-is it would
-  // make hydration skip the gap parse forever and the purged day would never
-  // be recomputed. Clamp back to the retained data.
-  let lastComputedDate = base.lastComputedDate
-  if (lastComputedDate && lastComputedDate > yesterdayStr) {
-    lastComputedDate = days.length > 0 ? days[days.length - 1]!.date : null
-  }
-  const adopted: DailyCache = {
+  const adopted = setAsideAhead({
     ...base,
     tzKey: adoptTz,
-    lastComputedDate,
-    days,
+    days: stampOrigins(applyRetention(days, yesterdayStr)),
     // Anything adopted out of an OLDER file was derived under an older
     // accounting, so the providers whose call counts changed meaning get their
     // one guarded-shrink-exempt re-derivation (see
@@ -1177,16 +1203,16 @@ async function adoptOlderDailyCaches(saveIfAbsent: boolean): Promise<DailyCache>
     // day whose sources survive (the merge keeps the rest).
     complete: rest.length === candidates.length ? false : base.complete,
     watermarkTrusted: rest.length === candidates.length ? false : base.watermarkTrusted,
-  }
+  }, now)
   // Another process may have adopted, or already re-derived and saved, since
   // this one looked; writing this adoption over it would bring back the old
   // days and the providers still owed a re-derive. So it is saved only where
-  // no file exists and a hard link can claim the name. Otherwise (an
-  // unreadable file in the way, or a folder without hard links) it is served
-  // from memory, and the next full report's save replaces the file.
+  // no file exists and a hard link can claim the name. Otherwise (a broken
+  // file in the way, or a folder without hard links) it is served from
+  // memory, and the next full report's save replaces the file.
   if (!saveIfAbsent) return adopted
-  if (!(await saveDailyCache(adopted, true).catch(() => true))) return loadDailyCache(true)
-  return adopted
+  const isOurs = await saveDailyCache(adopted, true).catch(() => true)
+  return isOurs ? adopted : null
 }
 
 /// Adopted days written before v70 learn the repository of each checkout that
@@ -1205,28 +1231,15 @@ function stampOrigins(days: DailyEntry[]): DailyEntry[] {
   return days
 }
 
-export async function saveDailyCache(cache: DailyCache, createOnly = false): Promise<boolean> {
+export async function saveDailyCache({ ahead = [], ...cache }: DailyCache, createOnly = false): Promise<boolean> {
   const dir = getCodeburnCacheDir()
   if (!existsSync(dir)) await mkdir(dir, { recursive: true })
-  const finalPath = getCachePath()
-  const tempPath = `${finalPath}.${randomBytes(8).toString('hex')}.tmp`
-  const payload = JSON.stringify(cache)
-  const handle = await open(tempPath, 'w', 0o600)
   try {
-    await handle.writeFile(payload, { encoding: 'utf-8' })
-    await handle.sync()
-  } finally {
-    await handle.close()
-  }
-  try {
-    if (createOnly) await link(tempPath, finalPath)
-    else await rename(tempPath, finalPath)
+    await writeWhole(getCachePath(), JSON.stringify({ ...cache, days: [...cache.days, ...ahead] }), createOnly ? link : undefined)
   } catch (err) {
-    try { await unlink(tempPath) } catch { /* ignore */ }
     if (createOnly && (err as NodeJS.ErrnoException).code === 'EEXIST') return false
     throw err
   }
-  if (createOnly) await unlink(tempPath).catch(() => {})
   // Off the hot path and at most once a day: the save is already done.
   await sweepSupersededCacheFiles()
   return true
@@ -1253,12 +1266,14 @@ export function addNewDays(cache: DailyCache, incoming: DailyEntry[], newestDate
 }
 
 /// Prune entries older than the retention window so the cache file does not
-/// grow unbounded over years of daily use. Anchor the cutoff on newestDate so
-/// a stale or stuck clock can't accidentally evict everything. Skip the prune
-/// entirely if newestDate is malformed — an invalid Date would produce a NaN
-/// cutoff and `d.date >= "Invalid Date"` would silently drop every entry.
+/// grow unbounded over years of daily use. The cutoff counts back from the
+/// newest saved day where that is older than newestDate, so a clock far ahead
+/// can't evict everything. Skip the prune entirely if newestDate is malformed:
+/// an invalid Date would produce a NaN cutoff and `d.date >= "Invalid Date"`
+/// would silently drop every entry.
 function applyRetention(days: DailyEntry[], newestDate: string): DailyEntry[] {
-  const cutoffDate = new Date(`${newestDate}T00:00:00Z`)
+  const newestSaved = days.reduce((newest, d) => (d.date > newest ? d.date : newest), '')
+  const cutoffDate = new Date(`${newestSaved && newestSaved < newestDate ? newestSaved : newestDate}T00:00:00Z`)
   if (isNaN(cutoffDate.getTime())) return days
   cutoffDate.setUTCDate(cutoffDate.getUTCDate() - DAILY_CACHE_RETENTION_DAYS)
   const cutoff = toDateString(cutoffDate)
@@ -1823,8 +1838,8 @@ export function mergeDayEntries(
   /// exactly as before.
   pendingRederive?: ReadonlySet<string>,
   /// Days before this date count as settled for the guard even inside the
-  /// settle window: the gap path passes its first unsealed day, so a day it
-  /// re-derives after sealing it before can grow or re-price but never shrink.
+  /// settle window: the gap path passes today, so a day it re-derives after
+  /// saving it before can grow or re-price but never shrink.
   sealedBefore?: string,
 ): DailyEntry[] {
   const byDate = new Map<string, DailyEntry>()
@@ -1894,6 +1909,15 @@ export function mergeDayEntries(
   return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date))
 }
 
+const SAVED_DAYS_REFUSED = 'the saved days cannot be read right now'
+
+/// Asked before an import is changed, which is of no use when the days it
+/// replaces can't be derived again. It only looks: there may be nothing to
+/// change.
+export async function requireSavedDays(): Promise<void> {
+  await readWhole(getCachePath()).catch(() => { throw new Error(SAVED_DAYS_REFUSED) })
+}
+
 /// Forget the given providers' slices on the local days `start`..`end` and pull
 /// the watermark back before them, so the next hydration re-derives those days
 /// from sources. For a provider whose data changed on settled days by the
@@ -1902,8 +1926,10 @@ export function mergeDayEntries(
 /// slices over.
 export async function invalidateProviderDays(providers: readonly string[], start: string, end: string): Promise<void> {
   await withDailyCacheLock(async () => {
-    const c = await loadDailyCache()
-    for (const day of c.days) {
+    const { cache: c, mayReplace } = await openDailyCache(new Date(), false)
+    if (!mayReplace) throw new Error(SAVED_DAYS_REFUSED)
+    const days = [...c.days, ...(c.ahead ?? [])]
+    for (const day of days) {
       if (day.date < start || day.date > end) continue
       for (const provider of providers) {
         if (Object.hasOwn(day.providers, provider)) subtractSliceFromDay(day, provider, day.providers[provider]!)
@@ -1911,7 +1937,7 @@ export async function invalidateProviderDays(providers: readonly string[], start
     }
     const before = toDateString(new Date(Number(start.slice(0, 4)), Number(start.slice(5, 7)) - 1, Number(start.slice(8, 10)) - 1))
     const lastComputedDate = c.lastComputedDate !== null && c.lastComputedDate > before ? before : c.lastComputedDate
-    await saveDailyCache({ ...c, days: c.days.filter(hasPositiveDayContent), lastComputedDate })
+    await saveDailyCache({ ...c, days: days.filter(hasPositiveDayContent), ahead: undefined, lastComputedDate })
   })
 }
 
@@ -2150,18 +2176,17 @@ export async function ensureCacheHydrated(
   const yesterdayStr = toDateString(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1))
 
   return withDailyCacheLock(async () => {
-    let c = await loadDailyCache()
-
-    // Drop any cached entry dated today or later BEFORE anything else can
-    // carry it forward. The cache only ever stores complete past days (up to
-    // yesterday), so a >= today entry can only come from the clock moving
-    // backward or a stale older cache; left in place it would be served frozen
-    // instead of recomputed live. Yesterday and earlier stay cached.
-    const todayStr = toDateString(now)
-    if (c.days.some(d => d.date >= todayStr)) {
-      const freshDays = c.days.filter(d => d.date < todayStr)
-      const latestFresh = freshDays.length > 0 ? freshDays[freshDays.length - 1].date : null
-      c = { ...c, days: freshDays, lastComputedDate: latestFresh }
+    const opened = await openDailyCache(now, true)
+    let c = opened.cache
+    // The numbers are right whether or not they can be saved: a full disk
+    // costs the next run the same work again, and this one nothing.
+    const save = async (cache: DailyCache): Promise<void> => {
+      if (!opened.mayReplace) return
+      try {
+        await saveDailyCache(cache)
+      } catch (err) {
+        process.stderr.write(`codeburn: cannot save the daily history (${err instanceof Error ? err.message : String(err)}); the next run works it out again\n`)
+      }
     }
 
     // A cache can claim `complete` while its watermark points PAST its newest
@@ -2302,6 +2327,10 @@ export async function ensureCacheHydrated(
       if (parseWasComplete) {
         try { detectPhantomSpend(merged, new Set(freshDays.map(d => d.date))) } catch { /* detection must never break hydration */ }
       }
+      // After a zone change the days ahead are days of the old zone, and the
+      // fresh ones hold their hours already. The providers owed a new count
+      // get it from their logs alone once those days have passed.
+      const ahead = tzChanged ? [] : withoutSlices(c.ahead ?? [], provider => parseWasComplete && !!pendingRederive?.has(provider))
       c = {
         version: DAILY_CACHE_VERSION,
         savingsConfigHash,
@@ -2318,12 +2347,13 @@ export async function ensureCacheHydrated(
         // real calendar edge — so holding the watermark can't evict anything).
         lastComputedDate: parseWasComplete ? yesterdayStr : priorWatermark,
         days: applyRetention(merged, yesterdayStr),
+        ...(ahead.length > 0 ? { ahead } : {}),
         complete: parseWasComplete,
         // Stamp the watermark as trusted only when a COMPLETE parse produced it,
         // so a later idle tail under this watermark is not distrusted above.
         watermarkTrusted: parseWasComplete,
       }
-      await saveDailyCache(c)
+      await save(c)
       return c
     }
     if (c.tzKey === undefined) {
@@ -2371,7 +2401,7 @@ export async function ensureCacheHydrated(
       // partial one only fills days and slices the baseline lacks, so the gap
       // merge is strictly additive and no cached data can shrink.
       const merged = parseWasComplete
-        ? mergeDayEntries(gapDays, c.days, false, undefined, true, undefined, toDateString(gapStart))
+        ? mergeDayEntries(gapDays, c.days, false, undefined, true, undefined, toDateString(now))
         : mergeDayEntries(c.days, gapDays, false)
       // Finalize as complete ONLY when the session parse that produced these days
       // was itself complete. If it was partial, leave `complete: false` so the
@@ -2381,13 +2411,13 @@ export async function ensureCacheHydrated(
       // vouch for the days it never read, and gapStart is the only thing that
       // will ever bring them back.
       c = { ...c, days: applyRetention(merged, yesterdayStr), lastComputedDate: parseWasComplete ? yesterdayStr : priorWatermark, complete: parseWasComplete, watermarkTrusted: parseWasComplete }
-      await saveDailyCache(c)
+      await save(c)
     } else if (c.complete !== true && sessionComplete()) {
       // No gap to fill (already current through yesterday) but not yet marked —
       // e.g. a brand-new machine whose only data is today. Finalize so future
       // launches don't re-backfill the whole window every time.
       c = { ...c, complete: true, watermarkTrusted: true }
-      await saveDailyCache(c)
+      await save(c)
     }
     return c
   })
