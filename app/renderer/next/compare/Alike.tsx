@@ -59,6 +59,8 @@ type AlikeProps = {
   account: string | null
   range: DateRange | null
   refreshToken: number
+  /** Whether these days have the two. */
+  ready: boolean
   /** Where the names of the sessions are. */
   sessions: ComparePrompts['sessions'] | undefined
   toolName: (id: string) => string
@@ -75,7 +77,7 @@ export function Alike(props: AlikeProps) {
   )
 }
 
-function Groups({ pair, names, period, provider, account, range, refreshToken, sessions, toolName, ways }: AlikeProps) {
+function Groups({ pair, names, period, provider, account, range, refreshToken, ready, sessions, toolName, ways }: AlikeProps) {
   const [project, setProject] = useKept('alike.project', ''), [category, setCategory] = useKept('alike.work', ''), [size, setSize] = useKept<Size | ''>('alike.size', '')
   const facets = usePolled<CohortFacets>(
     () => codeburn.getCompareCohortModels(period, provider, range ?? undefined, false, account),
@@ -87,7 +89,7 @@ function Groups({ pair, names, period, provider, account, range, refreshToken, s
   const report = usePolled<CohortComparisonReport>(
     () => codeburn.getCompareCohort(period, provider, pair.a, pair.b, range ?? undefined, where ? [where] : undefined, category || undefined, false, account),
     [period, provider, account, pair.a, pair.b, range?.from, range?.to, where, category, refreshToken],
-    { memoKey: reportMemoKey('cohort-v2', period, provider, range, JSON.stringify([pair.a, pair.b, where, category, account])) },
+    { enabled: ready, memoKey: reportMemoKey('cohort-v2', period, provider, range, JSON.stringify([pair.a, pair.b, where, category, account])) },
   )
   const { data } = report, error = report.error ?? facets.error
   const sizes = useMemo(() => data && sizesOf([...data.modelA.observations, ...data.modelB.observations]), [data])

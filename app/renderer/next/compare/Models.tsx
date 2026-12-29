@@ -35,10 +35,12 @@ export function ModelsView({ tabs, period, provider, account, range, refreshToke
   )
   const [chosen, setChosen] = useKept('pair', readPair)
   const list = models.data ?? [], pair = pairOf(list, chosen)
+  // A list kept from another day can have models these days no longer do, and the command line tool refuses those.
+  const isOld = models.loading && (models.lastSuccessAt === null || localDateKey(new Date(models.lastSuccessAt)) !== localDateKey(new Date()))
   const report = usePolled<CompareJsonReport>(
     () => codeburn.getCompare(period, provider, pair!.a, pair!.b, range ?? undefined, account),
     [period, provider, account, pair?.a, pair?.b, range?.from, range?.to, refreshToken],
-    { enabled: ready && !!pair, memoKey: reportMemoKey('compare-v2', period, provider, range, `${pair?.a}|${pair?.b}|${account ?? ''}`) },
+    { enabled: ready && !!pair && !isOld, memoKey: reportMemoKey('compare-v2', period, provider, range, `${pair?.a}|${pair?.b}|${account ?? ''}`) },
   )
   // One event for each pair that was on screen.
   const told = useRef('')
@@ -87,7 +89,7 @@ export function ModelsView({ tabs, period, provider, account, range, refreshToke
         <Measures report={report.data} names={names} />
       </div>
       {report.data.prompts && <Behind prompts={report.data.prompts} names={names} toolName={toolName} ways={ways} />}
-      <Alike key={`${pair.a}\0${pair.b}`} pair={pair} names={names} period={period} provider={provider} account={account} range={range} refreshToken={refreshToken} sessions={report.data.prompts?.sessions} toolName={toolName} ways={ways} />
+      <Alike key={`${pair.a}\0${pair.b}`} pair={pair} names={names} period={period} provider={provider} account={account} range={range} refreshToken={refreshToken} ready={!isOld} sessions={report.data.prompts?.sessions} toolName={toolName} ways={ways} />
       <All report={report.data} names={names} />
     </Page>
   )

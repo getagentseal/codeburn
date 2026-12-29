@@ -141,7 +141,7 @@ export class ShareController {
 
   async status(): Promise<ShareStatus> {
     const identity = await this.getIdentity()
-    const peers = this.peers ? this.peers.list().length : (await loadPeers(this.dir)).length
+    const peers = this.peers ? this.peers.list().length : (await loadPeers(this.dir).catch(() => [])).length
     return {
       sharing: this.isSharing(),
       name: identity.name,

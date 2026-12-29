@@ -1058,7 +1058,7 @@ program
     if (action === 'scan') {
       const dir = getSharingDir()
       const id = await loadOrCreateIdentity(dir)
-      const pairedFps = new Set((await loadRemotes(dir)).map((r) => r.fingerprint))
+      const pairedFps = new Set((await loadRemotes(dir).catch(() => [])).map((r) => r.fingerprint))
       const found = (await browse(2500))
         .filter((d) => d.fingerprint !== id.fingerprint)
         .map((d) => ({
@@ -1865,13 +1865,14 @@ program
       return
     }
     const { cursorImportPath, importCursorCsv, parseBoundary, removeCursorImport, replacedProviders } = await import('./cursor-import.js')
-    const { invalidateProviderDays } = await import('./daily-cache.js')
+    const { invalidateProviderDays, requireSavedDays } = await import('./daily-cache.js')
     const invalidate = async (ranges: Array<{ start: string; end: string }>) => {
       for (const r of ranges) {
         await invalidateProviderDays(replacedProviders(), toDateString(new Date(r.start)), toDateString(new Date(r.end)))
       }
     }
     try {
+      await requireSavedDays()
       if (opts.remove) {
         const ranges = await removeCursorImport()
         if (!ranges) {

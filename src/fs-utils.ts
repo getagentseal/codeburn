@@ -1,4 +1,5 @@
-import { open, readFile, rename, stat } from 'fs/promises'
+import { randomBytes } from 'crypto'
+import { open, readFile, rename, stat, unlink } from 'fs/promises'
 import { readFileSync, statSync, createReadStream, openSync, readSync, closeSync } from 'fs'
 import { pipeline, type Readable } from 'stream'
 import zlib from 'zlib'
@@ -347,5 +348,36 @@ export async function replaceFile(temp: string, target: string): Promise<void> {
       if ((code !== 'EPERM' && code !== 'EBUSY') || attempt === 3) throw err
       await new Promise(resolve => { setTimeout(resolve, 10 * attempt) })
     }
+  }
+}
+
+/** Reads a file that is only ever replaced whole. Undefined when there is none. A refused read is tried again and then thrown: it says nothing about what the file holds. */
+export async function readWhole(path: string): Promise<string | undefined> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await readFile(path, 'utf-8')
+    } catch (err) {
+      const { code } = err as NodeJS.ErrnoException
+      if (code === 'ENOENT') return undefined
+      if (code === 'EACCES' || attempt === 5) throw err
+      await new Promise(resolve => { setTimeout(resolve, 50 * attempt) })
+    }
+  }
+}
+
+/** Writes a file so that it is either the old one or the new one, never a part. `place` puts the finished copy in its place. */
+export async function writeWhole(path: string, text: string, place: (temp: string, target: string) => Promise<void> = replaceFile): Promise<void> {
+  const temp = `${path}.${randomBytes(8).toString('hex')}.tmp`
+  try {
+    const handle = await open(temp, 'wx', 0o600)
+    try {
+      await handle.writeFile(text, 'utf-8')
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
+    await place(temp, path)
+  } finally {
+    await unlink(temp).catch(() => {})
   }
 }

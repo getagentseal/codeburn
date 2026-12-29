@@ -315,7 +315,7 @@ export async function runWebDashboard(opts: {
       if (url.pathname === '/api/devices/scan') {
         const dir = getSharingDir()
         const id = await loadOrCreateIdentity(dir)
-        const pairedFps = new Set((await loadRemotes(dir)).map((r) => r.fingerprint))
+        const pairedFps = new Set((await loadRemotes(dir).catch(() => [])).map((r) => r.fingerprint))
         const found = await browse(2500)
         const list = found
           .filter((d) => d.fingerprint !== id.fingerprint)
