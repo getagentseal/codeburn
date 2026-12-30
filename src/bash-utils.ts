@@ -90,31 +90,86 @@ const COMMAND_PREFIXES = new Set([
 
 const PATH_START = /^(?:~|\.\.?|\$\w+)?\/|^[A-Za-z]:\\/
 
+// "((" is arithmetic, not a subshell.
+const SUBSHELL = /^\((?=[^(])/
+
+// NAME=$(…) or NAME=`…`. "$((" is arithmetic and "$(<" reads a file: neither runs a command.
+const TAKES_OUTPUT = /^[$\w:]+=(?:\$\((?![(<])|`)/
+
+// A ")" that closes nothing is not counted: a case pattern ends in one.
+function openParens(text: string, open: number): number {
+  for (const paren of text.matchAll(/[()]/g)) {
+    if (paren[0] === '(') open++
+    else if (open > 0) open--
+  }
+  return open
+}
+
+function parenPairs(text: string): Map<number, number> {
+  const pairs = new Map<number, number>()
+  const opened: number[] = []
+  for (const paren of text.matchAll(/[()]/g)) {
+    if (paren[0] === '(') opened.push(paren.index)
+    else if (opened.length > 0) pairs.set(opened.pop()!, paren.index)
+  }
+  return pairs
+}
+
 export function extractBashCommands(rawCommand: string): string[] {
   if (!rawCommand || !rawCommand.trim()) return []
 
   const command = stripAnsi(rawCommand)
   const commands: string[] = []
   let at = 0
+  let open = 0
   // Commands and their words are found in the masked text, which has the same length.
   for (const [n, segment] of maskForSplitting(command).split(/(&&|;|\|)/).entries()) {
     const start = at
     at += segment.length
     if (n % 2 === 1) continue
-    const tokens = Array.from(segment.matchAll(/\S+/g), word => command.slice(start + word.index, start + word.index + word[0].length))
+    const before = open
+    open = openParens(segment, open)
+    const words = Array.from(segment.matchAll(/\S+/g))
+    const tokens = words.map(word => command.slice(start + word.index, start + word.index + word[0].length))
     let i = 0
+    let skippedChars = 0
+    let pairs: Map<number, number> | undefined
     while (i < tokens.length) {
-      if (/^[$\w:]+=/.test(tokens[i]!)) { i++; continue }
+      const taken = TAKES_OUTPUT.exec(tokens[i]!)?.[0]
+      if (taken) {
+        const from = words[i]!.index + skippedChars + taken.length
+        const end = taken.endsWith('`') ? segment.indexOf('`', from) : (pairs ??= parenPairs(segment)).get(from - 1) ?? -1
+        // A command after the value is the one named; alone, the command that gives the value is.
+        if (end !== -1 && words[words.length - 1]!.index > end) {
+          while (words[i]!.index <= end) i++
+          skippedChars = 0
+          continue
+        }
+        const wordEnd = words[i]!.index + words[i]![0].length
+        tokens[i] = command.slice(start + from, start + (end !== -1 && end < wordEnd ? end : wordEnd))
+        skippedChars += taken.length
+        if (!tokens[i]) { i++; skippedChars = 0 }
+        continue
+      }
+      if (SUBSHELL.test(tokens[i]!)) {
+        tokens[i] = tokens[i]!.slice(1)
+        skippedChars++
+        continue
+      }
+      if (/^[$\w:]+=/.test(tokens[i]!)) { i++; skippedChars = 0; continue }
       const next = tokens[i + 1]
       if (
         next !== undefined &&
         COMMAND_PREFIXES.has(basename(tokens[i]!)) &&
         !next.startsWith('-') &&
         !/["']/.test(next)
-      ) { i++; continue }
+      ) { i++; skippedChars = 0; continue }
       break
     }
-    const program = (tokens[i] ?? '').replace(/["']|\\(?=\s)/g, '')
+    if (i >= tokens.length) continue
+    // A ")" after the name closes a "(" that is open before it; a "`" there always closes one.
+    const inParens = /\)`*$/.test(tokens[i]!) && openParens(segment.slice(0, words[i]!.index + skippedChars), before) > 0
+    const program = tokens[i]!.replace(inParens ? /[)`]+$/ : /`+$/, '').replace(/["']|\\(?=\s)/g, '')
     // Text with a space is a program only as a path.
     if (/\s/.test(program) && !PATH_START.test(program)) continue
     const base = /^[A-Za-z]:\\/.test(program) ? win32.basename(program) : basename(program)

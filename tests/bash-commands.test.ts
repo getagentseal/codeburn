@@ -176,6 +176,51 @@ describe('extractBashCommands', () => {
     expect(extractBashCommands('ls "C:\\src\\"; Remove-Item "C:\\src\\old.txt"')).toEqual(['ls', 'Remove-Item'])
     expect(extractBashCommands('ls "$env:TEMP\\src\\"; Remove-Item ".\\old\\"')).toEqual(['ls', 'Remove-Item'])
   })
+
+  it('names the command whose output a variable takes', () => {
+    expect(extractBashCommands('SHA=$(git rev-parse HEAD)')).toEqual(['git'])
+    expect(extractBashCommands('DIR=$(pwd)')).toEqual(['pwd'])
+    expect(extractBashCommands('LOG=$(ls -t logs | head -1)')).toEqual(['ls', 'head'])
+    expect(extractBashCommands('PID=$(pgrep node); kill $PID')).toEqual(['pgrep', 'kill'])
+    expect(extractBashCommands('N=`wc -l a.txt`; DIR=`pwd`')).toEqual(['wc', 'pwd'])
+    expect(extractBashCommands('OUT=$(sudo CI=1 /usr/bin/make test)')).toEqual(['make'])
+    expect(extractBashCommands('SHA=$( git rev-parse HEAD ) && DIR=$( pwd)')).toEqual(['git', 'pwd'])
+  })
+
+  it('names the command after a variable that takes output, as after any other value', () => {
+    expect(extractBashCommands('DIR=$(pwd) make')).toEqual(['make'])
+    expect(extractBashCommands('TOKEN=$(cat token.txt) curl -s https://x.y')).toEqual(['curl'])
+    expect(extractBashCommands('A=`pwd` B=$(ls | head -1)')).toEqual(['ls', 'head'])
+    expect(extractBashCommands('BIN=$(pwd)/bin/tool')).toEqual(['pwd'])
+  })
+
+  it('still skips a value that runs no command', () => {
+    expect(extractBashCommands('NEXT=$((COUNT+1)) npm test')).toEqual(['npm'])
+    expect(extractBashCommands('KEY=$(<key.txt) npm test')).toEqual(['npm'])
+    expect(extractBashCommands('DIR="$(pwd)" npm test')).toEqual(['npm'])
+  })
+
+  it('names the command that opens a subshell', () => {
+    expect(extractBashCommands('(npm test)')).toEqual(['npm'])
+    expect(extractBashCommands('(pwd)')).toEqual(['pwd'])
+    expect(extractBashCommands('(cd ui && npm test)')).toEqual(['npm'])
+    expect(extractBashCommands('(PORT=3917 node server.js &); ls')).toEqual(['node', 'ls'])
+    expect(extractBashCommands('time (npm test)')).toEqual(['npm'])
+    expect(extractBashCommands('(cd api && SHA=$(git rev-parse HEAD)) && pwd')).toEqual(['git', 'pwd'])
+  })
+
+  it('drops the ")" or "`" that ends a subshell or a command\'s output from the last name', () => {
+    expect(extractBashCommands('(cd api && ls | sort) && pwd')).toEqual(['ls', 'sort', 'pwd'])
+    expect(extractBashCommands('COUNT=$(cat a.txt | sort | uniq)')).toEqual(['cat', 'sort', 'uniq'])
+    expect(extractBashCommands('kill $(pgrep node | sort)')).toEqual(['kill', 'sort'])
+    expect(extractBashCommands('LAST=`ls | sort`')).toEqual(['ls', 'sort'])
+    expect(extractBashCommands('FILES=$(\n  git diff --name-only\n  git ls-files\n)')).toEqual(['git', 'git'])
+  })
+
+  it('keeps a ")" that closes nothing', () => {
+    expect(extractBashCommands('"/opt/tool (beta)" run')).toEqual(['tool (beta)'])
+    expect(extractBashCommands('case $1 in\n  build) npm run build ;;\nesac')).toEqual(['case', 'build)', 'esac'])
+  })
 })
 
 describe('BASH_TOOLS', () => {
