@@ -728,7 +728,7 @@ function sumMatchingProjects(
 /// any project, so it contributes nothing to a project-filtered total and its
 /// cost is surfaced as `unattributedCostUSD` instead of being silently folded in
 /// (understating with a stated figure beats overstating with excluded spend).
-function sliceDayToProject(day: DailyEntry, matches: ProjectFilter): DailyEntry {
+export function sliceDayToProject(day: DailyEntry, matches: ProjectFilter): DailyEntry {
   const zeroDay = (): DailyEntry => ({
     date: day.date, cost: 0, savingsUSD: 0, calls: 0, sessions: 0,
     inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,

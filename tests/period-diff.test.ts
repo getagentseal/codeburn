@@ -423,6 +423,22 @@ describe('history basis (aggregate-only carried history)', () => {
     expect(basis.aggregateOnly.A).toBe(0)
     expect(basis.days.A).toHaveLength(0)
   })
+
+  it('holds the sessions of some projects against those projects alone', () => {
+    const stats = (cost: number) => ({ cost, calls: 1, savingsUSD: 0, sessions: 1 })
+    const mixed: DailyCache = { ...cache, days: [{ ...day('2026-03-03', 100), projects: { app: stats(10), other: stats(90) } }] }
+    const missing = (only: { project?: string[]; exclude?: string[] }, detail: number) =>
+      historyBasis(mixed, RANGE_A, RANGE_B, 'all', [day('2026-03-03', detail)], [], only).aggregateOnly.A
+    expect(missing({ project: ['app'] }, 10)).toBe(0)
+    expect(missing({ exclude: ['other'] }, 10)).toBe(0)
+    expect(missing({ project: ['app'] }, 4)).toBe(6)
+  })
+
+  it('does not call the gateway cost missing, which is in no total', () => {
+    const slice = { cost: 40, calls: 1, savingsUSD: 0, sessions: 1 }
+    const gateway: DailyCache = { ...cache, days: [{ ...day('2026-03-03', 50), providers: { 'vercel-gateway': slice } }] }
+    expect(historyBasis(gateway, RANGE_A, RANGE_B, 'all', [day('2026-03-03', 10)], []).aggregateOnly.A).toBe(0)
+  })
 })
 
 describe('overlap helper', () => {
@@ -498,5 +514,55 @@ describe('lenses from the single calls', () => {
     expect(firstKnownDay({ days: [], complete: true }, [])).toBeUndefined()
     // Files are still being read.
     expect(firstKnownDay({ days: [day('2026-02-04', 1)], complete: false }, projectsA)).toBeUndefined()
+  })
+})
+
+describe('buildPeriodDiffReport — costComparable', () => {
+  const withTokens = (sessionId: string, modelCosts: Record<string, { costUSD: number; calls: number; tokens?: number }>): ProjectSummary => {
+    const sess = makeSession({ sessionId, costUSD: 0, calls: 0, modelCosts })
+    for (const [model, d] of Object.entries(modelCosts)) {
+      sess.modelBreakdown[model]!.tokens.inputTokens = d.tokens ?? 100
+    }
+    return makeProject('/work/p', [sess])
+  }
+
+  it('flags costComparable false once either period exceeds 10% unpriced calls, matching the 90% boundary', () => {
+    const fullyPriced = [withTokens('a', { 'priced-model': { costUSD: 10, calls: 10 } })]
+    const atBoundary = [withTokens('b', { 'priced-model': { costUSD: 9, calls: 9 }, 'example-new-model': { costUSD: 0, calls: 1 } })]
+    const belowBoundary = [withTokens('c', { 'priced-model': { costUSD: 89, calls: 89 }, 'example-new-model': { costUSD: 0, calls: 11 } })]
+    const allUnpriced = [withTokens('d', { 'example-new-model': { costUSD: 0, calls: 5 } })]
+
+    const full = buildPeriodDiffReport({ provider: 'all', rangeA: RANGE_A, rangeB: RANGE_B, projectsA: fullyPriced, projectsB: fullyPriced })
+    expect(full.coverage.costComparable).toBe(true)
+
+    const empty = buildPeriodDiffReport({ provider: 'all', rangeA: RANGE_A, rangeB: RANGE_B, projectsA: [], projectsB: fullyPriced })
+    expect(empty.coverage.pricingCoverageA).toBe(1)
+    expect(empty.coverage.costComparable).toBe(true)
+
+    const edge = buildPeriodDiffReport({ provider: 'all', rangeA: RANGE_A, rangeB: RANGE_B, projectsA: fullyPriced, projectsB: atBoundary })
+    expect(edge.coverage.pricingCoverageB).toBeCloseTo(0.9, 10)
+    expect(edge.coverage.costComparable).toBe(true)
+
+    const over = buildPeriodDiffReport({ provider: 'all', rangeA: RANGE_A, rangeB: RANGE_B, projectsA: fullyPriced, projectsB: belowBoundary })
+    expect(over.coverage.pricingCoverageB).toBeCloseTo(0.89, 10)
+    expect(over.coverage.costComparable).toBe(false)
+
+    const reversed = buildPeriodDiffReport({ provider: 'all', rangeA: RANGE_A, rangeB: RANGE_B, projectsA: belowBoundary, projectsB: fullyPriced })
+    expect(reversed.coverage.costComparable).toBe(false)
+
+    const none = buildPeriodDiffReport({ provider: 'all', rangeA: RANGE_A, rangeB: RANGE_B, projectsA: [], projectsB: allUnpriced })
+    expect(none.coverage.pricingCoverageB).toBe(0)
+    expect(none.coverage.costComparable).toBe(false)
+  })
+
+  it('flags costComparable false once over 10% of the cost of a period is known only from the daily history', () => {
+    const projects = [withTokens('a', { 'priced-model': { costUSD: 90, calls: 10 } })]
+    const comparable = (A: number, B: number) => buildPeriodDiffReport({
+      provider: 'all', rangeA: RANGE_A, rangeB: RANGE_B, projectsA: projects, projectsB: projects,
+      history: { historyCost: { A: 90 + A, B: 90 + B }, detailCost: { A: 90, B: 90 }, days: { A: [], B: [] }, aggregateOnly: { A, B }, basis: '' },
+    }).coverage.costComparable
+    expect(comparable(10, 10)).toBe(true)
+    expect(comparable(11, 0)).toBe(false)
+    expect(comparable(0, 11)).toBe(false)
   })
 })

@@ -3,8 +3,8 @@ import { aggregateProjectsIntoDays } from './day-aggregator.js'
 import { CATEGORY_LABELS, type DateRange, type ParsedApiCall, type ProjectSummary, type SessionSummary, type TaskCategory } from './types.js'
 import { behavioralCallWeight } from './behavioral-weight.js'
 import { FIRST_POSSIBLE_DAY } from './overview-block.js'
-import { buildPeriodData, canonicalSessionCountKey } from './usage-aggregator.js'
-import { mergeProjectSplits } from './parser.js'
+import { buildPeriodData, canonicalSessionCountKey, excludeGatewayFromDays, sliceDayToProject } from './usage-aggregator.js'
+import { makeProjectFilter, mergeProjectSplits } from './parser.js'
 import { sessionName } from './session-name.js'
 import { foldedSessionRows, rowFinder } from './sessions-report.js'
 import { inferSessionProvider, sessionTool } from './session-output.js'
@@ -103,6 +103,9 @@ export type CoverageBlock = {
   unpricedModelsB: Array<{ model: string; calls: number }>
   pricingCoverageA: number | null
   pricingCoverageB: number | null
+  /// False when over 10% of either period is missing from the cost: calls without
+  /// a price, or days whose sessions are gone. The cost difference can then mislead.
+  costComparable: boolean
 }
 
 export type AggregateDayRow = {
@@ -190,6 +193,14 @@ export type SessionDiffRow = {
 }
 
 const EPSILON = 1e-9
+/// Past this part of a period, what is missing could turn a cost difference
+/// around. Matches the desktop Compare page's `TOO_MUCH`.
+const TOO_MUCH_MISSING = 0.1
+
+function costIsWhole(cost: number, pricingCoverage: number | null, aggregateOnly: number): boolean {
+  return (pricingCoverage === null || pricingCoverage >= 1 - TOO_MUCH_MISSING)
+    && aggregateOnly <= TOO_MUCH_MISSING * (aggregateOnly + cost)
+}
 
 function localDateKey(date: Date): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
@@ -452,7 +463,10 @@ export function historyBasis(
   provider: string,
   freshDaysA: DailyEntry[],
   freshDaysB: DailyEntry[],
+  only: { project?: string[]; exclude?: string[] } = {},
 ): HistoryBasis {
+  // The same part of the history as the sessions it is held against.
+  const matches = only.project?.length || only.exclude?.length ? makeProjectFilter(only.project, only.exclude) : null
   const dayCost = (entry: DailyEntry): number => {
     if (provider === 'all' || provider === '') return entry.cost
     return readersOf(provider).reduce((sum, id) => sum + (entry.providers[id]?.cost ?? 0), 0)
@@ -466,8 +480,8 @@ export function historyBasis(
     let historyCost = 0
     let detailCost = 0
     let aggregateOnly = 0
-    for (const entry of getDaysInRange(cache, range.from, range.to)) {
-      const history = dayCost(entry)
+    for (const entry of excludeGatewayFromDays(getDaysInRange(cache, range.from, range.to), provider)) {
+      const history = dayCost(matches ? sliceDayToProject(entry, matches) : entry)
       const explained = detail.get(entry.date) ?? 0
       historyCost += history
       detailCost += explained
@@ -546,6 +560,7 @@ export function buildPeriodDiffReport(args: {
   const totalsA = sideA.totals
   const totalsB = sideB.totals
   const byCall = callContributions(args.projectsA, args.projectsB, args.toolNames)
+  const history = args.history ?? emptyHistoryBasis()
   return {
     schema: 1,
     provider: args.provider,
@@ -567,8 +582,10 @@ export function buildPeriodDiffReport(args: {
       unpricedModelsB: sideB.unpriced,
       pricingCoverageA: sideA.pricingCoverage,
       pricingCoverageB: sideB.pricingCoverage,
+      costComparable: costIsWhole(totalsA.cost, sideA.pricingCoverage, history.aggregateOnly.A)
+        && costIsWhole(totalsB.cost, sideB.pricingCoverage, history.aggregateOnly.B),
     },
-    history: args.history ?? emptyHistoryBasis(),
+    history,
     ...(args.firstDay ? { firstDay: args.firstDay } : {}),
   }
 }

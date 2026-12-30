@@ -193,4 +193,42 @@ describe('codeburn compare-periods (CLI)', () => {
       await rm(home, { recursive: true, force: true })
     }
   })
+
+  it('marks coverage.costComparable false when a period has mostly unpriced calls', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codeburn-cli-periods-unpriced-'))
+    try {
+      const projectDir = join(home, '.claude', 'projects', 'work')
+      await mkdir(projectDir, { recursive: true })
+      const lines = (sid: string, day: string, model: string, calls: number) => [
+        userLine(sid, `${day}T10:00:00Z`),
+        ...Array.from({ length: calls }, (_, i) => JSON.stringify({
+          type: 'assistant',
+          sessionId: sid,
+          timestamp: `${day}T10:${String(i).padStart(2, '0')}:30Z`,
+          message: {
+            id: `${sid}-${i}`,
+            type: 'message',
+            role: 'assistant',
+            model,
+            content: [{ type: 'text', text: 'ok' }],
+            usage: { input_tokens: 1000, output_tokens: 1000 },
+          },
+        })),
+      ].join('\n')
+      await writeFile(join(projectDir, 'a.jsonl'), lines('a', '2026-04-16', 'claude-sonnet-4-5', 10))
+      await writeFile(join(projectDir, 'b1.jsonl'), lines('b1', '2026-04-17', 'example-new-model', 10))
+      await writeFile(join(projectDir, 'b2.jsonl'), lines('b2', '2026-04-17', 'claude-sonnet-4-5', 1))
+
+      const run = runCli(['compare-periods', '--provider', 'claude', '--format', 'json', ...ARGS_A], home)
+      expect(run.status).toBe(0)
+      const report = JSON.parse(run.stdout)
+      expect(report.coverage.pricingCoverageA).toBe(1)
+      expect(report.coverage.pricingCoverageB).toBeCloseTo(1 / 11, 6)
+      expect(report.coverage.unpricedModelsB).toMatchObject([{ model: 'example-new-model', calls: 10 }])
+      expect(report.coverage.costComparable).toBe(false)
+      expect(report.totals.pct.cost).toBeLessThan(-80)
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
+  })
 })
