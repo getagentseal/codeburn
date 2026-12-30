@@ -20,6 +20,9 @@ final class DesktopAppTests: XCTestCase {
 
             let systemApp = try makeApp(in: system)
             XCTAssertEqual(DesktopApp.resolveURL(registeredURL: nil, applicationDirectories: searchDirectories), systemApp)
+
+            let leftover = try makeApp(in: directory.appendingPathComponent("Downloads", isDirectory: true))
+            XCTAssertEqual(DesktopApp.resolveURL(registeredURL: leftover, applicationDirectories: searchDirectories), systemApp)
         }
     }
 

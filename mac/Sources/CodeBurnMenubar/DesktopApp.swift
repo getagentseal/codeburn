@@ -12,9 +12,9 @@ enum DesktopApp {
     }
 
     static func resolveURL(registeredURL: URL?, applicationDirectories: [URL]) -> URL? {
-        // Check the usual install locations if Launch Services has not registered the bundle yet.
-        let candidates = [registeredURL].compactMap { $0 }
-            + applicationDirectories.map { $0.appendingPathComponent("CodeBurn.app", isDirectory: true) }
+        // The installed copy first: Launch Services can name one left in Downloads or on a disk image.
+        let candidates = applicationDirectories.map { $0.appendingPathComponent("CodeBurn.app", isDirectory: true) }
+            + [registeredURL].compactMap { $0 }
         return candidates.first { Bundle(url: $0)?.bundleIdentifier == bundleIdentifier }
     }
 }
