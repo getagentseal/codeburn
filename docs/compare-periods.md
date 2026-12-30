@@ -115,5 +115,10 @@ Sessions that helpers ran count as sessions of their own in `totals` and in
 `sessions`. `listedSessions` and `listed` say the same as the session list does,
 where a helper is part of the session that started it.
 
+`coverage.costComparable` is `false` when more than 10% of either range is
+missing from its cost: calls without a known price, or days known only from the
+daily history. The numbers in `totals` and `normalized` stay as they are, so
+check it before you act on a cost difference.
+
 `--provider`, `--project`, and `--exclude` filter both ranges the same way
 they filter every other command.

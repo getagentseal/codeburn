@@ -538,4 +538,15 @@ describe('buildPeriodDiffReport — costComparable', () => {
     expect(none.coverage.pricingCoverageB).toBe(0)
     expect(none.coverage.costComparable).toBe(false)
   })
+
+  it('flags costComparable false once over 10% of the cost of a period is known only from the daily history', () => {
+    const projects = [withTokens('a', { 'priced-model': { costUSD: 90, calls: 10 } })]
+    const comparable = (A: number, B: number) => buildPeriodDiffReport({
+      provider: 'all', rangeA: RANGE_A, rangeB: RANGE_B, projectsA: projects, projectsB: projects,
+      history: { historyCost: { A: 90 + A, B: 90 + B }, detailCost: { A: 90, B: 90 }, days: { A: [], B: [] }, aggregateOnly: { A, B }, basis: '' },
+    }).coverage.costComparable
+    expect(comparable(10, 10)).toBe(true)
+    expect(comparable(11, 0)).toBe(false)
+    expect(comparable(0, 11)).toBe(false)
+  })
 })

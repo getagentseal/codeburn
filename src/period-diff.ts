@@ -103,8 +103,8 @@ export type CoverageBlock = {
   unpricedModelsB: Array<{ model: string; calls: number }>
   pricingCoverageA: number | null
   pricingCoverageB: number | null
-  /// False when either period has more than 10% unpriced calls (matching the
-  /// desktop Compare page), warning callers that cost deltas can mislead.
+  /// False when over 10% of either period is missing from the cost: calls without
+  /// a price, or days whose sessions are gone. The cost difference can then mislead.
   costComparable: boolean
 }
 
@@ -193,13 +193,13 @@ export type SessionDiffRow = {
 }
 
 const EPSILON = 1e-9
-/// Past this share of calls without a price, missing prices could turn a cost
-/// difference around. Matches the desktop Compare page's `TOO_MUCH`.
-const MAX_UNPRICED_SHARE = 0.1
+/// Past this part of a period, what is missing could turn a cost difference
+/// around. Matches the desktop Compare page's `TOO_MUCH`.
+const TOO_MUCH_MISSING = 0.1
 
-function isCostComparable(coverageA: number | null, coverageB: number | null): boolean {
-  const minPriced = 1 - MAX_UNPRICED_SHARE
-  return (coverageA === null || coverageA >= minPriced) && (coverageB === null || coverageB >= minPriced)
+function costIsWhole(cost: number, pricingCoverage: number | null, aggregateOnly: number): boolean {
+  return (pricingCoverage === null || pricingCoverage >= 1 - TOO_MUCH_MISSING)
+    && aggregateOnly <= TOO_MUCH_MISSING * (aggregateOnly + cost)
 }
 
 function localDateKey(date: Date): string {
@@ -557,6 +557,7 @@ export function buildPeriodDiffReport(args: {
   const totalsA = sideA.totals
   const totalsB = sideB.totals
   const byCall = callContributions(args.projectsA, args.projectsB, args.toolNames)
+  const history = args.history ?? emptyHistoryBasis()
   return {
     schema: 1,
     provider: args.provider,
@@ -578,9 +579,10 @@ export function buildPeriodDiffReport(args: {
       unpricedModelsB: sideB.unpriced,
       pricingCoverageA: sideA.pricingCoverage,
       pricingCoverageB: sideB.pricingCoverage,
-      costComparable: isCostComparable(sideA.pricingCoverage, sideB.pricingCoverage),
+      costComparable: costIsWhole(totalsA.cost, sideA.pricingCoverage, history.aggregateOnly.A)
+        && costIsWhole(totalsB.cost, sideB.pricingCoverage, history.aggregateOnly.B),
     },
-    history: args.history ?? emptyHistoryBasis(),
+    history,
     ...(args.firstDay ? { firstDay: args.firstDay } : {}),
   }
 }
