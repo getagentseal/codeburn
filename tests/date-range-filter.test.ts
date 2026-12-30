@@ -97,7 +97,7 @@ describe('parseDateRangeFlags', () => {
 
   it('formats custom range labels consistently', () => {
     expect(formatDateRangeLabel('2026-04-07', '2026-04-10')).toBe('2026-04-07 to 2026-04-10')
-    expect(formatDateRangeLabel(undefined, '2026-04-10')).toBe('all to 2026-04-10')
+    expect(formatDateRangeLabel(undefined, '2026-04-10')).toBe('2025-10-06 to 2026-04-10')
     expect(formatDateRangeLabel('2026-04-07', undefined)).toBe('2026-04-07 to today')
   })
 })

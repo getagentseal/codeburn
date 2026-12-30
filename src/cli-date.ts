@@ -217,7 +217,8 @@ export function parseDaysFlag(days: string | undefined): { days: Set<string>; ra
 }
 
 export function formatDateRangeLabel(from: string | undefined, to: string | undefined): string {
-  return `${from ?? 'all'} to ${to ?? 'today'}`
+  const start = from ?? (to === undefined ? 'all' : toDateString(parseDateRangeFlags(undefined, to)!.start))
+  return `${start} to ${to ?? 'today'}`
 }
 
 /** Resolve a usage query period for HTTP handlers without calling process.exit. */
