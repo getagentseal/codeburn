@@ -3041,6 +3041,7 @@ program
           opts.provider,
           aggregateProjectsIntoDays(projectsA),
           aggregateProjectsIntoDays(projectsB),
+          opts,
         )
         firstDay = firstKnownDay(cache, projectsA, projectsB)
       } catch (err) {

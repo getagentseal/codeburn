@@ -1400,6 +1400,7 @@ export type PeriodDiffReport = {
     unpricedModelsB: Array<{ model: string; calls: number }>
     pricingCoverageA: number | null
     pricingCoverageB: number | null
+    costComparable?: boolean
   }
   history?: PeriodHistoryBasis
   /** First day CodeBurn knows anything about. */

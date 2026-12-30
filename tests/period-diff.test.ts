@@ -423,6 +423,22 @@ describe('history basis (aggregate-only carried history)', () => {
     expect(basis.aggregateOnly.A).toBe(0)
     expect(basis.days.A).toHaveLength(0)
   })
+
+  it('holds the sessions of some projects against those projects alone', () => {
+    const stats = (cost: number) => ({ cost, calls: 1, savingsUSD: 0, sessions: 1 })
+    const mixed: DailyCache = { ...cache, days: [{ ...day('2026-03-03', 100), projects: { app: stats(10), other: stats(90) } }] }
+    const missing = (only: { project?: string[]; exclude?: string[] }, detail: number) =>
+      historyBasis(mixed, RANGE_A, RANGE_B, 'all', [day('2026-03-03', detail)], [], only).aggregateOnly.A
+    expect(missing({ project: ['app'] }, 10)).toBe(0)
+    expect(missing({ exclude: ['other'] }, 10)).toBe(0)
+    expect(missing({ project: ['app'] }, 4)).toBe(6)
+  })
+
+  it('does not call the gateway cost missing, which is in no total', () => {
+    const slice = { cost: 40, calls: 1, savingsUSD: 0, sessions: 1 }
+    const gateway: DailyCache = { ...cache, days: [{ ...day('2026-03-03', 50), providers: { 'vercel-gateway': slice } }] }
+    expect(historyBasis(gateway, RANGE_A, RANGE_B, 'all', [day('2026-03-03', 10)], []).aggregateOnly.A).toBe(0)
+  })
 })
 
 describe('overlap helper', () => {

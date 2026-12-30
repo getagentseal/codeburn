@@ -3,8 +3,8 @@ import { aggregateProjectsIntoDays } from './day-aggregator.js'
 import { CATEGORY_LABELS, type DateRange, type ParsedApiCall, type ProjectSummary, type SessionSummary, type TaskCategory } from './types.js'
 import { behavioralCallWeight } from './behavioral-weight.js'
 import { FIRST_POSSIBLE_DAY } from './overview-block.js'
-import { buildPeriodData, canonicalSessionCountKey } from './usage-aggregator.js'
-import { mergeProjectSplits } from './parser.js'
+import { buildPeriodData, canonicalSessionCountKey, excludeGatewayFromDays, sliceDayToProject } from './usage-aggregator.js'
+import { makeProjectFilter, mergeProjectSplits } from './parser.js'
 import { sessionName } from './session-name.js'
 import { foldedSessionRows, rowFinder } from './sessions-report.js'
 import { inferSessionProvider, sessionTool } from './session-output.js'
@@ -463,7 +463,10 @@ export function historyBasis(
   provider: string,
   freshDaysA: DailyEntry[],
   freshDaysB: DailyEntry[],
+  only: { project?: string[]; exclude?: string[] } = {},
 ): HistoryBasis {
+  // The same part of the history as the sessions it is held against.
+  const matches = only.project?.length || only.exclude?.length ? makeProjectFilter(only.project, only.exclude) : null
   const dayCost = (entry: DailyEntry): number => {
     if (provider === 'all' || provider === '') return entry.cost
     return readersOf(provider).reduce((sum, id) => sum + (entry.providers[id]?.cost ?? 0), 0)
@@ -477,8 +480,8 @@ export function historyBasis(
     let historyCost = 0
     let detailCost = 0
     let aggregateOnly = 0
-    for (const entry of getDaysInRange(cache, range.from, range.to)) {
-      const history = dayCost(entry)
+    for (const entry of excludeGatewayFromDays(getDaysInRange(cache, range.from, range.to), provider)) {
+      const history = dayCost(matches ? sliceDayToProject(entry, matches) : entry)
       const explained = detail.get(entry.date) ?? 0
       historyCost += history
       detailCost += explained
