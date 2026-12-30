@@ -326,6 +326,39 @@ describe('exportCsv', () => {
 })
 
 describe('exportJson', () => {
+  it('counts daily sessions by provider and project, folding only matching project splits', async () => {
+    const a = makeProject('alpha')
+    const b = makeProject('beta')
+    const c = makeProject('gamma')
+    const codex = makeProject('alpha').sessions[0]!
+    codex.turns[0]!.assistantCalls[0]!.provider = 'codex'
+    a.sessions.push(codex)
+    // Same local ID everywhere. Only the two slices of alpha's first session belong together.
+    a.sessions[0]!.projectSplit = { primaryProject: 'alpha', primaryProjectPath: 'alpha', primary: true }
+    c.sessions[0]!.projectSplit = { ...a.sessions[0]!.projectSplit, primary: false }
+    const periods = [{ label: 'Today', projects: [a, b, c] }]
+    const file = await exportJson(periods, join(tmpDir, 'identity.json'))
+    const data = JSON.parse(await readFile(file, 'utf8'))
+    expect(data.summary[0].sessions).toBe(3)
+    expect(data.periods[0].daily[0].sessions).toBe(3)
+    const folder = await exportCsv(periods, join(tmpDir, 'daily-identity'))
+    const [header, row] = (await readFile(join(folder, 'daily.csv'), 'utf8')).split('\n')
+    expect(row!.split(',')[header!.split(',').indexOf('Sessions')]).toBe('3')
+  })
+
+  it('counts each anonymous session once even with multiple calls', async () => {
+    const project = makeProject('app')
+    project.sessions.push(makeProject('app').sessions[0]!)
+    for (const session of project.sessions) {
+      session.sessionId = ''
+      const calls = session.turns[0]!.assistantCalls
+      calls.push({ ...calls[0]!, deduplicationKey: 'another-call' })
+    }
+    const file = await exportJson([{ label: 'Today', projects: [project] }], join(tmpDir, 'anon.json'))
+    const data = JSON.parse(await readFile(file, 'utf8'))
+    expect(data.periods[0].daily[0].sessions).toBe(2)
+  })
+
   it('reconciles daily rows, records, and summary per call, including a turn with no timestamp', async () => {
     const project = makeProject('app')
     const session = project.sessions[0]!
