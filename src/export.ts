@@ -12,6 +12,7 @@ import { multipleIdentities } from './claude-identity.js'
 import { aggregateModelEfficiency } from './model-efficiency.js'
 import { callBillableOutputTokens, costBasisShares, countSessions, sessionModelBillableOutputTokens, type CostBasisShares } from './session-output.js'
 import { findUnpricedModels, hasPriceDiscounts } from './models.js'
+import { canonicalSessionCountKey } from './usage-aggregator.js'
 import { toolOf } from './tools.js'
 
 function escCsv(s: string): string {
@@ -119,7 +120,7 @@ type DailyAgg = {
   output: number
   cacheRead: number
   cacheWrite: number
-  sessions: Set<string>
+  sessions: Set<string | symbol>
   served: ParsedApiCall[]
 }
 
@@ -127,6 +128,8 @@ function buildDailyRows(projects: ProjectSummary[], period: string, withCostBasi
   const daily: Record<string, DailyAgg> = {}
   for (const project of projects) {
     for (const session of project.sessions) {
+      // Match period identity but keep a distinct key per anonymous session, not per call.
+      const key = session.sessionId ? canonicalSessionCountKey(session, project.projectPath) : Symbol()
       for (const turn of session.turns) {
         const turnTs = turn.timestamp || turn.assistantCalls[0]?.timestamp || ''
         for (const call of turn.assistantCalls) {
@@ -136,7 +139,7 @@ function buildDailyRows(projects: ProjectSummary[], period: string, withCostBasi
           if (!daily[day]) {
             daily[day] = { cost: 0, savings: 0, calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, sessions: new Set(), served: [] }
           }
-          daily[day].sessions.add(session.sessionId)
+          daily[day].sessions.add(key)
           daily[day].cost += call.costUSD
           daily[day].savings += call.savingsUSD ?? 0
           // Same weight rule as aggregateProjectsIntoDays: a supplementary
