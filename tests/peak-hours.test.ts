@@ -42,6 +42,18 @@ describe('isDeepSeekPeak', () => {
     expect(isDeepSeekPeak(at('2026-09-25T02:00:00Z'))).toBe(false)
     expect(isDeepSeekPeak(at('2026-10-01T08:00:00Z'))).toBe(false)
   })
+
+  it('has the 2027 holidays that fall on a weekday, and no other weekday', () => {
+    const off: string[] = []
+    for (let day = at('2027-01-01T02:00:00Z'); day.getUTCFullYear() === 2027; day.setUTCDate(day.getUTCDate() + 1)) {
+      const weekend = day.getUTCDay() === 0 || day.getUTCDay() === 6
+      if (!weekend && !isDeepSeekPeak(day)) off.push(day.toISOString().slice(5, 10))
+    }
+    expect(off).toEqual([
+      '01-01', '02-05', '02-08', '02-09', '02-10', '02-11', '02-12', '04-05', '05-03', '05-04', '05-05',
+      '06-09', '09-15', '10-01', '10-04', '10-05', '10-06', '10-07',
+    ])
+  })
 })
 
 describe('isZaiPeak', () => {
@@ -80,7 +92,7 @@ describe('deepSeekHolidayCoverageYears', () => {
   })
 
   it('does not project future years', () => {
-    expect(deepSeekHolidayCoverageYears().has(2027)).toBe(false)
+    expect(deepSeekHolidayCoverageYears().has(2028)).toBe(false)
   })
 })
 
