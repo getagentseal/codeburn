@@ -199,6 +199,30 @@ describe('Codex quota', () => {
     expect(table.match(/Credits remaining · 125/g)).toHaveLength(1)
   })
 
+  it.each([0, 2])('keeps unlimited credits alongside a balance and %i banked resets', count => {
+    const quota = decodeCodexUsage({
+      credits: { has_credits: true, unlimited: true, balance: '3410.40' },
+      rate_limit_reset_credits: { available_count: count },
+    })
+    const provider = toCommandProvider('codex', 'Codex', quota)
+    const resets = count ? ['Limit resets · 2 available'] : []
+    const credits = ['Credits remaining · 3,410', 'Credits · Unlimited']
+    expect(quota.footerLines).toEqual([...credits, ...resets])
+    expect(provider.notes).toEqual([...resets, ...credits])
+    const table = renderQuotaTable({ providers: [provider] }, { color: false })
+    for (const note of [...resets, ...credits]) expect(table.split(note)).toHaveLength(2)
+  })
+
+  it('keeps the balance but omits Unlimited when the workspace sets a monthly limit', () => {
+    const quota = decodeCodexUsage({
+      credits: { has_credits: true, unlimited: true, balance: '125' },
+      spend_control: { individual_limit: { limit: 1000, used_percent: 30 } },
+    })
+    const provider = toCommandProvider('codex', 'Codex', quota)
+    expect(provider.notes).toEqual(['Credits remaining · 125'])
+    expect(provider.windows[0]?.usedPct).toBe(30)
+  })
+
   it('reports disconnected when no auth file exists', async () => {
     const result = await fetchCodexQuota({
       fetch: neverFetch as unknown as typeof fetch,

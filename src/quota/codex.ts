@@ -346,15 +346,19 @@ export function decodeCodexUsage(body: unknown, now: number = Date.now()): Quota
   }
   // Uncapped on purpose, so a bar-less card does not read as a failed fetch.
   if (!credits && data.credits?.unlimited === true) footerLines.push('Credits · Unlimited')
-  // Limit-reset credits, banked ones included. `notes` is what `codeburn quota`
-  // prints; the footer keeps the desktop surfaces in step.
+  // The CLI only picks up the first footer line by default. A balance and
+  // Unlimited can coexist, so carry both and keep resets first in the CLI.
+  const notes = [...footerLines]
   const resets = resetCreditsLine(decodeResetCredits(data.rate_limit_reset_credits, now), now)
-  if (resets) footerLines.push(resets)
+  if (resets) {
+    footerLines.push(resets)
+    notes.unshift(resets)
+  }
   return {
     provider: 'codex', connection: 'connected', primary: primary ?? credits, details,
     planLabel: planLabel(data.plan_type),
     footerLines,
-    ...(resets ? { notes: [resets] } : {}),
+    ...(notes.length ? { notes } : {}),
   }
 }
 
