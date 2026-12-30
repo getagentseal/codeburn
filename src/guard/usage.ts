@@ -185,7 +185,8 @@ function foldToolResults(cache: GuardCache, entry: JournalEntry): void {
       ours.add(b.tool_use_id)
       continue
     }
-    if (recent) recent.result = inputHash(b.content ?? null)
+    // Large lines (>32 KiB) omit content to avoid decoding oversized outputs.
+    if (recent && 'content' in b) recent.result = inputHash(b.content ?? null)
   }
   if (ours.size > 0) cache.deniedPending = cache.deniedPending.filter(id => !ours.has(id))
   for (const [id, meta] of results) {
@@ -343,9 +344,10 @@ export async function computeSessionUsage(
     byteOffsetTracker: tracker,
     largeLineAsBuffer: true,
   })) {
-    const entry = parseJsonlLine(line)
+    const large: { entry?: JournalEntry } = {}
+    const entry = parseJsonlLine(line, large)
     if (!entry || isEmptyUsageCopy(entry)) continue
-    foldToolResults(cache, entry)
+    foldToolResults(cache, large.entry ?? entry)
     const call = parseApiCall(entry)
     if (!call) continue
     foldToolUses(cache, entry)

@@ -441,6 +441,61 @@ describe('failing-command retry', () => {
     for (let i = 0; i < 4; i++) outs.push(await call(env, 'PowerShell', { command: 'Get-Thing' }, { fails: true }))
     expect(JSON.parse(outs[9]!).systemMessage).toContain('"Get-Thing" already failed 3 times')
   })
+
+  it('folds >32 KiB failing tool_result lines so retries warn, deny, and drain shellPending', async () => {
+    const env = await setup({ loopWarnAfter: null, loopStopAfter: null })
+    const command = 'npm test'
+    const largeOutput = 'x'.repeat(40_000)
+    const outs: string[] = []
+    for (let i = 0; i < 5; i++) outs.push(await call(env, 'Bash', { command }, { fails: true, output: largeOutput }))
+    expect(outs.slice(0, 3)).toEqual(['', '', ''])
+    expect(outs[3]).toBe(warnJson(`codeburn guard: the command "${command}" already failed 3 times.`))
+    expect(outs[4]).toBe('')
+
+    const denied = await runGuardHook('pretooluse', JSON.stringify({
+      session_id: SID, transcript_path: env.path, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, tool_use_id: `toolu_${++seq}`,
+    }), { base: env.base })
+    const cache = await readCache(SID, env.base)
+    expect(denied).toBe(denyJson(
+      `(codeburn guard) The command "${command}" already failed 5 times; this session is $${cache.costUSD.toFixed(2)}. Change approach or ask the user.`,
+      `codeburn guard: stopped "${command}" after 5 failures in a row. Run 'codeburn guard allow' to lift this for the session, or raise retryStopAfter in guard.json.`,
+    ))
+    expect(cache.retryRun).toBe(5)
+    expect(Object.values(cache.failedCommands)).toEqual([5])
+    expect(cache.shellPending).toEqual({})
+    expect(cache.recentCalls.every(c => c.result === undefined)).toBe(true)
+  })
+
+  it('resets failedCommands when a >32 KiB passing tool_result or edit lands', async () => {
+    const largeOutput = 'y'.repeat(40_000)
+    const command = 'npm test'
+
+    // Passing >32 KiB Bash result resets that command's failure count.
+    const passEnv = await setup({ loopWarnAfter: null, loopStopAfter: null })
+    for (let i = 0; i < 4; i++) await call(passEnv, 'Bash', { command }, { fails: true })
+    await call(passEnv, 'Bash', { command }, { fails: false, output: largeOutput })
+    await call(passEnv, 'Bash', { command }, { fails: true })
+    const afterPass = await runGuardHook('pretooluse', JSON.stringify({
+      session_id: SID, transcript_path: passEnv.path, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, tool_use_id: `toolu_${++seq}`,
+    }), { base: passEnv.base })
+    const passCache = await readCache(SID, passEnv.base)
+    expect(afterPass).toBe('')
+    expect(Object.values(passCache.failedCommands)).toEqual([1])
+    expect(passCache.shellPending).toEqual({})
+
+    // Passing >32 KiB Edit result resets all failedCommands.
+    const editEnv = await setup({ loopWarnAfter: null, loopStopAfter: null })
+    for (let i = 0; i < 4; i++) await call(editEnv, 'Bash', { command }, { fails: true })
+    await call(editEnv, 'Edit', { file_path: '/a.ts', old_string: 'a', new_string: 'b' }, { fails: false, output: largeOutput })
+    await call(editEnv, 'Bash', { command }, { fails: true })
+    const afterEdit = await runGuardHook('pretooluse', JSON.stringify({
+      session_id: SID, transcript_path: editEnv.path, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, tool_use_id: `toolu_${++seq}`,
+    }), { base: editEnv.base })
+    const editCache = await readCache(SID, editEnv.base)
+    expect(afterEdit).toBe('')
+    expect(Object.values(editCache.failedCommands)).toEqual([1])
+    expect(editCache.shellPending).toEqual({})
+  })
 })
 
 describe('guard allow', () => {
