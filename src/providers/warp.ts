@@ -316,8 +316,8 @@ export function keepCachedWarpShares(prior: CachedFile | undefined, parsed: Pars
   const sum = (values: number[]) => values.reduce((a, b) => a + b, 0)
   const keptTokens = sum(kept.map(c => cached.get(c.deduplicationKey)!.usage.inputTokens))
   const keptCost = billed ? sum(kept.map(c => cached.get(c.deduplicationKey)!.costUSD!)) : 0
-  const deltaTokens = sum(calls.map(c => c.inputTokens)) - keptTokens
-  const deltaCost = billed ? sum(calls.map(c => c.costUSD)) - keptCost : 0
+  const deltaTokens = sum(parsed.map(c => c.inputTokens)) - keptTokens
+  const deltaCost = billed ? sum(parsed.map(c => c.costUSD)) - keptCost : 0
   if (deltaTokens < 0 || deltaCost < -1e-9) return calls
 
   const fresh = calls.filter(c => !cached.has(c.deduplicationKey))

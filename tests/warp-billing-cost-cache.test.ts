@@ -425,3 +425,114 @@ itUnlessNoSqlite('releases a running exchange once its conversation has not been
   expect(costs.get('warp:conv:a')).toBeCloseTo(375 * CREDIT_USD_RATE, 10)
   expect(costs.get('warp:conv:b')).toBeCloseTo(375 * CREDIT_USD_RATE, 10)
 })
+
+async function parseWarpCached(): Promise<Map<string, { costUSD: number | undefined; inputTokens: number }>> {
+  const { clearSessionCache, parseAllSessions } = await import('../src/parser.js')
+  const { loadCache } = await import('../src/session-cache.js')
+  clearSessionCache()
+  await parseAllSessions(undefined, 'warp')
+  const out = new Map<string, { costUSD: number | undefined; inputTokens: number }>()
+  for (const file of Object.values((await loadCache()).providers['warp']?.files ?? {})) {
+    for (const turn of file.turns) {
+      for (const call of turn.calls) {
+        out.set(call.deduplicationKey, { costUSD: call.costUSD, inputTokens: call.usage.inputTokens })
+      }
+    }
+  }
+  return out
+}
+
+function conversationWithUsage(credits: number, tokens: number): string {
+  return JSON.stringify({
+    conversation_usage_metadata: {
+      credits_spent: credits,
+      token_usage: [{
+        model_id: 'Claude Haiku 4.5',
+        warp_tokens: tokens,
+        byok_tokens: 0,
+        warp_token_usage_by_category: { primary_agent: tokens },
+        byok_token_usage_by_category: {},
+      }],
+    },
+  })
+}
+
+itUnlessNoSqlite('keeps a cached exchange share intact when a new InProgress exchange starts', async () => {
+  const db = writeEmptyWarpSchema()
+  try {
+    db.prepare('INSERT INTO agent_conversations (conversation_id, conversation_data, last_modified_at) VALUES (?,?,?)')
+      .run('conv', conversationWithUsage(750, 50_000), warpNow())
+    const exchange = db.prepare(`INSERT INTO ai_queries (exchange_id, conversation_id, start_ts, input, working_directory, output_status, model_id) VALUES (?,?,?,?,?,?,?)`)
+    exchange.run('a', 'conv', '2026-10-10 10:00:00.000000', JSON.stringify([{ Query: { text: 'x'.repeat(400) } }]), '/tmp/warpproj', '"Completed"', 'auto-efficient')
+
+    const day1 = await parseWarpCached()
+    expect(day1.get('warp:conv:a')?.costUSD).toBeCloseTo(750 * CREDIT_USD_RATE, 10)
+    expect(day1.get('warp:conv:a')?.inputTokens).toBe(50_000)
+
+    // A new exchange starts running while total conversation usage grows modestly.
+    db.prepare('UPDATE agent_conversations SET conversation_data = ?, last_modified_at = ? WHERE conversation_id = ?')
+      .run(conversationWithUsage(900, 70_000), warpNow(), 'conv')
+    exchange.run('b', 'conv', '2026-10-11 10:00:00.000000', JSON.stringify([{ Query: { text: 'x'.repeat(400) } }]), '/tmp/warpproj', '"InProgress"', 'auto-efficient')
+
+    const whileRunning = await parseWarpCached()
+    expect([...whileRunning.keys()]).toEqual(['warp:conv:a'])
+    expect(whileRunning.get('warp:conv:a')?.costUSD).toBeCloseTo(750 * CREDIT_USD_RATE, 10)
+    expect(whileRunning.get('warp:conv:a')?.inputTokens).toBe(50_000)
+
+    // Once the running exchange completes, it receives the full growth since day 1.
+    db.prepare(`UPDATE ai_queries SET output_status = '"Completed"' WHERE exchange_id = 'b'`).run()
+    db.prepare('UPDATE agent_conversations SET conversation_data = ? WHERE conversation_id = ?')
+      .run(conversationWithUsage(1050, 80_000), 'conv')
+  } finally {
+    db.close()
+  }
+
+  const done = await parseWarpCached()
+  expect(done.get('warp:conv:a')?.costUSD).toBeCloseTo(750 * CREDIT_USD_RATE, 10)
+  expect(done.get('warp:conv:a')?.inputTokens).toBe(50_000)
+  expect(done.get('warp:conv:b')?.costUSD).toBeCloseTo(300 * CREDIT_USD_RATE, 10)
+  expect(done.get('warp:conv:b')?.inputTokens).toBe(30_000)
+})
+
+itUnlessNoSqlite('splits full growth between a newly finished exchange and a running exchange without double-subtracting', async () => {
+  const db = writeEmptyWarpSchema()
+  try {
+    db.prepare('INSERT INTO agent_conversations (conversation_id, conversation_data, last_modified_at) VALUES (?,?,?)')
+      .run('conv', conversationWithUsage(750, 50_000), warpNow())
+    const exchange = db.prepare(`INSERT INTO ai_queries (exchange_id, conversation_id, start_ts, input, working_directory, output_status, model_id) VALUES (?,?,?,?,?,?,?)`)
+    exchange.run('a', 'conv', '2026-10-10 10:00:00.000000', JSON.stringify([{ Query: { text: 'x'.repeat(400) } }]), '/tmp/warpproj', '"Completed"', 'auto-efficient')
+
+    const day1 = await parseWarpCached()
+    expect(day1.get('warp:conv:a')?.costUSD).toBeCloseTo(750 * CREDIT_USD_RATE, 10)
+    expect(day1.get('warp:conv:a')?.inputTokens).toBe(50_000)
+
+    // Next parse sees both a newly finished exchange (b) and a running exchange (c)
+    // with equal weights; full delta is +600 credits and +60,000 tokens, so b
+    // should receive exactly half (+300 credits, +30,000 tokens) while c holds back
+    // the other half.
+    db.prepare('UPDATE agent_conversations SET conversation_data = ?, last_modified_at = ? WHERE conversation_id = ?')
+      .run(conversationWithUsage(1350, 110_000), warpNow(), 'conv')
+    exchange.run('b', 'conv', '2026-10-11 10:00:00.000000', JSON.stringify([{ Query: { text: 'x'.repeat(400) } }]), '/tmp/warpproj', '"Completed"', 'auto-efficient')
+    exchange.run('c', 'conv', '2026-10-11 11:00:00.000000', JSON.stringify([{ Query: { text: 'x'.repeat(400) } }]), '/tmp/warpproj', '"InProgress"', 'auto-efficient')
+
+    const whileRunning = await parseWarpCached()
+    expect([...whileRunning.keys()].sort()).toEqual(['warp:conv:a', 'warp:conv:b'])
+    expect(whileRunning.get('warp:conv:a')?.costUSD).toBeCloseTo(750 * CREDIT_USD_RATE, 10)
+    expect(whileRunning.get('warp:conv:a')?.inputTokens).toBe(50_000)
+    expect(whileRunning.get('warp:conv:b')?.costUSD).toBeCloseTo(300 * CREDIT_USD_RATE, 10)
+    expect(whileRunning.get('warp:conv:b')?.inputTokens).toBe(30_000)
+
+    // When c finishes with no further spend, it receives the exact held-back half.
+    db.prepare(`UPDATE ai_queries SET output_status = '"Completed"' WHERE exchange_id = 'c'`).run()
+  } finally {
+    db.close()
+  }
+
+  const done = await parseWarpCached()
+  expect(done.get('warp:conv:a')?.costUSD).toBeCloseTo(750 * CREDIT_USD_RATE, 10)
+  expect(done.get('warp:conv:a')?.inputTokens).toBe(50_000)
+  expect(done.get('warp:conv:b')?.costUSD).toBeCloseTo(300 * CREDIT_USD_RATE, 10)
+  expect(done.get('warp:conv:b')?.inputTokens).toBe(30_000)
+  expect(done.get('warp:conv:c')?.costUSD).toBeCloseTo(300 * CREDIT_USD_RATE, 10)
+  expect(done.get('warp:conv:c')?.inputTokens).toBe(30_000)
+})
