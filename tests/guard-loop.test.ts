@@ -366,7 +366,7 @@ describe('failing-command retry', () => {
   })
 
   it('drops a v4 cache, whose failure counts were cumulative, not consecutive', async () => {
-    expect(GUARD_CACHE_VERSION).toBe(6)
+    expect(GUARD_CACHE_VERSION).toBe(7)
     const { base } = await setup()
     await writeCache({ ...emptyCache(SID), version: 4, failedCommands: { '0123456789abcdef': 5 } }, base)
     expect((await readCache(SID, base)).failedCommands).toEqual({})
@@ -464,6 +464,15 @@ describe('failing-command retry', () => {
     expect(Object.values(cache.failedCommands)).toEqual([5])
     expect(cache.shellPending).toEqual({})
     expect(cache.recentCalls.every(c => c.result === undefined)).toBe(true)
+  })
+
+  it('keeps a small result without content apart from another answer', async () => {
+    const env = await setup({ retryWarnAfter: null, retryStopAfter: null })
+    const input = { file_path: '/a' }
+    const id = `toolu_${++seq}`
+    await writeFile(env.path, useLine(id, 'Read', input) + JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id }] } }) + '\n')
+    for (let i = 0; i < 2; i++) await call(env, 'Read', input, { output: 'same' })
+    expect(await call(env, 'Read', input, { output: 'same' })).toBe('')
   })
 
   it('resets failedCommands when a >32 KiB passing tool_result or edit lands', async () => {

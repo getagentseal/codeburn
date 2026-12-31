@@ -70,7 +70,8 @@ export type GuardCache = {
 // session; a live v4 count would deny a command that failed long ago.
 // v6: the empty copy auto-compact can write no longer replaces a message's cost;
 // a v5 cache can hold the lower cost.
-export const GUARD_CACHE_VERSION = 6
+// v7: results on large lines count; a v6 cache read past them.
+export const GUARD_CACHE_VERSION = 7
 
 export const RECENT_CALLS = 16
 // Results land right after their call, so a deny mark older than this is stale.
@@ -170,9 +171,9 @@ function isGuardDeny(b: { content?: unknown; is_error?: unknown }): boolean {
 // Never a command hash (those are 16 hex chars).
 const EDIT_PENDING = 'edit'
 
-function foldToolResults(cache: GuardCache, entry: JournalEntry): void {
+function foldToolResults(cache: GuardCache, entry: JournalEntry, large: boolean): void {
   const results = new Map<string, ToolResultMeta>()
-  collectToolResultMeta(entry, results)
+  collectToolResultMeta(entry, results, () => false)
   if (results.size === 0) return
   const content = (entry.message as { content?: unknown } | undefined)?.content
   const ours = new Set<string>()
@@ -186,7 +187,7 @@ function foldToolResults(cache: GuardCache, entry: JournalEntry): void {
       continue
     }
     // Large lines (>32 KiB) omit content to avoid decoding oversized outputs.
-    if (recent && 'content' in b) recent.result = inputHash(b.content ?? null)
+    if (recent && !large) recent.result = inputHash(b.content ?? null)
   }
   if (ours.size > 0) cache.deniedPending = cache.deniedPending.filter(id => !ours.has(id))
   for (const [id, meta] of results) {
@@ -347,7 +348,7 @@ export async function computeSessionUsage(
     const large: { entry?: JournalEntry } = {}
     const entry = parseJsonlLine(line, large)
     if (!entry || isEmptyUsageCopy(entry)) continue
-    foldToolResults(cache, large.entry ?? entry)
+    foldToolResults(cache, large.entry ?? entry, large.entry !== undefined)
     const call = parseApiCall(entry)
     if (!call) continue
     foldToolUses(cache, entry)
