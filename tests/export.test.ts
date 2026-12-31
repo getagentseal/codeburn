@@ -628,3 +628,38 @@ describe('exportJson', () => {
     expect(keys.filter(k => /[\s()]/.test(k))).toEqual([])
   })
 })
+
+describe('dated names in an existing folder', () => {
+  const savedTz = process.env.TZ
+  const periods: PeriodExport[] = [{ label: '30 Days', projects: [makeProject('app')] }]
+
+  afterEach(() => {
+    vi.useRealTimers()
+    process.env.TZ = savedTz
+  })
+
+  // Each pair is one export on December 30 and one on December 31, local time,
+  // that fall on the same UTC day.
+  it.each([
+    ['America/Los_Angeles', '2026-12-31T01:00:00Z', '2026-12-31T17:00:00Z'],
+    ['Asia/Tokyo', '2026-12-30T03:00:00Z', '2026-12-30T23:00:00Z'],
+  ])('keeps the exports of two local days apart in %s', async (tz, first, second) => {
+    process.env.TZ = tz
+    vi.useFakeTimers({ toFake: ['Date'] })
+
+    vi.setSystemTime(new Date(first))
+    expect(await exportCsv(periods, tmpDir)).toBe(join(tmpDir, 'codeburn-export-2026-12-30'))
+    expect(await exportJson(periods, tmpDir)).toBe(join(tmpDir, 'codeburn-export-2026-12-30.json'))
+
+    vi.setSystemTime(new Date(second))
+    await exportCsv(periods, tmpDir)
+    await exportJson(periods, tmpDir)
+
+    expect((await readdir(tmpDir)).sort()).toEqual([
+      'codeburn-export-2026-12-30',
+      'codeburn-export-2026-12-30.json',
+      'codeburn-export-2026-12-31',
+      'codeburn-export-2026-12-31.json',
+    ])
+  })
+})

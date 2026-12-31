@@ -6,6 +6,7 @@ import { pipeline } from 'stream/promises'
 
 import { CATEGORY_LABELS, type ParsedApiCall, type ProjectSummary, type TaskCategory } from './types.js'
 import { getCurrency, convertCost, roundForActiveCurrency } from './currency.js'
+import { toDateString } from './daily-cache.js'
 import { dateKey } from './day-aggregator.js'
 import { behavioralCallWeight, behavioralTurnCount } from './behavioral-weight.js'
 import { multipleIdentities } from './claude-identity.js'
@@ -506,7 +507,7 @@ export async function exportCsv(periods: PeriodExport[], outputPath: string): Pr
   // guard apply to that. A folder we made earlier (marker present) is reused as-is.
   const targetStat = await stat(folder).catch(() => null)
   if (targetStat?.isDirectory() && !(await isCodeburnExportFolder(folder))) {
-    folder = join(folder, `codeburn-export-${new Date().toISOString().slice(0, 10)}`)
+    folder = join(folder, `codeburn-export-${toDateString(new Date())}`)
   }
 
   const existingStat = await stat(folder).catch(() => null)
@@ -576,7 +577,7 @@ export async function exportJson(periods: PeriodExport[], outputPath: string): P
   const namedAsFolder = /[\\/]$/.test(outputPath)
   let target = resolve(outputPath)
   if (namedAsFolder || (await stat(target).catch(() => null))?.isDirectory()) {
-    target = join(target, `codeburn-export-${new Date().toISOString().slice(0, 10)}.json`)
+    target = join(target, `codeburn-export-${toDateString(new Date())}.json`)
   } else if (!target.toLowerCase().endsWith('.json')) {
     target = `${target}.json`
   }
