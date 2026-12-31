@@ -194,6 +194,12 @@ describe('extractBashCommands', () => {
     expect(extractBashCommands('BIN=$(pwd)/bin/tool')).toEqual(['pwd'])
   })
 
+  it('reads a long run of "`" in a moment', () => {
+    const started = performance.now()
+    extractBashCommands('`'.repeat(100_000) + 'x')
+    expect(performance.now() - started).toBeLessThan(1500)
+  })
+
   it('still skips a value that runs no command', () => {
     expect(extractBashCommands('NEXT=$((COUNT+1)) npm test')).toEqual(['npm'])
     expect(extractBashCommands('KEY=$(<key.txt) npm test')).toEqual(['npm'])

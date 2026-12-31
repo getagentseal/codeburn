@@ -169,7 +169,7 @@ export function extractBashCommands(rawCommand: string): string[] {
     if (i >= tokens.length) continue
     // A ")" after the name closes a "(" that is open before it; a "`" there always closes one.
     const inParens = /\)`*$/.test(tokens[i]!) && openParens(segment.slice(0, words[i]!.index + skippedChars), before) > 0
-    const program = tokens[i]!.replace(inParens ? /[)`]+$/ : /`+$/, '').replace(/["']|\\(?=\s)/g, '')
+    const program = tokens[i]!.replace(inParens ? /(?<![)`])[)`]+$/ : /(?<!`)`+$/, '').replace(/["']|\\(?=\s)/g, '')
     // Text with a space is a program only as a path.
     if (/\s/.test(program) && !PATH_START.test(program)) continue
     const base = /^[A-Za-z]:\\/.test(program) ? win32.basename(program) : basename(program)
