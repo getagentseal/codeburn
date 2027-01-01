@@ -254,6 +254,13 @@ describe('extractBashCommands', () => {
     expect(extractBashCommands('while ((i<5)); do ((i++)); done')).toEqual(['while', 'do', 'done'])
   })
 
+  it('takes no part of a PowerShell condition for a command', () => {
+    expect(extractBashCommands('if ($x -eq 1) { ls }')).toEqual(['if'])
+    expect(extractBashCommands('if (-not (Test-Path out)) { mkdir out }; npm test')).toEqual(['if', 'npm'])
+    expect(extractBashCommands('while ($true) { npm test; sleep 5 }')).toEqual(['while', 'sleep'])
+    expect(extractBashCommands('do { npm test } while ($LASTEXITCODE)')).toEqual(['npm'])
+  })
+
   it('keeps a ")" that closes nothing', () => {
     expect(extractBashCommands('"/opt/tool (beta)" run')).toEqual(['tool (beta)'])
     expect(extractBashCommands('case $1 in\n  build) npm run build ;;\nesac')).toEqual(['case', 'build)', 'esac'])

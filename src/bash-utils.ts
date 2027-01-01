@@ -91,6 +91,9 @@ const COMMAND_PREFIXES = new Set([
 // A command starts right after one of these words, unless "((" does.
 const BEFORE_A_COMMAND = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '!', '{', '('])
 
+// PowerShell puts the condition itself in parentheses: if ($x -eq 1) { … }
+const BEFORE_A_CONDITION = new Set(['elif', 'if', 'while', 'until'])
+
 const PATH_START = /^(?:~|\.\.?|\$\w+)?\/|^[A-Za-z]:\\/
 
 // "((" is arithmetic, not a subshell.
@@ -161,7 +164,7 @@ export function extractBashCommands(rawCommand: string): string[] {
       }
       if (/^[$\w:]+=/.test(tokens[i]!)) { i++; skippedChars = 0; continue }
       const next = tokens[i + 1]
-      if (next !== undefined && BEFORE_A_COMMAND.has(tokens[i]!) && !next.startsWith('((')) { i++; skippedChars = 0; continue }
+      if (next !== undefined && BEFORE_A_COMMAND.has(tokens[i]!) && !next.startsWith(BEFORE_A_CONDITION.has(tokens[i]!) ? '(' : '((')) { i++; skippedChars = 0; continue }
       if (
         next !== undefined &&
         COMMAND_PREFIXES.has(basename(tokens[i]!)) &&
