@@ -113,12 +113,17 @@ function getConfigPath(): string {
   return join(getConfigDir(), 'config.json')
 }
 
+// Editors on Windows often save UTF-8 with a BOM. JSON.parse rejects that mark.
+function parseConfigJson(raw: string): unknown {
+  return JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw)
+}
+
 let warnedUnreadable = false
 
 export async function readConfig(): Promise<CodeburnConfig> {
   try {
     const raw = await readFile(getConfigPath(), 'utf-8')
-    return JSON.parse(raw) as CodeburnConfig
+    return parseConfigJson(raw) as CodeburnConfig
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT' && !warnedUnreadable) {
       warnedUnreadable = true
@@ -144,7 +149,7 @@ export async function saveConfig(config: CodeburnConfig): Promise<void> {
   }
   if (existing !== undefined) {
     try {
-      JSON.parse(existing)
+      parseConfigJson(existing)
     } catch {
       const moved = `${configPath}.corrupt-${Date.now()}`
       await rename(configPath, moved)
