@@ -223,6 +223,92 @@ describe('extractBashCommands', () => {
     expect(extractBashCommands('FILES=$(\n  git diff --name-only\n  git ls-files\n)')).toEqual(['git', 'git'])
   })
 
+  it('names the command that follows "do", "then" or "else"', () => {
+    expect(extractBashCommands('for i in 1 2; do npm test | grep fail; done')).toEqual(['for', 'npm', 'grep', 'done'])
+    expect(extractBashCommands('if [ -f a.txt ]; then cat a.txt; else touch a.txt; fi')).toEqual(['[', 'cat', 'touch', 'fi'])
+    expect(extractBashCommands('for f in *.md; do\n  wc -l "$f"\ndone')).toEqual(['for', 'do', 'wc', 'done'])
+    expect(extractBashCommands('for f in a b; do SIZE=$(stat -f %z $f); done')).toEqual(['for', 'stat', 'done'])
+    expect(extractBashCommands('for p in 1 2; do "$BIN" merge $p; done')).toEqual(['for', '$BIN', 'done'])
+    expect(extractBashCommands('while true; do date; sleep 5; done')).toEqual(['date', 'sleep', 'done'])
+  })
+
+  it('names the command that "if", "while", "until" or "!" tests', () => {
+    expect(extractBashCommands('if grep -q TODO a.txt; then echo found; fi')).toEqual(['grep', 'echo', 'fi'])
+    expect(extractBashCommands('while read -r line; do echo "$line"; done < a.txt')).toEqual(['read', 'echo', 'done'])
+    expect(extractBashCommands('until curl -sf localhost:3000; do sleep 1; done')).toEqual(['curl', 'sleep', 'done'])
+    expect(extractBashCommands('if ! git diff --quiet; then npm test; elif make check; then ls; fi')).toEqual(['git', 'npm', 'make', 'ls', 'fi'])
+    expect(extractBashCommands('! grep -q x a.txt && ls')).toEqual(['grep', 'ls'])
+    expect(extractBashCommands('(if npm test; then git push; fi)')).toEqual(['npm', 'git', 'fi'])
+  })
+
+  it('names the command that opens a group', () => {
+    expect(extractBashCommands('{ npm test; npm run build; } > out.log')).toEqual(['npm', 'npm', '}'])
+    expect(extractBashCommands('( npm test )')).toEqual(['npm'])
+    expect(extractBashCommands('git pull || { git stash; git pull; }')).toEqual(['git', 'git', 'git', '}'])
+  })
+
+  it('leaves a word of the shell alone when no command follows it', () => {
+    expect(extractBashCommands('if\n  npm test\nthen\n  ls\nfi')).toEqual(['if', 'npm', 'then', 'ls', 'fi'])
+    expect(extractBashCommands('echo do it; ls then')).toEqual(['echo', 'ls'])
+    expect(extractBashCommands('if (( n > 1 )); then ls; fi')).toEqual(['if', 'ls', 'fi'])
+    expect(extractBashCommands('while ((i<5)); do ((i++)); done')).toEqual(['while', 'do', 'done'])
+  })
+
+  it('takes no redirect after such a word for a command', () => {
+    expect(extractBashCommands('if npm test; then >&2 echo bad; fi')).toEqual(['npm', 'then', 'fi'])
+    expect(extractBashCommands('for f in a b; do >"$f"; done')).toEqual(['for', 'do', 'done'])
+    expect(extractBashCommands('{ 2>/dev/null ls; }')).toEqual(['{', '}'])
+  })
+
+  it('takes no part of a PowerShell condition for a command', () => {
+    expect(extractBashCommands('if ($x -eq 1) { ls }')).toEqual(['if'])
+    expect(extractBashCommands('if (-not (Test-Path out)) { mkdir out }; npm test')).toEqual(['if', 'npm'])
+    expect(extractBashCommands('while ($true) { npm test; sleep 5 }')).toEqual(['while', 'sleep'])
+    expect(extractBashCommands('do { npm test } while ($LASTEXITCODE)')).toEqual(['npm'])
+  })
+
+  it('names the first command of a function, not the function', () => {
+    expect(extractBashCommands('build() { npm run build; }; build')).toEqual(['npm', '}', 'build'])
+    expect(extractBashCommands('t(){ curl -s "$1"; }; t a')).toEqual(['curl', '}', 't'])
+    expect(extractBashCommands('build () { npm run build; }')).toEqual(['npm', '}'])
+    expect(extractBashCommands('build (){ npm run build; }')).toEqual(['npm', '}'])
+    expect(extractBashCommands('f() (cd ui && npm test)')).toEqual(['npm'])
+    expect(extractBashCommands('f() ls -la')).toEqual(['ls'])
+    expect(extractBashCommands('f(){ CI=1 sudo make install; }')).toEqual(['make', '}'])
+    expect(extractBashCommands('(f() { npm test; }; f)')).toEqual(['npm', '}', 'f'])
+    expect(extractBashCommands('OUT=$(f(){ git status; }; f)')).toEqual(['git', '}', 'f'])
+    expect(extractBashCommands('f() { if npm test; then ls; fi; }')).toEqual(['npm', 'ls', 'fi', '}'])
+  })
+
+  it('names nothing for the line that opens a function whose body starts on the next', () => {
+    expect(extractBashCommands('build() {\n  npm run build\n}\nbuild')).toEqual(['{', 'npm', '}', 'build'])
+    expect(extractBashCommands('build(){\n  npm run build\n}')).toEqual(['{', 'npm', '}'])
+    expect(extractBashCommands('build()\n{\n  npm run build\n}')).toEqual(['{', '{', 'npm', '}'])
+  })
+
+  it('takes no redirect or arithmetic in a function for a command', () => {
+    expect(extractBashCommands('f(){ >&2 echo bad; }')).toEqual(['{', '}'])
+    expect(extractBashCommands('f() { ((n++)); }')).toEqual(['{', '}'])
+    expect(extractBashCommands('f() ((n++)); f')).toEqual(['{', 'f'])
+    expect(extractBashCommands('f() > out.txt')).toEqual(['{'])
+  })
+
+  it('leaves a function that opens with "function" as it was, which is also how PowerShell writes one', () => {
+    expect(extractBashCommands('function build { npm run build; }')).toEqual(['function', '}'])
+    expect(extractBashCommands('function build() { npm run build; }')).toEqual(['function', '}'])
+    expect(extractBashCommands('function build () { npm run build; }')).toEqual(['function', '}'])
+    expect(extractBashCommands('function() { npm run build; }')).toEqual(['function()', '}'])
+    expect(extractBashCommands('function Get-X { Param($a) ls }')).toEqual(['function'])
+    expect(extractBashCommands('function Add { $args[0] + $args[1] }; Add 1 2')).toEqual(['function', 'Add'])
+  })
+
+  it('leaves "()" alone where it opens no function', () => {
+    expect(extractBashCommands('rg () src')).toEqual(['rg'])
+    expect(extractBashCommands('ls foo()')).toEqual(['ls'])
+    expect(extractBashCommands('$obj.Run()')).toEqual(['$obj.Run()'])
+    expect(extractBashCommands('arr=() ls')).toEqual(['ls'])
+  })
+
   it('keeps a ")" that closes nothing', () => {
     expect(extractBashCommands('"/opt/tool (beta)" run')).toEqual(['tool (beta)'])
     expect(extractBashCommands('case $1 in\n  build) npm run build ;;\nesac')).toEqual(['case', 'build)', 'esac'])

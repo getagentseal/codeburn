@@ -34,6 +34,8 @@ const facts = () => Object.fromEntries([...card('In detail').querySelectorAll('.
 const openStep = () => document.querySelector('.cb-step[aria-expanded="true"]')?.getAttribute('data-step') ?? null
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date(2026, 11, 22, 12))
   setCurrentLocale('en')
   setActiveCurrency({ code: 'USD', symbol: '$', rate: 1 })
   mocks.getSessionParts.mockResolvedValue([])

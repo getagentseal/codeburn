@@ -12,6 +12,7 @@
 - **The desktop app names the tool that takes long.** After two minutes without progress on the first start it says which tool it is still reading.
 - **Saved days are no longer lost after one bad run.** CodeBurn keeps the days whose logs your tools have deleted. When another program held that file for a moment, or the computer's date was wrong for one run, it was written anew without them. Now CodeBurn waits for the file and never replaces one it can't read, and days that seem to lie ahead are kept until their date has passed. After a run with the date ahead, new days are saved again as well.
 - **A full disk no longer hides older days.** When the days could not be saved, that report showed only what the logs still had. It now shows everything and says that saving failed.
+- **An export into a folder is named after your own day.** The name used the UTC date, so for part of the day it was tomorrow's or yesterday's, and an export could replace the one from the day before.
 - **Paired computers stay paired when saving the list is cut off**, and a list that can't be read is not replaced by a new one.
 - **The Compare page no longer shows an error when a model has left the period.** On a new day it first shows what it had, and asked for the same two models again even when one of them was not used in these days any more. It now waits for the new list of models.
 

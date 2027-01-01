@@ -88,6 +88,18 @@ const COMMAND_PREFIXES = new Set([
   'rtk',
 ])
 
+// A command starts right after one of these words, unless "((" or a redirect does.
+const BEFORE_A_COMMAND = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '!', '{', '('])
+
+// PowerShell puts the condition itself in parentheses: if ($x -eq 1) { … }
+const BEFORE_A_CONDITION = new Set(['elif', 'if', 'while', 'until'])
+
+const ARITHMETIC_OR_REDIRECT = /^(?:\(\(|(?:\d+|&)?[<>])/
+
+// name() or name(){ opens a function: its name is no command, and what follows is read as after "{".
+const FUNCTION_OPENER = /^[\w.:-]+\(\)\{?$/
+const FUNCTION_NAME = /^[\w.:-]+$/
+
 const PATH_START = /^(?:~|\.\.?|\$\w+)?\/|^[A-Za-z]:\\/
 
 // "((" is arithmetic, not a subshell.
@@ -158,6 +170,15 @@ export function extractBashCommands(rawCommand: string): string[] {
       }
       if (/^[$\w:]+=/.test(tokens[i]!)) { i++; skippedChars = 0; continue }
       const next = tokens[i + 1]
+      const parensApart = FUNCTION_NAME.test(tokens[i]!) && (next === '(){' || (next === '()' && tokens[i + 2] === '{'))
+      // "function" is left as it was: PowerShell opens a function with it too.
+      if ((parensApart || FUNCTION_OPENER.test(tokens[i]!)) && !/^function(?:\(|$)/.test(tokens[i]!)) {
+        if (parensApart) { i++; skippedChars = 0 }
+        skippedChars += tokens[i]!.length - 1
+        tokens[i] = '{'
+        continue
+      }
+      if (next !== undefined && BEFORE_A_COMMAND.has(tokens[i]!) && !ARITHMETIC_OR_REDIRECT.test(next) && !(BEFORE_A_CONDITION.has(tokens[i]!) && next.startsWith('('))) { i++; skippedChars = 0; continue }
       if (
         next !== undefined &&
         COMMAND_PREFIXES.has(basename(tokens[i]!)) &&

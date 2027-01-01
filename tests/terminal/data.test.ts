@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { getConfigDir } from '../../src/config.js'
 import type { SessionWhy, WhyFinding } from '../../src/session-why.js'
@@ -297,6 +297,8 @@ describe('what to ask for', () => {
   })
 
   it('leaves out what is not read yet, so that nothing on screen waits behind it', () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: NOW })
+    onTestFinished(() => { vi.useRealTimers() })
     const { start } = getDateRange('week').range, asked = keys(ask({ page: 'overview' }, { ...nothingYet, history: { ...ALL_READ, from: start.getTime() } }))
     expect(asked).toEqual(expect.arrayContaining(['period:today', 'details:today']))
     expect(asked).not.toContain('period:month')
