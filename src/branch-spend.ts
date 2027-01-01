@@ -353,7 +353,6 @@ export function buildBranchSpendReport(projects: ProjectSummary[], range: DateRa
       return byCost !== 0 ? byCost : (a.branch ?? '').localeCompare(b.branch ?? '')
     })
     const coverage = coverageOf(branches, noBranchCost, noBranchSessions, noBranchProviders)
-    for (const key of noBranchSessions) totalsDistinct.add(key)
     for (const acc of branches) for (const key of acc.sessions.keys()) totalsDistinct.add(key)
     totalsKnown += coverage.branchKnownCost
     totalsUnknown += coverage.branchUnknownCost

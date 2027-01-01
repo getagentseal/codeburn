@@ -175,10 +175,47 @@ describe('buildBranchSpendReport', () => {
     expect(alpha.coverage.noBranchDataCost).toBeCloseTo(7, 6)
     expect(alpha.coverage.noBranchDataSessions).toBe(1)
     expect(alpha.coverage.noBranchDataProviders).toEqual(['codex'])
+    expect(alpha.coverage.distinctSessions).toBe(1)
+    expect(rep.totals.distinctSessions).toBe(1)
+    expect(rep.totals.noBranchDataSessions).toBe(1)
     // Reconciliation: known + unknown + no-metadata covers the full spend.
     expect(
       alpha.coverage.branchKnownCost + alpha.coverage.branchUnknownCost + alpha.coverage.noBranchDataCost,
     ).toBeCloseTo(alpha.totalCost, 6)
+  })
+
+  it('excludes no-branch-data sessions from totals.distinctSessions across projects', () => {
+    const rep = report([
+      project({ project: 'alpha', projectPath: '/code/alpha' }, [
+        session('a-branch', [
+          turn(3, { gitBranch: 'main' }),
+          turn(4, { gitBranch: 'feat/x' }),
+        ], { project: 'alpha' }),
+        session('a-codex', [turn(5, { provider: 'codex' })], { project: 'alpha' }),
+      ]),
+      project({ project: 'beta', projectPath: '/code/beta' }, [
+        session('b-codex', [turn(6, { provider: 'codex' })], { project: 'beta' }),
+        session('b-ag', [turn(2, { provider: 'antigravity' })], { project: 'beta' }),
+      ]),
+      project({ project: 'gamma', projectPath: '/code/gamma' }, [
+        session('g-branch', [turn(8, { gitBranch: 'main' })], { project: 'gamma' }),
+      ]),
+    ])
+    const byLabel = new Map(rep.projects.map(p => [p.label, p]))
+    expect(byLabel.get('alpha')!.coverage.distinctSessions).toBe(1)
+    expect(byLabel.get('beta')!.coverage.distinctSessions).toBe(0)
+    expect(byLabel.get('gamma')!.coverage.distinctSessions).toBe(1)
+    expect(rep.totals.distinctSessions).toBe(2)
+    expect(rep.totals.noBranchDataSessions).toBe(3)
+
+    const noBranchOnly = report([
+      project({ project: 'beta', projectPath: '/code/beta' }, [
+        session('b-codex', [turn(6, { provider: 'codex' })], { project: 'beta' }),
+      ]),
+    ])
+    expect(noBranchOnly.projects[0]!.coverage.distinctSessions).toBe(0)
+    expect(noBranchOnly.totals.distinctSessions).toBe(0)
+    expect(noBranchOnly.totals.noBranchDataSessions).toBe(1)
   })
 
   it('sums token components per branch from the contributing calls', () => {
