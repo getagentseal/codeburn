@@ -267,6 +267,48 @@ describe('extractBashCommands', () => {
     expect(extractBashCommands('do { npm test } while ($LASTEXITCODE)')).toEqual(['npm'])
   })
 
+  it('names the first command of a function, not the function', () => {
+    expect(extractBashCommands('build() { npm run build; }; build')).toEqual(['npm', '}', 'build'])
+    expect(extractBashCommands('t(){ curl -s "$1"; }; t a')).toEqual(['curl', '}', 't'])
+    expect(extractBashCommands('build () { npm run build; }')).toEqual(['npm', '}'])
+    expect(extractBashCommands('build (){ npm run build; }')).toEqual(['npm', '}'])
+    expect(extractBashCommands('f() (cd ui && npm test)')).toEqual(['npm'])
+    expect(extractBashCommands('f() ls -la')).toEqual(['ls'])
+    expect(extractBashCommands('f(){ CI=1 sudo make install; }')).toEqual(['make', '}'])
+    expect(extractBashCommands('(f() { npm test; }; f)')).toEqual(['npm', '}', 'f'])
+    expect(extractBashCommands('OUT=$(f(){ git status; }; f)')).toEqual(['git', '}', 'f'])
+    expect(extractBashCommands('f() { if npm test; then ls; fi; }')).toEqual(['npm', 'ls', 'fi', '}'])
+  })
+
+  it('names nothing for the line that opens a function whose body starts on the next', () => {
+    expect(extractBashCommands('build() {\n  npm run build\n}\nbuild')).toEqual(['{', 'npm', '}', 'build'])
+    expect(extractBashCommands('build(){\n  npm run build\n}')).toEqual(['{', 'npm', '}'])
+    expect(extractBashCommands('build()\n{\n  npm run build\n}')).toEqual(['{', '{', 'npm', '}'])
+  })
+
+  it('takes no redirect or arithmetic in a function for a command', () => {
+    expect(extractBashCommands('f(){ >&2 echo bad; }')).toEqual(['{', '}'])
+    expect(extractBashCommands('f() { ((n++)); }')).toEqual(['{', '}'])
+    expect(extractBashCommands('f() ((n++)); f')).toEqual(['{', 'f'])
+    expect(extractBashCommands('f() > out.txt')).toEqual(['{'])
+  })
+
+  it('leaves a function that opens with "function" as it was, which is also how PowerShell writes one', () => {
+    expect(extractBashCommands('function build { npm run build; }')).toEqual(['function', '}'])
+    expect(extractBashCommands('function build() { npm run build; }')).toEqual(['function', '}'])
+    expect(extractBashCommands('function build () { npm run build; }')).toEqual(['function', '}'])
+    expect(extractBashCommands('function() { npm run build; }')).toEqual(['function()', '}'])
+    expect(extractBashCommands('function Get-X { Param($a) ls }')).toEqual(['function'])
+    expect(extractBashCommands('function Add { $args[0] + $args[1] }; Add 1 2')).toEqual(['function', 'Add'])
+  })
+
+  it('leaves "()" alone where it opens no function', () => {
+    expect(extractBashCommands('rg () src')).toEqual(['rg'])
+    expect(extractBashCommands('ls foo()')).toEqual(['ls'])
+    expect(extractBashCommands('$obj.Run()')).toEqual(['$obj.Run()'])
+    expect(extractBashCommands('arr=() ls')).toEqual(['ls'])
+  })
+
   it('keeps a ")" that closes nothing', () => {
     expect(extractBashCommands('"/opt/tool (beta)" run')).toEqual(['tool (beta)'])
     expect(extractBashCommands('case $1 in\n  build) npm run build ;;\nesac')).toEqual(['case', 'build)', 'esac'])
