@@ -16,6 +16,7 @@ import { discoverAllSessions, discoverAllSessionsWithFailures, getProvider, safe
 import { CLI_TOOL_NAMES, copilotChatStorageKey } from './providers/copilot.js'
 import { evictCachedCodexResults, flushCodexCache, readCachedCodexResults, withCodexCacheDirectory, writeCachedCodexResults } from './codex-cache.js'
 import { HOST_SESSION_DB, hostSessionLineage } from './providers/agent-host-session.js'
+import { geminiLineageForSource } from './providers/gemini.js'
 import { grokSessionLineage } from './providers/grok-session-dir.js'
 import { antigravityCascadeIdFromPath, antigravityLineageForSource, flushAntigravityCache, normalizePricingModel as antigravityPricingModel, STATUSLINE_KEY_PREFIX, preloadAntigravityCache, resetAntigravitySideData, shouldReparseAntigravitySource } from './providers/antigravity.js'
 import { keepCachedWarpShares } from './providers/warp.js'
@@ -4248,7 +4249,7 @@ function sessionTitleOf(provider: Provider, sourcePath: string): string | undefi
   }
 }
 
-/// Per-source lineage resolver. Kimi Code, Antigravity and Grok Build
+/// Per-source lineage resolver. Kimi Code, Antigravity, Gemini CLI and Grok Build
 /// record parent/child evidence on disk outside Claude's own transcript;
 /// the rest of the providers return `undefined` so the install path is a no-op for them
 /// (no `state.json` re-reads, no extra I/O on codex/copilot/etc.). The
@@ -4260,6 +4261,7 @@ async function resolveProviderLineage(
   source: SessionSource,
 ): Promise<SessionLineage | undefined> {
   if (providerName === 'antigravity') return antigravityLineageForSource(source.path)
+  if (providerName === 'gemini') return geminiLineageForSource(source.path)
   if (basename(source.path) === HOST_SESSION_DB || (providerName === 'grok' && basename(source.path) === 'usage.json')) return hostSessionLineage(dirname(source.path))
   if (providerName === 'grok' && basename(source.path) === 'updates.jsonl') return grokSessionLineage(dirname(source.path))
   if (providerName !== 'kimicode') return undefined

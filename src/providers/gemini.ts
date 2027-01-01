@@ -1,11 +1,12 @@
 import { readdir, stat } from 'fs/promises'
-import { join } from 'path'
+import { basename, dirname, join } from 'path'
 import { homedir } from 'os'
 
 import { readSessionFile } from '../fs-utils.js'
 import { calculateCost, ownValue } from '../models.js'
 import { extractBashCommands } from '../bash-utils.js'
 import type { ProbeRoot, Provider, SessionSource, SessionParser, ParsedProviderCall } from './types.js'
+import type { SessionLineage } from '../types.js'
 
 const toolNameMap: Record<string, string> = {
   read_file: 'Read',
@@ -231,6 +232,14 @@ export function getGeminiTmpDir(): string {
   return join(homedir(), '.gemini', 'tmp')
 }
 
+const isSessionFile = (name: string) => name.endsWith('.json') || name.endsWith('.jsonl')
+
+/// Gemini CLI saves a helper's session in a folder of `chats` named after the session that started it.
+export function geminiLineageForSource(filePath: string): SessionLineage | undefined {
+  const folder = basename(dirname(filePath))
+  return folder === 'chats' ? undefined : { parentSessionId: folder, role: 'child', evidence: 'provider-recorded' }
+}
+
 async function discoverSessions(): Promise<SessionSource[]> {
   const sources: SessionSource[] = []
   const tmpDir = getGeminiTmpDir()
@@ -245,12 +254,12 @@ async function discoverSessions(): Promise<SessionSource[]> {
 
   for (const project of projectDirs) {
     const chatsDir = join(tmpDir, project, 'chats')
-    let files: string[]
-    try {
-      const entries = await readdir(chatsDir)
-      files = entries.filter(f => f.startsWith('session-') && (f.endsWith('.json') || f.endsWith('.jsonl')))
-    } catch {
-      continue
+    const entries = await readdir(chatsDir, { withFileTypes: true }).catch(() => [])
+    const files = entries.filter(e => e.name.startsWith('session-') && isSessionFile(e.name)).map(e => e.name)
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue
+      const helpers = await readdir(join(chatsDir, entry.name)).catch(() => [])
+      files.push(...helpers.filter(helper => !helper.startsWith('session-') && isSessionFile(helper)).map(helper => join(entry.name, helper)))
     }
 
     for (const file of files) {

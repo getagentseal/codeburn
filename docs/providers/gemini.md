@@ -8,7 +8,7 @@ Google Gemini CLI.
 
 ## Where it reads from
 
-`~/.gemini/tmp/<project>/chats/session-*.json` and `session-*.jsonl` (`gemini.ts:218-252`).
+`~/.gemini/tmp/<project>/chats/session-*.json` and `session-*.jsonl`, and since Gemini CLI 0.37 the sessions of its helpers (subagents) in `chats/<parent session id>/<helper id>.json` or `.jsonl`. A helper's tokens are only in its own file. Its folder names the session that started it.
 
 ## Storage format
 

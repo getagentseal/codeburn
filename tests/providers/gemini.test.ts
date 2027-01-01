@@ -1,10 +1,12 @@
-import { mkdtemp, rm, writeFile } from 'fs/promises'
-import { join } from 'path'
+import { mkdir, mkdtemp, rm, writeFile } from 'fs/promises'
+import { basename, join } from 'path'
 import { tmpdir } from 'os'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { clearSessionCache, parseAllSessions } from '../../src/parser.js'
 import { createGeminiProvider } from '../../src/providers/gemini.js'
 import type { ParsedProviderCall } from '../../src/providers/types.js'
+import { setHome } from '../setup/home.js'
 
 let tmpDir: string
 
@@ -252,5 +254,45 @@ describe('gemini provider', () => {
 
     expect(calls).toHaveLength(1)
     expect(calls[0]).toMatchObject({ model: 'gemini-3.1-pro-preview', inputTokens: 100, outputTokens: 30, cacheReadInputTokens: 20, tools: ['Edit'], timestamp: '2026-05-16T10:00:05.000Z' })
+  })
+})
+
+describe('gemini helper sessions', () => {
+  const PARENT = '1111aaaa-0000-4000-8000-000000000001'
+  const HELPER = '2222bbbb-0000-4000-8000-000000000002'
+  const OLD_HELPER = '3333cccc-0000-4000-8000-000000000003'
+
+  const session = (sessionId: string, kind: string, input: number) => [
+    { sessionId, projectHash: 'hash', startTime: '2026-05-16T10:00:00.000Z', kind },
+    { id: `${kind}-u1`, timestamp: '2026-05-16T10:00:00.000Z', type: 'user', content: [{ text: 'find the bug' }] },
+    { id: `${kind}-g1`, timestamp: '2026-05-16T10:00:05.000Z', type: 'gemini', content: 'looking', model: 'gemini-3.1-pro-preview', tokens: { input, cached: 0, output: 10, thoughts: 0 } },
+  ].map(line => JSON.stringify(line)).join('\n')
+
+  beforeEach(async () => {
+    setHome(tmpDir)
+    process.env['CODEBURN_CACHE_DIR'] = join(tmpDir, 'cache')
+    clearSessionCache()
+    const chats = join(tmpDir, '.gemini', 'tmp', 'my-project', 'chats')
+    await mkdir(join(chats, PARENT), { recursive: true })
+    await writeFile(join(chats, 'session-2026-05-16T10-00-1111aaaa.jsonl'), session(PARENT, 'main', 100))
+    await writeFile(join(chats, PARENT, `${HELPER}.jsonl`), session(HELPER, 'subagent', 700))
+    await writeFile(join(chats, PARENT, `${OLD_HELPER}.json`), JSON.stringify({ sessionId: OLD_HELPER, startTime: '2026-05-16T10:00:00.000Z', kind: 'subagent', messages: [{ id: 'old-g1', timestamp: '2026-05-16T10:00:05.000Z', type: 'gemini', model: 'gemini-3.1-pro-preview', tokens: { input: 900, cached: 0, output: 10 } }] }))
+    await writeFile(join(chats, PARENT, 'session-2026-05-16T10-00-1111aaaa.jsonl'), session(PARENT, 'main', 100))
+    await writeFile(join(chats, PARENT, 'notes.txt'), 'not a session')
+    await writeFile(join(chats, 'logs.json'), '{}')
+  })
+
+  it('finds the sessions in the folder of the one that started them', async () => {
+    const found = (await createGeminiProvider().discoverSessions()).map(source => basename(source.path)).sort()
+    expect(found).toEqual([`${HELPER}.jsonl`, `${OLD_HELPER}.json`, 'session-2026-05-16T10-00-1111aaaa.jsonl'])
+  })
+
+  it('counts their tokens and ties them to that session', async () => {
+    const sessions = (await parseAllSessions(undefined, 'gemini')).flatMap(project => project.sessions)
+    expect(sessions.map(s => [s.sessionId, s.totalInputTokens, s.lineage]).sort()).toEqual([
+      [PARENT, 100, undefined],
+      [HELPER, 700, { parentSessionId: PARENT, role: 'child', evidence: 'provider-recorded' }],
+      [OLD_HELPER, 900, { parentSessionId: PARENT, role: 'child', evidence: 'provider-recorded' }],
+    ])
   })
 })
