@@ -578,11 +578,7 @@ import type { DateRange, ProjectSummary } from './types.js'
 // is needed.
 // v120: include agent-prefixed Cursor transcripts missed on sealed days.
 // Existing store and IDE copies still count once.
-// v121: Gemini CLI JSONL sessions count their tool calls, and what a tool
-// returned starts no turn. Turn counts, categories, edit turns and one-shot
-// counts move; calls and cost are unchanged, so no
-// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
-export const DAILY_CACHE_VERSION = 121
+export const DAILY_CACHE_VERSION = 120
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at

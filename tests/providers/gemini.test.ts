@@ -233,4 +233,24 @@ describe('gemini provider', () => {
     expect(calls.map(c => c.inputTokens)).toEqual([100, 100, 210])
     expect(calls.map(c => c.cacheReadInputTokens)).toEqual([20, 100, 0])
   })
+
+  it('keeps the tokens, the model and the time of a JSONL message when a later copy comes without them', async () => {
+    const paid = { id: 'g1', timestamp: '2026-05-16T10:00:05.000Z', type: 'gemini', content: 'fixing it', tokens: { input: 120, cached: 20, output: 30 }, model: 'gemini-3.1-pro-preview', toolCalls: [{ id: 't1', name: 'replace', displayName: 'Edit', args: {} }] }
+    const filePath = join(tmpDir, 'session-gemini.jsonl')
+    await writeFile(filePath, [
+      { sessionId: 'gemini-session-1', projectHash: 'hash', startTime: '2026-05-16T10:00:00.000Z', kind: 'main' },
+      { id: 'u1', timestamp: '2026-05-16T10:00:00.000Z', type: 'user', content: [{ text: 'fix the bug' }] },
+      paid,
+      { id: 'g1', timestamp: '2026-05-18T09:00:00.000Z', type: 'gemini', content: [{ text: 'fixing it' }], tokens: null },
+      { ...paid, tokens: { input: 0, output: 0 }, model: '' },
+    ].map(record => JSON.stringify(record)).join('\n') + '\n')
+
+    const calls: ParsedProviderCall[] = []
+    for await (const call of createGeminiProvider().createSessionParser({ path: filePath, project: 'gemini-project', provider: 'gemini' }, new Set()).parse()) {
+      calls.push(call)
+    }
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toMatchObject({ model: 'gemini-3.1-pro-preview', inputTokens: 100, outputTokens: 30, cacheReadInputTokens: 20, tools: ['Edit'], timestamp: '2026-05-16T10:00:05.000Z' })
+  })
 })

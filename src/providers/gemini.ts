@@ -161,7 +161,7 @@ function parseJsonl(raw: string): GeminiSession | null {
   let lastUpdated: string | undefined
   let kind: string | undefined
   const messages: GeminiMessage[] = []
-  const indexById = new Map<string, number>()
+  const byId = new Map<string, GeminiMessage>()
 
   for (const line of lines) {
     let obj: Record<string, unknown>
@@ -179,11 +179,17 @@ function parseJsonl(raw: string): GeminiSession | null {
       kind = obj['kind'] as string | undefined
     } else if (obj['id'] && obj['type']) {
       // The CLI only appends: it writes a message with its tokens, then the whole message again under the same id
-      // once it has tool calls. The last copy is the complete one.
+      // once it has tool calls. A later copy adds to the first and takes nothing away: one without tokens is still a paid call.
       const message = obj as unknown as GeminiMessage
-      const index = indexById.get(message.id)
-      if (index === undefined) indexById.set(message.id, messages.push(message) - 1)
-      else messages[index] = message
+      const first = byId.get(message.id)
+      if (!first) {
+        byId.set(message.id, message)
+        messages.push(message)
+        continue
+      }
+      first.tokens ??= message.tokens
+      first.model ??= message.model
+      first.toolCalls = message.toolCalls ?? first.toolCalls
     }
   }
 
