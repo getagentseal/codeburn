@@ -201,9 +201,14 @@ function configPath(): string {
 /** The desktop's six locales; absent/other = follow the system. */
 const APP_LOCALES = new Set(['en', 'fr', 'ja', 'ko', 'zh-CN', 'zh-TW'])
 
+/** Editors on Windows often save UTF-8 with a BOM, which JSON.parse rejects. */
+function parseConfig(): Record<string, unknown> {
+  return JSON.parse(fs.readFileSync(configPath(), 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>
+}
+
 function readConfigKey(key: string): unknown {
   try {
-    return (JSON.parse(fs.readFileSync(configPath(), 'utf8')) as Record<string, unknown>)[key]
+    return parseConfig()[key]
   } catch {
     return undefined
   }
@@ -240,7 +245,7 @@ function writeConfigKey(key: string, value: unknown): void {
   const target = configPath()
   let config: Record<string, unknown> = {}
   try {
-    config = JSON.parse(fs.readFileSync(target, 'utf8')) as Record<string, unknown>
+    config = parseConfig()
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
