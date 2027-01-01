@@ -190,4 +190,47 @@ describe('gemini provider', () => {
     expect(calls).toEqual([])
     expect(seenKeys.has('gemini:gemini-session-1:g1')).toBe(false)
   })
+
+  // Records in the order Gemini CLI appends them: a model message with its tokens, the same message again
+  // with its tool call, once more with the tool's result, then the result as a user message.
+  it('reads the last copy of a JSONL message and keeps tool results in the turn of the prompt', async () => {
+    const edit = { id: 'g1', timestamp: '2026-05-16T10:00:05.000Z', type: 'gemini', content: 'fixing it', thoughts: [], tokens: { input: 120, cached: 20, output: 30, thoughts: 5 }, model: 'gemini-3.1-pro-preview' }
+    const run = { id: 'g2', timestamp: '2026-05-16T10:00:20.000Z', type: 'gemini', content: '', thoughts: [], tokens: { input: 200, cached: 100, output: 10 }, model: 'gemini-3.1-pro-preview' }
+    const editCall = { id: 't1', name: 'replace', displayName: 'Edit', args: { file_path: 'src/index.ts' } }
+    const runCall = { id: 't2', name: 'run_shell_command', displayName: 'Shell', args: { command: 'npm test' } }
+    const filePath = join(tmpDir, 'session-gemini.jsonl')
+    await writeFile(filePath, [
+      { sessionId: 'gemini-session-1', projectHash: 'hash', startTime: '2026-05-16T10:00:00.000Z', kind: 'main' },
+      { id: 'u1', timestamp: '2026-05-16T10:00:00.000Z', type: 'user', content: [{ text: 'fix the bug' }] },
+      edit,
+      { $set: { lastUpdated: '2026-05-16T10:00:05.000Z' } },
+      { ...edit, toolCalls: [{ ...editCall, status: 'scheduled' }] },
+      { ...edit, toolCalls: [{ ...editCall, status: 'success', result: [] }] },
+      { id: 'u2', timestamp: '2026-05-16T10:00:10.000Z', type: 'user', content: [{ functionResponse: { id: 't1', name: 'replace', response: { output: 'ok' } } }] },
+      run,
+      { ...run, toolCalls: [{ ...runCall, status: 'scheduled' }] },
+      { ...run, toolCalls: [{ ...runCall, status: 'success', result: [] }] },
+      { id: 'u3', timestamp: '2026-05-16T10:00:30.000Z', type: 'user', content: [{ functionResponse: { id: 't2', name: 'run_shell_command', response: { output: 'ok' } } }] },
+      { id: 'u4', timestamp: '2026-05-16T10:01:00.000Z', type: 'user', content: [{ text: 'thanks' }] },
+      { id: 'g3', timestamp: '2026-05-16T10:01:05.000Z', type: 'gemini', content: 'done', thoughts: [], tokens: { input: 210, output: 2 }, model: 'gemini-3.1-pro-preview' },
+    ].map(record => JSON.stringify(record)).join('\n') + '\n')
+
+    const calls: ParsedProviderCall[] = []
+    for await (const call of createGeminiProvider().createSessionParser({ path: filePath, project: 'gemini-project', provider: 'gemini' }, new Set()).parse()) {
+      calls.push(call)
+    }
+
+    expect(calls.map(c => c.deduplicationKey)).toEqual([
+      'gemini:gemini-session-1:g1',
+      'gemini:gemini-session-1:g2',
+      'gemini:gemini-session-1:g3',
+    ])
+    expect(calls.map(c => c.tools)).toEqual([['Edit'], ['Bash'], []])
+    expect(calls.map(c => c.bashCommands)).toEqual([[], ['npm'], []])
+    expect(calls.map(c => c.userMessage)).toEqual(['fix the bug', 'fix the bug', 'thanks'])
+    expect(calls[1]!.turnId).toBe(calls[0]!.turnId)
+    expect(calls[2]!.turnId).not.toBe(calls[0]!.turnId)
+    expect(calls.map(c => c.inputTokens)).toEqual([100, 100, 210])
+    expect(calls.map(c => c.cacheReadInputTokens)).toEqual([20, 100, 0])
+  })
 })

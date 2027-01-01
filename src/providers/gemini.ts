@@ -48,7 +48,7 @@ type GeminiMessage = {
   id: string
   timestamp: string
   type: 'user' | 'gemini' | 'info'
-  content: string | Array<{ text: string }>
+  content: string | Array<{ text?: string; functionResponse?: unknown }>
   tokens?: GeminiTokens
   model?: string
   toolCalls?: GeminiToolCall[]
@@ -75,6 +75,8 @@ function parseSession(data: GeminiSession, seenKeys: Set<string>): ParsedProvide
   for (const msg of data.messages) {
     if (msg.type === 'user') {
       if (Array.isArray(msg.content)) {
+        // The CLI records what a tool returned as a user message. It belongs to the prompt that is running.
+        if (msg.content.some(c => c.functionResponse !== undefined)) continue
         lastUserMessage = msg.content.map(c => c.text).join(' ').slice(0, 500)
       } else if (typeof msg.content === 'string') {
         lastUserMessage = msg.content.slice(0, 500)
@@ -159,6 +161,7 @@ function parseJsonl(raw: string): GeminiSession | null {
   let lastUpdated: string | undefined
   let kind: string | undefined
   const messages: GeminiMessage[] = []
+  const indexById = new Map<string, number>()
 
   for (const line of lines) {
     let obj: Record<string, unknown>
@@ -175,7 +178,12 @@ function parseJsonl(raw: string): GeminiSession | null {
       lastUpdated = obj['lastUpdated'] as string | undefined
       kind = obj['kind'] as string | undefined
     } else if (obj['id'] && obj['type']) {
-      messages.push(obj as unknown as GeminiMessage)
+      // The CLI only appends: it writes a message with its tokens, then the whole message again under the same id
+      // once it has tool calls. The last copy is the complete one.
+      const message = obj as unknown as GeminiMessage
+      const index = indexById.get(message.id)
+      if (index === undefined) indexById.set(message.id, messages.push(message) - 1)
+      else messages[index] = message
     }
   }
 

@@ -15,6 +15,7 @@
 - **An export into a folder is named after your own day.** The name used the UTC date, so for part of the day it was tomorrow's or yesterday's, and an export could replace the one from the day before.
 - **Paired computers stay paired when saving the list is cut off**, and a list that can't be read is not replaced by a new one.
 - **The Compare page no longer shows an error when a model has left the period.** On a new day it first shows what it had, and asked for the same two models again even when one of them was not used in these days any more. It now waits for the new list of models.
+- **Gemini CLI sessions show the tools they used.** Since Gemini CLI saves sessions as JSONL, its tool calls, shell commands and edits were left out, and every tool result counted as a new prompt.
 
 ## 0.10.1 - 2026-12-27
 

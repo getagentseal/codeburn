@@ -823,7 +823,9 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   zcode: 'pr-attribution-v1',
   codebuff: 'multiline-bash-v1-shell-words-v1',
   forge: 'multiline-bash-v1-shell-words-v1',
-  gemini: 'multiline-bash-v1-shell-words-v1',
+  // jsonl-updates-v1: a message written again under its id is read with its tool
+  // calls, and what a tool returned no longer starts a turn.
+  gemini: 'multiline-bash-v1-shell-words-v1-jsonl-updates-v1',
   'mistral-vibe': 'multiline-bash-v1-shell-words-v1',
   mux: 'multiline-bash-v1-shell-words-v1',
   openclaude: 'multiline-bash-v1-shell-words-v1',
