@@ -254,6 +254,12 @@ describe('extractBashCommands', () => {
     expect(extractBashCommands('while ((i<5)); do ((i++)); done')).toEqual(['while', 'do', 'done'])
   })
 
+  it('takes no redirect after such a word for a command', () => {
+    expect(extractBashCommands('if npm test; then >&2 echo bad; fi')).toEqual(['npm', 'then', 'fi'])
+    expect(extractBashCommands('for f in a b; do >"$f"; done')).toEqual(['for', 'do', 'done'])
+    expect(extractBashCommands('{ 2>/dev/null ls; }')).toEqual(['{', '}'])
+  })
+
   it('takes no part of a PowerShell condition for a command', () => {
     expect(extractBashCommands('if ($x -eq 1) { ls }')).toEqual(['if'])
     expect(extractBashCommands('if (-not (Test-Path out)) { mkdir out }; npm test')).toEqual(['if', 'npm'])
