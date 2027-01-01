@@ -21,10 +21,15 @@ fn config_path() -> PathBuf {
     codeburn_config_dir().join("config.json")
 }
 
+/// Editors on Windows often save UTF-8 with a BOM, which serde_json rejects.
+fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> serde_json::Result<T> {
+    serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes))
+}
+
 impl CurrencyConfig {
     pub fn load_or_default() -> Self {
         match fs::read(config_path()) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+            Ok(bytes) => parse(&bytes).unwrap_or_default(),
             Err(_) => Self::default(),
         }
     }
@@ -51,7 +56,7 @@ impl CurrencyConfig {
 pub fn read() -> serde_json::Map<String, serde_json::Value> {
     fs::read(config_path())
         .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|bytes| parse::<serde_json::Value>(&bytes).ok())
         .and_then(|value| value.as_object().cloned())
         .unwrap_or_default()
 }
@@ -99,7 +104,7 @@ fn update_in(
 /// write built on an empty map would replace every key the user had.
 fn read_for_update(path: &Path) -> Result<serde_json::Map<String, serde_json::Value>> {
     match fs::read(path) {
-        Ok(bytes) => match serde_json::from_slice::<serde_json::Value>(&bytes) {
+        Ok(bytes) => match parse::<serde_json::Value>(&bytes) {
             Ok(serde_json::Value::Object(map)) => Ok(map),
             _ => Err(anyhow!("~/.config/codeburn/config.json is not valid JSON; fix or remove it")),
         },
@@ -236,6 +241,22 @@ mod tests {
             assert!(err.to_string().contains("not valid JSON"), "{err}");
             assert_eq!(fs::read(dir.join("config.json")).unwrap(), body);
         }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_config_with_a_bom_is_read_and_keeps_its_keys() {
+        let dir = temp_dir("bom");
+        let body = b"\xEF\xBB\xBF{\"currency\":{\"code\":\"EUR\"}}";
+        let parsed: serde_json::Value = parse(body).unwrap();
+        assert_eq!(parsed["currency"]["code"], "EUR");
+        fs::write(dir.join("config.json"), body).unwrap();
+        let disk = update_in(&dir, |obj| {
+            obj.insert("language".into(), serde_json::json!("fr"));
+        })
+        .unwrap();
+        assert_eq!(serde_json::Value::Object(disk), serde_json::json!({ "currency": { "code": "EUR" }, "language": "fr" }));
+        assert!(fs::read(dir.join("config.json")).unwrap().starts_with(b"{"));
         fs::remove_dir_all(&dir).unwrap();
     }
 

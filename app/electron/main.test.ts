@@ -1564,6 +1564,10 @@ describe('codeburn:setCursorSync', () => {
       await handlers['codeburn:setCursorSync']!(true)
       expect(JSON.parse(fs.readFileSync(config, 'utf8'))).toEqual({ language: 'fr', currency: { code: 'EUR' } })
       expect(await handlers['codeburn:setCursorSync']!('off')).toMatchObject({ ok: false })
+      writeFileSync(config, '\uFEFF{"language":"fr","cursorSync":false}')
+      expect(await handlers['codeburn:getCursorSync']!()).toEqual({ ok: true, value: false })
+      await handlers['codeburn:setCursorSync']!(true)
+      expect(JSON.parse(fs.readFileSync(config, 'utf8'))).toEqual({ language: 'fr' })
       for (const body of ['null', '[1,2]', '{ not json']) {
         writeFileSync(config, body)
         expect(await handlers['codeburn:setCursorSync']!(false)).toMatchObject({ ok: false })
