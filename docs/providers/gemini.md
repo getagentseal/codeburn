@@ -26,6 +26,8 @@ Per session and message: the key is `gemini:<sessionId>:<messageId>`, where `mes
 
 - **Cached tokens are a subset of input.** Gemini reports cached tokens included inside `promptTokenCount`. The parser subtracts them so callers see Anthropic semantics (cached are separate).
 - **Thoughts are billed at output rate** (`gemini.ts:125`).
+- **JSONL files are append-only.** The CLI writes a message again under the same `id` when it gains tokens or tool calls, so later copies of an `id` add their tokens, model and tool calls to the first.
+- **Tool results are recorded as `user` messages** with `functionResponse` parts. They do not start a turn.
 - One call per assistant message that carries usage. `parseSession` walks every `gemini`-type message with `tokens` and `model` set and emits one `ParsedProviderCall` per message, not one per session.
 
 ## When fixing a bug here

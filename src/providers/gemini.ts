@@ -48,7 +48,7 @@ type GeminiMessage = {
   id: string
   timestamp: string
   type: 'user' | 'gemini' | 'info'
-  content: string | Array<{ text: string }>
+  content: string | Array<{ text?: string; functionResponse?: unknown }>
   tokens?: GeminiTokens
   model?: string
   toolCalls?: GeminiToolCall[]
@@ -75,6 +75,8 @@ function parseSession(data: GeminiSession, seenKeys: Set<string>): ParsedProvide
   for (const msg of data.messages) {
     if (msg.type === 'user') {
       if (Array.isArray(msg.content)) {
+        // The CLI records what a tool returned as a user message. It belongs to the prompt that is running.
+        if (msg.content.some(c => c.functionResponse !== undefined)) continue
         lastUserMessage = msg.content.map(c => c.text).join(' ').slice(0, 500)
       } else if (typeof msg.content === 'string') {
         lastUserMessage = msg.content.slice(0, 500)
@@ -159,6 +161,7 @@ function parseJsonl(raw: string): GeminiSession | null {
   let lastUpdated: string | undefined
   let kind: string | undefined
   const messages: GeminiMessage[] = []
+  const byId = new Map<string, GeminiMessage>()
 
   for (const line of lines) {
     let obj: Record<string, unknown>
@@ -175,7 +178,18 @@ function parseJsonl(raw: string): GeminiSession | null {
       lastUpdated = obj['lastUpdated'] as string | undefined
       kind = obj['kind'] as string | undefined
     } else if (obj['id'] && obj['type']) {
-      messages.push(obj as unknown as GeminiMessage)
+      // The CLI only appends: it writes a message with its tokens, then the whole message again under the same id
+      // once it has tool calls. A later copy adds to the first and takes nothing away: one without tokens is still a paid call.
+      const message = obj as unknown as GeminiMessage
+      const first = byId.get(message.id)
+      if (!first) {
+        byId.set(message.id, message)
+        messages.push(message)
+        continue
+      }
+      first.tokens ??= message.tokens
+      first.model ??= message.model
+      first.toolCalls = message.toolCalls ?? first.toolCalls
     }
   }
 
