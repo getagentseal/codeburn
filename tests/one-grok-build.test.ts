@@ -118,7 +118,7 @@ describe.skipIf(!isSqliteAvailable())('Grok Build, read from its three stores', 
   })
 
   it('counts only the CLI against a SuperGrok plan, and only the desktop app against a Cursor plan', async () => {
-    const plan = { monthlyUsd: 30, resetDay: new Date(yesterdayNoon()).getDate() > 28 ? 1 : new Date(yesterdayNoon()).getDate(), setAt: new Date().toISOString() }
+    const plan = { monthlyUsd: 30, resetDay: Math.min(new Date(yesterdayNoon()).getDate(), 28), setAt: new Date().toISOString() }
     const cursor = await spend('cursor')
     const cli = (await spend('grok')).costUSD - cursor.costUSD - (await spend('cursor-agent')).costUSD
     await savePlan({ ...plan, id: 'supergrok', provider: 'grok' })
