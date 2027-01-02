@@ -23,6 +23,7 @@ import { keepCachedWarpShares } from './providers/warp.js'
 import { markSeenUsage, sanitize as folderLabel } from './providers/session-message.js'
 import { claudeDesktopSourceId, getClaudeConfigDirs, getDesktopSessionsDirs } from './providers/claude.js'
 import { kimicodeLineageForSource } from './providers/kimicode.js'
+import { piLineageForSource } from './providers/pi.js'
 import { isSqliteBusyError, isPathBlocked } from './sqlite.js'
 import { clearProviderIssue, recordProviderIssue } from './provider-issues.js'
 import { getCodeburnCacheDir } from './cache-dir.js'
@@ -4249,8 +4250,9 @@ function sessionTitleOf(provider: Provider, sourcePath: string): string | undefi
   }
 }
 
-/// Per-source lineage resolver. Kimi Code, Antigravity, Gemini CLI and Grok Build
-/// record parent/child evidence on disk outside Claude's own transcript;
+/// Per-source lineage resolver. Kimi Code, Antigravity, Gemini CLI, Grok Build,
+/// and nested Pi subagent transcripts record parent/child evidence on disk outside
+/// Claude's own transcript;
 /// the rest of the providers return `undefined` so the install path is a no-op for them
 /// (no `state.json` re-reads, no extra I/O on codex/copilot/etc.). The
 /// Claude install path is handled inline by `installClaudeFile`, which
@@ -4262,6 +4264,7 @@ async function resolveProviderLineage(
 ): Promise<SessionLineage | undefined> {
   if (providerName === 'antigravity') return antigravityLineageForSource(source.path)
   if (providerName === 'gemini') return geminiLineageForSource(source.path)
+  if (providerName === 'pi') return piLineageForSource(source)
   if (basename(source.path) === HOST_SESSION_DB || (providerName === 'grok' && basename(source.path) === 'usage.json')) return hostSessionLineage(dirname(source.path))
   if (providerName === 'grok' && basename(source.path) === 'updates.jsonl') return grokSessionLineage(dirname(source.path))
   if (providerName !== 'kimicode') return undefined
@@ -4935,9 +4938,9 @@ export async function parseProviderSources(
         const turns = providerCallsToCachedTurns(canonicalCalls)
         const prLinks = [...new Set(canonicalCalls.flatMap(call => call.prLinks ?? []))]
         // Provider-recorded parent/child lineage (CB-1, slice 1). Kimi Code,
-        // Antigravity, the Grok Build agent host and Codex record evidence on disk;
-        // every other provider returns `undefined` here, so the install path
-        // stays a no-op for them.
+        // Antigravity, Gemini CLI, Grok Build, Codex, and nested Pi subagents record
+        // evidence on disk; every other provider returns `undefined` here, so the
+        // install path stays a no-op for them.
         // Codex also records the session a user fork came from: a link, not lineage.
         const codexLinks = providerName === 'codex' ? await (await import('./providers/codex.js')).codexSessionLinks(source.path) : undefined
         const sourceLineage = codexLinks ? codexLinks.lineage : await resolveProviderLineage(providerName, source)

@@ -18,6 +18,10 @@ export type SessionSource = {
   // These fields retain that per-agent identity through the shared cache path.
   agentName?: string
   agentStartedAt?: string
+  // Pi subagent extensions write nested JSONL transcripts whose session header
+  // carries `parentSession` (an id or file path). Set only on nested subagent
+  // files so top-level user forks remain standalone sessions.
+  parentSession?: string
   // This file IS the durable record of its provider's usage — copilot's
   // session-store.db, whose crash-only rows have no rollup to fall back to —
   // rather than a journal the provider could re-emit. Two effects:

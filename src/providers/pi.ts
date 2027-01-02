@@ -1,6 +1,6 @@
 import type { Dirent } from 'node:fs'
 import { readdir, readFile, realpath, stat } from 'fs/promises'
-import { basename, isAbsolute, join, resolve, sep } from 'path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'path'
 import { homedir } from 'os'
 
 import { readSessionFile, readSessionLines } from '../fs-utils.js'
@@ -8,6 +8,7 @@ import { calculateCost, ownValue } from '../models.js'
 import { extractBashCommands } from '../bash-utils.js'
 import { normalizeContentBlocks } from '../content-utils.js'
 import type { CachedFile } from '../session-cache.js'
+import type { SessionLineage } from '../types.js'
 import type { ProbeRoot, Provider, SessionSource, SessionParser, ParsedProviderCall } from './types.js'
 
 const toolNameMap: Record<string, string> = {
@@ -215,11 +216,59 @@ function getOmpSessionsDir(override?: string): string {
 // file turns out to have no session record at all (a message-only file, or a
 // pathological run of blank/junk lines).
 const MAX_HEADER_LINES_SCANNED = 20
+// Covers @gotgenes/pi-subagents (depth 2), tintinweb/pi-subagents (depth 1),
+// nicobailon/pi-subagents (depth 3), and nested sub-subagents up to depth 6.
+const MAX_PI_SUBAGENT_DEPTH = 6
+const PI_TIMESTAMP_SESSION_RE = /^\d{4}-\d{2}-\d{2}T[\d:-]+(?:\.\d+)?(?:Z|[+-]\d{2}[:-]?\d{2})?_(.+)$/
 
 function looksAbsolutePath(value: string): boolean {
   const trimmed = value.trim()
   if (!trimmed) return false
-  return trimmed.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(trimmed)
+  return trimmed.startsWith('/') || trimmed.startsWith('\\\\') || /^[a-zA-Z]:[\\/]/.test(trimmed)
+}
+
+function parentSessionIdFromPathString(rawPath: string): string | undefined {
+  if (rawPath.endsWith('/') || rawPath.endsWith('\\')) return undefined
+  const segments = rawPath.split(/[\\/]/).filter(Boolean)
+  const fileName = segments[segments.length - 1]
+  if (!fileName) return undefined
+  const stem = fileName.endsWith('.jsonl') ? fileName.slice(0, -'.jsonl'.length) : fileName
+  if (!stem || stem === '.' || stem === '..') return undefined
+  const match = PI_TIMESTAMP_SESSION_RE.exec(stem)
+  if (match) return match[1]?.trim() || undefined
+  // Fail closed on generic transcript filenames (e.g. nicobailon's session.jsonl).
+  if (stem.toLowerCase() === 'session') return undefined
+  return stem.trim() || undefined
+}
+
+async function resolvePiParentSessionId(parentSession: string, childPath: string, ownSessionId: string): Promise<string | undefined> {
+  const raw = parentSession.trim()
+  if (!raw) return undefined
+  const isPath = raw.includes('/') || raw.includes('\\') || raw.endsWith('.jsonl')
+  let resolved: string | undefined
+  if (!isPath) {
+    resolved = raw
+  } else {
+    const expanded = /^~[\\/]/.test(raw) ? join(homedir(), raw.slice(2)) : raw
+    // Never probe UNC/WSL paths on disk (stalls Windows MUP/SMB and violates src/wsl.ts).
+    if (expanded.endsWith('.jsonl') && !/^(\\\\|\/\/)/.test(expanded)) {
+      const candidatePath = isAbsolute(expanded) ? expanded : looksAbsolutePath(expanded) ? undefined : resolve(dirname(childPath), expanded)
+      const parentEntry = candidatePath ? await readSessionEntry(candidatePath).catch(() => null) : null
+      if (typeof parentEntry?.id === 'string' && parentEntry.id.trim()) resolved = parentEntry.id.trim()
+    }
+    if (!resolved) resolved = parentSessionIdFromPathString(expanded)
+  }
+  const bounded = resolved?.slice(0, 256)
+  return !bounded || bounded === ownSessionId ? undefined : bounded
+}
+
+export async function piLineageForSource(source: SessionSource): Promise<SessionLineage | undefined> {
+  if (!source.parentSession) return undefined
+  const ownEntry = await readSessionEntry(source.path).catch(() => null)
+  const ownSessionId = (typeof ownEntry?.id === 'string' && ownEntry.id.trim()) || basename(source.path, '.jsonl')
+  const parentSessionId = await resolvePiParentSessionId(source.parentSession, source.path, ownSessionId)
+  if (!parentSessionId) return undefined
+  return { parentSessionId, role: 'child', evidence: 'provider-recorded' }
 }
 
 async function readSessionEntry(filePath: string): Promise<PiEntry | null> {
@@ -240,9 +289,11 @@ async function readSessionEntry(filePath: string): Promise<PiEntry | null> {
 }
 
 async function sessionSource(filePath: string, dirName: string, providerName: string,
-                             agentName?: string): Promise<SessionSource | null> {
+                             agentName?: string, nestedSubagent = false): Promise<SessionSource | null> {
   const entry = await readSessionEntry(filePath)
   if (!entry) return null
+  const parentSession = typeof entry.parentSession === 'string' ? entry.parentSession.trim() : ''
+  if (nestedSubagent && !parentSession) return null
   // Prefer the session header cwd when present. Keep basename(project) for
   // display, but retain the absolute cwd on sourcePath so parse/grouping
   // never have to infer identity from the sole observed leaf name (#1260).
@@ -254,6 +305,7 @@ async function sessionSource(filePath: string, dirName: string, providerName: st
     project: basename(cwd) || cwd,
     provider: providerName,
     ...(absCwd ? { sourcePath: absCwd } : {}),
+    ...(nestedSubagent ? { parentSession } : {}),
     ...(agentName ? {
       agentName,
       ...(typeof entry.timestamp === 'string' ? { agentStartedAt: entry.timestamp } : {}),
@@ -261,16 +313,48 @@ async function sessionSource(filePath: string, dirName: string, providerName: st
   }
 }
 
-async function discoverSessionsInDir(sessionsDir: string, providerName: string, flat = false): Promise<SessionSource[]> {
+async function collectPiSubagentSources(dir: string, projectDirName: string, depth: number, sources: SessionSource[]): Promise<void> {
+  if (depth > MAX_PI_SUBAGENT_DEPTH) return
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => [] as Dirent[])
+  for (const entry of entries) {
+    const fullPath = join(dir, entry.name)
+    if (entry.isFile() && entry.name.endsWith('.jsonl')) {
+      const source = await sessionSource(fullPath, projectDirName, 'pi', undefined, true)
+      if (source) sources.push(source)
+    } else if (entry.isDirectory()) {
+      // Dirent.isDirectory() is false for symlinks, preventing symlink-cycle traversal.
+      await collectPiSubagentSources(fullPath, projectDirName, depth + 1, sources)
+    }
+  }
+}
+
+async function discoverSessionsInDir(
+  sessionsDir: string,
+  providerName: string,
+  flat = false,
+  scannedDirs?: Set<string>,
+  scannedTreeDirs?: Set<string>,
+): Promise<SessionSource[]> {
   const sources: SessionSource[] = []
 
   if (flat) {
+    const realRoot = await realpath(sessionsDir).catch(() => resolve(sessionsDir))
+    if (scannedDirs?.has(realRoot)) return sources
     const files = await readdir(sessionsDir, { withFileTypes: true }).catch(() => [] as Dirent[])
+    const homeReal = await realpath(homedir()).catch(() => resolve(homedir()))
+    const canRecurse = providerName === 'pi' && realRoot !== homeReal && dirname(realRoot) !== realRoot
     for (const file of files) {
-      if (!file.isFile() || !file.name.endsWith('.jsonl')) continue
-      const source = await sessionSource(join(sessionsDir, file.name), basename(sessionsDir), providerName)
-      if (source) sources.push(source)
+      const fullPath = join(sessionsDir, file.name)
+      if (file.isFile() && file.name.endsWith('.jsonl')) {
+        const source = await sessionSource(fullPath, basename(sessionsDir), providerName)
+        if (source) sources.push(source)
+      } else if (canRecurse && file.isDirectory()) {
+        const childReal = await realpath(fullPath).catch(() => resolve(fullPath))
+        if (scannedDirs?.has(childReal) || scannedTreeDirs?.has(childReal)) continue
+        await collectPiSubagentSources(fullPath, basename(sessionsDir), 1, sources)
+      }
     }
+    scannedDirs?.add(realRoot)
     return sources
   }
 
@@ -280,6 +364,7 @@ async function discoverSessionsInDir(sessionsDir: string, providerName: string, 
   } catch {
     return sources
   }
+  scannedTreeDirs?.add(await realpath(sessionsDir).catch(() => resolve(sessionsDir)))
 
   for (const dirName of projectDirs) {
     const dirPath = join(sessionsDir, dirName)
@@ -292,6 +377,7 @@ async function discoverSessionsInDir(sessionsDir: string, providerName: string, 
     } catch {
       continue
     }
+    scannedDirs?.add(await realpath(dirPath).catch(() => resolve(dirPath)))
 
     const addSession = async (filePath: string, agentName?: string): Promise<void> => {
       const source = await sessionSource(filePath, dirName, providerName, agentName)
@@ -303,7 +389,12 @@ async function discoverSessionsInDir(sessionsDir: string, providerName: string, 
         await addSession(join(dirPath, entry.name))
         continue
       }
-      if (providerName !== 'omp' || !entry.isDirectory()) continue
+      if (!entry.isDirectory()) continue
+      if (providerName === 'pi') {
+        await collectPiSubagentSources(join(dirPath, entry.name), dirName, 1, sources)
+        continue
+      }
+      if (providerName !== 'omp') continue
 
       const agentDir = join(dirPath, entry.name)
       const agentEntries = await readdir(agentDir, { withFileTypes: true }).catch(() => [])
@@ -393,7 +484,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
         }
 
         if (entry.type === 'session') {
-          sessionId = entry.id ?? sessionId
+          if (typeof entry.id === 'string' && entry.id.trim()) sessionId = entry.id.trim()
           if (typeof entry.timestamp === 'string' && entry.timestamp) sessionTimestamp = entry.timestamp
           if (typeof entry.cwd === 'string' && entry.cwd.trim()) {
             const headerCwd = entry.cwd.trim()
@@ -557,11 +648,13 @@ export function createPiProvider(sessionsDir?: string): Provider {
       // The folders can overlap, also through a symlink or a different letter
       // case; list each file once.
       const seenPaths = new Set<string>()
+      const scannedDirs = new Set<string>()
+      const scannedTreeDirs = new Set<string>()
       // OMP honours the same variables, so they can name its own folder, which
       // the OMP provider already reads.
       const ompDir = await realpath(getOmpSessionsDir()).catch(() => getOmpSessionsDir()) + sep
       for (const root of await sessionRoots()) {
-        for (const source of await discoverSessionsInDir(root.dir, 'pi', root.flat)) {
+        for (const source of await discoverSessionsInDir(root.dir, 'pi', root.flat, scannedDirs, scannedTreeDirs)) {
           const key = await realpath(source.path).catch(() => resolve(source.path))
           if (seenPaths.has(key) || key.startsWith(ompDir)) continue
           seenPaths.add(key)

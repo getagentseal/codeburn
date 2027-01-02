@@ -705,7 +705,9 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // cached sessions must re-parse to gain it.
   // fork-copies-v1 (#2016): a fork keeps the calls it copied, and the serve step
   // drops them, so forks cached without their copies must re-parse to gain them.
-  pi: 'cwd-project-path-v1-project-group-by-abs-v1-reported-cost-v1-multiline-bash-v1-fork-dedup-v1-usage-entry-v1-fork-copies-v1',
+  // nested-subagents-v1 (#2223): nested Pi subagent transcripts are discovered
+  // and carry provider-recorded child lineage resolved from `parentSession`.
+  pi: 'cwd-project-path-v1-project-group-by-abs-v1-reported-cost-v1-multiline-bash-v1-fork-dedup-v1-usage-entry-v1-fork-copies-v1-nested-subagents-v1',
   // project-group-by-abs-v1: shared Pi/OMP serve grouping uses abs identity.
   // model-usage-v1: counts OMP side calls (`model_usage` entries: find, judge,
   // cache warming), so cached sessions must re-parse to gain them.
