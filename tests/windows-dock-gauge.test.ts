@@ -21,13 +21,21 @@ describe('the ring of the Windows dock', () => {
     expect(label([row('5-hour', 99.6, 48), row('Weekly', 42)])).toBe('42%')
   })
 
-  it.each([[0.2, '1m'], [48.9, '48m'], [59.5, '59m'], [60, '1h'], [61, '2h'], [134, '3h'], [23 * 60 + 1, '1d'], [25 * 60, '2d']])(
+  it.each([[0.2, '1m'], [48.9, '48m'], [59.5, '59m'], [60, '1h'], [61, '2h'], [134, '3h'], [23 * 60 + 1, '1d']])(
     'writes a wait of %s minutes as %s', (wait, expected) => {
       expect(label([row('5-hour', 100, wait)])).toBe(expected)
     })
 
+  it.each([
+    [25 * 60, '1d 1h'],
+    [6 * 24 * 60 + 15, '6d 0h'],
+    [7 * 24 * 60 - 1, '6d 23h'],
+  ])('shows a full weekly limit with %s minutes left as %s', (wait, expected) => {
+    expect(label([row('Weekly', 100, wait)])).toBe(expected)
+  })
+
   it('waits for the last of several full limits', () => {
-    expect(label([row('5-hour', 100, 48), row('Weekly', 100, 3 * 24 * 60)])).toBe('3d')
+    expect(label([row('5-hour', 100, 48), row('Weekly', 100, 3 * 24 * 60)])).toBe('3d 0h')
   })
 
   it('says Full when the reset time is missing, unreadable or already past at the reading', () => {
@@ -57,8 +65,8 @@ describe('the ring of the Windows dock', () => {
   })
 
   it('is not stretched by a full model that resets later', () => {
-    expect(label([row('Weekly', 100, 24 * 60), row('Weekly · Opus', 100, 5 * 24 * 60)])).toBe('1d')
-    expect(label([row('Weekly', 100, 24 * 60), row('Weekly · Opus', 100)])).toBe('1d')
+    expect(label([row('Weekly', 100, 24 * 60), row('Weekly · Opus', 100, 5 * 24 * 60)])).toBe('1d 0h')
+    expect(label([row('Weekly', 100, 24 * 60), row('Weekly · Opus', 100)])).toBe('1d 0h')
   })
 
   it('waits for the first model when every model is full', () => {

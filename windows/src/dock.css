@@ -162,6 +162,7 @@
   font-weight: 500;
   line-height: 1.2;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   color: var(--dock-text);
 }
 
