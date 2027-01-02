@@ -261,15 +261,41 @@ async function sessionSource(filePath: string, dirName: string, providerName: st
   }
 }
 
+// Pi subagent extensions save a subagent's own session nested under its
+// parent session's folder (`<parent-stem>/<run-id>/run-0/session.jsonl`,
+// deeper still for grandchildren) instead of beside the top-level sessions,
+// so a flat listing misses every subagent-only model. Walk subfolders of a
+// Pi sessions folder looking for session files. `subagent-artifacts/` is
+// pruned: the `*_transcript.jsonl` files there re-serialize the same runs in
+// a different envelope with no `type: "session"` header (the header check in
+// `sessionSource` rejects them anyway), so counting them would double-count.
+async function forEachNestedSessionFile(dir: string, visit: (filePath: string) => Promise<void>): Promise<void> {
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => [] as Dirent[])
+  for (const entry of entries) {
+    const path = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      if (entry.name !== 'subagent-artifacts') await forEachNestedSessionFile(path, visit)
+    } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
+      await visit(path)
+    }
+  }
+}
+
 async function discoverSessionsInDir(sessionsDir: string, providerName: string, flat = false): Promise<SessionSource[]> {
   const sources: SessionSource[] = []
 
   if (flat) {
     const files = await readdir(sessionsDir, { withFileTypes: true }).catch(() => [] as Dirent[])
     for (const file of files) {
-      if (!file.isFile() || !file.name.endsWith('.jsonl')) continue
-      const source = await sessionSource(join(sessionsDir, file.name), basename(sessionsDir), providerName)
-      if (source) sources.push(source)
+      if (file.isFile() && file.name.endsWith('.jsonl')) {
+        const source = await sessionSource(join(sessionsDir, file.name), basename(sessionsDir), providerName)
+        if (source) sources.push(source)
+      } else if (providerName === 'pi' && file.isDirectory() && file.name !== 'subagent-artifacts') {
+        await forEachNestedSessionFile(join(sessionsDir, file.name), async filePath => {
+          const source = await sessionSource(filePath, basename(sessionsDir), providerName)
+          if (source) sources.push(source)
+        })
+      }
     }
     return sources
   }
@@ -303,7 +329,14 @@ async function discoverSessionsInDir(sessionsDir: string, providerName: string, 
         await addSession(join(dirPath, entry.name))
         continue
       }
-      if (providerName !== 'omp' || !entry.isDirectory()) continue
+      if (!entry.isDirectory()) continue
+      if (providerName === 'pi') {
+        if (entry.name !== 'subagent-artifacts') {
+          await forEachNestedSessionFile(join(dirPath, entry.name), addSession)
+        }
+        continue
+      }
+      if (providerName !== 'omp') continue
 
       const agentDir = join(dirPath, entry.name)
       const agentEntries = await readdir(agentDir, { withFileTypes: true }).catch(() => [])
