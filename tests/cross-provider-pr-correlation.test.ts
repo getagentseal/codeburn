@@ -44,6 +44,14 @@ function project(sessions: SessionSummary[]): ProjectSummary {
 }
 
 describe('provider-neutral PR references', () => {
+  it('extracts distinct GitHub and GitLab URLs through the request number', () => {
+    const hosted = 'https://gitlab.com/group/project/-/merge_requests/42'
+    const nested = 'https://gitlab.example.com:8443/group/subgroup/project/-/merge_requests/42'
+    expect(extractPrUrlsFromText(`See (${nested}), ${hosted}?view=diff and ${A}; again ${nested}#notes.`))
+      .toEqual([A, hosted, nested])
+    expect(extractPrUrlsFromText('Review !42')).toEqual([])
+  })
+
   it('extracts and deduplicates full GitHub PR URLs from any provider text', () => {
     expect(extractPrUrlsFromText(`review ${A}, then ${B}; duplicate ${A}`)).toEqual([A, B])
   })

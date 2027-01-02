@@ -3141,9 +3141,10 @@ async function scanProjectDirs(
           frozePrRefs = true
         }
       }
-      if (turn.prRefs?.length) carriedPrRefs = turn.prRefs
+      const prRefs = cachedTurnPrRefs(turn)
+      if (prRefs.length) carriedPrRefs = prRefs
       if (dateRange && !callsInRange(turn.calls, dateRange)) continue
-      const classified = cachedTurnToClassified(turn, carriedBranch)
+      const classified = cachedTurnToClassified(turn, carriedBranch, prRefs)
       if (cachedFile.canonicalCwd) {
         classified.assistantCalls.forEach((call, i) => {
           const cwd = turnCwds[i]
@@ -3343,8 +3344,9 @@ function summarizeProject(project: string, projectPath: string, sessions: Sessio
 // passes through this boundary. Full URLs only: a bare "#123" is repository-
 // ambiguous and must never silently move spend between repositories.
 const PR_URL_IN_TEXT_RE = /https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/\d+/g
+const MR_URL_IN_TEXT_RE = /https:\/\/[A-Za-z0-9.-]+(?::\d+)?(?:\/[A-Za-z0-9_.-]+){2,}\/-\/merge_requests\/\d+\b/g
 export function extractPrUrlsFromText(text: string): string[] {
-  return [...new Set(text.match(PR_URL_IN_TEXT_RE) ?? [])].sort()
+  return [...new Set([...(text.match(PR_URL_IN_TEXT_RE) ?? []), ...(text.match(MR_URL_IN_TEXT_RE) ?? [])])].sort()
 }
 
 // ── Cache Conversion ───────────────────────────────────────────────────
@@ -3684,6 +3686,12 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
   return apiCall
 }
 
+function cachedTurnPrRefs(turn: CachedTurn): string[] {
+  const explicit = extractPrUrlsFromText(turn.userMessage)
+  if (!turn.prRefs?.length) return explicit
+  return explicit.length ? [...new Set([...turn.prRefs, ...explicit])].sort() : turn.prRefs
+}
+
 // NOT memoizable as it stands, though it looks pure and is the obvious next
 // place to cache: a resident process that reused one derived turn across two
 // parses accumulated state on it and over-reported PR-linked spend. Four places
@@ -3702,9 +3710,8 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
 // turns in order carry the last stored value forward and pass it here, so each
 // reconstructed turn regains the "branch active for this turn" the cache elided —
 // and downstream date/day filtering can slice turns without losing the anchor.
-function cachedTurnToClassified(turn: CachedTurn, resolvedBranch?: string): ClassifiedTurn {
+function cachedTurnToClassified(turn: CachedTurn, resolvedBranch?: string, prRefs = cachedTurnPrRefs(turn)): ClassifiedTurn {
   const branch = turn.gitBranch ?? resolvedBranch
-  const prRefs = turn.prRefs?.length ? turn.prRefs : extractPrUrlsFromText(turn.userMessage)
   const parsed: ParsedTurn = {
     userMessage: turn.userMessage,
     assistantCalls: turn.calls.map(cachedCallToApiCall),
