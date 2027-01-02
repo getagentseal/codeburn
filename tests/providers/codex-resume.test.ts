@@ -212,6 +212,40 @@ describe('codex incremental resume', () => {
     expect(JSON.stringify(resumed)).toBe(JSON.stringify(await parse(coldCache)))
   })
 
+  it('persists byte-identity of missing-cumulative info across a task-boundary resume (#1264)', async () => {
+    const warmCache = join(tmpDir, 'cache-warm-missing-cum')
+    const coldCache = join(tmpDir, 'cache-cold-missing-cum')
+    const started = (timestamp: string) => JSON.stringify({
+      type: 'event_msg', timestamp, payload: { type: 'task_started' },
+    })
+    const tokenCount = (timestamp: string, input: number, output: number) => JSON.stringify({
+      type: 'event_msg', timestamp,
+      payload: { type: 'token_count', info: { last_token_usage: { input_tokens: input, output_tokens: output } } },
+    })
+
+    sessionPath = await writeRollout([
+      meta(),
+      started('2026-04-14T10:01:00Z'),
+      tokenCount('2026-04-14T10:01:05Z', 50, 10),
+      started('2026-04-14T10:02:00Z'),
+    ])
+    expect(await parse(warmCache)).toHaveLength(1)
+
+    await appendFile(sessionPath, [
+      tokenCount('2026-04-14T10:02:05Z', 50, 10),
+      tokenCount('2026-04-14T10:02:06Z', 70, 20),
+    ].join('\n') + '\n')
+
+    readLineCalls.length = 0
+    const resumed = await parse(warmCache)
+    const resumeReads = readLineCalls.filter(c => c.filePath === sessionPath)
+    expect(resumeReads.length).toBeGreaterThan(0)
+    expect(resumeReads.every(c => (c.startByteOffset ?? 0) > 0)).toBe(true)
+    expect(resumed).toHaveLength(2)
+    expect(resumed.map(call => [call.inputTokens, call.outputTokens])).toEqual([[50, 10], [70, 20]])
+    expect(JSON.stringify(resumed)).toBe(JSON.stringify(await parse(coldCache)))
+  })
+
   it('resumes at a task boundary and matches a full re-parse exactly', async () => {
     const warmCache = join(tmpDir, 'cache-warm')
     const coldCache = join(tmpDir, 'cache-cold')
