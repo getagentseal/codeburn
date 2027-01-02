@@ -492,7 +492,7 @@ export function createSqliteSessionParser(
               // per-message pricing in buildAssistantCall. (#1334)
               const outputForCost = billableOutputTokens(config.providerName, sessionTokens.output, sessionTokens.reasoning)
               let costUSD = calculateCost(model, sessionTokens.input, outputForCost, sessionTokens.cacheWrite, sessionTokens.cacheRead, 0)
-              const fallbackCostUSD = recordedCostFallback(model, costUSD, sessionTokens.cost)
+              const fallbackCostUSD = recordedCostFallback(model, costUSD, sessionTokens.cost, config.providerName)
               if (fallbackCostUSD) costUSD = fallbackCostUSD
               yield {
                 provider: config.providerName,

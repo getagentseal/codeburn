@@ -174,12 +174,13 @@ function buildDailyRows(projects: ProjectSummary[], period: string, withCostBasi
 function buildRecordRows(projects: ProjectSummary[], split = false): Row[] {
   const rows: Row[] = []
   const unpricedModels = new Map<string, boolean>()
-  const isUnpriced = (model: string, cost: number): boolean => {
+  const isUnpriced = (model: string, cost: number, provider: string): boolean => {
     if (cost > 0) return false
-    let unpriced = unpricedModels.get(model)
+    const key = `${provider}\0${model}`
+    let unpriced = unpricedModels.get(key)
     if (unpriced === undefined) {
-      unpriced = findUnpricedModels([{ model, calls: 1, cost: 0 }]).length > 0
-      unpricedModels.set(model, unpriced)
+      unpriced = findUnpricedModels([{ model, calls: 1, cost: 0, provider }]).length > 0
+      unpricedModels.set(key, unpriced)
     }
     return unpriced
   }
@@ -210,7 +211,7 @@ function buildRecordRows(projects: ProjectSummary[], split = false): Row[] {
             // always emits the column; JSON drops the undefined ones.
             supplementary: call.supplementaryAccounting ? true : undefined,
             estimated: call.isEstimated ? true : undefined,
-            unpriced: isUnpriced(call.model, call.costUSD) ? true : undefined,
+            unpriced: isUnpriced(call.model, call.costUSD, call.provider) ? true : undefined,
             retained: session.retained ? true : undefined,
             totalOutputTokens: callBillableOutputTokens(call),
             ...(hasPriceDiscounts() ? { listCost: call.listCostUSD !== undefined ? convertCost(call.listCostUSD) : undefined } : {}),

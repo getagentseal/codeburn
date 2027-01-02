@@ -224,7 +224,7 @@ export function aggregateProjectsIntoDays(projects: ProjectSummary[], dateKeyFn:
           // Keyed by the same row key every report uses, so a route sourced
           // from a provider column (Hermes `billing_provider`) survives into
           // the finalized day: the raw id alone cannot carry it. v33.
-          const dayModelKey = modelRowKey(call.model, call.route)
+          const dayModelKey = modelRowKey(call.model, call.route, call.provider)
           const model = ownValue(callDay.models, dayModelKey) ?? {
             calls: 0, cost: 0, savingsUSD: 0,
             inputTokens: 0, outputTokens: 0,
@@ -291,6 +291,7 @@ export function buildPeriodDataFromDays(days: DailyEntry[], label: string): Peri
     outputTokens: number
     cacheReadTokens: number
     cacheWriteTokens: number
+    providers: Set<string>
   }> = Object.create(null)
 
   for (const d of days) {
@@ -307,6 +308,7 @@ export function buildPeriodDataFromDays(days: DailyEntry[], label: string): Peri
       const acc = ownValue(modelTotals, name) ?? {
         calls: 0, cost: 0, savingsUSD: 0,
         inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
+        providers: new Set<string>(),
       }
       acc.calls += m.calls
       acc.cost += m.cost
@@ -315,6 +317,9 @@ export function buildPeriodDataFromDays(days: DailyEntry[], label: string): Peri
       acc.outputTokens += m.outputTokens
       acc.cacheReadTokens += m.cacheReadTokens
       acc.cacheWriteTokens += m.cacheWriteTokens
+      for (const [prov, slice] of Object.entries(d.providers ?? {})) {
+        if (slice.models && Object.hasOwn(slice.models, name)) acc.providers.add(prov)
+      }
       modelTotals[name] = acc
     }
     for (const [cat, c] of Object.entries(d.categories)) {
@@ -343,6 +348,10 @@ export function buildPeriodDataFromDays(days: DailyEntry[], label: string): Peri
       .map(([cat, d]) => ({ name: CATEGORY_LABELS[cat as TaskCategory] ?? cat, rawCategory: cat, ...d })),
     models: Object.entries(modelTotals)
       .sort(([, a], [, b]) => b.cost - a.cost)
-      .map(([name, d]) => ({ name, ...d })),
+      .map(([name, { providers, ...d }]) => ({
+        name,
+        ...d,
+        ...(providers.size === 1 ? { provider: [...providers][0]! } : {}),
+      })),
   }
 }

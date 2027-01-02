@@ -187,7 +187,7 @@ export function extractCohortObservations(
         }
 
         // Unknown ≠ zero: reuse the app's own pricing-gap rules (models.ts).
-        const costKnown = cost > 0 || isExpectedFreeModel(model)
+        const costKnown = cost > 0 || isExpectedFreeModel(model, sessionTool(session))
 
         const acc = cohortFor(model)
         acc.push({

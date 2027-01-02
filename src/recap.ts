@@ -124,7 +124,7 @@ function readSessions(projects: ProjectSummary[], dates: Set<string>) {
     for (const tool of call.tools) if (BASH_TOOLS.has(tool)) commands++
     // Copilot keeps the calls of its helpers in the session that started them.
     const by = call.helperRun ? conversation(`${key}:${call.helperRun}`, true, key) : own
-    by.steps.push({ at: time.getTime(), model: publicModel(modelRowKey(call.model)) })
+    by.steps.push({ at: time.getTime(), model: publicModel(modelRowKey(call.model, call.route, call.provider)) })
   }
 
   for (const project of projects) {

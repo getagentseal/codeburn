@@ -5,7 +5,7 @@ import { createHash } from 'crypto'
 import { performance } from 'node:perf_hooks'
 import { basename, dirname, join, relative, resolve, sep } from 'path'
 import { FS_SCAN_CONCURRENCY, mapWithConcurrency, readSessionLines, readTextHeadSync } from './fs-utils.js'
-import { billableOutputTokens, ownValue, calculateCost, calculateLocalModelSavings, getShortModelName, modelRowKey, pricingModelAt, isProxiedPath, getProxyPathsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getLocalModelSavingsConfigHash, recordedCostFallback, getModelRoute, isStandInPricedAt, speedPriceIsEstimated, promptTokensOf, findUnpricedModels, hasPriceDiscounts } from './models.js'
+import { billableOutputTokens, ownValue, calculateCost, calculateLocalModelSavings, getShortModelName, modelRowKey, pricingModelAt, isProxiedPath, getProxyPathsConfigHash, getModelAliasesConfigHash, getPriceOverridesConfigHash, getLocalModelSavingsConfigHash, recordedCostFallback, getModelRoute, isStandInPricedAt, speedPriceIsEstimated, promptTokensOf, tierPromptTokensOf, findUnpricedModels, hasPriceDiscounts } from './models.js'
 import { callCommands, prTitles } from './pr-signals.js'
 import { resolveSubagentAttribution, sessionIdentity } from './sessions-report.js'
 import { applyCodexSessionNames } from './codex-session-index.js'
@@ -23,6 +23,7 @@ import { keepCachedWarpShares } from './providers/warp.js'
 import { markSeenUsage, sanitize as folderLabel } from './providers/session-message.js'
 import { claudeDesktopSourceId, getClaudeConfigDirs, getDesktopSessionsDirs } from './providers/claude.js'
 import { kimicodeLineageForSource } from './providers/kimicode.js'
+import { qwenPawCachedTurnsNeedReparse, reanchorQwenPawTurns } from './providers/qwenpaw.js'
 import { isSqliteBusyError, isPathBlocked } from './sqlite.js'
 import { clearProviderIssue, recordProviderIssue } from './provider-issues.js'
 import { getCodeburnCacheDir } from './cache-dir.js'
@@ -2295,7 +2296,7 @@ function buildSessionSummary(
       // not distinct requests: no api-call or per-model call weight.
       apiCalls += behavioralCallWeight(call)
 
-      const modelKey = call.provider === 'devin' ? call.model : modelRowKey(call.model, call.route)
+      const modelKey = call.provider === 'devin' ? call.model : modelRowKey(call.model, call.route, call.provider)
       if (!modelBreakdown[modelKey]) {
         modelBreakdown[modelKey] = {
           calls: 0,
@@ -3592,17 +3593,19 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
   // Older Antigravity session shards stored a token-derived price alongside the usage.
   const storedCostUSD = isAntigravity ? undefined : call.costUSD
   // A statusline or background call is a usage delta that can span several requests, so no per-request tier.
+  // An aggregate daily bucket (requestCount > 1) picks its per-request long-context tier
+  // from the average prompt size per request rather than the whole day's sum.
   const isBackground = isBackgroundKey(call.deduplicationKey)
   const tierPromptTokens = isBackground || call.deduplicationKey.startsWith(STATUSLINE_KEY_PREFIX)
     ? 0
-    : promptTokensOf(u.inputTokens, u.cacheCreationInputTokens, u.cacheReadInputTokens, u.cacheCreationOneHourTokens)
+    : tierPromptTokensOf(u.inputTokens, u.cacheCreationInputTokens, u.cacheReadInputTokens, u.cacheCreationOneHourTokens, call.requestCount)
   const priceAt = (applyDiscount: boolean, output = outputForCost) => calculateCost(
     pricingModelAt(modelForCost, call.timestamp), u.inputTokens, output,
     u.cacheCreationInputTokens, u.cacheReadInputTokens,
     u.webSearchRequests, call.speed, u.cacheCreationOneHourTokens, call.provider, applyDiscount, tierPromptTokens,
   )
   const listCostUSD = priceAt(false)
-  const fallbackCostUSD = storedCostUSD === undefined ? recordedCostFallback(call.model, listCostUSD, call.fallbackCostUSD) : undefined
+  const fallbackCostUSD = storedCostUSD === undefined ? recordedCostFallback(call.model, listCostUSD, call.fallbackCostUSD, call.provider) : undefined
   const tokenPriced = storedCostUSD === undefined && fallbackCostUSD === undefined
   const speedEstimated = tokenPriced && speedPriceIsEstimated(pricingModelAt(modelForCost, call.timestamp), call.speed, tierPromptTokens, call.provider)
   const discounted = tokenPriced && hasPriceDiscounts()
@@ -3661,7 +3664,7 @@ export function cachedCallToApiCall(call: CachedCall): ParsedApiCall {
   apiCall.costBasis = call.billing === 'subscription' && storedCostUSD === 0 ? 'included'
     : apiCall.isEstimated ? 'estimated'
     : (storedCostUSD !== undefined && call.provider !== 'devin') || fallbackCostUSD !== undefined ? 'recorded'
-    : apiCall.costUSD === 0 && findUnpricedModels([{ model: modelForCost, calls: 1, cost: 0 }]).length > 0 ? 'unpriced'
+    : apiCall.costUSD === 0 && findUnpricedModels([{ model: modelForCost, calls: 1, cost: 0, provider: call.provider }]).length > 0 ? 'unpriced'
     : 'calculated'
   // A cached Claude call is flagged only for its estimated placeholder output;
   // its input and cache tokens are recorded, so only the output share is estimated.
@@ -4233,6 +4236,11 @@ function cachedFileNeedsProviderReparse(providerName: string, sourcePath: string
   // truncated past it, the dir has to count again.
   if (providerName === 'grok') return cached.turns.length === 0
 
+  // QwenPaw stores local YYYY-MM-DD keys stamped at local noon; if the local
+  // timezone changed since this file was cached, re-parse so cached instants
+  // stay anchored to their ledger date.
+  if (providerName === 'qwenpaw') return qwenPawCachedTurnsNeedReparse(cached.turns)
+
   if (providerName !== 'gemini') return false
 
   return cached.turns.some(turn =>
@@ -4724,9 +4732,11 @@ export async function parseProviderSources(
       unchangedSources.push({ source, cached })
     } else if (!readOnly) {
       changedSources.push({ source, fp })
-    } else if (!dateRange || fp.mtimeMs >= dateRange.start.getTime()) {
+    } else if (!dateRange || providerName === 'qwenpaw' || fp.mtimeMs >= dateRange.start.getTime()) {
       // Read-only with no cache entry at all — see scanProjectDirs. An unchanged
-      // one in months the load left out holds nothing of this range.
+      // one in months the load left out holds nothing of this range. QwenPaw's
+      // single file carries explicit local YYYY-MM-DD keys whose local noon can
+      // sit after the file's UTC mtime, so never mtime-skip it.
       const hidden = cacheHiddenFingerprint(diskCache, providerName, source.path)
       if (!hidden || reconcileFile(fp, { fingerprint: hidden }).action !== 'unchanged') readOnlyUnreadMs = Math.min(readOnlyUnreadMs, fp.mtimeMs)
     }
@@ -4844,7 +4854,7 @@ export async function parseProviderSources(
       process.stderr.write(`codeburn: parse workers unavailable, parsing serially (${err instanceof Error ? err.message : String(err)})\n`)
     }
   }
-  const isInRange = (fp: { mtimeMs: number }): boolean => !dateRange || fp.mtimeMs >= dateRange.start.getTime()
+  const isInRange = (fp: { mtimeMs: number }): boolean => !dateRange || providerName === 'qwenpaw' || fp.mtimeMs >= dateRange.start.getTime()
   const bytesRead = readingProgress(changedSources.filter(({ fp }) => isInRange(fp)).map(({ source, fp }) => [sourceFile(source.path), fp.sizeBytes]))
   const countSource = (path: string, bytes: number | null): void => {
     if (bytesRead.isWorthTelling(sourceFile(path), bytes)) emitScanProgress({ kind: 'tick', provider: providerName, done: 0, total: changedSources.length, bytes: bytesRead.bytes })
@@ -4869,7 +4879,10 @@ export async function parseProviderSources(
   }
   try {
     for (const { source, fp } of counted()) {
-      if (dateRange) {
+      // QwenPaw's single file carries explicit local YYYY-MM-DD calendar keys
+      // whose local noon can fall inside dateRange even when the file's UTC
+      // mtime is earlier (e.g. written in UTC and queried in America/Los_Angeles).
+      if (dateRange && providerName !== 'qwenpaw') {
         if (fp.mtimeMs < dateRange.start.getTime()) {
           dateFloorSkippedProviders.add(providerName)
           continue
@@ -5672,8 +5685,13 @@ export async function parseProviderSources(
     if (kept.length === 0) return null
     return { ...turn, calls: kept, ...(kept[0] !== turn.calls[0] ? { timestamp: kept[0]!.timestamp } : {}) }
   }
-  const servedTurnsOf = (path: string, file: CachedFile): CachedTurn[] =>
-    providerName === 'copilot' && basename(path) === 'events.jsonl' ? groupCopilotJournalTurns(withCliToolNames(file.turns), dateRange) : file.turns
+  const servedTurnsOf = (path: string, file: CachedFile): CachedTurn[] => {
+    if (providerName === 'copilot' && basename(path) === 'events.jsonl') {
+      return groupCopilotJournalTurns(withCliToolNames(file.turns), dateRange)
+    }
+    if (providerName === 'qwenpaw') return reanchorQwenPawTurns(file.turns)
+    return file.turns
+  }
   const serveTurn = (rawTurn: CachedTurn): CachedTurn | null => {
     if (quickdeskMetered?.has(rawTurn.sessionId) && rawTurn.calls.every(c => c.deduplicationKey.startsWith('quickdesk-est:'))) return null
     const own = withoutCopies(rawTurn)
@@ -6303,6 +6321,15 @@ function burstReuse(dateRange: DateRange, sig: string): ProjectSummary[] | null 
   return null
 }
 
+function localTimezoneKey(): string {
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone ?? ''
+  // Include winter/summer local offsets and TZ env so same-process TZ switches
+  // invalidate both exact and burst in-memory memos immediately.
+  const janOffset = new Date(2026, 0, 15, 12, 0, 0, 0).getTimezoneOffset()
+  const julOffset = new Date(2026, 6, 15, 12, 0, 0, 0).getTimezoneOffset()
+  return `${tz}|${process.env['TZ'] ?? ''}|${janOffset}|${julOffset}`
+}
+
 function cacheKey(dateRange: DateRange | undefined, providerFilter: string | undefined, claudeDiscoveryRoots: readonly string[]): string {
   const s = dateRange ? `${dateRange.start.getTime()}:${dateRange.end.getTime()}` : 'none'
   // Key on the effective roots, not only their env inputs: GUI consumers can
@@ -6323,7 +6350,7 @@ function cacheKey(dateRange: DateRange | undefined, providerFilter: string | und
   // background fill that follows it moments later. Absent outside the scope, so
   // every non-cold-start key is byte-identical to what it was.
   const floor = firstPaintFloorMs === null ? '' : `:paint${firstPaintFloorMs}`
-  return `${s}:${providerFilter ?? 'all'}:${claudeRoots}:${getProxyPathsConfigHash()}:${getModelAliasesConfigHash()}:${getPriceOverridesConfigHash()}:${getLocalModelSavingsConfigHash()}${floor}`
+  return `${s}:${providerFilter ?? 'all'}:${claudeRoots}:${getProxyPathsConfigHash()}:${getModelAliasesConfigHash()}:${getPriceOverridesConfigHash()}:${getLocalModelSavingsConfigHash()}:${localTimezoneKey()}${floor}`
 }
 
 export function clearSessionCache(): void {
@@ -8333,10 +8360,13 @@ async function runParseInner(
   // Learn each checkout's repository while its folder still exists.
   for (const p of result) projectOriginKey(p.projectPath)
   if (!readOnly) saveGitOrigins()
-  // A snapshot is an explicitly stale, source-unvalidated view. Publishing it
-  // into either exact-key or burst reuse can suppress the reconciliation that
-  // the mounted dashboard starts immediately afterward for the full TTL.
-  if (!snapshotOnly) {
+  // A snapshot is an explicitly stale, source-unvalidated view, and a pass that
+  // deferred a retryable source (e.g. transient EACCES/EBUSY/SQLITE_BUSY) must
+  // not pin its partial result in either exact-key or burst memos so the next
+  // query can pick up the source as soon as access returns.
+  if (deferredRetryableSource) {
+    sessionCache.delete(key)
+  } else if (!snapshotOnly) {
     if (dateRange) setCachePutMeta({ startMs: dateRange.start.getTime(), endMs: dateRange.end.getTime(), sig: options.burstSig })
     cachePut(key, result, options.parseStartedAt)
   }

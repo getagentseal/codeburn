@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- **QwenPaw support.** CodeBurn reads QwenPaw's daily token usage ledger at `~/.qwenpaw/token_usage.json` and legacy `~/.copaw/token_usage.json` (`QWENPAW_WORKING_DIR`, `COPAW_WORKING_DIR`, and `QWENPAW_TOKEN_USAGE_FILE` overrides honored, plus WSL discovery on Windows). Both current unit-separator rows (`agent_id\x1fprovider_id\x1fmodel_name`) with cache counters and legacy colon rows (`provider_id:model_name`) are parsed, weighted by `call_count`, and priced from tokens with Anthropic cache-separate vs OpenAI-style cache-inclusive normalization. (#1996)
 - **`codeburn recap --scope combined` counts the work on every paired computer.** With "All computers" chosen, the desktop app's recap does the same. Other computers send only their days and models, so tools, edits and hours are left out unless nearly all of the work was on this one. A computer that doesn't answer is named.
 - **The recap stays at hand in the desktop app.** "Play my recap" is at the foot of the side bar, also after the card was closed. Thanks @bounty1342.
 

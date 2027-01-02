@@ -1,5 +1,5 @@
 import { behavioralCallWeight } from './behavioral-weight.js'
-import { billableOutputTokens, billedCostsFor, cacheWriteCostPerToken, fallbackRawModelDisplayName, getModelCosts, getShortModelName, pricingModelAt, sanitizeModelForDisplay, type ModelCosts } from './models.js'
+import { billableOutputTokens, billedCostsFor, cacheWriteCostPerToken, fallbackRawModelDisplayName, getModelCosts, getShortModelName, pricingModelAt, sanitizeModelForDisplay, tierPromptTokensOf, type ModelCosts } from './models.js'
 import { getProvider } from './providers/index.js'
 import { toolOf } from './tools.js'
 import { formatCost, formatTokens } from './format.js'
@@ -120,7 +120,7 @@ export async function aggregateAudit(projects: ProjectSummary[]): Promise<AuditR
           const pricingModel = pricingModelAt(bucket.model, call.timestamp)
           const rates = pricingModel === bucket.model ? bucket.rates : getModelCosts(pricingModel)
           if (rates) {
-            const promptTokens = u.inputTokens + cacheReadForCall + u.cacheCreationInputTokens
+            const promptTokens = tierPromptTokensOf(u.inputTokens, u.cacheCreationInputTokens, cacheReadForCall, 0, call.requestCount)
             const tiered = billedCostsFor(pricingModel, promptTokens, provider) ?? rates
             const outputForCall = billableOutputTokens(bucket.provider, u.outputTokens, u.reasoningTokens)
             bucket.recomputed.input += u.inputTokens * tiered.inputCostPerToken
@@ -150,8 +150,8 @@ export async function aggregateAudit(projects: ProjectSummary[]): Promise<AuditR
     const entry = {
       displayName: p?.displayName ?? name,
       formatModel: p
-        ? (m: string) => sanitizeModelForDisplay(fallbackRawModelDisplayName(p.modelDisplayName(m), m))
-        : (m: string) => sanitizeModelForDisplay(getShortModelName(m)),
+        ? (m: string) => sanitizeModelForDisplay(fallbackRawModelDisplayName(p.modelDisplayName(m), m, name))
+        : (m: string) => sanitizeModelForDisplay(getShortModelName(m, name)),
     }
     providerCache.set(name, entry)
     return entry

@@ -205,6 +205,54 @@ fn amp_data_dirs(value: Option<&str>, default: &Path) -> Vec<PathBuf> {
     }
 }
 
+fn expand_home_path(raw: &str, home: &Path) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed == "~" {
+        return home.to_path_buf();
+    }
+    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+        return home.join(rest);
+    }
+    PathBuf::from(trimmed)
+}
+
+/// Resolves QwenPaw's watched token-usage file path(s), matching `resolveQwenPawUsagePaths`
+/// in `src/providers/qwenpaw.ts`: trims overrides so whitespace-only `QWENPAW_WORKING_DIR`
+/// falls back to `COPAW_WORKING_DIR` and then `[~/.qwenpaw, ~/.copaw]`, expands leading `~`,
+/// lets an absolute `QWENPAW_TOKEN_USAGE_FILE` replace the working dir, and deduplicates.
+fn qwenpaw_usage_paths(
+    home: &Path,
+    working_dir: Option<&str>,
+    copaw_working_dir: Option<&str>,
+    usage_file: Option<&str>,
+) -> Vec<PathBuf> {
+    let file_name = usage_file
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| expand_home_path(value, home))
+        .unwrap_or_else(|| PathBuf::from("token_usage.json"));
+
+    let explicit = working_dir
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or_else(|| copaw_working_dir.map(str::trim).filter(|value| !value.is_empty()))
+        .map(|value| expand_home_path(value, home));
+
+    let dirs = match explicit {
+        Some(dir) => vec![dir],
+        None => vec![home.join(".qwenpaw"), home.join(".copaw")],
+    };
+
+    let mut out: Vec<PathBuf> = Vec::new();
+    for dir in dirs {
+        let candidate = dir.join(&file_name);
+        if !out.contains(&candidate) {
+            out.push(candidate);
+        }
+    }
+    out
+}
+
 /// The roots the CLI discovers sessions under, provider by provider. Every one of them is
 /// either a directory whose entries change when a session is written, or the single file a
 /// provider keeps its history in.
@@ -354,6 +402,20 @@ fn roots() -> Vec<Root> {
     roots.push(leaf(
         env_path("QWEN_DATA_DIR").unwrap_or_else(|| home.join(".qwen").join("projects")),
     ));
+    let qwenpaw_wd = std::env::var_os("QWENPAW_WORKING_DIR")
+        .map(|v| v.to_string_lossy().into_owned());
+    let copaw_wd = std::env::var_os("COPAW_WORKING_DIR")
+        .map(|v| v.to_string_lossy().into_owned());
+    let qwenpaw_file = std::env::var_os("QWENPAW_TOKEN_USAGE_FILE")
+        .map(|v| v.to_string_lossy().into_owned());
+    for usage_path in qwenpaw_usage_paths(
+        &home,
+        qwenpaw_wd.as_deref(),
+        copaw_wd.as_deref(),
+        qwenpaw_file.as_deref(),
+    ) {
+        roots.push(leaf(usage_path));
+    }
     roots.push(leaf(
         env_path("OPENCODE_DATA_DIR").unwrap_or_else(|| xdg_data().join("opencode")),
     ));
@@ -419,6 +481,34 @@ mod tests {
     fn amp_data_dir_only_commas_and_spaces_falls_back_to_default() {
         let default = PathBuf::from("/default/amp");
         assert_eq!(amp_data_dirs(Some(" , , "), &default), vec![default]);
+    }
+
+    #[test]
+    fn qwenpaw_defaults_and_blank_override_fall_back_cleanly() {
+        let home = PathBuf::from("/home/alice");
+        assert_eq!(
+            qwenpaw_usage_paths(&home, None, None, None),
+            vec![
+                home.join(".qwenpaw").join("token_usage.json"),
+                home.join(".copaw").join("token_usage.json"),
+            ]
+        );
+        assert_eq!(
+            qwenpaw_usage_paths(&home, Some("   "), Some(" ~/legacy-copaw "), None),
+            vec![home.join("legacy-copaw").join("token_usage.json")]
+        );
+        assert_eq!(
+            qwenpaw_usage_paths(&home, Some("~/my-qp"), Some("/ignored"), Some("nested/u.json")),
+            vec![home.join("my-qp").join("nested/u.json")]
+        );
+        assert_eq!(
+            qwenpaw_usage_paths(&home, None, None, Some("/shared/usage.json")),
+            vec![PathBuf::from("/shared/usage.json")]
+        );
+        assert_eq!(
+            qwenpaw_usage_paths(&home, None, None, Some("~/custom-usage.json")),
+            vec![home.join("custom-usage.json")]
+        );
     }
 
     #[test]

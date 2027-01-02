@@ -118,7 +118,7 @@ export function comparePrompts(projects: ProjectSummary[], modelA: string, model
       // The rest of a prompt that went on in another folder.
       for (let next = i + 1; session.turns[next]?.projectContinuation && session.turns[next]!.timestamp === turn.timestamp; next++) calls.push(...session.turns[next]!.assistantCalls)
       const cost = calls.reduce((sum, call) => sum + call.costUSD, 0)
-      if (calls.some(hasNoPrice) || (!(cost > 0) && !isExpectedFreeModel(lead))) { held.unpriced++; continue }
+      if (calls.some(hasNoPrice) || (!(cost > 0) && !isExpectedFreeModel(lead, sessionTool(session)))) { held.unpriced++; continue }
       const row = rows[side] ??= { sessionId: session.sessionId, provider: sessionTool(session), project: session.project || project.project, place: spendProjectIdentity(project).label, startedAt: session.firstTimestamp, prompts: 0, cost: 0, estimated: 0 }
       row.prompts++
       const estimated = calls.reduce((sum, call) => sum + (call.isEstimated ? call.estimatedCostUSD ?? call.costUSD : 0), 0)

@@ -239,7 +239,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
             const output = tokenCount(row.output_tokens)
             const model = row.model?.trim() ? row.model : sessionModel
             let costUSD = calculateCost(model, input, output, cacheWrite, cacheRead, 0)
-            const fallbackCostUSD = recordedCostFallback(model, costUSD, row.cost ?? undefined)
+            const fallbackCostUSD = recordedCostFallback(model, costUSD, row.cost ?? undefined, 'goose')
             if (fallbackCostUSD) costUSD = fallbackCostUSD
             const ts = new Date(row.created_timestamp * 1000)
             yield {

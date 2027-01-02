@@ -15,7 +15,7 @@ import { foldParsedLine, readSessionLines, readSessionFileSync } from './fs-util
 import { discoverAllSessions, providerDisplayName } from './providers/index.js'
 import { parseJsonlLine, shouldSkipLine } from './parser.js'
 import type { DateRange, ParsedApiCall, ProjectSummary, SessionSummary } from './types.js'
-import { billableOutputTokens, cacheWriteCostPerToken, calculateCost, getModelCosts, getShortModelName, hasNoPrice, pricingModelAt, type ModelCosts } from './models.js'
+import { billableOutputTokens, cacheWriteCostPerToken, calculateCost, getModelCosts, getShortModelName, hasNoPrice, pricingModelAt, tierPromptTokensOf, type ModelCosts } from './models.js'
 import { formatCost } from './currency.js'
 import { formatTokens } from './format.js'
 import { detectOneHourCacheUnused } from './optimize-one-hour-cache.js'
@@ -4253,11 +4253,18 @@ export function detectLowCacheHitSessions(projects: ProjectSummary[]): WasteFind
 /// long-context tier, as `tieredCostsFor` applies it only to tiered providers.
 function repricedCallUSD(call: ParsedApiCall, speed: ParsedApiCall['speed'], provider: string | undefined): number {
   const u = call.usage
+  const tierPromptTokens = tierPromptTokensOf(
+    u.inputTokens,
+    u.cacheCreationInputTokens,
+    u.cacheReadInputTokens,
+    call.cacheCreationOneHourTokens ?? 0,
+    call.requestCount,
+  )
   return calculateCost(
     pricingModelAt(call.model, call.timestamp), u.inputTokens,
     billableOutputTokens(call.provider, u.outputTokens, u.reasoningTokens),
     u.cacheCreationInputTokens, u.cacheReadInputTokens, u.webSearchRequests,
-    speed, call.cacheCreationOneHourTokens ?? 0, provider,
+    speed, call.cacheCreationOneHourTokens ?? 0, provider, false, tierPromptTokens,
   )
 }
 
@@ -4283,7 +4290,7 @@ export function detectFastModeBackground(projects: ProjectSummary[]): WasteFindi
           if (premium <= 0) continue
           calls++
           premiumUSD += premium
-          models.add(getShortModelName(call.model))
+          models.add(getShortModelName(call.model, call.provider))
         }
       }
     }
@@ -4331,7 +4338,7 @@ export function detectLongContextPremium(projects: ProjectSummary[]): WasteFindi
           premiumUSD += premium
           const key = `${project.projectPath}\0${session.sessionId}`
           sessions.set(key, { project: project.project, sessionId: session.sessionId, usd: (sessions.get(key)?.usd ?? 0) + premium })
-          const name = getShortModelName(call.model)
+          const name = getShortModelName(call.model, call.provider)
           const entry = byModel.get(name) ?? { threshold, calls: 0 }
           entry.calls++
           byModel.set(name, entry)

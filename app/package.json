@@ -249,6 +249,8 @@
               "$HOME/.moldbot/agents",
               "$HOME/.pi/agent/sessions",
               "$HOME/.qwen/projects",
+              "$HOME/.qwenpaw/token_usage.json",
+              "$HOME/.copaw/token_usage.json",
               "$HOME/.quickwork/profiles.json",
               "$HOME/.quickwork/sessions",
               "$HOME/.quickwork/metrics",

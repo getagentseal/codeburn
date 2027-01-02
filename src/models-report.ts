@@ -130,12 +130,12 @@ type CategoryKey = TaskCategory
 /// surface shows one. The id is NOT peeled to its base: `us.anthropic.…`
 /// prices above `anthropic.…` and stays its own row, exactly as before #1450.
 /// Exported for the test that pins the row key, not the id, as the fold.
-export function modelFoldKey(model: string, routeId: string | null): string {
-  return `${resolveCanonicalModelId(model)} ${routeSuffix(model, routeId)}`
+export function modelFoldKey(model: string, routeId: string | null, provider?: string): string {
+  return `${resolveCanonicalModelId(model, provider)} ${routeSuffix(model, routeId)}`
 }
 
 function rowFoldKey(row: Pick<ModelReportRow, 'provider' | 'model' | 'route'>): string {
-  return `${row.provider} ${modelFoldKey(row.model, row.route)}`
+  return `${row.provider} ${modelFoldKey(row.model, row.route, row.provider)}`
 }
 
 /// Provider-first label with the route kept visible. A provider's own table
@@ -143,12 +143,12 @@ function rowFoldKey(row: Pick<ModelReportRow, 'provider' | 'model' | 'route'>): 
 /// door, the door's label is appended the same way modelRowKey does it, so
 /// `models` reads "Sonnet 4.5 (Bedrock)" exactly where the menubar and the
 /// overview do. Without a route the provider label is returned unchanged.
-function routedDisplayName(providerLabel: string, model: string, routeId: string | null): string {
+function routedDisplayName(providerLabel: string, model: string, routeId: string | null, provider?: string): string {
   const suffix = routeSuffix(model, routeId)
   if (!suffix) return providerLabel
   // The provider had no local name for a Bedrock id and echoed it (or the
   // global short name of it): the row key already resolves the base model.
-  if (providerLabel === model || providerLabel === getShortModelName(model)) return modelRowKey(model, routeId)
+  if (providerLabel === model || providerLabel === getShortModelName(model, provider)) return modelRowKey(model, routeId, provider)
   return providerLabel.endsWith(suffix) ? providerLabel : `${providerLabel} ${suffix}`
 }
 
@@ -311,8 +311,8 @@ export async function aggregateModels(projects: ProjectSummary[], opts: Aggregat
     const entry = {
       displayName: p?.displayName ?? name,
       formatModel: p
-        ? (m: string) => sanitizeModelForDisplay(fallbackRawModelDisplayName(p.modelDisplayName(m), m))
-        : (m: string) => sanitizeModelForDisplay(getShortModelName(m)),
+        ? (m: string) => sanitizeModelForDisplay(fallbackRawModelDisplayName(p.modelDisplayName(m), m, name))
+        : (m: string) => sanitizeModelForDisplay(getShortModelName(m, name)),
     }
     providerCache.set(name, entry)
     return entry
@@ -335,8 +335,8 @@ export async function aggregateModels(projects: ProjectSummary[], opts: Aggregat
     // route is the persisted one when the provider recorded it, else what the
     // id's shape names.
     const routeId = getRouteById(bucket.route)?.id ?? getModelRoute(bucket.model)?.id ?? null
-    const modelDisplayName = sanitizeModelForDisplay(routedDisplayName(meta.formatModel(bucket.model), bucket.model, routeId))
-    const canonicalId = modelFoldKey(bucket.model, routeId)
+    const modelDisplayName = sanitizeModelForDisplay(routedDisplayName(meta.formatModel(bucket.model), bucket.model, routeId, bucket.provider))
+    const canonicalId = modelFoldKey(bucket.model, routeId, bucket.provider)
     const tool = toolOf(bucket.provider)
     const resolvedKey = bucketKey(tool, canonicalId, null, bucket.category, bucket.agentType)
     const foldKey = `${tool} ${canonicalId}`

@@ -115,6 +115,19 @@ enum UsageDataChangeGuard {
         add(path(homeDirectory, ".pi", "agent", "sessions"), scanFirstLevelDirectories: false)
         add(path(homeDirectory, ".omp", "agent", "sessions"), scanFirstLevelDirectories: false)
         add(expand(environment["QWEN_DATA_DIR"] ?? path(homeDirectory, ".qwen", "projects"), homeDirectory: homeDirectory), scanFirstLevelDirectories: false)
+        let qwenPawUsageFile = {
+            let raw = (environment["QWENPAW_TOKEN_USAGE_FILE"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return raw.isEmpty ? "token_usage.json" : expand(raw, homeDirectory: homeDirectory)
+        }()
+        let qwenPawExplicit = [environment["QWENPAW_WORKING_DIR"], environment["COPAW_WORKING_DIR"]]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty })
+        let qwenPawRoots = qwenPawExplicit.map { [expand($0, homeDirectory: homeDirectory)] }
+            ?? [path(homeDirectory, ".qwenpaw"), path(homeDirectory, ".copaw")]
+        for qwenPawRoot in qwenPawRoots {
+            let usagePath = qwenPawUsageFile.hasPrefix("/") ? qwenPawUsageFile : path(qwenPawRoot, qwenPawUsageFile)
+            add(usagePath, scanFirstLevelDirectories: false)
+        }
         let grokHome = expand(environment["GROK_HOME"] ?? path(homeDirectory, ".grok"), homeDirectory: homeDirectory)
         add(path(grokHome, "sessions"), scanFirstLevelDirectories: false)
         add(expand(environment["ZS_DATA_DIR"] ?? path(applicationSupport, "zerostack"), homeDirectory: homeDirectory), scanFirstLevelDirectories: false)

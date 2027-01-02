@@ -23,7 +23,7 @@ function rate(num: number, den: number): number | null {
 }
 
 function modelKey(call: ParsedApiCall): string {
-  return call.provider === 'devin' ? call.model : modelRowKey(call.model, call.route)
+  return call.provider === 'devin' ? call.model : modelRowKey(call.model, call.route, call.provider)
 }
 
 /// Every turn with edits, with the model it is filed under and what it cost.

@@ -235,7 +235,7 @@ function callsOf({ projects, liveProject }: OverviewPeriod, accountOf?: Breakdow
         for (const call of turn.assistantCalls) {
           const own = Date.parse(call.timestamp)
           const { day, hour } = when(Number.isNaN(own) ? Date.parse(turn.timestamp || session.firstTimestamp) || 0 : own)
-          list.push({ day, hour: call.provider === AGGREGATE_ONLY_PROVIDER ? null : hour, cost: call.costUSD, estimated: call.isEstimated ? call.estimatedCostUSD ?? call.costUSD : 0, tokens: callTokens(call), model: modelRowKey(call.model, call.route), tool: toolOf(call.provider), project, category: turn.category, branch, folder, account, source: call, turn, session })
+          list.push({ day, hour: call.provider === AGGREGATE_ONLY_PROVIDER ? null : hour, cost: call.costUSD, estimated: call.isEstimated ? call.estimatedCostUSD ?? call.costUSD : 0, tokens: callTokens(call), model: modelRowKey(call.model, call.route, call.provider), tool: toolOf(call.provider), project, category: turn.category, branch, folder, account, source: call, turn, session })
         }
       }
     }
@@ -364,7 +364,14 @@ function splitUp(period: OverviewPeriod, calls: Call[], liveDays: DailyEntry[], 
     sums[at]!.cost += day.cost
     sums[at]!.tokens += rich ? dayTokens(rich) : 0
     // What a day holds without a model is the row without a name.
-    for (const [raw, m] of Object.entries(rich?.models ?? {})) if (raw !== CARRIED_MODEL_NAME) splits.model.add(modelRowKey(raw), modelRowKey(raw), at, m.cost, dayTokens(m))
+    for (const [raw, m] of Object.entries(rich?.models ?? {})) {
+      if (raw === CARRIED_MODEL_NAME) continue
+      const owners = Object.entries(rich?.providers ?? {})
+        .filter(([, slice]) => slice.models && Object.hasOwn(slice.models, raw))
+        .map(([prov]) => prov)
+      const label = modelRowKey(raw, undefined, owners.length === 1 ? owners[0] : undefined)
+      splits.model.add(label, label, at, m.cost, dayTokens(m))
+    }
     const work = known.get(day.date)!, stored = Object.entries(day.categories).map(([raw, c]): [string, number] => [raw, c.cost])
     if (day.date !== next) late = new Map()
     next = shiftDay(day.date, 1)
@@ -481,12 +488,12 @@ function perModel(period: OverviewPeriod): OverviewBlock['models'] {
     for (const turn of session.turns) {
       let cost = 0
       for (const call of turn.assistantCalls) {
-        const model = of(modelRowKey(call.model, call.route))
+        const model = of(modelRowKey(call.model, call.route, call.provider))
         model.cost += call.costUSD
         model.work.set(turn.category, (model.work.get(turn.category) ?? 0) + call.costUSD)
         cost += call.costUSD
       }
-      const lead = turn.assistantCalls.map(call => modelRowKey(call.model, call.route)).find(name => name !== '<synthetic>')
+      const lead = turn.assistantCalls.map(call => modelRowKey(call.model, call.route, call.provider)).find(name => name !== '<synthetic>')
       if (!lead) continue
       const model = of(lead)
       if (!helper) model.promptCost += cost

@@ -731,7 +731,7 @@ function buildJsonReport(projects: ProjectSummary[], period: string, periodKey: 
     ...(p.checkouts ? { checkouts: p.checkouts.map(c => ({ path: c.id, cost: convertCost(c.cost), ...(c.matchedByFolderName ? { matchedByFolderName: true } : {}) })), checkoutCount: p.checkoutCount } : {}),
   }))
 
-  const modelMap: Record<string, { calls: number; cost: number; savings: number; estimatedCost: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; baselineModel: string }> = Object.create(null)
+  const modelMap: Record<string, { calls: number; cost: number; savings: number; estimatedCost: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; baselineModel: string; providers: Set<string> }> = Object.create(null)
   const modelEfficiency = aggregateModelEfficiency(projects), modelTotals = aggregateModelTotals(projects)
   // Same durable day set as the headline and `daily`, so the rows sum to it:
   // days whose transcripts have expired keep their models, and the pre-v14 ones
@@ -741,8 +741,8 @@ function buildJsonReport(projects: ProjectSummary[], period: string, periodKey: 
     // Day rows key by the raw provider id on days written before v33; resolve
     // to the display name the same way buildTopModels does, so ids that
     // collapse to one model land in one row.
-    const name = modelRowKey(m.name)
-    const acc = ownValue(modelMap, name) ?? (modelMap[name] = { calls: 0, cost: 0, savings: 0, estimatedCost: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, baselineModel: '' })
+    const name = modelRowKey(m.name, undefined, m.provider)
+    const acc = ownValue(modelMap, name) ?? (modelMap[name] = { calls: 0, cost: 0, savings: 0, estimatedCost: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, baselineModel: '', providers: new Set<string>() })
     acc.calls += m.calls
     acc.cost += m.cost
     acc.savings += m.savingsUSD ?? 0
@@ -751,6 +751,7 @@ function buildJsonReport(projects: ProjectSummary[], period: string, periodKey: 
     acc.outputTokens += m.outputTokens ?? 0
     acc.cacheReadTokens += m.cacheReadTokens ?? 0
     acc.cacheWriteTokens += m.cacheWriteTokens ?? 0
+    acc.providers.add(m.provider ?? '')
   }
   // Pull the active baseline model name out of the savings config so the
   // report can show what the local calls were mapped against without
@@ -775,7 +776,7 @@ function buildJsonReport(projects: ProjectSummary[], period: string, periodKey: 
   }
   const models = Object.entries(modelMap)
     .sort(([, a], [, b]) => (b.cost + b.savings) - (a.cost + a.savings))
-    .map(([name, { cost, savings, estimatedCost, baselineModel, ...rest }]) => {
+    .map(([name, { cost, savings, estimatedCost, baselineModel, providers: _providers, ...rest }]) => {
       const efficiency = modelEfficiency.get(name)
       return {
         name,
@@ -933,6 +934,7 @@ function buildJsonReport(projects: ProjectSummary[], period: string, periodKey: 
       calls: d.calls,
       cost: d.cost,
       tokens: d.inputTokens + d.outputTokens + d.cacheReadTokens + d.cacheWriteTokens,
+      provider: d.providers.size === 1 ? ([...d.providers][0] || undefined) : undefined,
     }))),
     activities,
     tools: sortedMap(toolMap),
@@ -3200,18 +3202,25 @@ program
     // the count needs the set folded per model first.
     let droppedUnpriced: ReturnType<typeof findUnpricedModels> = []
     if (!explicitMinCost && floor !== undefined) {
-      const perModel = new Map<string, { model: string; calls: number; cost: number; tokens: number }>()
+      const perModel = new Map<string, { model: string; calls: number; cost: number; tokens: number; providers: Set<string> }>()
       for (const r of all) {
         // Here floor is always the implicit default: the guard above excludes
         // --unpriced, a route/billing filter, and an explicit --min-cost.
         if (r.costUSD >= floor! || r.savingsUSD >= floor!) continue
-        const agg = perModel.get(r.model) ?? { model: r.model, calls: 0, cost: 0, tokens: 0 }
+        const agg = perModel.get(r.model) ?? { model: r.model, calls: 0, cost: 0, tokens: 0, providers: new Set<string>() }
         agg.calls += r.calls
         agg.cost += r.costUSD
         agg.tokens += r.totalTokens
+        agg.providers.add(r.provider)
         perModel.set(r.model, agg)
       }
-      droppedUnpriced = findUnpricedModels(perModel.values())
+      droppedUnpriced = findUnpricedModels([...perModel.values()].map(m => ({
+        model: m.model,
+        calls: m.calls,
+        cost: m.cost,
+        tokens: m.tokens,
+        provider: m.providers.size === 1 ? [...m.providers][0] : undefined,
+      })))
     }
     const unpricedLine = droppedUnpriced.length > 0
       ? `${droppedUnpriced.length} more model${droppedUnpriced.length === 1 ? '' : 's'} price${droppedUnpriced.length === 1 ? 's' : ''} at $0 (${formatTokens(droppedUnpriced.reduce((sum, u) => sum + u.tokens, 0))} tok) — codeburn models --unpriced to see them`
@@ -3222,6 +3231,7 @@ program
         calls: row.calls,
         cost: row.costUSD,
         tokens: row.totalTokens,
+        provider: row.provider,
       })))
       const unpricedRank = new Map<string, number>()
       for (const [rank, usage] of unpriced.entries()) {

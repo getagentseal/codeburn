@@ -143,9 +143,9 @@ export function aggregateModelTaskTurns(projects: ProjectSummary[]): ModelTaskTu
     for (const session of project.sessions) {
       for (const turn of session.turns) {
         if (!isBehavioralTurn(turn)) continue
-        const primary = turn.assistantCalls.find(call => getShortModelName(call.model) !== SYNTHETIC_MODEL_NAME)
+        const primary = turn.assistantCalls.find(call => getShortModelName(call.model, call.provider) !== SYNTHETIC_MODEL_NAME)
         if (!primary) continue
-        const model = modelRowKey(primary.model, primary.route)
+        const model = modelRowKey(primary.model, primary.route, primary.provider)
         const category = CATEGORY_LABELS[turn.category] ?? turn.category
         const key = `${model}\u0000${category}`
         let row = rows.get(key)

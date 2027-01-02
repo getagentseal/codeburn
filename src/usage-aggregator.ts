@@ -140,6 +140,7 @@ export function buildPeriodData(label: string, projects: ProjectSummary[]): Peri
     outputTokens: number
     cacheReadTokens: number
     cacheWriteTokens: number
+    providers: Set<string>
   }> = Object.create(null)
   let inputTokens = 0, outputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0
 
@@ -166,8 +167,9 @@ export function buildPeriodData(label: string, projects: ProjectSummary[]): Peri
       catTotals[cat].editTurns += d.editTurns
       catTotals[cat].oneShotTurns += d.oneShotTurns
     }
+    const sessProvider = inferSessionProvider(sess)
     for (const [model, d] of Object.entries(sess.modelBreakdown)) {
-      if (!Object.hasOwn(modelTotals, model)) modelTotals[model] = { calls: 0, cost: 0, savingsUSD: 0, estimatedCostUSD: 0, tokens: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
+      if (!Object.hasOwn(modelTotals, model)) modelTotals[model] = { calls: 0, cost: 0, savingsUSD: 0, estimatedCostUSD: 0, tokens: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, providers: new Set<string>() }
       const acc = modelTotals[model]
       acc.calls += d.calls
       acc.cost += d.costUSD
@@ -175,16 +177,19 @@ export function buildPeriodData(label: string, projects: ProjectSummary[]): Peri
       acc.estimatedCostUSD += d.estimatedCostUSD ?? 0
       acc.tokens += d.tokens.inputTokens + d.tokens.outputTokens + d.tokens.cacheReadInputTokens + d.tokens.cacheCreationInputTokens
       acc.inputTokens += d.tokens.inputTokens
-      acc.outputTokens += ownValue(sessionModelOut, model) ?? billableOutputTokens(inferSessionProvider(sess), d.tokens.outputTokens, d.tokens.reasoningTokens)
+      acc.outputTokens += ownValue(sessionModelOut, model) ?? billableOutputTokens(sessProvider, d.tokens.outputTokens, d.tokens.reasoningTokens)
       acc.cacheReadTokens += d.tokens.cacheReadInputTokens
       acc.cacheWriteTokens += d.tokens.cacheCreationInputTokens
+      acc.providers.add(sessProvider)
     }
   }
 
+  const singleProviderOf = (providers: ReadonlySet<string>): string | undefined =>
+    providers.size === 1 ? [...providers][0] : undefined
   const unpricedModels = findUnpricedModels(Object.entries(modelTotals)
-    .map(([model, d]) => ({ model, calls: d.calls, cost: d.cost, tokens: d.tokens })))
+    .map(([model, d]) => ({ model, calls: d.calls, cost: d.cost, tokens: d.tokens, provider: singleProviderOf(d.providers) })))
   const costBearingCalls = Object.entries(modelTotals)
-    .reduce((s, [model, d]) => s + (model === '<synthetic>' || isExpectedFreeModel(model) ? 0 : d.calls), 0)
+    .reduce((s, [model, d]) => s + (model === '<synthetic>' || isExpectedFreeModel(model, singleProviderOf(d.providers)) ? 0 : d.calls), 0)
   const unpricedCalls = unpricedModels.reduce((s, m) => s + m.calls, 0)
   const corrections = scanUserCorrections(projects)
 
@@ -203,17 +208,21 @@ export function buildPeriodData(label: string, projects: ProjectSummary[]): Peri
       .map(([cat, d]) => ({ name: CATEGORY_LABELS[cat as TaskCategory] ?? cat, rawCategory: cat, ...d })),
     models: Object.entries(modelTotals)
       .sort(([, a], [, b]) => b.cost - a.cost)
-      .map(([name, d]) => ({
-        name,
-        calls: d.calls,
-        cost: d.cost,
-        savingsUSD: d.savingsUSD,
-        estimatedCostUSD: d.estimatedCostUSD,
-        inputTokens: d.inputTokens,
-        outputTokens: d.outputTokens,
-        cacheReadTokens: d.cacheReadTokens,
-        cacheWriteTokens: d.cacheWriteTokens,
-      })),
+      .map(([name, d]) => {
+        const provider = singleProviderOf(d.providers)
+        return {
+          name,
+          ...(provider ? { provider } : {}),
+          calls: d.calls,
+          cost: d.cost,
+          savingsUSD: d.savingsUSD,
+          estimatedCostUSD: d.estimatedCostUSD,
+          inputTokens: d.inputTokens,
+          outputTokens: d.outputTokens,
+          cacheReadTokens: d.cacheReadTokens,
+          cacheWriteTokens: d.cacheWriteTokens,
+        }
+      }),
     unpricedModels,
     workflow: {
       corrections: corrections.corrections,
@@ -429,7 +438,10 @@ export async function claudeConfigProjects(range: DateRange, sourceId: string): 
 /// it or with `codeburn models` about what counts as one model (#1239). Raw
 /// ids that collapse into one row are kept as `rawModels` so a cached vs
 /// uncached route stays visible.
-export function mergeDayModelsByDisplayName(models: DailyEntry['models']): Array<{
+export function mergeDayModelsByDisplayName(
+  models: DailyEntry['models'],
+  providers?: DailyEntry['providers'],
+): Array<{
   name: string
   cost: number
   savingsUSD: number
@@ -441,7 +453,14 @@ export function mergeDayModelsByDisplayName(models: DailyEntry['models']): Array
   const merged = new Map<string, { cost: number; savingsUSD: number; calls: number; inputTokens: number; outputTokens: number; rawModels: string[] }>()
   for (const [raw, m] of Object.entries(models)) {
     if (raw === '<synthetic>') continue
-    const name = modelRowKey(raw)
+    let onlyProvider: string | undefined
+    if (providers) {
+      const owners = Object.entries(providers)
+        .filter(([, slice]) => slice.models && Object.hasOwn(slice.models, raw))
+        .map(([prov]) => prov)
+      if (owners.length === 1) onlyProvider = owners[0]
+    }
+    const name = modelRowKey(raw, undefined, onlyProvider)
     const acc = merged.get(name) ?? { cost: 0, savingsUSD: 0, calls: 0, inputTokens: 0, outputTokens: 0, rawModels: [] }
     acc.cost += m.cost
     acc.savingsUSD += m.savingsUSD ?? 0
@@ -456,7 +475,7 @@ export function mergeDayModelsByDisplayName(models: DailyEntry['models']): Array
 
 function dailyEntriesToHistory(days: ReturnType<typeof aggregateProjectsIntoDays>): MenubarPayload['history']['daily'] {
   return days.map(d => {
-    const topModels = mergeDayModelsByDisplayName(d.models)
+    const topModels = mergeDayModelsByDisplayName(d.models, d.providers)
       .sort((a, b) => b.cost - a.cost)
       .slice(0, 5)
       .map(m => ({
@@ -1893,7 +1912,13 @@ async function overviewBlock(o: {
   buildPayloadProjects([], everyDay, o.home, [], ever)
   const used = (split: keyof typeof firstUse, id: string, day: string): void => { if (day < (firstUse[split].get(id) ?? '~')) firstUse[split].set(id, day) }
   for (const day of everyDay) {
-    for (const [raw, m] of Object.entries(day.models)) if (m.calls || m.cost) used('model', modelRowKey(raw), day.date)
+    for (const [raw, m] of Object.entries(day.models)) {
+      if (!m.calls && !m.cost) continue
+      const owners = Object.entries(day.providers)
+        .filter(([, slice]) => slice.models && Object.hasOwn(slice.models, raw))
+        .map(([prov]) => prov)
+      used('model', modelRowKey(raw, undefined, owners.length === 1 ? owners[0] : undefined), day.date)
+    }
     for (const [raw, slice] of Object.entries(day.providers)) if (slice.calls || slice.cost) used('tool', toolOf(raw), day.date)
     for (const [raw, kind] of Object.entries(day.categories)) if (kind.turns || kind.cost) used('work', raw, day.date)
     for (const [key, stats] of Object.entries(day.projects ?? {})) {
@@ -2323,7 +2348,7 @@ export async function buildMenubarPayloadForRange(periodInfo: PeriodInfo, opts: 
         const callWeight = behavioralCallWeight(call)
         totalSavings += call.savingsUSD
         totalSavingsCalls += callWeight
-        const modelKey = modelRowKey(call.model, call.route)
+        const modelKey = modelRowKey(call.model, call.route, call.provider)
         const acc = savingsByModel.get(modelKey) ?? { calls: 0, actualUSD: 0, savingsUSD: 0, baselineModel: call.savingsBaselineModel ?? '', inputTokens: 0, outputTokens: 0 }
         acc.calls += callWeight
         acc.actualUSD += call.costUSD

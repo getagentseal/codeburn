@@ -64,6 +64,7 @@ export const PROVIDER_ENV_VARS: Record<string, string[]> = {
   'mistral-vibe': ['VIBE_HOME'],
   mux: ['MUX_ROOT', 'CODEBURN_MUX_DIR'],
   qwen: ['QWEN_DATA_DIR'],
+  qwenpaw: ['QWENPAW_WORKING_DIR', 'COPAW_WORKING_DIR', 'QWENPAW_TOKEN_USAGE_FILE'],
   'ibm-bob': ['XDG_CONFIG_HOME', 'APPDATA'],
   quickdesk: ['QUICKWORK_HOME'],
   kimicode: ['KIMI_CODE_HOME'],

@@ -69,7 +69,7 @@ const textOf = new WeakMap<WhyStep, StepText>()
 const known = (s: WhyStep | undefined) => (s && timesOf.get(s)) ?? { start: false, end: false }
 
 const ms = (iso: string) => Date.parse(iso)
-export const shortModels = (calls: ParsedApiCall[]) => [...new Set(calls.map(c => getShortModelName(c.model)))]
+export const shortModels = (calls: ParsedApiCall[]) => [...new Set(calls.map(c => getShortModelName(c.model, c.provider)))]
 const costOf = (calls: ParsedApiCall[]) => calls.reduce((s, c) => s + c.costUSD, 0)
 // The secret patterns start at a word boundary, which an underscore hides, so
 // each part of an `mcp__server__tool` name is checked on its own as well.
@@ -119,7 +119,7 @@ function callSteps(calls: ParsedApiCall[], start: number, { priced, texts }: Pic
     const parent = steps.length
     const ended = c.generationMs !== undefined && start + at + c.generationMs <= limit
     const model: WhyStep = {
-      kind: 'model', start: at, end: at + (ended ? c.generationMs! : 0), model: getShortModelName(c.model), cost: c.costUSD,
+      kind: 'model', start: at, end: at + (ended ? c.generationMs! : 0), model: getShortModelName(c.model, c.provider), cost: c.costUSD,
       ...(c.costBasis && c.costBasis !== 'calculated' ? { basis: c.costBasis } : {}), parts: partsOf(priced(c)),
       startedBy: j === 0 ? 'prompt' : calls[j - 1]!.tools.length > 0 ? 'tool' : 'message',
       tokens: { input: u.inputTokens, output: u.outputTokens, cacheRead: u.cacheReadInputTokens, cacheWrite: u.cacheCreationInputTokens },
@@ -259,7 +259,7 @@ export function storedSessionWhy(session: SessionSummary, opts: StoredViewOption
   const helperCost = turns.reduce((s, t) => s + t.helperCost, 0)
   const med = median(turns.map(t => t.cost))
   const byModel = new Map<string, number>()
-  for (const c of calls) byModel.set(getShortModelName(c.model), (byModel.get(getShortModelName(c.model)) ?? 0) + c.costUSD)
+  for (const c of calls) byModel.set(getShortModelName(c.model, c.provider), (byModel.get(getShortModelName(c.model, c.provider)) ?? 0) + c.costUSD)
   const pastes = new Map(session.turns.flatMap((t, i) => {
     const chars = opts.notes?.(t).pastedChars
     return chars ? [[ms(turns[i]!.ts), chars] as const] : []

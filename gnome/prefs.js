@@ -20,6 +20,7 @@ const PROVIDERS = [
   { id: 'opencode', label: 'OpenCode' },
   { id: 'pi', label: 'Pi' },
   { id: 'qwen', label: 'Qwen' },
+  { id: 'qwenpaw', label: 'QwenPaw' },
   { id: 'antigravity', label: 'Antigravity' },
 ];
 

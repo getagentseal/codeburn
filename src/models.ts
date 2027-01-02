@@ -1286,10 +1286,10 @@ function getCanonicalName(model: string): string {
 /// prefix matches in SHORT_NAMES must not fold distinct SKUs into one row.
 /// Path-form ids (`accounts/fireworks/models/<slug>`, `cline-pass/<slug>`)
 /// peel to the leaf so they share a bucket with the bare slug.
-export function resolveCanonicalModelId(model: string): string {
+export function resolveCanonicalModelId(model: string, provider?: string): string {
   const viaUser = Object.hasOwn(userAliases, model) ? userAliases[model]! : model
   const aliased = resolveAlias(getCanonicalName(viaUser))
-  if (!aliased.includes('/')) return aliased
+  if (!aliased.includes('/') || isQwenPawLocalModel(aliased, provider)) return aliased
   const leaf = aliased.slice(aliased.lastIndexOf('/') + 1)
   if (!leaf) return aliased
   return resolveAlias(getCanonicalName(leaf))
@@ -1316,6 +1316,15 @@ const EXTRA_NAMESPACES = [
 // Local runners. Their catalog rows are $0 stubs, so an unlisted local tag must
 // not strip down to a priced cloud row and invent spend (#968).
 const LOCAL_NAMESPACES = ['ollama']
+
+// QwenPaw's own local-runner prefix (`qwenpaw-local/ollama/<model>`,
+// `qwenpaw-local/lmstudio/<model>`, `qwenpaw-local/<model>`). Gated strictly
+// on `provider === 'qwenpaw'` provenance so an arbitrary custom model id of
+// the same spelling in another provider (e.g. OpenCode) never inherits
+// QwenPaw's local-free or display/canonical rules.
+function isQwenPawLocalModel(model: string, provider?: string): boolean {
+  return provider === 'qwenpaw' && model.toLowerCase().startsWith('qwenpaw-local/')
+}
 
 let knownNamespaces: Set<string> | null = null
 
@@ -1699,7 +1708,7 @@ const warnedUnknownModels = new Set<string>()
 /// LM Studio loads, etc. are billed locally and don't have public pricing.
 /// Users still get $0 in cost reports for them (correct — local inference is
 /// effectively free); the warning was just noise.
-function looksLikeLocalModel(model: string): boolean {
+function looksLikeLocalModel(model: string, provider?: string): boolean {
   const name = stripThinkingTag(model)
   // Bedrock foundation-model ids end in a `-[v]<major>:<minor>` version
   // (`anthropic.claude-haiku-4-5-20251001-v1:0`, `openai.gpt-oss-120b-1:0`).
@@ -1712,6 +1721,10 @@ function looksLikeLocalModel(model: string): boolean {
   // they are metered Bedrock, not local: an unpriced one must reach the
   // unpriced list rather than be hidden as free local inference.
   if (/^arn:aws:bedrock:/i.test(name)) return false
+  // QwenPaw local-runner models (`qwenpaw-local/...`) run locally at $0 when
+  // originating from QwenPaw, unless the user attaches an explicit price
+  // override or priced model alias.
+  if (isQwenPawLocalModel(name, provider)) return true
   // Ollama and LM Studio tags include `:tag` (e.g. qwen3.6:35b-a3b-bf16).
   if (name.includes(':') && !name.startsWith('http')) return true
   // GGUF / quantized fingerprints commonly seen in local inference.
@@ -1779,10 +1792,15 @@ function ownExactPriceOverride(model: string): ModelCosts | null {
 /// models an exact zero-rate user override declares free. Used to keep their
 /// calls out of the pricing-coverage denominator — otherwise a 95%-ollama
 /// user reads high coverage while every genuinely cost-bearing call is unpriced.
-export function isExpectedFreeModel(model: string): boolean {
-  if (looksLikeLocalModel(model)) return true
-  if (getLocalSavingsBaseline(model)) return true
+export function isExpectedFreeModel(model: string, provider?: string): boolean {
   const costs = getModelCosts(model)
+  if (isQwenPawLocalModel(model, provider)) {
+    // Respect explicit user priceOverrides / priced modelAliases so billed
+    // local-runner overrides stay in the cost-coverage denominator.
+    return !(costs && hasBillableRate(costs))
+  }
+  if (looksLikeLocalModel(model, provider)) return true
+  if (getLocalSavingsBaseline(model)) return true
   // A builtin/user alias can still attach a billable rate to a subscription
   // SKU (warp-auto-* today). Those calls are priced, so they stay in the
   // coverage denominator. Only the $0 / no-rate case is expected-free.
@@ -1793,12 +1811,12 @@ export function isExpectedFreeModel(model: string): boolean {
 
 /// The cost a tool recorded for a call CodeBurn prices at $0, unless $0 is the
 /// declared price (local, local-savings, flat-rate, zero-rate override).
-export function recordedCostFallback(model: string, costUSD: number, recorded: number | undefined): number | undefined {
-  return costUSD === 0 && typeof recorded === 'number' && recorded > 0 && !isExpectedFreeModel(model) ? recorded : undefined
+export function recordedCostFallback(model: string, costUSD: number, recorded: number | undefined, provider?: string): number | undefined {
+  return costUSD === 0 && typeof recorded === 'number' && recorded > 0 && !isExpectedFreeModel(model, provider) ? recorded : undefined
 }
 
 export function findUnpricedModels(
-  rows: Iterable<{ model: string; calls: number; cost: number; tokens?: number }>,
+  rows: Iterable<{ model: string; calls: number; cost: number; tokens?: number; provider?: string }>,
 ): UnpricedModelUsage[] {
   const out: UnpricedModelUsage[] = []
   for (const row of rows) {
@@ -1807,7 +1825,7 @@ export function findUnpricedModels(
     if (!model || model === '<synthetic>') continue
     if (row.calls <= 0 && tokens <= 0) continue
     if (row.cost > 0) continue
-    if (looksLikeLocalModel(model)) continue
+    if (looksLikeLocalModel(model, row.provider)) continue
     if (getLocalSavingsBaseline(model)) continue
     if (isFlatRateModel(model)) continue
     const costs = getModelCosts(model)
@@ -1820,15 +1838,15 @@ export function findUnpricedModels(
 }
 
 /// Whether a call cost nothing because nobody knows its price. A free local model has one, zero.
-export const hasNoPrice = ({ model, costUSD }: { model: string; costUSD: number }): boolean => !(costUSD > 0) && findUnpricedModels([{ model, calls: 1, cost: 0 }]).length > 0
+export const hasNoPrice = ({ model, costUSD, provider }: { model: string; costUSD: number; provider?: string }): boolean => !(costUSD > 0) && findUnpricedModels([{ model, calls: 1, cost: 0, provider }]).length > 0
 
-function shouldWarnAboutUnknownModel(name: string): boolean {
+function shouldWarnAboutUnknownModel(name: string, provider?: string): boolean {
   if (!name || name === '<synthetic>') return false
   if (warnedUnknownModels.has(name)) return false
   // Suppress for local/quantized models — the "update codeburn" hint is
   // actively misleading there. Users who need cost visibility for local
   // inference can still set an alias via `codeburn model-alias`.
-  if (looksLikeLocalModel(name)) return false
+  if (looksLikeLocalModel(name, provider)) return false
   if (isFlatRateModel(name)) return false
   // The warning fired on every CLI invocation (including the default
   // dashboard) which made first launches look broken — three "no pricing
@@ -1867,6 +1885,23 @@ export function promptTokensOf(inputTokens: number, cacheCreationTokens: number,
   return safe(inputTokens) + safe(cacheReadTokens) + Math.max(safe(cacheCreationTokens), safe(oneHourCacheCreationTokens))
 }
 
+/// Per-request average prompt size for long-context tier selection.
+/// Aggregate calls (`requestCount > 1`, e.g. daily token buckets) divide their
+/// combined prompt tokens by `Math.floor(requestCount)` so summing many normal
+/// requests does not trip per-request long-context pricing tiers.
+export function tierPromptTokensOf(
+  inputTokens: number,
+  cacheCreationTokens: number,
+  cacheReadTokens: number,
+  oneHourCacheCreationTokens = 0,
+  requestCount?: number,
+): number {
+  const aggregateCount = requestCount != null && Number.isFinite(requestCount) && requestCount > 1
+    ? Math.floor(requestCount)
+    : 1
+  return promptTokensOf(inputTokens, cacheCreationTokens, cacheReadTokens, oneHourCacheCreationTokens) / aggregateCount
+}
+
 export function calculateCost(
   model: string,
   inputTokens: number,
@@ -1883,7 +1918,7 @@ export function calculateCost(
 ): number {
   const priced = resolvePrice(model)
   if (!priced) {
-    if (shouldWarnAboutUnknownModel(model)) {
+    if (shouldWarnAboutUnknownModel(model, provider)) {
       warnedUnknownModels.add(model)
       // Strip control characters and cap length: model names come from JSONL
       // payloads written by external tools, so a hostile or corrupt file
@@ -2145,13 +2180,16 @@ export function modelKeyMatches(model: string, key: string): boolean {
 const shortNameMemo = new Map<string, string>()
 const SHORT_NAME_MEMO_MAX = 10_000
 
-// Public API stays unary so Array.map/forEach cannot feed index as cycle state.
-export function getShortModelName(model: string): string {
-  let name = shortNameMemo.get(model)
+// Public API accepts optional provenance so provider-scoped local models keep
+// distinct memo entries; non-string second args (e.g. Array.map index) are ignored.
+export function getShortModelName(model: string, provider?: string): string {
+  const effectiveProvider = typeof provider === 'string' && provider === 'qwenpaw' ? 'qwenpaw' : undefined
+  const memoKey = effectiveProvider ? `${effectiveProvider}\0${model}` : model
+  let name = shortNameMemo.get(memoKey)
   if (name === undefined) {
-    name = shortModelName(model, new Set())
+    name = shortModelName(model, new Set(), effectiveProvider)
     if (shortNameMemo.size >= SHORT_NAME_MEMO_MAX) shortNameMemo.clear()
-    shortNameMemo.set(model, name)
+    shortNameMemo.set(memoKey, name)
   }
   return name
 }
@@ -2323,12 +2361,12 @@ export function routeSuffix(model: string, route?: string | null): string {
 /// profile that prices above it. Without a route this is exactly
 /// `getShortModelName`, so ids that name no door keep their existing rows.
 /// Idempotent: a key fed back in (an adopted pre-v33 daily row) returns itself.
-export function modelRowKey(model: string, route?: string | null): string {
+export function modelRowKey(model: string, route?: string | null, provider?: string): string {
   // A user alias on the full id is a deliberate remap and wins over any door.
-  if (Object.hasOwn(userAliases, model)) return getShortModelName(model)
+  if (Object.hasOwn(userAliases, model)) return getShortModelName(model, provider)
   const suffix = routeSuffix(model, route)
-  if (!suffix) return getShortModelName(model)
-  const name = getShortModelName(getModelRoute(model)?.baseModel ?? model)
+  if (!suffix) return getShortModelName(model, provider)
+  const name = getShortModelName(getModelRoute(model)?.baseModel ?? model, provider)
   return `${name} ${suffix}`
 }
 
@@ -2342,11 +2380,11 @@ export function withoutRoute(rowKey: string): string {
 /// provider tables that intentionally override the global map). If the provider
 /// echoed the raw id, it missed — fall back to the global resolver instead of
 /// showing `gpt-5.6-sol` / `accounts/fireworks/models/kimi-k2p6`.
-export function fallbackRawModelDisplayName(localLabel: string, rawModel: string): string {
-  return localLabel === rawModel ? getShortModelName(rawModel) : localLabel
+export function fallbackRawModelDisplayName(localLabel: string, rawModel: string, provider?: string): string {
+  return localLabel === rawModel ? getShortModelName(rawModel, provider) : localLabel
 }
 
-function shortModelName(model: string, seen: Set<string>): string {
+function shortModelName(model: string, seen: Set<string>, provider?: string): string {
   const auto = ownValue(autoModelNames, model)
   if (auto) return auto
   if (seen.has(model)) {
@@ -2358,7 +2396,7 @@ function shortModelName(model: string, seen: Set<string>): string {
   // User aliases win over built-in display names. A remap of gpt-4o must
   // show the target, not "GPT-4o".
   if (Object.hasOwn(userAliases, model)) {
-    return shortModelName(userAliases[model]!, seen)
+    return shortModelName(userAliases[model]!, seen, provider)
   }
 
   const stripped = getCanonicalName(model)
@@ -2368,7 +2406,7 @@ function shortModelName(model: string, seen: Set<string>): string {
   if (autoStripped) return autoStripped
   if (stripped !== model) {
     if (Object.hasOwn(userAliases, stripped)) {
-      return shortModelName(userAliases[stripped]!, seen)
+      return shortModelName(userAliases[stripped]!, seen, provider)
     }
     const knownStripped = lookupShortName(stripped)
     if (knownStripped && !Object.hasOwn(BUILTIN_ALIASES, stripped) && !Object.hasOwn(BUILTIN_ALIASES, stripped.toLowerCase())) {
@@ -2377,6 +2415,7 @@ function shortModelName(model: string, seen: Set<string>): string {
   }
 
   const canonical = resolveAlias(stripped)
+  if (isQwenPawLocalModel(canonical, provider)) return canonical
   const known = lookupShortName(canonical)
   if (known) return known
 
@@ -2385,7 +2424,7 @@ function shortModelName(model: string, seen: Set<string>): string {
     if (!segment || seen.has(segment) || segment === stripped) {
       return lookupShortName(segment) ?? segment
     }
-    return shortModelName(segment, seen)
+    return shortModelName(segment, seen, provider)
   }
   return lookupShortName(canonical) ?? canonical
 }
