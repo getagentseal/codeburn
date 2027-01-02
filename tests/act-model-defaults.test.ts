@@ -270,4 +270,20 @@ describe('model default apply plan', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  it('reads Claude settings that start with a UTF-8 BOM', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'codeburn-model-default-bom-'))
+    const projectPath = join(dir, 'project')
+    const settingsPath = join(projectPath, '.claude', 'settings.json')
+
+    try {
+      await mkdir(dirname(settingsPath), { recursive: true })
+      await writeFile(settingsPath, '\uFEFF{\n  "enabledTools": ["Bash"],\n  "model": "claude-sonnet-4-20250514"\n}\n', { encoding: 'utf-8' })
+      const recommendation = recommendModelDefault(recommendationProject(), { now: NOW })!
+      const plan = await buildApplyModelDefaultPlan({ ...recommendation, projectPath })
+      expect(JSON.parse(plan.changes[0]!.content)).toEqual({ enabledTools: ['Bash'], model: 'claude-haiku-3-5-20241022' })
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })
