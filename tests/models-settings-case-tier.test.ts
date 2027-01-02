@@ -221,7 +221,7 @@ describe('the estimated mark follows the tier the call is billed at', () => {
   }
 
   it('a fast call above a long-context threshold with no published Fast rate is estimated', () => {
-    const tier = getModelCosts('gpt-5.5')!.longContextTier!
+    const tier = getModelCosts('gpt-5.5')!.longContextTiers![0]!
     expect(tier.fastMultiplier).toBe(1)
     const at = (model: string, speed: 'standard' | 'fast', prompt: number) => calculateCost(model, prompt, 1_000, 0, 0, 0, speed, 0, 'codex')
     expect(at('gpt-5.5-fast', 'standard', 300_000)).toBeCloseTo(at('gpt-5.5', 'standard', 300_000), 9)
@@ -251,20 +251,21 @@ describe('the estimated mark follows the tier the call is billed at', () => {
     for (const key of keys) {
       for (const id of [key, `${key}-fast`, `${key}-priority`, `${key}-ultrafast`]) {
         const costs = getModelCosts(id)
-        const threshold = costs?.longContextTier?.thresholdTokens
-        if (!costs || !threshold || (costs.inputCostPerToken === 0 && costs.outputCostPerToken === 0)) continue
-        for (const speed of ['standard', 'fast', 'ultrafast'] as const) {
-          const unit = (prompt: number) => {
-            const r = tieredCostsFor(id, costs, prompt, 'codex')
-            return prompt * r.inputCostPerToken + 1_000 * r.outputCostPerToken
+        if (!costs || (costs.inputCostPerToken === 0 && costs.outputCostPerToken === 0)) continue
+        for (const { thresholdTokens: threshold } of costs.longContextTiers ?? []) {
+          for (const speed of ['standard', 'fast', 'ultrafast'] as const) {
+            const unit = (prompt: number) => {
+              const r = tieredCostsFor(id, costs, prompt, 'codex')
+              return prompt * r.inputCostPerToken + 1_000 * r.outputCostPerToken
+            }
+            const applied = (prompt: number) => calculateCost(id, prompt, 1_000, 0, 0, 0, speed, 0, 'codex') / unit(prompt)
+            const below = speedPriceIsEstimated(id, speed, threshold, 'codex')
+            const billedAtTier = below || !close(applied(threshold), 1)
+            const above = speedPriceIsEstimated(id, speed, threshold + 1, 'codex')
+            const expected = billedAtTier && close(applied(threshold + 1), 1)
+            if (above !== expected) expect(above, `${id} ${speed} above ${threshold}`).toBe(expected)
+            checked++
           }
-          const applied = (prompt: number) => calculateCost(id, prompt, 1_000, 0, 0, 0, speed, 0, 'codex') / unit(prompt)
-          const below = speedPriceIsEstimated(id, speed, threshold, 'codex')
-          const billedAtTier = below || !close(applied(threshold), 1)
-          const above = speedPriceIsEstimated(id, speed, threshold + 1, 'codex')
-          const expected = billedAtTier && close(applied(threshold + 1), 1)
-          if (above !== expected) expect(above, `${id} ${speed} above ${threshold}`).toBe(expected)
-          checked++
         }
       }
     }

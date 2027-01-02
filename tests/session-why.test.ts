@@ -257,7 +257,7 @@ describe('session cost diagnosis: independent recomputation', () => {
 describe('session cost diagnosis: long-context parts', () => {
   it('a call above the long-context threshold splits into parts that add up to its cost', () => {
     for (const model of ['claude-haiku-5-5', 'gpt-5.5']) {
-      expect(getModelCosts(model)!.longContextTier).toBeDefined()
+      expect(getModelCosts(model)!.longContextTiers).toBeDefined()
       const usage = { inputTokens: 2000, outputTokens: 1000, cacheCreationInputTokens: 3000, cacheReadInputTokens: 280_000, cachedInputTokens: 0, reasoningTokens: 0, webSearchRequests: 0 }
       const costUSD = calculateCost(model, 2000, 1000, 3000, 280_000, 0, 'standard', 0, 'claude')
       const p = partsOf({ model, provider: 'claude', speed: 'standard', usage, costUSD } as Parameters<typeof partsOf>[0])

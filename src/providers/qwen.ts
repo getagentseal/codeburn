@@ -157,7 +157,7 @@ function createParser(source: SessionSource, seenKeys: Set<string>): SessionPars
         const reasoningTokens = Math.min(thoughts, billedOutput)
         const outputTokens = billedOutput - reasoningTokens
 
-        const costUSD = calculateCost(model, inputTokens, billedOutput, 0, cachedTokens, 0)
+        const costUSD = calculateCost(model, inputTokens, billedOutput, 0, cachedTokens, 0, 'standard', 0, 'qwen')
 
         yield {
           provider: 'qwen',

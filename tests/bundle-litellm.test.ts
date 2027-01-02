@@ -50,9 +50,9 @@ it('adds context tiers without repricing base rows or losing exact-key carry-for
         cache_creation_input_token_cost: 0.5e-6,
         cache_read_input_token_cost: 0.9e-6,
       }),
-      // Negative and null tier values are filtered before the largest
-      // threshold is chosen, so the broken 200k/300k tiers cannot shadow
-      // the valid 128k one (whose cache slots still map).
+      // Negative and null tier values are filtered out, so the broken
+      // 200k/300k tiers are dropped and the valid 128k one stays (whose
+      // cache slots still map).
       'tier-guard': row(1e-6, 2e-6, {
         input_cost_per_token_above_128k_tokens: 2e-6,
         output_cost_per_token_above_128k_tokens: 4e-6,
@@ -118,10 +118,12 @@ it('adds context tiers without repricing base rows or losing exact-key carry-for
     // Fill adds a missing cache slot; it never overwrites a published one.
     expect(snapshot['cache-model']).toEqual([1e-6, 2e-6, null, 0.1e-6, null, null])
     expect(snapshot['cache-own']).toEqual([1e-6, 2e-6, null, 0.2e-6, null, null])
-    expect(snapshot['gpt-5.6']).toEqual([4e-6, 20e-6, null, null, null, {
-      threshold: 272_000, input: 8e-6, output: 30e-6, cacheWrite: null, cacheRead: null,
-    }])
-    // Invalid tiers are filtered before the max, so the valid 128k tier wins.
+    // Several tiers are a list, lowest threshold first, each with its own rates only.
+    expect(snapshot['gpt-5.6']).toEqual([4e-6, 20e-6, null, null, null, [
+      { threshold: 128_000, input: 6e-6, output: 25e-6, cacheWrite: null, cacheRead: 0.6e-6 },
+      { threshold: 272_000, input: 8e-6, output: 30e-6, cacheWrite: null, cacheRead: null },
+    ]])
+    // Invalid tiers are filtered out; the one left is written bare, not as a list.
     expect(snapshot['tier-guard']).toEqual([1e-6, 2e-6, null, null, null, {
       threshold: 128_000, input: 2e-6, output: 4e-6, cacheWrite: 0.5e-6, cacheRead: 0.05e-6,
     }])
@@ -323,11 +325,14 @@ it('bundles rows that publish only tiered_pricing (#1982)', () => {
     expect(run.status, run.stderr).toBe(0)
     const snapshot = JSON.parse(readFileSync(join(dir, 'src/data/litellm-snapshot.json'), 'utf8'))
     const fallback = JSON.parse(readFileSync(join(dir, 'src/data/pricing-fallback.json'), 'utf8'))
-    const tier = { threshold: 256_000, input: 6e-6, output: 6e-5, cacheWrite: null, cacheRead: 6e-7 }
+    const tiers = [
+      { threshold: 32_000, input: 1.8e-6, output: 9e-6, cacheWrite: null, cacheRead: 1.8e-7 },
+      { threshold: 256_000, input: 6e-6, output: 6e-5, cacheWrite: null, cacheRead: 6e-7 },
+    ]
     expect(snapshot['dashscope/qwen3-coder-plus']).toBeUndefined()
     expect(snapshot['qwen3-coder-plus']).toBeUndefined()
-    expect(fallback['dashscope/qwen3-coder-plus']).toEqual([1e-6, 5e-6, null, 1e-7, null, tier])
-    expect(fallback['qwen3-coder-plus']).toEqual([1e-6, 5e-6, null, 1e-7, null, tier])
+    expect(fallback['dashscope/qwen3-coder-plus']).toEqual([1e-6, 5e-6, null, 1e-7, null, tiers])
+    expect(fallback['qwen3-coder-plus']).toEqual([1e-6, 5e-6, null, 1e-7, null, tiers])
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

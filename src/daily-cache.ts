@@ -578,7 +578,11 @@ import type { DateRange, ProjectSummary } from './types.js'
 // is needed.
 // v120: include agent-prefixed Cursor transcripts missed on sealed days.
 // Existing store and IDE copies still count once.
-export const DAILY_CACHE_VERSION = 120
+// v121: a Qwen Code call is priced at the tier its prompt falls in (#2015). A
+// saved day holds the first tier's price for every call, so the day is
+// re-derived. Only cost moves; call counts are unchanged, so no
+// PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed.
+export const DAILY_CACHE_VERSION = 121
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at

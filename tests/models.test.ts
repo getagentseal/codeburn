@@ -173,29 +173,29 @@ describe('getModelCosts', () => {
       // its own threshold (Haiku 5.5: 100k), with each tier's own cache rates
       // where the source publishes them.
       const gpt = getModelCosts('gpt-5.6')
-      expect(gpt?.longContextTier).toEqual({
+      expect(gpt?.longContextTiers).toEqual([{
         thresholdTokens: 272_000,
         inputCostPerToken: 1e-5,
         outputCostPerToken: 4.5e-5,
         cacheWriteCostPerToken: 1.25e-5,
         cacheReadCostPerToken: 1e-6,
-      })
+      }])
       const claude = getModelCosts('claude-haiku-5-5')
-      expect(claude?.longContextTier?.thresholdTokens).toBe(100_000)
-      expect(claude?.longContextTier?.inputCostPerToken).toBe(5e-7)
+      expect(claude?.longContextTiers?.[0]?.thresholdTokens).toBe(100_000)
+      expect(claude?.longContextTiers?.[0]?.inputCostPerToken).toBe(5e-7)
       // LiteLLM #45647 capped claude-sonnet-4-5 at a 200k context, so it has no
       // tier above 200k; the 7 Nov refresh held the old one for one refresh.
-      expect(getModelCosts('claude-sonnet-4-5')?.longContextTier).toBeUndefined()
+      expect(getModelCosts('claude-sonnet-4-5')?.longContextTiers).toBeUndefined()
       // The codex SKUs mirror the gpt-5.6 row verbatim (#1134), tier included.
-      expect(getModelCosts('gpt-5.6-codex')?.longContextTier).toEqual({
+      expect(getModelCosts('gpt-5.6-codex')?.longContextTiers).toEqual([{
         thresholdTokens: 272_000,
         inputCostPerToken: 1e-5,
         outputCostPerToken: 4.5e-5,
         cacheWriteCostPerToken: 1.25e-5,
         cacheReadCostPerToken: 1e-6,
-      })
+      }])
       // A model without a published tier resolves to no tier at all.
-      expect(getModelCosts('deepseek-v4-pro')?.longContextTier).toBeUndefined()
+      expect(getModelCosts('deepseek-v4-pro')?.longContextTiers).toBeUndefined()
     })
 
     it('applies the tier to every token above the threshold, and only then', () => {
@@ -232,7 +232,7 @@ describe('getModelCosts', () => {
       const tieredCosts = tieredCostsFor('gpt-5.5', base, 300_000, 'codex')
       const tiered = calculateCost('gpt-5.5', 300_000, 0, 1_000, 0, 0, 'standard', 0, 'codex')
       expect(tiered).toBeCloseTo(300_000 * tieredCosts.inputCostPerToken + 1_000 * cacheWriteCostPerToken('gpt-5.5', tieredCosts), 9)
-      expect(base.longContextTier!.cacheWriteCostPerToken).toBeUndefined()
+      expect(base.longContextTiers![0]!.cacheWriteCostPerToken).toBeUndefined()
     })
 
     it('still prices below-threshold requests exactly as before the extension', () => {
@@ -258,24 +258,24 @@ describe('getModelCosts', () => {
         input_cost_per_token_above_272k_priority_tokens: 9e-5,
         input_cost_per_token_above_272k_flex_tokens: 8e-6,
       } as never)
-      expect(costs?.longContextTier).toEqual({
+      expect(costs?.longContextTiers).toEqual([{
         thresholdTokens: 272_000,
         inputCostPerToken: 5e-6,
         outputCostPerToken: 6e-5,
         cacheReadCostPerToken: 5e-7,
-      })
+      }])
       const none = parseLiteLLMEntry({
         input_cost_per_token: 1e-6,
         output_cost_per_token: 2e-5,
         input_cost_per_token_above_272k_priority_tokens: 9e-5,
       } as never)
-      expect(none?.longContextTier).toBeUndefined()
+      expect(none?.longContextTiers).toBeUndefined()
     })
 
     it('old five-slot tuples still parse without a tier', () => {
       // The compat path: bundles predating the sixth slot load unchanged.
       const legacy = parseLiteLLMEntry({ input_cost_per_token: 1e-6, output_cost_per_token: 2e-5 })!
-      expect(legacy.longContextTier).toBeUndefined()
+      expect(legacy.longContextTiers).toBeUndefined()
       expect(legacy.inputCostPerToken).toBe(1e-6)
     })
   })
@@ -294,18 +294,47 @@ describe('getModelCosts', () => {
       ],
     }
 
-    it('reads the first tier as the base rate and the largest as the long-context tier', () => {
+    it('reads the first tier as the base rate and every later one as a long-context tier', () => {
       const costs = parseLiteLLMEntry(qwen3CoderPlus as never)!
       expect(costs).not.toBeNull()
       expect(costs.inputCostPerToken).toBe(1e-6)
       expect(costs.outputCostPerToken).toBe(5e-6)
       expect(costs.cacheReadCostPerToken).toBe(1e-7)
-      expect(costs.longContextTier).toEqual({
-        thresholdTokens: 256_000,
-        inputCostPerToken: 6e-6,
-        outputCostPerToken: 6e-5,
-        cacheReadCostPerToken: 6e-7,
-      })
+      expect(costs.longContextTiers).toEqual([
+        { thresholdTokens: 32_000, inputCostPerToken: 1.8e-6, outputCostPerToken: 9e-6, cacheReadCostPerToken: 1.8e-7 },
+        { thresholdTokens: 128_000, inputCostPerToken: 3e-6, outputCostPerToken: 1.5e-5, cacheReadCostPerToken: 3e-7 },
+        { thresholdTokens: 256_000, inputCostPerToken: 6e-6, outputCostPerToken: 6e-5, cacheReadCostPerToken: 6e-7 },
+      ])
+    })
+
+    it('sorts the tiers by threshold and drops one without both rates', () => {
+      const [first, ...later] = qwen3CoderPlus.tiered_pricing
+      const shuffled = parseLiteLLMEntry({ tiered_pricing: [...later.reverse(), first] } as never)
+      expect(shuffled).toEqual(parseLiteLLMEntry(qwen3CoderPlus as never))
+      const partial = parseLiteLLMEntry({
+        input_cost_per_token: 1e-6,
+        output_cost_per_token: 2e-6,
+        input_cost_per_token_above_128k_tokens: 3e-6,
+        input_cost_per_token_above_272k_tokens: 4e-6,
+        output_cost_per_token_above_272k_tokens: 8e-6,
+      } as never)
+      expect(partial?.longContextTiers).toEqual([{ thresholdTokens: 272_000, inputCostPerToken: 4e-6, outputCostPerToken: 8e-6 }])
+    })
+
+    // #2015: the prompt, cached tokens included, picks one tier for the whole request.
+    it.each([
+      [32_000, 1e-6, 5e-6, 1e-7],
+      [32_001, 1.8e-6, 9e-6, 1.8e-7],
+      [128_000, 1.8e-6, 9e-6, 1.8e-7],
+      [128_001, 3e-6, 1.5e-5, 3e-7],
+      [256_000, 3e-6, 1.5e-5, 3e-7],
+      [256_001, 6e-6, 6e-5, 6e-7],
+    ])('prices a %i token qwen3-coder-plus prompt at its own tier', (prompt, input, output, cacheRead) => {
+      const cached = 20_000
+      const cost = (provider?: string) => calculateCost('qwen3-coder-plus', prompt - cached, 1_000, 0, cached, 0, 'standard', 0, provider)
+      expect(cost('qwen')).toBeCloseTo((prompt - cached) * input + 1_000 * output + cached * cacheRead, 10)
+      // Billing evidence is for Qwen Code only; other tools keep the first tier.
+      expect(cost('opencode')).toBeCloseTo((prompt - cached) * 1e-6 + 1_000 * 5e-6 + cached * 1e-7, 10)
     })
 
     it('leaves rows with flat rates alone', () => {
@@ -316,7 +345,7 @@ describe('getModelCosts', () => {
       } as never)!
       expect(costs.inputCostPerToken).toBe(2e-6)
       expect(costs.outputCostPerToken).toBe(8e-6)
-      expect(costs.longContextTier).toBeUndefined()
+      expect(costs.longContextTiers).toBeUndefined()
     })
 
     it('stays unparseable when no tier starts at 0 or the tiers lack rates', () => {
@@ -487,7 +516,24 @@ describe('getModelCosts', () => {
         cache_read_input_token_cost_priority: 1.25e-6,
       } as never)
       expect(costs?.fastMultiplier).toBe(2.5)
-      expect(costs?.longContextTier?.fastMultiplier).toBe(1)
+      expect(costs?.longContextTiers?.[0]?.fastMultiplier).toBe(1)
+    })
+
+    it('marks only the tiers without a published Fast price', () => {
+      const costs = parseLiteLLMEntry({
+        input_cost_per_token: 1e-6,
+        output_cost_per_token: 2e-6,
+        input_cost_per_token_above_128k_tokens: 2e-6,
+        output_cost_per_token_above_128k_tokens: 4e-6,
+        input_cost_per_token_above_272k_tokens: 3e-6,
+        output_cost_per_token_above_272k_tokens: 6e-6,
+        input_cost_per_token_priority: 2e-6,
+        output_cost_per_token_priority: 4e-6,
+        input_cost_per_token_above_128k_tokens_priority: 4e-6,
+        output_cost_per_token_above_128k_tokens_priority: 8e-6,
+      } as never)
+      expect(costs?.fastMultiplier).toBe(2)
+      expect(costs?.longContextTiers?.map(t => t.fastMultiplier)).toEqual([undefined, 1])
     })
 
     it('prices bundled gpt-5.5 Fast past 272k at the standard long-context rate', () => {
@@ -1489,7 +1535,7 @@ describe('Flex service tier pricing', () => {
     expect(costs.flex?.inputCostPerToken).toBe(1e-6)
     expect(costs.flex?.outputCostPerToken).toBe(5e-6)
     expect(costs.flex?.cacheReadCostPerToken).toBe(2e-7)
-    expect(costs.flex?.longContextTier).toMatchObject({ thresholdTokens: 272_000, inputCostPerToken: 2e-6, outputCostPerToken: 1.5e-5 })
+    expect(costs.flex?.longContextTiers).toMatchObject([{ thresholdTokens: 272_000, inputCostPerToken: 2e-6, outputCostPerToken: 1.5e-5 }])
     expect(parseLiteLLMEntry({ input_cost_per_token: 2e-6, output_cost_per_token: 1e-5, input_cost_per_token_flex: 1e-6 } as never)!.flex).toBeUndefined()
   })
 })

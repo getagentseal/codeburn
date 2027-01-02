@@ -3,7 +3,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 
-import { calculateCost, loadPricing } from '../../src/models.js'
+import { calculateCost, getModelCosts, loadPricing } from '../../src/models.js'
 import { createQwenProvider } from '../../src/providers/qwen.js'
 import type { ParsedProviderCall } from '../../src/providers/types.js'
 
@@ -19,7 +19,7 @@ afterEach(async () => {
 
 const model = 'qwen3-coder-flash'
 
-async function parseUsage(usageMetadata: Record<string, number>, authType?: string): Promise<ParsedProviderCall[]> {
+async function parseUsage(usageMetadata: Record<string, number>, authType?: string, model = 'qwen3-coder-flash'): Promise<ParsedProviderCall[]> {
   const dir = await mkdtemp(join(tmpdir(), 'codeburn-qwen-test-'))
   dirs.push(dir)
   const chats = join(dir, '-tmp-demo', 'chats')
@@ -44,7 +44,14 @@ describe('qwen provider', () => {
     expect(calls[0]!.inputTokens).toBe(10_000)
     expect(calls[0]!.cacheReadInputTokens).toBe(90_000)
     expect(calls[0]!.costUSD).toBeGreaterThan(0)
-    expect(calls[0]!.costUSD).toBeCloseTo(calculateCost(model, 10_000, 1_000, 0, 90_000, 0), 12)
+    expect(calls[0]!.costUSD).toBeCloseTo(calculateCost(model, 10_000, 1_000, 0, 90_000, 0, 'standard', 0, 'qwen'), 12)
+  })
+
+  it('prices a long prompt, cached tokens included, at the tier it falls in', async () => {
+    const [call] = await parseUsage({ promptTokenCount: 100_000, candidatesTokenCount: 1_000, thoughtsTokenCount: 0, totalTokenCount: 101_000, cachedContentTokenCount: 90_000 }, undefined, 'qwen3-coder-plus')
+    const { inputCostPerToken, outputCostPerToken, cacheReadCostPerToken, thresholdTokens } = getModelCosts('qwen3-coder-plus')!.longContextTiers![0]!
+    expect(thresholdTokens).toBe(32_000)
+    expect(call!.costUSD).toBeCloseTo(10_000 * inputCostPerToken + 1_000 * outputCostPerToken + 90_000 * cacheReadCostPerToken!, 12)
   })
 
   it('adds thoughts reported beside candidates (Gemini backend)', async () => {
