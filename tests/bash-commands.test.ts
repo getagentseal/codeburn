@@ -135,6 +135,22 @@ describe('extractBashCommands', () => {
     expect(extractBashCommands("# don't skip\ngit status\nnpm test # it's")).toEqual(['git', 'npm'])
   })
 
+  it('treats a lone & as a command separator', () => {
+    expect(extractBashCommands('npm run dev & sleep 5')).toEqual(['npm', 'sleep'])
+    expect(extractBashCommands('node server.js &\ncurl localhost:3000')).toEqual(['node', 'curl'])
+    expect(extractBashCommands('(npm run dev & npm test)')).toEqual(['npm', 'npm'])
+    expect(extractBashCommands('make |& tee build.txt')).toEqual(['make', 'tee'])
+    expect(extractBashCommands('sleep 5 &')).toEqual(['sleep'])
+  })
+
+  it('does not split at the & of a redirection, an escape, a quoted text or arithmetic', () => {
+    expect(extractBashCommands('npm test 2>&1 | tail -5')).toEqual(['npm', 'tail'])
+    expect(extractBashCommands('npm test &> out.txt')).toEqual(['npm'])
+    expect(extractBashCommands('curl localhost/?a=1\\&b')).toEqual(['curl'])
+    expect(extractBashCommands('curl "localhost/?a=1&b"')).toEqual(['curl'])
+    expect(extractBashCommands('echo $(( (a + 1) & b ))')).toEqual(['echo'])
+  })
+
   it('never takes a word of a quoted value for a command', () => {
     expect(extractBashCommands('TOKEN="my secret word" npm test')).toEqual(['npm'])
     expect(extractBashCommands("A='one two' B=\"three four\" node x.js")).toEqual(['node'])
@@ -505,6 +521,12 @@ describe('isReadShapedBashCommand (#941)', () => {
     expect(isReadShapedBashCommand('cat x\nsed -i s/a/b/ f.ts')).toBe(false)
     expect(isReadShapedBashCommand('ls\nrm -rf dist')).toBe(false)
     expect(isReadShapedBashCommand('git log\ngit commit -m "x"')).toBe(false)
+  })
+
+  it('sees a mutation after a command left running', () => {
+    expect(isReadShapedBashCommand('cat a.ts & rm b.ts')).toBe(false)
+    expect(isReadShapedBashCommand('cat a.ts & cat b.ts & wc -l c.ts')).toBe(true)
+    expect(isReadShapedBashCommand('cat a.ts &')).toBe(true)
   })
 
   it('accepts several read lines and ignores a heredoc body', () => {

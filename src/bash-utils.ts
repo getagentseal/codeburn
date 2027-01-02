@@ -11,15 +11,23 @@ function stripQuotedStrings(command: string): string {
   return command.replace(new RegExp(QUOTED, 'g'), match => '_'.repeat(match.length))
 }
 
+// A lone "&" ends a command and leaves it running. "&&", a redirection ("2>&1", "&>"), "\&" and the
+// "&" of "((a & b))" do not.
+const ARITHMETIC_OR_BACKGROUND = /\(\((?:[^()]|\([^()]*\))*\)\)|(?<![\\&<>])&(?![&>])/g
+
+function endAtBackground(masked: string): string {
+  return masked.replace(ARITHMETIC_OR_BACKGROUND, match => match === '&' ? ';' : match)
+}
+
 const HEREDOC_START = /<<(?!<)-?[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?(\w+))/y
 
 // A newline separates commands like ';' does. A command with more than one line
 // is scanned once: quoted text is masked, comments and heredoc bodies are blanked, and an
 // unquoted newline becomes ';' unless an odd run of backslashes continues the
 // line. The result keeps the input's length, because callers slice the original
-// string with indices taken from it. A single-line command is masked as before.
+// string with indices taken from it. A lone '&' becomes ';' too.
 function maskForSplitting(command: string): string {
-  if (!command.includes('\n')) return stripQuotedStrings(command)
+  if (!command.includes('\n')) return endAtBackground(stripQuotedStrings(command))
   let out = ''
   const delimiters: string[] = []
   const quoted = new RegExp(QUOTED, 'y')
@@ -77,7 +85,7 @@ function maskForSplitting(command: string): string {
     out += ch
     i++
   }
-  return out
+  return endAtBackground(out)
 }
 
 const COMMAND_PREFIXES = new Set([
