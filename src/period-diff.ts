@@ -157,6 +157,8 @@ export type PeriodDiffReport = {
   tools: Contribution[]
   branches: Contribution[]
   work: Contribution[]
+  /// Separate lens: the same global difference seen per agent (`(main)` for sessions without `agentType`).
+  agents: Contribution[]
   normalized: NormalizedView
   /// Cost per local calendar day for each side, in range order and zero-filled
   /// so both series can be drawn day-index against day-index.
@@ -167,8 +169,8 @@ export type PeriodDiffReport = {
   firstDay?: string
 }
 
-export type DiffDimension = 'project' | 'model' | 'tool' | 'branch' | 'work'
-export const DIFF_DIMENSIONS: readonly DiffDimension[] = ['project', 'model', 'tool', 'branch', 'work']
+export type DiffDimension = 'project' | 'model' | 'tool' | 'branch' | 'work' | 'agent'
+export const DIFF_DIMENSIONS: readonly DiffDimension[] = ['project', 'model', 'tool', 'branch', 'work', 'agent']
 
 export type SessionDiffRow = {
   /// `provider\0projectPath\0sessionId` — the canonical session identity. A
@@ -409,7 +411,20 @@ function modelContributions(projectsA: ProjectSummary[], projectsB: ProjectSumma
   return contributions(fold(projectsA), fold(projectsB))
 }
 
-type CallDimension = Exclude<DiffDimension, 'project' | 'model'>
+const agentOf = (session: SessionSummary): string => session.agentType ?? '(main)'
+
+function agentContributions(projectsA: ProjectSummary[], projectsB: ProjectSummary[]): Contribution[] {
+  const fold = (projects: ProjectSummary[]): Sums => {
+    const sums: Sums = new Map()
+    for (const project of projects) for (const session of project.sessions) {
+      addTo(sums, agentOf(session), { cost: session.totalCostUSD, calls: session.apiCalls, estimated: session.totalEstimatedCostUSD ?? 0 })
+    }
+    return sums
+  }
+  return contributions(fold(projectsA), fold(projectsB))
+}
+
+type CallDimension = Exclude<DiffDimension, 'project' | 'model' | 'agent'>
 
 /// Every call of a session with its key in each lens. A branch stays until a turn names another one, and no
 /// branch name holds a space.
@@ -575,6 +590,7 @@ export function buildPeriodDiffReport(args: {
     tools: byCall.tool,
     branches: byCall.branch,
     work: byCall.work,
+    agents: agentContributions(args.projectsA, args.projectsB),
     normalized: normalizedView(totalsA, totalsB, infoA, infoB),
     daily: { A: dailySeries(args.rangeA, args.projectsA), B: dailySeries(args.rangeB, args.projectsB) },
     coverage: {
@@ -623,9 +639,10 @@ export function diffSessions(
         const modelEntry = dimension === 'model' ? session.modelBreakdown[key] : undefined
         if (dimension === 'model' && !modelEntry) continue
         if (dimension === 'project' && spendProjectIdentity(project).id !== key) continue
+        if (dimension === 'agent' && agentOf(session) !== key) continue
         let own: Sum = modelEntry ? { cost: modelEntry.costUSD, calls: modelEntry.calls, estimated: modelEntry.estimatedCostUSD ?? 0 }
           : { cost: session.totalCostUSD, calls: session.apiCalls, estimated: session.totalEstimatedCostUSD ?? 0 }
-        if (dimension !== 'project' && dimension !== 'model') {
+        if (dimension !== 'project' && dimension !== 'model' && dimension !== 'agent') {
           const sums: Sums = new Map()
           for (const { call, keys } of keyedCalls(session, spendProjectIdentity(project).id)) addTo(sums, keys[dimension], sumOf(call))
           if (!sums.has(key)) continue

@@ -101,8 +101,9 @@ describe('codeburn compare-periods (CLI)', () => {
       expect(report.projects[0].key.endsWith('work') || report.projects[0].key.includes('work')).toBe(true)
       expect(lensSum(report.projects)).toBeCloseTo(report.totals.diff.cost, 10)
       expect(lensSum(report.models)).toBeCloseTo(report.totals.diff.cost, 10)
-      for (const rows of [report.tools, report.branches, report.work]) expect(lensSum(rows)).toBeCloseTo(report.totals.diff.cost, 10)
+      for (const rows of [report.tools, report.branches, report.work, report.agents]) expect(lensSum(rows)).toBeCloseTo(report.totals.diff.cost, 10)
       expect(report.tools).toMatchObject([{ key: 'claude', name: 'Claude' }])
+      expect(report.agents).toMatchObject([{ key: '(main)' }])
       expect(report.firstDay).toBe('2026-04-16')
 
       // The boundary-straddling session must be visible in the drill-down
@@ -122,7 +123,7 @@ describe('codeburn compare-periods (CLI)', () => {
       expect(JSON.parse(work.stdout).sessions.length).toBeGreaterThan(0)
       const wrong = runCli(['compare-periods', '--format', 'sessions', '--dimension', 'day', '--key', 'x', ...ARGS_A], home)
       expect(wrong.status).toBe(1)
-      expect(wrong.stderr).toContain('--dimension must be one of project, model, tool, branch, work')
+      expect(wrong.stderr).toContain('--dimension must be one of project, model, tool, branch, work, agent')
       // Same-session drill rows must not duplicate the straddler.
       expect(sessions.sessions.filter((s: { sessionId: string }) => s.sessionId === 'straddle')).toHaveLength(1)
     } finally {
@@ -231,4 +232,135 @@ describe('codeburn compare-periods (CLI)', () => {
       await rm(home, { recursive: true, force: true })
     }
   })
+
+  it('splits and drills down by agent matching models --by-agent names', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codeburn-cli-periods-agent-'))
+    try {
+      await writeAgentFixture(home)
+
+      const run = runCli(['compare-periods', '--provider', 'claude', '--format', 'json', ...ARGS_A], home)
+      expect(run.status).toBe(0)
+      const report = JSON.parse(run.stdout)
+
+      const byKey = new Map<string, { costA: number; costB: number; diff: number; status: string; pct: number | null }>(
+        report.agents.map((row: { key: string; costA: number; costB: number; diff: number; status: string; pct: number | null }) => [row.key, row]),
+      )
+      expect([...byKey.keys()].sort()).toEqual(['(main)', 'Explore', 'Plan', 'main'])
+      expect(byKey.get('Plan')).toMatchObject({ costA: 0, status: 'new', pct: null })
+      expect(byKey.get('main')).toMatchObject({ costA: 0, status: 'new', pct: null })
+      expect(byKey.get('Explore')!.costA).toBeGreaterThan(0)
+      expect(byKey.get('Explore')!.costB).toBeGreaterThan(byKey.get('Explore')!.costA)
+
+      const lensSum = report.agents.reduce((s: number, r: { diff: number }) => s + r.diff, 0)
+      expect(lensSum).toBeCloseTo(report.totals.diff.cost, 10)
+
+      // Compare agent names and period-B costs against `models --by-agent --format json`.
+      const modelsRun = runCli(['models', '--provider', 'claude', '--by-agent', '--format', 'json', '--from', '2026-04-17', '--to', '2026-04-17', '--min-cost', '0'], home)
+      expect(modelsRun.status).toBe(0)
+      const modelRows = JSON.parse(modelsRun.stdout) as Array<{ agentType: string; costUSD: number }>
+      const modelByAgent = new Map<string, number>()
+      for (const row of modelRows) modelByAgent.set(row.agentType, (modelByAgent.get(row.agentType) ?? 0) + row.costUSD)
+      expect([...modelByAgent.keys()].sort()).toEqual([...byKey.keys()].sort())
+      for (const [agent, cost] of modelByAgent) expect(byKey.get(agent)!.costB).toBeCloseTo(cost, 10)
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
+  it('drills down by agent across straddlers and keeps (main) separate from literal main', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codeburn-cli-periods-agent-drill-'))
+    try {
+      await writeAgentFixture(home)
+
+      // Drill-down for Explore joins the boundary-straddling subagent into one row.
+      const exploreRun = runCli(['compare-periods', '--provider', 'claude', '--format', 'sessions', '--dimension', 'agent', '--key', 'Explore', ...ARGS_A], home)
+      expect(exploreRun.status).toBe(0)
+      const explore = JSON.parse(exploreRun.stdout)
+      expect(explore).toMatchObject({ dimension: 'agent', key: 'Explore' })
+      expect(explore.sessions).toHaveLength(1)
+      expect(explore.sessions[0].costA).toBeGreaterThan(0)
+      expect(explore.sessions[0].costB).toBeGreaterThan(explore.sessions[0].costA)
+      expect(explore.listed).toHaveLength(1)
+      expect(explore.listed[0]).toMatchObject({
+        sessionId: 'main-a',
+        costA: explore.sessions[0].costA,
+        costB: explore.sessions[0].costB,
+      })
+
+      // Drill-down for (main) returns only main sessions, separate from literal 'main'.
+      const mainRun = runCli(['compare-periods', '--provider', 'claude', '--format', 'sessions', '--dimension', 'agent', '--key', '(main)', ...ARGS_A], home)
+      expect(mainRun.status).toBe(0)
+      const mainRows = JSON.parse(mainRun.stdout).sessions as Array<{ sessionId: string }>
+      expect(mainRows.map(r => r.sessionId).sort()).toEqual(['main-a', 'main-b'])
+
+      const literalMainRun = runCli(['compare-periods', '--provider', 'claude', '--format', 'sessions', '--dimension', 'agent', '--key', 'main', ...ARGS_A], home)
+      expect(literalMainRun.status).toBe(0)
+      const literalMainRows = JSON.parse(literalMainRun.stdout).sessions as Array<{ costA: number; costB: number }>
+      expect(literalMainRows).toHaveLength(1)
+      expect(literalMainRows[0]!.costA).toBe(0)
+      expect(literalMainRows[0]!.costB).toBeGreaterThan(0)
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
+  })
 })
+
+async function writeAgentFixture(home: string): Promise<void> {
+  const projectDir = join(home, '.claude', 'projects', 'work')
+  const subDirA = join(projectDir, 'main-a', 'subagents')
+  const subDirB = join(projectDir, 'main-b', 'subagents')
+  await mkdir(subDirA, { recursive: true })
+  await mkdir(subDirB, { recursive: true })
+
+  const subUser = (sessionId: string, agentId: string, timestamp: string) => JSON.stringify({
+    type: 'user',
+    sessionId,
+    isSidechain: true,
+    agentId,
+    timestamp,
+    message: { role: 'user', content: 'search codebase' },
+  })
+  const subAssistant = (sessionId: string, agentId: string, timestamp: string, messageId: string, inputTokens: number) => JSON.stringify({
+    type: 'assistant',
+    sessionId,
+    isSidechain: true,
+    agentId,
+    timestamp,
+    message: {
+      id: messageId,
+      type: 'message',
+      role: 'assistant',
+      model: 'claude-sonnet-4-5',
+      content: [{ type: 'text', text: 'done' }],
+      usage: { input_tokens: inputTokens, output_tokens: 100 },
+    },
+  })
+
+  await writeFile(join(projectDir, 'main-a.jsonl'), [
+    userLine('main-a', '2026-04-16T10:00:00Z'),
+    assistantLine('main-a', '2026-04-16T10:01:00Z', 'msg-ma', 2000),
+    userLine('main-a', '2026-04-17T10:00:00Z'),
+    assistantLine('main-a', '2026-04-17T10:01:00Z', 'msg-ma2', 2500),
+  ].join('\n'))
+  await writeFile(join(projectDir, 'main-b.jsonl'), [
+    userLine('main-b', '2026-04-17T10:00:00Z'),
+    assistantLine('main-b', '2026-04-17T10:01:00Z', 'msg-mb', 3000),
+  ].join('\n'))
+  await writeFile(join(subDirA, 'agent-e1.jsonl'), [
+    subUser('main-a', 'e1', '2026-04-16T10:02:00Z'),
+    subAssistant('main-a', 'e1', '2026-04-16T10:03:00Z', 'msg-e1a', 1000),
+    subUser('main-a', 'e1', '2026-04-17T10:02:00Z'),
+    subAssistant('main-a', 'e1', '2026-04-17T10:03:00Z', 'msg-e1b', 4000),
+  ].join('\n'))
+  await writeFile(join(subDirA, 'agent-e1.meta.json'), JSON.stringify({ agentType: 'Explore' }))
+  await writeFile(join(subDirB, 'agent-p1.jsonl'), [
+    subUser('main-b', 'p1', '2026-04-17T10:04:00Z'),
+    subAssistant('main-b', 'p1', '2026-04-17T10:05:00Z', 'msg-p1', 1500),
+  ].join('\n'))
+  await writeFile(join(subDirB, 'agent-p1.meta.json'), JSON.stringify({ agentType: 'Plan' }))
+  await writeFile(join(subDirB, 'agent-m1.jsonl'), [
+    subUser('main-b', 'm1', '2026-04-17T10:06:00Z'),
+    subAssistant('main-b', 'm1', '2026-04-17T10:07:00Z', 'msg-m1', 500),
+  ].join('\n'))
+  await writeFile(join(subDirB, 'agent-m1.meta.json'), JSON.stringify({ agentType: 'main' }))
+}

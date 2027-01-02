@@ -105,11 +105,12 @@ codeburn compare-periods --format sessions \
   --from-b 2026-03-08 --to-b 2026-03-14
 ```
 
-`--dimension` takes `project`, `model`, `tool`, `branch` or `work`, and `--key`
-the `key` of a row in the matching list of the report. The lists `tools`,
+`--dimension` takes `project`, `model`, `tool`, `branch`, `work` or `agent`, and
+`--key` the `key` of a row in the matching list of the report. The lists `tools`,
 `branches` and `work` come from the single calls. Their row with an empty key
 is cost that no call names, such as work outside git, so each list still adds
-up to the total.
+up to the total. `agents` uses the same agent names as `models --by-agent`,
+with ordinary sessions and other providers under `(main)`.
 
 Sessions that helpers ran count as sessions of their own in `totals` and in
 `sessions`. `listedSessions` and `listed` say the same as the session list does,
