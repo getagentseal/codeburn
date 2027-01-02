@@ -51,12 +51,12 @@ Claude Desktop 3p also writes `usage-ledger/*.ndjson` records under its
 `surface: "code"` records are included and labeled `Claude Cowork` and
 `Claude Code`, respectively.
 
-A ledger record and a JSONL transcript can describe the same API call. The
-transcript call is kept, since it carries the project, tools, and turn
-classification, and a ledger call is dropped only when its model, token
-counts, and timestamp match a transcript call within 30 seconds. This keeps
-the request counted once while retaining it when the transcript is later
-deleted.
+A ledger record and a JSONL transcript can describe the same API call or
+multi-call turn. The transcript calls are kept, since they carry the project,
+tools, and turn classification, and a ledger call is dropped only when its
+model, token counts, and timestamp match either a single transcript call or the
+summed calls of a multi-call transcript turn within 30 seconds. This keeps the
+usage counted once while retaining it when the transcript is later deleted.
 
 The same ledger file can sit under more than one Desktop root, for example a
 copy left behind when Desktop moves its data. A record found at the same path
