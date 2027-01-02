@@ -4,11 +4,11 @@ Pi agent CLI.
 
 - **Source:** `src/providers/pi.ts`
 - **Loading:** eager (`src/providers/index.ts:9`)
-- **Test:** `tests/providers/pi.test.ts` (336 lines)
+- **Test:** `tests/providers/pi.test.ts` (336 lines), `tests/providers/pi-subagents.test.ts`
 
 ## Where it reads from
 
-`<agentDir>/sessions/<cwd folder>/`, where `agentDir` is `~/.pi/agent` and, when set, also `PI_CODING_AGENT_DIR`. When Pi is set to keep sessions in a custom folder, through `PI_CODING_AGENT_SESSION_DIR` or else the `sessionDir` setting in `<agentDir>/settings.json`, the session files sit directly in that folder; it is read as well, and a file both scans find is listed once (`piSessionRoots`, issue #1987), also when a symlink or another letter case leads to it. A leading `~` is expanded; a relative value is skipped, because Pi resolves it from its own working directory. `--session-dir` and a project's `.pi/settings.json` are not read. OMP honours the same two variables: files inside `~/.omp/agent/sessions/` are left to the OMP provider, and OMP sessions in any other folder they name show as Pi.
+`<agentDir>/sessions/<cwd folder>/`, where `agentDir` is `~/.pi/agent` and, when set, also `PI_CODING_AGENT_DIR`. Nested `.jsonl` transcripts inside subdirectories of either a `<cwd folder>` or a custom flat session folder (up to depth 6, skipping symlinks) whose `session` header carries `parentSession` are discovered as child sessions with provider-recorded lineage resolved from `parentSession` (either a session id or a session file path), while top-level user forks remain standalone sessions (issue #2223). When Pi is set to keep sessions in a custom folder, through `PI_CODING_AGENT_SESSION_DIR` or else the `sessionDir` setting in `<agentDir>/settings.json`, the session files sit directly in that folder; it is read as well, and a file both scans find is listed once (`piSessionRoots`, issue #1987), also when a symlink or another letter case leads to it. A leading `~` is expanded; a relative value is skipped, because Pi resolves it from its own working directory. `--session-dir` and a project's `.pi/settings.json` are not read. OMP honours the same two variables: files inside `~/.omp/agent/sessions/` are left to the OMP provider, and OMP sessions in any other folder they name show as Pi.
 
 ## Storage format
 
