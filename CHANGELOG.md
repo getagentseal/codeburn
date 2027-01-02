@@ -5,6 +5,7 @@
 ### Added
 - **`codeburn recap --scope combined` counts the work on every paired computer.** With "All computers" chosen, the desktop app's recap does the same. Other computers send only their days and models, so tools, edits and hours are left out unless nearly all of the work was on this one. A computer that doesn't answer is named.
 - **The recap stays at hand in the desktop app.** "Play my recap" is at the foot of the side bar, also after the card was closed. Thanks @bounty1342.
+- **OpenHands conversations are read.** A new `openhands` provider reads the folders the OpenHands agent SDK writes under `~/.openhands/conversations` (or `OPENHANDS_CONVERSATIONS_DIR` / `OPENHANDS_PERSISTENCE_DIR`): one call per LLM response from `base_state.json`, with the cost OpenHands recorded and the tools from the event files. (#1994)
 
 ### Fixed
 - **"All computers" in the desktop app shows the history of all of them.** The chart over time, the days below it, the calendar and the month's forecast knew only this computer, so on a new one the past looked empty. The chart now shows what each computer used, and still splits this one by model, project, tool, branch and kind of work. Thanks @bounty1342.
