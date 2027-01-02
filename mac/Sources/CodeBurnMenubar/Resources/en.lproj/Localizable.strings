@@ -194,6 +194,7 @@
 /* MARK: Status-item menu, tooltip and update alerts */
 "%@ credits" = "%@ credits";
 "CodeBurn %1$@ · %2$lld of %3$lld devices reporting" = "CodeBurn %1$@ · %2$lld of %3$lld devices reporting";
+"Open CodeBurn Desktop" = "Open CodeBurn Desktop";
 "Settings…" = "Settings…";
 "Capacity Dock Settings…" = "Capacity Dock Settings…";
 "Refresh Now" = "Refresh Now";

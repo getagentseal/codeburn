@@ -187,6 +187,7 @@
 /* MARK: Status-item menu, tooltip and update alerts */
 "%@ credits" = "%@ 크레딧";
 "CodeBurn %1$@ · %2$lld of %3$lld devices reporting" = "CodeBurn %1$@ · %3$lld대 중 %2$lld대 기기 보고 중";
+"Open CodeBurn Desktop" = "CodeBurn Desktop 열기";
 "Settings…" = "설정…";
 "Capacity Dock Settings…" = "캐퍼시티 독 설정…";
 "Refresh Now" = "지금 새로고침";

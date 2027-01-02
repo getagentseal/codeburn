@@ -187,6 +187,7 @@
 /* MARK: Status-item menu, tooltip and update alerts */
 "%@ credits" = "%@ crédits";
 "CodeBurn %1$@ · %2$lld of %3$lld devices reporting" = "CodeBurn %1$@ · %2$lld appareil(s) sur %3$lld actif(s)";
+"Open CodeBurn Desktop" = "Ouvrir CodeBurn Desktop";
 "Settings…" = "Réglages…";
 "Capacity Dock Settings…" = "Réglages du Capacity Dock…";
 "Refresh Now" = "Actualiser maintenant";
