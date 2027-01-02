@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
+import { extractPrUrlsFromText, parsedTurnsToCachedTurns, parseProviderSources } from '../src/parser.js'
+import { CACHE_VERSION, computeEnvFingerprint } from '../src/session-cache.js'
 import { aggregateByPr, allocateEven, attributeSessionPrSpend, prLinkedTotals, shortenPrUrl } from '../src/sessions-report.js'
 import type { ClassifiedTurn, ParsedApiCall, ProjectSummary, SessionSummary, TokenUsage } from '../src/types.js'
 
@@ -156,6 +158,38 @@ describe('attributeSessionPrSpend (turn-level state machine)', () => {
 })
 
 describe('aggregateByPr (turn-level attribution)', () => {
+  it('keeps same-number GitLab MRs distinct across hosts and projects', () => {
+    const first = 'https://gitlab.com/group/project/-/merge_requests/42'
+    const second = 'https://gitlab.example.com/group/project/-/merge_requests/42'
+    const third = 'https://gitlab.example.com/group/other/-/merge_requests/42'
+    const turns = [
+      cturn(3), cturn(10, 1, extractPrUrlsFromText(`Review ${first} and ${second}`)),
+      cturn(6), cturn(7, 1, extractPrUrlsFromText(`Switch to ${third}`)),
+    ]
+    const projects = [project([sessionWithTurns('s', [first, second, third], turns)])]
+    const rows = aggregateByPr(projects)
+    expect(Object.fromEntries(rows.map(row => [row.url, row.cost]))).toEqual({ [first]: 8, [second]: 8, [third]: 7 })
+    const { unattributedCost } = prLinkedTotals(projects)
+    expect(unattributedCost).toBe(3)
+    expect(rows.reduce((sum, row) => sum + row.cost, unattributedCost)).toBe(26)
+  })
+
+  it('merges stored GitHub references with GitLab links in cached prompts', async () => {
+    const mr = 'https://gitlab.com/group/project/-/merge_requests/42'
+    const turns = parsedTurnsToCachedTurns([{ ...cturn(1, 1, [A]), userMessage: `Review ${A} and ${mr}` }])
+    const projects = await parseProviderSources('copilot', [], new Set(), {
+      version: CACHE_VERSION,
+      providers: { copilot: {
+        envFingerprint: computeEnvFingerprint('copilot'), durable: true,
+        files: { '/cached/session.jsonl': {
+          fingerprint: { dev: 0, ino: 0, mtimeMs: 1, sizeBytes: 100 }, mcpInventory: [],
+          turns,
+        } },
+      } },
+    }, undefined, undefined, true)
+    expect(projects.flatMap(p => p.sessions.flatMap(s => s.turns.map(t => t.prRefs)))).toEqual([[A, mr]])
+  })
+
   it('splits a multi-PR session across turns instead of counting the full cost to each', () => {
     const rows = aggregateByPr([project([
       sessionWithTurns('s', [A, B], [
