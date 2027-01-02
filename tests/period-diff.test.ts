@@ -30,6 +30,8 @@ type SessionSpec = {
   cacheWriteTokens?: number
   title?: string
   firstTimestamp?: string
+  agentType?: string
+  totalEstimatedCostUSD?: number
 }
 
 function makeSession(spec: SessionSpec): SessionSummary {
@@ -70,6 +72,8 @@ function makeSession(spec: SessionSpec): SessionSummary {
     categoryBreakdown: {} as SessionSummary['categoryBreakdown'],
     skillBreakdown: {},
     subagentBreakdown: {},
+    ...(spec.agentType !== undefined ? { agentType: spec.agentType } : {}),
+    ...(spec.totalEstimatedCostUSD !== undefined ? { totalEstimatedCostUSD: spec.totalEstimatedCostUSD } : {}),
   } as SessionSummary
 }
 
@@ -564,5 +568,79 @@ describe('buildPeriodDiffReport — costComparable', () => {
     expect(comparable(10, 10)).toBe(true)
     expect(comparable(11, 0)).toBe(false)
     expect(comparable(0, 11)).toBe(false)
+  })
+})
+
+describe('buildPeriodDiffReport — agent lens', () => {
+  it('reconciles agent spend, calls, and estimates with totals and separates real "main" from "(main)"', () => {
+    const projectsA = [
+      makeProject('/work/app', [
+        makeSession({ sessionId: 'm1', model: 'model-x', costUSD: 20, calls: 2, totalEstimatedCostUSD: 5 }),
+        makeSession({ sessionId: 'e1', agentType: 'Explore', model: 'model-x', costUSD: 10, calls: 1, totalEstimatedCostUSD: 2 }),
+        makeSession({ sessionId: 'r1', agentType: 'reviewer', model: 'model-y', costUSD: 6, calls: 3 }),
+      ]),
+    ]
+    const projectsB = [
+      makeProject('/work/app', [
+        makeSession({ sessionId: 'm1', model: 'model-x', costUSD: 25, calls: 3, totalEstimatedCostUSD: 4 }),
+        makeSession({ sessionId: 'e1', agentType: 'Explore', model: 'model-x', costUSD: 30, calls: 4, totalEstimatedCostUSD: 6 }),
+        makeSession({ sessionId: 'rm', agentType: 'main', model: 'model-x', costUSD: 8, calls: 1 }),
+        makeSession({ sessionId: 'p1', agentType: 'Plan', model: 'model-z', costUSD: 12, calls: 2 }),
+      ]),
+      makeProject('/work/other', [
+        makeSession({ sessionId: 'c1', provider: 'codex', model: 'model-c', costUSD: 5, calls: 1 }),
+      ]),
+    ]
+
+    const report = buildPeriodDiffReport({ provider: 'all', rangeA: RANGE_A, rangeB: RANGE_B, projectsA, projectsB })
+    expect(report.agents.reduce((s, r) => s + r.costA, 0)).toBeCloseTo(report.totals.A.cost, 10)
+    expect(report.agents.reduce((s, r) => s + r.costB, 0)).toBeCloseTo(report.totals.B.cost, 10)
+    expect(report.agents.reduce((s, r) => s + r.diff, 0)).toBeCloseTo(report.totals.diff.cost, 10)
+    expect(report.agents.reduce((s, r) => s + r.callsA, 0)).toBe(report.totals.A.calls)
+    expect(report.agents.reduce((s, r) => s + r.callsB, 0)).toBe(report.totals.B.calls)
+
+    const byKey = new Map(report.agents.map(r => [r.key, r]))
+    expect(byKey.get('(main)')).toMatchObject({ costA: 20, costB: 30, diff: 10, callsA: 2, callsB: 4, status: 'up', estimatedA: 5, estimatedB: 4 })
+    expect(byKey.get('main')).toMatchObject({ costA: 0, costB: 8, diff: 8, callsA: 0, callsB: 1, status: 'new', pct: null })
+    expect(byKey.get('Explore')).toMatchObject({ costA: 10, costB: 30, diff: 20, callsA: 1, callsB: 4, status: 'up', estimatedA: 2, estimatedB: 6 })
+    expect(byKey.get('Plan')).toMatchObject({ costA: 0, costB: 12, diff: 12, callsA: 0, callsB: 2, status: 'new', pct: null })
+    expect(byKey.get('reviewer')).toMatchObject({ costA: 6, costB: 0, diff: -6, callsA: 3, callsB: 0, status: 'gone' })
+    expect(byKey.get('reviewer')!.pct).toBeCloseTo(-100, 10)
+    // Sorted by |diff| desc: Explore (20), Plan (12), (main) (10), main (8), reviewer (-6).
+    expect(report.agents.map(r => r.key)).toEqual(['Explore', 'Plan', '(main)', 'main', 'reviewer'])
+  })
+
+  it('drills into agent sessions including boundary straddlers and helper folding when listed', () => {
+    const parent = (costUSD: number, calls: number): SessionSummary =>
+      ({ ...makeSession({ sessionId: 'main-s', model: 'model-x', costUSD, calls, firstTimestamp: '2026-03-03T10:00:00.000Z' }), title: 'Main work' })
+    const helper = (sessionId: string, agentType: string, costUSD: number, calls: number, firstTimestamp: string): SessionSummary =>
+      ({ ...makeSession({ sessionId, agentType, model: 'model-y', costUSD, calls, firstTimestamp }), lineage: { role: 'child', evidence: 'provider-recorded', parentSessionId: 'main-s' } })
+    const realMainAgent = (costUSD: number): SessionSummary =>
+      makeSession({ sessionId: 'real-main', agentType: 'main', model: 'model-y', costUSD, calls: 1 })
+
+    const projectsA = [makeProject('/work/app', [
+      parent(10, 1),
+      helper('h-straddle', 'Explore', 4, 2, '2026-03-03T10:05:00.000Z'),
+    ])]
+    const projectsB = [makeProject('/work/app', [
+      parent(15, 2),
+      helper('h-straddle', 'Explore', 6, 3, '2026-03-09T10:05:00.000Z'),
+      helper('h-b2', 'Explore', 5, 1, '2026-03-09T10:10:00.000Z'),
+      realMainAgent(7),
+    ])]
+
+    // Unlisted: each subagent session is its own row; the straddler joins across A and B.
+    const exploreRaw = diffSessions(projectsA, projectsB, 'agent', 'Explore')
+    expect(exploreRaw).toHaveLength(2)
+    expect(exploreRaw.find(r => r.sessionId === 'h-straddle')).toMatchObject({ costA: 4, costB: 6, diff: 2, callsA: 2, callsB: 3 })
+    expect(exploreRaw.find(r => r.sessionId === 'h-b2')).toMatchObject({ costA: 0, costB: 5, diff: 5, callsA: 0, callsB: 1 })
+
+    // Listed: helper spend folds onto the parent session while keeping only the matching agent slice.
+    const exploreListed = diffSessions(projectsA, projectsB, 'agent', 'Explore', true)
+    expect(exploreListed).toMatchObject([{ sessionId: 'main-s', title: 'Main work', costA: 4, costB: 11, diff: 7, callsA: 2, callsB: 4 }])
+
+    // '(main)' excludes subagent children and the real agent literally named 'main'.
+    expect(diffSessions(projectsA, projectsB, 'agent', '(main)', true)).toMatchObject([{ sessionId: 'main-s', costA: 10, costB: 15, diff: 5, callsA: 1, callsB: 2 }])
+    expect(diffSessions(projectsA, projectsB, 'agent', 'main')).toMatchObject([{ sessionId: 'real-main', costA: 0, costB: 7, diff: 7, callsA: 0, callsB: 1 }])
   })
 })

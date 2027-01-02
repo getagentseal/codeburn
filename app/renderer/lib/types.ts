@@ -1399,6 +1399,8 @@ export type PeriodDiffReport = {
   tools?: PeriodContribution[]
   branches?: PeriodContribution[]
   work?: PeriodContribution[]
+  /** Separate lens per agent (`(main)` for sessions without `agentType`). An older tool doesn't send it. */
+  agents?: PeriodContribution[]
   normalized: {
     perDay: NormalizedMetric
     per100Calls: NormalizedMetric

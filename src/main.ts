@@ -2944,7 +2944,7 @@ program
   .option('--to-b <date>', 'Analyzed period B end (YYYY-MM-DD)')
   .option('--provider <provider>', 'Filter by provider (e.g. claude, codex, grok)', 'all')
   .option('--format <format>', 'Output format: json, sessions', 'json')
-  .option('--dimension <dimension>', 'Drill-down dimension for --format sessions: project, model, tool, branch, work')
+  .option('--dimension <dimension>', 'Drill-down dimension for --format sessions: project, model, tool, branch, work, agent')
   .option('--key <key>', 'Canonical contribution key for --format sessions (the key of a row in the report)')
   .option('--project <name>', 'Show only projects matching name (repeatable)', collect, [])
   .option('--exclude <name>', 'Exclude projects matching name (repeatable)', collect, [])
