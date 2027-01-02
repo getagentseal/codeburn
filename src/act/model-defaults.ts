@@ -147,7 +147,8 @@ export async function buildApplyModelDefaultPlan(recommendation: ModelDefaultRec
   try {
     const raw = await readFile(settingsPath, 'utf-8')
     expectedHash = await sha256File(settingsPath)
-    settings = JSON.parse(raw) as Record<string, unknown>
+    // Editors on Windows often save UTF-8 with a BOM. JSON.parse rejects that mark.
+    settings = JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw) as Record<string, unknown>
     if (!settings || Array.isArray(settings) || typeof settings !== 'object') settings = {}
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code
