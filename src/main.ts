@@ -474,7 +474,7 @@ function assertFormat(value: string, allowed: readonly string[], command: string
 
 /** Task-category ids (types.ts CATEGORY_LABELS keys), shared with `--task`. */
 function assertCategory(value: string): void {
-  if (value in CATEGORY_LABELS) return
+  if (Object.hasOwn(CATEGORY_LABELS, value)) return
   process.stderr.write(
     `codeburn: unknown category "${value}". Valid values: ${Object.keys(CATEGORY_LABELS).join(', ')}.\n`
   )
@@ -533,6 +533,24 @@ function assertBilling(value: string | undefined, command: string): void {
   process.stderr.write(
     `codeburn ${command}: unknown billing mode "${value}". Valid values: ${BILLING_FILTER_VALUES.join(', ')}.\n`
   )
+  process.exit(1)
+}
+
+/** `--top`: a whole number of rows, 1 or more. Absent is not validated (no limit). */
+function parseTopRows(value: string | undefined, command: string): number | undefined {
+  if (value === undefined) return undefined
+  const rows = value.trim() === '' ? NaN : Number(value)
+  if (Number.isInteger(rows) && rows >= 1) return rows
+  process.stderr.write(`codeburn ${command}: --top must be a whole number, 1 or more (got ${JSON.stringify(value)}).\n`)
+  process.exit(1)
+}
+
+/** `--min-cost`: an amount in USD, 0 or more. Absent is not validated (the default floor applies). */
+function parseMinCost(value: string | undefined, command: string): number | undefined {
+  if (value === undefined) return undefined
+  const usd = value.trim() === '' ? NaN : Number(value)
+  if (Number.isFinite(usd) && usd >= 0) return usd
+  process.stderr.write(`codeburn ${command}: --min-cost must be a number, 0 or more (got ${JSON.stringify(value)}).\n`)
   process.exit(1)
 }
 
@@ -3134,8 +3152,8 @@ program
   .option('--task <category>', 'Filter to one task type (e.g. feature, debugging, refactoring)')
   .option('--by-task', 'One row per (provider, model, task) instead of one row per (provider, model)')
   .option('--by-agent', 'One row per (provider, model, agent) instead of one row per (provider, model). Claude subagent transcripts only; other providers and main sessions bucket under "main"')
-  .option('--top <n>', 'Show only the top N rows', (v: string) => parseInt(v, 10))
-  .option('--min-cost <usd>', 'Hide rows below this cost threshold', (v: string) => parseFloat(v))
+  .option('--top <n>', 'Show only the top N rows')
+  .option('--min-cost <usd>', 'Hide rows below this cost threshold')
   .option('--unpriced', 'Show only models with usage that currently price at $0')
   .option('--no-totals', 'Suppress the footer totals row')
   .option('--format <format>', 'Output format: table, markdown, json, csv', 'table')
@@ -3145,6 +3163,9 @@ program
     assertProvider(opts.provider, 'models')
     assertRoute(opts.route, 'models')
     assertBilling(opts.billing, 'models')
+    if (opts.task !== undefined) assertCategory(opts.task)
+    const topN = parseTopRows(opts.top, 'models')
+    const minCost = parseMinCost(opts.minCost, 'models')
     if (opts.byTask && opts.byAgent) {
       process.stderr.write('codeburn: --by-task and --by-agent cannot be combined. Pick one breakdown.\n')
       process.exit(1)
@@ -3171,8 +3192,6 @@ program
       filterProjectsByName(parsed, opts.project, opts.exclude),
       { route: opts.route, billing: opts.billing },
     )
-    const topN = typeof opts.top === 'number' && Number.isFinite(opts.top) ? opts.top : undefined
-    const explicitMinCost = typeof opts.minCost === 'number' && Number.isFinite(opts.minCost)
     // `aggregateModels` filters and slices before the unpriced filter. Its
     // rows are sorted cost-first, so a small --top would remove exactly the
     // rows `--unpriced` exists to show, and its default $0.01 floor would drop
@@ -3183,14 +3202,14 @@ program
       byAgent: !!opts.byAgent,
       taskFilter: opts.task,
       topN: undefined,
-      minCost: explicitMinCost ? opts.minCost : 0,
+      minCost: minCost ?? 0,
     })
     // A route/billing filter is itself an explicit request for those rows.
     // Subscription-covered and free routed calls legitimately cost $0, so
     // the ordinary noise floor must not erase the complete filtered answer.
     const floor = (opts.unpriced || opts.route || opts.billing)
       ? undefined
-      : explicitMinCost ? opts.minCost : 0.01
+      : minCost ?? 0.01
     let rows = floor === undefined ? all : all.filter(r => r.costUSD >= floor || r.savingsUSD >= floor)
     if (!opts.unpriced && topN !== undefined) rows = rows.slice(0, topN)
     // Models the default floor removed carry $0 by definition, so the default
@@ -3199,7 +3218,7 @@ program
     // cut and gets no nagging. Breakdown modes emit several rows per model, so
     // the count needs the set folded per model first.
     let droppedUnpriced: ReturnType<typeof findUnpricedModels> = []
-    if (!explicitMinCost && floor !== undefined) {
+    if (minCost === undefined && floor !== undefined) {
       const perModel = new Map<string, { model: string; calls: number; cost: number; tokens: number }>()
       for (const r of all) {
         // Here floor is always the implicit default: the guard above excludes
