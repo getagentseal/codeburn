@@ -243,7 +243,9 @@ describe('getModelCosts', () => {
     })
 
     it('an exact price override still beats the tier', () => {
+      const base = getModelCosts('gpt-5.6')!
       setPriceOverrides({ 'gpt-5.6': { input: 2, output: 6 } })
+      expect(tieredCostsFor('gpt-5.6', base, 300_000, 'codex')).toBe(base)
       expect(calculateCost('gpt-5.6', 300_000, 0, 0, 0, 0, 'standard', 0, 'codex')).toBeCloseTo(300_000 * 2e-6, 9)
     })
 
@@ -545,9 +547,11 @@ describe('getModelCosts', () => {
     })
 
     it('uses an aliased price override instead of the built-in prompt tier', () => {
+      const base = getModelCosts('grok-4.6')!
       setModelAliases({ 'xai-oauth/grok-4.6': 'grok-4.6' })
       setPriceOverrides({ 'grok-4.6': { input: 2, output: 6, cacheRead: 0.5 } })
 
+      expect(tieredCostsFor('xai-oauth/grok-4.6', base, 200_000)).toBe(base)
       expect(calculateCost('xai-oauth/grok-4.6', 100_000, 10_000, 0, 100_000, 0)).toBeCloseTo(0.31, 12)
     })
   })

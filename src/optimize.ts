@@ -18,6 +18,7 @@ import type { DateRange, ParsedApiCall, ProjectSummary, SessionSummary } from '.
 import { billableOutputTokens, cacheWriteCostPerToken, calculateCost, getModelCosts, getShortModelName, hasNoPrice, pricingModelAt, type ModelCosts } from './models.js'
 import { formatCost } from './currency.js'
 import { formatTokens } from './format.js'
+import { detectCacheExpiryReload } from './optimize-cache-expiry-reload.js'
 import { detectOneHourCacheUnused } from './optimize-one-hour-cache.js'
 import { applyModelCommand, recommendModelDefault, type ModelDefaultRecommendation } from './act/model-defaults.js'
 import { wrapLines } from './text-table.js'
@@ -386,6 +387,7 @@ export type FindingId =
   | 'cost-outliers'
   | 'low-cache-hit-sessions'
   | 'one-hour-cache-unused'
+  | 'cache-expiry-reload'
   | 'claude-md-too-long'
   | 'bash-output-cap'
   | 'unused-agents'
@@ -429,6 +431,7 @@ export const FINDING_CLASS: Record<FindingId, FindingClass> = {
   'cost-outliers': 'nudge',
   'low-cache-hit-sessions': 'nudge',
   'one-hour-cache-unused': 'nudge',
+  'cache-expiry-reload': 'nudge',
   'claude-md-too-long': 'nudge',     // trimming is a judgement call, not a rule block
   'bash-output-cap': 'fix',
   'unused-agents': 'fix',
@@ -474,6 +477,7 @@ export const FINDING_BASIS: Record<FindingId, FindingBasis> = {
   'cost-outliers': 'measured',             // counted session tokens above the peer average
   'low-cache-hit-sessions': 'estimated',   // counted tokens below the target hit ratio x read discount
   'one-hour-cache-unused': 'measured',     // counted one-hour write tokens x their own 60% premium
+  'cache-expiry-reload': 'measured',       // counted cache-write tokens re-written after cache expiry
   'claude-md-too-long': 'estimated',       // lines x CLAUDEMD_TOKENS_PER_LINE
   'bash-output-cap': 'estimated',          // chars x BASH_TOKENS_PER_CHAR
   'unused-agents': 'estimated',            // count x TOKENS_PER_AGENT_DEF
@@ -4272,10 +4276,12 @@ function plural(n: number, word: string): string {
 export function detectFastModeBackground(projects: ProjectSummary[]): WasteFinding | null {
   let calls = 0
   let premiumUSD = 0
+  const sessions: WasteFinding['sessions'] = []
   const models = new Set<string>()
   for (const project of projects) {
     for (const session of project.sessions) {
       if (session.isSidechain !== true) continue
+      let usd = 0
       for (const turn of session.turns) {
         for (const call of turn.assistantCalls) {
           if (call.speed !== 'fast' || call.supplementaryAccounting) continue
@@ -4283,9 +4289,11 @@ export function detectFastModeBackground(projects: ProjectSummary[]): WasteFindi
           if (premium <= 0) continue
           calls++
           premiumUSD += premium
+          usd += premium
           models.add(getShortModelName(call.model))
         }
       }
+      if (usd > 0) sessions.push({ project: project.project, sessionId: session.sessionId, usd })
     }
   }
   if (premiumUSD < PREMIUM_MIN_USD) return null
@@ -4298,6 +4306,7 @@ export function detectFastModeBackground(projects: ProjectSummary[]): WasteFindi
     // Standard speed bills the same tokens at a lower rate: dollars saved, no tokens.
     tokensSaved: 0,
     savingsUSD: premiumUSD,
+    sessions,
     fix: {
       type: 'paste',
       destination: 'manual',
@@ -4629,6 +4638,9 @@ export async function scanAndDetect(
     scanCoversClaude ? detect : () => null
   const unusedMcp = scanCoversClaude ? detectUnusedMcp(toolCalls, projects, projectCwds, mcpCoverage, pricing) : null
   const unusedMcpServers = new Set(unusedMcp?.apply?.kind === 'mcp-remove' ? unusedMcp.apply.servers.map(mcpNamespace) : [])
+  // A reported reload already includes the one-hour premium on the same write.
+  const oneHourReloads = new Set<ParsedApiCall>()
+  const reload = detectCacheExpiryReload(projects, oneHourReloads)
   const syncDetectors: Array<() => WasteFinding | null> = [
     claudeOnly(() => detectCacheBloat(apiCalls, projects, dateRange, pricing)),
     claudeOnly(() => detectLowReadEditRatio(toolCalls)),
@@ -4649,7 +4661,8 @@ export async function scanAndDetect(
     () => detectLowCacheHitSessions(behavioralProjects),
     () => detectFastModeBackground(projects),
     () => detectLongContextPremium(projects),
-    () => detectOneHourCacheUnused(projects),
+    () => detectOneHourCacheUnused(projects, reload ? oneHourReloads : undefined),
+    () => reload,
     claudeOnly(() => detectBloatedClaudeMd(projectCwds)),
     claudeOnly(() => detectBashBloat(projectCwds)),
     claudeOnly(() => detectRecurringContext(openers)),

@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- **New Optimize finding `cache-expiry-reload`** that prices idle pauses past the prompt cache lifetime (5 min, or 1 h for one-hour cache writes) where the next request re-wrote more than 20K cache-creation tokens. Closes #2099.
 - **`codeburn recap --scope combined` counts the work on every paired computer.** With "All computers" chosen, the desktop app's recap does the same. Other computers send only their days and models, so tools, edits and hours are left out unless nearly all of the work was on this one. A computer that doesn't answer is named.
 - **The recap stays at hand in the desktop app.** "Play my recap" is at the foot of the side bar, also after the card was closed. Thanks @bounty1342.
 
