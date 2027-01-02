@@ -77,8 +77,10 @@ export function aggregateModelStats(projects: ProjectSummary[]): ModelStats[] {
           cs.cacheReadTokens += call.usage.cacheReadInputTokens
           cs.cacheWriteTokens += call.usage.cacheCreationInputTokens
 
-          if (!cs.firstSeen || call.timestamp < cs.firstSeen) cs.firstSeen = call.timestamp
-          if (!cs.lastSeen || call.timestamp > cs.lastSeen) cs.lastSeen = call.timestamp
+          if (call.timestamp) {
+            if (!cs.firstSeen || call.timestamp < cs.firstSeen) cs.firstSeen = call.timestamp
+            if (!cs.lastSeen || call.timestamp > cs.lastSeen) cs.lastSeen = call.timestamp
+          }
         }
       }
     }
