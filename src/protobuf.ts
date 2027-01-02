@@ -21,11 +21,13 @@ export function readProtoVarint(data: Uint8Array, startOffset: number): ProtoVar
 
   while (offset < data.length) {
     const byte = BigInt(data[offset]!)
+    // A uint64 varint fits in 10 bytes, and the 10th byte holds only bit 63:
+    // bytes above 0x01 either overflow uint64 or continue into an 11th byte.
+    if (shift === 63n && byte > 0x01n) return null
     offset += 1
     value |= (byte & 0x7fn) << shift
     if ((byte & 0x80n) === 0n) return { value, offset }
     shift += 7n
-    if (shift > 70n) return null
   }
 
   return null
