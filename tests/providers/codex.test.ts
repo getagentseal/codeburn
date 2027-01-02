@@ -887,6 +887,46 @@ describe('codex provider - JSONL parsing', () => {
     expect(calls.map(c => [c.inputTokens, c.outputTokens])).toEqual([[8_000, 800], [300, 0], [300, 30]])
   })
 
+  it('detects a counter restart when last_token_usage is present so repeated post-restart totals are kept', async () => {
+    const filePath = await writeSession(tmpDir, '2026-04-14', 'rollout-last-restart-repeat.jsonl', [
+      sessionMeta({ session_id: 'sess-last-restart-repeat', model: 'gpt-5.5' }),
+      tokenCount({ timestamp: '2026-04-14T10:00:10Z', last: { input: 1_000, output: 100 }, total: { input: 1_000, output: 100 } }),
+      tokenCount({ timestamp: '2026-04-14T10:00:20Z', last: { input: 50, output: 5 }, total: { input: 50, output: 5 } }),
+      tokenCount({ timestamp: '2026-04-14T10:00:30Z', last: { input: 950, output: 95 }, total: { input: 1_000, output: 100 } }),
+    ])
+
+    const provider = createCodexProvider(tmpDir)
+    const calls: ParsedProviderCall[] = []
+    for await (const call of provider.createSessionParser({ path: filePath, project: 'test', provider: 'codex' }, new Set()).parse()) calls.push(call)
+
+    expect(calls.map(c => [c.inputTokens, c.outputTokens])).toEqual([[1_000, 100], [50, 5], [950, 95]])
+  })
+
+  it('zeroes omitted cumulative counters on a restart even when last_token_usage is present', async () => {
+    const filePath = await writeSession(tmpDir, '2026-04-14', 'rollout-last-restart-omitted.jsonl', [
+      sessionMeta({ session_id: 'sess-last-restart-omitted', model: 'gpt-5.5' }),
+      tokenCount({ timestamp: '2026-04-14T10:00:10Z', last: { input: 8_000, output: 800 }, total: { input: 8_000, output: 800 } }),
+      JSON.stringify({
+        type: 'event_msg',
+        timestamp: '2026-04-14T10:00:20Z',
+        payload: {
+          type: 'token_count',
+          info: {
+            last_token_usage: { input_tokens: 300, total_tokens: 300 },
+            total_token_usage: { input_tokens: 300, total_tokens: 300 },
+          },
+        },
+      }),
+      tokenCount({ timestamp: '2026-04-14T10:00:30Z', total: { input: 600, output: 30 } }),
+    ])
+
+    const provider = createCodexProvider(tmpDir)
+    const calls: ParsedProviderCall[] = []
+    for await (const call of provider.createSessionParser({ path: filePath, project: 'test', provider: 'codex' }, new Set()).parse()) calls.push(call)
+
+    expect(calls.map(c => [c.inputTokens, c.outputTokens])).toEqual([[8_000, 800], [300, 0], [300, 30]])
+  })
+
   it('keys an omitted cumulative field like the same value written out', async () => {
     const total = (timestamp: string, usage: Record<string, number>) => JSON.stringify({
       type: 'event_msg', timestamp, payload: { type: 'token_count', info: { total_token_usage: usage } },
